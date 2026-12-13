@@ -84,7 +84,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 		{Name: "HOME", Value: "/tmp"},
 		{Name: "GOCACHE", Value: "/tmp/gocache"},
 		{Name: "GOPATH", Value: "/tmp/gopath"},
-		{Name: "GOMODCACHE", Value: "/opt/gomodcache"},
+		{Name: "GOMODCACHE", Value: "/tmp/gomodcache"},
 		{Name: "TMPDIR", Value: "/tmp"},
 	}
 	for ek, ev := range spec.Env {
@@ -130,7 +130,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 							Name:            "worker",
 							Image:           img,
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"sh", "-c", fmt.Sprintf("sleep %d", deadline)},
+							Command:         []string{"sh", "-c", fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache && cp -rn /opt/gomodcache/. /tmp/gomodcache/ 2>/dev/null || true; sleep %d", deadline)},
 							WorkingDir:      "/workspace",
 							Env:             envVars,
 							SecurityContext: &corev1.SecurityContext{
@@ -168,7 +168,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 							Name: "tmp",
 							VolumeSource: corev1.VolumeSource{
 								EmptyDir: &corev1.EmptyDirVolumeSource{
-									SizeLimit: resourcePtr("512Mi"),
+									SizeLimit: resourcePtr("1Gi"),
 								},
 							},
 						},

@@ -481,14 +481,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	var handle runtime.SandboxHandle
 	_ = json.Unmarshal(handleBytes, &handle)
 
-	// Cleanup sandbox outside Restate journal on early abort or panic; normal path destroys explicitly below.
-	destroyed := false
-	defer func() {
-		if !destroyed && handle.ID != "" && m.Runtime != nil {
-			_ = m.Runtime.Destroy(context.Background(), handle)
-		}
-	}()
-
 	sensors := in.Sensors
 	if len(sensors) == 0 {
 		sensors = []brain.SensorSpec{
@@ -593,7 +585,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 
 	// Step 4: Destroy worker sandbox cleanly inside journal, then persist artifact bundle and emit Inbox card.
 	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
-		destroyed = true
 		return nil, m.Runtime.Destroy(sctx, handle)
 	})
 
@@ -725,8 +716,8 @@ Return ONLY a single raw JSON object (no markdown fences, no commentary) with th
   }
 }
 Important sandbox constraints:
-- The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible) at GOMODCACHE=/opt/gomodcache.
-- Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
+- The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible).
+- Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
 - Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
 
 	userPrompt := fmt.Sprintf("Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
