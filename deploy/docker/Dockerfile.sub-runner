@@ -22,8 +22,8 @@ RUN apt-get update -qq && \
       @anthropic-ai/claude-code \
       @openai/codex && \
     npm cache clean --force && \
-    groupadd -g 1000 pantheon && \
-    useradd -m -u 1000 -g pantheon -d /home/pantheon -s /bin/bash pantheon
+    groupmod -n pantheon node && \
+    usermod -l pantheon -d /home/pantheon -m -s /bin/bash node
 
 COPY --from=go-builder /out/pantheon-sub-runner /usr/local/bin/pantheon-sub-runner
 COPY deploy/docker/pantheon-login.sh /usr/local/bin/pantheon-login
