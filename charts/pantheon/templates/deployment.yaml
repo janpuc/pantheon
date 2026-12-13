@@ -1,0 +1,183 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pantheon.fullname" . }}
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: {{ if eq .Values.database.driver "sqlite" }}Recreate{{ else }}RollingUpdate{{ end }}
+  selector:
+    matchLabels:
+      {{- include "pantheon.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pantheon.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pantheon.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pantheond
+          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: restate
+              containerPort: 9080
+              protocol: TCP
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: TMPDIR
+              value: /tmp
+            - name: PANTHEON_LISTEN_ADDR
+              value: ":8080"
+            - name: PANTHEON_RESTATE_LISTEN_ADDR
+              value: ":9080"
+            - name: PANTHEON_DB_DRIVER
+              value: {{ .Values.database.driver | quote }}
+            {{- if eq .Values.database.driver "sqlite" }}
+            - name: PANTHEON_DB_DSN
+              value: {{ .Values.database.sqlitePath | quote }}
+            {{- else if .Values.database.dsnSecretRef.name }}
+            - name: PANTHEON_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.dsnSecretRef.name }}
+                  key: {{ .Values.database.dsnSecretRef.key }}
+            {{- end }}
+            - name: PANTHEON_ARTIFACT_DIR
+              value: /data/artifacts
+            - name: PANTHEON_WORKER_DRIVER
+              value: {{ .Values.worker.driver | quote }}
+            - name: PANTHEON_WORKER_IMAGE
+              value: {{ .Values.worker.image | quote }}
+            - name: PANTHEON_LLM_URL
+              value: {{ .Values.gateway.llmUrl | quote }}
+            - name: PANTHEON_MCP_BASE_URL
+              value: {{ .Values.gateway.mcpBaseUrl | quote }}
+            - name: PANTHEON_MCP_ROUTES
+              value: {{ join "," .Values.gateway.mcpRoutes | quote }}
+            - name: PANTHEON_DEFAULT_MODEL
+              value: {{ .Values.gateway.defaultModel | quote }}
+            {{- if .Values.gateway.models }}
+            - name: PANTHEON_MODELS
+              value: {{ join "," .Values.gateway.models | quote }}
+            {{- end }}
+            {{- if .Values.gateway.apiKeySecretRef.name }}
+            - name: PANTHEON_GATEWAY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.apiKeySecretRef.name }}
+                  key: {{ .Values.gateway.apiKeySecretRef.key }}
+            {{- end }}
+            {{- if .Values.brain.embedUrl }}
+            - name: PANTHEON_EMBED_URL
+              value: {{ .Values.brain.embedUrl | quote }}
+            {{- end }}
+            {{- if .Values.brain.rerankUrl }}
+            - name: PANTHEON_RERANK_URL
+              value: {{ .Values.brain.rerankUrl | quote }}
+            {{- end }}
+            {{- if .Values.restate.enabled }}
+            - name: PANTHEON_RESTATE_INGRESS_URL
+              value: "http://{{ include "pantheon.fullname" . }}-restate:8080"
+            - name: PANTHEON_RESTATE_ADMIN_URL
+              value: "http://{{ include "pantheon.fullname" . }}-restate:9070"
+            - name: PANTHEON_RESTATE_SELF_URL
+              value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.restatePort }}"
+            {{- else if .Values.restate.externalIngressUrl }}
+            - name: PANTHEON_RESTATE_INGRESS_URL
+              value: {{ .Values.restate.externalIngressUrl | quote }}
+            - name: PANTHEON_RESTATE_ADMIN_URL
+              value: {{ .Values.restate.externalAdminUrl | quote }}
+            - name: PANTHEON_RESTATE_SELF_URL
+              value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.restatePort }}"
+            {{- end }}
+            {{- if .Values.worker.openshell.address }}
+            - name: PANTHEON_OPENSHELL_ADDR
+              value: {{ .Values.worker.openshell.address | quote }}
+            {{- end }}
+            {{- if .Values.worker.openshell.tokenSecretRef.name }}
+            - name: PANTHEON_OPENSHELL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.worker.openshell.tokenSecretRef.name }}
+                  key: {{ .Values.worker.openshell.tokenSecretRef.key }}
+            {{- end }}
+            - name: PANTHEON_AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
+            {{- if .Values.auth.tokenSecretRef.name }}
+            - name: PANTHEON_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.tokenSecretRef.name }}
+                  key: {{ .Values.auth.tokenSecretRef.key }}
+            {{- end }}
+            {{- if eq .Values.auth.mode "oidc" }}
+            - name: PANTHEON_OIDC_ISSUER
+              value: {{ .Values.auth.oidc.issuerUrl | quote }}
+            - name: PANTHEON_OIDC_REDIRECT_URL
+              value: {{ .Values.auth.oidc.redirectUrl | quote }}
+            {{- if .Values.auth.oidc.credentialsSecretRef.name }}
+            - name: PANTHEON_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.oidc.credentialsSecretRef.name }}
+                  key: {{ .Values.auth.oidc.credentialsSecretRef.clientIdKey }}
+            - name: PANTHEON_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.oidc.credentialsSecretRef.name }}
+                  key: {{ .Values.auth.oidc.credentialsSecretRef.clientSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "pantheon.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}

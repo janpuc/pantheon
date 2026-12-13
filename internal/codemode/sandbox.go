@@ -1,0 +1,701 @@
+package codemode
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fastschema/qjs"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/router"
+)
+
+const (
+	// MaxInlineOutputBytes caps inline tool output returned to models; larger payloads overflow to artifact://.
+	MaxInlineOutputBytes = 4096
+	// DefaultTimeoutMs is the default QuickJS-WASM wall execution timeout.
+	DefaultTimeoutMs = 30000
+	// IsolateMemoryLimitBytes caps QuickJS isolate heap memory at 64 MiB.
+	IsolateMemoryLimitBytes = 64 * 1024 * 1024
+)
+
+// LLMCaller executes RLM sub-calls (llm.query and llm.map) routed by capability role.
+type LLMCaller interface {
+	Query(ctx context.Context, role, prompt, text string) (string, error)
+}
+
+// ExecRequest configures one execute_code invocation.
+type ExecRequest struct {
+	Code      string `json:"code"`
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+}
+
+// ExecResult is the compact result returned by execute_code.
+type ExecResult struct {
+	Stdout     string `json:"stdout,omitempty"`
+	Result     any    `json:"result,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
+// Engine implements Universal 2-Tool Code Mode + RLM on QuickJS-WASM (wazero).
+type Engine struct {
+	Brain *brain.Engine
+	MCP   MCPClient
+	LLM   LLMCaller
+}
+
+// NewEngine creates a Code Mode execution engine.
+func NewEngine(b *brain.Engine, mcpClient MCPClient, llm LLMCaller) *Engine {
+	return &Engine{
+		Brain: b,
+		MCP:   mcpClient,
+		LLM:   llm,
+	}
+}
+
+// DiscoverAPIs searches connected MCP tool catalogs and approved recipes and renders compact TypeScript declarations.
+func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []string) (string, error) {
+	var tools []MCPToolMeta
+	if e.MCP != nil {
+		var err error
+		tools, err = e.MCP.ListTools(ctx, namespaces)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	type scoredTool struct {
+		tool  MCPToolMeta
+		score int
+	}
+	qTokens := strings.Fields(strings.ToLower(query))
+	var matches []scoredTool
+	for _, t := range tools {
+		score := 1
+		if len(qTokens) > 0 {
+			score = 0
+			hay := strings.ToLower(t.Server + " " + t.Name + " " + t.Description)
+			for _, tok := range qTokens {
+				tok = strings.Trim(tok, ".,:;!?()[]{}")
+				if tok == "" {
+					continue
+				}
+				if strings.Contains(hay, tok) {
+					score += 2
+				}
+				if strings.Contains(strings.ToLower(t.Server), tok) || strings.Contains(strings.ToLower(t.Name), tok) {
+					score += 3
+				}
+			}
+		}
+		if score > 0 {
+			matches = append(matches, scoredTool{tool: t, score: score})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		if matches[i].tool.Server != matches[j].tool.Server {
+			return matches[i].tool.Server < matches[j].tool.Server
+		}
+		return matches[i].tool.Name < matches[j].tool.Name
+	})
+	if len(matches) > 25 {
+		matches = matches[:25]
+	}
+
+	var b strings.Builder
+	b.WriteString("// Pantheon Code Mode API declarations\n")
+	b.WriteString("declare const llm: {\n")
+	b.WriteString("  query(prompt: string, text?: string, role?: 'local-instant' | 'bulk' | 'smart'): string;\n")
+	b.WriteString("  map(items: any[], prompt: string, opts?: { role?: 'local-instant' | 'bulk' | 'smart'; concurrency?: number }): string[];\n")
+	b.WriteString("};\n")
+	b.WriteString("declare const artifacts: {\n")
+	b.WriteString("  read(id: string, offset?: number, limit?: number): string;\n")
+	b.WriteString("  write(content: string, mime?: string): string;\n")
+	b.WriteString("};\n")
+	b.WriteString("declare const pantheon: {\n")
+	b.WriteString("  readState(project?: string): any;\n")
+	b.WriteString("  proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };\n")
+	b.WriteString("  emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };\n")
+	b.WriteString("};\n\n")
+
+	if len(matches) > 0 {
+		byServer := make(map[string][]MCPToolMeta)
+		var servers []string
+		for _, m := range matches {
+			if _, ok := byServer[m.tool.Server]; !ok {
+				servers = append(servers, m.tool.Server)
+			}
+			byServer[m.tool.Server] = append(byServer[m.tool.Server], m.tool)
+		}
+		sort.Strings(servers)
+		b.WriteString("declare const mcp: {\n")
+		b.WriteString("  call(server: string, tool: string, args?: Record<string, any>): any;\n")
+		for _, srv := range servers {
+			b.WriteString(fmt.Sprintf("  %q: {\n", srv))
+			for _, t := range byServer[srv] {
+				desc := strings.ReplaceAll(strings.TrimSpace(t.Description), "\n", " ")
+				if len(desc) > 120 {
+					desc = desc[:120] + "..."
+				}
+				params := formatSchemaProps(t.InputSchema)
+				if desc != "" {
+					b.WriteString(fmt.Sprintf("    /** %s */\n", desc))
+				}
+				b.WriteString(fmt.Sprintf("    %q(args?: %s): any;\n", t.Name, params))
+			}
+			b.WriteString("  };\n")
+		}
+		b.WriteString("};\n")
+	} else {
+		b.WriteString("// No matching MCP tools found. Available servers: ")
+		if e.MCP != nil {
+			b.WriteString(strings.Join(e.MCP.Servers(), ", "))
+		}
+		b.WriteString("\n")
+	}
+
+	if e.Brain != nil {
+		if recipes, err := e.Brain.Store.ListRecipes(ctx, true); err == nil && len(recipes) > 0 {
+			b.WriteString("\ndeclare const recipes: {\n")
+			for _, r := range recipes {
+				sig := r.TypeScriptSig
+				if sig == "" {
+					sig = fmt.Sprintf("%s(args?: any): any", r.Name)
+				}
+				b.WriteString(fmt.Sprintf("  // %s\n  %s;\n", r.Description, sig))
+			}
+			b.WriteString("};\n")
+		}
+	}
+
+	return b.String(), nil
+}
+
+func formatSchemaProps(schema map[string]any) string {
+	if schema == nil {
+		return "Record<string, any>"
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return "Record<string, any>"
+	}
+	reqSet := map[string]bool{}
+	if reqs, ok := schema["required"].([]any); ok {
+		for _, r := range reqs {
+			if s, ok := r.(string); ok {
+				reqSet[s] = true
+			}
+		}
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pType := "any"
+		if m, ok := props[k].(map[string]any); ok {
+			if t, ok := m["type"].(string); ok {
+				pType = t
+			}
+		}
+		opt := "?"
+		if reqSet[k] {
+			opt = ""
+		}
+		parts = append(parts, fmt.Sprintf("%s%s: %s", k, opt, pType))
+	}
+	return "{ " + strings.Join(parts, "; ") + " }"
+}
+
+// ExecuteCode runs JavaScript/TypeScript inside a fresh wazero QuickJS-WASM isolate with host bridge APIs.
+func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult, error) {
+	start := time.Now()
+	timeoutMs := req.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = DefaultTimeoutMs
+	}
+	if timeoutMs > 120000 {
+		timeoutMs = 120000
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	rt, err := qjs.New(qjs.Option{
+		Context:          runCtx,
+		MemoryLimit:      IsolateMemoryLimitBytes,
+		MaxStackSize:     1024 * 1024,
+		MaxExecutionTime: timeoutMs,
+		Stdout:           &stdoutBuf,
+		Stderr:           &stderrBuf,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init quickjs-wasm isolate: %w", err)
+	}
+	defer rt.Close()
+
+	jsCtx := rt.Context()
+	if err := e.bindHostAPIs(runCtx, jsCtx, req, &stdoutBuf); err != nil {
+		return nil, err
+	}
+
+	stripped := StripTypeScript(req.Code)
+	wrapped := fmt.Sprintf(`(function() {
+%s
+})()`, stripped)
+
+	// Allow both expression-only scripts and statement scripts with return.
+	val, err := jsCtx.Eval("codemode.js", qjs.Code(wrapped))
+	if err != nil {
+		// Retry as bare expression if wrapping as block failed due to single expression syntax.
+		if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(stripped)); err2 == nil {
+			val = val2
+			err = nil
+		} else {
+			return nil, fmt.Errorf("execute_code failed: %w", err)
+		}
+	}
+
+	var goResult any
+	if val != nil && !val.IsUndefined() && !val.IsNull() {
+		if rawJSON, jerr := val.JSONStringify(); jerr == nil && rawJSON != "" {
+			if uerr := json.Unmarshal([]byte(rawJSON), &goResult); uerr != nil {
+				goResult = rawJSON
+			}
+		} else {
+			goResult = val.String()
+		}
+	}
+
+	stdoutStr := router.RedactSecrets(stdoutBuf.String())
+	if stderrStr := strings.TrimSpace(router.RedactSecrets(stderrBuf.String())); stderrStr != "" {
+		if stdoutStr != "" {
+			stdoutStr += "\n"
+		}
+		stdoutStr += "[stderr] " + stderrStr
+	}
+
+	res := &ExecResult{
+		Stdout:     stdoutStr,
+		Result:     goResult,
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+
+	// Enforce 4 KiB inline output ceiling with automatic artifact:// overflow.
+	encoded, _ := json.Marshal(res)
+	if len(encoded) > MaxInlineOutputBytes {
+		fullPayload := router.RedactSecrets(string(encoded))
+		var artID string
+		if e.Brain != nil {
+			if art, aerr := e.Brain.Store.SaveArtifact(runCtx, req.RunID, "application/json", []byte(fullPayload)); aerr == nil {
+				artID = art.ID
+			}
+		}
+		preview := fullPayload
+		if len(preview) > 2048 {
+			preview = preview[:1024] + "\n...[overflow saved to artifact]...\n" + preview[len(preview)-768:]
+		}
+		res = &ExecResult{
+			Stdout:     preview,
+			Result:     nil,
+			ArtifactID: artID,
+			Truncated:  true,
+			DurationMs: time.Since(start).Milliseconds(),
+		}
+	}
+	return res, nil
+}
+
+func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecRequest, stdout *bytes.Buffer) error {
+	// Capture console.log cleanly.
+	jsCtx.SetFunc("__pantheon_log", func(this *qjs.This) (*qjs.Value, error) {
+		args := this.Args()
+		parts := make([]string, 0, len(args))
+		for _, a := range args {
+			if a.IsObject() || a.IsArray() {
+				if s, err := a.JSONStringify(); err == nil {
+					parts = append(parts, s)
+					continue
+				}
+			}
+			parts = append(parts, a.String())
+		}
+		stdout.WriteString(strings.Join(parts, " ") + "\n")
+		return this.Context().NewUndefined(), nil
+	})
+
+	// Host bridge: mcp.call(server, tool, argsJSON)
+	jsCtx.SetFunc("__pantheon_mcp_call", func(this *qjs.This) (*qjs.Value, error) {
+		if e.MCP == nil {
+			return nil, fmt.Errorf("mcp client not configured")
+		}
+		args := this.Args()
+		if len(args) < 2 {
+			return nil, fmt.Errorf("mcp.call requires (server, tool, args?)")
+		}
+		server := args[0].String()
+		tool := args[1].String()
+		var callArgs map[string]any
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() {
+			raw, err := args[2].JSONStringify()
+			if err != nil {
+				return nil, fmt.Errorf("encode mcp args: %w", err)
+			}
+			if raw != "" && raw != "null" {
+				if err := json.Unmarshal([]byte(raw), &callArgs); err != nil {
+					return nil, fmt.Errorf("decode mcp args: %w", err)
+				}
+			}
+		}
+		res, err := e.MCP.CallTool(ctx, server, tool, callArgs)
+		if err != nil {
+			return nil, err
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return nil, err
+		}
+		return this.Context().ParseJSON(router.RedactSecrets(string(b))), nil
+	})
+
+	// Host bridge: llm.query(prompt, text, role)
+	jsCtx.SetFunc("__pantheon_llm_query", func(this *qjs.This) (*qjs.Value, error) {
+		if e.LLM == nil {
+			return nil, fmt.Errorf("llm caller not configured")
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("llm.query requires (prompt, text?, role?)")
+		}
+		prompt := args[0].String()
+		text := ""
+		role := "local-instant"
+		if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNull() {
+			text = args[1].String()
+		}
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() && args[2].String() != "" {
+			role = args[2].String()
+		}
+		out, err := e.LLM.Query(ctx, role, prompt, text)
+		if err != nil {
+			return nil, err
+		}
+		return this.Context().NewString(router.RedactSecrets(out)), nil
+	})
+
+	// Host bridge: llm.map(itemsJSON, prompt, role, concurrency)
+	jsCtx.SetFunc("__pantheon_llm_map", func(this *qjs.This) (*qjs.Value, error) {
+		if e.LLM == nil {
+			return nil, fmt.Errorf("llm caller not configured")
+		}
+		args := this.Args()
+		if len(args) < 2 {
+			return nil, fmt.Errorf("llm.map requires (items, prompt, opts?)")
+		}
+		itemsJSON, err := args[0].JSONStringify()
+		if err != nil {
+			return nil, fmt.Errorf("encode llm.map items: %w", err)
+		}
+		var items []any
+		if err := json.Unmarshal([]byte(itemsJSON), &items); err != nil {
+			return nil, fmt.Errorf("llm.map first argument must be an array: %w", err)
+		}
+		prompt := args[1].String()
+		role := "local-instant"
+		concurrency := 4
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() && args[2].String() != "" {
+			role = args[2].String()
+		}
+		if len(args) >= 4 && !args[3].IsUndefined() && !args[3].IsNull() {
+			if c := int(args[3].Int32()); c > 0 && c <= 16 {
+				concurrency = c
+			}
+		}
+
+		results := make([]string, len(items))
+		errs := make([]error, len(items))
+		sem := make(chan struct{}, concurrency)
+		var wg sync.WaitGroup
+		for i, item := range items {
+			wg.Add(1)
+			go func(idx int, val any) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				var text string
+				if s, ok := val.(string); ok {
+					text = s
+				} else {
+					b, _ := json.Marshal(val)
+					text = string(b)
+				}
+				out, qerr := e.LLM.Query(ctx, role, prompt, text)
+				if qerr != nil {
+					errs[idx] = qerr
+					results[idx] = "ERROR: " + qerr.Error()
+					return
+				}
+				results[idx] = router.RedactSecrets(out)
+			}(i, item)
+		}
+		wg.Wait()
+		for _, qerr := range errs {
+			if qerr != nil {
+				return nil, fmt.Errorf("llm.map failed: %w", qerr)
+			}
+		}
+		b, _ := json.Marshal(results)
+		return this.Context().ParseJSON(string(b)), nil
+	})
+
+	// Host bridge: artifacts.read(id, offset, limit)
+	jsCtx.SetFunc("__pantheon_artifact_read", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("artifact store not configured")
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("artifacts.read requires (id, offset?, limit?)")
+		}
+		id := args[0].String()
+		offset, limit := 0, 0
+		if len(args) >= 2 && !args[1].IsUndefined() {
+			offset = int(args[1].Int32())
+		}
+		if len(args) >= 3 && !args[2].IsUndefined() {
+			limit = int(args[2].Int32())
+		}
+		_, data, err := e.Brain.Store.ReadArtifact(ctx, id, offset, limit)
+		if err != nil {
+			return nil, err
+		}
+		return this.Context().NewString(router.RedactSecrets(string(data))), nil
+	})
+
+	// Host bridge: artifacts.write(content, mime)
+	jsCtx.SetFunc("__pantheon_artifact_write", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("artifact store not configured")
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("artifacts.write requires (content, mime?)")
+		}
+		content := router.RedactSecrets(args[0].String())
+		mime := "text/plain"
+		if len(args) >= 2 && !args[1].IsUndefined() && args[1].String() != "" {
+			mime = args[1].String()
+		}
+		art, err := e.Brain.Store.SaveArtifact(ctx, req.RunID, mime, []byte(content))
+		if err != nil {
+			return nil, err
+		}
+		return this.Context().NewString(art.ID), nil
+	})
+
+	// Host bridge: pantheon.readState(project)
+	jsCtx.SetFunc("__pantheon_read_state", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().ParseJSON(`{}`), nil
+		}
+		projectID := req.ProjectID
+		if len(this.Args()) >= 1 && !this.Args()[0].IsUndefined() && this.Args()[0].String() != "" {
+			projectID = this.Args()[0].String()
+		}
+		state := map[string]any{}
+		if projectID != "" {
+			if p, err := e.Brain.Store.GetProject(ctx, projectID); err == nil {
+				state["project"] = p
+			}
+			if tasks, err := e.Brain.Store.ListTasks(ctx, projectID, ""); err == nil {
+				state["tasks"] = tasks
+			}
+			if cc, err := e.Brain.Store.GetCompiledContext(ctx, "project:"+projectID); err == nil {
+				state["compiled_context"] = cc
+			}
+		} else {
+			if projects, err := e.Brain.Store.ListProjects(ctx); err == nil {
+				state["projects"] = projects
+			}
+			if inbox, err := e.Brain.Store.ListInboxTasks(ctx, false); err == nil {
+				state["inbox"] = inbox
+			}
+		}
+		b, _ := json.Marshal(state)
+		return this.Context().ParseJSON(string(b)), nil
+	})
+
+	// Host bridge: pantheon.proposeClaim(obj)
+	jsCtx.SetFunc("__pantheon_propose_claim", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("brain not configured")
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("proposeClaim requires a claim object")
+		}
+		raw, err := this.Args()[0].JSONStringify()
+		if err != nil {
+			return nil, err
+		}
+		var input struct {
+			Scope      string  `json:"scope"`
+			Layer      string  `json:"layer"`
+			Statement  string  `json:"statement"`
+			Confidence float64 `json:"confidence"`
+		}
+		if err := json.Unmarshal([]byte(raw), &input); err != nil {
+			return nil, err
+		}
+		scope := input.Scope
+		if scope == "" {
+			if req.ProjectID != "" {
+				scope = "project:" + req.ProjectID
+			} else {
+				scope = "global"
+			}
+		}
+		c := &brain.Claim{
+			Scope:      scope,
+			Layer:      brain.ClaimLayer(input.Layer),
+			Statement:  router.RedactSecrets(input.Statement),
+			Confidence: input.Confidence,
+		}
+		if err := e.Brain.Retain(ctx, c); err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(map[string]string{"id": c.ID})
+		return this.Context().ParseJSON(string(b)), nil
+	})
+
+	// Host bridge: pantheon.emitCard(obj)
+	jsCtx.SetFunc("__pantheon_emit_card", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("brain not configured")
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("emitCard requires a card object")
+		}
+		raw, err := this.Args()[0].JSONStringify()
+		if err != nil {
+			return nil, err
+		}
+		var input struct {
+			ProjectID string             `json:"project_id"`
+			Title     string             `json:"title"`
+			Summary   string             `json:"summary"`
+			Body      string             `json:"body"`
+			Options   []brain.CardOption `json:"options"`
+		}
+		if err := json.Unmarshal([]byte(raw), &input); err != nil {
+			return nil, err
+		}
+		projID := input.ProjectID
+		if projID == "" {
+			projID = req.ProjectID
+		}
+		if projID == "" {
+			projID = "global"
+			_ = e.Brain.Store.UpsertProject(ctx, &brain.Project{ID: "global", Name: "Global", Stage: brain.StageMaintaining})
+		}
+		t := &brain.Task{
+			ProjectID: projID,
+			Title:     router.RedactSecrets(input.Title),
+			Brief:     router.RedactSecrets(input.Summary),
+			Kind:      brain.TaskKindHumanGate,
+			Status:    brain.TaskStatusWaitingHuman,
+			Priority:  20,
+			Card: &brain.InboxCard{
+				Summary: router.RedactSecrets(input.Summary),
+				Body:    router.RedactSecrets(input.Body),
+				RunID:   req.RunID,
+				Options: input.Options,
+			},
+		}
+		if err := e.Brain.Store.CreateTask(ctx, t); err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(map[string]string{"id": t.ID})
+		return this.Context().ParseJSON(string(b)), nil
+	})
+
+	// Build JS global ergonomics: console, mcp proxy, llm, artifacts, pantheon, and approved recipes.
+	var recipeSetup strings.Builder
+	if e.Brain != nil {
+		if recipes, err := e.Brain.Store.ListRecipes(ctx, true); err == nil {
+			for _, r := range recipes {
+				recipeSetup.WriteString(fmt.Sprintf("recipes[%q] = function(args) { %s };\n", r.Name, r.CodeJS))
+			}
+		}
+	}
+
+	prelude := fmt.Sprintf(`
+globalThis.console = {
+  log: function(...args) { __pantheon_log(...args); },
+  info: function(...args) { __pantheon_log(...args); },
+  warn: function(...args) { __pantheon_log("[warn]", ...args); },
+  error: function(...args) { __pantheon_log("[error]", ...args); }
+};
+globalThis.mcp = new Proxy({
+  call: function(server, tool, args) {
+    return __pantheon_mcp_call(server, tool, args || {});
+  }
+}, {
+  get: function(target, serverProp) {
+    if (serverProp in target) return target[serverProp];
+    if (typeof serverProp !== "string") return undefined;
+    return new Proxy({}, {
+      get: function(_, toolProp) {
+        if (typeof toolProp !== "string") return undefined;
+        return function(args) {
+          return __pantheon_mcp_call(serverProp, toolProp, args || {});
+        };
+      }
+    });
+  }
+});
+globalThis.llm = {
+  query: function(prompt, text, role) {
+    return __pantheon_llm_query(prompt, text || "", role || "local-instant");
+  },
+  map: function(items, prompt, opts) {
+    opts = opts || {};
+    return __pantheon_llm_map(items, prompt, opts.role || "local-instant", opts.concurrency || 4);
+  }
+};
+globalThis.artifacts = {
+  read: function(id, offset, limit) {
+    return __pantheon_artifact_read(id, offset || 0, limit || 0);
+  },
+  write: function(content, mime) {
+    return __pantheon_artifact_write(String(content), mime || "text/plain");
+  }
+};
+globalThis.pantheon = {
+  readState: function(project) { return __pantheon_read_state(project || ""); },
+  proposeClaim: function(claim) { return __pantheon_propose_claim(claim); },
+  emitCard: function(card) { return __pantheon_emit_card(card); }
+};
+globalThis.recipes = {};
+%s
+`, recipeSetup.String())
+
+	if _, err := jsCtx.Eval("prelude.js", qjs.Code(prelude)); err != nil {
+		return fmt.Errorf("init isolate prelude: %w", err)
+	}
+	return nil
+}

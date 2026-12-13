@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build embedded PWA
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go tests
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - uses: azure/setup-helm@v4
+      - name: Lint Helm chart
+        run: helm lint charts/pantheon
+
+  publish:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push pantheon server multi-arch image
+        id: build_server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.ver.outputs.tag }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/pantheon:${{ steps.ver.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/pantheon:latest
+
+      - name: Build and push pantheon-worker multi-arch image
+        id: build_worker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.worker
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/pantheon-worker:${{ steps.ver.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/pantheon-worker:latest
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build pantheon CLI release binaries
+        run: |
+          mkdir -p dist
+          TAG="${{ steps.ver.outputs.tag }}"
+          for target in "darwin/arm64" "linux/amd64" "linux/arm64"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            OUT="dist/pantheon_${TAG}_${GOOS}_${GOARCH}"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath -ldflags="-s -w -X main.version=${TAG}" \
+              -o "$OUT" ./cmd/pantheon
+          done
+          (cd dist && sha256sum pantheon_* > checksums.txt)
+
+      - uses: azure/setup-helm@v4
+
+      - name: Package and push OCI Helm chart
+        id: chart
+        env:
+          HELM_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$HELM_REGISTRY_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package charts/pantheon \
+            --version "${{ steps.ver.outputs.version }}" \
+            --app-version "${{ steps.ver.outputs.tag }}"
+          PUSH_OUT=$(helm push "pantheon-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1)
+          echo "$PUSH_OUT"
+          CHART_DIGEST=$(echo "$PUSH_OUT" | awk '/Digest:/ {print $2}' | tail -n1)
+          echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          VERSION="${{ steps.ver.outputs.version }}"
+          NOTES=$(cat <<EOF
+          Release ${TAG} of Pantheon.
+
+          ## Artifacts
+          - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.build_server.outputs.digest }}\`
+          - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.build_worker.outputs.digest }}\`
+          - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ steps.chart.outputs.digest }}\`)
+          - CLI binaries: \`darwin/arm64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums.
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes "$NOTES"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes "$NOTES"
+          fi

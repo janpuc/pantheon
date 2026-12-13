@@ -1,0 +1,315 @@
+package router
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+// Role identifies a background capability routing class.
+type Role string
+
+const (
+	RoleLocalInstant        Role = "local-instant"
+	RoleBulkCompiler        Role = "bulk-compiler"
+	RoleBuilder             Role = "builder"
+	RoleAdversarialReviewer Role = "adversarial-reviewer"
+)
+
+// TrialWindow tracks a temporary model evaluation override for a project scope.
+type TrialWindow struct {
+	Scope     string    `json:"scope"`
+	Model     string    `json:"model"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Router manages same-model tank pooling, explicit foreground voice, and background role selection.
+type Router struct {
+	mu               sync.RWMutex
+	store            *brain.Store
+	foregroundModel  string
+	roleDefaults     map[Role][]string
+	trials           map[string]TrialWindow
+}
+
+// New creates a Tank Router backed by the Pantheon store.
+func New(store *brain.Store, defaultForeground string) *Router {
+	if defaultForeground == "" {
+		defaultForeground = "gemini/gemini-4-neon"
+	}
+	return &Router{
+		store:           store,
+		foregroundModel: defaultForeground,
+		roleDefaults: map[Role][]string{
+			RoleLocalInstant: {
+				"local/qwen3-1.7b",
+				"gemini/gemini-3.5-flash-lite",
+				"alibaba/qwen3.8-flash",
+			},
+			RoleBulkCompiler: {
+				"alibaba/deepseek-v4.1-flash",
+				"opencode-go/deepseek-v4.1-flash",
+				"minimax/MiniMax-M3.1-Flash",
+				"anthropic/claude-haiku-5-5",
+			},
+			RoleBuilder: {
+				"gemini/gemini-4-neon",
+				"anthropic/claude-sonnet-5-5",
+				"openai/gpt-6.2-sol",
+				"alibaba/deepseek-v4.1-flash",
+			},
+			RoleAdversarialReviewer: {
+				"anthropic/claude-sonnet-5-5",
+				"openai/gpt-6.2-sol",
+				"gemini/gemini-4-neon",
+			},
+		},
+		trials: make(map[string]TrialWindow),
+	}
+}
+
+// SeedDefaultTanks ensures default API tanks exist for configured models when the tank table is empty.
+func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, models []string) error {
+	existing, err := r.store.ListTanks(ctx)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 0 {
+		return nil
+	}
+	if len(models) == 0 {
+		models = []string{
+			"local/qwen3-1.7b",
+			"gemini/gemini-4-neon",
+			"gemini/gemini-4-hydrogen",
+			"gemini/gemini-3.5-flash-lite",
+			"anthropic/claude-sonnet-5-5",
+			"anthropic/claude-haiku-5-5",
+			"openai/gpt-6.2-sol",
+			"alibaba/deepseek-v4.1-flash",
+			"alibaba/qwen3.8-max",
+			"minimax/MiniMax-M3.1-Flash",
+			"opencode-go/deepseek-v4.1-flash",
+		}
+	}
+	for i, m := range models {
+		tier := "metered"
+		window := "unlimited"
+		switch {
+		case strings.HasPrefix(m, "local/"):
+			tier = "local"
+		case strings.HasPrefix(m, "alibaba/"), strings.HasPrefix(m, "minimax/"):
+			tier = "flat"
+			window = "monthly"
+		}
+		t := &brain.Tank{
+			ID:            "api-" + sanitizeID(m),
+			LogicalModel:  m,
+			EngineAdapter: "api",
+			Endpoint:      llmEndpoint,
+			CostTier:      tier,
+			WindowType:    window,
+			RemainingPct:  100.0,
+			Priority:      10 + i,
+			Enabled:       true,
+		}
+		if err := r.store.UpsertTank(ctx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ForegroundModel returns the currently pinned explicit foreground voice.
+func (r *Router) ForegroundModel() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.foregroundModel
+}
+
+// SetForegroundModel switches the explicit foreground voice (never done silently).
+func (r *Router) SetForegroundModel(model string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.foregroundModel = strings.TrimSpace(model)
+}
+
+// StartTrial registers a timed model evaluation trial on a scope.
+func (r *Router) StartTrial(scope, model string, days int) TrialWindow {
+	if days <= 0 {
+		days = 3
+	}
+	tw := TrialWindow{
+		Scope:     scope,
+		Model:     model,
+		ExpiresAt: time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour),
+	}
+	r.mu.Lock()
+	r.trials[scope] = tw
+	r.mu.Unlock()
+	return tw
+}
+
+// SelectTank pools tanks sharing the exact same logical_model and drains local -> expiring sub -> flat -> metered.
+func (r *Router) SelectTank(ctx context.Context, logicalModel string) (*brain.Tank, error) {
+	tanks, err := r.store.ListTanks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matching []brain.Tank
+	for _, t := range tanks {
+		if !t.Enabled || t.RemainingPct <= 0 {
+			continue
+		}
+		if t.LogicalModel == logicalModel {
+			matching = append(matching, t)
+		}
+	}
+	if len(matching) == 0 {
+		return nil, fmt.Errorf("no tank with remaining headroom for model %q", logicalModel)
+	}
+	sort.Slice(matching, func(i, j int) bool {
+		ri, rj := tierRank(matching[i].CostTier), tierRank(matching[j].CostTier)
+		if ri != rj {
+			return ri < rj
+		}
+		// Prefer expiring windows sooner.
+		if matching[i].ResetAt != nil && matching[j].ResetAt != nil && !matching[i].ResetAt.Equal(*matching[j].ResetAt) {
+			return matching[i].ResetAt.Before(*matching[j].ResetAt)
+		}
+		if matching[i].Priority != matching[j].Priority {
+			return matching[i].Priority < matching[j].Priority
+		}
+		return matching[i].RemainingPct > matching[j].RemainingPct
+	})
+	chosen := matching[0]
+	return &chosen, nil
+}
+
+// SelectForRole selects the best tank for a background capability role, respecting cross-family review when avoidFamily is set.
+func (r *Router) SelectForRole(ctx context.Context, role Role, scope string, avoidModel string) (*brain.Tank, error) {
+	// Check active trial override for builder role.
+	if role == RoleBuilder && scope != "" {
+		r.mu.RLock()
+		tw, ok := r.trials[scope]
+		r.mu.RUnlock()
+		if ok && time.Now().UTC().Before(tw.ExpiresAt) {
+			if t, err := r.SelectTank(ctx, tw.Model); err == nil {
+				return t, nil
+			}
+		}
+	}
+
+	candidates := r.roleDefaults[role]
+	avoidFam := modelFamily(avoidModel)
+	for _, m := range candidates {
+		if avoidFam != "" && modelFamily(m) == avoidFam {
+			continue
+		}
+		if t, err := r.SelectTank(ctx, m); err == nil {
+			return t, nil
+		}
+	}
+	// Fallback to any enabled tank with headroom.
+	tanks, err := r.store.ListTanks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tanks {
+		if t.Enabled && t.RemainingPct > 0 {
+			cp := t
+			return &cp, nil
+		}
+	}
+	return nil, fmt.Errorf("no enabled tanks available for role %q", role)
+}
+
+// StatusLine builds a compact human-readable model and tank headroom summary.
+func (r *Router) StatusLine(ctx context.Context) string {
+	tanks, err := r.store.ListTanks(ctx)
+	if err != nil || len(tanks) == 0 {
+		return fmt.Sprintf("%s [direct]", shortModelName(r.ForegroundModel()))
+	}
+	byModel := make(map[string][]brain.Tank)
+	var order []string
+	for _, t := range tanks {
+		if !t.Enabled {
+			continue
+		}
+		if _, seen := byModel[t.LogicalModel]; !seen {
+			order = append(order, t.LogicalModel)
+		}
+		byModel[t.LogicalModel] = append(byModel[t.LogicalModel], t)
+	}
+	fg := r.ForegroundModel()
+	var parts []string
+	addModel := func(m string) {
+		list, ok := byModel[m]
+		if !ok {
+			return
+		}
+		var sub []string
+		for _, t := range list {
+			sub = append(sub, fmt.Sprintf("%s %.0f%%", t.CostTier, t.RemainingPct))
+		}
+		parts = append(parts, fmt.Sprintf("%s [%s]", shortModelName(m), strings.Join(sub, " + ")))
+	}
+	addModel(fg)
+	for _, m := range order {
+		if m == fg || len(parts) >= 4 {
+			continue
+		}
+		addModel(m)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func tierRank(tier string) int {
+	switch tier {
+	case "local":
+		return 0
+	case "sub":
+		return 1
+	case "flat":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func modelFamily(m string) string {
+	m = strings.ToLower(m)
+	switch {
+	case strings.Contains(m, "gemini"):
+		return "gemini"
+	case strings.Contains(m, "claude"), strings.Contains(m, "anthropic"):
+		return "anthropic"
+	case strings.Contains(m, "gpt"), strings.Contains(m, "openai"):
+		return "openai"
+	case strings.Contains(m, "deepseek"):
+		return "deepseek"
+	case strings.Contains(m, "qwen"):
+		return "qwen"
+	case strings.Contains(m, "minimax"):
+		return "minimax"
+	default:
+		return ""
+	}
+}
+
+func shortModelName(m string) string {
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		return m[idx+1:]
+	}
+	return m
+}
+
+func sanitizeID(s string) string {
+	r := strings.NewReplacer("/", "-", ".", "-", ":", "-", " ", "-")
+	return strings.ToLower(r.Replace(s))
+}

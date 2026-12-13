@@ -1,0 +1,17 @@
+# Binaries and build outputs
+/pantheon
+/pantheond
+/bin/
+/dist/
+!web/dist/
+*.tgz
+
+# Node dependencies
+web/node_modules/
+
+# Local SQLite and runtime data
+*.db
+*.db-wal
+*.db-shm
+.env
+.secrets.env

@@ -1,0 +1,285 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/codemode"
+)
+
+// APIAdapter speaks OpenAI-compatible HTTP (such as agentgateway :8080/v1) with native 2-tool Code Mode loop.
+type APIAdapter struct {
+	BaseURL    string
+	APIKey     string
+	CodeMode   *codemode.Engine
+	HTTPClient *http.Client
+}
+
+// NewAPIAdapter creates an OpenAI-compatible engine adapter.
+func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
+	return &APIAdapter{
+		BaseURL:    strings.TrimRight(baseURL, "/"),
+		APIKey:     apiKey,
+		CodeMode:   cm,
+		HTTPClient: &http.Client{Timeout: 120 * time.Second},
+	}
+}
+
+func (a *APIAdapter) Name() string { return "api" }
+
+// Complete performs a single non-tool chat completion call (used by RLM llm.query / llm.map).
+func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userPrompt string) (string, error) {
+	if a.BaseURL == "" {
+		return "", fmt.Errorf("LLM gateway base URL is not configured")
+	}
+	msgs := []Message{}
+	if strings.TrimSpace(systemPrompt) != "" {
+		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
+	}
+	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
+	resp, err := a.chatCompletion(ctx, model, msgs, false)
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", fmt.Errorf("empty completion choices from model %s", model)
+	}
+	return resp.Choices[0].Message.Content, nil
+}
+
+// RunTurn runs the cache-stable 2-tool agent loop against the OpenAI-compatible gateway.
+func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
+	if a.BaseURL == "" {
+		return nil, fmt.Errorf("LLM gateway base URL is not configured")
+	}
+	maxSteps := req.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 8
+	}
+	msgs := AssembleMessages(req)
+	res := &TurnResult{
+		Engine: a.Name(),
+		Model:  req.Model,
+	}
+
+	for step := 1; step <= maxSteps; step++ {
+		res.Steps = step
+		comp, err := a.chatCompletion(ctx, req.Model, msgs, a.CodeMode != nil)
+		if err != nil {
+			return res, err
+		}
+		res.InputTokens += comp.Usage.PromptTokens
+		res.OutputTokens += comp.Usage.CompletionTokens
+		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
+
+		if len(comp.Choices) == 0 {
+			return res, fmt.Errorf("model %s returned zero choices", req.Model)
+		}
+		choice := comp.Choices[0].Message
+		msgs = append(msgs, choice)
+
+		if len(choice.ToolCalls) == 0 {
+			res.Text = choice.Content
+			if onEvent != nil && choice.Content != "" {
+				onEvent(StreamEvent{Type: "text_delta", Text: choice.Content})
+			}
+			return res, nil
+		}
+
+		for _, tc := range choice.ToolCalls {
+			if onEvent != nil {
+				onEvent(StreamEvent{
+					Type:       "tool_start",
+					ToolCallID: tc.ID,
+					ToolName:   tc.Function.Name,
+					ToolArgs:   tc.Function.Arguments,
+				})
+			}
+
+			out, isErr := a.dispatchTool(ctx, req, tc)
+			res.ToolTraces = append(res.ToolTraces, ToolTrace{
+				Name:      tc.Function.Name,
+				Arguments: json.RawMessage(tc.Function.Arguments),
+				Output:    out,
+				IsError:   isErr,
+			})
+			if onEvent != nil {
+				onEvent(StreamEvent{
+					Type:       "tool_result",
+					ToolCallID: tc.ID,
+					ToolName:   tc.Function.Name,
+					ToolResult: out,
+				})
+			}
+			msgs = append(msgs, Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       tc.Function.Name,
+				Content:    out,
+			})
+		}
+	}
+
+	// If maxSteps was reached after tool calls, ask for a final summary without tools.
+	comp, err := a.chatCompletion(ctx, req.Model, msgs, false)
+	if err == nil && len(comp.Choices) > 0 {
+		res.Text = comp.Choices[0].Message.Content
+		if onEvent != nil && res.Text != "" {
+			onEvent(StreamEvent{Type: "text_delta", Text: res.Text})
+		}
+	}
+	return res, nil
+}
+
+func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolCall) (string, bool) {
+	if a.CodeMode == nil {
+		return "code mode engine not configured", true
+	}
+	switch tc.Function.Name {
+	case "discover_apis":
+		var args struct {
+			Query      string   `json:"query"`
+			Namespaces []string `json:"namespaces"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return fmt.Sprintf("invalid discover_apis arguments: %v", err), true
+		}
+		dts, err := a.CodeMode.DiscoverAPIs(ctx, args.Query, args.Namespaces)
+		if err != nil {
+			return err.Error(), true
+		}
+		return dts, false
+
+	case "execute_code":
+		var args struct {
+			Code      string `json:"code"`
+			TimeoutMs int    `json:"timeout_ms"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			return fmt.Sprintf("invalid execute_code arguments: %v", err), true
+		}
+		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{
+			Code:      args.Code,
+			TimeoutMs: args.TimeoutMs,
+			ProjectID: req.ProjectID,
+			RunID:     req.RunID,
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.Marshal(out)
+		return string(b), false
+
+	default:
+		return fmt.Sprintf("unknown tool %q: only discover_apis and execute_code exist", tc.Function.Name), true
+	}
+}
+
+type chatCompletionResp struct {
+	Choices []struct {
+		Message Message `json:"message"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+}
+
+func codeModeToolsSchema() []map[string]any {
+	return []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "discover_apis",
+				"description": "Search connected MCP tool catalogs and crystallized recipes. Returns compact TypeScript .d.ts signatures.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{
+							"type":        "string",
+							"description": "Natural language search query for tools or recipes",
+						},
+						"namespaces": map[string]any{
+							"type":        "array",
+							"items":       map[string]any{"type": "string"},
+							"description": "Optional MCP server names such as flux, kubectl, prometheus, victoria-logs, kubesearch",
+						},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "execute_code",
+				"description": "Execute JavaScript or TypeScript inside an isolated QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"code": map[string]any{
+							"type":        "string",
+							"description": "JavaScript or TypeScript source code to run. Return a value or use console.log.",
+						},
+						"timeout_ms": map[string]any{
+							"type":        "integer",
+							"description": "Execution timeout in milliseconds (default 30000)",
+						},
+					},
+					"required": []string{"code"},
+				},
+			},
+		},
+	}
+}
+
+func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
+	payload := map[string]any{
+		"model":    model,
+		"messages": msgs,
+	}
+	if includeTools {
+		payload["tools"] = codeModeToolsSchema()
+		payload["tool_choice"] = "auto"
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := a.BaseURL + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	}
+	resp, err := a.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("llm request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out chatCompletionResp
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode llm response: %w", err)
+	}
+	return &out, nil
+}

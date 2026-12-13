@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/auth"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/protocol"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/workflow"
+	"github.com/janpuc/pantheon/web"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+var version = "v0.1.0"
+
+// roleLLMCaller bridges Code Mode llm.query / llm.map calls to the Tank Router + APIAdapter.
+type roleLLMCaller struct {
+	router *router.Router
+	api    *engine.APIAdapter
+}
+
+func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (string, error) {
+	var rt router.Role
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "bulk", "bulk-compiler":
+		rt = router.RoleBulkCompiler
+	case "smart", "builder":
+		rt = router.RoleBuilder
+	default:
+		rt = router.RoleLocalInstant
+	}
+	model := r.router.ForegroundModel()
+	if tank, err := r.router.SelectForRole(ctx, rt, "", ""); err == nil {
+		model = tank.LogicalModel
+	}
+	userMsg := prompt
+	if strings.TrimSpace(text) != "" {
+		userMsg = prompt + "\n\nInput:\n" + text
+	}
+	return r.api.Complete(ctx, model, "Respond concisely and accurately based strictly on the provided input.", userMsg)
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	listenAddr := envOr("PANTHEON_LISTEN_ADDR", ":8080")
+	restateListenAddr := envOr("PANTHEON_RESTATE_LISTEN_ADDR", ":9080")
+	dbDriver := brain.Driver(envOr("PANTHEON_DB_DRIVER", "sqlite"))
+	dbDSN := envOr("PANTHEON_DB_DSN", "/data/pantheon.db")
+	artifactDir := envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts")
+	embedURL := os.Getenv("PANTHEON_EMBED_URL")
+	rerankURL := os.Getenv("PANTHEON_RERANK_URL")
+
+	llmURL := envOr("PANTHEON_LLM_URL", "")
+	mcpBaseURL := envOr("PANTHEON_MCP_BASE_URL", "")
+	gatewayKey := os.Getenv("PANTHEON_GATEWAY_API_KEY")
+	mcpRoutesRaw := envOr("PANTHEON_MCP_ROUTES", "flux,kubectl,kubesearch,prometheus,victoria-logs,home-assistant")
+	foregroundModel := envOr("PANTHEON_DEFAULT_MODEL", "gemini/gemini-4-neon")
+
+	restateIngress := os.Getenv("PANTHEON_RESTATE_INGRESS_URL")
+	restateAdmin := os.Getenv("PANTHEON_RESTATE_ADMIN_URL")
+	restateSelf := envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080")
+
+	workerDriver := envOr("PANTHEON_WORKER_DRIVER", "k8s-job")
+	workerNS := envOr("PANTHEON_WORKER_NAMESPACE", envOr("POD_NAMESPACE", "default"))
+	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
+	openshellAddr := os.Getenv("PANTHEON_OPENSHELL_ADDR")
+	openshellToken := os.Getenv("PANTHEON_OPENSHELL_TOKEN")
+
+	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, artifactDir)
+	if err != nil {
+		logger.Error("failed to open brain store", "driver", dbDriver, "err", err)
+		os.Exit(1)
+	}
+	defer store.Close()
+
+	brainEngine := brain.NewEngine(store, embedURL, rerankURL)
+	tankRouter := router.New(store, foregroundModel)
+	if err := tankRouter.SeedDefaultTanks(ctx, llmURL, splitCSV(os.Getenv("PANTHEON_MODELS"))); err != nil {
+		logger.Warn("failed to seed default tanks", "err", err)
+	}
+
+	var mcpClient codemode.MCPClient
+	if mcpBaseURL != "" {
+		gwMCP := codemode.NewGatewayMCPClient(mcpBaseURL, gatewayKey, splitCSV(mcpRoutesRaw))
+		mcpClient = gwMCP
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := gwMCP.RefreshCatalog(rctx); err != nil {
+				logger.Warn("initial MCP catalog refresh had errors", "err", err)
+			} else {
+				logger.Info("MCP catalog refreshed", "servers", gwMCP.Servers())
+			}
+		}()
+	}
+
+	apiAdapter := engine.NewAPIAdapter(llmURL, gatewayKey, nil)
+	cmEngine := codemode.NewEngine(brainEngine, mcpClient, &roleLLMCaller{
+		router: tankRouter,
+		api:    apiAdapter,
+	})
+	apiAdapter.CodeMode = cmEngine
+
+	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
+	acpArgs := strings.Fields(os.Getenv("PANTHEON_ACP_ARGS"))
+	piBin := envOr("PANTHEON_PI_BIN", "pi")
+	engines := engine.NewRegistry(
+		apiAdapter,
+		engine.NewACPAdapter(acpCmd, acpArgs...),
+		engine.NewPiRPCAdapter(piBin),
+	)
+
+	var workerRT runtime.WorkerRuntime
+	switch workerDriver {
+	case "openshell":
+		osRT, err := runtime.NewOpenShellRuntime(openshellAddr, openshellToken, workerNS, workerImage)
+		if err != nil {
+			logger.Warn("openshell driver init failed, falling back to local runtime", "err", err)
+			workerRT = &runtime.LocalRuntime{}
+		} else {
+			workerRT = osRT
+		}
+	case "k8s-job":
+		kRT, err := runtime.NewK8sJobRuntime(workerNS, workerImage)
+		if err != nil {
+			logger.Warn("k8s-job driver init failed (not in cluster?), falling back to local runtime", "err", err)
+			workerRT = &runtime.LocalRuntime{}
+		} else {
+			workerRT = kRT
+		}
+	default:
+		workerRT = &runtime.LocalRuntime{}
+	}
+
+	broker := protocol.NewBroker()
+	wfManager := workflow.NewManager(workflow.Manager{
+		Brain:          brainEngine,
+		Router:         tankRouter,
+		LLM:            apiAdapter,
+		Runtime:        workerRT,
+		RestateIngress: restateIngress,
+		RestateAdmin:   restateAdmin,
+		SelfEndpoint:   restateSelf,
+		Namespace:      workerNS,
+		WorkerImage:    workerImage,
+		Publish:        broker.Publish,
+		Logger:         logger,
+	})
+
+	authenticator, err := auth.New(ctx, auth.Config{
+		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),
+		BearerToken:  os.Getenv("PANTHEON_AUTH_TOKEN"),
+		IssuerURL:    os.Getenv("PANTHEON_OIDC_ISSUER"),
+		ClientID:     os.Getenv("PANTHEON_OIDC_CLIENT_ID"),
+		ClientSecret: os.Getenv("PANTHEON_OIDC_CLIENT_SECRET"),
+		RedirectURL:  os.Getenv("PANTHEON_OIDC_REDIRECT_URL"),
+		SessionKey:   os.Getenv("PANTHEON_SESSION_KEY"),
+	})
+	if err != nil {
+		logger.Error("failed to initialize auth", "err", err)
+		os.Exit(1)
+	}
+
+	webAssets, err := web.Assets()
+	if err != nil {
+		logger.Warn("embedded web assets unavailable", "err", err)
+	}
+
+	srv := &protocol.Server{
+		Brain:       brainEngine,
+		Router:      tankRouter,
+		CodeMode:    cmEngine,
+		Engines:     engines,
+		Workflows:   wfManager,
+		Auth:        authenticator,
+		Broker:      broker,
+		Metrics:     protocol.NewMetrics(prometheus.DefaultRegisterer),
+		WebFS:       webAssets,
+		InternalMCP: envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
+		Version:     version,
+		Logger:      logger,
+	}
+
+	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
+	restateSrv := wfManager.BuildRestateServer()
+	go func() {
+		logger.Info("starting restate endpoint", "addr", restateListenAddr)
+		if err := restateSrv.Start(ctx, restateListenAddr); err != nil && ctx.Err() == nil {
+			logger.Error("restate server stopped", "err", err)
+		}
+	}()
+	if restateAdmin != "" {
+		go wfManager.RegisterWithRestate(ctx)
+	}
+
+	httpSrv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shCtx)
+	}()
+
+	logger.Info("pantheond listening",
+		"addr", listenAddr,
+		"version", version,
+		"db_driver", dbDriver,
+		"worker_driver", workerRT.Driver(),
+		"auth_mode", authenticator.Mode(),
+		"restate_enabled", wfManager.RestateEnabled(),
+	)
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		fmt.Fprintf(os.Stderr, "pantheond error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build embedded PWA
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and test Go packages
+        run: |
+          go vet ./...
+          go test -race ./...
+          CGO_ENABLED=0 go build ./cmd/pantheond
+          CGO_ENABLED=0 go build ./cmd/pantheon
+
+      - uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart
+        run: |
+          helm lint charts/pantheon
+          helm template pantheon charts/pantheon > /dev/null

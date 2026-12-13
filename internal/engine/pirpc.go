@@ -1,0 +1,160 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+)
+
+// PiRPCAdapter drives official `pi --mode rpc --no-builtin-tools --no-session`
+// wired to Pantheon's internal pantheon-codemode MCP server.
+type PiRPCAdapter struct {
+	Binary string
+	Args   []string
+}
+
+// NewPiRPCAdapter creates an adapter launching pi in headless RPC mode with built-in tools disabled.
+func NewPiRPCAdapter(binary string, extraArgs ...string) *PiRPCAdapter {
+	if binary == "" {
+		binary = "pi"
+	}
+	args := append([]string{"--mode", "rpc", "--no-builtin-tools", "--no-session"}, extraArgs...)
+	return &PiRPCAdapter{
+		Binary: binary,
+		Args:   args,
+	}
+}
+
+func (p *PiRPCAdapter) Name() string { return "pi-rpc" }
+
+// RunTurn sends a prompt over pi's JSON-lines RPC protocol and collects streamed text and tool traces.
+func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
+	args := make([]string, len(p.Args))
+	copy(args, p.Args)
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	if req.MCPServerURL != "" {
+		args = append(args, "--mcp-url", req.MCPServerURL)
+	}
+
+	cmd := exec.CommandContext(ctx, p.Binary, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("pi-rpc stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("pi-rpc stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start pi-rpc %q: %w", p.Binary, err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	promptText := req.UserPrompt
+	if strings.TrimSpace(req.CompiledPacket) != "" {
+		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
+	}
+	rpcReq := map[string]any{
+		"type":           "prompt",
+		"message":        promptText,
+		"mcp_server_url": req.MCPServerURL,
+	}
+	line, err := json.Marshal(rpcReq)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := stdin.Write(append(line, '\n')); err != nil {
+		return nil, fmt.Errorf("write pi-rpc prompt: %w", err)
+	}
+
+	var (
+		text   strings.Builder
+		traces []ToolTrace
+	)
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		raw := strings.TrimSpace(scanner.Text())
+		if raw == "" {
+			continue
+		}
+		var ev struct {
+			Type       string          `json:"type"`
+			Delta      string          `json:"delta"`
+			Text       string          `json:"text"`
+			ToolCallID string          `json:"tool_call_id"`
+			ToolName   string          `json:"tool_name"`
+			Args       json.RawMessage `json:"args"`
+			Result     string          `json:"result"`
+			IsError    bool            `json:"is_error"`
+			Error      string          `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			continue
+		}
+		switch ev.Type {
+		case "message_update", "text_delta":
+			chunk := ev.Delta
+			if chunk == "" {
+				chunk = ev.Text
+			}
+			text.WriteString(chunk)
+			if onEvent != nil && chunk != "" {
+				onEvent(StreamEvent{Type: "text_delta", Text: chunk})
+			}
+		case "tool_execution_start":
+			if onEvent != nil {
+				onEvent(StreamEvent{
+					Type:       "tool_start",
+					ToolCallID: ev.ToolCallID,
+					ToolName:   ev.ToolName,
+					ToolArgs:   string(ev.Args),
+				})
+			}
+		case "tool_execution_end":
+			traces = append(traces, ToolTrace{
+				Name:      ev.ToolName,
+				Arguments: ev.Args,
+				Output:    ev.Result,
+				IsError:   ev.IsError,
+			})
+			if onEvent != nil {
+				onEvent(StreamEvent{
+					Type:       "tool_result",
+					ToolCallID: ev.ToolCallID,
+					ToolName:   ev.ToolName,
+					ToolResult: ev.Result,
+				})
+			}
+		case "error":
+			return nil, fmt.Errorf("pi-rpc error: %s", ev.Error)
+		case "agent_end":
+			return &TurnResult{
+				Engine:     p.Name(),
+				Model:      req.Model,
+				Text:       text.String(),
+				ToolTraces: traces,
+				Steps:      1 + len(traces),
+			}, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read pi-rpc stdout: %w", err)
+	}
+	return &TurnResult{
+		Engine:     p.Name(),
+		Model:      req.Model,
+		Text:       text.String(),
+		ToolTraces: traces,
+		Steps:      1 + len(traces),
+	}, nil
+}

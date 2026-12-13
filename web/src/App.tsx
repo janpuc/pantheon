@@ -1,0 +1,935 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  ArrowUp,
+  CheckCircle2,
+  ChevronRight,
+  Cpu,
+  FolderKanban,
+  GitBranch,
+  Inbox as InboxIcon,
+  Layers,
+  MessageSquare,
+  Moon,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Terminal,
+  X,
+  XCircle,
+} from "lucide-react";
+import {
+  apiFetch,
+  AuthInfo,
+  getSavedToken,
+  Project,
+  ProjectDetail,
+  RunItem,
+  setSavedToken,
+  StatusResponse,
+  StreamEventRecord,
+  TaskItem,
+  ToolTrace,
+} from "./api";
+
+type View = "inbox" | "stream" | "projects";
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  model?: string;
+  project_id?: string;
+  fork?: boolean;
+  tool_traces?: ToolTrace[];
+}
+
+export default function App() {
+  const [dark, setDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem("pantheon_theme");
+    if (saved) return saved === "dark";
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  });
+
+  const [view, setView] = useState<View>(() => (window.innerWidth < 768 ? "inbox" : "inbox"));
+  const [auth, setAuth] = useState<AuthInfo | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+  const [authError, setAuthError] = useState("");
+
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [inbox, setInbox] = useState<TaskItem[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [mountedProject, setMountedProject] = useState<string>("");
+  const [forkMode, setForkMode] = useState(false);
+  const [composer, setComposer] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
+
+  const [selectedProject, setSelectedProject] = useState<ProjectDetail | null>(null);
+  const [sparkModalOpen, setSparkModalOpen] = useState(false);
+  const [sparkTitle, setSparkTitle] = useState("");
+  const [sparkIdea, setSparkIdea] = useState("");
+  const [sparkAutoBuild, setSparkAutoBuild] = useState(false);
+  const [busyId, setBusyId] = useState<string>("");
+
+  const streamEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.setItem("pantheon_theme", dark ? "dark" : "light");
+  }, [dark]);
+
+  const loadAuth = useCallback(async () => {
+    try {
+      const info = await apiFetch<AuthInfo>("/api/v1/auth/me");
+      setAuth(info);
+    } catch {
+      setAuth({ mode: "token", authenticated: false, login_url: "/api/v1/auth/oidc/login" });
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [st, inb, projs, evs] = await Promise.all([
+        apiFetch<StatusResponse>("/api/v1/status"),
+        apiFetch<{ cards: TaskItem[] }>("/api/v1/inbox"),
+        apiFetch<{ projects: Project[] }>("/api/v1/projects"),
+        apiFetch<{ events: StreamEventRecord[] }>(
+          `/api/v1/stream/events${mountedProject ? `?project_id=${encodeURIComponent(mountedProject)}` : ""}`
+        ),
+      ]);
+      setStatus(st);
+      setInbox(inb.cards || []);
+      setProjects(projs.projects || []);
+      const mapped: ChatMessage[] = (evs.events || [])
+        .filter((e) => e.kind === "user_msg" || e.kind === "assistant_msg")
+        .map((e) => ({
+          id: e.id,
+          role: e.kind === "user_msg" ? "user" : "assistant",
+          text: e.payload?.text || "",
+          model: e.payload?.model,
+          project_id: e.project_id,
+          tool_traces: e.payload?.tool_traces,
+        }));
+      setMessages(mapped);
+    } catch (err) {
+      console.error("refresh error:", err);
+    }
+  }, [mountedProject]);
+
+  useEffect(() => {
+    void loadAuth();
+  }, [loadAuth]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    void refreshAll();
+  }, [auth?.authenticated, refreshAll]);
+
+  // Connect to AG-UI SSE live stream.
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const tok = getSavedToken();
+    const url = tok ? `/api/v1/agui/stream?token=${encodeURIComponent(tok)}` : "/api/v1/agui/stream";
+    const es = new EventSource(url);
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    const onRefresh = () => {
+      void refreshAll();
+    };
+    es.addEventListener("INBOX_UPDATED", onRefresh);
+    es.addEventListener("RUN_FINISHED", onRefresh);
+    es.addEventListener("RUN_STARTED", onRefresh);
+    es.addEventListener("STATE_DELTA", onRefresh);
+    return () => {
+      es.close();
+      setSseConnected(false);
+    };
+  }, [auth?.authenticated, refreshAll]);
+
+  useEffect(() => {
+    streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, view]);
+
+  const handleTokenSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setSavedToken(tokenInput.trim());
+    try {
+      const info = await apiFetch<AuthInfo>("/api/v1/auth/me");
+      if (info.authenticated) {
+        setAuth(info);
+      } else {
+        setSavedToken("");
+        setAuthError("Token rejected by server.");
+      }
+    } catch {
+      setSavedToken("");
+      setAuthError("Unable to validate token.");
+    }
+  };
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = composer.trim();
+    if (!text || sending) return;
+    setComposer("");
+    const isFork = forkMode || text.startsWith("? ");
+    const cleanText = text.startsWith("? ") ? text.slice(2).trim() : text;
+    const tempId = `tmp-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: tempId, role: "user", text: cleanText, project_id: mountedProject, fork: isFork },
+    ]);
+    setSending(true);
+    try {
+      const res = await apiFetch<{ text: string; model: string; tool_traces?: ToolTrace[] }>("/api/v1/stream/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: mountedProject,
+          message: cleanText,
+          fork: isFork,
+        }),
+      });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `rep-${Date.now()}`,
+          role: "assistant",
+          text: res.text,
+          model: res.model,
+          project_id: mountedProject,
+          fork: isFork,
+          tool_traces: res.tool_traces,
+        },
+      ]);
+      if (isFork) setForkMode(false);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "assistant",
+          text: `Error: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ]);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleDecide = async (taskId: string, choice: string) => {
+    setBusyId(taskId);
+    try {
+      await apiFetch(`/api/v1/inbox/${taskId}/decide`, {
+        method: "POST",
+        body: JSON.stringify({ choice }),
+      });
+      await refreshAll();
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleCreateSpark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sparkIdea.trim()) return;
+    setBusyId("spark");
+    try {
+      await apiFetch("/api/v1/sparks", {
+        method: "POST",
+        body: JSON.stringify({
+          title: sparkTitle.trim(),
+          idea: sparkIdea.trim(),
+          auto_build: sparkAutoBuild,
+        }),
+      });
+      setSparkTitle("");
+      setSparkIdea("");
+      setSparkAutoBuild(false);
+      setSparkModalOpen(false);
+      setView("inbox");
+      await refreshAll();
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const handleSelectModel = async (model: string) => {
+    await apiFetch("/api/v1/tanks/select", {
+      method: "POST",
+      body: JSON.stringify({ model }),
+    });
+    await refreshAll();
+  };
+
+  const openProjectDetail = async (id: string) => {
+    const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`);
+    setSelectedProject(detail);
+  };
+
+  const stageGroups = useMemo(() => {
+    const waitingProjectIds = new Set(inbox.map((c) => c.project_id));
+    return {
+      active: projects.filter((p) => ["shaping", "building", "shipping"].includes(p.stage)),
+      waiting: projects.filter((p) => waitingProjectIds.has(p.id)),
+      autopilot: projects.filter((p) => p.stage === "maintaining"),
+      parked: projects.filter((p) => ["spark", "parked", "archived"].includes(p.stage)),
+    };
+  }, [projects, inbox]);
+
+  const distinctModels = useMemo(() => {
+    const set = new Set<string>();
+    if (status?.foreground_model) set.add(status.foreground_model);
+    for (const t of status?.tanks || []) {
+      if (t.enabled) set.add(t.logical_model);
+    }
+    return Array.from(set);
+  }, [status]);
+
+  // --- Sign-In Gate ---
+  if (auth && !auth.authenticated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-stone-50 dark:bg-[#0d0f12]">
+        <div className="w-full max-w-sm rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#13161b] p-7 shadow-sm">
+          <div className="flex items-center gap-3 mb-6">
+            <img src="/icon.svg" alt="Pantheon" className="w-9 h-9 rounded-lg" />
+            <div>
+              <h1 className="text-base font-semibold tracking-tight">Pantheon</h1>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Kubernetes AI operating system</p>
+            </div>
+          </div>
+
+          {auth.mode === "oidc" && (
+            <a
+              href={auth.login_url}
+              className="w-full mb-4 flex items-center justify-center gap-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-medium py-2.5 px-4 hover:opacity-90 transition"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              Continue with SSO
+            </a>
+          )}
+
+          <form onSubmit={handleTokenSignIn} className="space-y-3">
+            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              {auth.mode === "oidc" ? "Or sign in with operator bearer token" : "Operator bearer token"}
+            </label>
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="Paste token"
+              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            />
+            {authError && <p className="text-xs text-red-500">{authError}</p>}
+            <button
+              type="submit"
+              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 py-2 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+            >
+              Sign in with token
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: View; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-4 h-4" />, badge: inbox.length },
+    { id: "stream", label: "Stream", icon: <MessageSquare className="w-4 h-4" /> },
+    { id: "projects", label: "Projects", icon: <FolderKanban className="w-4 h-4" />, badge: projects.length },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-stone-50 dark:bg-[#0d0f12] text-zinc-900 dark:text-zinc-100">
+      {/* Desktop Left Rail */}
+      <aside className="hidden md:flex md:w-56 md:flex-col border-r border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318] p-3.5 justify-between">
+        <div>
+          <div className="flex items-center justify-between px-2 py-1.5 mb-4">
+            <div className="flex items-center gap-2.5">
+              <img src="/icon.svg" alt="Pantheon" className="w-6 h-6 rounded-md" />
+              <span className="text-sm font-semibold tracking-tight">Pantheon</span>
+            </div>
+            <span
+              title={sseConnected ? "AG-UI SSE live" : "Reconnecting"}
+              className={`w-2 h-2 rounded-full ${sseConnected ? "bg-emerald-500" : "bg-amber-400"}`}
+            />
+          </div>
+
+          <button
+            onClick={() => setSparkModalOpen(true)}
+            className="w-full mb-4 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium py-2 px-3 hover:opacity-90 transition cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            New Spark
+          </button>
+
+          <nav className="space-y-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => setView(item.id)}
+                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition cursor-pointer ${
+                  view === item.id
+                    ? "bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-white"
+                    : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {item.icon}
+                  {item.label}
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <div className="space-y-2 pt-3 border-t border-zinc-200/80 dark:border-zinc-800/80">
+          <div className="px-2 text-[11px] text-zinc-500 dark:text-zinc-400 space-y-1">
+            <div className="flex items-center gap-1.5 font-mono truncate">
+              <Cpu className="w-3 h-3 shrink-0" />
+              <span className="truncate">{status?.foreground_model || "loading"}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>{status?.restate_enabled ? "Restate durable" : "Local mode"}</span>
+              <span>{status?.version || "v0.1.0"}</span>
+            </div>
+          </div>
+          <div className="flex items-center justify-between px-1">
+            <button
+              onClick={() => setDrawerRunsOpen(true)}
+              className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Workers ({status?.active_runs || 0})
+            </button>
+            <button
+              onClick={() => setDark((d) => !d)}
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              aria-label="Toggle theme"
+            >
+              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-h-screen md:min-h-0 md:h-screen overflow-hidden">
+        {/* Top Bar */}
+        <header className="h-13 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318]/90 backdrop-blur px-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-sm font-semibold capitalize">{view}</h2>
+            {view === "stream" && (
+              <select
+                value={mountedProject}
+                onChange={(e) => setMountedProject(e.target.value)}
+                className="text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-900 px-2 py-1 text-zinc-700 dark:text-zinc-200"
+              >
+                <option value="">global stream</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    /in {p.id}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {distinctModels.length > 0 && (
+              <select
+                value={status?.foreground_model || ""}
+                onChange={(e) => void handleSelectModel(e.target.value)}
+                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-52 truncate"
+                title={status?.status_line}
+              >
+                {distinctModels.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              onClick={() => void refreshAll()}
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              title="Refresh"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setDark((d) => !d)}
+              className="md:hidden p-1.5 rounded-md text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+
+        {/* View Container */}
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
+          {/* VIEW 1: INBOX */}
+          {view === "inbox" && (
+            <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-lg font-semibold tracking-tight">Unblock Queue</h1>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Verified build cards, sparks, and human gates waiting for a single decision.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSparkModalOpen(true)}
+                  className="md:hidden inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium px-3 py-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Spark
+                </button>
+              </div>
+
+              {inbox.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center">
+                  <CheckCircle2 className="w-8 h-8 mx-auto mb-3 text-emerald-500/80" />
+                  <p className="text-sm font-medium">Inbox zero</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                    No blocked decisions. Capture a spark or mount a project in Stream.
+                  </p>
+                </div>
+              ) : (
+                inbox.map((item) => (
+                  <article
+                    key={item.id}
+                    className="rounded-xl border border-zinc-200/80 dark:border-zinc-800/90 bg-white dark:bg-[#13161b] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                            {item.project_id}
+                          </span>
+                          <span className="text-[11px] uppercase tracking-wider text-zinc-400">
+                            {item.kind.replace("_", " ")}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-semibold">{item.title}</h3>
+                      </div>
+                      <span className="text-[11px] text-zinc-400 font-mono shrink-0">
+                        {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                    </div>
+
+                    {item.card?.summary && (
+                      <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">{item.card.summary}</p>
+                    )}
+
+                    {item.card?.body && (
+                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-52 overflow-y-auto">
+                        {item.card.body}
+                      </pre>
+                    )}
+
+                    {item.card?.sensors && item.card.sensors.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {item.card.sensors.map((s) => (
+                          <span
+                            key={s.name}
+                            className={`inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-full border ${
+                              s.passed
+                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+                            }`}
+                          >
+                            {s.passed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                            {s.name} ({s.duration_ms}ms)
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {item.card?.options && item.card.options.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {item.card.options.map((opt) => (
+                          <button
+                            key={opt.key}
+                            disabled={busyId === item.id}
+                            onClick={() => void handleDecide(item.id, opt.key)}
+                            className={`text-xs font-medium px-3.5 py-1.5 rounded-lg transition cursor-pointer disabled:opacity-50 ${
+                              opt.style === "primary"
+                                ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:opacity-90"
+                                : opt.style === "danger"
+                                ? "border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10"
+                                : "border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* VIEW 2: STREAM */}
+          {view === "stream" && (
+            <div className="max-w-3xl mx-auto h-full flex flex-col px-4 sm:px-6 pt-4">
+              <div className="flex-1 space-y-4 pb-6">
+                {messages.length === 0 && (
+                  <div className="py-16 text-center space-y-2">
+                    <Terminal className="w-7 h-7 mx-auto text-zinc-400" />
+                    <p className="text-sm font-medium">
+                      {mountedProject ? `Mounted /in ${mountedProject}` : "Unified Pantheon Stream"}
+                    </p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
+                      Shared live with your Rex CLI. Ask across cluster MCP tools, run Code Mode scripts, or toggle ?
+                      for a disposable 1-turn side-fork.
+                    </p>
+                  </div>
+                )}
+
+                {messages.map((m) => (
+                  <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+                    <div
+                      className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        m.role === "user"
+                          ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                          : "bg-white dark:bg-[#13161b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
+                      }`}
+                    >
+                      {m.fork && (
+                        <div className="text-[10px] font-mono uppercase tracking-wider opacity-70 mb-1">
+                          ? disposable side-fork
+                        </div>
+                      )}
+                      <div className="whitespace-pre-wrap">{m.text}</div>
+                      {m.tool_traces && m.tool_traces.length > 0 && (
+                        <details className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
+                          <summary className="text-[11px] font-mono text-zinc-500 cursor-pointer select-none">
+                            {m.tool_traces.length} Code Mode tool call{m.tool_traces.length > 1 ? "s" : ""}
+                          </summary>
+                          <div className="mt-2 space-y-1.5">
+                            {m.tool_traces.map((tr, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto"
+                              >
+                                <div className="font-semibold text-zinc-800 dark:text-zinc-200">{tr.name}</div>
+                                <div className="truncate">{tr.output.slice(0, 220)}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                    {m.model && m.role === "assistant" && (
+                      <span className="text-[10px] font-mono text-zinc-400 mt-1 px-1">{m.model}</span>
+                    )}
+                  </div>
+                ))}
+                {sending && (
+                  <div className="text-xs font-mono text-zinc-400 animate-pulse px-2">Running turn...</div>
+                )}
+                <div ref={streamEndRef} />
+              </div>
+
+              <form
+                onSubmit={handleSendChat}
+                className="sticky bottom-16 md:bottom-4 bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setForkMode((f) => !f)}
+                  title="Toggle 1-turn disposable side-fork (?)"
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition cursor-pointer ${
+                    forkMode
+                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                      : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  ?
+                </button>
+                <input
+                  value={composer}
+                  onChange={(e) => setComposer(e.target.value)}
+                  placeholder={
+                    forkMode
+                      ? "Ask a disposable side question (does not pollute thread)..."
+                      : mountedProject
+                      ? `Message /in ${mountedProject}...`
+                      : "Ask Pantheon across cluster MCPs or projects..."
+                  }
+                  className="flex-1 bg-transparent text-sm px-1 py-1.5 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !composer.trim()}
+                  className="p-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* VIEW 3: PROJECTS */}
+          {view === "projects" && (
+            <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-lg font-semibold tracking-tight">Projects</h1>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Calm stage board backed by compiled state packets and task dependency graphs.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSparkModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium px-3 py-2 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> New Spark
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                {(
+                  [
+                    { title: "Active", items: stageGroups.active, dot: "bg-blue-500" },
+                    { title: "Waiting on You", items: stageGroups.waiting, dot: "bg-amber-500" },
+                    { title: "Autopilot", items: stageGroups.autopilot, dot: "bg-emerald-500" },
+                    { title: "Sparks & Parked", items: stageGroups.parked, dot: "bg-zinc-400" },
+                  ] as const
+                ).map((col) => (
+                  <section
+                    key={col.title}
+                    className="rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white/60 dark:bg-[#111318] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between px-1">
+                      <span className="flex items-center gap-2 text-xs font-semibold">
+                        <span className={`w-2 h-2 rounded-full ${col.dot}`} />
+                        {col.title}
+                      </span>
+                      <span className="text-[11px] font-mono text-zinc-400">{col.items.length}</span>
+                    </div>
+
+                    {col.items.length === 0 ? (
+                      <p className="text-xs text-zinc-400 px-1 py-4">Empty</p>
+                    ) : (
+                      col.items.map((p) => (
+                        <button
+                          key={p.id}
+                          onClick={() => void openProjectDetail(p.id)}
+                          className="w-full text-left rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#151921] p-3 hover:border-zinc-400 dark:hover:border-zinc-600 transition cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-medium truncate">{p.name}</span>
+                            <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          </div>
+                          <div className="flex items-center gap-2 mt-1.5 text-[11px] font-mono text-zinc-500">
+                            <span>{p.stage}</span>
+                            <span>{p.id}</span>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </section>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
+
+        {/* Mobile Bottom Tab Bar */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111318]/95 backdrop-blur flex justify-around py-2 z-20">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setView(item.id)}
+              className={`flex flex-col items-center gap-0.5 px-4 py-1 text-[11px] font-medium ${
+                view === item.id ? "text-zinc-950 dark:text-white" : "text-zinc-500 dark:text-zinc-400"
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {/* Spark Modal */}
+      {sparkModalOpen && (
+        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-blue-500" /> Capture Spark
+              </h3>
+              <button onClick={() => setSparkModalOpen(false)} className="p-1 text-zinc-400 hover:text-zinc-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateSpark} className="space-y-3">
+              <input
+                value={sparkTitle}
+                onChange={(e) => setSparkTitle(e.target.value)}
+                placeholder="Short project name (e.g. todo-demo)"
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+              />
+              <textarea
+                rows={4}
+                required
+                value={sparkIdea}
+                onChange={(e) => setSparkIdea(e.target.value)}
+                placeholder="Describe the idea, constraints, and what verified done looks like..."
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+              />
+              <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={sparkAutoBuild}
+                  onChange={(e) => setSparkAutoBuild(e.target.checked)}
+                />
+                Dispatch isolated worker MVP build immediately
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSparkModalOpen(false)}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyId === "spark"}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                >
+                  {busyId === "spark" ? "Capturing..." : "Create Spark"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Project Inspector Drawer */}
+      {selectedProject && (
+        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-lg bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold">{selectedProject.project.name}</h3>
+                <p className="text-xs font-mono text-zinc-500">
+                  {selectedProject.project.id} / {selectedProject.project.stage}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setMountedProject(selectedProject.project.id);
+                    setSelectedProject(null);
+                    setView("stream");
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 cursor-pointer"
+                >
+                  <Play className="w-3 h-3" /> Open in Stream
+                </button>
+                <button onClick={() => setSelectedProject(null)} className="p-1 text-zinc-400">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {selectedProject.compiled_context && (
+              <section className="space-y-1.5">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" /> Compiled Context Packet (v{selectedProject.compiled_context.version},{" "}
+                  {selectedProject.compiled_context.token_count} tok)
+                </h4>
+                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-3 max-h-48 overflow-y-auto">
+                  {selectedProject.compiled_context.packet_markdown}
+                </pre>
+              </section>
+            )}
+
+            <section className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                <GitBranch className="w-3.5 h-3.5" /> Tasks ({selectedProject.tasks?.length || 0})
+              </h4>
+              {(selectedProject.tasks || []).map((t) => (
+                <div
+                  key={t.id}
+                  className="rounded-lg border border-zinc-200/80 dark:border-zinc-800 p-2.5 flex items-center justify-between text-xs"
+                >
+                  <span className="truncate font-medium">{t.title}</span>
+                  <span className="font-mono text-zinc-500">{t.status}</span>
+                </div>
+              ))}
+            </section>
+
+            <section className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Active Claims ({selectedProject.claims?.length || 0})
+              </h4>
+              {(selectedProject.claims || []).map((c) => (
+                <div key={c.id} className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2.5 text-xs space-y-0.5">
+                  <span className="font-mono text-[10px] text-blue-500">{c.layer}</span>
+                  <p className="text-zinc-700 dark:text-zinc-300">{c.statement}</p>
+                </div>
+              ))}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* Background Workers Drawer */}
+      {drawerRunsOpen && (
+        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-md bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Recent Durable Worker Runs</h3>
+              <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {(status?.recent_runs || []).map((run: RunItem) => (
+              <div
+                key={run.id}
+                className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-semibold">{run.project_id}</span>
+                  <span
+                    className={`font-mono px-2 py-0.5 rounded-full text-[10px] ${
+                      run.status === "succeeded"
+                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                        : run.status === "running"
+                        ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+                        : "bg-red-500/15 text-red-600 dark:text-red-400"
+                    }`}
+                  >
+                    {run.status}
+                  </span>
+                </div>
+                <div className="font-mono text-[11px] text-zinc-500">
+                  {run.worker_driver} / {run.model} / steps={run.steps}
+                </div>
+                {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,182 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"sync"
+
+	acp "github.com/coder/acp-go-sdk"
+)
+
+// ACPAdapter drives official unmodified ACP CLIs (such as agy acp, claude, codex)
+// via coder/acp-go-sdk and attaches Pantheon's internal pantheon-codemode MCP server.
+type ACPAdapter struct {
+	Command string
+	Args    []string
+}
+
+// NewACPAdapter creates an ACP engine adapter for the given CLI command.
+func NewACPAdapter(command string, args ...string) *ACPAdapter {
+	return &ACPAdapter{
+		Command: command,
+		Args:    args,
+	}
+}
+
+func (a *ACPAdapter) Name() string { return "acp" }
+
+type acpTurnClient struct {
+	mu      sync.Mutex
+	text    strings.Builder
+	traces  []ToolTrace
+	onEvent func(StreamEvent)
+}
+
+func (c *acpTurnClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+	return nil
+}
+
+func (c *acpTurnClient) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, nil
+}
+
+func (c *acpTurnClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	return acp.ReadTextFileResponse{}, fmt.Errorf("direct host file read disabled: use pantheon-codemode MCP")
+}
+
+func (c *acpTurnClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	return acp.WriteTextFileResponse{}, fmt.Errorf("direct host file write disabled: use pantheon-codemode MCP")
+}
+
+func (c *acpTurnClient) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{}, nil
+}
+
+func (c *acpTurnClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, fmt.Errorf("direct host terminal disabled: use worker sandbox")
+}
+
+func (c *acpTurnClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, nil
+}
+
+func (c *acpTurnClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, nil
+}
+
+func (c *acpTurnClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, nil
+}
+
+func (c *acpTurnClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, nil
+}
+
+func (c *acpTurnClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	u := params.Update
+	if u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil {
+		txt := u.AgentMessageChunk.Content.Text.Text
+		c.text.WriteString(txt)
+		if c.onEvent != nil {
+			c.onEvent(StreamEvent{Type: "text_delta", Text: txt})
+		}
+	}
+	if u.ToolCall != nil {
+		c.traces = append(c.traces, ToolTrace{
+			Name: u.ToolCall.Title,
+		})
+		if c.onEvent != nil {
+			c.onEvent(StreamEvent{
+				Type:       "tool_start",
+				ToolCallID: string(u.ToolCall.ToolCallId),
+				ToolName:   u.ToolCall.Title,
+			})
+		}
+	}
+	return nil
+}
+
+// RunTurn spawns the official ACP CLI over stdio, attaches pantheon-codemode MCP, and runs one prompt turn.
+func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
+	if strings.TrimSpace(a.Command) == "" {
+		return nil, fmt.Errorf("acp adapter command is not configured")
+	}
+	cmd := exec.CommandContext(ctx, a.Command, a.Args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("acp stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start acp command %q: %w", a.Command, err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+
+	client := &acpTurnClient{onEvent: onEvent}
+	conn := acp.NewClientSideConnection(client, stdin, stdout)
+
+	if _, err := conn.Initialize(ctx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+	}); err != nil {
+		return nil, fmt.Errorf("acp initialize: %w", err)
+	}
+
+	var mcpServers []acp.McpServer
+	if req.MCPServerURL != "" {
+		mcpServers = append(mcpServers, acp.McpServer{
+			Http: &acp.McpServerHttpInline{
+				Name:    "pantheon-codemode",
+				Type:    "http",
+				Url:     req.MCPServerURL,
+				Headers: []acp.HttpHeader{},
+			},
+		})
+	}
+
+	cwd := req.WorkDir
+	if cwd == "" {
+		cwd = "/tmp"
+	}
+	sess, err := conn.NewSession(ctx, acp.NewSessionRequest{
+		Cwd:        cwd,
+		McpServers: mcpServers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("acp new session: %w", err)
+	}
+
+	promptText := req.UserPrompt
+	if strings.TrimSpace(req.CompiledPacket) != "" {
+		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
+	}
+
+	if _, err := conn.Prompt(ctx, acp.PromptRequest{
+		SessionId: sess.SessionId,
+		Prompt: []acp.ContentBlock{
+			acp.TextBlock(promptText),
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("acp prompt: %w", err)
+	}
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return &TurnResult{
+		Engine:     a.Name(),
+		Model:      req.Model,
+		Text:       client.text.String(),
+		ToolTraces: client.traces,
+		Steps:      1,
+	}, nil
+}

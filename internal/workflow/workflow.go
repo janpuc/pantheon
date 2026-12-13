@@ -1,0 +1,874 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
+	restate "github.com/restatedev/sdk-go"
+	"github.com/restatedev/sdk-go/ingress"
+	restateserver "github.com/restatedev/sdk-go/server"
+)
+
+// RunInput starts a durable worker build/verification run.
+type RunInput struct {
+	RunID       string             `json:"run_id"`
+	ProjectID   string             `json:"project_id"`
+	TaskID      string             `json:"task_id,omitempty"`
+	Title       string             `json:"title,omitempty"`
+	Brief       string             `json:"brief"`
+	Model       string             `json:"model,omitempty"`
+	Sensors     []brain.SensorSpec `json:"sensors,omitempty"`
+	Budget      brain.RunBudget    `json:"budget,omitempty"`
+}
+
+// RunStatus reports durable progress from Restate workflow state.
+type RunStatus struct {
+	RunID      string            `json:"run_id"`
+	ProjectID  string            `json:"project_id"`
+	Status     string            `json:"status"`
+	Steps      int               `json:"steps"`
+	ArtifactID string            `json:"artifact_id,omitempty"`
+	Verdict    *brain.RunVerdict `json:"verdict,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+}
+
+// StageInput transitions a project through ProjectObject.
+type StageInput struct {
+	Stage         brain.ProjectStage `json:"stage"`
+	WakeCondition string             `json:"wake_condition,omitempty"`
+}
+
+// HumanGateInput creates a durable human decision gate waiting at 0 MB RAM.
+type HumanGateInput struct {
+	TaskID    string             `json:"task_id"`
+	ProjectID string             `json:"project_id"`
+	Title     string             `json:"title"`
+	Summary   string             `json:"summary"`
+	Body      string             `json:"body,omitempty"`
+	Options   []brain.CardOption `json:"options"`
+}
+
+// HumanDecision resolves a waiting HumanGateWorkflow.
+type HumanDecision struct {
+	Choice string `json:"choice"`
+	Notes  string `json:"notes,omitempty"`
+}
+
+// SparkInput kicks off the Spark-to-Prototype pipeline.
+type SparkInput struct {
+	ProjectID string `json:"project_id"`
+	Title     string `json:"title"`
+	Idea      string `json:"idea"`
+	AutoBuild bool   `json:"auto_build,omitempty"`
+}
+
+// EventPublisher notifies connected AG-UI SSE clients when runs or inbox cards change.
+type EventPublisher func(eventType string, payload map[string]any)
+
+// Manager owns Restate durable service bindings, ingress invocation, and fallback execution.
+type Manager struct {
+	Brain          *brain.Engine
+	Router         *router.Router
+	LLM            *engine.APIAdapter
+	Runtime        runtime.WorkerRuntime
+	RestateIngress string // e.g. http://pantheon-restate:8080
+	RestateAdmin   string // e.g. http://pantheon-restate:9070
+	SelfEndpoint   string // e.g. http://pantheon:9080
+	Namespace      string
+	WorkerImage    string
+	Publish        EventPublisher
+	Logger         *slog.Logger
+
+	ingressClient *ingress.Client
+}
+
+// NewManager configures Restate durable workflows and ingress client.
+func NewManager(m Manager) *Manager {
+	if m.Logger == nil {
+		m.Logger = slog.Default()
+	}
+	if m.RestateIngress != "" {
+		m.ingressClient = ingress.NewClient(strings.TrimRight(m.RestateIngress, "/"))
+	}
+	return &m
+}
+
+// RestateEnabled returns true when an external or bundled Restate runtime is configured.
+func (m *Manager) RestateEnabled() bool {
+	return m.ingressClient != nil
+}
+
+// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow,
+// HumanGateWorkflow, and MomentumScheduler bound.
+func (m *Manager) BuildRestateServer() *restateserver.Restate {
+	srv := restateserver.NewRestate()
+
+	// 1. ProjectObject Virtual Object (single-writer per project_id).
+	projectObj := restate.NewObject("ProjectObject").
+		Handler("TransitionStage", restate.NewObjectHandler(func(ctx restate.ObjectContext, in StageInput) (*brain.Project, error) {
+			projectID := restate.Key(ctx)
+			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Project, error) {
+				if err := m.Brain.Store.UpdateProjectStage(rctx, projectID, in.Stage, in.WakeCondition); err != nil {
+					return nil, err
+				}
+				return m.Brain.Store.GetProject(rctx, projectID)
+			})
+		})).
+		Handler("CompileContext", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (*brain.CompiledContext, error) {
+			projectID := restate.Key(ctx)
+			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.CompiledContext, error) {
+				return m.Brain.Reflect(rctx, projectID)
+			})
+		})).
+		Handler("Touch", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (restate.Void, error) {
+			projectID := restate.Key(ctx)
+			_, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
+				return restate.Void{}, m.Brain.Store.TouchProject(rctx, projectID)
+			})
+			return restate.Void{}, err
+		}))
+
+	// 2. RunWorkflow (durable journaled worker sandbox execution + verification sensors).
+	runWf := restate.NewWorkflow("RunWorkflow").
+		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
+			runID := restate.Key(ctx)
+			if in.RunID == "" {
+				in.RunID = runID
+			}
+			restate.Set(ctx, "status", RunStatus{
+				RunID:     in.RunID,
+				ProjectID: in.ProjectID,
+				Status:    "running",
+				UpdatedAt: time.Now().UTC(),
+			})
+
+			verdict, err := m.executeDurableRun(ctx, in)
+			finalStatus := "succeeded"
+			if err != nil || (verdict != nil && !verdict.Success) {
+				finalStatus = "failed"
+			}
+			restate.Set(ctx, "status", RunStatus{
+				RunID:      in.RunID,
+				ProjectID:  in.ProjectID,
+				Status:     finalStatus,
+				Verdict:    verdict,
+				UpdatedAt:  time.Now().UTC(),
+			})
+			return verdict, err
+		})).
+		Handler("Status", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, _ restate.Void) (RunStatus, error) {
+			return restate.Get[RunStatus](ctx, "status")
+		}))
+
+	// 3. HumanGateWorkflow (0-RAM durable Awakeable/Promise waiting for human decision).
+	gateWf := restate.NewWorkflow("HumanGateWorkflow").
+		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in HumanGateInput) (HumanDecision, error) {
+			gateID := restate.Key(ctx)
+			if in.TaskID == "" {
+				in.TaskID = gateID
+			}
+			_, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
+				t := &brain.Task{
+					ID:                 in.TaskID,
+					ProjectID:          in.ProjectID,
+					Title:              in.Title,
+					Brief:              in.Summary,
+					Kind:               brain.TaskKindHumanGate,
+					Status:             brain.TaskStatusWaitingHuman,
+					Priority:           10,
+					RestateAwakeableID: gateID,
+					Card: &brain.InboxCard{
+						Summary: in.Summary,
+						Body:    in.Body,
+						Options: in.Options,
+					},
+				}
+				return restate.Void{}, m.Brain.Store.CreateTask(rctx, t)
+			})
+			if err != nil {
+				return HumanDecision{}, err
+			}
+			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "project_id": in.ProjectID})
+
+			// Suspend at 0 MB RAM until Resolve() is invoked by PWA or CLI.
+			decision, err := restate.Promise[HumanDecision](ctx, "decision").Result()
+			if err != nil {
+				return HumanDecision{}, err
+			}
+			_, _ = restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
+				if t, gerr := m.Brain.Store.GetTask(rctx, in.TaskID); gerr == nil {
+					t.Status = brain.TaskStatusDone
+					if t.Card != nil {
+						t.Card.ChosenOption = decision.Choice
+						t.Card.DecisionNotes = decision.Notes
+					}
+					_ = m.Brain.Store.UpdateTask(rctx, t)
+				}
+				return restate.Void{}, nil
+			})
+			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "resolved": true, "choice": decision.Choice})
+			return decision, nil
+		})).
+		Handler("Resolve", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, dec HumanDecision) (restate.Void, error) {
+			return restate.Void{}, restate.Promise[HumanDecision](ctx, "decision").Resolve(dec)
+		}))
+
+	// 4. MomentumScheduler (Spark spike + 7-Day Decay Guard).
+	momentum := restate.NewService("MomentumScheduler").
+		Handler("ProcessSpark", restate.NewServiceHandler(func(ctx restate.Context, in SparkInput) (*brain.Task, error) {
+			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) {
+				return m.runSparkSpike(rctx, in)
+			})
+		})).
+		Handler("DecayCheck", restate.NewServiceHandler(func(ctx restate.Context, _ restate.Void) (int, error) {
+			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) {
+				return m.checkProjectDecay(rctx)
+			})
+		}))
+
+	return srv.Bind(projectObj).Bind(runWf).Bind(gateWf).Bind(momentum)
+}
+
+// RegisterWithRestate registers this pantheond endpoint with Restate Admin API (with retry).
+func (m *Manager) RegisterWithRestate(ctx context.Context) {
+	if m.RestateAdmin == "" || m.SelfEndpoint == "" {
+		return
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	url := strings.TrimRight(m.RestateAdmin, "/") + "/deployments"
+	payload, _ := json.Marshal(map[string]any{
+		"uri":   m.SelfEndpoint,
+		"force": true,
+	})
+
+	for attempt := 1; attempt <= 30; attempt++ {
+		if ctx.Err() != nil {
+			return
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				m.Logger.Info("registered pantheon services with restate", "uri", m.SelfEndpoint, "status", resp.StatusCode)
+				return
+			}
+			m.Logger.Warn("restate deployment registration returned non-2xx", "attempt", attempt, "status", resp.StatusCode, "body", string(body))
+		} else {
+			m.Logger.Warn("waiting for restate admin API", "attempt", attempt, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+// StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
+func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
+	if in.RunID == "" {
+		in.RunID = brain.NewID()
+	}
+	if in.Budget.MaxSteps <= 0 {
+		in.Budget = brain.DefaultRunBudget()
+	}
+	if in.Model == "" {
+		if t, err := m.Router.SelectForRole(ctx, router.RoleBuilder, in.ProjectID, ""); err == nil {
+			in.Model = t.LogicalModel
+		} else {
+			in.Model = m.Router.ForegroundModel()
+		}
+	}
+
+	driver := "inline"
+	if m.Runtime != nil {
+		driver = m.Runtime.Driver()
+	}
+
+	// Ensure project exists.
+	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
+		_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{
+			ID:    in.ProjectID,
+			Name:  in.ProjectID,
+			Stage: brain.StageBuilding,
+		})
+	} else {
+		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageBuilding, "")
+	}
+
+	run := &brain.Run{
+		ID:           in.RunID,
+		TaskID:       in.TaskID,
+		ProjectID:    in.ProjectID,
+		Engine:       "api",
+		Model:        in.Model,
+		WorkerDriver: driver,
+		Status:       "queued",
+		Budget:       in.Budget,
+		StartedAt:    time.Now().UTC(),
+	}
+	if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
+		return nil, err
+	}
+
+	if m.ingressClient != nil {
+		resp, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", in.RunID, "Run").Send(ctx, in)
+		if err != nil {
+			m.Logger.Warn("restate RunWorkflow send failed, falling back to async execution", "err", err)
+		} else {
+			run.RestateInvocationID = resp.Id()
+			run.Status = "running"
+			_ = m.Brain.Store.UpsertRun(ctx, run)
+			m.emit("RUN_STARTED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "restate_id": run.RestateInvocationID})
+			return run, nil
+		}
+	}
+
+	// Fallback if Restate is disabled or unreachable.
+	run.Status = "running"
+	_ = m.Brain.Store.UpsertRun(ctx, run)
+	go func() {
+		_, _ = m.executeRunSteps(context.Background(), in, nil)
+	}()
+	return run, nil
+}
+
+// TransitionProjectStage invokes ProjectObject.TransitionStage via Restate when enabled.
+func (m *Manager) TransitionProjectStage(ctx context.Context, projectID string, stage brain.ProjectStage, wake string) (*brain.Project, error) {
+	if m.ingressClient != nil {
+		proj, err := ingress.Object[StageInput, *brain.Project](m.ingressClient, "ProjectObject", projectID, "TransitionStage").Request(ctx, StageInput{
+			Stage:         stage,
+			WakeCondition: wake,
+		})
+		if err == nil {
+			return proj, nil
+		}
+		m.Logger.Warn("restate ProjectObject fallback", "err", err)
+	}
+	if err := m.Brain.Store.UpdateProjectStage(ctx, projectID, stage, wake); err != nil {
+		return nil, err
+	}
+	return m.Brain.Store.GetProject(ctx, projectID)
+}
+
+// CompileProjectContext invokes ProjectObject.CompileContext via Restate when enabled.
+func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (*brain.CompiledContext, error) {
+	if m.ingressClient != nil {
+		cc, err := ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
+		if err == nil {
+			return cc, nil
+		}
+		m.Logger.Warn("restate CompileContext fallback", "err", err)
+	}
+	return m.Brain.Reflect(ctx, projectID)
+}
+
+// SubmitSpark invokes MomentumScheduler.ProcessSpark via Restate when enabled.
+func (m *Manager) SubmitSpark(ctx context.Context, in SparkInput) (*brain.Task, error) {
+	if m.ingressClient != nil {
+		task, err := ingress.Service[SparkInput, *brain.Task](m.ingressClient, "MomentumScheduler", "ProcessSpark").Request(ctx, in)
+		if err == nil {
+			return task, nil
+		}
+		m.Logger.Warn("restate ProcessSpark fallback", "err", err)
+	}
+	return m.runSparkSpike(ctx, in)
+}
+
+// ResolveHumanGate resolves a waiting decision card (via Restate Promise if bound, plus direct DB update).
+func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes string) (*brain.Task, error) {
+	task, err := m.Brain.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if m.ingressClient != nil && task.RestateAwakeableID != "" {
+		_, _ = ingress.Workflow[HumanDecision, restate.Void](m.ingressClient, "HumanGateWorkflow", task.RestateAwakeableID, "Resolve").Request(ctx, HumanDecision{
+			Choice: choice,
+			Notes:  notes,
+		})
+	}
+	task.Status = brain.TaskStatusDone
+	if task.Card != nil {
+		task.Card.ChosenOption = choice
+		task.Card.DecisionNotes = notes
+	}
+	if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
+		return nil, err
+	}
+	payload, _ := json.Marshal(map[string]any{"task_id": task.ID, "choice": choice, "notes": notes})
+	_ = m.Brain.Store.AppendEvent(ctx, &brain.Event{
+		SessionID: "default",
+		ProjectID: task.ProjectID,
+		Kind:      brain.EventCardDecision,
+		Payload:   payload,
+	})
+	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "choice": choice, "resolved": true})
+	return task, nil
+}
+
+// executeDurableRun wraps each worker phase inside restate.Run so restarts replay completed steps cleanly.
+func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
+	return m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
+			return fn(rctx)
+		}, restate.WithName(name))
+	})
+}
+
+type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
+
+type generatedBundle struct {
+	Summary string            `json:"summary"`
+	Files   map[string]string `json:"files"`
+	Sensors []brain.SensorSpec `json:"sensors,omitempty"`
+}
+
+func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
+	runStep := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		if step != nil {
+			return step(name, fn)
+		}
+		return fn(ctx)
+	}
+
+	// Step 1: Provision isolated worker sandbox.
+	handleBytes, err := runStep("create_sandbox", func(sctx context.Context) ([]byte, error) {
+		if m.Runtime == nil {
+			return nil, fmt.Errorf("worker runtime is not configured")
+		}
+		h, err := m.Runtime.Create(sctx, runtime.SandboxSpec{
+			RunID:      in.RunID,
+			ProjectID:  in.ProjectID,
+			Namespace:  m.Namespace,
+			Image:      m.WorkerImage,
+			MaxWallSec: int64(in.Budget.MaxWallSec),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(h)
+	})
+	if err != nil {
+		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
+		m.finalizeRun(ctx, in, 1, verdict)
+		return verdict, nil
+	}
+	var handle runtime.SandboxHandle
+	_ = json.Unmarshal(handleBytes, &handle)
+
+	defer func() {
+		_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
+			return nil, m.Runtime.Destroy(sctx, handle)
+		})
+	}()
+
+	sensors := in.Sensors
+	if len(sensors) == 0 {
+		sensors = []brain.SensorSpec{
+			{Name: "go-test", Command: []string{"go", "test", "-v", "./..."}, Workdir: handle.WorkDir, Timeout: 120},
+		}
+	}
+
+	maxIter := in.Budget.MaxSteps
+	if maxIter <= 0 || maxIter > 4 {
+		maxIter = 3
+	}
+	breaker := runtime.NewLoopBreaker(in.Budget.MaxStrikes)
+
+	var (
+		lastError   string
+		lastBundle  generatedBundle
+		lastVerdict []brain.SensorVerdict
+		allPassed   bool
+		loopBroken  bool
+		stepsUsed   int
+	)
+
+	for iter := 1; iter <= maxIter; iter++ {
+		stepsUsed = iter
+
+		// Step 2.N: Generate or refine project files via LLM.
+		bundleBytes, berr := runStep(fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) ([]byte, error) {
+			b, err := m.generateProjectFiles(sctx, in, lastError)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(b)
+		})
+		if berr != nil {
+			lastError = berr.Error()
+			if tripped, _ := breaker.Record(lastError, ""); tripped {
+				loopBroken = true
+				break
+			}
+			continue
+		}
+		_ = json.Unmarshal(bundleBytes, &lastBundle)
+		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
+			sensors = lastBundle.Sensors
+		}
+
+		// Step 3.N: Materialize files inside sandbox and execute deterministic verification sensors.
+		sensorBytes, serr := runStep(fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) ([]byte, error) {
+			for relPath, content := range lastBundle.Files {
+				clean := filepath.Clean(relPath)
+				if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+					continue
+				}
+				fullPath := filepath.Join(handle.WorkDir, clean)
+				dir := filepath.Dir(fullPath)
+				b64 := base64.StdEncoding.EncodeToString([]byte(content))
+				cmd := []string{"sh", "-c", fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", dir, b64, fullPath)}
+				if res, eerr := m.Runtime.Exec(sctx, handle, cmd, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second}); eerr != nil {
+					return nil, fmt.Errorf("write %s failed: %s %s", relPath, res.Stdout, res.Stderr)
+				}
+			}
+			// Run go mod tidy if go.mod exists and go.sum is absent.
+			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
+				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
+			}
+			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, sensors)
+			return json.Marshal(struct {
+				OK       bool                  `json:"ok"`
+				Verdicts []brain.SensorVerdict `json:"verdicts"`
+			}{OK: ok, Verdicts: verdicts})
+		})
+		if serr != nil {
+			lastError = serr.Error()
+			if tripped, _ := breaker.Record(lastError, ""); tripped {
+				loopBroken = true
+				break
+			}
+			continue
+		}
+		var sr struct {
+			OK       bool                  `json:"ok"`
+			Verdicts []brain.SensorVerdict `json:"verdicts"`
+		}
+		_ = json.Unmarshal(sensorBytes, &sr)
+		lastVerdict = sr.Verdicts
+		if sr.OK {
+			allPassed = true
+			break
+		}
+		var errParts []string
+		for _, v := range sr.Verdicts {
+			if !v.Passed {
+				errParts = append(errParts, fmt.Sprintf("%s (exit %d): %s", v.Name, v.ExitCode, v.Output))
+			}
+		}
+		lastError = strings.Join(errParts, "\n")
+		if tripped, _ := breaker.Record(lastError, strings.Join(mapKeys(lastBundle.Files), ",")); tripped {
+			loopBroken = true
+			break
+		}
+	}
+
+	// Step 4: Persist verified artifact bundle and emit Inbox Artifact Card.
+	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
+		var artID string
+		if len(lastBundle.Files) > 0 {
+			bundleDump, _ := json.MarshalIndent(map[string]any{
+				"run_id":     in.RunID,
+				"project_id": in.ProjectID,
+				"summary":    lastBundle.Summary,
+				"files":      lastBundle.Files,
+				"sensors":    lastVerdict,
+			}, "", "  ")
+			if art, aerr := m.Brain.Store.SaveArtifact(sctx, in.RunID, "application/json", bundleDump); aerr == nil {
+				artID = art.ID
+			}
+		}
+
+		summary := lastBundle.Summary
+		if summary == "" {
+			if allPassed {
+				summary = fmt.Sprintf("Verified worker build for %s (%d files)", in.ProjectID, len(lastBundle.Files))
+			} else {
+				summary = fmt.Sprintf("Worker build failed verification for %s", in.ProjectID)
+			}
+		}
+
+		verdict := &brain.RunVerdict{
+			Success:      allPassed,
+			Summary:      summary,
+			ArtifactID:   artID,
+			FilesCreated: mapKeys(lastBundle.Files),
+			Sensors:      lastVerdict,
+			LoopBroken:   loopBroken,
+			Error:        lastError,
+		}
+		m.finalizeRun(sctx, in, stepsUsed, verdict)
+		return json.Marshal(verdict)
+	})
+
+	var finalVerdict brain.RunVerdict
+	_ = json.Unmarshal(verdictBytes, &finalVerdict)
+	return &finalVerdict, nil
+}
+
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdict *brain.RunVerdict) {
+	now := time.Now().UTC()
+	status := "succeeded"
+	if !verdict.Success {
+		status = "failed"
+	}
+	if run, err := m.Brain.Store.GetRun(ctx, in.RunID); err == nil {
+		run.Status = status
+		run.Steps = steps
+		run.Verdict = verdict
+		run.FinishedAt = &now
+		_ = m.Brain.Store.UpsertRun(ctx, run)
+	}
+
+	// Emit Artifact Card or Blocker Card to Inbox.
+	title := in.Title
+	if title == "" {
+		if verdict.Success {
+			title = fmt.Sprintf("Verified build ready: %s", in.ProjectID)
+		} else {
+			title = fmt.Sprintf("Build blocked: %s", in.ProjectID)
+		}
+	}
+	options := []brain.CardOption{
+		{Key: "approve", Label: "Approve & Ship", Style: "primary"},
+		{Key: "iterate", Label: "Request Changes", Style: "secondary"},
+		{Key: "park", Label: "Park Project", Style: "secondary"},
+	}
+	if !verdict.Success {
+		options = []brain.CardOption{
+			{Key: "retry", Label: "Retry Run", Style: "primary"},
+			{Key: "park", Label: "Park", Style: "secondary"},
+		}
+	}
+	cardTask := &brain.Task{
+		ProjectID: in.ProjectID,
+		Title:     title,
+		Brief:     verdict.Summary,
+		Kind:      brain.TaskKindHumanGate,
+		Status:    brain.TaskStatusWaitingHuman,
+		Priority:  15,
+		Card: &brain.InboxCard{
+			Summary:     verdict.Summary,
+			Body:        fmt.Sprintf("Files: %s\nArtifact: %s", strings.Join(verdict.FilesCreated, ", "), verdict.ArtifactID),
+			RunID:       in.RunID,
+			ArtifactID:  verdict.ArtifactID,
+			DiffSummary: fmt.Sprintf("%d files created in isolated %s sandbox", len(verdict.FilesCreated), m.Runtime.Driver()),
+			Sensors:     verdict.Sensors,
+			Options:     options,
+		},
+	}
+	_ = m.Brain.Store.CreateTask(ctx, cardTask)
+	if verdict.Success {
+		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
+		_ = m.Brain.Retain(ctx, &brain.Claim{
+			Scope:      "project:" + in.ProjectID,
+			Layer:      brain.LayerExperience,
+			Statement:  fmt.Sprintf("Run %s passed all %d verification sensors and produced artifact %s.", in.RunID, len(verdict.Sensors), verdict.ArtifactID),
+			Confidence: 0.95,
+		})
+	}
+	m.emit("RUN_FINISHED", map[string]any{
+		"run_id":      in.RunID,
+		"project_id":  in.ProjectID,
+		"success":     verdict.Success,
+		"artifact_id": verdict.ArtifactID,
+		"card_id":     cardTask.ID,
+	})
+	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
+}
+
+func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, previousError string) (*generatedBundle, error) {
+	if m.LLM == nil {
+		return nil, fmt.Errorf("LLM adapter not configured")
+	}
+	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
+Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
+{
+  "summary": "one sentence summary of what was built",
+  "files": {
+    "go.mod": "module example.com/app\n\ngo 1.24\n...",
+    "main.go": "...",
+    "main_test.go": "..."
+  }
+}
+Important sandbox constraints:
+- The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible) at GOMODCACHE=/opt/gomodcache.
+- Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
+- Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
+
+	userPrompt := fmt.Sprintf("Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
+	if previousError != "" {
+		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
+	}
+
+	raw, err := m.LLM.Complete(ctx, in.Model, sysPrompt, userPrompt)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := extractJSONObject(raw)
+	var bundle generatedBundle
+	if err := json.Unmarshal([]byte(cleaned), &bundle); err != nil {
+		return nil, fmt.Errorf("parse generated file bundle JSON: %w", err)
+	}
+	if len(bundle.Files) == 0 {
+		return nil, fmt.Errorf("model returned zero files in bundle")
+	}
+	return &bundle, nil
+}
+
+func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task, error) {
+	projID := in.ProjectID
+	if projID == "" {
+		projID = slugify(in.Title)
+	}
+	if projID == "" {
+		projID = "spark-" + strings.ToLower(brain.NewID()[:8])
+	}
+	title := in.Title
+	if title == "" {
+		title = projID
+	}
+	_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{
+		ID:    projID,
+		Name:  title,
+		Stage: brain.StageSpark,
+	})
+
+	spikeSummary := fmt.Sprintf("Spark captured: %s", in.Idea)
+	if m.LLM != nil {
+		model := m.Router.ForegroundModel()
+		if t, err := m.Router.SelectForRole(ctx, router.RoleBulkCompiler, projID, ""); err == nil {
+			model = t.LogicalModel
+		}
+		if out, err := m.LLM.Complete(ctx, model,
+			"Write a crisp 4-bullet technical spike (scope, existing OSS check, MVP architecture, verification sensor) in plain prose without em dashes or semicolons.",
+			fmt.Sprintf("Project: %s\nIdea: %s", title, in.Idea),
+		); err == nil && strings.TrimSpace(out) != "" {
+			spikeSummary = strings.TrimSpace(out)
+		}
+	}
+
+	task := &brain.Task{
+		ProjectID: projID,
+		Title:     "Spark: " + title,
+		Brief:     in.Idea,
+		Kind:      brain.TaskKindSpark,
+		Status:    brain.TaskStatusWaitingHuman,
+		Priority:  20,
+		Card: &brain.InboxCard{
+			Summary: in.Idea,
+			Body:    spikeSummary,
+			Options: []brain.CardOption{
+				{Key: "build", Label: "Build MVP", Style: "primary"},
+				{Key: "park", Label: "Park", Style: "secondary"},
+				{Key: "kill", Label: "Kill", Style: "danger"},
+			},
+		},
+	}
+	if err := m.Brain.Store.CreateTask(ctx, task); err != nil {
+		return nil, err
+	}
+	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": projID, "kind": "spark"})
+	return task, nil
+}
+
+func (m *Manager) checkProjectDecay(ctx context.Context) (int, error) {
+	projects, err := m.Brain.Store.ListProjects(ctx)
+	if err != nil {
+		return 0, err
+	}
+	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	created := 0
+	for _, p := range projects {
+		if p.Stage == brain.StageParked || p.Stage == brain.StageArchived || p.Stage == brain.StageMaintaining {
+			continue
+		}
+		if p.LastTouchedAt.Before(cutoff) {
+			t := &brain.Task{
+				ProjectID: p.ID,
+				Title:     fmt.Sprintf("7-Day Decay Guard: %s", p.Name),
+				Brief:     fmt.Sprintf("Project %s has been idle since %s.", p.Name, p.LastTouchedAt.Format(time.DateOnly)),
+				Kind:      brain.TaskKindMaintenance,
+				Status:    brain.TaskStatusWaitingHuman,
+				Priority:  30,
+				Card: &brain.InboxCard{
+					Summary: fmt.Sprintf("No activity for 7+ days on %s (%s).", p.Name, p.Stage),
+					Options: []brain.CardOption{
+						{Key: "resume", Label: "Resume", Style: "primary"},
+						{Key: "park", Label: "Park with Wake Condition", Style: "secondary"},
+						{Key: "archive", Label: "Archive", Style: "danger"},
+					},
+				},
+			}
+			if err := m.Brain.Store.CreateTask(ctx, t); err == nil {
+				created++
+			}
+		}
+	}
+	return created, nil
+}
+
+func (m *Manager) emit(eventType string, payload map[string]any) {
+	if m.Publish != nil {
+		m.Publish(eventType, payload)
+	}
+}
+
+func extractJSONObject(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "```json")
+	s = strings.TrimPrefix(s, "```")
+	s = strings.TrimSuffix(s, "```")
+	s = strings.TrimSpace(s)
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
+}
+
+func mapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func slugify(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else if b.Len() > 0 {
+			last := b.String()[b.Len()-1]
+			if last != '-' {
+				b.WriteByte('-')
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if len(out) > 32 {
+		out = strings.TrimRight(out[:32], "-")
+	}
+	return out
+}

@@ -1,0 +1,145 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// StaticDoctrine is the immutable top-of-prompt prefix guaranteeing prompt-cache stability.
+const StaticDoctrine = `You are Pantheon, a Kubernetes-native AI operating system.
+You have exactly two tools:
+1. discover_apis(query, namespaces?) returns compact TypeScript declarations for connected MCP servers and crystallized recipes.
+2. execute_code(code, timeout_ms?) executes JavaScript or TypeScript inside an isolated QuickJS-WASM sandbox with:
+   - mcp.call(server, tool, args) and mcp.<server>.<tool>(args)
+   - llm.query(prompt, text, role?) where role is "local-instant", "bulk", or "smart"
+   - llm.map(items, prompt, { role?, concurrency? }) for parallel RLM fan-out
+   - artifacts.read(id, offset?, limit?) and artifacts.write(content, mime?)
+   - recipes.<name>(args)
+   - pantheon.readState(project?), pantheon.proposeClaim(claim), pantheon.emitCard(card)
+
+Rules:
+- Always call discover_apis first when you need exact MCP tool names and parameter shapes.
+- Combine multiple MCP queries and llm.map fan-outs in one execute_code script rather than chaining separate tool calls.
+- Return clear, concise, grounded answers citing live results. Never invent tool outputs or claim unchecked work.`
+
+// Message represents one conversation turn in append-only order.
+type Message struct {
+	Role       string     `json:"role"` // system, user, assistant, tool
+	Content    string     `json:"content,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+}
+
+// ToolCall represents a structured model tool invocation.
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction holds the tool name and JSON arguments string.
+type ToolFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// StreamEvent carries incremental AG-UI / CLI updates from an engine turn.
+type StreamEvent struct {
+	Type       string `json:"type"` // text_delta, tool_start, tool_result, usage
+	Text       string `json:"text,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	ToolArgs   string `json:"tool_args,omitempty"`
+	ToolResult string `json:"tool_result,omitempty"`
+}
+
+// TurnRequest defines the cache-stable inputs to an EngineAdapter.
+type TurnRequest struct {
+	Model          string
+	CompiledPacket string // Frozen compiled_contexts.packet_markdown
+	History        []Message
+	UserPrompt     string
+	MaxSteps       int
+	ProjectID      string
+	RunID          string
+	MCPServerURL   string // Internal pantheon-codemode StreamableHTTP URL for acp/pi-rpc
+	WorkDir        string
+}
+
+// ToolTrace records one tool invocation performed during a turn.
+type ToolTrace struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+	Output    string          `json:"output"`
+	IsError   bool            `json:"is_error,omitempty"`
+}
+
+// TurnResult holds the final output, token accounting, and tool traces of a turn.
+type TurnResult struct {
+	Engine       string      `json:"engine"`
+	Model        string      `json:"model"`
+	Text         string      `json:"text"`
+	ToolTraces   []ToolTrace `json:"tool_traces,omitempty"`
+	Steps        int         `json:"steps"`
+	InputTokens  int         `json:"input_tokens"`
+	CachedTokens int         `json:"cached_tokens"`
+	OutputTokens int         `json:"output_tokens"`
+}
+
+// EngineAdapter unifies API, ACP, and pi-rpc model backends with identical pantheon-codemode access.
+type EngineAdapter interface {
+	Name() string
+	RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error)
+}
+
+// AssembleMessages builds the strict prompt-cache-stable message layout:
+// 1. Static Pantheon doctrine
+// 2. Frozen Compiled Context Packet
+// 3. Append-only history + user prompt
+func AssembleMessages(req TurnRequest) []Message {
+	msgs := make([]Message, 0, len(req.History)+3)
+	msgs = append(msgs, Message{
+		Role:    "system",
+		Content: StaticDoctrine,
+	})
+	if strings.TrimSpace(req.CompiledPacket) != "" {
+		msgs = append(msgs, Message{
+			Role:    "system",
+			Content: req.CompiledPacket,
+		})
+	}
+	msgs = append(msgs, req.History...)
+	if strings.TrimSpace(req.UserPrompt) != "" {
+		msgs = append(msgs, Message{
+			Role:    "user",
+			Content: req.UserPrompt,
+		})
+	}
+	return msgs
+}
+
+// Registry maps engine adapter names ("api", "acp", "pi-rpc") to implementations.
+type Registry struct {
+	adapters map[string]EngineAdapter
+}
+
+func NewRegistry(adapters ...EngineAdapter) *Registry {
+	m := make(map[string]EngineAdapter, len(adapters))
+	for _, a := range adapters {
+		if a != nil {
+			m[a.Name()] = a
+		}
+	}
+	return &Registry{adapters: m}
+}
+
+func (r *Registry) Get(name string) (EngineAdapter, error) {
+	a, ok := r.adapters[name]
+	if !ok {
+		return nil, fmt.Errorf("engine adapter %q not registered", name)
+	}
+	return a, nil
+}

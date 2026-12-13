@@ -1,0 +1,931 @@
+package protocol
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/janpuc/pantheon/internal/auth"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/mcpserver"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/workflow"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// AGUIEvent is an AG-UI protocol server-sent event payload.
+type AGUIEvent struct {
+	Type      string         `json:"type"`
+	Timestamp int64          `json:"timestamp"`
+	Data      map[string]any `json:"data,omitempty"`
+}
+
+// Broker fans out live AG-UI SSE events to all connected PWA and CLI clients.
+type Broker struct {
+	mu          sync.RWMutex
+	subscribers map[chan AGUIEvent]struct{}
+}
+
+func NewBroker() *Broker {
+	return &Broker{
+		subscribers: make(map[chan AGUIEvent]struct{}),
+	}
+}
+
+func (b *Broker) Subscribe() chan AGUIEvent {
+	ch := make(chan AGUIEvent, 64)
+	b.mu.Lock()
+	b.subscribers[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch
+}
+
+func (b *Broker) Unsubscribe(ch chan AGUIEvent) {
+	b.mu.Lock()
+	delete(b.subscribers, ch)
+	b.mu.Unlock()
+	close(ch)
+}
+
+func (b *Broker) Publish(eventType string, data map[string]any) {
+	ev := AGUIEvent{
+		Type:      eventType,
+		Timestamp: time.Now().UTC().UnixMilli(),
+		Data:      data,
+	}
+	b.mu.RLock()
+	for ch := range b.subscribers {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	b.mu.RUnlock()
+}
+
+// Metrics holds Prometheus observability counters and gauges.
+type Metrics struct {
+	HTTPRequests  *prometheus.CounterVec
+	CodeModeExecs *prometheus.CounterVec
+	RunsTotal     *prometheus.CounterVec
+	LLMTokens     *prometheus.CounterVec
+	InboxOpen     prometheus.Gauge
+}
+
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		HTTPRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_http_requests_total",
+			Help: "Total HTTP API requests handled by pantheond.",
+		}, []string{"method", "path", "status"}),
+		CodeModeExecs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_codemode_executions_total",
+			Help: "Total QuickJS-WASM execute_code invocations.",
+		}, []string{"outcome"}),
+		RunsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_runs_total",
+			Help: "Total worker runs dispatched.",
+		}, []string{"driver", "status"}),
+		LLMTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_llm_tokens_total",
+			Help: "Total LLM tokens consumed by model and kind.",
+		}, []string{"model", "kind"}),
+		InboxOpen: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "pantheon_inbox_cards_open",
+			Help: "Current number of open human decision cards in Inbox.",
+		}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.HTTPRequests, m.CodeModeExecs, m.RunsTotal, m.LLMTokens, m.InboxOpen)
+	}
+	return m
+}
+
+// Server serves the Pantheon HTTP API, AG-UI SSE stream, ACP JSON-RPC, internal MCP server, and embedded PWA.
+type Server struct {
+	Brain       *brain.Engine
+	Router      *router.Router
+	CodeMode    *codemode.Engine
+	Engines     *engine.Registry
+	Workflows   *workflow.Manager
+	Auth        *auth.Authenticator
+	Broker      *Broker
+	Metrics     *Metrics
+	WebFS       fs.FS
+	InternalMCP string
+	Version     string
+	Logger      *slog.Logger
+
+	upgrader websocket.Upgrader
+}
+
+// Handler constructs the complete HTTP mux with auth middleware and static SPA fallback.
+func (s *Server) Handler() http.Handler {
+	if s.Logger == nil {
+		s.Logger = slog.Default()
+	}
+	if s.Broker == nil {
+		s.Broker = NewBroker()
+	}
+	s.upgrader = websocket.Upgrader{
+		CheckOrigin: func(*http.Request) bool { return true },
+	}
+
+	mux := http.NewServeMux()
+
+	// Unauthenticated health, metrics, and auth endpoints.
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /api/v1/auth/me", s.Auth.HandleAuthInfo)
+	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.Auth.HandleOIDCLogin)
+	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.Auth.HandleOIDCCallback)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.Auth.HandleLogout)
+
+	// Internal pantheon-codemode StreamableHTTP MCP server.
+	mcpHandler := mcpserver.HTTPHandler(s.CodeMode)
+	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
+
+	// Authenticated API mux.
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/v1/status", s.handleStatus)
+	api.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	api.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	api.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
+	api.HandleFunc("POST /api/v1/projects/{id}/stage", s.handleTransitionStage)
+	api.HandleFunc("POST /api/v1/projects/{id}/compile", s.handleCompileProject)
+
+	api.HandleFunc("POST /api/v1/sparks", s.handleCreateSpark)
+
+	api.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
+	api.HandleFunc("POST /api/v1/inbox/{id}/decide", s.handleDecideInbox)
+
+	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
+	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
+	api.HandleFunc("GET /api/v1/agui/stream", s.handleAGUIStream)
+
+	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
+	api.HandleFunc("POST /api/v1/runs", s.handleStartRun)
+	api.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
+
+	api.HandleFunc("POST /api/v1/codemode/discover", s.handleDiscoverAPIs)
+	api.HandleFunc("POST /api/v1/codemode/execute", s.handleExecuteCode)
+
+	api.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
+	api.HandleFunc("GET /api/v1/tanks", s.handleListTanks)
+	api.HandleFunc("POST /api/v1/tanks/select", s.handleSelectModel)
+
+	api.HandleFunc("POST /api/v1/acp", s.handleACPHTTP)
+	api.HandleFunc("GET /api/v1/acp/ws", s.handleACPWS)
+
+	mux.Handle("/api/v1/", s.Auth.Middleware(api))
+
+	// Embedded PWA SPA fallback.
+	if s.WebFS != nil {
+		fileServer := http.FileServer(http.FS(s.WebFS))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			path := strings.TrimPrefix(r.URL.Path, "/")
+			if path == "" {
+				path = "index.html"
+			}
+			if f, err := s.WebFS.Open(path); err == nil {
+				_ = f.Close()
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+			// SPA fallback to index.html for client-side routes.
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/"
+			fileServer.ServeHTTP(w, r2)
+		})
+	} else {
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("pantheond is running"))
+		})
+	}
+
+	return s.instrument(mux)
+}
+
+func (s *Server) instrument(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &statusRecorder{ResponseWriter: w, status: 200}
+		next.ServeHTTP(rw, r)
+		if s.Metrics != nil {
+			s.Metrics.HTTPRequests.WithLabelValues(r.Method, normalizeMetricPath(r.URL.Path), fmt.Sprintf("%d", rw.status)).Inc()
+		}
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.Version})
+}
+
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	if err := s.Brain.Store.Ping(r.Context()); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "degraded", "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":          "ready",
+		"database_driver": s.Brain.Store.Driver(),
+		"restate_enabled": s.Workflows.RestateEnabled(),
+	})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	projects, _ := s.Brain.Store.ListProjects(ctx)
+	inbox, _ := s.Brain.Store.ListInboxTasks(ctx, false)
+	runs, _ := s.Brain.Store.ListRuns(ctx, "", 10)
+	tanks, _ := s.Brain.Store.ListTanks(ctx)
+	if s.Metrics != nil {
+		s.Metrics.InboxOpen.Set(float64(len(inbox)))
+	}
+	var mcpServers []string
+	if s.CodeMode != nil && s.CodeMode.MCP != nil {
+		mcpServers = s.CodeMode.MCP.Servers()
+	}
+	activeRuns := 0
+	for _, run := range runs {
+		if run.Status == "running" || run.Status == "queued" {
+			activeRuns++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":          s.Version,
+		"database_driver":  s.Brain.Store.Driver(),
+		"restate_enabled":  s.Workflows.RestateEnabled(),
+		"foreground_model": s.Router.ForegroundModel(),
+		"status_line":      s.Router.StatusLine(ctx),
+		"tanks":            tanks,
+		"mcp_servers":      mcpServers,
+		"project_count":    len(projects),
+		"inbox_open_count": len(inbox),
+		"active_runs":      activeRuns,
+		"recent_runs":      runs,
+	})
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.Brain.Store.ListProjects(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if projects == nil {
+		projects = []brain.Project{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var p brain.Project
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("project id is required"))
+		return
+	}
+	if p.Name == "" {
+		p.Name = p.ID
+	}
+	if err := s.Brain.Store.UpsertProject(r.Context(), &p); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": p.ID})
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	proj, err := s.Brain.Store.GetProject(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	tasks, _ := s.Brain.Store.ListTasks(r.Context(), id, "")
+	claims, _ := s.Brain.Store.ListClaims(r.Context(), "project:"+id, true)
+	runs, _ := s.Brain.Store.ListRuns(r.Context(), id, 15)
+	recipes, _ := s.Brain.Store.ListRecipes(r.Context(), true)
+	compiled, _ := s.Brain.Store.GetCompiledContext(r.Context(), "project:"+id)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project":          proj,
+		"tasks":            tasks,
+		"claims":           claims,
+		"runs":             runs,
+		"recipes":          recipes,
+		"compiled_context": compiled,
+	})
+}
+
+func (s *Server) handleTransitionStage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req workflow.StageInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	proj, err := s.Workflows.TransitionProjectStage(r.Context(), id, req.Stage, req.WakeCondition)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "stage": proj.Stage})
+	writeJSON(w, http.StatusOK, proj)
+}
+
+func (s *Server) handleCompileProject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cc, err := s.Workflows.CompileProjectContext(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cc)
+}
+
+func (s *Server) handleCreateSpark(w http.ResponseWriter, r *http.Request) {
+	var req workflow.SparkInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(req.Idea) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("idea is required"))
+		return
+	}
+	task, err := s.Workflows.SubmitSpark(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	var run *brain.Run
+	if req.AutoBuild {
+		run, _ = s.Workflows.StartRun(r.Context(), workflow.RunInput{
+			ProjectID: task.ProjectID,
+			TaskID:    task.ID,
+			Title:     "MVP Build: " + task.ProjectID,
+			Brief:     req.Idea,
+		})
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"task": task,
+		"run":  run,
+	})
+}
+
+func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
+	includeAll := r.URL.Query().Get("all") == "true"
+	cards, err := s.Brain.Store.ListInboxTasks(r.Context(), includeAll)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if cards == nil {
+		cards = []brain.Task{}
+	}
+	if s.Metrics != nil && !includeAll {
+		s.Metrics.InboxOpen.Set(float64(len(cards)))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cards": cards})
+}
+
+func (s *Server) handleDecideInbox(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Choice string `json:"choice"`
+		Notes  string `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	task, err := s.Workflows.ResolveHumanGate(r.Context(), id, req.Choice, req.Notes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	// If user selected "build" on a Spark card, dispatch a build run automatically.
+	var triggeredRun *brain.Run
+	if task.Kind == brain.TaskKindSpark && strings.EqualFold(req.Choice, "build") {
+		triggeredRun, _ = s.Workflows.StartRun(r.Context(), workflow.RunInput{
+			ProjectID: task.ProjectID,
+			TaskID:    task.ID,
+			Title:     "MVP Build: " + task.ProjectID,
+			Brief:     task.Brief,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task": task,
+		"run":  triggeredRun,
+	})
+}
+
+func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.URL.Query().Get("session_id")
+	if sessionID == "" {
+		sessionID = "default"
+	}
+	projectID := r.URL.Query().Get("project_id")
+	events, err := s.Brain.Store.ListEvents(r.Context(), sessionID, projectID, 60)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if events == nil {
+		events = []brain.Event{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+type chatRequest struct {
+	SessionID string `json:"session_id"`
+	ProjectID string `json:"project_id"`
+	Message   string `json:"message"`
+	Model     string `json:"model"`
+	Engine    string `json:"engine"`
+	Fork      bool   `json:"fork"` // ? disposable 1-turn side-fork
+}
+
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	var req chatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("message is required"))
+		return
+	}
+	if req.SessionID == "" {
+		req.SessionID = "default"
+	}
+	// Handle ? prefix as disposable 1-turn side-fork.
+	if strings.HasPrefix(strings.TrimSpace(req.Message), "? ") {
+		req.Fork = true
+		req.Message = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Message), "?"))
+	}
+
+	res, err := s.runMouthTurn(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.TurnResult, error) {
+	model := req.Model
+	if model == "" {
+		model = s.Router.ForegroundModel()
+	}
+	engineName := req.Engine
+	if engineName == "" {
+		if tank, err := s.Router.SelectTank(ctx, model); err == nil {
+			engineName = tank.EngineAdapter
+		} else {
+			engineName = "api"
+		}
+	}
+	adapter, err := s.Engines.Get(engineName)
+	if err != nil {
+		adapter, err = s.Engines.Get("api")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Build cache-stable compiled packet without polluting main WAL on side-forks.
+	scope := "global"
+	if req.ProjectID != "" {
+		scope = "project:" + req.ProjectID
+	}
+	var packet string
+	if cc, err := s.Brain.Store.GetCompiledContext(ctx, scope); err == nil && cc != nil {
+		packet = cc.PacketMarkdown
+	}
+
+	var history []engine.Message
+	if !req.Fork {
+		past, _ := s.Brain.Store.ListEvents(ctx, req.SessionID, req.ProjectID, 12)
+		for _, ev := range past {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p.Text == "" {
+				continue
+			}
+			switch ev.Kind {
+			case brain.EventUserMsg:
+				history = append(history, engine.Message{Role: "user", Content: p.Text})
+			case brain.EventAssistantMsg:
+				history = append(history, engine.Message{Role: "assistant", Content: p.Text})
+			}
+		}
+	}
+
+	turnID := brain.NewID()
+	s.Broker.Publish("RUN_STARTED", map[string]any{
+		"turn_id":    turnID,
+		"session_id": req.SessionID,
+		"project_id": req.ProjectID,
+		"model":      model,
+		"fork":       req.Fork,
+	})
+
+	if !req.Fork {
+		up, _ := json.Marshal(map[string]any{"text": req.Message, "model": model})
+		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
+			SessionID: req.SessionID,
+			ProjectID: req.ProjectID,
+			Kind:      brain.EventUserMsg,
+			Payload:   up,
+		})
+	}
+
+	msgID := brain.NewID()
+	s.Broker.Publish("TEXT_MESSAGE_START", map[string]any{"message_id": msgID, "role": "assistant", "project_id": req.ProjectID})
+
+	res, err := adapter.RunTurn(ctx, engine.TurnRequest{
+		Model:          model,
+		CompiledPacket: packet,
+		History:        history,
+		UserPrompt:     req.Message,
+		MaxSteps:       8,
+		ProjectID:      req.ProjectID,
+		MCPServerURL:   s.InternalMCP,
+	}, func(ev engine.StreamEvent) {
+		switch ev.Type {
+		case "text_delta":
+			s.Broker.Publish("TEXT_MESSAGE_CONTENT", map[string]any{"message_id": msgID, "delta": ev.Text})
+		case "tool_start":
+			s.Broker.Publish("TOOL_CALL_START", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
+		case "tool_result":
+			s.Broker.Publish("TOOL_CALL_RESULT", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+		}
+	})
+	if err != nil {
+		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": err.Error()})
+		return nil, err
+	}
+
+	s.Broker.Publish("TEXT_MESSAGE_END", map[string]any{"message_id": msgID})
+	s.Broker.Publish("RUN_FINISHED", map[string]any{"turn_id": turnID, "model": model, "steps": res.Steps})
+
+	if s.Metrics != nil {
+		s.Metrics.LLMTokens.WithLabelValues(model, "input").Add(float64(res.InputTokens))
+		s.Metrics.LLMTokens.WithLabelValues(model, "cached").Add(float64(res.CachedTokens))
+		s.Metrics.LLMTokens.WithLabelValues(model, "output").Add(float64(res.OutputTokens))
+	}
+
+	if !req.Fork {
+		ap, _ := json.Marshal(map[string]any{
+			"text":        router.RedactSecrets(res.Text),
+			"model":       model,
+			"engine":      res.Engine,
+			"tool_traces": res.ToolTraces,
+		})
+		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
+			SessionID: req.SessionID,
+			ProjectID: req.ProjectID,
+			Kind:      brain.EventAssistantMsg,
+			Payload:   ap,
+		})
+		if req.ProjectID != "" {
+			_ = s.Brain.Store.TouchProject(ctx, req.ProjectID)
+		}
+	}
+	return res, nil
+}
+
+func (s *Server) handleAGUIStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	ch := s.Broker.Subscribe()
+	defer s.Broker.Unsubscribe(ch)
+
+	// Send initial hello event.
+	initEv := AGUIEvent{
+		Type:      "STATE_SNAPSHOT",
+		Timestamp: time.Now().UTC().UnixMilli(),
+		Data: map[string]any{
+			"foreground_model": s.Router.ForegroundModel(),
+			"status_line":      s.Router.StatusLine(r.Context()),
+		},
+	}
+	b, _ := json.Marshal(initEv)
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", initEv.Type, b)
+	flusher.Flush()
+
+	ping := time.NewTicker(20 * time.Second)
+	defer ping.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ping.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		case ev := <-ch:
+			data, _ := json.Marshal(ev)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.Brain.Store.ListRuns(r.Context(), r.URL.Query().Get("project_id"), 30)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if runs == nil {
+		runs = []brain.Run{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
+	var in workflow.RunInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(in.ProjectID) == "" || strings.TrimSpace(in.Brief) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("project_id and brief are required"))
+		return
+	}
+	run, err := s.Workflows.StartRun(r.Context(), in)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.Metrics != nil {
+		s.Metrics.RunsTotal.WithLabelValues(run.WorkerDriver, run.Status).Inc()
+	}
+	writeJSON(w, http.StatusAccepted, run)
+}
+
+func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	run, err := s.Brain.Store.GetRun(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleDiscoverAPIs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Query      string   `json:"query"`
+		Namespaces []string `json:"namespaces"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	dts, err := s.CodeMode.DiscoverAPIs(r.Context(), req.Query, req.Namespaces)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"declarations": dts})
+}
+
+func (s *Server) handleExecuteCode(w http.ResponseWriter, r *http.Request) {
+	var req codemode.ExecRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.CodeMode.ExecuteCode(r.Context(), req)
+	if err != nil {
+		if s.Metrics != nil {
+			s.Metrics.CodeModeExecs.WithLabelValues("error").Inc()
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if s.Metrics != nil {
+		s.Metrics.CodeModeExecs.WithLabelValues("ok").Inc()
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	art, data, err := s.Brain.Store.ReadArtifact(r.Context(), id, 0, 0)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	w.Header().Set("Content-Type", art.MimeType)
+	w.Header().Set("X-Pantheon-Artifact-SHA256", art.SHA256)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleListTanks(w http.ResponseWriter, r *http.Request) {
+	tanks, err := s.Brain.Store.ListTanks(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"foreground_model": s.Router.ForegroundModel(),
+		"status_line":      s.Router.StatusLine(r.Context()),
+		"tanks":            tanks,
+	})
+}
+
+func (s *Server) handleSelectModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Model) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("model is required"))
+		return
+	}
+	s.Router.SetForegroundModel(req.Model)
+	s.Broker.Publish("STATE_DELTA", map[string]any{
+		"foreground_model": s.Router.ForegroundModel(),
+		"status_line":      s.Router.StatusLine(r.Context()),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"foreground_model": s.Router.ForegroundModel(),
+		"status_line":      s.Router.StatusLine(r.Context()),
+	})
+}
+
+// --- ACP JSON-RPC 2.0 endpoint (HTTP POST & WebSocket) for Rex CLI and IDEs ---
+
+type jsonRPCReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type jsonRPCResp struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id"`
+	Result  any    `json:"result,omitempty"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+func (s *Server) dispatchACP(ctx context.Context, req jsonRPCReq) jsonRPCResp {
+	resp := jsonRPCResp{JSONRPC: "2.0", ID: req.ID}
+	switch req.Method {
+	case "initialize":
+		resp.Result = map[string]any{
+			"protocolVersion": 1,
+			"agentInfo": map[string]any{
+				"name":    "pantheond",
+				"version": s.Version,
+			},
+			"agentCapabilities": map[string]any{
+				"promptCapabilities": map[string]any{"embeddedContext": true},
+			},
+		}
+	case "session/new":
+		resp.Result = map[string]any{"sessionId": brain.NewID()}
+	case "session/prompt":
+		var params struct {
+			SessionID string `json:"sessionId"`
+			ProjectID string `json:"projectId"`
+			Fork      bool   `json:"fork"`
+			Model     string `json:"model"`
+			Prompt    []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"prompt"`
+		}
+		_ = json.Unmarshal(req.Params, &params)
+		var parts []string
+		for _, p := range params.Prompt {
+			if p.Text != "" {
+				parts = append(parts, p.Text)
+			}
+		}
+		turnRes, err := s.runMouthTurn(ctx, chatRequest{
+			SessionID: params.SessionID,
+			ProjectID: params.ProjectID,
+			Message:   strings.Join(parts, "\n"),
+			Model:     params.Model,
+			Fork:      params.Fork,
+		})
+		if err != nil {
+			resp.Error = &struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			}{Code: -32000, Message: err.Error()}
+			return resp
+		}
+		resp.Result = map[string]any{
+			"stopReason":  "end_turn",
+			"text":        turnRes.Text,
+			"model":       turnRes.Model,
+			"tool_traces": turnRes.ToolTraces,
+		}
+	default:
+		resp.Error = &struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		}{Code: -32601, Message: "method not found: " + req.Method}
+	}
+	return resp
+}
+
+func (s *Server) handleACPHTTP(w http.ResponseWriter, r *http.Request) {
+	var req jsonRPCReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.dispatchACP(r.Context(), req))
+}
+
+func (s *Server) handleACPWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	for {
+		var req jsonRPCReq
+		if err := conn.ReadJSON(&req); err != nil {
+			return
+		}
+		if err := conn.WriteJSON(s.dispatchACP(r.Context(), req)); err != nil {
+			return
+		}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]any{"error": err.Error()})
+}
+
+func normalizeMetricPath(p string) string {
+	switch {
+	case strings.HasPrefix(p, "/api/v1/projects/"):
+		return "/api/v1/projects/:id"
+	case strings.HasPrefix(p, "/api/v1/runs/"):
+		return "/api/v1/runs/:id"
+	case strings.HasPrefix(p, "/api/v1/inbox/"):
+		return "/api/v1/inbox/:id"
+	case strings.HasPrefix(p, "/api/v1/artifacts/"):
+		return "/api/v1/artifacts/:id"
+	default:
+		return p
+	}
+}

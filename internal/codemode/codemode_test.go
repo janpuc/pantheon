@@ -1,0 +1,109 @@
+package codemode
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+type fakeMCP struct {
+	tools []MCPToolMeta
+}
+
+func (f *fakeMCP) Servers() []string { return []string{"flux", "prometheus"} }
+func (f *fakeMCP) RefreshCatalog(context.Context) error { return nil }
+func (f *fakeMCP) ListTools(_ context.Context, namespaces []string) ([]MCPToolMeta, error) {
+	if len(namespaces) == 0 {
+		return f.tools, nil
+	}
+	var out []MCPToolMeta
+	for _, t := range f.tools {
+		for _, ns := range namespaces {
+			if t.Server == ns {
+				out = append(out, t)
+			}
+		}
+	}
+	return out, nil
+}
+func (f *fakeMCP) CallTool(_ context.Context, server, tool string, args map[string]any) (any, error) {
+	return map[string]any{
+		"server": server,
+		"tool":   tool,
+		"args":   args,
+		"items":  []string{"kustomization/ai", "kustomization/network"},
+	}, nil
+}
+
+type fakeLLM struct{}
+
+func (f *fakeLLM) Query(_ context.Context, role, prompt, text string) (string, error) {
+	return fmt.Sprintf("[%s] %s -> %s", role, prompt, text), nil
+}
+
+func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "cm.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	cm := NewEngine(brain.NewEngine(store, "", ""), &fakeMCP{
+		tools: []MCPToolMeta{
+			{Server: "flux", Name: "list_kustomizations", Description: "List Flux kustomizations"},
+			{Server: "prometheus", Name: "query_instant", Description: "Execute PromQL instant query"},
+		},
+	}, &fakeLLM{})
+
+	dts, err := cm.DiscoverAPIs(ctx, "flux prometheus", nil)
+	if err != nil {
+		t.Fatalf("DiscoverAPIs: %v", err)
+	}
+	if !strings.Contains(dts, "list_kustomizations") || !strings.Contains(dts, "query_instant") {
+		t.Fatalf("unexpected declarations:\n%s", dts)
+	}
+
+	// Execute TypeScript combining mcp.* calls + parallel llm.map RLM fan-out.
+	code := `
+		const fluxData: any = mcp.flux.list_kustomizations({ namespace: "flux-system" });
+		const promData: any = mcp.prometheus.query_instant({ query: "up" });
+		const summaries = llm.map(fluxData.items, "summarize", { role: "local-instant", concurrency: 2 });
+		console.log("fanout count:", summaries.length);
+		return {
+			fluxServer: fluxData.server,
+			promServer: promData.server,
+			summaries: summaries
+		};
+	`
+	res, err := cm.ExecuteCode(ctx, ExecRequest{Code: code})
+	if err != nil {
+		t.Fatalf("ExecuteCode: %v", err)
+	}
+	if res.Truncated {
+		t.Fatalf("unexpected truncation on small output")
+	}
+	if !strings.Contains(res.Stdout, "fanout count: 2") {
+		t.Fatalf("unexpected stdout: %q", res.Stdout)
+	}
+	m, ok := res.Result.(map[string]any)
+	if !ok || m["fluxServer"] != "flux" || m["promServer"] != "prometheus" {
+		t.Fatalf("unexpected result: %#v", res.Result)
+	}
+
+	// Verify 4 KiB cap overflows to artifact://.
+	bigRes, err := cm.ExecuteCode(ctx, ExecRequest{
+		Code: `return "X".repeat(9000);`,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteCode overflow: %v", err)
+	}
+	if !bigRes.Truncated || !strings.HasPrefix(bigRes.ArtifactID, "artifact://") {
+		t.Fatalf("expected artifact:// overflow, got %+v", bigRes)
+	}
+}

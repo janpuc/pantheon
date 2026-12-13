@@ -1,0 +1,111 @@
+image:
+  repository: ghcr.io/janpuc/pantheon
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+serviceAccount:
+  create: true
+  name: ""
+
+rbac:
+  create: true
+
+service:
+  type: ClusterIP
+  port: 8080
+  restatePort: 9080
+
+database:
+  driver: sqlite # sqlite | postgres
+  sqlitePath: /data/pantheon.db
+  dsnSecretRef:
+    name: ""
+    key: uri
+
+persistence:
+  enabled: true
+  storageClass: ""
+  size: 2Gi
+
+restate:
+  enabled: true
+  externalIngressUrl: ""
+  externalAdminUrl: ""
+  image:
+    repository: docker.io/restatedev/restate
+    tag: "1.8.1"
+    pullPolicy: IfNotPresent
+  persistence:
+    enabled: false
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+worker:
+  driver: k8s-job # k8s-job | openshell | local
+  image: ghcr.io/janpuc/pantheon-worker:v0.1.0
+  maxConcurrentRuns: 4
+  openshell:
+    address: ""
+    tokenSecretRef:
+      name: ""
+      key: token
+
+gateway:
+  llmUrl: ""
+  mcpBaseUrl: ""
+  mcpRoutes:
+    - flux
+    - kubectl
+    - kubesearch
+    - prometheus
+    - victoria-logs
+    - home-assistant
+  defaultModel: gemini/gemini-4-neon
+  models: []
+  apiKeySecretRef:
+    name: ""
+    key: token
+
+brain:
+  embedUrl: ""
+  rerankUrl: ""
+
+auth:
+  mode: token # none | token | oidc
+  tokenSecretRef:
+    name: ""
+    key: token
+  oidc:
+    issuerUrl: ""
+    redirectUrl: ""
+    credentialsSecretRef:
+      name: ""
+      clientIdKey: OIDC_CLIENT_ID
+      clientSecretKey: OIDC_CLIENT_SECRET
+
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi

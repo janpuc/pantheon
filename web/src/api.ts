@@ -1,0 +1,156 @@
+export interface AuthInfo {
+  mode: "none" | "token" | "oidc";
+  authenticated: boolean;
+  identity?: { subject: string; email?: string; name?: string; method: string };
+  login_url: string;
+}
+
+export interface Tank {
+  id: string;
+  logical_model: string;
+  engine_adapter: string;
+  cost_tier: string;
+  window_type: string;
+  remaining_pct: number;
+  enabled: boolean;
+}
+
+export interface SensorVerdict {
+  name: string;
+  passed: boolean;
+  exit_code: number;
+  duration_ms: number;
+  output?: string;
+}
+
+export interface CardOption {
+  key: string;
+  label: string;
+  description?: string;
+  style?: string;
+}
+
+export interface InboxCard {
+  summary: string;
+  body?: string;
+  run_id?: string;
+  artifact_id?: string;
+  diff_summary?: string;
+  sensors?: SensorVerdict[];
+  options?: CardOption[];
+  chosen_option?: string;
+}
+
+export interface TaskItem {
+  id: string;
+  project_id: string;
+  title: string;
+  brief: string;
+  kind: string;
+  status: string;
+  priority: number;
+  card?: InboxCard;
+  created_at: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  stage: "spark" | "shaping" | "building" | "shipping" | "maintaining" | "parked" | "archived";
+  repo_url?: string;
+  default_branch: string;
+  wake_condition?: string;
+  last_touched_at: string;
+}
+
+export interface RunItem {
+  id: string;
+  project_id: string;
+  engine: string;
+  model: string;
+  worker_driver: string;
+  status: string;
+  steps: number;
+  started_at: string;
+  finished_at?: string;
+  verdict?: {
+    success: boolean;
+    summary: string;
+    artifact_id?: string;
+    files_created?: string[];
+    sensors?: SensorVerdict[];
+  };
+}
+
+export interface StatusResponse {
+  version: string;
+  database_driver: string;
+  restate_enabled: boolean;
+  foreground_model: string;
+  status_line: string;
+  tanks: Tank[];
+  mcp_servers: string[];
+  project_count: number;
+  inbox_open_count: number;
+  active_runs: number;
+  recent_runs: RunItem[];
+}
+
+export interface ToolTrace {
+  name: string;
+  arguments?: unknown;
+  output: string;
+  is_error?: boolean;
+}
+
+export interface StreamEventRecord {
+  id: string;
+  session_id: string;
+  project_id?: string;
+  kind: string;
+  payload: {
+    text?: string;
+    model?: string;
+    engine?: string;
+    tool_traces?: ToolTrace[];
+  };
+  created_at: string;
+}
+
+export interface ProjectDetail {
+  project: Project;
+  tasks: TaskItem[];
+  claims: Array<{ id: string; layer: string; statement: string; confidence: number }>;
+  runs: RunItem[];
+  recipes: Array<{ id: string; name: string; description: string; typescript_sig: string }>;
+  compiled_context?: { version: number; packet_markdown: string; token_count: number; compiled_at: string };
+}
+
+const TOKEN_KEY = "pantheon_bearer_token";
+
+export function getSavedToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function setSavedToken(tok: string): void {
+  if (tok) localStorage.setItem(TOKEN_KEY, tok);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getSavedToken();
+  const headers = new Headers(init?.headers || {});
+  if (init?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const resp = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text || `HTTP ${resp.status}`);
+  }
+  if (resp.status === 204) return undefined as T;
+  return resp.json() as Promise<T>;
+}

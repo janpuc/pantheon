@@ -1,0 +1,17 @@
+{
+  "name": "Pantheon",
+  "short_name": "Pantheon",
+  "description": "Kubernetes-native AI operating system",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0f12",
+  "theme_color": "#0d0f12",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

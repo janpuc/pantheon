@@ -1,0 +1,334 @@
+package brain
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+)
+
+// NewID generates a monotonic sortable ULID string.
+func NewID() string {
+	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), rand.Reader).String()
+}
+
+// ProjectStage tracks the anti-abandonment lifecycle of a project.
+type ProjectStage string
+
+const (
+	StageSpark       ProjectStage = "spark"
+	StageShaping     ProjectStage = "shaping"
+	StageBuilding    ProjectStage = "building"
+	StageShipping    ProjectStage = "shipping"
+	StageMaintaining ProjectStage = "maintaining"
+	StageParked      ProjectStage = "parked"
+	StageArchived    ProjectStage = "archived"
+)
+
+// ValidStage checks whether s is an allowed lifecycle stage.
+func ValidStage(s ProjectStage) bool {
+	switch s {
+	case StageSpark, StageShaping, StageBuilding, StageShipping, StageMaintaining, StageParked, StageArchived:
+		return true
+	default:
+		return false
+	}
+}
+
+// SensorSpec defines a deterministic verification command inside a worker sandbox.
+type SensorSpec struct {
+	Name    string   `json:"name"`
+	Command []string `json:"command"`
+	Workdir string   `json:"workdir,omitempty"`
+	Timeout int      `json:"timeout_sec,omitempty"`
+}
+
+// ProjectManifest holds declarative verification sensors and defaults for a project.
+type ProjectManifest struct {
+	Sensors       []SensorSpec `json:"sensors,omitempty"`
+	AllowedMCP    []string     `json:"allowed_mcp,omitempty"`
+	DefaultEngine string       `json:"default_engine,omitempty"`
+	DefaultModel  string       `json:"default_model,omitempty"`
+	WorkerImage   string       `json:"worker_image,omitempty"`
+}
+
+// Project represents a tracked engineering or personal scope.
+type Project struct {
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Stage         ProjectStage    `json:"stage"`
+	RepoURL       string          `json:"repo_url,omitempty"`
+	DefaultBranch string          `json:"default_branch"`
+	Manifest      ProjectManifest `json:"manifest"`
+	WakeCondition string          `json:"wake_condition,omitempty"`
+	LastTouchedAt time.Time       `json:"last_touched_at"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+// TaskKind distinguishes work items, sparks, human gates, and growth cards.
+type TaskKind string
+
+const (
+	TaskKindWork        TaskKind = "work"
+	TaskKindSpark       TaskKind = "spark"
+	TaskKindHumanGate   TaskKind = "human_gate"
+	TaskKindChallenger  TaskKind = "challenger"
+	TaskKindRetro       TaskKind = "retro"
+	TaskKindMaintenance TaskKind = "maintenance"
+)
+
+// TaskStatus represents the Beads task state machine.
+type TaskStatus string
+
+const (
+	TaskStatusReady        TaskStatus = "ready"
+	TaskStatusClaimed      TaskStatus = "claimed"
+	TaskStatusBlocked      TaskStatus = "blocked"
+	TaskStatusWaitingHuman TaskStatus = "waiting_human"
+	TaskStatusDone         TaskStatus = "done"
+	TaskStatusCancelled    TaskStatus = "cancelled"
+)
+
+// CardOption is a clickable/selectable action on an Inbox decision card.
+type CardOption struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Style       string `json:"style,omitempty"` // primary, secondary, danger
+}
+
+// SensorVerdict captures the result of one deterministic verification sensor.
+type SensorVerdict struct {
+	Name       string `json:"name"`
+	Passed     bool   `json:"passed"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMs int64  `json:"duration_ms"`
+	Output     string `json:"output,omitempty"`
+}
+
+// InboxCard is stored in task.card_json for Inbox UI and CLI rendering.
+type InboxCard struct {
+	Summary       string          `json:"summary"`
+	Body          string          `json:"body,omitempty"`
+	RunID         string          `json:"run_id,omitempty"`
+	ArtifactID    string          `json:"artifact_id,omitempty"`
+	DiffSummary   string          `json:"diff_summary,omitempty"`
+	Sensors       []SensorVerdict `json:"sensors,omitempty"`
+	Options       []CardOption    `json:"options,omitempty"`
+	ChosenOption  string          `json:"chosen_option,omitempty"`
+	DecisionNotes string          `json:"decision_notes,omitempty"`
+}
+
+// Task is a unit of work or human decision in the dependency graph.
+type Task struct {
+	ID                 string     `json:"id"`
+	ProjectID          string     `json:"project_id"`
+	Title              string     `json:"title"`
+	Brief              string     `json:"brief"`
+	Kind               TaskKind   `json:"kind"`
+	Status             TaskStatus `json:"status"`
+	Priority           int        `json:"priority"`
+	ClaimedByRunID     string     `json:"claimed_by_run_id,omitempty"`
+	RestateAwakeableID string     `json:"restate_awakeable_id,omitempty"`
+	Card               *InboxCard `json:"card,omitempty"`
+	DependsOn          []string   `json:"depends_on,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// EventKind categorizes entries in the append-only WAL.
+type EventKind string
+
+const (
+	EventUserMsg      EventKind = "user_msg"
+	EventAssistantMsg EventKind = "assistant_msg"
+	EventCodeExec     EventKind = "code_exec"
+	EventWorkerEvent  EventKind = "worker_event"
+	EventCardDecision EventKind = "card_decision"
+	EventClaimMut     EventKind = "claim_mut"
+	EventForkMerge    EventKind = "fork_merge"
+)
+
+// Event is an append-only WAL record.
+type Event struct {
+	ID            string          `json:"id"`
+	SessionID     string          `json:"session_id"`
+	ParentEventID string          `json:"parent_event_id,omitempty"`
+	ProjectID     string          `json:"project_id,omitempty"`
+	RunID         string          `json:"run_id,omitempty"`
+	Kind          EventKind       `json:"kind"`
+	Payload       json.RawMessage `json:"payload"`
+	Compiled      bool            `json:"compiled"`
+	CreatedAt     time.Time       `json:"created_at"`
+}
+
+// ClaimLayer classifies durable memory claims.
+type ClaimLayer string
+
+const (
+	LayerWorldFact   ClaimLayer = "world_fact"
+	LayerExperience  ClaimLayer = "experience"
+	LayerPreference  ClaimLayer = "preference"
+	LayerDecision    ClaimLayer = "decision"
+	LayerConstraint  ClaimLayer = "constraint"
+	LayerProcedure   ClaimLayer = "procedure"
+	LayerMentalModel ClaimLayer = "mental_model"
+)
+
+// ClaimStatus tracks claim validity over time.
+type ClaimStatus string
+
+const (
+	ClaimActive       ClaimStatus = "active"
+	ClaimSuperseded   ClaimStatus = "superseded"
+	ClaimExpired      ClaimStatus = "expired"
+	ClaimContradicted ClaimStatus = "contradicted"
+)
+
+// ClaimProvenance records the evidence backing a claim.
+type ClaimProvenance struct {
+	EventID   string `json:"event_id,omitempty"`
+	CommitSHA string `json:"commit_sha,omitempty"`
+	PRNum     int    `json:"pr_num,omitempty"`
+	Command   string `json:"command,omitempty"`
+	SourceURL string `json:"source_url,omitempty"`
+}
+
+// Claim is an atomic piece of durable distilled memory.
+type Claim struct {
+	ID           string          `json:"id"`
+	Scope        string          `json:"scope"`
+	Layer        ClaimLayer      `json:"layer"`
+	Statement    string          `json:"statement"`
+	Provenance   ClaimProvenance `json:"provenance"`
+	Status       ClaimStatus     `json:"status"`
+	SupersededBy string          `json:"superseded_by,omitempty"`
+	Confidence   float64         `json:"confidence"`
+	VerifyCmd    string          `json:"verify_cmd,omitempty"`
+	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
+	Embedding    []float32       `json:"-"`
+	Score        float64         `json:"score,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+}
+
+// CompiledContext is a cache-stable pre-compiled prompt prefix packet (<12k tokens).
+type CompiledContext struct {
+	Scope          string    `json:"scope"`
+	Version        int       `json:"version"`
+	PacketMarkdown string    `json:"packet_markdown"`
+	TokenCount     int       `json:"token_count"`
+	LastEventID    string    `json:"last_event_id,omitempty"`
+	CompiledAt     time.Time `json:"compiled_at"`
+}
+
+// RunBudget enforces hard execution guardrails per worker run.
+type RunBudget struct {
+	MaxSteps    int     `json:"max_steps"`
+	MaxWallSec  int     `json:"max_wall_sec"`
+	MaxTokens   int     `json:"max_tokens"`
+	MaxCostUSD  float64 `json:"max_cost_usd"`
+	MaxStrikes  int     `json:"max_strikes"`
+}
+
+// DefaultRunBudget returns safe default limits.
+func DefaultRunBudget() RunBudget {
+	return RunBudget{
+		MaxSteps:   12,
+		MaxWallSec: 600,
+		MaxTokens:  120000,
+		MaxCostUSD: 2.00,
+		MaxStrikes: 3,
+	}
+}
+
+// RunVerdict summarizes the final outcome of a worker run.
+type RunVerdict struct {
+	Success       bool            `json:"success"`
+	Summary       string          `json:"summary"`
+	ArtifactID    string          `json:"artifact_id,omitempty"`
+	FilesCreated  []string        `json:"files_created,omitempty"`
+	Sensors       []SensorVerdict `json:"sensors,omitempty"`
+	LoopBroken    bool            `json:"loop_broken,omitempty"`
+	BudgetHit     string          `json:"budget_hit,omitempty"`
+	Error         string          `json:"error,omitempty"`
+}
+
+// Run tracks one durable background or foreground execution.
+type Run struct {
+	ID                  string      `json:"id"`
+	TaskID              string      `json:"task_id,omitempty"`
+	ProjectID           string      `json:"project_id"`
+	RestateInvocationID string      `json:"restate_invocation_id,omitempty"`
+	Engine              string      `json:"engine"`
+	TankID              string      `json:"tank_id,omitempty"`
+	Model               string      `json:"model"`
+	WorkerDriver        string      `json:"worker_driver"`
+	Status              string      `json:"status"`
+	Steps               int         `json:"steps"`
+	InputTokens         int         `json:"input_tokens"`
+	CachedTokens        int         `json:"cached_tokens"`
+	OutputTokens        int         `json:"output_tokens"`
+	CostUSD             float64     `json:"cost_usd"`
+	Budget              RunBudget   `json:"budget"`
+	Verdict             *RunVerdict `json:"verdict,omitempty"`
+	StartedAt           time.Time   `json:"started_at"`
+	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
+}
+
+// Artifact stores overflow outputs, patches, and build bundles outside prompt context.
+type Artifact struct {
+	ID          string    `json:"id"` // artifact://<ulid>
+	RunID       string    `json:"run_id,omitempty"`
+	MimeType    string    `json:"mime_type"`
+	SizeBytes   int64     `json:"size_bytes"`
+	SHA256      string    `json:"sha256"`
+	StoragePath string    `json:"storage_path"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// Recipe is a crystallized deterministic Code Mode JavaScript helper.
+type Recipe struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Scope         string    `json:"scope"`
+	Description   string    `json:"description"`
+	TypeScriptSig string    `json:"typescript_sig"`
+	CodeJS        string    `json:"code_js"`
+	SuccessCount  int       `json:"success_count"`
+	Approved      bool      `json:"approved"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// Tank represents one model credential/subscription pool entry.
+type Tank struct {
+	ID                string     `json:"id"`
+	LogicalModel      string     `json:"logical_model"`
+	EngineAdapter     string     `json:"engine_adapter"` // api, acp, pi-rpc
+	Endpoint          string     `json:"endpoint"`
+	ProviderSecretRef string     `json:"provider_secret_ref,omitempty"`
+	CostTier          string     `json:"cost_tier"`   // local, sub, flat, metered
+	WindowType        string     `json:"window_type"` // 5h, weekly, monthly, unlimited
+	RemainingPct      float64    `json:"remaining_pct"`
+	ResetAt           *time.Time `json:"reset_at,omitempty"`
+	Priority          int        `json:"priority"`
+	Enabled           bool       `json:"enabled"`
+}
+
+// Evaluation records a Champion vs Challenger run comparison.
+type Evaluation struct {
+	ID                  string    `json:"id"`
+	TaskID              string    `json:"task_id,omitempty"`
+	ProjectID           string    `json:"project_id"`
+	Category            string    `json:"category"`
+	ChampionRunID       string    `json:"champion_run_id"`
+	ChallengerRunID     string    `json:"challenger_run_id"`
+	ChampionSensorsOK   bool      `json:"champion_sensors_ok"`
+	ChallengerSensorsOK bool      `json:"challenger_sensors_ok"`
+	HumanWinner         string    `json:"human_winner,omitempty"` // champion, challenger, tie
+	Notes               string    `json:"notes,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+}
