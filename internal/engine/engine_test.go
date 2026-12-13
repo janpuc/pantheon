@@ -85,11 +85,27 @@ func TestPiRPCAdapterWithMockScriptAndMCPParity(t *testing.T) {
 	mcpSrv := httptest.NewServer(mcpserver.HTTPHandler(cm))
 	defer mcpSrv.Close()
 
-	// Create a lightweight mock pi-rpc shell script verifying PI_CODING_AGENT_DIR/mcp.json and RPC framing.
+	baseDir := filepath.Join(tmp, "base-agent")
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		t.Fatalf("mkdir baseDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "auth.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatalf("write auth.json: %v", err)
+	}
+
+	// Create a lightweight mock pi-rpc shell script verifying PI_CODING_AGENT_DIR/mcp.json (exposure=direct) and symlinked auth.json.
 	scriptPath := filepath.Join(tmp, "mock-pi.sh")
 	script := `#!/bin/sh
 if [ ! -f "$PI_CODING_AGENT_DIR/mcp.json" ]; then
   echo '{"type":"error","error":"missing PI_CODING_AGENT_DIR/mcp.json"}'
+  exit 0
+fi
+if ! grep -q '"exposure": "direct"' "$PI_CODING_AGENT_DIR/mcp.json"; then
+  echo '{"type":"error","error":"mcp.json missing exposure=direct"}'
+  exit 0
+fi
+if [ ! -L "$PI_CODING_AGENT_DIR/auth.json" ]; then
+  echo '{"type":"error","error":"missing symlinked auth.json"}'
   exit 0
 fi
 read line
@@ -103,6 +119,7 @@ echo '{"type":"agent_end"}'
 	}
 
 	adapter := NewPiRPCAdapter(scriptPath)
+	adapter.BaseAgentDir = baseDir
 	res, err := adapter.RunTurn(ctx, TurnRequest{
 		Model:        "gemini/gemini-4-neon",
 		UserPrompt:   "Compute 2+2",

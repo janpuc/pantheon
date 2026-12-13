@@ -12,10 +12,11 @@ import (
 )
 
 // PiRPCAdapter drives official `pi --mode rpc --no-builtin-tools --no-session`
-// wired to Pantheon's internal pantheon-codemode MCP server via a temporary PI_CODING_AGENT_DIR mcp.json.
+// wired to Pantheon's internal pantheon-codemode MCP server via a temporary agent dir mcp.json.
 type PiRPCAdapter struct {
-	Binary string
-	Args   []string
+	Binary       string
+	BaseAgentDir string
+	Args         []string
 }
 
 // NewPiRPCAdapter creates an adapter launching pi in headless RPC mode with built-in tools disabled.
@@ -25,8 +26,9 @@ func NewPiRPCAdapter(binary string, extraArgs ...string) *PiRPCAdapter {
 	}
 	args := append([]string{"--mode", "rpc", "--no-builtin-tools", "--no-session"}, extraArgs...)
 	return &PiRPCAdapter{
-		Binary: binary,
-		Args:   args,
+		Binary:       binary,
+		BaseAgentDir: os.Getenv("PI_CODING_AGENT_DIR"),
+		Args:         args,
 	}
 }
 
@@ -49,11 +51,22 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		agentDir = dir
 		defer os.RemoveAll(agentDir)
 
+		// Symlink auth and settings from the base agent dir when present so consumer logins carry over.
+		if p.BaseAgentDir != "" {
+			for _, name := range []string{"auth.json", "settings.json", "models.json", "credentials"} {
+				src := filepath.Join(p.BaseAgentDir, name)
+				if _, err := os.Stat(src); err == nil {
+					_ = os.Symlink(src, filepath.Join(agentDir, name))
+				}
+			}
+		}
+
 		mcpCfg := map[string]any{
 			"mcpServers": map[string]any{
 				"pantheon-codemode": map[string]any{
 					"url":       req.MCPServerURL,
 					"transport": "streamable-http",
+					"exposure":  "direct",
 				},
 			},
 		}
