@@ -83,6 +83,7 @@ func main() {
 	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
 	openshellAddr := os.Getenv("PANTHEON_OPENSHELL_ADDR")
 	openshellToken := os.Getenv("PANTHEON_OPENSHELL_TOKEN")
+	openshellTLSDir := os.Getenv("PANTHEON_OPENSHELL_TLS_DIR")
 
 	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, artifactDir)
 	if err != nil {
@@ -139,7 +140,7 @@ func main() {
 	var workerRT runtime.WorkerRuntime
 	switch workerDriver {
 	case "openshell":
-		osRT, err := runtime.NewOpenShellRuntime(openshellAddr, openshellToken, workerNS, workerImage)
+		osRT, err := runtime.NewOpenShellRuntimeWithTLS(openshellAddr, openshellToken, openshellTLSDir, workerNS, workerImage)
 		if err != nil {
 			logger.Warn("openshell driver init failed, falling back to local runtime", "err", err)
 			workerRT = &runtime.LocalRuntime{}
@@ -227,6 +228,27 @@ func main() {
 	if restateAdmin != "" {
 		go wfManager.RegisterWithRestate(ctx)
 	}
+
+	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				n, err := wfManager.TriggerDecayCheck(dctx)
+				cancel()
+				if err != nil {
+					logger.Warn("periodic decay check failed", "err", err)
+				} else if n > 0 {
+					logger.Info("periodic decay check emitted cards", "count", n)
+				}
+			}
+		}
+	}()
 
 	httpSrv := &http.Server{
 		Addr:              listenAddr,

@@ -73,15 +73,8 @@ func New(store *brain.Store, defaultForeground string) *Router {
 	}
 }
 
-// SeedDefaultTanks ensures default API tanks exist for configured models when the tank table is empty.
+// SeedDefaultTanks upserts API tanks for all configured models so newly added gateway models appear immediately.
 func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, models []string) error {
-	existing, err := r.store.ListTanks(ctx)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		return nil
-	}
 	if len(models) == 0 {
 		models = []string{
 			"local/qwen3-1.7b",
@@ -93,6 +86,7 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 			"openai/gpt-6.2-sol",
 			"alibaba/deepseek-v4.1-flash",
 			"alibaba/qwen3.8-max",
+			"alibaba/qwen3.8-flash",
 			"minimax/MiniMax-M3.1-Flash",
 			"opencode-go/deepseek-v4.1-flash",
 		}
@@ -123,6 +117,29 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 		}
 	}
 	return nil
+}
+
+// EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
+func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
+	m := strings.ToLower(model)
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") {
+		return 0
+	}
+	inRate, outRate := 2.0, 8.0 // USD per 1M tokens default
+	switch {
+	case strings.Contains(m, "flash-lite"), strings.Contains(m, "haiku"), strings.Contains(m, "opencode-go"):
+		inRate, outRate = 0.25, 1.25
+	case strings.Contains(m, "hydrogen"):
+		inRate, outRate = 0.50, 2.50
+	case strings.Contains(m, "sonnet"), strings.Contains(m, "neon"), strings.Contains(m, "sol"):
+		inRate, outRate = 3.0, 15.0
+	}
+	billableIn := inputTok - cachedTok
+	if billableIn < 0 {
+		billableIn = 0
+	}
+	cost := (float64(billableIn)*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
+	return cost
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.

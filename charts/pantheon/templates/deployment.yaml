@@ -68,6 +68,9 @@ spec:
             {{- if .Values.worker.toolCachePvc }}
             - name: PANTHEON_WORKER_TOOL_CACHE_PVC
               value: {{ .Values.worker.toolCachePvc | quote }}
+            {{- else if .Values.worker.toolCache.enabled }}
+            - name: PANTHEON_WORKER_TOOL_CACHE_PVC
+              value: "{{ include "pantheon.fullname" . }}-worker-tool-cache"
             {{- end }}
             - name: PANTHEON_LLM_URL
               value: {{ .Values.gateway.llmUrl | quote }}
@@ -148,6 +151,10 @@ spec:
             - name: PANTHEON_OPENSHELL_ADDR
               value: {{ .Values.worker.openshell.address | quote }}
             {{- end }}
+            {{- if .Values.worker.openshell.tlsSecretName }}
+            - name: PANTHEON_OPENSHELL_TLS_DIR
+              value: /run/secrets/openshell-tls
+            {{- end }}
             {{- if .Values.worker.openshell.tokenSecretRef.name }}
             - name: PANTHEON_OPENSHELL_TOKEN
               valueFrom:
@@ -209,6 +216,11 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.worker.openshell.tlsSecretName }}
+            - name: openshell-tls
+              mountPath: /run/secrets/openshell-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -219,3 +231,8 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.worker.openshell.tlsSecretName }}
+        - name: openshell-tls
+          secret:
+            secretName: {{ .Values.worker.openshell.tlsSecretName }}
+        {{- end }}

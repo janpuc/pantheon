@@ -1,0 +1,20 @@
+{{- if .Values.worker.toolCache.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pantheon.fullname" . }}-worker-tool-cache
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker-cache
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.worker.toolCache.storageClass }}
+  storageClassName: {{ .Values.worker.toolCache.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.worker.toolCache.size }}
+{{- end }}

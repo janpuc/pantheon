@@ -50,11 +50,16 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v0.2.1
+  image: ghcr.io/janpuc/pantheon-worker:v0.3.0
   toolCachePvc: ""
+  toolCache:
+    enabled: false
+    storageClass: ""
+    size: 5Gi
   maxConcurrentRuns: 4
   openshell:
     address: ""
+    tlsSecretName: ""
     tokenSecretRef:
       name: ""
       key: token

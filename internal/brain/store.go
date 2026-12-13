@@ -284,6 +284,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			notes TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMP NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS tank_usage (
+			logical_model TEXT PRIMARY KEY,
+			requests BIGINT NOT NULL DEFAULT 0,
+			input_tokens BIGINT NOT NULL DEFAULT 0,
+			cached_tokens BIGINT NOT NULL DEFAULT 0,
+			output_tokens BIGINT NOT NULL DEFAULT 0,
+			cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+			updated_at TIMESTAMP NOT NULL
+		)`,
 	}
 
 	for _, stmt := range stmts {
@@ -1116,7 +1125,60 @@ func (s *Store) ListTanks(ctx context.Context) ([]Tank, error) {
 	return out, rows.Err()
 }
 
-// --- Evaluations ---
+func (s *Store) UpdateClaimStatus(ctx context.Context, id string, status ClaimStatus) error {
+	now := time.Now().UTC()
+	_, err := s.exec(ctx, `UPDATE claims SET status = ?, updated_at = ? WHERE id = ?`, string(status), now, id)
+	return err
+}
+
+// TankUsage tracks persisted token and USD spend per logical model.
+type TankUsage struct {
+	LogicalModel string    `json:"logical_model"`
+	Requests     int64     `json:"requests"`
+	InputTokens  int64     `json:"input_tokens"`
+	CachedTokens int64     `json:"cached_tokens"`
+	OutputTokens int64     `json:"output_tokens"`
+	CostUSD      float64   `json:"cost_usd"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// RecordTankUsage persists incremental token and cost accounting per logical model.
+func (s *Store) RecordTankUsage(ctx context.Context, model string, inputTok, cachedTok, outputTok int, costUSD float64) error {
+	if strings.TrimSpace(model) == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	_, err := s.exec(ctx, `
+		INSERT INTO tank_usage (logical_model, requests, input_tokens, cached_tokens, output_tokens, cost_usd, updated_at)
+		VALUES (?, 1, ?, ?, ?, ?, ?)
+		ON CONFLICT(logical_model) DO UPDATE SET
+			requests = tank_usage.requests + 1,
+			input_tokens = tank_usage.input_tokens + excluded.input_tokens,
+			cached_tokens = tank_usage.cached_tokens + excluded.cached_tokens,
+			output_tokens = tank_usage.output_tokens + excluded.output_tokens,
+			cost_usd = tank_usage.cost_usd + excluded.cost_usd,
+			updated_at = excluded.updated_at
+	`, model, inputTok, cachedTok, outputTok, costUSD, now)
+	return err
+}
+
+// ListTankUsage returns persisted token and cost stats for all models.
+func (s *Store) ListTankUsage(ctx context.Context) ([]TankUsage, error) {
+	rows, err := s.query(ctx, `SELECT logical_model, requests, input_tokens, cached_tokens, output_tokens, cost_usd, updated_at FROM tank_usage ORDER BY requests DESC, logical_model ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TankUsage
+	for rows.Next() {
+		var u TankUsage
+		if err := rows.Scan(&u.LogicalModel, &u.Requests, &u.InputTokens, &u.CachedTokens, &u.OutputTokens, &u.CostUSD, &u.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
 
 func (s *Store) CreateEvaluation(ctx context.Context, e *Evaluation) error {
 	if e.ID == "" {

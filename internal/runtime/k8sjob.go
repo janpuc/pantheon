@@ -81,11 +81,24 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 	readOnlyRoot := true
 	allowPrivEsc := false
 
+	goModCache := "/tmp/gomodcache"
+	goCache := "/tmp/gocache"
+	miseDataDir := "/tmp/mise"
+	startupScript := fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache /tmp/mise && cp -rn /opt/gomodcache/. /tmp/gomodcache/ 2>/dev/null || true; sleep %d", deadline)
+	if k.ToolCachePVC != "" {
+		goModCache = "/opt/tool-cache/gomodcache"
+		goCache = "/opt/tool-cache/gocache"
+		miseDataDir = "/opt/tool-cache/mise"
+		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ]; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; fi; sleep %d", deadline)
+	}
+
 	envVars := []corev1.EnvVar{
 		{Name: "HOME", Value: "/tmp"},
-		{Name: "GOCACHE", Value: "/tmp/gocache"},
+		{Name: "GOCACHE", Value: goCache},
 		{Name: "GOPATH", Value: "/tmp/gopath"},
-		{Name: "GOMODCACHE", Value: "/tmp/gomodcache"},
+		{Name: "GOMODCACHE", Value: goModCache},
+		{Name: "MISE_DATA_DIR", Value: miseDataDir},
+		{Name: "MISE_CACHE_DIR", Value: miseDataDir + "/cache"},
 		{Name: "TMPDIR", Value: "/tmp"},
 	}
 	for ek, ev := range spec.Env {
@@ -131,7 +144,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 							Name:            "worker",
 							Image:           img,
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"sh", "-c", fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache && cp -rn /opt/gomodcache/. /tmp/gomodcache/ 2>/dev/null || true; sleep %d", deadline)},
+							Command:         []string{"sh", "-c", startupScript},
 							WorkingDir:      "/workspace",
 							Env:             envVars,
 							SecurityContext: &corev1.SecurityContext{
@@ -156,7 +169,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 									{Name: "tmp", MountPath: "/tmp"},
 								}
 								if k.ToolCachePVC != "" {
-									vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: true})
+									vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: false})
 								}
 								return vms
 							}(),
@@ -187,7 +200,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 								VolumeSource: corev1.VolumeSource{
 									PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 										ClaimName: k.ToolCachePVC,
-										ReadOnly:  true,
+										ReadOnly:  false,
 									},
 								},
 							})

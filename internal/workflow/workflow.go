@@ -26,14 +26,16 @@ import (
 
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	RunID       string             `json:"run_id"`
-	ProjectID   string             `json:"project_id"`
-	TaskID      string             `json:"task_id,omitempty"`
-	Title       string             `json:"title,omitempty"`
-	Brief       string             `json:"brief"`
-	Model       string             `json:"model,omitempty"`
-	Sensors     []brain.SensorSpec `json:"sensors,omitempty"`
-	Budget      brain.RunBudget    `json:"budget,omitempty"`
+	RunID     string             `json:"run_id"`
+	ProjectID string             `json:"project_id"`
+	TaskID    string             `json:"task_id,omitempty"`
+	Title     string             `json:"title,omitempty"`
+	Brief     string             `json:"brief"`
+	Model     string             `json:"model,omitempty"`
+	RepoURL   string             `json:"repo_url,omitempty"`
+	Branch    string             `json:"branch,omitempty"`
+	Sensors   []brain.SensorSpec `json:"sensors,omitempty"`
+	Budget    brain.RunBudget    `json:"budget,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -407,6 +409,18 @@ func (m *Manager) SubmitSpark(ctx context.Context, in SparkInput) (*brain.Task, 
 	return m.runSparkSpike(ctx, in)
 }
 
+// TriggerDecayCheck invokes MomentumScheduler.DecayCheck via Restate when enabled.
+func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
+	if m.ingressClient != nil {
+		n, err := ingress.Service[restate.Void, int](m.ingressClient, "MomentumScheduler", "DecayCheck").Request(ctx, restate.Void{})
+		if err == nil {
+			return n, nil
+		}
+		m.Logger.Warn("restate DecayCheck fallback", "err", err)
+	}
+	return m.checkProjectDecay(ctx)
+}
+
 // ResolveHumanGate resolves a waiting decision card (via Restate Promise if bound, plus direct DB update).
 func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes string) (*brain.Task, error) {
 	task, err := m.Brain.Store.GetTask(ctx, taskID)
@@ -483,13 +497,39 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	if err != nil {
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
 		_, _ = runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
-			m.finalizeRun(sctx, in, 1, verdict)
+			m.finalizeRun(sctx, in, 1, "", verdict)
 			return nil, nil
 		})
 		return verdict, nil
 	}
 	var handle runtime.SandboxHandle
 	_ = json.Unmarshal(handleBytes, &handle)
+
+	// Optional Git workspace mode: clone repo and gather code-intel outline.
+	var repoOutline string
+	if in.RepoURL == "" {
+		if proj, perr := m.Brain.Store.GetProject(ctx, in.ProjectID); perr == nil && proj.RepoURL != "" {
+			in.RepoURL = proj.RepoURL
+			if in.Branch == "" {
+				in.Branch = proj.DefaultBranch
+			}
+		}
+	}
+	if in.RepoURL != "" {
+		branch := in.Branch
+		if branch == "" {
+			branch = "main"
+		}
+		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
+			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git clone --depth 1 --branch %q %q /workspace 2>&1 || git clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
+			if res, cerr := m.Runtime.Exec(sctx, handle, cloneCmd, runtime.ExecOpts{WorkDir: "/tmp", Timeout: 90 * time.Second}); cerr != nil {
+				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
+			}
+			outRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second})
+			return []byte(outRes.Stdout), nil
+		})
+		repoOutline = string(outlineBytes)
+	}
 
 	sensors := in.Sensors
 	if len(sensors) == 0 {
@@ -508,6 +548,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastError   string
 		lastBundle  generatedBundle
 		lastVerdict []brain.SensorVerdict
+		diffStat    string
+		diffPatch   string
 		allPassed   bool
 		loopBroken  bool
 		stepsUsed   int
@@ -518,7 +560,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 
 		// Step 2.N: Generate or refine project files via LLM.
 		bundleBytes, berr := runStep(fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) ([]byte, error) {
-			b, err := m.generateProjectFiles(sctx, in, lastError)
+			b, err := m.generateProjectFiles(sctx, in, repoOutline, lastError)
 			if err != nil {
 				return nil, err
 			}
@@ -577,10 +619,19 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
 			}
 			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, sensors)
+			var dStat, dPatch string
+			if in.RepoURL != "" {
+				stRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git status -s && git diff --stat"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+				dStat = strings.TrimSpace(stRes.Stdout)
+				ptRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git add -N . 2>/dev/null || true; git diff | head -c 32768"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+				dPatch = ptRes.Stdout
+			}
 			return json.Marshal(struct {
-				OK       bool                  `json:"ok"`
-				Verdicts []brain.SensorVerdict `json:"verdicts"`
-			}{OK: ok, Verdicts: verdicts})
+				OK        bool                  `json:"ok"`
+				Verdicts  []brain.SensorVerdict `json:"verdicts"`
+				DiffStat  string                `json:"diff_stat,omitempty"`
+				DiffPatch string                `json:"diff_patch,omitempty"`
+			}{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch})
 		})
 		if serr != nil {
 			lastError = serr.Error()
@@ -591,11 +642,15 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			continue
 		}
 		var sr struct {
-			OK       bool                  `json:"ok"`
-			Verdicts []brain.SensorVerdict `json:"verdicts"`
+			OK        bool                  `json:"ok"`
+			Verdicts  []brain.SensorVerdict `json:"verdicts"`
+			DiffStat  string                `json:"diff_stat,omitempty"`
+			DiffPatch string                `json:"diff_patch,omitempty"`
 		}
 		_ = json.Unmarshal(sensorBytes, &sr)
 		lastVerdict = sr.Verdicts
+		diffStat = sr.DiffStat
+		diffPatch = sr.DiffPatch
 		if sr.OK {
 			allPassed = true
 			break
@@ -620,7 +675,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			bundleDump, _ := json.MarshalIndent(map[string]any{
 				"run_id":     in.RunID,
 				"project_id": in.ProjectID,
+				"repo_url":   in.RepoURL,
+				"branch":     in.Branch,
 				"summary":    lastBundle.Summary,
+				"diff_stat":  diffStat,
+				"diff_patch": diffPatch,
 				"files":      lastBundle.Files,
 				"sensors":    lastVerdict,
 			}, "", "  ")
@@ -647,7 +706,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			LoopBroken:   loopBroken,
 			Error:        lastError,
 		}
-		m.finalizeRun(sctx, in, stepsUsed, verdict)
+		m.finalizeRun(sctx, in, stepsUsed, diffStat, verdict)
 		return json.Marshal(verdict)
 	})
 
@@ -660,7 +719,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	return &finalVerdict, nil
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdict *brain.RunVerdict) {
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, verdict *brain.RunVerdict) {
 	now := time.Now().UTC()
 	status := "succeeded"
 	if !verdict.Success {
@@ -694,6 +753,10 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdi
 			{Key: "park", Label: "Park", Style: "secondary"},
 		}
 	}
+	diffSummary := fmt.Sprintf("%d files created in isolated %s sandbox", len(verdict.FilesCreated), m.Runtime.Driver())
+	if diffStat != "" {
+		diffSummary = diffStat
+	}
 	cardTask := &brain.Task{
 		ProjectID: in.ProjectID,
 		Title:     title,
@@ -706,7 +769,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdi
 			Body:        fmt.Sprintf("Files: %s\nArtifact: %s", strings.Join(verdict.FilesCreated, ", "), verdict.ArtifactID),
 			RunID:       in.RunID,
 			ArtifactID:  verdict.ArtifactID,
-			DiffSummary: fmt.Sprintf("%d files created in isolated %s sandbox", len(verdict.FilesCreated), m.Runtime.Driver()),
+			DiffSummary: diffSummary,
 			Sensors:     verdict.Sensors,
 			Options:     options,
 		},
@@ -734,7 +797,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdi
 	}
 }
 
-func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, previousError string) (*generatedBundle, error) {
+func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string) (*generatedBundle, error) {
 	if m.LLM == nil {
 		return nil, fmt.Errorf("LLM adapter not configured")
 	}
@@ -754,6 +817,9 @@ Important sandbox constraints:
 - Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
 
 	userPrompt := fmt.Sprintf("Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
+	if repoOutline != "" {
+		userPrompt += fmt.Sprintf("\nExisting repository outline from code-intel:\n%s\n", repoOutline)
+	}
 	if previousError != "" {
 		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}

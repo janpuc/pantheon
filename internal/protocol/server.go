@@ -155,13 +155,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.Auth.HandleOIDCCallback)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.Auth.HandleLogout)
 
-	// Internal pantheon-codemode StreamableHTTP MCP server.
+	// Internal pantheon-codemode StreamableHTTP MCP server (mounted at both /mcp and /mcp/codemode).
 	mcpHandler := mcpserver.HTTPHandler(s.CodeMode)
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
+	mux.Handle("/mcp/codemode", s.Auth.Middleware(mcpHandler))
 
 	// Authenticated API mux.
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/status", s.handleStatus)
+	api.HandleFunc("GET /api/v1/auth/subscriptions", s.handleSubscriptions)
 	api.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	api.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
 	api.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
@@ -175,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
 	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
+	api.HandleFunc("POST /api/v1/stream/compare", s.handleCompareModels)
 	api.HandleFunc("GET /api/v1/agui/stream", s.handleAGUIStream)
 
 	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
@@ -187,6 +190,16 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
 	api.HandleFunc("GET /api/v1/tanks", s.handleListTanks)
 	api.HandleFunc("POST /api/v1/tanks/select", s.handleSelectModel)
+
+	api.HandleFunc("GET /api/v1/evaluations", s.handleListEvaluations)
+	api.HandleFunc("POST /api/v1/evaluations", s.handleCreateEvaluation)
+
+	api.HandleFunc("GET /api/v1/brain/claims", s.handleListClaims)
+	api.HandleFunc("POST /api/v1/brain/retain", s.handleRetainClaim)
+	api.HandleFunc("POST /api/v1/brain/recall", s.handleRecallClaims)
+	api.HandleFunc("POST /api/v1/brain/claims/{id}/status", s.handleUpdateClaimStatus)
+	api.HandleFunc("POST /api/v1/brain/reflect", s.handleReflectBrain)
+	api.HandleFunc("POST /api/v1/momentum/decay-check", s.handleDecayCheck)
 
 	api.HandleFunc("POST /api/v1/acp", s.handleACPHTTP)
 	api.HandleFunc("GET /api/v1/acp/ws", s.handleACPWS)
@@ -616,13 +629,19 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 		s.Metrics.LLMTokens.WithLabelValues(model, "cached").Add(float64(res.CachedTokens))
 		s.Metrics.LLMTokens.WithLabelValues(model, "output").Add(float64(res.OutputTokens))
 	}
+	costUSD := router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
+	_ = s.Brain.Store.RecordTankUsage(ctx, model, res.InputTokens, res.CachedTokens, res.OutputTokens, costUSD)
 
 	if !req.Fork {
 		ap, _ := json.Marshal(map[string]any{
-			"text":        router.RedactSecrets(res.Text),
-			"model":       model,
-			"engine":      res.Engine,
-			"tool_traces": res.ToolTraces,
+			"text":          router.RedactSecrets(res.Text),
+			"model":         model,
+			"engine":        res.Engine,
+			"input_tokens":  res.InputTokens,
+			"cached_tokens": res.CachedTokens,
+			"output_tokens": res.OutputTokens,
+			"cost_usd":      costUSD,
+			"tool_traces":   res.ToolTraces,
 		})
 		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
 			SessionID: req.SessionID,
@@ -777,11 +796,204 @@ func (s *Server) handleListTanks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	usage, _ := s.Brain.Store.ListTankUsage(r.Context())
+	if usage == nil {
+		usage = []brain.TankUsage{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"foreground_model": s.Router.ForegroundModel(),
 		"status_line":      s.Router.StatusLine(r.Context()),
 		"tanks":            tanks,
+		"usage":            usage,
 	})
+}
+
+func (s *Server) handleSubscriptions(w http.ResponseWriter, r *http.Request) {
+	st := engine.FetchSubRunnerStatus(r.Context(), s.SubRunnerURL, s.SubRunnerToken)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleCompareModels(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+		Message   string `json:"message"`
+		ModelA    string `json:"model_a"`
+		ModelB    string `json:"model_b"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" || strings.TrimSpace(req.ModelA) == "" || strings.TrimSpace(req.ModelB) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("message, model_a, and model_b are required"))
+		return
+	}
+
+	type sideRes struct {
+		Model      string             `json:"model"`
+		Text       string             `json:"text"`
+		DurationMs int64              `json:"duration_ms"`
+		Tokens     int                `json:"tokens"`
+		CostUSD    float64            `json:"cost_usd"`
+		ToolTraces []engine.ToolTrace `json:"tool_traces,omitempty"`
+		Error      string             `json:"error,omitempty"`
+	}
+
+	runOne := func(model string) sideRes {
+		start := time.Now()
+		res, err := s.runMouthTurn(r.Context(), chatRequest{
+			SessionID: "compare",
+			ProjectID: req.ProjectID,
+			Message:   req.Message,
+			Model:     model,
+			Fork:      true,
+		})
+		out := sideRes{Model: model, DurationMs: time.Since(start).Milliseconds()}
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		out.Text = res.Text
+		out.Tokens = res.InputTokens + res.OutputTokens
+		out.CostUSD = router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
+		out.ToolTraces = res.ToolTraces
+		return out
+	}
+
+	var resA, resB sideRes
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); resA = runOne(req.ModelA) }()
+	go func() { defer wg.Done(); resB = runOne(req.ModelB) }()
+	wg.Wait()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prompt": req.Message,
+		"a":      resA,
+		"b":      resB,
+	})
+}
+
+func (s *Server) handleListEvaluations(w http.ResponseWriter, r *http.Request) {
+	evals, err := s.Brain.Store.ListEvaluations(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if evals == nil {
+		evals = []brain.Evaluation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"evaluations": evals})
+}
+
+func (s *Server) handleCreateEvaluation(w http.ResponseWriter, r *http.Request) {
+	var e brain.Evaluation
+	if err := json.NewDecoder(r.Body).Decode(&e); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if e.ProjectID == "" {
+		e.ProjectID = "global"
+	}
+	if err := s.Brain.Store.CreateEvaluation(r.Context(), &e); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, e)
+}
+
+func (s *Server) handleListClaims(w http.ResponseWriter, r *http.Request) {
+	scope := r.URL.Query().Get("scope")
+	activeOnly := r.URL.Query().Get("all") != "true"
+	claims, err := s.Brain.Store.ListClaims(r.Context(), scope, activeOnly)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if claims == nil {
+		claims = []brain.Claim{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"claims": claims})
+}
+
+func (s *Server) handleRetainClaim(w http.ResponseWriter, r *http.Request) {
+	var c brain.Claim
+	if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(c.Statement) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("statement is required"))
+		return
+	}
+	if err := s.Brain.Retain(r.Context(), &c); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"claim":          c,
+		"embedded":       len(c.Embedding) > 0,
+		"embedding_dims": len(c.Embedding),
+	})
+}
+
+func (s *Server) handleRecallClaims(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope string `json:"scope"`
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	claims, err := s.Brain.Recall(r.Context(), req.Scope, req.Query, req.Limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if claims == nil {
+		claims = []brain.Claim{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"claims": claims})
+}
+
+func (s *Server) handleUpdateClaimStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Status brain.ClaimStatus `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Status == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("status is required"))
+		return
+	}
+	if err := s.Brain.Store.UpdateClaimStatus(r.Context(), id, req.Status); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})
+}
+
+func (s *Server) handleReflectBrain(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	cc, err := s.Workflows.CompileProjectContext(r.Context(), req.ProjectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cc)
+}
+
+func (s *Server) handleDecayCheck(w http.ResponseWriter, r *http.Request) {
+	created, err := s.Workflows.TriggerDecayCheck(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"decay_cards_created": created})
 }
 
 func (s *Server) handleSelectModel(w http.ResponseWriter, r *http.Request) {

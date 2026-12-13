@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +22,11 @@ type OpenShellRuntime struct {
 
 // NewOpenShellRuntime connects to an OpenShell gRPC gateway using github.com/ai-openshell/sdk-go.
 func NewOpenShellRuntime(address, token, workspace, defaultImage string) (*OpenShellRuntime, error) {
+	return NewOpenShellRuntimeWithTLS(address, token, "", workspace, defaultImage)
+}
+
+// NewOpenShellRuntimeWithTLS connects to an OpenShell gateway with optional mTLS certificates directory (ca.crt, tls.crt, tls.key).
+func NewOpenShellRuntimeWithTLS(address, token, tlsDir, workspace, defaultImage string) (*OpenShellRuntime, error) {
 	if strings.TrimSpace(address) == "" {
 		return nil, fmt.Errorf("openshell gateway address is required")
 	}
@@ -27,8 +34,22 @@ func NewOpenShellRuntime(address, token, workspace, defaultImage string) (*OpenS
 	if strings.TrimSpace(token) != "" {
 		auth = openshell.StaticToken(token)
 	}
+	var tlsCfg *openshell.TLSConfig
+	if strings.TrimSpace(tlsDir) != "" {
+		caFile := filepath.Join(tlsDir, "ca.crt")
+		certFile := filepath.Join(tlsDir, "tls.crt")
+		keyFile := filepath.Join(tlsDir, "tls.key")
+		if _, err := os.Stat(certFile); err == nil {
+			tlsCfg = &openshell.TLSConfig{
+				CAFile:   caFile,
+				CertFile: certFile,
+				KeyFile:  keyFile,
+			}
+		}
+	}
 	client, err := openshell.NewClient(openshell.Config{
 		Address: address,
+		TLS:     tlsCfg,
 		Auth:    auth,
 		Timeout: 60 * time.Second,
 	})

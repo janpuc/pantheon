@@ -103,9 +103,40 @@ export interface SubRunnerStatus {
 export interface ArtifactBundle {
   run_id?: string;
   project_id?: string;
+  repo_url?: string;
+  branch?: string;
   summary?: string;
+  diff_stat?: string;
+  diff_patch?: string;
   files?: Record<string, string>;
   sensors?: SensorVerdict[];
+}
+
+export interface ClaimItem {
+  id: string;
+  scope: string;
+  layer: string;
+  statement: string;
+  status: string;
+  confidence: number;
+  score?: number;
+  created_at: string;
+}
+
+export interface CompareSide {
+  model: string;
+  text: string;
+  duration_ms: number;
+  tokens: number;
+  cost_usd: number;
+  tool_traces?: ToolTrace[];
+  error?: string;
+}
+
+export interface CompareResponse {
+  prompt: string;
+  a: CompareSide;
+  b: CompareSide;
 }
 
 export interface StatusResponse {
@@ -139,6 +170,10 @@ export interface StreamEventRecord {
     text?: string;
     model?: string;
     engine?: string;
+    input_tokens?: number;
+    cached_tokens?: number;
+    output_tokens?: number;
+    cost_usd?: number;
     tool_traces?: ToolTrace[];
   };
   created_at: string;

@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   ArrowUp,
+  Brain,
   CheckCircle2,
   ChevronRight,
   Code2,
+  Command,
   Copy,
   Cpu,
+  Download,
   FolderKanban,
   GitBranch,
   Inbox as InboxIcon,
@@ -17,10 +20,13 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Scale,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
   Terminal,
+  Trash2,
   X,
   XCircle,
 } from "lucide-react";
@@ -28,6 +34,8 @@ import {
   apiFetch,
   ArtifactBundle,
   AuthInfo,
+  ClaimItem,
+  CompareResponse,
   getSavedToken,
   Project,
   ProjectDetail,
@@ -48,7 +56,39 @@ interface ChatMessage {
   model?: string;
   project_id?: string;
   fork?: boolean;
+  input_tokens?: number;
+  cached_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number;
   tool_traces?: ToolTrace[];
+}
+
+function extractTraceCode(tr: ToolTrace): string {
+  if (!tr.arguments) return "";
+  if (typeof tr.arguments === "string") {
+    try {
+      const parsed = JSON.parse(tr.arguments) as { code?: string; query?: string };
+      return parsed.code || parsed.query || tr.arguments;
+    } catch {
+      return tr.arguments;
+    }
+  }
+  if (typeof tr.arguments === "object") {
+    const obj = tr.arguments as { code?: string; query?: string };
+    return obj.code || obj.query || JSON.stringify(tr.arguments, null, 2);
+  }
+  return "";
+}
+
+function countRLMCalls(traces?: ToolTrace[]): number {
+  if (!traces) return 0;
+  let count = 0;
+  for (const tr of traces) {
+    const code = extractTraceCode(tr);
+    const matches = code.match(/llm\.(query|map)\s*\(/g);
+    if (matches) count += matches.length;
+  }
+  return count;
 }
 
 export default function App() {
@@ -58,13 +98,14 @@ export default function App() {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
 
-  const [view, setView] = useState<View>(() => (window.innerWidth < 768 ? "inbox" : "inbox"));
+  const [view, setView] = useState<View>("inbox");
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState("");
 
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [inbox, setInbox] = useState<TaskItem[]>([]);
+  const [inboxCursor, setInboxCursor] = useState<number>(0);
   const [projects, setProjects] = useState<Project[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mountedProject, setMountedProject] = useState<string>("");
@@ -72,7 +113,23 @@ export default function App() {
   const [composer, setComposer] = useState("");
   const [sending, setSending] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
+  const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
+  const [claims, setClaims] = useState<ClaimItem[]>([]);
+  const [recallQuery, setRecallQuery] = useState("");
+  const [newClaimText, setNewClaimText] = useState("");
+
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [comparePrompt, setComparePrompt] = useState("");
+  const [compareModelA, setCompareModelA] = useState("gemini/gemini-4-neon");
+  const [compareModelB, setCompareModelB] = useState("anthropic/claude-sonnet-5-5");
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareResult, setCompareResult] = useState<CompareResponse | null>(null);
+  const [compareVoted, setCompareVoted] = useState("");
+
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
 
   const [selectedProject, setSelectedProject] = useState<ProjectDetail | null>(null);
   const [sparkModalOpen, setSparkModalOpen] = useState(false);
@@ -80,11 +137,16 @@ export default function App() {
   const [sparkIdea, setSparkIdea] = useState("");
   const [sparkAutoBuild, setSparkAutoBuild] = useState(false);
   const [busyId, setBusyId] = useState<string>("");
-  const [artifactModal, setArtifactModal] = useState<{ id: string; bundle: ArtifactBundle; activeFile: string } | null>(null);
+  const [artifactModal, setArtifactModal] = useState<{
+    id: string;
+    bundle: ArtifactBundle;
+    activeTab: string;
+  } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string>("");
 
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const gPressedRef = useRef<number>(0);
 
   useEffect(() => {
@@ -122,6 +184,10 @@ export default function App() {
           text: e.payload?.text || "",
           model: e.payload?.model,
           project_id: e.project_id,
+          input_tokens: e.payload?.input_tokens,
+          cached_tokens: e.payload?.cached_tokens,
+          output_tokens: e.payload?.output_tokens,
+          cost_usd: e.payload?.cost_usd,
           tool_traces: e.payload?.tool_traces,
         }));
       setMessages(mapped);
@@ -129,6 +195,15 @@ export default function App() {
       console.error("refresh error:", err);
     }
   }, [mountedProject]);
+
+  const loadClaims = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ claims: ClaimItem[] }>("/api/v1/brain/claims");
+      setClaims(res.claims || []);
+    } catch (err) {
+      console.error("load claims error:", err);
+    }
+  }, []);
 
   useEffect(() => {
     void loadAuth();
@@ -139,7 +214,12 @@ export default function App() {
     void refreshAll();
   }, [auth?.authenticated, refreshAll]);
 
-  // Connect to AG-UI SSE live stream.
+  useEffect(() => {
+    if (brainDrawerOpen && auth?.authenticated) {
+      void loadClaims();
+    }
+  }, [brainDrawerOpen, auth?.authenticated, loadClaims]);
+
   useEffect(() => {
     if (!auth?.authenticated) return;
     const tok = getSavedToken();
@@ -147,9 +227,7 @@ export default function App() {
     const es = new EventSource(url);
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
-    const onRefresh = () => {
-      void refreshAll();
-    };
+    const onRefresh = () => void refreshAll();
     es.addEventListener("INBOX_UPDATED", onRefresh);
     es.addEventListener("RUN_FINISHED", onRefresh);
     es.addEventListener("RUN_STARTED", onRefresh);
@@ -164,13 +242,25 @@ export default function App() {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, view]);
 
-  // Linear-style keyboard navigation (g+i Inbox, g+s Stream, g+p Projects, n New Spark, / Composer, Esc close).
+  // Linear + Things 3 keyboard shortcuts.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((open) => {
+          const next = !open;
+          if (next) setTimeout(() => cmdInputRef.current?.focus(), 20);
+          return next;
+        });
+        return;
+      }
       if (e.key === "Escape") {
+        setCmdOpen(false);
         setSparkModalOpen(false);
         setSelectedProject(null);
         setDrawerRunsOpen(false);
+        setBrainDrawerOpen(false);
+        setCompareOpen(false);
         setArtifactModal(null);
         return;
       }
@@ -184,21 +274,27 @@ export default function App() {
         return;
       }
       if (now - gPressedRef.current < 900) {
-        if (e.key === "i") {
-          setView("inbox");
-          gPressedRef.current = 0;
-          return;
-        }
-        if (e.key === "s") {
-          setView("stream");
-          gPressedRef.current = 0;
-          return;
-        }
-        if (e.key === "p") {
-          setView("projects");
-          gPressedRef.current = 0;
-          return;
-        }
+        if (e.key === "i") { setView("inbox"); gPressedRef.current = 0; return; }
+        if (e.key === "s") { setView("stream"); gPressedRef.current = 0; return; }
+        if (e.key === "p") { setView("projects"); gPressedRef.current = 0; return; }
+      }
+      if (e.key === "1") { setView("inbox"); return; }
+      if (e.key === "2") { setView("stream"); return; }
+      if (e.key === "3") { setView("projects"); return; }
+      if (view === "inbox" && e.key === "j") {
+        setInboxCursor((c) => Math.min(Math.max(inbox.length - 1, 0), c + 1));
+        return;
+      }
+      if (view === "inbox" && e.key === "k") {
+        setInboxCursor((c) => Math.max(0, c - 1));
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setView("stream");
+        setForkMode(true);
+        setTimeout(() => composerInputRef.current?.focus(), 30);
+        return;
       }
       if (e.key === "n") {
         e.preventDefault();
@@ -211,17 +307,28 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [view, inbox.length]);
 
   const openArtifactInspector = async (artifactId: string) => {
     const rawId = artifactId.replace(/^artifact:\/\//, "");
     try {
       const bundle = await apiFetch<ArtifactBundle>(`/api/v1/artifacts/${encodeURIComponent(rawId)}`);
       const files = Object.keys(bundle.files || {}).sort();
-      setArtifactModal({ id: artifactId, bundle, activeFile: files[0] || "" });
+      const firstTab = bundle.diff_patch ? "__diff__" : files[0] || "__sensors__";
+      setArtifactModal({ id: artifactId, bundle, activeTab: firstTab });
     } catch (err) {
       console.error("load artifact error:", err);
     }
+  };
+
+  const downloadArtifactBundle = (id: string, bundle: ArtifactBundle) => {
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(bundle.project_id || "pantheon").replace(/[^a-z0-9-_]/gi, "_")}_${id.replace("artifact://", "")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const copyCommand = async (cmd: string) => {
@@ -230,7 +337,7 @@ export default function App() {
       setCopiedCmd(cmd);
       setTimeout(() => setCopiedCmd(""), 1800);
     } catch {
-      // ignore clipboard errors on non-secure origins
+      // ignore clipboard errors
     }
   };
 
@@ -259,20 +366,22 @@ export default function App() {
     setComposer("");
     const isFork = forkMode || text.startsWith("? ");
     const cleanText = text.startsWith("? ") ? text.slice(2).trim() : text;
-    const tempId = `tmp-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: tempId, role: "user", text: cleanText, project_id: mountedProject, fork: isFork },
+      { id: `tmp-${Date.now()}`, role: "user", text: cleanText, project_id: mountedProject, fork: isFork },
     ]);
     setSending(true);
     try {
-      const res = await apiFetch<{ text: string; model: string; tool_traces?: ToolTrace[] }>("/api/v1/stream/chat", {
+      const res = await apiFetch<{
+        text: string;
+        model: string;
+        input_tokens?: number;
+        cached_tokens?: number;
+        output_tokens?: number;
+        tool_traces?: ToolTrace[];
+      }>("/api/v1/stream/chat", {
         method: "POST",
-        body: JSON.stringify({
-          project_id: mountedProject,
-          message: cleanText,
-          fork: isFork,
-        }),
+        body: JSON.stringify({ project_id: mountedProject, message: cleanText, fork: isFork }),
       });
       setMessages((prev) => [
         ...prev,
@@ -283,6 +392,9 @@ export default function App() {
           model: res.model,
           project_id: mountedProject,
           fork: isFork,
+          input_tokens: res.input_tokens,
+          cached_tokens: res.cached_tokens,
+          output_tokens: res.output_tokens,
           tool_traces: res.tool_traces,
         },
       ]);
@@ -290,15 +402,88 @@ export default function App() {
     } catch (err) {
       setMessages((prev) => [
         ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: "assistant",
-          text: `Error: ${err instanceof Error ? err.message : String(err)}`,
-        },
+        { id: `err-${Date.now()}`, role: "assistant", text: `Error: ${err instanceof Error ? err.message : String(err)}` },
       ]);
     } finally {
       setSending(false);
     }
+  };
+
+  const handleRunCompare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!comparePrompt.trim() || compareBusy) return;
+    setCompareBusy(true);
+    setCompareResult(null);
+    setCompareVoted("");
+    try {
+      const res = await apiFetch<CompareResponse>("/api/v1/stream/compare", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: mountedProject,
+          message: comparePrompt.trim(),
+          model_a: compareModelA,
+          model_b: compareModelB,
+        }),
+      });
+      setCompareResult(res);
+    } finally {
+      setCompareBusy(false);
+    }
+  };
+
+  const handleVoteCompare = async (winner: "champion" | "challenger" | "tie") => {
+    if (!compareResult) return;
+    await apiFetch("/api/v1/evaluations", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: mountedProject || "global",
+        category: "stream-compare",
+        champion_run_id: compareResult.a.model,
+        challenger_run_id: compareResult.b.model,
+        champion_sensors_ok: !compareResult.a.error,
+        challenger_sensors_ok: !compareResult.b.error,
+        human_winner: winner,
+        notes: compareResult.prompt.slice(0, 140),
+      }),
+    });
+    setCompareVoted(winner);
+  };
+
+  const handleBrainRecall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recallQuery.trim()) {
+      await loadClaims();
+      return;
+    }
+    const res = await apiFetch<{ claims: ClaimItem[] }>("/api/v1/brain/recall", {
+      method: "POST",
+      body: JSON.stringify({ query: recallQuery.trim(), limit: 15 }),
+    });
+    setClaims(res.claims || []);
+  };
+
+  const handleBrainRetain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClaimText.trim()) return;
+    await apiFetch("/api/v1/brain/retain", {
+      method: "POST",
+      body: JSON.stringify({
+        scope: mountedProject ? `project:${mountedProject}` : "global",
+        layer: "decision",
+        statement: newClaimText.trim(),
+        confidence: 0.95,
+      }),
+    });
+    setNewClaimText("");
+    await loadClaims();
+  };
+
+  const handlePruneClaim = async (id: string) => {
+    await apiFetch(`/api/v1/brain/claims/${encodeURIComponent(id)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status: "superseded" }),
+    });
+    await loadClaims();
   };
 
   const handleDecide = async (taskId: string, choice: string) => {
@@ -370,7 +555,32 @@ export default function App() {
     return Array.from(set);
   }, [status]);
 
-  // --- Sign-In Gate ---
+  const commandActions = useMemo(() => {
+    const items: Array<{ label: string; group: string; run: () => void }> = [
+      { label: "Go to Inbox (1)", group: "Navigation", run: () => setView("inbox") },
+      { label: "Go to Stream (2)", group: "Navigation", run: () => setView("stream") },
+      { label: "Go to Projects (3)", group: "Navigation", run: () => setView("projects") },
+      { label: "Capture New Spark (n)", group: "Actions", run: () => setSparkModalOpen(true) },
+      { label: "Compare Two Models Side by Side", group: "Actions", run: () => setCompareOpen(true) },
+      { label: "Open Brain Inspector", group: "Actions", run: () => setBrainDrawerOpen(true) },
+      { label: "Open Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
+      { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
+      {
+        label: "Compile Project Context Packet",
+        group: "Brain",
+        run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) }),
+      },
+      ...distinctModels.map((m) => ({
+        label: `Switch Foreground Model -> ${m}`,
+        group: "Models",
+        run: () => void handleSelectModel(m),
+      })),
+    ];
+    const q = cmdQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
+  }, [cmdQuery, distinctModels, mountedProject]);
+
   if (auth && !auth.authenticated) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 bg-stone-50 dark:bg-[#0d0f12]">
@@ -417,18 +627,18 @@ export default function App() {
     );
   }
 
-  const navItems: Array<{ id: View; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-4 h-4" />, badge: inbox.length },
-    { id: "stream", label: "Stream", icon: <MessageSquare className="w-4 h-4" /> },
-    { id: "projects", label: "Projects", icon: <FolderKanban className="w-4 h-4" />, badge: projects.length },
+  const navItems: Array<{ id: View; label: string; keyHint: string; icon: React.ReactNode; badge?: number }> = [
+    { id: "inbox", label: "Inbox", keyHint: "1", icon: <InboxIcon className="w-4 h-4" />, badge: inbox.length },
+    { id: "stream", label: "Stream", keyHint: "2", icon: <MessageSquare className="w-4 h-4" /> },
+    { id: "projects", label: "Projects", keyHint: "3", icon: <FolderKanban className="w-4 h-4" />, badge: projects.length },
   ];
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-stone-50 dark:bg-[#0d0f12] text-zinc-900 dark:text-zinc-100">
       {/* Desktop Left Rail */}
-      <aside className="hidden md:flex md:w-56 md:flex-col border-r border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318] p-3.5 justify-between">
+      <aside className="hidden md:flex md:w-58 md:flex-col border-r border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318] p-3.5 justify-between">
         <div>
-          <div className="flex items-center justify-between px-2 py-1.5 mb-4">
+          <div className="flex items-center justify-between px-2 py-1.5 mb-3">
             <div className="flex items-center gap-2.5">
               <img src="/icon.svg" alt="Pantheon" className="w-6 h-6 rounded-md" />
               <span className="text-sm font-semibold tracking-tight">Pantheon</span>
@@ -439,13 +649,25 @@ export default function App() {
             />
           </div>
 
-          <button
-            onClick={() => setSparkModalOpen(true)}
-            className="w-full mb-4 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium py-2 px-3 hover:opacity-90 transition cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            New Spark
-          </button>
+          <div className="flex gap-1.5 mb-4">
+            <button
+              onClick={() => setSparkModalOpen(true)}
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium py-2 px-3 hover:opacity-90 transition cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Spark
+            </button>
+            <button
+              onClick={() => {
+                setCmdOpen(true);
+                setTimeout(() => cmdInputRef.current?.focus(), 20);
+              }}
+              title="Command Palette (Cmd/Ctrl+K)"
+              className="px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+            >
+              <Command className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           <nav className="space-y-1">
             {navItems.map((item) => (
@@ -462,14 +684,40 @@ export default function App() {
                   {item.icon}
                   {item.label}
                 </span>
-                {item.badge !== undefined && item.badge > 0 && (
+                {item.badge !== undefined && item.badge > 0 ? (
                   <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200">
                     {item.badge}
                   </span>
+                ) : (
+                  <span className="text-[10px] font-mono text-zinc-400">{item.keyHint}</span>
                 )}
               </button>
             ))}
           </nav>
+
+          <div className="mt-5 pt-4 border-t border-zinc-200/70 dark:border-zinc-800/70 space-y-1">
+            <button
+              onClick={() => setBrainDrawerOpen(true)}
+              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+            >
+              <Brain className="w-3.5 h-3.5" /> Brain Inspector
+            </button>
+            <button
+              onClick={() => setCompareOpen(true)}
+              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+            >
+              <Scale className="w-3.5 h-3.5" /> Compare Models
+            </button>
+            <button
+              onClick={() => setDrawerRunsOpen(true)}
+              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <Activity className="w-3.5 h-3.5" /> Workers & CLIs
+              </span>
+              <span className="font-mono text-[10px] text-zinc-400">{status?.active_runs || 0}</span>
+            </button>
+          </div>
         </div>
 
         <div className="space-y-2 pt-3 border-t border-zinc-200/80 dark:border-zinc-800/80">
@@ -480,17 +728,11 @@ export default function App() {
             </div>
             <div className="flex items-center justify-between">
               <span>{status?.restate_enabled ? "Restate durable" : "Local mode"}</span>
-              <span>{status?.version || "v0.1.0"}</span>
+              <span>{status?.version || "v0.3.0"}</span>
             </div>
           </div>
-          <div className="flex items-center justify-between px-1">
-            <button
-              onClick={() => setDrawerRunsOpen(true)}
-              className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-1 rounded-md hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              <Activity className="w-3.5 h-3.5" />
-              Workers ({status?.active_runs || 0})
-            </button>
+          <div className="flex items-center justify-between px-2">
+            <span className="text-[10px] font-mono text-zinc-400">Cmd+K palette</span>
             <button
               onClick={() => setDark((d) => !d)}
               className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
@@ -504,7 +746,6 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-h-screen md:min-h-0 md:h-screen overflow-hidden">
-        {/* Top Bar */}
         <header className="h-13 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318]/90 backdrop-blur px-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-sm font-semibold capitalize">{view}</h2>
@@ -529,7 +770,7 @@ export default function App() {
               <select
                 value={status?.foreground_model || ""}
                 onChange={(e) => void handleSelectModel(e.target.value)}
-                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-52 truncate"
+                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-56 truncate"
                 title={status?.status_line}
               >
                 {distinctModels.map((m) => (
@@ -539,6 +780,12 @@ export default function App() {
                 ))}
               </select>
             )}
+            <button
+              onClick={() => setCompareOpen(true)}
+              className="hidden sm:inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <Scale className="w-3.5 h-3.5" /> Compare
+            </button>
             <button
               onClick={() => void refreshAll()}
               className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
@@ -555,8 +802,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* View Container */}
-        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
+        <main className="flex-1 overflow-y-auto pb-24 md:pb-6">
           {/* VIEW 1: INBOX */}
           {view === "inbox" && (
             <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
@@ -564,7 +810,7 @@ export default function App() {
                 <div>
                   <h1 className="text-lg font-semibold tracking-tight">Unblock Queue</h1>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Verified build cards, sparks, and human gates waiting for a single decision.
+                    Verified build cards, sparks, and human gates. Use j/k to triage.
                   </p>
                 </div>
                 <button
@@ -580,14 +826,19 @@ export default function App() {
                   <CheckCircle2 className="w-8 h-8 mx-auto mb-3 text-emerald-500/80" />
                   <p className="text-sm font-medium">Inbox zero</p>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                    No blocked decisions. Capture a spark or mount a project in Stream.
+                    No blocked decisions. Press n for a new Spark or 2 for Stream.
                   </p>
                 </div>
               ) : (
-                inbox.map((item) => (
+                inbox.map((item, idx) => (
                   <article
                     key={item.id}
-                    className="rounded-xl border border-zinc-200/80 dark:border-zinc-800/90 bg-white dark:bg-[#13161b] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5"
+                    onClick={() => setInboxCursor(idx)}
+                    className={`rounded-xl border bg-white dark:bg-[#13161b] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5 transition ${
+                      idx === inboxCursor
+                        ? "border-blue-500/60 ring-1 ring-blue-500/20"
+                        : "border-zinc-200/80 dark:border-zinc-800/90"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1">
@@ -610,8 +861,14 @@ export default function App() {
                       <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">{item.card.summary}</p>
                     )}
 
+                    {item.card?.diff_summary && (
+                      <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 bg-stone-50 dark:bg-[#0d0f12] rounded-lg px-3 py-1.5 border border-zinc-200/60 dark:border-zinc-800">
+                        {item.card.diff_summary}
+                      </div>
+                    )}
+
                     {item.card?.body && (
-                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-52 overflow-y-auto">
+                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-48 overflow-y-auto">
                         {item.card.body}
                       </pre>
                     )}
@@ -658,7 +915,7 @@ export default function App() {
                             className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition cursor-pointer ml-auto"
                           >
                             <Code2 className="w-3.5 h-3.5" />
-                            Inspect Files
+                            Inspect Files & Diff
                           </button>
                         )}
                       </div>
@@ -680,60 +937,87 @@ export default function App() {
                       {mountedProject ? `Mounted /in ${mountedProject}` : "Unified Pantheon Stream"}
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
-                      Shared live with your Rex CLI. Ask across cluster MCP tools, run Code Mode scripts, or toggle ?
-                      for a disposable 1-turn side-fork.
+                      Shared live with your Rex CLI. Ask across cluster MCP tools, run Code Mode scripts, or press ? for
+                      a disposable side-fork.
                     </p>
                   </div>
                 )}
 
-                {messages.map((m) => (
-                  <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
-                    <div
-                      className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                        m.role === "user"
-                          ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
-                          : "bg-white dark:bg-[#13161b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
-                      }`}
-                    >
-                      {m.fork && (
-                        <div className="text-[10px] font-mono uppercase tracking-wider opacity-70 mb-1">
-                          ? disposable side-fork
+                {messages.map((m) => {
+                  const rlmCalls = countRLMCalls(m.tool_traces);
+                  return (
+                    <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+                      <div
+                        className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                          m.role === "user"
+                            ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                            : "bg-white dark:bg-[#13161b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
+                        }`}
+                      >
+                        {m.fork && (
+                          <div className="text-[10px] font-mono uppercase tracking-wider opacity-70 mb-1">
+                            ? disposable side-fork
+                          </div>
+                        )}
+                        <div className="whitespace-pre-wrap">{m.text}</div>
+                        {m.tool_traces && m.tool_traces.length > 0 && (
+                          <details className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
+                            <summary className="text-[11px] font-mono text-zinc-500 cursor-pointer select-none flex items-center gap-2">
+                              <span>
+                                {m.tool_traces.length} Code Mode call{m.tool_traces.length > 1 ? "s" : ""}
+                              </span>
+                              {rlmCalls > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-400 text-[10px]">
+                                  RLM x{rlmCalls}
+                                </span>
+                              )}
+                            </summary>
+                            <div className="mt-2 space-y-2">
+                              {m.tool_traces.map((tr, idx) => {
+                                const srcCode = extractTraceCode(tr);
+                                return (
+                                  <div
+                                    key={idx}
+                                    className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-2.5 text-[11px] font-mono space-y-1.5"
+                                  >
+                                    <div className="font-semibold text-zinc-800 dark:text-zinc-200">{tr.name}</div>
+                                    {srcCode && (
+                                      <pre className="text-[10px] text-blue-700 dark:text-blue-300 whitespace-pre-wrap overflow-x-auto max-h-36">
+                                        {srcCode}
+                                      </pre>
+                                    )}
+                                    <pre className="text-[10px] text-zinc-500 dark:text-zinc-400 whitespace-pre-wrap overflow-x-auto max-h-28">
+                                      {tr.output.slice(0, 600)}
+                                    </pre>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                      {m.role === "assistant" && (
+                        <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-zinc-400">
+                          {m.model && <span>{m.model}</span>}
+                          {(m.input_tokens || m.output_tokens) && (
+                            <span>
+                              {(m.input_tokens || 0) + (m.output_tokens || 0)} tok
+                              {m.cached_tokens ? ` (${m.cached_tokens} cached)` : ""}
+                            </span>
+                          )}
+                          {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
                         </div>
                       )}
-                      <div className="whitespace-pre-wrap">{m.text}</div>
-                      {m.tool_traces && m.tool_traces.length > 0 && (
-                        <details className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
-                          <summary className="text-[11px] font-mono text-zinc-500 cursor-pointer select-none">
-                            {m.tool_traces.length} Code Mode tool call{m.tool_traces.length > 1 ? "s" : ""}
-                          </summary>
-                          <div className="mt-2 space-y-1.5">
-                            {m.tool_traces.map((tr, idx) => (
-                              <div
-                                key={idx}
-                                className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto"
-                              >
-                                <div className="font-semibold text-zinc-800 dark:text-zinc-200">{tr.name}</div>
-                                <div className="truncate">{tr.output.slice(0, 220)}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </details>
-                      )}
                     </div>
-                    {m.model && m.role === "assistant" && (
-                      <span className="text-[10px] font-mono text-zinc-400 mt-1 px-1">{m.model}</span>
-                    )}
-                  </div>
-                ))}
-                {sending && (
-                  <div className="text-xs font-mono text-zinc-400 animate-pulse px-2">Running turn...</div>
-                )}
+                  );
+                })}
+                {sending && <div className="text-xs font-mono text-zinc-400 animate-pulse px-2">Running turn</div>}
                 <div ref={streamEndRef} />
               </div>
 
               <form
                 onSubmit={handleSendChat}
-                className="sticky bottom-16 md:bottom-4 bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
+                className="sticky bottom-20 md:bottom-4 bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
               >
                 <button
                   type="button"
@@ -753,10 +1037,10 @@ export default function App() {
                   onChange={(e) => setComposer(e.target.value)}
                   placeholder={
                     forkMode
-                      ? "Ask a disposable side question (does not pollute thread)..."
+                      ? "Ask a disposable side question (does not pollute thread)"
                       : mountedProject
-                      ? `Message /in ${mountedProject}...`
-                      : "Ask Pantheon across cluster MCPs or projects..."
+                      ? `Message /in ${mountedProject}`
+                      : "Ask Pantheon across cluster MCPs or projects"
                   }
                   className="flex-1 bg-transparent text-sm px-1 py-1.5 focus:outline-none"
                 />
@@ -837,8 +1121,8 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Bottom Tab Bar */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111318]/95 backdrop-blur flex justify-around py-2 z-20">
+        {/* Mobile Bottom Tab Bar with iPhone safe area */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111318]/95 backdrop-blur flex justify-around pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -853,6 +1137,238 @@ export default function App() {
           ))}
         </nav>
       </div>
+
+      {/* Command Palette (Cmd/Ctrl+K) */}
+      {cmdOpen && (
+        <div
+          onClick={() => setCmdOpen(false)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start justify-center pt-[14vh] p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center gap-2.5 px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
+              <Search className="w-4 h-4 text-zinc-400" />
+              <input
+                ref={cmdInputRef}
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Jump to view, switch model, or run action"
+                className="flex-1 bg-transparent text-sm focus:outline-none"
+              />
+              <span className="text-[10px] font-mono text-zinc-400">ESC</span>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-2 space-y-0.5">
+              {commandActions.map((act, i) => (
+                <button
+                  key={i}
+                  onClick={() => {
+                    act.run();
+                    setCmdOpen(false);
+                    setCmdQuery("");
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left cursor-pointer"
+                >
+                  <span className="font-medium">{act.label}</span>
+                  <span className="text-[10px] font-mono text-zinc-400">{act.group}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit A/B Model Compare Modal */}
+      {compareOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Scale className="w-4 h-4 text-blue-500" /> Explicit A/B Model Compare
+              </h3>
+              <button onClick={() => setCompareOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleRunCompare} className="p-4 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <select
+                  value={compareModelA}
+                  onChange={(e) => setCompareModelA(e.target.value)}
+                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2"
+                >
+                  {distinctModels.map((m) => (
+                    <option key={m} value={m}>
+                      Model A: {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={compareModelB}
+                  onChange={(e) => setCompareModelB(e.target.value)}
+                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2"
+                >
+                  {distinctModels.map((m) => (
+                    <option key={m} value={m}>
+                      Model B: {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={comparePrompt}
+                  onChange={(e) => setComparePrompt(e.target.value)}
+                  placeholder="Enter prompt to compare both models side by side"
+                  className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={compareBusy || !comparePrompt.trim()}
+                  className="px-4 py-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                >
+                  {compareBusy ? "Running" : "Compare"}
+                </button>
+              </div>
+            </form>
+            <div className="flex-1 overflow-y-auto p-5">
+              {compareResult ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {(
+                      [
+                        { label: "A", side: compareResult.a },
+                        { label: "B", side: compareResult.b },
+                      ] as const
+                    ).map(({ label, side }) => (
+                      <div key={label} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-mono">
+                          <span className="font-semibold">
+                            [{label}] {side.model}
+                          </span>
+                          <span className="text-zinc-400">
+                            {side.duration_ms}ms / {side.tokens} tok
+                          </span>
+                        </div>
+                        <div className="text-sm whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
+                          {side.error ? `Error: ${side.error}` : side.text}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <button
+                      onClick={() => void handleVoteCompare("champion")}
+                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      A Wins
+                    </button>
+                    <button
+                      onClick={() => void handleVoteCompare("tie")}
+                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Tie
+                    </button>
+                    <button
+                      onClick={() => void handleVoteCompare("challenger")}
+                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      B Wins
+                    </button>
+                    {compareVoted && <span className="text-xs font-mono text-emerald-500 ml-2">Saved ({compareVoted})</span>}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-400 text-center py-8">
+                  Runs both models in parallel as disposable forks without modifying your Stream thread.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Brain Inspector Drawer */}
+      {brainDrawerOpen && (
+        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-lg bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <Brain className="w-4 h-4 text-blue-500" /> Brain Inspector
+              </h3>
+              <button onClick={() => setBrainDrawerOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleBrainRecall} className="flex gap-2">
+              <input
+                value={recallQuery}
+                onChange={(e) => setRecallQuery(e.target.value)}
+                placeholder="Hybrid vector + reranker recall query"
+                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 cursor-pointer"
+              >
+                Recall
+              </button>
+            </form>
+
+            <form onSubmit={handleBrainRetain} className="flex gap-2">
+              <input
+                value={newClaimText}
+                onChange={(e) => setNewClaimText(e.target.value)}
+                placeholder="Retain a durable decision or constraint"
+                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Retain
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Retained Claims ({claims.length})
+                </h4>
+                <button
+                  onClick={() => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) })}
+                  className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                >
+                  Compile Context
+                </button>
+              </div>
+              {claims.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] text-blue-500">
+                      {c.scope} / {c.layer}
+                      {c.score ? ` / score=${c.score.toFixed(3)}` : ""}
+                    </span>
+                    <button
+                      onClick={() => void handlePruneClaim(c.id)}
+                      title="Supersede / Prune claim"
+                      className="text-zinc-400 hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-zinc-700 dark:text-zinc-300 leading-relaxed">{c.statement}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Spark Modal */}
       {sparkModalOpen && (
@@ -878,7 +1394,7 @@ export default function App() {
                 required
                 value={sparkIdea}
                 onChange={(e) => setSparkIdea(e.target.value)}
-                placeholder="Describe the idea, constraints, and what verified done looks like..."
+                placeholder="Describe the idea, constraints, and what verified done looks like"
                 className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
               />
               <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
@@ -902,7 +1418,7 @@ export default function App() {
                   disabled={busyId === "spark"}
                   className="px-4 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
                 >
-                  {busyId === "spark" ? "Capturing..." : "Create Spark"}
+                  {busyId === "spark" ? "Capturing" : "Create Spark"}
                 </button>
               </div>
             </form>
@@ -1088,30 +1604,50 @@ export default function App() {
         </div>
       )}
 
-      {/* Artifact Inspector Modal */}
+      {/* Upgraded Artifact Inspector Modal (Files + Git Diff + Sensors + Download) */}
       {artifactModal && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-4xl max-h-[85vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <Code2 className="w-4 h-4 text-blue-500" /> {artifactModal.bundle.project_id || "Artifact"}
                 </h3>
                 <p className="text-[11px] font-mono text-zinc-500">{artifactModal.id}</p>
               </div>
-              <button onClick={() => setArtifactModal(null)} className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => downloadArtifactBundle(artifactModal.id, artifactModal.bundle)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download
+                </button>
+                <button onClick={() => setArtifactModal(null)} className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="px-5 py-2 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-stone-50/70 dark:bg-[#0f1116]">
+              {artifactModal.bundle.diff_patch && (
+                <button
+                  onClick={() => setArtifactModal({ ...artifactModal, activeTab: "__diff__" })}
+                  className={`px-3 py-1 rounded-md text-xs font-mono transition cursor-pointer ${
+                    artifactModal.activeTab === "__diff__"
+                      ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+                  }`}
+                >
+                  git diff
+                </button>
+              )}
               {Object.keys(artifactModal.bundle.files || {})
                 .sort()
                 .map((fname) => (
                   <button
                     key={fname}
-                    onClick={() => setArtifactModal({ ...artifactModal, activeFile: fname })}
+                    onClick={() => setArtifactModal({ ...artifactModal, activeTab: fname })}
                     className={`px-3 py-1 rounded-md text-xs font-mono transition cursor-pointer ${
-                      artifactModal.activeFile === fname
+                      artifactModal.activeTab === fname
                         ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
                         : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
                     }`}
@@ -1121,28 +1657,48 @@ export default function App() {
                 ))}
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {artifactModal.activeFile && artifactModal.bundle.files?.[artifactModal.activeFile] && (
+              {artifactModal.activeTab === "__diff__" && artifactModal.bundle.diff_patch && (
                 <pre className="text-xs font-mono leading-relaxed rounded-xl bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
-                  {artifactModal.bundle.files[artifactModal.activeFile]}
+                  {artifactModal.bundle.diff_patch.split("\n").map((line, i) => (
+                    <div
+                      key={i}
+                      className={
+                        line.startsWith("+") && !line.startsWith("+++")
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : line.startsWith("-") && !line.startsWith("---")
+                          ? "text-red-600 dark:text-red-400"
+                          : line.startsWith("@@")
+                          ? "text-blue-500"
+                          : ""
+                      }
+                    >
+                      {line}
+                    </div>
+                  ))}
+                </pre>
+              )}
+              {artifactModal.activeTab !== "__diff__" && artifactModal.bundle.files?.[artifactModal.activeTab] && (
+                <pre className="text-xs font-mono leading-relaxed rounded-xl bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
+                  {artifactModal.bundle.files[artifactModal.activeTab]}
                 </pre>
               )}
               {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
                 <div className="space-y-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Verification Sensors</h4>
                   {artifactModal.bundle.sensors.map((s) => (
-                    <div key={s.name} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
-                      <div className="flex items-center justify-between text-xs font-mono">
+                    <details key={s.name} open className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
+                      <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
                         <span className="font-semibold">{s.name}</span>
                         <span className={s.passed ? "text-emerald-500" : "text-red-500"}>
                           {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {s.duration_ms}ms)
                         </span>
-                      </div>
+                      </summary>
                       {s.output && (
-                        <pre className="text-[11px] font-mono whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">
+                        <pre className="text-[11px] font-mono whitespace-pre-wrap text-zinc-600 dark:text-zinc-400 pt-1">
                           {s.output}
                         </pre>
                       )}
-                    </div>
+                    </details>
                   ))}
                 </div>
               )}

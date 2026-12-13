@@ -313,10 +313,12 @@ func main() {
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		wait := fs.Bool("wait", false, "Wait until the durable worker run finishes")
 		model := fs.String("model", "", "Optional model override")
+		repo := fs.String("repo", "", "Optional Git repository URL to clone inside the worker")
+		branch := fs.String("branch", "", "Optional Git branch name")
 		_ = fs.Parse(args)
 		rest := fs.Args()
 		if len(rest) < 2 {
-			fatal(fmt.Errorf("usage: pantheon run [--wait] [--model m] <project> \"<brief>\""))
+			fatal(fmt.Errorf("usage: pantheon run [--wait] [--model m] [--repo url] [--branch b] <project> \"<brief>\""))
 		}
 		project := rest[0]
 		brief := strings.Join(rest[1:], " ")
@@ -325,6 +327,8 @@ func main() {
 			"project_id": project,
 			"brief":      brief,
 			"model":      *model,
+			"repo_url":   *repo,
+			"branch":     *branch,
 		}, &run); err != nil {
 			fatal(err)
 		}
@@ -351,6 +355,88 @@ func main() {
 					return
 				}
 			}
+		}
+
+	case "compare":
+		if len(args) < 3 {
+			fatal(fmt.Errorf("usage: pantheon compare <model-a> <model-b> \"<prompt>\""))
+		}
+		modelA, modelB := args[0], args[1]
+		prompt := strings.Join(args[2:], " ")
+		var res struct {
+			A struct {
+				Model      string  `json:"model"`
+				Text       string  `json:"text"`
+				DurationMs int64   `json:"duration_ms"`
+				Tokens     int     `json:"tokens"`
+				CostUSD    float64 `json:"cost_usd"`
+				Error      string  `json:"error"`
+			} `json:"a"`
+			B struct {
+				Model      string  `json:"model"`
+				Text       string  `json:"text"`
+				DurationMs int64   `json:"duration_ms"`
+				Tokens     int     `json:"tokens"`
+				CostUSD    float64 `json:"cost_usd"`
+				Error      string  `json:"error"`
+			} `json:"b"`
+		}
+		if err := client.doJSON(http.MethodPost, "/api/v1/stream/compare", map[string]any{
+			"model_a": modelA,
+			"model_b": modelB,
+			"message": prompt,
+		}, &res); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("=== [A] %s (%dms, %d tok, $%.4f) ===\n%s%s\n\n", res.A.Model, res.A.DurationMs, res.A.Tokens, res.A.CostUSD, res.A.Text, res.A.Error)
+		fmt.Printf("=== [B] %s (%dms, %d tok, $%.4f) ===\n%s%s\n", res.B.Model, res.B.DurationMs, res.B.Tokens, res.B.CostUSD, res.B.Text, res.B.Error)
+
+	case "subs":
+		var st struct {
+			Enabled   bool `json:"enabled"`
+			Reachable bool `json:"reachable"`
+			CLIs      []struct {
+				Name          string `json:"name"`
+				Adapter       string `json:"adapter"`
+				Installed     bool   `json:"installed"`
+				Version       string `json:"version"`
+				Authenticated bool   `json:"authenticated"`
+				LoginCommand  string `json:"login_command"`
+			} `json:"clis"`
+		}
+		if err := client.doJSON(http.MethodGet, "/api/v1/auth/subscriptions", nil, &st); err != nil {
+			fatal(err)
+		}
+		if !st.Enabled {
+			fmt.Println("Subscription runner is disabled on this cluster.")
+			return
+		}
+		fmt.Printf("Subscription Runner (reachable=%v)\n", st.Reachable)
+		for _, c := range st.CLIs {
+			state := "missing"
+			if c.Installed && c.Authenticated {
+				state = "authenticated"
+			} else if c.Installed {
+				state = "login-needed"
+			}
+			fmt.Printf("  %-8s %-7s %-14s %s\n", c.Name, c.Adapter, state, c.Version)
+		}
+
+	case "recall":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon recall \"<query>\""))
+		}
+		var out struct {
+			Claims []brain.Claim `json:"claims"`
+		}
+		if err := client.doJSON(http.MethodPost, "/api/v1/brain/recall", map[string]any{
+			"query": strings.Join(args, " "),
+			"limit": 8,
+		}, &out); err != nil {
+			fatal(err)
+		}
+		for i, c := range out.Claims {
+			fmt.Printf("%d. [%s/%s score=%.3f] %s\n", i+1, c.Scope, c.Layer, c.Score, c.Statement)
 		}
 
 	default:
