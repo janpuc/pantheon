@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -475,7 +476,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	})
 	if err != nil {
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
-		m.finalizeRun(ctx, in, 1, verdict)
+		_, _ = runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
+			m.finalizeRun(sctx, in, 1, verdict)
+			return nil, nil
+		})
 		return verdict, nil
 	}
 	var handle runtime.SandboxHandle
@@ -877,6 +881,7 @@ func mapKeys(m map[string]string) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
+	sort.Strings(keys)
 	return keys
 }
 
