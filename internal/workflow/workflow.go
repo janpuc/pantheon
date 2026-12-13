@@ -34,7 +34,7 @@ type RunInput struct {
 	Budget      brain.RunBudget    `json:"budget,omitempty"`
 }
 
-// RunStatus reports durable progress from Restate workflow state.
+// RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
 type RunStatus struct {
 	RunID      string            `json:"run_id"`
 	ProjectID  string            `json:"project_id"`
@@ -42,7 +42,6 @@ type RunStatus struct {
 	Steps      int               `json:"steps"`
 	ArtifactID string            `json:"artifact_id,omitempty"`
 	Verdict    *brain.RunVerdict `json:"verdict,omitempty"`
-	UpdatedAt  time.Time         `json:"updated_at"`
 }
 
 // StageInput transitions a project through ProjectObject.
@@ -142,7 +141,10 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 		}))
 
 	// 2. RunWorkflow (durable journaled worker sandbox execution + verification sensors).
-	runWf := restate.NewWorkflow("RunWorkflow").
+	runWf := restate.NewWorkflow("RunWorkflow",
+		restate.WithInactivityTimeout(5*time.Minute),
+		restate.WithAbortTimeout(5*time.Minute),
+	).
 		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
 			runID := restate.Key(ctx)
 			if in.RunID == "" {
@@ -152,7 +154,6 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 				RunID:     in.RunID,
 				ProjectID: in.ProjectID,
 				Status:    "running",
-				UpdatedAt: time.Now().UTC(),
 			})
 
 			verdict, err := m.executeDurableRun(ctx, in)
@@ -160,12 +161,16 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			if err != nil || (verdict != nil && !verdict.Success) {
 				finalStatus = "failed"
 			}
+			artID := ""
+			if verdict != nil {
+				artID = verdict.ArtifactID
+			}
 			restate.Set(ctx, "status", RunStatus{
 				RunID:      in.RunID,
 				ProjectID:  in.ProjectID,
 				Status:     finalStatus,
+				ArtifactID: artID,
 				Verdict:    verdict,
-				UpdatedAt:  time.Now().UTC(),
 			})
 			return verdict, err
 		})).
@@ -476,10 +481,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	var handle runtime.SandboxHandle
 	_ = json.Unmarshal(handleBytes, &handle)
 
+	// Cleanup sandbox outside Restate journal on early abort or panic; normal path destroys explicitly below.
+	destroyed := false
 	defer func() {
-		_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
-			return nil, m.Runtime.Destroy(sctx, handle)
-		})
+		if !destroyed && handle.ID != "" && m.Runtime != nil {
+			_ = m.Runtime.Destroy(context.Background(), handle)
+		}
 	}()
 
 	sensors := in.Sensors
@@ -584,7 +591,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	// Step 4: Persist verified artifact bundle and emit Inbox Artifact Card.
+	// Step 4: Destroy worker sandbox cleanly inside journal, then persist artifact bundle and emit Inbox card.
+	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
+		destroyed = true
+		return nil, m.Runtime.Destroy(sctx, handle)
+	})
+
 	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
 		var artID string
 		if len(lastBundle.Files) > 0 {

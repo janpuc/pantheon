@@ -27,7 +27,7 @@ func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
 		BaseURL:    strings.TrimRight(baseURL, "/"),
 		APIKey:     apiKey,
 		CodeMode:   cm,
-		HTTPClient: &http.Client{Timeout: 120 * time.Second},
+		HTTPClient: &http.Client{Timeout: 240 * time.Second},
 	}
 }
 
