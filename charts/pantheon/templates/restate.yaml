@@ -98,6 +98,8 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "pantheon.fullname" . }}-restate
+  annotations:
+    helm.sh/resource-policy: keep
   labels:
     {{- include "pantheon.labels" . | nindent 4 }}
     app.kubernetes.io/component: restate
