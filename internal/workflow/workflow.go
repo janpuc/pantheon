@@ -254,7 +254,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 		"force": true,
 	})
 
-	for attempt := 1; attempt <= 30; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			return
 		}
@@ -272,10 +272,14 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 		} else {
 			m.Logger.Warn("waiting for restate admin API", "attempt", attempt, "err", err)
 		}
+		wait := 3 * time.Second
+		if attempt > 15 {
+			wait = 15 * time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(3 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 }
