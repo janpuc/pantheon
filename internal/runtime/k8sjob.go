@@ -26,6 +26,7 @@ type K8sJobRuntime struct {
 	RESTConfig   *rest.Config
 	Namespace    string
 	DefaultImage string
+	ToolCachePVC string
 }
 
 // NewK8sJobRuntime initializes a k8s-job runtime using in-cluster config.
@@ -149,30 +150,50 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 									corev1.ResourceMemory: resource.MustParse("1536Mi"),
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: "workspace", MountPath: "/workspace"},
-								{Name: "tmp", MountPath: "/tmp"},
-							},
+							VolumeMounts: func() []corev1.VolumeMount {
+								vms := []corev1.VolumeMount{
+									{Name: "workspace", MountPath: "/workspace"},
+									{Name: "tmp", MountPath: "/tmp"},
+								}
+								if k.ToolCachePVC != "" {
+									vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: true})
+								}
+								return vms
+							}(),
 						},
 					},
-					Volumes: []corev1.Volume{
-						{
-							Name: "workspace",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{
-									SizeLimit: resourcePtr("1Gi"),
+					Volumes: func() []corev1.Volume {
+						vols := []corev1.Volume{
+							{
+								Name: "workspace",
+								VolumeSource: corev1.VolumeSource{
+									EmptyDir: &corev1.EmptyDirVolumeSource{
+										SizeLimit: resourcePtr("1Gi"),
+									},
 								},
 							},
-						},
-						{
-							Name: "tmp",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{
-									SizeLimit: resourcePtr("1Gi"),
+							{
+								Name: "tmp",
+								VolumeSource: corev1.VolumeSource{
+									EmptyDir: &corev1.EmptyDirVolumeSource{
+										SizeLimit: resourcePtr("1Gi"),
+									},
 								},
 							},
-						},
-					},
+						}
+						if k.ToolCachePVC != "" {
+							vols = append(vols, corev1.Volume{
+								Name: "tool-cache",
+								VolumeSource: corev1.VolumeSource{
+									PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+										ClaimName: k.ToolCachePVC,
+										ReadOnly:  true,
+									},
+								},
+							})
+						}
+						return vols
+					}(),
 				},
 			},
 		},

@@ -50,8 +50,31 @@ func (c *acpTurnClient) WriteTextFile(context.Context, acp.WriteTextFileRequest)
 	return acp.WriteTextFileResponse{}, fmt.Errorf("direct host file write disabled: use pantheon-codemode MCP")
 }
 
-func (c *acpTurnClient) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{}, nil
+func (c *acpTurnClient) RequestPermission(_ context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	title := ""
+	if v, ok := params.ToolCall.Title.Value(); ok {
+		title = strings.ToLower(v)
+	}
+	allowed := strings.Contains(title, "pantheon") ||
+		strings.Contains(title, "discover_apis") ||
+		strings.Contains(title, "execute_code")
+	if allowed {
+		for _, opt := range params.Options {
+			if opt.Kind == acp.PermissionOptionKindAllowOnce || strings.Contains(strings.ToLower(string(opt.OptionId)), "allow") {
+				return acp.RequestPermissionResponse{
+					Outcome: acp.NewRequestPermissionOutcomeSelected(opt.OptionId),
+				}, nil
+			}
+		}
+		if len(params.Options) > 0 {
+			return acp.RequestPermissionResponse{
+				Outcome: acp.NewRequestPermissionOutcomeSelected(params.Options[0].OptionId),
+			}, nil
+		}
+	}
+	return acp.RequestPermissionResponse{
+		Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+	}, nil
 }
 
 func (c *acpTurnClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {

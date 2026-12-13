@@ -85,9 +85,13 @@ func TestPiRPCAdapterWithMockScriptAndMCPParity(t *testing.T) {
 	mcpSrv := httptest.NewServer(mcpserver.HTTPHandler(cm))
 	defer mcpSrv.Close()
 
-	// Create a lightweight mock pi-rpc shell script verifying the exact RPC framing and MCP URL propagation.
+	// Create a lightweight mock pi-rpc shell script verifying PI_CODING_AGENT_DIR/mcp.json and RPC framing.
 	scriptPath := filepath.Join(tmp, "mock-pi.sh")
 	script := `#!/bin/sh
+if [ ! -f "$PI_CODING_AGENT_DIR/mcp.json" ]; then
+  echo '{"type":"error","error":"missing PI_CODING_AGENT_DIR/mcp.json"}'
+  exit 0
+fi
 read line
 echo '{"type":"tool_execution_start","tool_call_id":"t1","tool_name":"execute_code","args":{"code":"return 2+2"}}'
 echo '{"type":"tool_execution_end","tool_call_id":"t1","tool_name":"execute_code","args":{"code":"return 2+2"},"result":"{\"result\":4}"}'

@@ -15,6 +15,7 @@ spec:
     metadata:
       labels:
         {{- include "pantheon.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: server
     spec:
       serviceAccountName: {{ include "pantheon.serviceAccountName" . }}
       securityContext:
@@ -64,6 +65,10 @@ spec:
               value: {{ .Values.worker.driver | quote }}
             - name: PANTHEON_WORKER_IMAGE
               value: {{ .Values.worker.image | quote }}
+            {{- if .Values.worker.toolCachePvc }}
+            - name: PANTHEON_WORKER_TOOL_CACHE_PVC
+              value: {{ .Values.worker.toolCachePvc | quote }}
+            {{- end }}
             - name: PANTHEON_LLM_URL
               value: {{ .Values.gateway.llmUrl | quote }}
             - name: PANTHEON_MCP_BASE_URL

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
 // PiRPCAdapter drives official `pi --mode rpc --no-builtin-tools --no-session`
-// wired to Pantheon's internal pantheon-codemode MCP server.
+// wired to Pantheon's internal pantheon-codemode MCP server via a temporary PI_CODING_AGENT_DIR mcp.json.
 type PiRPCAdapter struct {
 	Binary string
 	Args   []string
@@ -37,11 +39,37 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
+
+	var agentDir string
 	if req.MCPServerURL != "" {
-		args = append(args, "--mcp-url", req.MCPServerURL)
+		dir, err := os.MkdirTemp("", "pantheon-pi-agent-*")
+		if err != nil {
+			return nil, fmt.Errorf("create temp pi agent dir: %w", err)
+		}
+		agentDir = dir
+		defer os.RemoveAll(agentDir)
+
+		mcpCfg := map[string]any{
+			"mcpServers": map[string]any{
+				"pantheon-codemode": map[string]any{
+					"url":       req.MCPServerURL,
+					"transport": "streamable-http",
+				},
+			},
+		}
+		b, err := json.MarshalIndent(mcpCfg, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("marshal pi mcp.json: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(agentDir, "mcp.json"), b, 0o600); err != nil {
+			return nil, fmt.Errorf("write pi mcp.json: %w", err)
+		}
 	}
 
 	cmd := exec.CommandContext(ctx, p.Binary, args...)
+	if agentDir != "" {
+		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("pi-rpc stdin pipe: %w", err)
@@ -64,9 +92,8 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
 	}
 	rpcReq := map[string]any{
-		"type":           "prompt",
-		"message":        promptText,
-		"mcp_server_url": req.MCPServerURL,
+		"type":    "prompt",
+		"message": promptText,
 	}
 	line, err := json.Marshal(rpcReq)
 	if err != nil {

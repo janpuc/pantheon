@@ -143,6 +143,7 @@ func main() {
 			logger.Warn("k8s-job driver init failed (not in cluster?), falling back to local runtime", "err", err)
 			workerRT = &runtime.LocalRuntime{}
 		} else {
+			kRT.ToolCachePVC = os.Getenv("PANTHEON_WORKER_TOOL_CACHE_PVC")
 			workerRT = kRT
 		}
 	default:

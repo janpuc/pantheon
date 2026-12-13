@@ -529,17 +529,37 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 
 		// Step 3.N: Materialize files inside sandbox and execute deterministic verification sensors.
 		sensorBytes, serr := runStep(fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) ([]byte, error) {
-			for relPath, content := range lastBundle.Files {
-				clean := filepath.Clean(relPath)
-				if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-					continue
+			writeFiles := func(h runtime.SandboxHandle) error {
+				for relPath, content := range lastBundle.Files {
+					clean := filepath.Clean(relPath)
+					if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+						continue
+					}
+					fullPath := filepath.Join(h.WorkDir, clean)
+					dir := filepath.Dir(fullPath)
+					b64 := base64.StdEncoding.EncodeToString([]byte(content))
+					cmd := []string{"sh", "-c", fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", dir, b64, fullPath)}
+					if res, eerr := m.Runtime.Exec(sctx, h, cmd, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second}); eerr != nil {
+						return fmt.Errorf("write %s failed (%w): stdout=%q stderr=%q", relPath, eerr, res.Stdout, res.Stderr)
+					}
 				}
-				fullPath := filepath.Join(handle.WorkDir, clean)
-				dir := filepath.Dir(fullPath)
-				b64 := base64.StdEncoding.EncodeToString([]byte(content))
-				cmd := []string{"sh", "-c", fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", dir, b64, fullPath)}
-				if res, eerr := m.Runtime.Exec(sctx, handle, cmd, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second}); eerr != nil {
-					return nil, fmt.Errorf("write %s failed: %s %s", relPath, res.Stdout, res.Stderr)
+				return nil
+			}
+			if err := writeFiles(handle); err != nil {
+				// If the worker pod was evicted or terminated across replay, recreate a fresh sandbox once.
+				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
+					RunID:      in.RunID + fmt.Sprintf("-r%d", iter),
+					ProjectID:  in.ProjectID,
+					Namespace:  m.Namespace,
+					Image:      m.WorkerImage,
+					MaxWallSec: int64(in.Budget.MaxWallSec),
+				}); cerr == nil {
+					handle = recreated
+					if err2 := writeFiles(handle); err2 != nil {
+						return nil, err2
+					}
+				} else {
+					return nil, err
 				}
 			}
 			// Run go mod tidy if go.mod exists and go.sum is absent.
@@ -583,11 +603,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	// Step 4: Destroy worker sandbox cleanly inside journal, then persist artifact bundle and emit Inbox card.
-	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
-		return nil, m.Runtime.Destroy(sctx, handle)
-	})
-
+	// Step 4: Persist verified artifact bundle and emit Inbox Artifact Card, then destroy worker sandbox.
 	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
 		var artID string
 		if len(lastBundle.Files) > 0 {
@@ -623,6 +639,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		m.finalizeRun(sctx, in, stepsUsed, verdict)
 		return json.Marshal(verdict)
+	})
+
+	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
+		return nil, m.Runtime.Destroy(sctx, handle)
 	})
 
 	var finalVerdict brain.RunVerdict
