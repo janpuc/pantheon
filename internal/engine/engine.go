@@ -66,6 +66,7 @@ type TurnRequest struct {
 	ProjectID      string
 	RunID          string
 	MCPServerURL   string // Internal pantheon-codemode StreamableHTTP URL for acp/pi-rpc
+	MCPToken       string // Optional Bearer token for authenticating to pantheon-codemode MCP
 	WorkDir        string
 }
 

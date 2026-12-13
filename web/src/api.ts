@@ -82,6 +82,32 @@ export interface RunItem {
   };
 }
 
+export interface SubCLIStatus {
+  name: string;
+  adapter: string;
+  installed: boolean;
+  binary_path?: string;
+  version?: string;
+  authenticated: boolean;
+  login_command: string;
+}
+
+export interface SubRunnerStatus {
+  enabled: boolean;
+  reachable: boolean;
+  endpoint?: string;
+  clis?: SubCLIStatus[];
+  error?: string;
+}
+
+export interface ArtifactBundle {
+  run_id?: string;
+  project_id?: string;
+  summary?: string;
+  files?: Record<string, string>;
+  sensors?: SensorVerdict[];
+}
+
 export interface StatusResponse {
   version: string;
   database_driver: string;
@@ -94,6 +120,7 @@ export interface StatusResponse {
   inbox_open_count: number;
   active_runs: number;
   recent_runs: RunItem[];
+  subscription_runner?: SubRunnerStatus;
 }
 
 export interface ToolTrace {

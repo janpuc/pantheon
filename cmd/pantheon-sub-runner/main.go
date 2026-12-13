@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/engine"
+)
+
+var version = "v0.2.0"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	listenAddr := envOr("PANTHEON_SUB_RUNNER_ADDR", ":9090")
+	authToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
+	homeDir := envOr("HOME", "/home/pantheon")
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version})
+	})
+
+	protected := http.NewServeMux()
+	protected.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, engine.SubRunnerStatus{
+			Enabled:   true,
+			Reachable: true,
+			CLIs:      probeCLIs(homeDir),
+		})
+	})
+
+	protected.HandleFunc("POST /v1/turn", func(w http.ResponseWriter, r *http.Request) {
+		var req engine.RemoteSubRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		var adapter engine.EngineAdapter
+		switch req.Adapter {
+		case "pi-rpc":
+			bin := req.Command
+			if bin == "" {
+				bin = "pi"
+			}
+			a := engine.NewPiRPCAdapter(bin, req.Args...)
+			a.BaseAgentDir = filepath.Join(homeDir, ".pi", "agent")
+			adapter = a
+		case "acp":
+			cmd := req.Command
+			args := req.Args
+			if cmd == "" {
+				cmd, args = resolveDefaultACP(req.Model)
+			}
+			adapter = engine.NewACPAdapter(cmd, args...)
+		default:
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported adapter %q", req.Adapter))
+			return
+		}
+
+		res, err := adapter.RunTurn(r.Context(), engine.TurnRequest{
+			Model:          req.Model,
+			CompiledPacket: req.CompiledPacket,
+			UserPrompt:     req.UserPrompt,
+			MCPServerURL:   req.MCPServerURL,
+			MCPToken:       req.MCPToken,
+			WorkDir:        req.WorkDir,
+		}, nil)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
+	mux.Handle("/v1/", bearerMiddleware(authToken, protected))
+
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shCtx)
+	}()
+
+	logger.Info("pantheon-sub-runner listening", "addr", listenAddr, "version", version, "home", homeDir)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		fmt.Fprintf(os.Stderr, "pantheon-sub-runner error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func resolveDefaultACP(model string) (string, []string) {
+	m := strings.ToLower(model)
+	switch {
+	case strings.Contains(m, "claude"):
+		return "claude", []string{"--acp"}
+	case strings.Contains(m, "gpt"), strings.Contains(m, "codex"):
+		return "codex", []string{"acp"}
+	default:
+		return "agy", []string{"acp"}
+	}
+}
+
+func probeCLIs(homeDir string) []engine.SubCLIStatus {
+	specs := []struct {
+		name      string
+		adapter   string
+		authPaths []string
+		loginCmd  string
+	}{
+		{
+			name:      "pi",
+			adapter:   "pi-rpc",
+			authPaths: []string{filepath.Join(homeDir, ".pi", "agent", "auth.json")},
+			loginCmd:  "pantheon-login pi",
+		},
+		{
+			name:    "claude",
+			adapter: "acp",
+			authPaths: []string{
+				filepath.Join(homeDir, ".claude", ".credentials.json"),
+				filepath.Join(homeDir, ".claude.json"),
+			},
+			loginCmd: "pantheon-login claude",
+		},
+		{
+			name:      "codex",
+			adapter:   "acp",
+			authPaths: []string{filepath.Join(homeDir, ".codex", "auth.json")},
+			loginCmd:  "pantheon-login codex",
+		},
+		{
+			name:    "agy",
+			adapter: "acp",
+			authPaths: []string{
+				filepath.Join(homeDir, ".config", "antigravity"),
+				filepath.Join(homeDir, ".antigravity"),
+			},
+			loginCmd: "pantheon-login agy",
+		},
+	}
+
+	out := make([]engine.SubCLIStatus, 0, len(specs))
+	for _, s := range specs {
+		st := engine.SubCLIStatus{
+			Name:         s.name,
+			Adapter:      s.adapter,
+			LoginCommand: s.loginCmd,
+		}
+		if path, err := exec.LookPath(s.name); err == nil {
+			st.Installed = true
+			st.BinaryPath = path
+			st.Version = quickVersion(path)
+		}
+		for _, ap := range s.authPaths {
+			if info, err := os.Stat(ap); err == nil {
+				if info.IsDir() {
+					if entries, derr := os.ReadDir(ap); derr == nil && len(entries) > 0 {
+						st.Authenticated = true
+						break
+					}
+				} else if info.Size() > 2 {
+					st.Authenticated = true
+					break
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func quickVersion(bin string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	line := strings.Split(strings.TrimSpace(string(out)), "\n")[0]
+	if len(line) > 64 {
+		line = line[:64]
+	}
+	return line
+}
+
+func bearerMiddleware(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token != "" {
+			got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			if !hmac.Equal([]byte(got), []byte(token)) {
+				writeErr(w, http.StatusUnauthorized, fmt.Errorf("unauthorized"))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]any{"error": err.Error()})
+}
+
+func envOr(k, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return fallback
+}

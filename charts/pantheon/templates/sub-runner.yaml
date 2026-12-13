@@ -1,0 +1,118 @@
+{{- if .Values.subscriptionRunner.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pantheon.fullname" . }}-sub-runner
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sub-runner
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pantheon.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: sub-runner
+  template:
+    metadata:
+      labels:
+        {{- include "pantheon.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: sub-runner
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sub-runner
+          image: "{{ .Values.subscriptionRunner.image.repository }}:{{ default .Chart.AppVersion .Values.subscriptionRunner.image.tag }}"
+          imagePullPolicy: {{ .Values.subscriptionRunner.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: HOME
+              value: /home/pantheon
+            - name: XDG_CONFIG_HOME
+              value: /home/pantheon/.config
+            - name: PANTHEON_SUB_RUNNER_ADDR
+              value: ":9090"
+            {{- if .Values.subscriptionRunner.tokenSecretRef.name }}
+            - name: PANTHEON_SUB_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.subscriptionRunner.tokenSecretRef.name }}
+                  key: {{ .Values.subscriptionRunner.tokenSecretRef.key }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.subscriptionRunner.resources | nindent 12 }}
+          volumeMounts:
+            - name: auth-home
+              mountPath: /home/pantheon
+      volumes:
+        - name: auth-home
+          {{- if .Values.subscriptionRunner.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "pantheon.fullname" . }}-sub-runner-auth
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pantheon.fullname" . }}-sub-runner
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sub-runner
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "pantheon.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: sub-runner
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+      protocol: TCP
+{{- if .Values.subscriptionRunner.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pantheon.fullname" . }}-sub-runner-auth
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sub-runner
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.subscriptionRunner.persistence.storageClass }}
+  storageClassName: {{ .Values.subscriptionRunner.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.subscriptionRunner.persistence.size }}
+{{- end }}
+{{- end }}

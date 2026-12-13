@@ -15,6 +15,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -121,10 +122,18 @@ func main() {
 	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
 	acpArgs := strings.Fields(os.Getenv("PANTHEON_ACP_ARGS"))
 	piBin := envOr("PANTHEON_PI_BIN", "pi")
+	subRunnerURL := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_URL"))
+	subRunnerToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
+	var acpAdapter engine.EngineAdapter = engine.NewACPAdapter(acpCmd, acpArgs...)
+	var piAdapter engine.EngineAdapter = engine.NewPiRPCAdapter(piBin)
+	if subRunnerURL != "" {
+		acpAdapter = engine.NewRemoteSubAdapter("acp", subRunnerURL, subRunnerToken, acpCmd, acpArgs...)
+		piAdapter = engine.NewRemoteSubAdapter("pi-rpc", subRunnerURL, subRunnerToken, piBin)
+	}
 	engines := engine.NewRegistry(
 		apiAdapter,
-		engine.NewACPAdapter(acpCmd, acpArgs...),
-		engine.NewPiRPCAdapter(piBin),
+		acpAdapter,
+		piAdapter,
 	)
 
 	var workerRT runtime.WorkerRuntime
@@ -150,6 +159,9 @@ func main() {
 		workerRT = &runtime.LocalRuntime{}
 	}
 
+	pushover := notify.NewPushover(os.Getenv("PANTHEON_PUSHOVER_TOKEN"), os.Getenv("PANTHEON_PUSHOVER_USER"))
+	publicURL := strings.TrimSpace(os.Getenv("PANTHEON_PUBLIC_URL"))
+
 	broker := protocol.NewBroker()
 	wfManager := workflow.NewManager(workflow.Manager{
 		Brain:          brainEngine,
@@ -162,6 +174,8 @@ func main() {
 		Namespace:      workerNS,
 		WorkerImage:    workerImage,
 		Publish:        broker.Publish,
+		Notifier:       pushover,
+		PublicURL:      publicURL,
 		Logger:         logger,
 	})
 
@@ -185,18 +199,21 @@ func main() {
 	}
 
 	srv := &protocol.Server{
-		Brain:       brainEngine,
-		Router:      tankRouter,
-		CodeMode:    cmEngine,
-		Engines:     engines,
-		Workflows:   wfManager,
-		Auth:        authenticator,
-		Broker:      broker,
-		Metrics:     protocol.NewMetrics(prometheus.DefaultRegisterer),
-		WebFS:       webAssets,
-		InternalMCP: envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
-		Version:     version,
-		Logger:      logger,
+		Brain:          brainEngine,
+		Router:         tankRouter,
+		CodeMode:       cmEngine,
+		Engines:        engines,
+		Workflows:      wfManager,
+		Auth:           authenticator,
+		Broker:         broker,
+		Metrics:        protocol.NewMetrics(prometheus.DefaultRegisterer),
+		WebFS:          webAssets,
+		InternalMCP:    envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
+		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
+		SubRunnerURL:   subRunnerURL,
+		SubRunnerToken: subRunnerToken,
+		Version:        version,
+		Logger:         logger,
 	}
 
 	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.

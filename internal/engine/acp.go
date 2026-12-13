@@ -157,12 +157,19 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 	var mcpServers []acp.McpServer
 	if req.MCPServerURL != "" {
+		headers := []acp.HttpHeader{}
+		if req.MCPToken != "" {
+			headers = append(headers, acp.HttpHeader{
+				Name:  "Authorization",
+				Value: "Bearer " + req.MCPToken,
+			})
+		}
 		mcpServers = append(mcpServers, acp.McpServer{
 			Http: &acp.McpServerHttpInline{
 				Name:    "pantheon-codemode",
 				Type:    "http",
 				Url:     req.MCPServerURL,
-				Headers: []acp.HttpHeader{},
+				Headers: headers,
 			},
 		})
 	}

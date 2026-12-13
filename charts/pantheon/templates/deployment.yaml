@@ -111,6 +111,39 @@ spec:
             - name: PANTHEON_RESTATE_SELF_URL
               value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.restatePort }}"
             {{- end }}
+            - name: PANTHEON_INTERNAL_MCP_URL
+              value: "http://{{ include "pantheon.fullname" . }}:{{ .Values.service.port }}/mcp"
+            {{- if .Values.subscriptionRunner.enabled }}
+            - name: PANTHEON_SUB_RUNNER_URL
+              value: "http://{{ include "pantheon.fullname" . }}-sub-runner:9090"
+            {{- if .Values.subscriptionRunner.tokenSecretRef.name }}
+            - name: PANTHEON_SUB_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.subscriptionRunner.tokenSecretRef.name }}
+                  key: {{ .Values.subscriptionRunner.tokenSecretRef.key }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.notifications.publicUrl }}
+            - name: PANTHEON_PUBLIC_URL
+              value: {{ .Values.notifications.publicUrl | quote }}
+            {{- end }}
+            {{- if .Values.notifications.pushover.enabled }}
+            {{- if .Values.notifications.pushover.tokenSecretRef.name }}
+            - name: PANTHEON_PUSHOVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.notifications.pushover.tokenSecretRef.name }}
+                  key: {{ .Values.notifications.pushover.tokenSecretRef.key }}
+            {{- end }}
+            {{- if .Values.notifications.pushover.userSecretRef.name }}
+            - name: PANTHEON_PUSHOVER_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.notifications.pushover.userSecretRef.name }}
+                  key: {{ .Values.notifications.pushover.userSecretRef.key }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.worker.openshell.address }}
             - name: PANTHEON_OPENSHELL_ADDR
               value: {{ .Values.worker.openshell.address | quote }}

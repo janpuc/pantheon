@@ -4,10 +4,13 @@ import {
   ArrowUp,
   CheckCircle2,
   ChevronRight,
+  Code2,
+  Copy,
   Cpu,
   FolderKanban,
   GitBranch,
   Inbox as InboxIcon,
+  KeyRound,
   Layers,
   MessageSquare,
   Moon,
@@ -23,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   apiFetch,
+  ArtifactBundle,
   AuthInfo,
   getSavedToken,
   Project,
@@ -76,8 +80,12 @@ export default function App() {
   const [sparkIdea, setSparkIdea] = useState("");
   const [sparkAutoBuild, setSparkAutoBuild] = useState(false);
   const [busyId, setBusyId] = useState<string>("");
+  const [artifactModal, setArtifactModal] = useState<{ id: string; bundle: ArtifactBundle; activeFile: string } | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState<string>("");
 
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const gPressedRef = useRef<number>(0);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -155,6 +163,76 @@ export default function App() {
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, view]);
+
+  // Linear-style keyboard navigation (g+i Inbox, g+s Stream, g+p Projects, n New Spark, / Composer, Esc close).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSparkModalOpen(false);
+        setSelectedProject(null);
+        setDrawerRunsOpen(false);
+        setArtifactModal(null);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      const now = Date.now();
+      if (e.key === "g") {
+        gPressedRef.current = now;
+        return;
+      }
+      if (now - gPressedRef.current < 900) {
+        if (e.key === "i") {
+          setView("inbox");
+          gPressedRef.current = 0;
+          return;
+        }
+        if (e.key === "s") {
+          setView("stream");
+          gPressedRef.current = 0;
+          return;
+        }
+        if (e.key === "p") {
+          setView("projects");
+          gPressedRef.current = 0;
+          return;
+        }
+      }
+      if (e.key === "n") {
+        e.preventDefault();
+        setSparkModalOpen(true);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        setView("stream");
+        setTimeout(() => composerInputRef.current?.focus(), 30);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const openArtifactInspector = async (artifactId: string) => {
+    const rawId = artifactId.replace(/^artifact:\/\//, "");
+    try {
+      const bundle = await apiFetch<ArtifactBundle>(`/api/v1/artifacts/${encodeURIComponent(rawId)}`);
+      const files = Object.keys(bundle.files || {}).sort();
+      setArtifactModal({ id: artifactId, bundle, activeFile: files[0] || "" });
+    } catch (err) {
+      console.error("load artifact error:", err);
+    }
+  };
+
+  const copyCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(cmd);
+      setTimeout(() => setCopiedCmd(""), 1800);
+    } catch {
+      // ignore clipboard errors on non-secure origins
+    }
+  };
 
   const handleTokenSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -574,6 +652,15 @@ export default function App() {
                             {opt.label}
                           </button>
                         ))}
+                        {item.card.artifact_id && (
+                          <button
+                            onClick={() => void openArtifactInspector(item.card!.artifact_id!)}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition cursor-pointer ml-auto"
+                          >
+                            <Code2 className="w-3.5 h-3.5" />
+                            Inspect Files
+                          </button>
+                        )}
                       </div>
                     )}
                   </article>
@@ -661,6 +748,7 @@ export default function App() {
                   ?
                 </button>
                 <input
+                  ref={composerInputRef}
                   value={composer}
                   onChange={(e) => setComposer(e.target.value)}
                   placeholder={
@@ -892,41 +980,173 @@ export default function App() {
         </div>
       )}
 
-      {/* Background Workers Drawer */}
+      {/* Background Workers & Subscription CLIs Drawer */}
       {drawerRunsOpen && (
         <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-md bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Recent Durable Worker Runs</h3>
+              <h3 className="text-sm font-semibold">Workers and Subscription CLIs</h3>
               <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {(status?.recent_runs || []).map((run: RunItem) => (
-              <div
-                key={run.id}
-                className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
-              >
+
+            {status?.subscription_runner?.enabled && (
+              <section className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-semibold">{run.project_id}</span>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" /> Subscription Runner
+                  </h4>
                   <span
-                    className={`font-mono px-2 py-0.5 rounded-full text-[10px] ${
-                      run.status === "succeeded"
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                      status.subscription_runner.reachable
                         ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : run.status === "running"
-                        ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
-                        : "bg-red-500/15 text-red-600 dark:text-red-400"
+                        : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                     }`}
                   >
-                    {run.status}
+                    {status.subscription_runner.reachable ? "online" : "offline"}
                   </span>
                 </div>
-                <div className="font-mono text-[11px] text-zinc-500">
-                  {run.worker_driver} / {run.model} / steps={run.steps}
+                <div className="space-y-2">
+                  {(status.subscription_runner.clis || []).map((cli) => {
+                    const execCmd = `kubectl -n ai exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
+                    return (
+                      <div
+                        key={cli.name}
+                        className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-semibold">
+                            {cli.name} <span className="font-normal text-zinc-400">({cli.adapter})</span>
+                          </span>
+                          <span
+                            className={`font-mono text-[10px] px-2 py-0.5 rounded-full ${
+                              cli.authenticated
+                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                : cli.installed
+                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                : "bg-zinc-200 dark:bg-zinc-800 text-zinc-500"
+                            }`}
+                          >
+                            {cli.authenticated ? "logged in" : cli.installed ? "login needed" : "not installed"}
+                          </span>
+                        </div>
+                        {cli.version && <div className="font-mono text-[10px] text-zinc-500">{cli.version}</div>}
+                        {!cli.authenticated && (
+                          <button
+                            onClick={() => void copyCommand(execCmd)}
+                            className="w-full flex items-center justify-between gap-2 rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 px-2.5 py-1.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 cursor-pointer"
+                          >
+                            <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
+                            <Copy className="w-3 h-3 shrink-0" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
+              </section>
+            )}
+
+            <section className="space-y-2.5">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Recent Durable Runs</h4>
+              {(status?.recent_runs || []).map((run: RunItem) => (
+                <div
+                  key={run.id}
+                  className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold">{run.project_id}</span>
+                    <span
+                      className={`font-mono px-2 py-0.5 rounded-full text-[10px] ${
+                        run.status === "succeeded"
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : run.status === "running"
+                          ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+                          : "bg-red-500/15 text-red-600 dark:text-red-400"
+                      }`}
+                    >
+                      {run.status}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-zinc-500">
+                    {run.worker_driver} / {run.model} / steps={run.steps}
+                  </div>
+                  {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
+                  {run.verdict?.artifact_id && (
+                    <button
+                      onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
+                      className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                    >
+                      Inspect {run.verdict.artifact_id}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* Artifact Inspector Modal */}
+      {artifactModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[85vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <Code2 className="w-4 h-4 text-blue-500" /> {artifactModal.bundle.project_id || "Artifact"}
+                </h3>
+                <p className="text-[11px] font-mono text-zinc-500">{artifactModal.id}</p>
               </div>
-            ))}
+              <button onClick={() => setArtifactModal(null)} className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-5 py-2 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-stone-50/70 dark:bg-[#0f1116]">
+              {Object.keys(artifactModal.bundle.files || {})
+                .sort()
+                .map((fname) => (
+                  <button
+                    key={fname}
+                    onClick={() => setArtifactModal({ ...artifactModal, activeFile: fname })}
+                    className={`px-3 py-1 rounded-md text-xs font-mono transition cursor-pointer ${
+                      artifactModal.activeFile === fname
+                        ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                        : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    {fname}
+                  </button>
+                ))}
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {artifactModal.activeFile && artifactModal.bundle.files?.[artifactModal.activeFile] && (
+                <pre className="text-xs font-mono leading-relaxed rounded-xl bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
+                  {artifactModal.bundle.files[artifactModal.activeFile]}
+                </pre>
+              )}
+              {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Verification Sensors</h4>
+                  {artifactModal.bundle.sensors.map((s) => (
+                    <div key={s.name} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="font-semibold">{s.name}</span>
+                        <span className={s.passed ? "text-emerald-500" : "text-red-500"}>
+                          {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {s.duration_ms}ms)
+                        </span>
+                      </div>
+                      {s.output && (
+                        <pre className="text-[11px] font-mono whitespace-pre-wrap text-zinc-600 dark:text-zinc-400">
+                          {s.output}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

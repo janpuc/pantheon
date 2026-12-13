@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v0.1.4
+  image: ghcr.io/janpuc/pantheon-worker:v0.2.0
   toolCachePvc: ""
   maxConcurrentRuns: 4
   openshell:
@@ -58,6 +58,37 @@ worker:
     tokenSecretRef:
       name: ""
       key: token
+
+subscriptionRunner:
+  enabled: false
+  image:
+    repository: ghcr.io/janpuc/pantheon-sub-runner
+    tag: ""
+    pullPolicy: IfNotPresent
+  tokenSecretRef:
+    name: ""
+    key: token
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 1Gi
+
+notifications:
+  publicUrl: ""
+  pushover:
+    enabled: false
+    tokenSecretRef:
+      name: ""
+      key: token
+    userSecretRef:
+      name: ""
+      key: user
 
 gateway:
   llmUrl: ""

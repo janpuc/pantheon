@@ -109,8 +109,18 @@ type statusResp struct {
 	MCPServers      []string     `json:"mcp_servers"`
 	ProjectCount    int          `json:"project_count"`
 	InboxOpenCount  int          `json:"inbox_open_count"`
-	ActiveRuns      int          `json:"active_runs"`
-	RecentRuns      []brain.Run  `json:"recent_runs"`
+	ActiveRuns         int          `json:"active_runs"`
+	RecentRuns         []brain.Run  `json:"recent_runs"`
+	SubscriptionRunner struct {
+		Enabled   bool `json:"enabled"`
+		Reachable bool `json:"reachable"`
+		CLIs      []struct {
+			Name          string `json:"name"`
+			Installed     bool   `json:"installed"`
+			Authenticated bool   `json:"authenticated"`
+			LoginCommand  string `json:"login_command"`
+		} `json:"clis"`
+	} `json:"subscription_runner"`
 }
 
 type chatResp struct {
@@ -150,6 +160,19 @@ func main() {
 		fmt.Printf("Voice:    %s\n", st.StatusLine)
 		fmt.Printf("MCP:      %s\n", strings.Join(st.MCPServers, ", "))
 		fmt.Printf("Counts:   %d projects | %d open inbox | %d active runs\n", st.ProjectCount, st.InboxOpenCount, st.ActiveRuns)
+		if st.SubscriptionRunner.Enabled {
+			var parts []string
+			for _, cli := range st.SubscriptionRunner.CLIs {
+				state := "missing"
+				if cli.Installed && cli.Authenticated {
+					state = "ready"
+				} else if cli.Installed {
+					state = "login-needed"
+				}
+				parts = append(parts, fmt.Sprintf("%s:%s", cli.Name, state))
+			}
+			fmt.Printf("SubCLIs:  %s (reachable=%v)\n", strings.Join(parts, " | "), st.SubscriptionRunner.Reachable)
+		}
 
 	case "in":
 		if len(args) < 1 {

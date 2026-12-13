@@ -121,10 +121,13 @@ type Server struct {
 	Auth        *auth.Authenticator
 	Broker      *Broker
 	Metrics     *Metrics
-	WebFS       fs.FS
-	InternalMCP string
-	Version     string
-	Logger      *slog.Logger
+	WebFS          fs.FS
+	InternalMCP    string
+	InternalMCPTok string
+	SubRunnerURL   string
+	SubRunnerToken string
+	Version        string
+	Logger         *slog.Logger
 
 	upgrader websocket.Upgrader
 }
@@ -279,18 +282,20 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			activeRuns++
 		}
 	}
+	subRunner := engine.FetchSubRunnerStatus(ctx, s.SubRunnerURL, s.SubRunnerToken)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":          s.Version,
-		"database_driver":  s.Brain.Store.Driver(),
-		"restate_enabled":  s.Workflows.RestateEnabled(),
-		"foreground_model": s.Router.ForegroundModel(),
-		"status_line":      s.Router.StatusLine(ctx),
-		"tanks":            tanks,
-		"mcp_servers":      mcpServers,
-		"project_count":    len(projects),
-		"inbox_open_count": len(inbox),
-		"active_runs":      activeRuns,
-		"recent_runs":      runs,
+		"version":             s.Version,
+		"database_driver":     s.Brain.Store.Driver(),
+		"restate_enabled":     s.Workflows.RestateEnabled(),
+		"foreground_model":    s.Router.ForegroundModel(),
+		"status_line":         s.Router.StatusLine(ctx),
+		"tanks":               tanks,
+		"mcp_servers":         mcpServers,
+		"project_count":       len(projects),
+		"inbox_open_count":    len(inbox),
+		"active_runs":         activeRuns,
+		"recent_runs":         runs,
+		"subscription_runner": subRunner,
 	})
 }
 
@@ -587,6 +592,7 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 		MaxSteps:       8,
 		ProjectID:      req.ProjectID,
 		MCPServerURL:   s.InternalMCP,
+		MCPToken:       s.InternalMCPTok,
 	}, func(ev engine.StreamEvent) {
 		switch ev.Type {
 		case "text_delta":

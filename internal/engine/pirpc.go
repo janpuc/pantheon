@@ -61,13 +61,19 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			}
 		}
 
+		serverCfg := map[string]any{
+			"url":       req.MCPServerURL,
+			"transport": "streamable-http",
+			"exposure":  "direct",
+		}
+		if req.MCPToken != "" {
+			serverCfg["headers"] = map[string]string{
+				"Authorization": "Bearer " + req.MCPToken,
+			}
+		}
 		mcpCfg := map[string]any{
 			"mcpServers": map[string]any{
-				"pantheon-codemode": map[string]any{
-					"url":       req.MCPServerURL,
-					"transport": "streamable-http",
-					"exposure":  "direct",
-				},
+				"pantheon-codemode": serverCfg,
 			},
 		}
 		b, err := json.MarshalIndent(mcpCfg, "", "  ")

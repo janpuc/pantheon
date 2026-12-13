@@ -93,6 +93,20 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/pantheon-worker:${{ steps.ver.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/pantheon-worker:latest
 
+      - name: Build and push pantheon-sub-runner multi-arch image
+        id: build_sub_runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.sub-runner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.ver.outputs.tag }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${{ steps.ver.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:latest
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -140,6 +154,7 @@ jobs:
           ## Artifacts
           - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.build_server.outputs.digest }}\`
           - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.build_worker.outputs.digest }}\`
+          - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.build_sub_runner.outputs.digest }}\`
           - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ steps.chart.outputs.digest }}\`)
           - CLI binaries: \`darwin/arm64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums.
           EOF

@@ -16,6 +16,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	restate "github.com/restatedev/sdk-go"
@@ -90,6 +91,8 @@ type Manager struct {
 	Namespace      string
 	WorkerImage    string
 	Publish        EventPublisher
+	Notifier       notify.Notifier
+	PublicURL      string
 	Logger         *slog.Logger
 
 	ingressClient *ingress.Client
@@ -208,6 +211,9 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 				return HumanDecision{}, err
 			}
 			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "project_id": in.ProjectID})
+			if m.Notifier != nil {
+				_ = m.Notifier.Notify(context.Background(), "Pantheon Gate: "+in.Title, in.Summary, m.PublicURL)
+			}
 
 			// Suspend at 0 MB RAM until Resolve() is invoked by PWA or CLI.
 			decision, err := restate.Promise[HumanDecision](ctx, "decision").Result()
@@ -723,6 +729,9 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, verdi
 		"card_id":     cardTask.ID,
 	})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
+	if m.Notifier != nil {
+		_ = m.Notifier.Notify(context.Background(), title, verdict.Summary, m.PublicURL)
+	}
 }
 
 func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, previousError string) (*generatedBundle, error) {

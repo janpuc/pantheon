@@ -79,6 +79,7 @@ metadata:
     app.kubernetes.io/component: restate
 spec:
   type: ClusterIP
+  publishNotReadyAddresses: true
   selector:
     {{- include "pantheon.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: restate
