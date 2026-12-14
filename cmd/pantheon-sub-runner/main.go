@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/usage"
 )
 
 var version = "v0.2.0"
@@ -47,6 +48,12 @@ func main() {
 			Reachable: true,
 			CLIs:      probeCLIs(homeDir),
 		})
+	})
+
+	protected.HandleFunc("GET /v1/usage", func(w http.ResponseWriter, r *http.Request) {
+		scriptPath, sdkPath := usage.DefaultClaudePaths()
+		quotas := usage.ProbeAllSubRunnerCLIs(r.Context(), scriptPath, sdkPath)
+		writeJSON(w, http.StatusOK, map[string]any{"quotas": quotas})
 	})
 
 	protected.HandleFunc("POST /v1/turn", func(w http.ResponseWriter, r *http.Request) {

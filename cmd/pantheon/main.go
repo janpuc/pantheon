@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/usage"
 )
 
 var version = "v0.1.0"
@@ -109,8 +110,16 @@ type statusResp struct {
 	MCPServers      []string     `json:"mcp_servers"`
 	ProjectCount    int          `json:"project_count"`
 	InboxOpenCount  int          `json:"inbox_open_count"`
-	ActiveRuns         int          `json:"active_runs"`
-	RecentRuns         []brain.Run  `json:"recent_runs"`
+	ActiveRuns         int               `json:"active_runs"`
+	RecentRuns         []brain.Run       `json:"recent_runs"`
+	Quotas             []usage.PlanQuota `json:"quotas"`
+	Usage              []struct {
+		LogicalModel string  `json:"logical_model"`
+		Requests     int64   `json:"requests"`
+		CostUSD      float64 `json:"cost_usd"`
+		ListCostUSD  float64 `json:"list_cost_usd"`
+		SavedUSD     float64 `json:"saved_usd"`
+	} `json:"usage"`
 	SubscriptionRunner struct {
 		Enabled   bool `json:"enabled"`
 		Reachable bool `json:"reachable"`
@@ -172,6 +181,47 @@ func main() {
 				parts = append(parts, fmt.Sprintf("%s:%s", cli.Name, state))
 			}
 			fmt.Printf("SubCLIs:  %s (reachable=%v)\n", strings.Join(parts, " | "), st.SubscriptionRunner.Reachable)
+		}
+		printQuotaSummary(st.Quotas)
+		if len(st.Usage) > 0 {
+			var metered, saved float64
+			for _, u := range st.Usage {
+				metered += u.CostUSD
+				saved += u.SavedUSD
+			}
+			fmt.Printf("Spend:    metered=$%.4f | included list savings=$%.4f ($0 actual)\n", metered, saved)
+		}
+
+	case "tanks":
+		method := http.MethodGet
+		path := "/api/v1/tanks"
+		if len(args) > 0 && args[0] == "refresh" {
+			method = http.MethodPost
+			path = "/api/v1/tanks/refresh"
+		}
+		var out struct {
+			ForegroundModel string            `json:"foreground_model"`
+			StatusLine      string            `json:"status_line"`
+			Quotas          []usage.PlanQuota `json:"quotas"`
+			Usage           []struct {
+				LogicalModel string  `json:"logical_model"`
+				Requests     int64   `json:"requests"`
+				CostUSD      float64 `json:"cost_usd"`
+				SavedUSD     float64 `json:"saved_usd"`
+			} `json:"usage"`
+		}
+		if err := client.doJSON(method, path, nil, &out); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Voice: %s\n", out.StatusLine)
+		printQuotaSummary(out.Quotas)
+		if len(out.Usage) > 0 {
+			var metered, saved float64
+			for _, u := range out.Usage {
+				metered += u.CostUSD
+				saved += u.SavedUSD
+			}
+			fmt.Printf("Spend: metered=$%.4f | included list savings=$%.4f ($0 actual)\n", metered, saved)
 		}
 
 	case "in":
@@ -500,7 +550,8 @@ Usage:
   pantheon decide <id|#> <choice>   Resolve an Inbox decision card
   pantheon run [--wait] <p> "<txt>" Dispatch a durable isolated worker run
   pantheon fork "<question>"        Run a 1-turn disposable ? side-fork
-  pantheon status                   Show server health, voice, tanks, and MCP routes
+  pantheon status                   Show server health, voice, tanks, quotas, and MCP routes
+  pantheon tanks [refresh]          Show live quota pools or trigger an on-demand quota refresh
 
 Environment:
   PANTHEON_URL    Base URL (default http://127.0.0.1:8080)
@@ -511,6 +562,59 @@ Environment:
 func fatal(err error) {
 	fmt.Fprintf(os.Stderr, "error: %v\n", err)
 	os.Exit(1)
+}
+
+func printQuotaSummary(quotas []usage.PlanQuota) {
+	var active []usage.PlanQuota
+	for _, q := range quotas {
+		if q.Status != usage.StatusUnconfigured {
+			active = append(active, q)
+		}
+	}
+	if len(active) == 0 {
+		return
+	}
+	fmt.Println("Quotas:")
+	for _, q := range active {
+		badge := string(q.Status)
+		if q.Stale && q.Status != usage.StatusStale {
+			badge += ",stale"
+		}
+		var winParts []string
+		for _, w := range q.Windows {
+			lbl := w.Label
+			if w.ModelScope != "" {
+				lbl += "(" + w.ModelScope + ")"
+			}
+			resetTxt := ""
+			if w.ResetAt != nil {
+				resetTxt = " " + formatDurationUntil(*w.ResetAt)
+			}
+			winParts = append(winParts, fmt.Sprintf("%s:%.0f%% left%s", lbl, w.RemainingPct, resetTxt))
+		}
+		if len(winParts) == 0 && q.Error != "" {
+			winParts = append(winParts, q.Error)
+		}
+		fmt.Printf("  %-12s [%-11s] %s\n", q.Pool, badge, strings.Join(winParts, " | "))
+	}
+}
+
+func formatDurationUntil(t time.Time) string {
+	d := time.Until(t)
+	if d <= time.Minute {
+		return "(soon)"
+	}
+	mins := int(d.Minutes())
+	days := mins / 1440
+	hours := (mins % 1440) / 60
+	rem := mins % 60
+	if days > 0 {
+		return fmt.Sprintf("(%dd%dh)", days, hours)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("(%dh%dm)", hours, rem)
+	}
+	return fmt.Sprintf("(%dm)", rem)
 }
 
 // --- Interactive Rex-Native Bubble Tea TUI ---

@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v0.5.2
+  image: ghcr.io/janpuc/pantheon-worker:v0.6.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -95,6 +95,15 @@ notifications:
     userSecretRef:
       name: ""
       key: user
+
+quotaProbes:
+  refreshMinutes: 5
+  minimaxApiKeySecretRef:
+    name: ""
+    key: Authorization
+  opencodeApiKeySecretRef:
+    name: ""
+    key: Authorization
 
 gateway:
   llmUrl: ""

@@ -5,6 +5,43 @@ export interface AuthInfo {
   login_url: string;
 }
 
+export interface QuotaWindow {
+  label: string;
+  remaining_pct: number;
+  used_pct: number;
+  reset_at?: string;
+  length_sec?: number;
+  model_scope?: string;
+}
+
+export interface PlanQuota {
+  pool: string;
+  label: string;
+  plan?: string;
+  windows?: QuotaWindow[];
+  effective_remaining_pct: number;
+  effective_used_pct: number;
+  next_reset_at?: string;
+  status: "ok" | "stale" | "parse_error" | "unconfigured";
+  stale?: boolean;
+  last_ok_at?: string;
+  checked_at: string;
+  limited_until?: string;
+  error?: string;
+}
+
+export interface TankUsageLedger {
+  logical_model: string;
+  requests: number;
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  list_cost_usd: number;
+  saved_usd: number;
+  updated_at: string;
+}
+
 export interface Tank {
   id: string;
   logical_model: string;
@@ -12,7 +49,13 @@ export interface Tank {
   cost_tier: string;
   window_type: string;
   remaining_pct: number;
+  reset_at?: string;
   enabled: boolean;
+  pool?: string;
+  probe_status?: string;
+  stale?: boolean;
+  windows?: QuotaWindow[];
+  quota_note?: string;
 }
 
 export interface SensorVerdict {
@@ -146,6 +189,8 @@ export interface StatusResponse {
   foreground_model: string;
   status_line: string;
   tanks: Tank[];
+  quotas?: PlanQuota[];
+  usage?: TankUsageLedger[];
   mcp_servers: string[];
   project_count: number;
   inbox_open_count: number;

@@ -18,6 +18,7 @@ import (
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -75,11 +76,14 @@ func (b *Broker) Publish(eventType string, data map[string]any) {
 
 // Metrics holds Prometheus observability counters and gauges.
 type Metrics struct {
-	HTTPRequests  *prometheus.CounterVec
-	CodeModeExecs *prometheus.CounterVec
-	RunsTotal     *prometheus.CounterVec
-	LLMTokens     *prometheus.CounterVec
-	InboxOpen     prometheus.Gauge
+	HTTPRequests       *prometheus.CounterVec
+	CodeModeExecs      *prometheus.CounterVec
+	RunsTotal          *prometheus.CounterVec
+	LLMTokens          *prometheus.CounterVec
+	InboxOpen          prometheus.Gauge
+	TankRemainingPct   *prometheus.GaugeVec
+	TankResetTimestamp *prometheus.GaugeVec
+	QuotaProbeOK       *prometheus.GaugeVec
 }
 
 func NewMetrics(reg prometheus.Registerer) *Metrics {
@@ -104,11 +108,52 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "pantheon_inbox_cards_open",
 			Help: "Current number of open human decision cards in Inbox.",
 		}),
+		TankRemainingPct: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "pantheon_tank_remaining_pct",
+			Help: "Remaining quota percentage for a subscription or flat-rate pool window.",
+		}, []string{"pool", "window"}),
+		TankResetTimestamp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "pantheon_tank_reset_timestamp_seconds",
+			Help: "Unix timestamp when a pool quota window resets.",
+		}, []string{"pool", "window"}),
+		QuotaProbeOK: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "pantheon_quota_probe_ok",
+			Help: "1 when the last quota probe for a pool succeeded cleanly, 0 on parse_error or stale failure.",
+		}, []string{"pool"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.HTTPRequests, m.CodeModeExecs, m.RunsTotal, m.LLMTokens, m.InboxOpen)
+		reg.MustRegister(
+			m.HTTPRequests, m.CodeModeExecs, m.RunsTotal, m.LLMTokens, m.InboxOpen,
+			m.TankRemainingPct, m.TankResetTimestamp, m.QuotaProbeOK,
+		)
 	}
 	return m
+}
+
+// ObserveQuota updates Prometheus tank quota and probe health gauges.
+func (m *Metrics) ObserveQuota(pool string, ok bool, windows []usage.QuotaWindow, effectiveRem float64, nextReset *time.Time) {
+	if m == nil {
+		return
+	}
+	if ok {
+		m.QuotaProbeOK.WithLabelValues(pool).Set(1)
+	} else {
+		m.QuotaProbeOK.WithLabelValues(pool).Set(0)
+	}
+	m.TankRemainingPct.WithLabelValues(pool, "effective").Set(effectiveRem)
+	if nextReset != nil {
+		m.TankResetTimestamp.WithLabelValues(pool, "effective").Set(float64(nextReset.Unix()))
+	}
+	for _, w := range windows {
+		winLabel := w.Label
+		if w.ModelScope != "" {
+			winLabel = w.Label + ":" + w.ModelScope
+		}
+		m.TankRemainingPct.WithLabelValues(pool, winLabel).Set(w.RemainingPct)
+		if w.ResetAt != nil {
+			m.TankResetTimestamp.WithLabelValues(pool, winLabel).Set(float64(w.ResetAt.Unix()))
+		}
+	}
 }
 
 // Server serves the Pantheon HTTP API, AG-UI SSE stream, ACP JSON-RPC, internal MCP server, and embedded PWA.
@@ -121,6 +166,7 @@ type Server struct {
 	Auth        *auth.Authenticator
 	Broker      *Broker
 	Metrics     *Metrics
+	Usage       *usage.Manager
 	WebFS          fs.FS
 	InternalMCP    string
 	InternalMCPTok string
@@ -192,6 +238,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
 	api.HandleFunc("GET /api/v1/tanks", s.handleListTanks)
 	api.HandleFunc("POST /api/v1/tanks/select", s.handleSelectModel)
+	api.HandleFunc("POST /api/v1/tanks/refresh", s.handleRefreshTanks)
 
 	api.HandleFunc("GET /api/v1/evaluations", s.handleListEvaluations)
 	api.HandleFunc("POST /api/v1/evaluations", s.handleCreateEvaluation)
@@ -298,13 +345,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	subRunner := engine.FetchSubRunnerStatus(ctx, s.SubRunnerURL, s.SubRunnerToken)
+	enrichedTanks, quotas := s.enrichTanksWithQuotas(tanks)
+	usageLedger := s.enrichedTankUsage(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":             s.Version,
 		"database_driver":     s.Brain.Store.Driver(),
 		"restate_enabled":     s.Workflows.RestateEnabled(),
 		"foreground_model":    s.Router.ForegroundModel(),
 		"status_line":         s.Router.StatusLine(ctx),
-		"tanks":               tanks,
+		"tanks":               enrichedTanks,
+		"quotas":              quotas,
+		"usage":               usageLedger,
 		"mcp_servers":         mcpServers,
 		"project_count":       len(projects),
 		"inbox_open_count":    len(inbox),
@@ -631,6 +682,9 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 		}
 	})
 	if err != nil {
+		if s.Usage != nil && usage.IsQuotaError(err.Error()) {
+			s.Usage.RecordLimitError(ctx, model, err.Error())
+		}
 		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": err.Error()})
 		return nil, err
 	}
@@ -821,21 +875,109 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// EnrichedTank augments a persisted brain.Tank with live quota windows and probe status.
+type EnrichedTank struct {
+	brain.Tank
+	Pool        string              `json:"pool,omitempty"`
+	ProbeStatus usage.QuotaStatus   `json:"probe_status,omitempty"`
+	Stale       bool                `json:"stale,omitempty"`
+	Windows     []usage.QuotaWindow `json:"windows,omitempty"`
+	QuotaNote   string              `json:"quota_note,omitempty"`
+}
+
+// EnrichedTankUsage adds estimated API list-price value and subscription savings to TankUsage.
+type EnrichedTankUsage struct {
+	brain.TankUsage
+	ListCostUSD float64 `json:"list_cost_usd"`
+	SavedUSD    float64 `json:"saved_usd"`
+}
+
+func (s *Server) enrichTanksWithQuotas(tanks []brain.Tank) ([]EnrichedTank, []usage.PlanQuota) {
+	now := time.Now().UTC()
+	var snap map[string]usage.PlanQuota
+	var ordered []usage.PlanQuota
+	if s.Usage != nil {
+		snap = s.Usage.Snapshot()
+		ordered = s.Usage.OrderedSnapshot()
+	}
+	if ordered == nil {
+		ordered = []usage.PlanQuota{}
+	}
+	out := make([]EnrichedTank, 0, len(tanks))
+	for _, t := range tanks {
+		et := EnrichedTank{
+			Tank:      t,
+			Pool:      usage.PoolForModel(t.LogicalModel),
+			QuotaNote: usage.QuotaNoteForModel(t.LogicalModel),
+		}
+		if et.Pool != "" && snap != nil {
+			if pq, ok := snap[et.Pool]; ok && pq.Status != usage.StatusUnconfigured {
+				rem, resetAt, wins := usage.EffectiveForModel(pq, t.LogicalModel, now)
+				et.RemainingPct = rem
+				et.ResetAt = resetAt
+				et.ProbeStatus = pq.Status
+				et.Stale = pq.Stale
+				et.Windows = wins
+			}
+		}
+		out = append(out, et)
+	}
+	return out, ordered
+}
+
+func (s *Server) enrichedTankUsage(ctx context.Context) []EnrichedTankUsage {
+	raw, _ := s.Brain.Store.ListTankUsage(ctx)
+	out := make([]EnrichedTankUsage, 0, len(raw))
+	for _, u := range raw {
+		listUSD := router.EstimateListCostUSD(u.LogicalModel, int(u.InputTokens), int(u.CachedTokens), int(u.OutputTokens))
+		saved := listUSD - u.CostUSD
+		if saved < 0 {
+			saved = 0
+		}
+		out = append(out, EnrichedTankUsage{
+			TankUsage:   u,
+			ListCostUSD: listUSD,
+			SavedUSD:    saved,
+		})
+	}
+	return out
+}
+
 func (s *Server) handleListTanks(w http.ResponseWriter, r *http.Request) {
 	tanks, err := s.Brain.Store.ListTanks(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	usage, _ := s.Brain.Store.ListTankUsage(r.Context())
-	if usage == nil {
-		usage = []brain.TankUsage{}
-	}
+	enriched, quotas := s.enrichTanksWithQuotas(tanks)
+	usageLedger := s.enrichedTankUsage(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"foreground_model": s.Router.ForegroundModel(),
 		"status_line":      s.Router.StatusLine(r.Context()),
-		"tanks":            tanks,
-		"usage":            usage,
+		"tanks":            enriched,
+		"quotas":           quotas,
+		"usage":            usageLedger,
+	})
+}
+
+func (s *Server) handleRefreshTanks(w http.ResponseWriter, r *http.Request) {
+	if s.Usage != nil {
+		s.Usage.Refresh(r.Context())
+	}
+	tanks, err := s.Brain.Store.ListTanks(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	enriched, quotas := s.enrichTanksWithQuotas(tanks)
+	usageLedger := s.enrichedTankUsage(r.Context())
+	s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "quotas"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"foreground_model": s.Router.ForegroundModel(),
+		"status_line":      s.Router.StatusLine(r.Context()),
+		"tanks":            enriched,
+		"quotas":           quotas,
+		"usage":            usageLedger,
 	})
 }
 

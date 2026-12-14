@@ -20,6 +20,7 @@ RUN apt-get update -qq && \
     npm install -g --no-audit --no-fund \
       @earendil-works/pi-coding-agent \
       @anthropic-ai/claude-code \
+      @anthropic-ai/claude-agent-sdk \
       @openai/codex && \
     npm cache clean --force && \
     groupmod -n pantheon node && \
@@ -27,7 +28,9 @@ RUN apt-get update -qq && \
 
 COPY --from=go-builder /out/pantheon-sub-runner /usr/local/bin/pantheon-sub-runner
 COPY deploy/docker/pantheon-login.sh /usr/local/bin/pantheon-login
-RUN chmod 0755 /usr/local/bin/pantheon-login /usr/local/bin/pantheon-sub-runner
+COPY deploy/docker/claude-usage.mjs /usr/local/lib/pantheon/claude-usage.mjs
+RUN chmod 0755 /usr/local/bin/pantheon-login /usr/local/bin/pantheon-sub-runner && \
+    chmod 0644 /usr/local/lib/pantheon/claude-usage.mjs
 
 ENV HOME=/home/pantheon \
     XDG_CONFIG_HOME=/home/pantheon/.config \

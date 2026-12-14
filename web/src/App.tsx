@@ -91,6 +91,20 @@ function countRLMCalls(traces?: ToolTrace[]): number {
   return count;
 }
 
+function formatResetCountdown(iso?: string): string {
+  if (!iso) return "";
+  const diffMs = new Date(iso).getTime() - Date.now();
+  if (Number.isNaN(diffMs)) return "";
+  if (diffMs <= 60_000) return "resets soon";
+  const mins = Math.floor(diffMs / 60_000);
+  const days = Math.floor(mins / 1440);
+  const hours = Math.floor((mins % 1440) / 60);
+  const remMins = mins % 60;
+  if (days > 0) return `resets in ${days}d ${hours}h`;
+  if (hours > 0) return `resets in ${hours}h ${remMins}m`;
+  return `resets in ${remMins}m`;
+}
+
 export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem("pantheon_theme");
@@ -115,6 +129,7 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
 
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
+  const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
   const [recallQuery, setRecallQuery] = useState("");
@@ -531,6 +546,19 @@ export default function App() {
     await refreshAll();
   };
 
+  const handleRefreshQuotas = async () => {
+    if (refreshingQuotas) return;
+    setRefreshingQuotas(true);
+    try {
+      await apiFetch("/api/v1/tanks/refresh", { method: "POST" });
+      await refreshAll();
+    } catch (err) {
+      console.error("refresh quotas error:", err);
+    } finally {
+      setRefreshingQuotas(false);
+    }
+  };
+
   const openProjectDetail = async (id: string) => {
     const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`);
     setSelectedProject(detail);
@@ -563,7 +591,8 @@ export default function App() {
       { label: "Capture New Spark (n)", group: "Actions", run: () => setSparkModalOpen(true) },
       { label: "Compare Two Models Side by Side", group: "Actions", run: () => setCompareOpen(true) },
       { label: "Open Brain Inspector", group: "Actions", run: () => setBrainDrawerOpen(true) },
-      { label: "Open Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
+      { label: "Open Quotas, Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
+      { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
       { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
       {
         label: "Compile Project Context Packet",
@@ -713,7 +742,7 @@ export default function App() {
               className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
-                <Activity className="w-3.5 h-3.5" /> Workers & CLIs
+                <Activity className="w-3.5 h-3.5" /> Quotas & Workers
               </span>
               <span className="font-mono text-[10px] text-zinc-400">{status?.active_runs || 0}</span>
             </button>
@@ -1515,16 +1544,180 @@ export default function App() {
         </div>
       )}
 
-      {/* Background Workers & Subscription CLIs Drawer */}
+      {/* Quotas, Workers & Subscription CLIs Drawer */}
       {drawerRunsOpen && (
         <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
           <div className="w-full max-w-md bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Workers and Subscription CLIs</h3>
-              <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400">
+              <h3 className="text-sm font-semibold">Quotas, Workers and CLIs</h3>
+              <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" /> Live Quota Pools
+                </h4>
+                <button
+                  onClick={() => void handleRefreshQuotas()}
+                  disabled={refreshingQuotas}
+                  className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingQuotas ? "animate-spin" : ""}`} />
+                  {refreshingQuotas ? "Probing" : "Refresh"}
+                </button>
+              </div>
+              {(() => {
+                const activeQuotas = (status?.quotas || []).filter((q) => q.status !== "unconfigured");
+                if (activeQuotas.length === 0) {
+                  return (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      No quota pools probed yet. Click Refresh to query configured providers.
+                    </p>
+                  );
+                }
+                return (
+                  <div className="space-y-2.5">
+                    {activeQuotas.map((q) => {
+                      const badgeTone =
+                        q.status === "parse_error"
+                          ? "bg-red-500/15 text-red-600 dark:text-red-400"
+                          : q.stale || q.status === "stale"
+                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                          : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
+                      const badgeText =
+                        q.status === "parse_error"
+                          ? q.stale
+                            ? "parse_error (stale)"
+                            : "parse_error"
+                          : q.stale || q.status === "stale"
+                          ? "stale"
+                          : "ok";
+                      return (
+                        <div
+                          key={q.pool}
+                          className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold truncate">{q.label || q.pool}</span>
+                              {q.plan && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                  {q.plan}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              title={q.error || ""}
+                              className={`font-mono text-[10px] px-2 py-0.5 rounded-full shrink-0 ${badgeTone}`}
+                            >
+                              {badgeText}
+                            </span>
+                          </div>
+                          {q.limited_until && (
+                            <div className="text-[11px] font-mono text-red-500">
+                              Rate limited ({formatResetCountdown(q.limited_until)})
+                            </div>
+                          )}
+                          {(q.windows || []).length > 0 ? (
+                            <div className="space-y-1.5">
+                              {(q.windows || []).map((w, idx) => {
+                                const barColor =
+                                  w.remaining_pct <= 15
+                                    ? "bg-red-500"
+                                    : w.remaining_pct <= 35
+                                    ? "bg-amber-500"
+                                    : "bg-emerald-500";
+                                return (
+                                  <div key={`${q.pool}-${w.label}-${w.model_scope || idx}`} className="space-y-1">
+                                    <div className="flex items-center justify-between text-[11px] font-mono">
+                                      <span className="flex items-center gap-1.5">
+                                        <span>{w.label}</span>
+                                        {w.model_scope && (
+                                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                                            {w.model_scope}
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="text-zinc-500 dark:text-zinc-400">
+                                        {Math.round(w.remaining_pct)}% left
+                                        {w.reset_at ? ` · ${formatResetCountdown(w.reset_at)}` : ""}
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full transition-all ${barColor}`}
+                                        style={{ width: `${Math.max(0, Math.min(100, w.remaining_pct))}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] font-mono text-zinc-500">
+                              {q.error || "No quota windows reported"}
+                            </div>
+                          )}
+                          {q.pool === "google" && (
+                            <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                              pi sub/google-ai-ultra/* shares a lower subset of Google AI Ultra than agy.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+
+            {(status?.usage || []).length > 0 && (
+              <section className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Spend and Included Savings
+                </h4>
+                {(() => {
+                  const ledger = status?.usage || [];
+                  const metered = ledger.reduce((acc, u) => acc + (u.cost_usd || 0), 0);
+                  const saved = ledger.reduce((acc, u) => acc + (u.saved_usd || 0), 0);
+                  return (
+                    <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2">
+                          <div className="text-[10px] uppercase text-zinc-400">Included Saved</div>
+                          <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                            ${saved.toFixed(4)}
+                          </div>
+                          <div className="text-[10px] text-zinc-500">$0.00 actual spend</div>
+                        </div>
+                        <div className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2">
+                          <div className="text-[10px] uppercase text-zinc-400">Metered API</div>
+                          <div className="font-mono font-semibold">${metered.toFixed(4)}</div>
+                          <div className="text-[10px] text-zinc-500">exact gateway ledger</div>
+                        </div>
+                      </div>
+                      <div className="space-y-1 max-h-32 overflow-y-auto">
+                        {ledger.slice(0, 6).map((u) => (
+                          <div key={u.logical_model} className="flex items-center justify-between text-[11px] font-mono">
+                            <span className="truncate pr-2 text-zinc-600 dark:text-zinc-300">{u.logical_model}</span>
+                            <span className="shrink-0 text-zinc-500">
+                              {u.cost_usd > 0
+                                ? `$${u.cost_usd.toFixed(4)}`
+                                : u.saved_usd > 0
+                                ? `$0 (saved $${u.saved_usd.toFixed(4)})`
+                                : `${u.requests} req`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </section>
+            )}
 
             {status?.subscription_runner?.enabled && (
               <section className="space-y-2.5">

@@ -97,7 +97,7 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 		switch {
 		case strings.HasPrefix(m, "local/"):
 			tier = "local"
-		case strings.HasPrefix(m, "alibaba/"), strings.HasPrefix(m, "minimax/"):
+		case strings.HasPrefix(m, "alibaba/"), strings.HasPrefix(m, "minimax/"), strings.HasPrefix(m, "opencode-go/"):
 			tier = "flat"
 			window = "monthly"
 		}
@@ -157,24 +157,34 @@ func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, 
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
 func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") {
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") || strings.HasPrefix(m, "opencode-go/") {
+		return 0
+	}
+	return EstimateListCostUSD(model, inputTok, cachedTok, outputTok)
+}
+
+// EstimateListCostUSD estimates equivalent public API list-price USD value regardless of subscription or flat tier.
+func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
+	m := strings.ToLower(model)
+	if strings.HasPrefix(m, "local/") {
 		return 0
 	}
 	inRate, outRate := 2.0, 8.0 // USD per 1M tokens default
 	switch {
-	case strings.Contains(m, "flash-lite"), strings.Contains(m, "haiku"), strings.Contains(m, "opencode-go"):
+	case strings.Contains(m, "opus"):
+		inRate, outRate = 15.0, 75.0
+	case strings.Contains(m, "flash-lite"), strings.Contains(m, "haiku"), strings.Contains(m, "minimax"), strings.Contains(m, "deepseek"):
 		inRate, outRate = 0.25, 1.25
-	case strings.Contains(m, "hydrogen"):
+	case strings.Contains(m, "hydrogen"), strings.Contains(m, "carbon"), strings.Contains(m, "qwen3.8-flash"):
 		inRate, outRate = 0.50, 2.50
-	case strings.Contains(m, "sonnet"), strings.Contains(m, "neon"), strings.Contains(m, "sol"):
+	case strings.Contains(m, "sonnet"), strings.Contains(m, "neon"), strings.Contains(m, "sol"), strings.Contains(m, "astra"), strings.Contains(m, "qwen3.8-max"):
 		inRate, outRate = 3.0, 15.0
 	}
 	billableIn := inputTok - cachedTok
 	if billableIn < 0 {
 		billableIn = 0
 	}
-	cost := (float64(billableIn)*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
-	return cost
+	return (float64(billableIn)*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.

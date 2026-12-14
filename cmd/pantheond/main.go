@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/janpuc/pantheon/web"
 	"github.com/prometheus/client_golang/prometheus"
@@ -212,6 +214,19 @@ func main() {
 		logger.Warn("embedded web assets unavailable", "err", err)
 	}
 
+	metrics := protocol.NewMetrics(prometheus.DefaultRegisterer)
+	usageMgr := usage.NewManager(usage.Config{
+		Store:          store,
+		Notifier:       pushover,
+		PublicURL:      publicURL,
+		Metrics:        metrics,
+		Logger:         logger,
+		SubRunnerURL:   subRunnerURL,
+		SubRunnerToken: subRunnerToken,
+		MinimaxAPIKey:  os.Getenv("PANTHEON_MINIMAX_API_KEY"),
+		OpencodeAPIKey: os.Getenv("PANTHEON_OPENCODE_API_KEY"),
+	})
+
 	srv := &protocol.Server{
 		Brain:          brainEngine,
 		Router:         tankRouter,
@@ -220,7 +235,8 @@ func main() {
 		Workflows:      wfManager,
 		Auth:           authenticator,
 		Broker:         broker,
-		Metrics:        protocol.NewMetrics(prometheus.DefaultRegisterer),
+		Metrics:        metrics,
+		Usage:          usageMgr,
 		WebFS:          webAssets,
 		InternalMCP:    envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
 		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
@@ -229,6 +245,38 @@ func main() {
 		Version:        version,
 		Logger:         logger,
 	}
+
+	// Background quota probe loop (default every 5 minutes, non-blocking, zero paid prompts).
+	quotaRefreshMins := 5
+	if raw := strings.TrimSpace(os.Getenv("PANTHEON_QUOTA_REFRESH_MINUTES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			quotaRefreshMins = n
+		}
+	}
+	go func() {
+		// Short initial delay so pantheon-sub-runner is ready on co-deployed rollouts.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		initCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		usageMgr.Refresh(initCtx)
+		cancel()
+
+		ticker := time.NewTicker(time.Duration(quotaRefreshMins) * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				qctx, qcancel := context.WithTimeout(ctx, 40*time.Second)
+				usageMgr.Refresh(qctx)
+				qcancel()
+			}
+		}
+	}()
 
 	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
 	restateSrv := wfManager.BuildRestateServer()

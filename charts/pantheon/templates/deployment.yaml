@@ -151,6 +151,24 @@ spec:
                   key: {{ .Values.notifications.pushover.userSecretRef.key }}
             {{- end }}
             {{- end }}
+            {{- if .Values.quotaProbes.refreshMinutes }}
+            - name: PANTHEON_QUOTA_REFRESH_MINUTES
+              value: {{ .Values.quotaProbes.refreshMinutes | quote }}
+            {{- end }}
+            {{- if .Values.quotaProbes.minimaxApiKeySecretRef.name }}
+            - name: PANTHEON_MINIMAX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.quotaProbes.minimaxApiKeySecretRef.name }}
+                  key: {{ .Values.quotaProbes.minimaxApiKeySecretRef.key }}
+            {{- end }}
+            {{- if .Values.quotaProbes.opencodeApiKeySecretRef.name }}
+            - name: PANTHEON_OPENCODE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.quotaProbes.opencodeApiKeySecretRef.name }}
+                  key: {{ .Values.quotaProbes.opencodeApiKeySecretRef.key }}
+            {{- end }}
             {{- if .Values.worker.openshell.address }}
             - name: PANTHEON_OPENSHELL_ADDR
               value: {{ .Values.worker.openshell.address | quote }}
