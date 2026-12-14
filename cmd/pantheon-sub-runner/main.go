@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -96,14 +97,40 @@ func main() {
 			return
 		}
 
-		res, err := adapter.RunTurn(r.Context(), engine.TurnRequest{
+		turnReq := engine.TurnRequest{
 			Model:          req.Model,
 			CompiledPacket: req.CompiledPacket,
 			UserPrompt:     req.UserPrompt,
 			MCPServerURL:   req.MCPServerURL,
 			MCPToken:       req.MCPToken,
 			WorkDir:        req.WorkDir,
-		}, nil)
+		}
+		if req.Stream {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusOK)
+			flusher, _ := w.(http.Flusher)
+			var wmu sync.Mutex
+			writeEv := func(ev engine.RemoteSubStreamEvent) {
+				wmu.Lock()
+				defer wmu.Unlock()
+				_ = json.NewEncoder(w).Encode(ev)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			res, err := adapter.RunTurn(r.Context(), turnReq, func(ev engine.StreamEvent) {
+				cp := ev
+				writeEv(engine.RemoteSubStreamEvent{Type: "event", Event: &cp})
+			})
+			if err != nil {
+				writeEv(engine.RemoteSubStreamEvent{Type: "error", Error: err.Error()})
+				return
+			}
+			writeEv(engine.RemoteSubStreamEvent{Type: "result", Result: res})
+			return
+		}
+		res, err := adapter.RunTurn(r.Context(), turnReq, nil)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return

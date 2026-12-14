@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -33,15 +34,24 @@ type SubRunnerStatus struct {
 
 // RemoteSubRequest is sent from pantheond to pantheon-sub-runner /v1/turn.
 type RemoteSubRequest struct {
-	Adapter        string `json:"adapter"` // acp | pi-rpc
-	Command        string `json:"command,omitempty"`
+	Adapter        string   `json:"adapter"` // acp | pi-rpc | claude-cli | codex-cli
+	Command        string   `json:"command,omitempty"`
 	Args           []string `json:"args,omitempty"`
-	Model          string `json:"model"`
-	CompiledPacket string `json:"compiled_packet,omitempty"`
-	UserPrompt     string `json:"user_prompt"`
-	MCPServerURL   string `json:"mcp_server_url"`
-	MCPToken       string `json:"mcp_token,omitempty"`
-	WorkDir        string `json:"work_dir,omitempty"`
+	Model          string   `json:"model"`
+	CompiledPacket string   `json:"compiled_packet,omitempty"`
+	UserPrompt     string   `json:"user_prompt"`
+	MCPServerURL   string   `json:"mcp_server_url"`
+	MCPToken       string   `json:"mcp_token,omitempty"`
+	WorkDir        string   `json:"work_dir,omitempty"`
+	Stream         bool     `json:"stream,omitempty"`
+}
+
+// RemoteSubStreamEvent is one NDJSON line returned by pantheon-sub-runner when Stream is true.
+type RemoteSubStreamEvent struct {
+	Type   string       `json:"type"` // event | result | error
+	Event  *StreamEvent `json:"event,omitempty"`
+	Result *TurnResult  `json:"result,omitempty"`
+	Error  string       `json:"error,omitempty"`
 }
 
 // RemoteSubAdapter proxies acp or pi-rpc turns to the isolated pantheon-sub-runner pod,
@@ -83,6 +93,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		MCPServerURL:   req.MCPServerURL,
 		MCPToken:       req.MCPToken,
 		WorkDir:        req.WorkDir,
+		Stream:         onEvent != nil,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -102,12 +113,47 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/x-ndjson") {
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		var finalRes *TurnResult
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var ev RemoteSubStreamEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				continue
+			}
+			switch ev.Type {
+			case "event":
+				if ev.Event != nil && onEvent != nil {
+					onEvent(*ev.Event)
+				}
+			case "result":
+				finalRes = ev.Result
+			case "error":
+				return nil, fmt.Errorf("subscription runner: %s", ev.Error)
+			}
+		}
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			return nil, fmt.Errorf("read subscription stream: %w", err)
+		}
+		if finalRes == nil {
+			return nil, fmt.Errorf("subscription runner stream closed without final result")
+		}
+		return finalRes, nil
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var out TurnResult
 	if err := json.Unmarshal(raw, &out); err != nil {

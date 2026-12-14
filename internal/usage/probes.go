@@ -127,7 +127,7 @@ func ProbeCodex(ctx context.Context) (out PlanQuota) {
 		out.Error = err.Error()
 		return out
 	}
-	_ = stdin.Close()
+	defer stdin.Close()
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
@@ -150,7 +150,7 @@ func ProbeCodex(ctx context.Context) (out PlanQuota) {
 		}
 	}
 	out.Status = StatusParseError
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+	if msg := strings.TrimSpace(stripANSI(stderr.String())); msg != "" {
 		out.Error = fmt.Sprintf("codex app-server no id=1 response: %s", truncateErr(msg))
 	} else {
 		out.Error = "codex app-server closed before returning rateLimits"
@@ -424,6 +424,26 @@ func truncateErr(s string) string {
 		return s[:180]
 	}
 	return s
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	inEsc := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			inEsc = true
+			i++
+			continue
+		}
+		if inEsc {
+			if (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') {
+				inEsc = false
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // DefaultClaudePaths returns the expected helper script and SDK locations.

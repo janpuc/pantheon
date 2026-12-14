@@ -212,3 +212,60 @@ func TestQuotaRefreshEndpointAndPrometheusGauges(t *testing.T) {
 		t.Fatalf("expected pantheon_tank_remaining_pct and pantheon_quota_probe_ok in registry, got rem=%v probeOK=%v", seenRem, seenProbeOK)
 	}
 }
+
+func TestChatSSEStreamingEndpoint(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "sse.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Stream\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer llmSrv.Close()
+
+	bEng := brain.NewEngine(store, "", "")
+	rtr := router.New(store, "gemini/gemini-4-neon")
+	_ = rtr.SeedDefaultTanks(ctx, llmSrv.URL, []string{"gemini/gemini-4-neon"})
+	cm := codemode.NewEngine(bEng, nil, nil)
+	api := engine.NewAPIAdapter(llmSrv.URL, "", cm)
+	authn, _ := auth.New(ctx, auth.Config{Mode: "token", BearerToken: "tok"})
+	srv := &Server{
+		Brain:     bEng,
+		Router:    rtr,
+		CodeMode:  cm,
+		Engines:   engine.NewRegistry(api),
+		Workflows: workflow.NewManager(workflow.Manager{Brain: bEng, Router: rtr, LLM: api, Runtime: &runtime.LocalRuntime{BaseDir: tmp}}),
+		Auth:      authn,
+		Broker:    NewBroker(),
+		Metrics:   NewMetrics(prometheus.NewRegistry()),
+		Version:   "v0.7.0-test",
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/stream/chat", bytes.NewBufferString(`{"message":"hi","fork":true,"stream":true}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("POST /api/v1/stream/chat stream=true failed: resp=%v err=%v", resp, err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream, got %q", ct)
+	}
+	var raw bytes.Buffer
+	_, _ = raw.ReadFrom(resp.Body)
+	body := raw.String()
+	if !strings.Contains(body, "event: start") || !strings.Contains(body, "event: delta") || !strings.Contains(body, "Hello ") || !strings.Contains(body, "event: done") || !strings.Contains(body, "tokens_per_sec") {
+		t.Fatalf("unexpected SSE chat stream output: %s", body)
+	}
+}

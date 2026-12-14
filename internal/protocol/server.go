@@ -176,6 +176,47 @@ type Server struct {
 	Logger         *slog.Logger
 
 	upgrader websocket.Upgrader
+
+	speedMu    sync.RWMutex
+	modelSpeed map[string]modelSpeedStat
+}
+
+type modelSpeedStat struct {
+	Samples    int
+	AvgTokSec  float64
+	LastTokSec float64
+	LastTTFTMs int64
+}
+
+func (s *Server) recordModelSpeed(model string, tokSec float64, ttftMs int64) {
+	if model == "" || tokSec <= 0 {
+		return
+	}
+	s.speedMu.Lock()
+	defer s.speedMu.Unlock()
+	if s.modelSpeed == nil {
+		s.modelSpeed = make(map[string]modelSpeedStat)
+	}
+	st := s.modelSpeed[model]
+	st.Samples++
+	if st.Samples == 1 {
+		st.AvgTokSec = tokSec
+	} else {
+		st.AvgTokSec = st.AvgTokSec*0.7 + tokSec*0.3
+	}
+	st.LastTokSec = tokSec
+	st.LastTTFTMs = ttftMs
+	s.modelSpeed[model] = st
+}
+
+func (s *Server) getModelSpeed(model string) (float64, int64) {
+	s.speedMu.RLock()
+	defer s.speedMu.RUnlock()
+	if s.modelSpeed == nil {
+		return 0, 0
+	}
+	st := s.modelSpeed[model]
+	return st.AvgTokSec, st.LastTTFTMs
 }
 
 // Handler constructs the complete HTTP mux with auth middleware and static SPA fallback.
@@ -557,7 +598,8 @@ type chatRequest struct {
 	Message   string `json:"message"`
 	Model     string `json:"model"`
 	Engine    string `json:"engine"`
-	Fork      bool   `json:"fork"` // ? disposable 1-turn side-fork
+	Fork      bool   `json:"fork"`   // ? disposable 1-turn side-fork
+	Stream    bool   `json:"stream"` // true -> SSE streaming response with live deltas and tok/s
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -579,6 +621,37 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		req.Message = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Message), "?"))
 	}
 
+	wantsSSE := req.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
+	if wantsSSE {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+
+		var wmu sync.Mutex
+		sendSSE := func(event string, payload any) {
+			wmu.Lock()
+			defer wmu.Unlock()
+			b, _ := json.Marshal(payload)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+			flusher.Flush()
+		}
+		res, err := s.runMouthTurnWithObserver(r.Context(), req, sendSSE)
+		if err != nil {
+			sendSSE("error", map[string]any{"error": err.Error()})
+			return
+		}
+		sendSSE("done", res)
+		return
+	}
+
 	res, err := s.runMouthTurn(r.Context(), req)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -588,6 +661,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.TurnResult, error) {
+	return s.runMouthTurnWithObserver(ctx, req, nil)
+}
+
+func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, emit func(event string, payload any)) (*engine.TurnResult, error) {
 	model := req.Model
 	if model == "" {
 		model = s.Router.ForegroundModel()
@@ -662,6 +739,20 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 	msgID := brain.NewID()
 	s.Broker.Publish("TEXT_MESSAGE_START", map[string]any{"message_id": msgID, "role": "assistant", "project_id": req.ProjectID})
 
+	turnStart := time.Now()
+	var firstTokenAt time.Time
+	var streamedChars int
+	if emit != nil {
+		emit("start", map[string]any{
+			"turn_id":    turnID,
+			"message_id": msgID,
+			"model":      model,
+			"engine":     adapter.Name(),
+			"project_id": req.ProjectID,
+			"fork":       req.Fork,
+		})
+	}
+
 	res, err := adapter.RunTurn(ctx, engine.TurnRequest{
 		Model:          model,
 		CompiledPacket: packet,
@@ -674,11 +765,44 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 	}, func(ev engine.StreamEvent) {
 		switch ev.Type {
 		case "text_delta":
+			if ev.Text != "" && firstTokenAt.IsZero() {
+				firstTokenAt = time.Now()
+			}
+			streamedChars += len(ev.Text)
 			s.Broker.Publish("TEXT_MESSAGE_CONTENT", map[string]any{"message_id": msgID, "delta": ev.Text})
+			if emit != nil {
+				elapsed := time.Since(turnStart)
+				var ttftMs int64
+				if !firstTokenAt.IsZero() {
+					ttftMs = firstTokenAt.Sub(turnStart).Milliseconds()
+				}
+				approxTok := streamedChars / 4
+				if approxTok < 1 && streamedChars > 0 {
+					approxTok = 1
+				}
+				genDur := time.Since(firstTokenAt).Seconds()
+				var tokSec float64
+				if genDur > 0.05 && approxTok > 0 {
+					tokSec = float64(approxTok) / genDur
+				}
+				emit("delta", map[string]any{
+					"text":          ev.Text,
+					"ttft_ms":       ttftMs,
+					"elapsed_ms":    elapsed.Milliseconds(),
+					"approx_tokens": approxTok,
+					"tok_per_sec":   tokSec,
+				})
+			}
 		case "tool_start":
 			s.Broker.Publish("TOOL_CALL_START", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
+			if emit != nil {
+				emit("tool_start", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
+			}
 		case "tool_result":
 			s.Broker.Publish("TOOL_CALL_RESULT", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+			if emit != nil {
+				emit("tool_result", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+			}
 		}
 	})
 	if err != nil {
@@ -687,6 +811,31 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 		}
 		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": err.Error()})
 		return nil, err
+	}
+
+	totalDur := time.Since(turnStart)
+	res.DurationMs = totalDur.Milliseconds()
+	if !firstTokenAt.IsZero() {
+		res.TTFTMs = firstTokenAt.Sub(turnStart).Milliseconds()
+	} else {
+		res.TTFTMs = res.DurationMs
+	}
+	outTok := res.OutputTokens
+	if outTok <= 0 && len(res.Text) > 0 {
+		outTok = len(res.Text) / 4
+		if outTok < 1 {
+			outTok = 1
+		}
+	}
+	genSecs := totalDur.Seconds()
+	if !firstTokenAt.IsZero() {
+		if d := time.Since(firstTokenAt).Seconds(); d > 0.05 {
+			genSecs = d
+		}
+	}
+	if genSecs > 0 && outTok > 0 {
+		res.TokensPerSec = float64(outTok) / genSecs
+		s.recordModelSpeed(model, res.TokensPerSec, res.TTFTMs)
 	}
 
 	s.Broker.Publish("TEXT_MESSAGE_END", map[string]any{"message_id": msgID})
@@ -698,18 +847,22 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 		s.Metrics.LLMTokens.WithLabelValues(model, "output").Add(float64(res.OutputTokens))
 	}
 	costUSD := router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
+	res.CostUSD = costUSD
 	_ = s.Brain.Store.RecordTankUsage(ctx, model, res.InputTokens, res.CachedTokens, res.OutputTokens, costUSD)
 
 	if !req.Fork {
 		ap, _ := json.Marshal(map[string]any{
-			"text":          router.RedactSecrets(res.Text),
-			"model":         model,
-			"engine":        res.Engine,
-			"input_tokens":  res.InputTokens,
-			"cached_tokens": res.CachedTokens,
-			"output_tokens": res.OutputTokens,
-			"cost_usd":      costUSD,
-			"tool_traces":   res.ToolTraces,
+			"text":           router.RedactSecrets(res.Text),
+			"model":          model,
+			"engine":         res.Engine,
+			"input_tokens":   res.InputTokens,
+			"cached_tokens":  res.CachedTokens,
+			"output_tokens":  res.OutputTokens,
+			"cost_usd":       costUSD,
+			"ttft_ms":        res.TTFTMs,
+			"duration_ms":    res.DurationMs,
+			"tokens_per_sec": res.TokensPerSec,
+			"tool_traces":    res.ToolTraces,
 		})
 		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
 			SessionID: req.SessionID,
@@ -875,14 +1028,16 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// EnrichedTank augments a persisted brain.Tank with live quota windows and probe status.
+// EnrichedTank augments a persisted brain.Tank with live quota windows, probe status, and rolling speed.
 type EnrichedTank struct {
 	brain.Tank
-	Pool        string              `json:"pool,omitempty"`
-	ProbeStatus usage.QuotaStatus   `json:"probe_status,omitempty"`
-	Stale       bool                `json:"stale,omitempty"`
-	Windows     []usage.QuotaWindow `json:"windows,omitempty"`
-	QuotaNote   string              `json:"quota_note,omitempty"`
+	Pool         string              `json:"pool,omitempty"`
+	ProbeStatus  usage.QuotaStatus   `json:"probe_status,omitempty"`
+	Stale        bool                `json:"stale,omitempty"`
+	Windows      []usage.QuotaWindow `json:"windows,omitempty"`
+	QuotaNote    string              `json:"quota_note,omitempty"`
+	AvgTokPerSec float64             `json:"avg_tok_per_sec,omitempty"`
+	LastTTFTMs   int64               `json:"last_ttft_ms,omitempty"`
 }
 
 // EnrichedTankUsage adds estimated API list-price value and subscription savings to TankUsage.
@@ -905,10 +1060,13 @@ func (s *Server) enrichTanksWithQuotas(tanks []brain.Tank) ([]EnrichedTank, []us
 	}
 	out := make([]EnrichedTank, 0, len(tanks))
 	for _, t := range tanks {
+		avgTokSec, lastTTFT := s.getModelSpeed(t.LogicalModel)
 		et := EnrichedTank{
-			Tank:      t,
-			Pool:      usage.PoolForModel(t.LogicalModel),
-			QuotaNote: usage.QuotaNoteForModel(t.LogicalModel),
+			Tank:         t,
+			Pool:         usage.PoolForModel(t.LogicalModel),
+			QuotaNote:    usage.QuotaNoteForModel(t.LogicalModel),
+			AvgTokPerSec: avgTokSec,
+			LastTTFTMs:   lastTTFT,
 		}
 		if et.Pool != "" && snap != nil {
 			if pq, ok := snap[et.Pool]; ok && pq.Status != usage.StatusUnconfigured {

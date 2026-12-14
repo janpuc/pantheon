@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -88,7 +90,16 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 	for step := 1; step <= maxSteps; step++ {
 		res.Steps = step
-		comp, err := a.chatCompletion(ctx, req.Model, msgs, a.CodeMode != nil)
+		var streamedText bool
+		var comp *chatCompletionResp
+		var err error
+		if onEvent != nil {
+			comp, streamedText, err = a.chatCompletionStream(ctx, req.Model, msgs, a.CodeMode != nil, func(delta string) {
+				onEvent(StreamEvent{Type: "text_delta", Text: delta})
+			})
+		} else {
+			comp, err = a.chatCompletion(ctx, req.Model, msgs, a.CodeMode != nil)
+		}
 		if err != nil {
 			return res, err
 		}
@@ -104,7 +115,7 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 		if len(choice.ToolCalls) == 0 {
 			res.Text = choice.Content
-			if onEvent != nil && choice.Content != "" {
+			if onEvent != nil && choice.Content != "" && !streamedText {
 				onEvent(StreamEvent{Type: "text_delta", Text: choice.Content})
 			}
 			return res, nil
@@ -120,12 +131,15 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 				})
 			}
 
+			tStart := time.Now()
 			out, isErr := a.dispatchTool(ctx, req, tc)
+			durMs := time.Since(tStart).Milliseconds()
 			res.ToolTraces = append(res.ToolTraces, ToolTrace{
-				Name:      tc.Function.Name,
-				Arguments: json.RawMessage(tc.Function.Arguments),
-				Output:    out,
-				IsError:   isErr,
+				Name:       tc.Function.Name,
+				Arguments:  json.RawMessage(tc.Function.Arguments),
+				Output:     out,
+				DurationMs: durMs,
+				IsError:    isErr,
 			})
 			if onEvent != nil {
 				onEvent(StreamEvent{
@@ -145,10 +159,22 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 	}
 
 	// If maxSteps was reached after tool calls, ask for a final summary without tools.
-	comp, err := a.chatCompletion(ctx, req.Model, msgs, false)
+	var comp *chatCompletionResp
+	var streamedFinal bool
+	var err error
+	if onEvent != nil {
+		comp, streamedFinal, err = a.chatCompletionStream(ctx, req.Model, msgs, false, func(delta string) {
+			onEvent(StreamEvent{Type: "text_delta", Text: delta})
+		})
+	} else {
+		comp, err = a.chatCompletion(ctx, req.Model, msgs, false)
+	}
 	if err == nil && len(comp.Choices) > 0 {
+		res.InputTokens += comp.Usage.PromptTokens
+		res.OutputTokens += comp.Usage.CompletionTokens
+		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
 		res.Text = comp.Choices[0].Message.Content
-		if onEvent != nil && res.Text != "" {
+		if onEvent != nil && res.Text != "" && !streamedFinal {
 			onEvent(StreamEvent{Type: "text_delta", Text: res.Text})
 		}
 	}
@@ -300,4 +326,159 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 		return nil, fmt.Errorf("decode llm response: %w", err)
 	}
 	return &out, nil
+}
+
+// chatCompletionStream requests an OpenAI SSE stream and emits live text deltas as tokens arrive,
+// falling back transparently to JSON decoding if the upstream returns application/json.
+func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta func(string)) (*chatCompletionResp, bool, error) {
+	payload := map[string]any{
+		"model":          model,
+		"messages":       msgs,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
+	}
+	if includeTools {
+		payload["tools"] = codeModeToolsSchema()
+		payload["tool_choice"] = "auto"
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, err
+	}
+	endpoint := a.BaseURL + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream, application/json")
+	if a.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	}
+	resp, err := a.HTTPClient.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("llm stream request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, false, fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/event-stream") {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return nil, false, err
+		}
+		var out chatCompletionResp
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, false, fmt.Errorf("decode llm response: %w", err)
+		}
+		return &out, false, nil
+	}
+
+	var textBuf strings.Builder
+	toolMap := make(map[int]*ToolCall)
+	var out chatCompletionResp
+	emittedAny := false
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Usage *struct {
+				PromptTokens        int `json:"prompt_tokens"`
+				CompletionTokens    int `json:"completion_tokens"`
+				PromptTokensDetails struct {
+					CachedTokens int `json:"cached_tokens"`
+				} `json:"prompt_tokens_details"`
+			} `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+		if chunk.Usage != nil {
+			out.Usage.PromptTokens = chunk.Usage.PromptTokens
+			out.Usage.CompletionTokens = chunk.Usage.CompletionTokens
+			out.Usage.PromptTokensDetails.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+		}
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				textBuf.WriteString(ch.Delta.Content)
+				if onDelta != nil {
+					onDelta(ch.Delta.Content)
+					emittedAny = true
+				}
+			}
+			for _, tc := range ch.Delta.ToolCalls {
+				acc, ok := toolMap[tc.Index]
+				if !ok {
+					acc = &ToolCall{Type: "function"}
+					toolMap[tc.Index] = acc
+				}
+				if tc.ID != "" {
+					acc.ID = tc.ID
+				}
+				if tc.Type != "" {
+					acc.Type = tc.Type
+				}
+				if tc.Function.Name != "" {
+					acc.Function.Name += tc.Function.Name
+				}
+				if tc.Function.Arguments != "" {
+					acc.Function.Arguments += tc.Function.Arguments
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		return nil, emittedAny, fmt.Errorf("read llm stream: %w", err)
+	}
+
+	msg := Message{
+		Role:    "assistant",
+		Content: textBuf.String(),
+	}
+	if len(toolMap) > 0 {
+		idxs := make([]int, 0, len(toolMap))
+		for idx := range toolMap {
+			idxs = append(idxs, idx)
+		}
+		sort.Ints(idxs)
+		for _, idx := range idxs {
+			tc := toolMap[idx]
+			if tc.ID == "" {
+				tc.ID = fmt.Sprintf("call_%d", idx+1)
+			}
+			msg.ToolCalls = append(msg.ToolCalls, *tc)
+		}
+	}
+	out.Choices = []struct {
+		Message Message `json:"message"`
+	}{{Message: msg}}
+	return &out, emittedAny, nil
 }

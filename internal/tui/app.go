@@ -1,0 +1,1305 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/usage"
+)
+
+// ViewTab identifies one of the 3 top-level Pantheon TUI views.
+type ViewTab int
+
+const (
+	TabStream ViewTab = iota
+	TabInbox
+	TabProjects
+)
+
+// --- Bubble Tea async messages ---
+
+type statusMsg struct {
+	status *StatusPayload
+	err    error
+}
+
+type eventsMsg struct {
+	events []StreamEventPayload
+	err    error
+}
+
+type inboxMsg struct {
+	cards []brain.Task
+	err   error
+}
+
+type artifactMsg struct {
+	id      string
+	bundle  *ArtifactBundle
+	inspect bool
+	err     error
+}
+
+type projectsMsg struct {
+	projects []brain.Project
+	claims   []brain.Claim
+	err      error
+}
+
+type projectDetailMsg struct {
+	detail *ProjectDetail
+	err    error
+}
+
+type quotasRefreshedMsg struct {
+	quotas []usage.PlanQuota
+	err    error
+}
+
+type compareDoneMsg struct {
+	res *CompareResult
+	err error
+}
+
+type actionNoteMsg struct {
+	note string
+	err  error
+}
+
+type streamChunkMsg struct {
+	chunk SSEChunk
+	ch    <-chan SSEChunk
+}
+
+type tickMsg time.Time
+
+// Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
+type Model struct {
+	client *Client
+	theme  Theme
+
+	width  int
+	height int
+	ready  bool
+
+	activeTab ViewTab
+	project   string
+	forkMode  bool
+
+	status   *StatusPayload
+	items    []ChatItem
+	viewport viewport.Model
+	composer textarea.Model
+	spinner  spinner.Model
+
+	autoScroll    bool
+	toolsExpanded bool
+
+	// Prompt history
+	history    []string
+	historyIdx int
+
+	// Active SSE stream state
+	streaming      bool
+	streamCancel   context.CancelFunc
+	streamStart    time.Time
+	streamTTFTMs   int64
+	streamTokSec   float64
+	streamApproxTk int
+	lastTokSec     float64
+	lastTTFTMs     int64
+
+	// Views & Overlays
+	inbox         InboxState
+	projects      ProjectsState
+	palette       PaletteState
+	usageOpen     bool
+	refreshingQ   bool
+	lastCtrlCAt   time.Time
+	notice        string
+}
+
+// NewModel builds the Pantheon TUI model ready for tea.NewProgram or unit testing.
+func NewModel(client *Client, initialProject string) Model {
+	ta := textarea.New()
+	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? side-fork)..."
+	ta.Prompt = "› "
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 8000
+	ta.SetHeight(3)
+	ta.Focus()
+
+	sp := spinner.New()
+	sp.Spinner = spinner.MiniDot
+
+	vp := viewport.New(80, 20)
+
+	return Model{
+		client:     client,
+		theme:      DefaultTheme(),
+		activeTab:  TabStream,
+		project:    initialProject,
+		viewport:   vp,
+		composer:   ta,
+		spinner:    sp,
+		autoScroll: true,
+		historyIdx: -1,
+		inbox: InboxState{
+			PreviewBundles: make(map[string]*ArtifactBundle),
+		},
+	}
+}
+
+// Run starts the interactive Pantheon TUI with alt-screen and mouse wheel support.
+func Run(baseURL, token, initialProject string) error {
+	m := NewModel(NewClient(baseURL, token), initialProject)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	_, err := p.Run()
+	return err
+}
+
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(
+		textarea.Blink,
+		m.spinner.Tick,
+		m.cmdFetchStatus(),
+		m.cmdFetchEvents(),
+		m.cmdFetchInbox(),
+		m.cmdFetchProjects(),
+	)
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.ready = true
+		m.resizeLayout()
+		m.refreshViewportContent()
+		return m, nil
+
+	case spinner.TickMsg:
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		if m.streaming {
+			m.refreshViewportContent()
+		}
+		return m, cmd
+
+	case tickMsg:
+		if m.streaming {
+			m.refreshViewportContent()
+			return m, tickEvery200ms()
+		}
+		return m, nil
+
+	case statusMsg:
+		if msg.err != nil {
+			m.notice = "offline: " + msg.err.Error()
+		} else {
+			m.status = msg.status
+			m.notice = ""
+			m.palette.Items = BuildPaletteItems(msg.status)
+		}
+		return m, nil
+
+	case eventsMsg:
+		if msg.err == nil && !m.streaming {
+			m.items = mapEventsToChatItems(msg.events)
+			if len(m.items) > 0 {
+				last := m.items[len(m.items)-1]
+				if last.TokensPerSec > 0 {
+					m.lastTokSec = last.TokensPerSec
+					m.lastTTFTMs = last.TTFTMs
+				}
+			}
+			m.refreshViewportContent()
+		}
+		return m, nil
+
+	case inboxMsg:
+		if msg.err == nil {
+			m.inbox.Cards = msg.cards
+			if len(msg.cards) > 0 && msg.cards[0].Card != nil && msg.cards[0].Card.ArtifactID != "" {
+				aid := msg.cards[0].Card.ArtifactID
+				if _, seen := m.inbox.PreviewBundles[aid]; !seen {
+					return m, m.cmdFetchArtifact(aid, false)
+				}
+			}
+		}
+		return m, nil
+
+	case artifactMsg:
+		if msg.err != nil {
+			m.inbox.StatusNote = "artifact error: " + msg.err.Error()
+			return m, nil
+		}
+		if m.inbox.PreviewBundles == nil {
+			m.inbox.PreviewBundles = make(map[string]*ArtifactBundle)
+		}
+		m.inbox.PreviewBundles[msg.id] = msg.bundle
+		if msg.inspect {
+			m.inbox.Inspecting = msg.bundle
+			m.inbox.InspectArtifact = msg.id
+			m.inbox.InspectTab = 0
+			m.inbox.InspectScroll = 0
+		}
+		return m, nil
+
+	case projectsMsg:
+		if msg.err == nil {
+			m.projects.Projects = msg.projects
+			m.projects.Claims = msg.claims
+			if len(msg.projects) > 0 {
+				idx := minInt(m.projects.Cursor, len(msg.projects)-1)
+				return m, m.cmdFetchProjectDetail(msg.projects[idx].ID)
+			}
+		}
+		return m, nil
+
+	case projectDetailMsg:
+		if msg.err == nil {
+			m.projects.Detail = msg.detail
+		}
+		return m, nil
+
+	case quotasRefreshedMsg:
+		m.refreshingQ = false
+		if msg.err != nil {
+			m.notice = "quota refresh failed: " + msg.err.Error()
+		} else if m.status != nil {
+			m.status.Quotas = msg.quotas
+			m.notice = "quotas refreshed"
+		}
+		return m, m.cmdFetchStatus()
+
+	case compareDoneMsg:
+		m.streaming = false
+		if msg.err != nil {
+			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
+		} else if msg.res != nil {
+			m.items = append(m.items, ChatItem{Role: "compare", Compare: msg.res})
+		}
+		m.refreshViewportContent()
+		return m, m.cmdFetchStatus()
+
+	case actionNoteMsg:
+		if msg.err != nil {
+			m.notice = "error: " + msg.err.Error()
+		} else {
+			m.notice = msg.note
+		}
+		return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchProjects())
+
+	case streamChunkMsg:
+		return m.handleStreamChunk(msg)
+
+	case tea.MouseMsg:
+		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen {
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			m.autoScroll = m.viewport.AtBottom()
+			return m, cmd
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKeyMsg(msg)
+	}
+
+	if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen {
+		var cmd tea.Cmd
+		m.composer, cmd = m.composer.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
+	ch := msg.chunk
+	if ch.Event == "" && ch.Err == nil && ch.Final == nil {
+		// Channel closed cleanly.
+		m.streaming = false
+		m.streamCancel = nil
+		if len(m.items) > 0 {
+			m.items[len(m.items)-1].Streaming = false
+		}
+		m.refreshViewportContent()
+		return m, m.cmdFetchStatus()
+	}
+
+	if len(m.items) == 0 || m.items[len(m.items)-1].Role != "assistant" {
+		m.items = append(m.items, ChatItem{Role: "assistant", Streaming: true})
+	}
+	cur := &m.items[len(m.items)-1]
+
+	switch ch.Event {
+	case "start":
+		if ch.Model != "" {
+			cur.Model = ch.Model
+		}
+		if ch.Engine != "" {
+			cur.Engine = ch.Engine
+		}
+	case "delta":
+		cur.Text += ch.Text
+		if ch.TTFTMs > 0 {
+			m.streamTTFTMs = ch.TTFTMs
+		}
+		if ch.TokPerSec > 0 {
+			m.streamTokSec = ch.TokPerSec
+		}
+		if ch.ApproxTokens > 0 {
+			m.streamApproxTk = ch.ApproxTokens
+		}
+	case "tool_start":
+		cur.ToolTraces = append(cur.ToolTraces, engine.ToolTrace{
+			Name:      ch.ToolName,
+			Arguments: json.RawMessage(ch.ToolArgs),
+		})
+	case "tool_result":
+		for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
+			if cur.ToolTraces[i].Name == ch.ToolName && cur.ToolTraces[i].Output == "" {
+				cur.ToolTraces[i].Output = ch.ToolResult
+				break
+			}
+		}
+	case "done":
+		m.streaming = false
+		m.streamCancel = nil
+		cur.Streaming = false
+		if ch.Final != nil {
+			if ch.Final.Text != "" {
+				cur.Text = ch.Final.Text
+			}
+			cur.Model = ch.Final.Model
+			cur.Engine = ch.Final.Engine
+			cur.InputTokens = ch.Final.InputTokens
+			cur.CachedTokens = ch.Final.CachedTokens
+			cur.OutputTokens = ch.Final.OutputTokens
+			cur.CostUSD = ch.Final.CostUSD
+			cur.TTFTMs = ch.Final.TTFTMs
+			cur.DurationMs = ch.Final.DurationMs
+			cur.TokensPerSec = ch.Final.TokensPerSec
+			if len(ch.Final.ToolTraces) > 0 {
+				cur.ToolTraces = ch.Final.ToolTraces
+			}
+			if cur.TokensPerSec > 0 {
+				m.lastTokSec = cur.TokensPerSec
+				m.lastTTFTMs = cur.TTFTMs
+			}
+		}
+		m.refreshViewportContent()
+		return m, m.cmdFetchStatus()
+	case "error":
+		m.streaming = false
+		m.streamCancel = nil
+		cur.Streaming = false
+		if ch.Err != nil {
+			m.items = append(m.items, ChatItem{Role: "error", Text: ch.Err.Error()})
+		}
+		m.refreshViewportContent()
+		return m, m.cmdFetchStatus()
+	}
+
+	m.refreshViewportContent()
+	if msg.ch != nil {
+		return m, readNextStreamChunk(msg.ch)
+	}
+	return m, nil
+}
+
+func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	// Double Ctrl+C exits cleanly (first Ctrl+C cancels stream or warns).
+	if key == "ctrl+c" {
+		if m.streaming && m.streamCancel != nil {
+			m.streamCancel()
+			m.streaming = false
+			m.streamCancel = nil
+			m.notice = "stream cancelled (press Ctrl+C again to exit)"
+			m.lastCtrlCAt = time.Now()
+			return m, nil
+		}
+		if time.Since(m.lastCtrlCAt) < 2*time.Second {
+			return m, tea.Quit
+		}
+		m.lastCtrlCAt = time.Now()
+		m.notice = "press Ctrl+C again or type /quit to exit"
+		return m, nil
+	}
+
+	// Global Ctrl+K Command & Model Picker.
+	if key == "ctrl+k" {
+		m.usageOpen = false
+		m.palette.Open = !m.palette.Open
+		if m.palette.Open {
+			m.palette.Query = ""
+			m.palette.Cursor = 0
+			m.palette.Items = BuildPaletteItems(m.status)
+		}
+		return m, nil
+	}
+
+	// Global Ctrl+O toggle tool block details.
+	if key == "ctrl+o" {
+		m.toolsExpanded = !m.toolsExpanded
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	// Overlays intercept keys first.
+	if m.palette.Open {
+		return m.handlePaletteKey(msg)
+	}
+	if m.usageOpen {
+		switch key {
+		case "esc", "q":
+			m.usageOpen = false
+			return m, nil
+		case "r":
+			m.refreshingQ = true
+			return m, m.cmdRefreshQuotas()
+		}
+		return m, nil
+	}
+
+	// Esc cancels active stream or closes artifact inspector (never quits app immediately).
+	if key == "esc" {
+		if m.streaming && m.streamCancel != nil {
+			m.streamCancel()
+			m.streaming = false
+			m.streamCancel = nil
+			if len(m.items) > 0 {
+				m.items[len(m.items)-1].Streaming = false
+			}
+			m.notice = "stream cancelled"
+			m.refreshViewportContent()
+			return m, nil
+		}
+		if m.activeTab == TabInbox && m.inbox.Inspecting != nil {
+			m.inbox.Inspecting = nil
+			return m, nil
+		}
+		return m, nil
+	}
+
+	// Top-level tab switches: Alt+1/2/3 or Ctrl+Tab.
+	switch key {
+	case "alt+1":
+		m.activeTab = TabStream
+		m.composer.Focus()
+		return m, nil
+	case "alt+2":
+		m.activeTab = TabInbox
+		return m, m.cmdFetchInbox()
+	case "alt+3":
+		m.activeTab = TabProjects
+		return m, m.cmdFetchProjects()
+	case "ctrl+tab":
+		m.activeTab = (m.activeTab + 1) % 3
+		if m.activeTab == TabStream {
+			m.composer.Focus()
+		} else if m.activeTab == TabInbox {
+			return m, m.cmdFetchInbox()
+		} else {
+			return m, m.cmdFetchProjects()
+		}
+		return m, nil
+	}
+
+	switch m.activeTab {
+	case TabInbox:
+		return m.handleInboxKey(msg)
+	case TabProjects:
+		return m.handleProjectsKey(msg)
+	default:
+		return m.handleStreamKey(msg)
+	}
+}
+
+func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.palette.Open = false
+		return m, nil
+	case tea.KeyUp:
+		if m.palette.Cursor > 0 {
+			m.palette.Cursor--
+		}
+		return m, nil
+	case tea.KeyDown:
+		filtered := m.palette.Filtered()
+		if m.palette.Cursor < len(filtered)-1 {
+			m.palette.Cursor++
+		}
+		return m, nil
+	case tea.KeyBackspace:
+		if len(m.palette.Query) > 0 {
+			m.palette.Query = m.palette.Query[:len(m.palette.Query)-1]
+			m.palette.Cursor = 0
+		}
+		return m, nil
+	case tea.KeyEnter:
+		filtered := m.palette.Filtered()
+		m.palette.Open = false
+		if len(filtered) == 0 || m.palette.Cursor >= len(filtered) {
+			return m, nil
+		}
+		chosen := filtered[m.palette.Cursor]
+		switch chosen.Kind {
+		case "view":
+			if chosen.Payload == "inbox" {
+				m.activeTab = TabInbox
+				return m, m.cmdFetchInbox()
+			} else if chosen.Payload == "projects" {
+				m.activeTab = TabProjects
+				return m, m.cmdFetchProjects()
+			}
+			m.activeTab = TabStream
+			m.composer.Focus()
+			return m, nil
+		case "usage":
+			m.usageOpen = true
+			return m, nil
+		case "refresh_quotas":
+			m.refreshingQ = true
+			return m, m.cmdRefreshQuotas()
+		case "toggle_tools":
+			m.toolsExpanded = !m.toolsExpanded
+			m.refreshViewportContent()
+			return m, nil
+		case "fork":
+			m.forkMode = !m.forkMode
+			return m, nil
+		case "select_model":
+			return m, m.cmdSelectModel(chosen.Payload)
+		}
+		return m, nil
+	default:
+		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+			m.palette.Query += msg.String()
+			m.palette.Cursor = 0
+		}
+		return m, nil
+	}
+}
+
+func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "pgup":
+		m.viewport.HalfViewUp()
+		m.autoScroll = m.viewport.AtBottom()
+		return m, nil
+	case "pgdown":
+		m.viewport.HalfViewDown()
+		m.autoScroll = m.viewport.AtBottom()
+		return m, nil
+	case "end":
+		m.viewport.GotoBottom()
+		m.autoScroll = true
+		return m, nil
+	case "tab":
+		matches := MatchingSlashCommands(m.composer.Value())
+		if len(matches) > 0 {
+			m.composer.SetValue(matches[0].Cmd + " ")
+			m.composer.CursorEnd()
+			return m, nil
+		}
+	case "shift+enter", "alt+enter", "ctrl+j":
+		m.composer.InsertString("\n")
+		return m, nil
+	case "up":
+		if m.composer.Line() == 0 && len(m.history) > 0 {
+			if m.historyIdx == -1 {
+				m.historyIdx = len(m.history) - 1
+			} else if m.historyIdx > 0 {
+				m.historyIdx--
+			}
+			m.composer.SetValue(m.history[m.historyIdx])
+			m.composer.CursorEnd()
+			return m, nil
+		}
+	case "down":
+		if m.historyIdx >= 0 && m.composer.Line() >= m.composer.LineCount()-1 {
+			if m.historyIdx < len(m.history)-1 {
+				m.historyIdx++
+				m.composer.SetValue(m.history[m.historyIdx])
+			} else {
+				m.historyIdx = -1
+				m.composer.SetValue("")
+			}
+			m.composer.CursorEnd()
+			return m, nil
+		}
+	case "enter":
+		text := strings.TrimSpace(m.composer.Value())
+		if text == "" || m.streaming {
+			return m, nil
+		}
+		m.composer.Reset()
+		m.history = append(m.history, text)
+		m.historyIdx = -1
+		return m.submitComposerText(text)
+	}
+
+	var cmd tea.Cmd
+	m.composer, cmd = m.composer.Update(msg)
+	return m, cmd
+}
+
+func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
+	if strings.HasPrefix(text, "/") {
+		fields := strings.Fields(text)
+		cmd := strings.ToLower(fields[0])
+		rest := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
+		switch cmd {
+		case "/quit", "/exit":
+			return m, tea.Quit
+		case "/usage", "/quotas":
+			m.usageOpen = true
+			return m, nil
+		case "/inbox":
+			m.activeTab = TabInbox
+			return m, m.cmdFetchInbox()
+		case "/projects":
+			m.activeTab = TabProjects
+			return m, m.cmdFetchProjects()
+		case "/out":
+			m.project = ""
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Returned to global stream."})
+			m.refreshViewportContent()
+			return m, m.cmdFetchEvents()
+		case "/in":
+			if rest == "" {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /in <project-id>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			m.project = rest
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
+			m.refreshViewportContent()
+			return m, m.cmdFetchEvents()
+		case "/model":
+			if rest == "" {
+				m.palette.Open = true
+				m.palette.Query = "model"
+				m.palette.Items = BuildPaletteItems(m.status)
+				return m, nil
+			}
+			return m, m.cmdSelectModel(rest)
+		case "/spark":
+			if rest == "" {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /spark <idea>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			return m, m.cmdCreateSpark(rest)
+		case "/run":
+			parts := strings.SplitN(rest, " ", 2)
+			if len(parts) < 2 {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /run <project> <brief>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			return m, m.cmdStartRun(parts[0], parts[1])
+		case "/compare":
+			parts := strings.SplitN(rest, " ", 3)
+			if len(parts) < 3 {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /compare <model-a> <model-b> <prompt>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			m.streaming = true
+			m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Comparing %s vs %s...", parts[0], parts[1])})
+			m.refreshViewportContent()
+			return m, m.cmdCompare(parts[0], parts[1], parts[2])
+		case "/brain":
+			if rest == "" {
+				m.activeTab = TabProjects
+				return m, m.cmdFetchProjects()
+			}
+			return m, m.cmdRecallBrain(rest)
+		}
+	}
+
+	fork := m.forkMode
+	display := text
+	if strings.HasPrefix(text, "? ") {
+		fork = true
+		text = strings.TrimSpace(strings.TrimPrefix(text, "? "))
+	}
+	if m.forkMode {
+		m.forkMode = false
+	}
+
+	m.items = append(m.items, ChatItem{
+		Role:      "user",
+		Text:      display,
+		ProjectID: m.project,
+		Fork:      fork,
+	})
+	modelName := ""
+	if m.status != nil {
+		modelName = m.status.ForegroundModel
+	}
+	m.items = append(m.items, ChatItem{
+		Role:      "assistant",
+		Model:     modelName,
+		Streaming: true,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.streaming = true
+	m.streamCancel = cancel
+	m.streamStart = time.Now()
+	m.streamTTFTMs = 0
+	m.streamTokSec = 0
+	m.streamApproxTk = 0
+	m.autoScroll = true
+	m.refreshViewportContent()
+
+	ch := m.client.StreamChat(ctx, m.project, text, modelName, fork)
+	return m, tea.Batch(readNextStreamChunk(ch), tickEvery200ms())
+}
+
+func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if m.inbox.Inspecting != nil {
+		switch key {
+		case "h", "left", "shift+tab":
+			m.inbox.InspectTab--
+			m.inbox.InspectScroll = 0
+		case "l", "right", "tab":
+			m.inbox.InspectTab++
+			m.inbox.InspectScroll = 0
+		case "j", "down":
+			m.inbox.InspectScroll++
+		case "k", "up":
+			if m.inbox.InspectScroll > 0 {
+				m.inbox.InspectScroll--
+			}
+		case "q":
+			m.inbox.Inspecting = nil
+		}
+		return m, nil
+	}
+
+	switch key {
+	case "j", "down":
+		if m.inbox.Cursor < len(m.inbox.Cards)-1 {
+			m.inbox.Cursor++
+			return m, m.maybePrefetchInboxArtifact()
+		}
+	case "k", "up":
+		if m.inbox.Cursor > 0 {
+			m.inbox.Cursor--
+			return m, m.maybePrefetchInboxArtifact()
+		}
+	case "r":
+		return m, m.cmdFetchInbox()
+	case "a":
+		if len(m.inbox.Cards) > 0 {
+			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "approve")
+		}
+	case "i":
+		if len(m.inbox.Cards) > 0 {
+			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "iterate")
+		}
+	case "p":
+		if len(m.inbox.Cards) > 0 {
+			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "park")
+		}
+	case "enter":
+		if len(m.inbox.Cards) > 0 {
+			c := m.inbox.Cards[m.inbox.Cursor]
+			if c.Card != nil && c.Card.ArtifactID != "" {
+				if b, ok := m.inbox.PreviewBundles[c.Card.ArtifactID]; ok && b != nil {
+					m.inbox.Inspecting = b
+					m.inbox.InspectArtifact = c.Card.ArtifactID
+					m.inbox.InspectTab = 0
+					m.inbox.InspectScroll = 0
+					return m, nil
+				}
+				return m, m.cmdFetchArtifact(c.Card.ArtifactID, true)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "j", "down":
+		if m.projects.Cursor < len(m.projects.Projects)-1 {
+			m.projects.Cursor++
+			return m, m.cmdFetchProjectDetail(m.projects.Projects[m.projects.Cursor].ID)
+		}
+	case "k", "up":
+		if m.projects.Cursor > 0 {
+			m.projects.Cursor--
+			return m, m.cmdFetchProjectDetail(m.projects.Projects[m.projects.Cursor].ID)
+		}
+	case "r":
+		return m, m.cmdFetchProjects()
+	case "enter":
+		if len(m.projects.Projects) > 0 {
+			m.project = m.projects.Projects[m.projects.Cursor].ID
+			m.activeTab = TabStream
+			m.composer.Focus()
+			return m, m.cmdFetchEvents()
+		}
+	case "c":
+		if m.projects.Detail != nil {
+			for _, r := range m.projects.Detail.Runs {
+				if r.Status == "running" || r.Status == "queued" {
+					return m, m.cmdCancelRun(r.ID)
+				}
+			}
+		}
+		if m.status != nil {
+			for _, r := range m.status.RecentRuns {
+				if r.Status == "running" || r.Status == "queued" {
+					return m, m.cmdCancelRun(r.ID)
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) maybePrefetchInboxArtifact() tea.Cmd {
+	if len(m.inbox.Cards) == 0 || m.inbox.Cursor >= len(m.inbox.Cards) {
+		return nil
+	}
+	c := m.inbox.Cards[m.inbox.Cursor]
+	if c.Card == nil || c.Card.ArtifactID == "" {
+		return nil
+	}
+	if _, seen := m.inbox.PreviewBundles[c.Card.ArtifactID]; seen {
+		return nil
+	}
+	return m.cmdFetchArtifact(c.Card.ArtifactID, false)
+}
+
+func (m *Model) resizeLayout() {
+	if m.width <= 0 || m.height <= 0 {
+		return
+	}
+	compH := 3
+	vpH := m.height - compH - 5
+	if vpH < 5 {
+		vpH = 5
+	}
+	m.viewport.Width = maxInt(24, m.width-2)
+	m.viewport.Height = vpH
+	m.composer.SetWidth(maxInt(24, m.width-2))
+	m.composer.SetHeight(compH)
+}
+
+func (m *Model) refreshViewportContent() {
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	liveStats := ""
+	if m.streaming {
+		liveStats = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
+	}
+	doc := RenderStreamDocument(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project)
+	m.viewport.SetContent(doc)
+	if m.autoScroll {
+		m.viewport.GotoBottom()
+	}
+}
+
+// View renders the complete Pantheon Pi-inspired interface.
+func (m Model) View() string {
+	w := m.width
+	h := m.height
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+
+	if m.palette.Open {
+		return RenderPalette(m.theme, &m.palette, w, h)
+	}
+	if m.usageOpen {
+		var quotas []usage.PlanQuota
+		var ledger []TankUsageLedger
+		if m.status != nil {
+			quotas = m.status.Quotas
+			ledger = m.status.Usage
+		}
+		return RenderUsageOverlay(m.theme, quotas, ledger, m.refreshingQ, w, h)
+	}
+
+	topBar := m.renderTopBar(w)
+	footer := m.renderPiFooter(w)
+
+	switch m.activeTab {
+	case TabInbox:
+		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-3))
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
+
+	case TabProjects:
+		var recent []brain.Run
+		if m.status != nil {
+			recent = m.status.RecentRuns
+		}
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-3))
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
+
+	default:
+		var middle []string
+		middle = append(middle, m.viewport.View())
+		if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
+			middle = append(middle, m.theme.BadgeInfo.Render("  ↓ Jump to bottom (End)"))
+		}
+		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+			var ac []string
+			for _, sc := range matches[:minInt(5, len(matches))] {
+				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
+			}
+			middle = append(middle, strings.Join(ac, "\n"))
+		}
+		if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
+			middle = append(middle, m.theme.BadgeWarn.Render("  ? side-fork active (disposable 1-turn question)"))
+		}
+		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
+		middle = append(middle, m.composer.View())
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, strings.Join(middle, "\n"), footer)
+	}
+}
+
+func (m Model) renderTopBar(width int) string {
+	inboxN := len(m.inbox.Cards)
+	if m.status != nil && m.status.InboxOpenCount > inboxN {
+		inboxN = m.status.InboxOpenCount
+	}
+	tabs := []struct {
+		tab   ViewTab
+		label string
+	}{
+		{TabStream, "1 Stream"},
+		{TabInbox, fmt.Sprintf("2 Inbox (%d)", inboxN)},
+		{TabProjects, "3 Projects & Brain"},
+	}
+	var pills []string
+	for _, tb := range tabs {
+		if m.activeTab == tb.tab {
+			pills = append(pills, m.theme.TabActive.Render(tb.label))
+		} else {
+			pills = append(pills, m.theme.TabInactive.Render(tb.label))
+		}
+	}
+	left := strings.Join(pills, " ")
+	rightText := "Ctrl+K picker · /usage"
+	if m.notice != "" {
+		rightText = m.notice
+	}
+	right := m.theme.MetaText.Render(rightText)
+	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
+	return left + strings.Repeat(" ", pad) + right + "\n" + m.theme.Rule(maxInt(20, width-1))
+}
+
+func (m Model) renderPiFooter(width int) string {
+	scope := "global"
+	if m.project != "" {
+		scope = "/in " + m.project
+	}
+	modelLabel := "connecting"
+	tier := ""
+	quotaPart := ""
+	inboxN := 0
+	runsN := 0
+
+	if m.status != nil {
+		modelLabel = shortName(m.status.ForegroundModel)
+		inboxN = m.status.InboxOpenCount
+		runsN = m.status.ActiveRuns
+		for _, t := range m.status.Tanks {
+			if t.LogicalModel == m.status.ForegroundModel {
+				tier = t.CostTier
+				if t.Pool != "" {
+					bar := m.theme.RenderQuotaBar(t.RemainingPct, 6)
+					winLbl := "5h"
+					if len(t.Windows) > 0 && t.Windows[0].Label != "" {
+						winLbl = t.Windows[0].Label
+					}
+					reset := FormatCountdown(t.ResetAt)
+					if reset != "" {
+						quotaPart = fmt.Sprintf("%s %s %.0f%% · %s", bar, winLbl, t.RemainingPct, reset)
+					} else {
+						quotaPart = fmt.Sprintf("%s %s %.0f%%", bar, winLbl, t.RemainingPct)
+					}
+				}
+				break
+			}
+		}
+	}
+
+	modelPart := modelLabel
+	if tier != "" {
+		modelPart = fmt.Sprintf("%s [%s]", modelLabel, tier)
+	}
+
+	speedPart := ""
+	if m.streaming {
+		speedPart = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
+	} else if m.lastTokSec > 0 {
+		speedPart = fmt.Sprintf("%.1f tok/s · %.2fs TTFT", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
+	}
+
+	parts := []string{scope, modelPart}
+	if quotaPart != "" {
+		parts = append(parts, quotaPart)
+	}
+	if speedPart != "" {
+		parts = append(parts, speedPart)
+	}
+	parts = append(parts, fmt.Sprintf("inbox:%d", inboxN), fmt.Sprintf("runs:%d", runsN))
+	line := strings.Join(parts, " | ")
+	return m.theme.FooterStyle.Width(width).Render(truncateStr(line, maxInt(20, width-2)))
+}
+
+// --- Async commands ---
+
+func (m Model) cmdFetchStatus() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		st, err := m.client.FetchStatus(ctx)
+		return statusMsg{status: st, err: err}
+	}
+}
+
+func (m Model) cmdFetchEvents() tea.Cmd {
+	proj := m.project
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		evs, err := m.client.FetchEvents(ctx, proj)
+		return eventsMsg{events: evs, err: err}
+	}
+}
+
+func (m Model) cmdFetchInbox() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cards, err := m.client.FetchInbox(ctx)
+		return inboxMsg{cards: cards, err: err}
+	}
+}
+
+func (m Model) cmdFetchArtifact(id string, inspect bool) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		b, err := m.client.FetchArtifact(ctx, id)
+		return artifactMsg{id: id, bundle: b, inspect: inspect, err: err}
+	}
+}
+
+func (m Model) cmdDecideInbox(taskID, choice string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := m.client.DecideInbox(ctx, taskID, choice, "")
+		return actionNoteMsg{note: "decided " + choice, err: err}
+	}
+}
+
+func (m Model) cmdFetchProjects() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		projs, err := m.client.FetchProjects(ctx)
+		if err != nil {
+			return projectsMsg{err: err}
+		}
+		claims, _ := m.client.FetchClaims(ctx, "")
+		return projectsMsg{projects: projs, claims: claims}
+	}
+}
+
+func (m Model) cmdFetchProjectDetail(projectID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		d, err := m.client.FetchProjectDetail(ctx, projectID)
+		return projectDetailMsg{detail: d, err: err}
+	}
+}
+
+func (m Model) cmdSelectModel(model string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err := m.client.SelectModel(ctx, model)
+		return actionNoteMsg{note: "voice -> " + model, err: err}
+	}
+}
+
+func (m Model) cmdRefreshQuotas() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		q, err := m.client.RefreshQuotas(ctx)
+		return quotasRefreshedMsg{quotas: q, err: err}
+	}
+}
+
+func (m Model) cmdCancelRun(runID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := m.client.CancelRun(ctx, runID)
+		return actionNoteMsg{note: "cancelled run " + runID, err: err}
+	}
+}
+
+func (m Model) cmdCreateSpark(idea string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		t, err := m.client.CreateSpark(ctx, idea)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		return actionNoteMsg{note: "spark created: " + t.ProjectID}
+	}
+}
+
+func (m Model) cmdStartRun(projectID, brief string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		r, err := m.client.StartRun(ctx, projectID, brief)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		return actionNoteMsg{note: "run started: " + r.ID}
+	}
+}
+
+func (m Model) cmdCompare(modelA, modelB, prompt string) tea.Cmd {
+	proj := m.project
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		res, err := m.client.CompareModels(ctx, proj, modelA, modelB, prompt)
+		return compareDoneMsg{res: res, err: err}
+	}
+}
+
+func (m Model) cmdRecallBrain(query string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		claims, err := m.client.RecallClaims(ctx, query)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		if len(claims) == 0 {
+			return actionNoteMsg{note: "brain recall: 0 matches"}
+		}
+		return actionNoteMsg{note: fmt.Sprintf("brain recall: %d claims (top: %s)", len(claims), truncateStr(claims[0].Statement, 60))}
+	}
+}
+
+func readNextStreamChunk(ch <-chan SSEChunk) tea.Cmd {
+	return func() tea.Msg {
+		chunk, ok := <-ch
+		if !ok {
+			return streamChunkMsg{}
+		}
+		return streamChunkMsg{chunk: chunk, ch: ch}
+	}
+}
+
+func tickEvery200ms() tea.Cmd {
+	return tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
+}
+
+func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
+	var out []ChatItem
+	for _, ev := range events {
+		if ev.Kind != "user_msg" && ev.Kind != "assistant_msg" {
+			continue
+		}
+		role := "user"
+		if ev.Kind == "assistant_msg" {
+			role = "assistant"
+		}
+		out = append(out, ChatItem{
+			ID:           ev.ID,
+			Role:         role,
+			Text:         ev.Payload.Text,
+			Model:        ev.Payload.Model,
+			Engine:       ev.Payload.Engine,
+			ProjectID:    ev.ProjectID,
+			InputTokens:  ev.Payload.InputTokens,
+			CachedTokens: ev.Payload.CachedTokens,
+			OutputTokens: ev.Payload.OutputTokens,
+			CostUSD:      ev.Payload.CostUSD,
+			TTFTMs:       ev.Payload.TTFTMs,
+			DurationMs:   ev.Payload.DurationMs,
+			TokensPerSec: ev.Payload.TokensPerSec,
+			ToolTraces:   ev.Payload.ToolTraces,
+		})
+	}
+	return out
+}
+
+func shortName(model string) string {
+	if idx := strings.LastIndex(model, "/"); idx >= 0 {
+		return model[idx+1:]
+	}
+	return model
+}
+
+func truncateStr(s string, maxLen int) string {
+	if maxLen <= 3 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen-1]) + "…"
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

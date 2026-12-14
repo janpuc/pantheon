@@ -1,0 +1,477 @@
+package tui
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/usage"
+)
+
+// Client speaks to pantheond's REST and SSE streaming endpoints.
+type Client struct {
+	BaseURL string
+	Token   string
+	HTTP    *http.Client
+	Stream  *http.Client
+}
+
+// NewClient creates a Pantheon TUI API client.
+func NewClient(baseURL, token string) *Client {
+	return &Client{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		Token:   token,
+		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		Stream:  &http.Client{Timeout: 0}, // streaming turns are cancelled via ctx
+	}
+}
+
+// EnrichedTank mirrors pantheond's /api/v1/tanks and /api/v1/status tank entry.
+type EnrichedTank struct {
+	brain.Tank
+	Pool         string              `json:"pool,omitempty"`
+	ProbeStatus  usage.QuotaStatus   `json:"probe_status,omitempty"`
+	Stale        bool                `json:"stale,omitempty"`
+	Windows      []usage.QuotaWindow `json:"windows,omitempty"`
+	QuotaNote    string              `json:"quota_note,omitempty"`
+	AvgTokPerSec float64             `json:"avg_tok_per_sec,omitempty"`
+	LastTTFTMs   int64               `json:"last_ttft_ms,omitempty"`
+}
+
+// TankUsageLedger mirrors pantheond's /api/v1/status usage entry.
+type TankUsageLedger struct {
+	LogicalModel string  `json:"logical_model"`
+	Requests     int64   `json:"requests"`
+	InputTokens  int64   `json:"input_tokens"`
+	CachedTokens int64   `json:"cached_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
+	CostUSD      float64 `json:"cost_usd"`
+	ListCostUSD  float64 `json:"list_cost_usd"`
+	SavedUSD     float64 `json:"saved_usd"`
+}
+
+// StatusPayload holds GET /api/v1/status.
+type StatusPayload struct {
+	Version            string            `json:"version"`
+	DatabaseDriver     string            `json:"database_driver"`
+	RestateEnabled     bool              `json:"restate_enabled"`
+	ForegroundModel    string            `json:"foreground_model"`
+	StatusLine         string            `json:"status_line"`
+	Tanks              []EnrichedTank    `json:"tanks"`
+	Quotas             []usage.PlanQuota `json:"quotas"`
+	Usage              []TankUsageLedger `json:"usage"`
+	MCPServers         []string          `json:"mcp_servers"`
+	ProjectCount       int               `json:"project_count"`
+	InboxOpenCount     int               `json:"inbox_open_count"`
+	ActiveRuns         int               `json:"active_runs"`
+	RecentRuns         []brain.Run       `json:"recent_runs"`
+	SubscriptionRunner struct {
+		Enabled   bool `json:"enabled"`
+		Reachable bool `json:"reachable"`
+		CLIs      []struct {
+			Name          string `json:"name"`
+			Adapter       string `json:"adapter"`
+			Installed     bool   `json:"installed"`
+			Version       string `json:"version"`
+			Authenticated bool   `json:"authenticated"`
+		} `json:"clis"`
+	} `json:"subscription_runner"`
+}
+
+// StreamEventPayload is a stored WAL stream event from GET /api/v1/stream/events.
+type StreamEventPayload struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Kind      string `json:"kind"`
+	Payload   struct {
+		Text         string             `json:"text"`
+		Model        string             `json:"model"`
+		Engine       string             `json:"engine"`
+		InputTokens  int                `json:"input_tokens"`
+		CachedTokens int                `json:"cached_tokens"`
+		OutputTokens int                `json:"output_tokens"`
+		CostUSD      float64            `json:"cost_usd"`
+		TTFTMs       int64              `json:"ttft_ms"`
+		DurationMs   int64              `json:"duration_ms"`
+		TokensPerSec float64            `json:"tokens_per_sec"`
+		ToolTraces   []engine.ToolTrace `json:"tool_traces"`
+	} `json:"payload"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ArtifactBundle matches pantheond's JSON artifact bundle.
+type ArtifactBundle struct {
+	RunID     string                `json:"run_id,omitempty"`
+	ProjectID string                `json:"project_id,omitempty"`
+	RepoURL   string                `json:"repo_url,omitempty"`
+	Branch    string                `json:"branch,omitempty"`
+	Summary   string                `json:"summary,omitempty"`
+	DiffStat  string                `json:"diff_stat,omitempty"`
+	DiffPatch string                `json:"diff_patch,omitempty"`
+	Files     map[string]string     `json:"files,omitempty"`
+	Sensors   []brain.SensorVerdict `json:"sensors,omitempty"`
+}
+
+// ProjectDetail matches GET /api/v1/projects/{id}.
+type ProjectDetail struct {
+	Project         brain.Project          `json:"project"`
+	Tasks           []brain.Task           `json:"tasks"`
+	Claims          []brain.Claim          `json:"claims"`
+	Runs            []brain.Run            `json:"runs"`
+	CompiledContext *brain.CompiledContext `json:"compiled_context"`
+}
+
+// CompareSide holds one side of POST /api/v1/stream/compare.
+type CompareSide struct {
+	Model      string             `json:"model"`
+	Text       string             `json:"text"`
+	DurationMs int64              `json:"duration_ms"`
+	Tokens     int                `json:"tokens"`
+	CostUSD    float64            `json:"cost_usd"`
+	ToolTraces []engine.ToolTrace `json:"tool_traces,omitempty"`
+	Error      string             `json:"error,omitempty"`
+}
+
+// CompareResult matches POST /api/v1/stream/compare.
+type CompareResult struct {
+	Prompt string      `json:"prompt"`
+	A      CompareSide `json:"a"`
+	B      CompareSide `json:"b"`
+}
+
+// SSEChunk represents one decoded SSE event from POST /api/v1/stream/chat (stream=true).
+type SSEChunk struct {
+	Event        string
+	Text         string
+	Model        string
+	Engine       string
+	TTFTMs       int64
+	ElapsedMs    int64
+	ApproxTokens int
+	TokPerSec    float64
+	ToolCallID   string
+	ToolName     string
+	ToolArgs     string
+	ToolResult   string
+	Final        *engine.TurnResult
+	Err          error
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respOut any) error {
+	var body io.Reader
+	if reqBody != nil {
+		b, err := json.Marshal(reqBody)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+	if err != nil {
+		return err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if respOut != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, respOut)
+	}
+	return nil
+}
+
+func (c *Client) FetchStatus(ctx context.Context) (*StatusPayload, error) {
+	var out StatusPayload
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/status", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) FetchEvents(ctx context.Context, projectID string) ([]StreamEventPayload, error) {
+	path := "/api/v1/stream/events"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	var out struct {
+		Events []StreamEventPayload `json:"events"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}
+
+func (c *Client) FetchInbox(ctx context.Context) ([]brain.Task, error) {
+	var out struct {
+		Cards []brain.Task `json:"cards"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/inbox", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Cards, nil
+}
+
+func (c *Client) DecideInbox(ctx context.Context, taskID, choice, notes string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/inbox/"+url.PathEscape(taskID)+"/decide", map[string]any{
+		"choice": choice,
+		"notes":  notes,
+	}, nil)
+}
+
+func (c *Client) FetchArtifact(ctx context.Context, artifactID string) (*ArtifactBundle, error) {
+	rawID := strings.TrimPrefix(artifactID, "artifact://")
+	var out ArtifactBundle
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(rawID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) FetchProjects(ctx context.Context) ([]brain.Project, error) {
+	var out struct {
+		Projects []brain.Project `json:"projects"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Projects, nil
+}
+
+func (c *Client) FetchProjectDetail(ctx context.Context, projectID string) (*ProjectDetail, error) {
+	var out ProjectDetail
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(projectID), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) FetchClaims(ctx context.Context, scope string) ([]brain.Claim, error) {
+	path := "/api/v1/brain/claims"
+	if scope != "" {
+		path += "?scope=" + url.QueryEscape(scope)
+	}
+	var out struct {
+		Claims []brain.Claim `json:"claims"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Claims, nil
+}
+
+func (c *Client) RecallClaims(ctx context.Context, query string) ([]brain.Claim, error) {
+	var out struct {
+		Claims []brain.Claim `json:"claims"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/brain/recall", map[string]any{
+		"query": query,
+		"limit": 12,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out.Claims, nil
+}
+
+func (c *Client) SelectModel(ctx context.Context, model string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tanks/select", map[string]string{"model": model}, nil)
+}
+
+func (c *Client) RefreshQuotas(ctx context.Context) ([]usage.PlanQuota, error) {
+	var out struct {
+		Quotas []usage.PlanQuota `json:"quotas"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tanks/refresh", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Quotas, nil
+}
+
+func (c *Client) CancelRun(ctx context.Context, runID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", map[string]any{"reason": "cancelled from TUI"}, nil)
+}
+
+func (c *Client) CreateSpark(ctx context.Context, idea string) (*brain.Task, error) {
+	var out struct {
+		Task brain.Task `json:"task"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sparks", map[string]any{"idea": idea}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Task, nil
+}
+
+func (c *Client) StartRun(ctx context.Context, projectID, brief string) (*brain.Run, error) {
+	var out brain.Run
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/runs", map[string]any{
+		"project_id": projectID,
+		"brief":      brief,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) CompareModels(ctx context.Context, projectID, modelA, modelB, prompt string) (*CompareResult, error) {
+	var out CompareResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/compare", map[string]any{
+		"project_id": projectID,
+		"model_a":    modelA,
+		"model_b":    modelB,
+		"message":    prompt,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// StreamChat opens an SSE stream to POST /api/v1/stream/chat (stream=true) and delivers incremental chunks.
+func (c *Client) StreamChat(ctx context.Context, projectID, message, model string, fork bool) <-chan SSEChunk {
+	ch := make(chan SSEChunk, 64)
+	go func() {
+		defer close(ch)
+		body, _ := json.Marshal(map[string]any{
+			"project_id": projectID,
+			"message":    message,
+			"model":      model,
+			"fork":       fork,
+			"stream":     true,
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/stream/chat", bytes.NewReader(body))
+		if err != nil {
+			ch <- SSEChunk{Event: "error", Err: err}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if c.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.Token)
+		}
+		resp, err := c.Stream.Do(req)
+		if err != nil {
+			ch <- SSEChunk{Event: "error", Err: err}
+			return
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode >= 300 {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			ch <- SSEChunk{Event: "error", Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))}
+			return
+		}
+
+		// Backwards-compatible fallback if talking to an older pantheond returning JSON.
+		if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if err != nil {
+				ch <- SSEChunk{Event: "error", Err: err}
+				return
+			}
+			var res engine.TurnResult
+			if err := json.Unmarshal(raw, &res); err != nil {
+				ch <- SSEChunk{Event: "error", Err: err}
+				return
+			}
+			ch <- SSEChunk{Event: "done", Final: &res}
+			return
+		}
+
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		curEvent := ""
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event:") {
+				curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				continue
+			}
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" {
+				continue
+			}
+			switch curEvent {
+			case "start":
+				var p struct {
+					Model  string `json:"model"`
+					Engine string `json:"engine"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				ch <- SSEChunk{Event: "start", Model: p.Model, Engine: p.Engine}
+			case "delta":
+				var p struct {
+					Text         string  `json:"text"`
+					TTFTMs       int64   `json:"ttft_ms"`
+					ElapsedMs    int64   `json:"elapsed_ms"`
+					ApproxTokens int     `json:"approx_tokens"`
+					TokPerSec    float64 `json:"tok_per_sec"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				ch <- SSEChunk{
+					Event:        "delta",
+					Text:         p.Text,
+					TTFTMs:       p.TTFTMs,
+					ElapsedMs:    p.ElapsedMs,
+					ApproxTokens: p.ApproxTokens,
+					TokPerSec:    p.TokPerSec,
+				}
+			case "tool_start":
+				var p struct {
+					ToolCallID string `json:"tool_call_id"`
+					ToolName   string `json:"tool_name"`
+					Args       string `json:"args"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				ch <- SSEChunk{Event: "tool_start", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolArgs: p.Args}
+			case "tool_result":
+				var p struct {
+					ToolCallID string `json:"tool_call_id"`
+					ToolName   string `json:"tool_name"`
+					Result     string `json:"result"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				ch <- SSEChunk{Event: "tool_result", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolResult: p.Result}
+			case "done":
+				var res engine.TurnResult
+				if err := json.Unmarshal([]byte(data), &res); err == nil {
+					ch <- SSEChunk{Event: "done", Final: &res}
+				}
+			case "error":
+				var p struct {
+					Error string `json:"error"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				ch <- SSEChunk{Event: "error", Err: fmt.Errorf("%s", p.Error)}
+			}
+		}
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			ch <- SSEChunk{Event: "error", Err: err}
+		}
+	}()
+	return ch
+}

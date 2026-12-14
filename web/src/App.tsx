@@ -60,6 +60,10 @@ interface ChatMessage {
   cached_tokens?: number;
   output_tokens?: number;
   cost_usd?: number;
+  ttft_ms?: number;
+  duration_ms?: number;
+  tokens_per_sec?: number;
+  streaming?: boolean;
   tool_traces?: ToolTrace[];
 }
 
@@ -381,44 +385,105 @@ export default function App() {
     setComposer("");
     const isFork = forkMode || text.startsWith("? ");
     const cleanText = text.startsWith("? ") ? text.slice(2).trim() : text;
+    const replyId = `rep-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
       { id: `tmp-${Date.now()}`, role: "user", text: cleanText, project_id: mountedProject, fork: isFork },
+      { id: replyId, role: "assistant", text: "", model: status?.foreground_model, project_id: mountedProject, fork: isFork, streaming: true },
     ]);
     setSending(true);
     try {
-      const res = await apiFetch<{
-        text: string;
-        model: string;
-        input_tokens?: number;
-        cached_tokens?: number;
-        output_tokens?: number;
-        tool_traces?: ToolTrace[];
-      }>("/api/v1/stream/chat", {
+      const token = getSavedToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const resp = await fetch("/api/v1/stream/chat", {
         method: "POST",
-        body: JSON.stringify({ project_id: mountedProject, message: cleanText, fork: isFork }),
+        headers,
+        credentials: "same-origin",
+        body: JSON.stringify({ project_id: mountedProject, message: cleanText, fork: isFork, stream: true }),
       });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `rep-${Date.now()}`,
-          role: "assistant",
-          text: res.text,
-          model: res.model,
-          project_id: mountedProject,
-          fork: isFork,
-          input_tokens: res.input_tokens,
-          cached_tokens: res.cached_tokens,
-          output_tokens: res.output_tokens,
-          tool_traces: res.tool_traces,
-        },
-      ]);
+      if (!resp.ok || !resp.body) {
+        throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let curEvent = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith("event:")) {
+            curEvent = line.slice(6).trim();
+            continue;
+          }
+          if (!line.startsWith("data:")) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr) continue;
+          try {
+            const p = JSON.parse(payloadStr) as Record<string, unknown>;
+            if (curEvent === "delta") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === replyId
+                    ? {
+                        ...m,
+                        text: m.text + String(p.text || ""),
+                        ttft_ms: (p.ttft_ms as number) || m.ttft_ms,
+                        tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec,
+                      }
+                    : m
+                )
+              );
+            } else if (curEvent === "done") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === replyId
+                    ? {
+                        ...m,
+                        text: String(p.text || m.text),
+                        model: String(p.model || m.model || ""),
+                        input_tokens: p.input_tokens as number | undefined,
+                        cached_tokens: p.cached_tokens as number | undefined,
+                        output_tokens: p.output_tokens as number | undefined,
+                        cost_usd: p.cost_usd as number | undefined,
+                        ttft_ms: p.ttft_ms as number | undefined,
+                        duration_ms: p.duration_ms as number | undefined,
+                        tokens_per_sec: p.tokens_per_sec as number | undefined,
+                        tool_traces: p.tool_traces as ToolTrace[] | undefined,
+                        streaming: false,
+                      }
+                    : m
+                )
+              );
+            } else if (curEvent === "error") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === replyId ? { ...m, text: `Error: ${String(p.error || "unknown error")}`, streaming: false } : m
+                )
+              );
+            }
+          } catch {
+            // ignore malformed chunk
+          }
+        }
+      }
       if (isFork) setForkMode(false);
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        { id: `err-${Date.now()}`, role: "assistant", text: `Error: ${err instanceof Error ? err.message : String(err)}` },
-      ]);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === replyId
+            ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}`, streaming: false }
+            : m
+        )
+      );
     } finally {
       setSending(false);
     }
@@ -1028,6 +1093,14 @@ export default function App() {
                       {m.role === "assistant" && (
                         <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-zinc-400">
                           {m.model && <span>{m.model}</span>}
+                          {m.tokens_per_sec !== undefined && m.tokens_per_sec > 0 && (
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              {m.tokens_per_sec.toFixed(1)} tok/s
+                            </span>
+                          )}
+                          {m.ttft_ms !== undefined && m.ttft_ms > 0 && (
+                            <span>{(m.ttft_ms / 1000).toFixed(2)}s TTFT</span>
+                          )}
                           {(m.input_tokens || m.output_tokens) && (
                             <span>
                               {(m.input_tokens || 0) + (m.output_tokens || 0)} tok

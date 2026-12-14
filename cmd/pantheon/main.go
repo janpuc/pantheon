@@ -13,9 +13,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -148,7 +147,9 @@ func main() {
 	client := newClient(cfg)
 
 	if len(os.Args) < 2 {
-		runTUI(client, "")
+		if err := tui.Run(cfg.ServerURL, cfg.Token, ""); err != nil {
+			fatal(err)
+		}
 		return
 	}
 
@@ -245,7 +246,9 @@ func main() {
 			fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 			return
 		}
-		runTUI(client, project)
+		if err := tui.Run(cfg.ServerURL, cfg.Token, project); err != nil {
+			fatal(err)
+		}
 
 	case "fork", "?":
 		if len(args) < 1 {
@@ -615,183 +618,4 @@ func formatDurationUntil(t time.Time) string {
 		return fmt.Sprintf("(%dh%dm)", hours, rem)
 	}
 	return fmt.Sprintf("(%dm)", rem)
-}
-
-// --- Interactive Rex-Native Bubble Tea TUI ---
-
-type tuiMsg struct {
-	role string
-	text string
-}
-
-type statusLoadedMsg struct {
-	st  statusResp
-	err error
-}
-
-type replyLoadedMsg struct {
-	res chatResp
-	err error
-}
-
-type tuiModel struct {
-	client     *apiClient
-	project    string
-	statusLine string
-	inboxCount int
-	activeRuns int
-	input      string
-	busy       bool
-	messages   []tuiMsg
-	width      int
-}
-
-func runTUI(client *apiClient, project string) {
-	m := tuiModel{
-		client:     client,
-		project:    project,
-		statusLine: "connecting...",
-		messages: []tuiMsg{
-			{role: "system", text: "Pantheon Stream ready. Commands: /in <project>, /out, /model <id>, /inbox, ? <side-fork>, /quit"},
-		},
-	}
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		fatal(err)
-	}
-}
-
-func (m tuiModel) Init() tea.Cmd {
-	return m.fetchStatusCmd()
-}
-
-func (m tuiModel) fetchStatusCmd() tea.Cmd {
-	return func() tea.Msg {
-		var st statusResp
-		err := m.client.doJSON(http.MethodGet, "/api/v1/status", nil, &st)
-		return statusLoadedMsg{st: st, err: err}
-	}
-}
-
-func (m tuiModel) sendPromptCmd(text string, fork bool) tea.Cmd {
-	return func() tea.Msg {
-		var res chatResp
-		err := m.client.doJSON(http.MethodPost, "/api/v1/stream/chat", map[string]any{
-			"project_id": m.project,
-			"message":    text,
-			"fork":       fork,
-		}, &res)
-		return replyLoadedMsg{res: res, err: err}
-	}
-}
-
-func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		return m, nil
-	case statusLoadedMsg:
-		if msg.err != nil {
-			m.statusLine = "offline: " + msg.err.Error()
-		} else {
-			m.statusLine = msg.st.StatusLine
-			m.inboxCount = msg.st.InboxOpenCount
-			m.activeRuns = msg.st.ActiveRuns
-		}
-		return m, nil
-	case replyLoadedMsg:
-		m.busy = false
-		if msg.err != nil {
-			m.messages = append(m.messages, tuiMsg{role: "error", text: msg.err.Error()})
-		} else {
-			m.messages = append(m.messages, tuiMsg{role: "assistant", text: msg.res.Text})
-		}
-		return m, m.fetchStatusCmd()
-	case tea.KeyMsg:
-		switch msg.Type {
-		case tea.KeyCtrlC, tea.KeyEsc:
-			return m, tea.Quit
-		case tea.KeyBackspace:
-			if len(m.input) > 0 {
-				m.input = m.input[:len(m.input)-1]
-			}
-			return m, nil
-		case tea.KeyEnter:
-			text := strings.TrimSpace(m.input)
-			m.input = ""
-			if text == "" || m.busy {
-				return m, nil
-			}
-			if text == "/quit" || text == "/exit" {
-				return m, tea.Quit
-			}
-			if strings.HasPrefix(text, "/in ") {
-				m.project = strings.TrimSpace(strings.TrimPrefix(text, "/in "))
-				m.messages = append(m.messages, tuiMsg{role: "system", text: "Mounted project: " + m.project})
-				return m, m.fetchStatusCmd()
-			}
-			if text == "/out" {
-				m.project = ""
-				m.messages = append(m.messages, tuiMsg{role: "system", text: "Returned to global stream."})
-				return m, nil
-			}
-			if strings.HasPrefix(text, "/model ") {
-				mod := strings.TrimSpace(strings.TrimPrefix(text, "/model "))
-				_ = m.client.doJSON(http.MethodPost, "/api/v1/tanks/select", map[string]string{"model": mod}, nil)
-				m.messages = append(m.messages, tuiMsg{role: "system", text: "Switched foreground voice to: " + mod})
-				return m, m.fetchStatusCmd()
-			}
-			fork := false
-			display := text
-			if strings.HasPrefix(text, "? ") {
-				fork = true
-				text = strings.TrimSpace(strings.TrimPrefix(text, "? "))
-			}
-			m.messages = append(m.messages, tuiMsg{role: "user", text: display})
-			m.busy = true
-			return m, m.sendPromptCmd(text, fork)
-		default:
-			if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
-				m.input += msg.String()
-			}
-			return m, nil
-		}
-	}
-	return m, nil
-}
-
-func (m tuiModel) View() string {
-	barStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("252")).Background(lipgloss.Color("236")).Padding(0, 1)
-	chipStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
-	muted := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-
-	scope := "global"
-	if m.project != "" {
-		scope = "/in " + m.project
-	}
-	header := barStyle.Render(fmt.Sprintf("PANTHEON  %s  |  %s  |  inbox:%d  runs:%d", scope, m.statusLine, m.inboxCount, m.activeRuns))
-
-	var body strings.Builder
-	start := 0
-	if len(m.messages) > 16 {
-		start = len(m.messages) - 16
-	}
-	for _, msg := range m.messages[start:] {
-		switch msg.role {
-		case "user":
-			body.WriteString(chipStyle.Render("you> ") + msg.text + "\n\n")
-		case "assistant":
-			body.WriteString("pantheon> " + msg.text + "\n\n")
-		case "error":
-			body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Render("error> "+msg.text) + "\n\n")
-		default:
-			body.WriteString(muted.Render(msg.text) + "\n\n")
-		}
-	}
-	if m.busy {
-		body.WriteString(muted.Render("thinking...\n"))
-	}
-
-	prompt := fmt.Sprintf("> %s█", m.input)
-	return header + "\n\n" + body.String() + "\n" + prompt + "\n"
 }

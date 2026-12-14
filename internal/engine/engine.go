@@ -72,13 +72,14 @@ type TurnRequest struct {
 
 // ToolTrace records one tool invocation performed during a turn.
 type ToolTrace struct {
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-	Output    string          `json:"output"`
-	IsError   bool            `json:"is_error,omitempty"`
+	Name       string          `json:"name"`
+	Arguments  json.RawMessage `json:"arguments"`
+	Output     string          `json:"output"`
+	DurationMs int64           `json:"duration_ms,omitempty"`
+	IsError    bool            `json:"is_error,omitempty"`
 }
 
-// TurnResult holds the final output, token accounting, and tool traces of a turn.
+// TurnResult holds the final output, token accounting, timing, and tool traces of a turn.
 type TurnResult struct {
 	Engine       string      `json:"engine"`
 	Model        string      `json:"model"`
@@ -88,6 +89,10 @@ type TurnResult struct {
 	InputTokens  int         `json:"input_tokens"`
 	CachedTokens int         `json:"cached_tokens"`
 	OutputTokens int         `json:"output_tokens"`
+	CostUSD      float64     `json:"cost_usd,omitempty"`
+	TTFTMs       int64       `json:"ttft_ms,omitempty"`
+	DurationMs   int64       `json:"duration_ms,omitempty"`
+	TokensPerSec float64     `json:"tokens_per_sec,omitempty"`
 }
 
 // EngineAdapter unifies API, ACP, and pi-rpc model backends with identical pantheon-codemode access.
