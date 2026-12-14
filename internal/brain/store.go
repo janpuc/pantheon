@@ -38,8 +38,16 @@ func OpenStore(ctx context.Context, driver Driver, dsn string, artifactDir strin
 	if artifactDir == "" {
 		artifactDir = filepath.Join(os.TempDir(), "pantheon-artifacts")
 	}
-	if err := os.MkdirAll(artifactDir, 0o755); err != nil {
+	if err := os.MkdirAll(artifactDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create artifact dir: %w", err)
+	}
+	// Ensure artifact files remain group-readable (0640) so backup movers using supplementalGroups can snapshot them.
+	if entries, err := os.ReadDir(artifactDir); err == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				_ = os.Chmod(filepath.Join(artifactDir, ent.Name()), 0o640)
+			}
+		}
 	}
 
 	var (
@@ -1085,7 +1093,7 @@ func (s *Store) SaveFileArtifact(ctx context.Context, projectID, runID, filename
 		cleanName = defaultFilenameForMime(rawID, mimeType)
 	}
 	path := filepath.Join(s.artifactDir, rawID)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o640); err != nil {
 		return nil, fmt.Errorf("write artifact file: %w", err)
 	}
 	a := &Artifact{
