@@ -407,7 +407,8 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 	}
 	h := srv.Handler()
 
-	// 1. Command mode with local_dir, git_branch, recent_files, last_local_cmd, and project Brain claims.
+	// 1. Command mode with local_dir, git_branch, recent_files, and last_local_cmd omits prose/chat noise
+	// and opens directly inside an active shell command line ("$ go").
 	reqBody := `{
 		"project_id": "pantheon",
 		"prefix": "go",
@@ -428,7 +429,7 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 		"Workspace: ~/Development/janpuc/pantheon (branch main).",
 		"Recent files: internal/tui/ghost.go, internal/protocol/suggest.go.",
 		"Last command: git status (exit 0): clean working tree",
-		"Brain: ",
+		"<|im_start|>assistant\n<think>\n</think>\n$ go",
 	} {
 		if !strings.Contains(promptStr, want) {
 			t.Fatalf("expected prompt to contain %q, got:\n%s", want, promptStr)
@@ -436,6 +437,17 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 	}
 	if maxTok, _ := capturedBody["max_tokens"].(float64); int(maxTok) != 16 {
 		t.Fatalf("expected max_tokens=16, got %v", capturedBody["max_tokens"])
+	}
+
+	// 1b. Normal mode includes top-3 Brain claims in the prompt.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"pantheon","prefix":"Check the"}`)))
+	if rec.Code != http.StatusOK || capturedPath != "/completions" {
+		t.Fatalf("expected 200 via /completions in normal mode, code=%d path=%q", rec.Code, capturedPath)
+	}
+	normalPrompt, _ := capturedBody["prompt"].(string)
+	if !strings.Contains(normalPrompt, "Brain: ") {
+		t.Fatalf("expected normal mode prompt to include Brain claims, got:\n%s", normalPrompt)
 	}
 
 	// 2. Anthropic Claude 5.5 microTask goes straight to /chat/completions and omits temperature + chat_template_kwargs.

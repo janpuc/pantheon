@@ -142,7 +142,7 @@ The TUI enables mouse cell motion (`Alt` + drag still selects native terminal te
 Typing `?` or `!` as the first character on an empty Stream composer switches composer mode cleanly without inserting literal `?` or `!` into your text:
 
 - **Question Mode (`?`, or `Alt+F`)**: tints the prompt marker and composer hairlines warm amber (`? `). Press `Enter` to open the Ephemeral Side-Peek overlay without polluting main Stream history. Press `Backspace` on empty input or `Esc` to exit back to normal mode. Inside Side-Peek, press `Esc` to dismiss with zero trace, `p` to promote to Stream, or `s` to save to Brain memory.
-- **Local Command Mode (`!`)**: tints the prompt marker and composer hairlines coral/orange (`! `). Press `Enter` to run a shell command locally in your pinned workspace (cancellable with `Ctrl+C`, output capped at `32 KiB`). Output renders directly in Stream and is recorded via `POST /api/v1/stream/local-cmd` so the Mouth sees the exact exit status and output on your next turn without spending an LLM turn.
+- **Local Command Mode (`!`)**: tints the prompt marker and composer hairlines crimson red (`! `). Press `Enter` to run a shell command locally in your pinned workspace (cancellable with `Ctrl+C`, output capped at `32 KiB`). Output renders directly in Stream and is recorded via `POST /api/v1/stream/local-cmd` so the Mouth sees the exact exit status and output on your next turn without spending an LLM turn.
 
 ### Local Workspace Pinning, `@` File Picker, and Ephemeral Bridge
 

@@ -204,7 +204,7 @@ func (s *Server) runSuggestCandidate(
 		rawPrompt, stops := buildSuggestRawPrompt(model, hot, sendPrefix)
 		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
 		if rawErr == nil {
-			return cleanRawSuggestSuffix(rawRes.Text, rawRes.FinishReason, hadTrailingSpace), nil
+			return cleanRawSuggestSuffixForMode(rawRes.Text, rawRes.FinishReason, hot.mode, hadTrailingSpace), nil
 		}
 		if !errors.Is(rawErr, engine.ErrCompletionsUnsupported) {
 			return "", rawErr
@@ -243,7 +243,7 @@ func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) 
 			break
 		}
 	}
-	if s.Brain == nil || s.Brain.Store == nil {
+	if s.Brain == nil || s.Brain.Store == nil || hot.mode == "command" {
 		return hot
 	}
 	if projectID != "" {
@@ -346,12 +346,66 @@ func formatSuggestSystemHeader(hot suggestHotContext) string {
 	return strings.Join(parts, " ")
 }
 
-// buildSuggestRawPrompt builds an open-user-turn raw completion prompt for /v1/completions.
-// Qwen/ChatML models use native <|im_start|>/<|im_end|> markers with an empty <think> block on
-// prior assistant turns and an UNCLOSED final <|im_start|>user\n<sendPrefix>.
+func formatSuggestCommandContext(hot suggestHotContext) string {
+	var parts []string
+	if hot.projectID != "" {
+		parts = append(parts, "Project: "+truncateRunes(hot.projectID, 48)+".")
+	}
+	if hot.localDir != "" {
+		ws := "Workspace: " + hot.localDir
+		if hot.gitBranch != "" {
+			ws += " (branch " + hot.gitBranch + ")"
+		}
+		parts = append(parts, ws+".")
+	} else if hot.gitBranch != "" {
+		parts = append(parts, "Branch: "+hot.gitBranch+".")
+	}
+	if len(hot.recentFiles) > 0 {
+		parts = append(parts, "Recent files: "+strings.Join(hot.recentFiles, ", ")+".")
+	}
+	if hot.lastLocalCmd != "" {
+		parts = append(parts, "Last command: "+hot.lastLocalCmd)
+	}
+	return strings.Join(parts, " ")
+}
+
+// buildSuggestRawPrompt builds an open raw completion prompt for /v1/completions.
+// In command mode, conversational chat history is omitted and the prompt opens directly inside
+// an active shell command line ("$ <sendPrefix>") so small local models like qwen3-1.7b complete
+// shell tokens directly instead of ending the turn early.
 func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix string) (string, []string) {
-	sysHeader := formatSuggestSystemHeader(hot)
 	var b strings.Builder
+
+	if hot.mode == "command" {
+		cmdCtx := formatSuggestCommandContext(hot)
+		if isChatMLModel(model) {
+			b.WriteString("<|im_start|>system\n")
+			b.WriteString("You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after \"$ \" with no explanation or markdown.")
+			b.WriteString("<|im_end|>\n")
+			b.WriteString("<|im_start|>user\n")
+			if cmdCtx != "" {
+				b.WriteString("Complete the shell command. ")
+				b.WriteString(cmdCtx)
+			} else {
+				b.WriteString("Complete the shell command.")
+			}
+			b.WriteString("<|im_end|>\n")
+			b.WriteString("<|im_start|>assistant\n<think>\n</think>\n$ ")
+			b.WriteString(sendPrefix)
+			return b.String(), []string{"<|im_end|>", "\n", "```"}
+		}
+		b.WriteString("# Shell command autocomplete\n")
+		if cmdCtx != "" {
+			b.WriteString("# ")
+			b.WriteString(cmdCtx)
+			b.WriteString("\n")
+		}
+		b.WriteString("$ ")
+		b.WriteString(sendPrefix)
+		return b.String(), []string{"\n", "<|im_end|>", "```"}
+	}
+
+	sysHeader := formatSuggestSystemHeader(hot)
 
 	if isChatMLModel(model) {
 		b.WriteString("<|im_start|>system\n")
@@ -393,6 +447,10 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 // cleanRawSuggestSuffix processes raw /v1/completions output with BPE trailing-space handling,
 // sentence-boundary trimming, and incomplete trailing-word removal when hitting max_tokens.
 func cleanRawSuggestSuffix(text, finishReason string, hadTrailingSpace bool) string {
+	return cleanRawSuggestSuffixForMode(text, finishReason, "normal", hadTrailingSpace)
+}
+
+func cleanRawSuggestSuffixForMode(text, finishReason, mode string, hadTrailingSpace bool) string {
 	s := thinkBlockRe.ReplaceAllString(text, "")
 	s = thinkOpenRe.ReplaceAllString(s, "")
 	s = chatMLTagRe.ReplaceAllString(s, "")
@@ -419,15 +477,20 @@ func cleanRawSuggestSuffix(text, finishReason string, hadTrailingSpace bool) str
 		}
 	}
 
-	// Trim cleanly right after the first complete sentence when followed by a second sentence
-	// and the first sentence is at least 12 characters.
-	s = trimAfterFirstSentence(s, 12)
+	isCmd := normalizeSuggestMode(mode) == "command"
+
+	// Trim cleanly right after the first complete sentence for prose modes.
+	if !isCmd {
+		s = trimAfterFirstSentence(s, 12)
+	}
 
 	// If max_tokens cut off mid-word or mid-phrase (finish_reason == "length"),
-	// trim any chopped trailing word and any dangling trailing stopwords.
+	// trim any chopped trailing word and (for prose) dangling trailing stopwords.
 	if strings.EqualFold(strings.TrimSpace(finishReason), "length") {
 		s = trimIncompleteTrailingWord(s)
-		s = trimDanglingStopwords(s)
+		if !isCmd {
+			s = trimDanglingStopwords(s)
+		}
 	}
 
 	s = strings.TrimRight(s, " \t")
@@ -436,7 +499,9 @@ func cleanRawSuggestSuffix(text, finishReason string, hadTrailingSpace bool) str
 	}
 	if r := []rune(s); len(r) > suggestMaxChars {
 		s = trimIncompleteTrailingWord(string(r[:suggestMaxChars]))
-		s = trimDanglingStopwords(s)
+		if !isCmd {
+			s = trimDanglingStopwords(s)
+		}
 		s = strings.TrimRight(s, " \t")
 	}
 	return s
@@ -535,20 +600,22 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 		b.WriteString(truncateRunes(hot.projectID, 48))
 		b.WriteString("\n")
 	}
-	if hot.state != "" {
-		b.WriteString("Project state: ")
-		b.WriteString(hot.state)
-		b.WriteString("\n")
-	}
-	if hot.nextAction != "" {
-		b.WriteString("Next action: ")
-		b.WriteString(hot.nextAction)
-		b.WriteString("\n")
-	}
-	if len(hot.claims) > 0 {
-		b.WriteString("Brain: ")
-		b.WriteString(strings.Join(hot.claims, " | "))
-		b.WriteString("\n")
+	if hot.mode != "command" {
+		if hot.state != "" {
+			b.WriteString("Project state: ")
+			b.WriteString(hot.state)
+			b.WriteString("\n")
+		}
+		if hot.nextAction != "" {
+			b.WriteString("Next action: ")
+			b.WriteString(hot.nextAction)
+			b.WriteString("\n")
+		}
+		if len(hot.claims) > 0 {
+			b.WriteString("Brain: ")
+			b.WriteString(strings.Join(hot.claims, " | "))
+			b.WriteString("\n")
+		}
 	}
 	if hot.localDir != "" {
 		b.WriteString("Workspace: ")
@@ -574,7 +641,7 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 		b.WriteString(hot.lastLocalCmd)
 		b.WriteString("\n")
 	}
-	if len(hot.turns) > 0 {
+	if hot.mode != "command" && len(hot.turns) > 0 {
 		b.WriteString("Recent conversation:\n")
 		for _, t := range hot.turns {
 			if t.role == "assistant" {
@@ -586,7 +653,7 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 			b.WriteString("\n")
 		}
 	}
-	if len(hot.inboxTitles) > 0 {
+	if hot.mode != "command" && len(hot.inboxTitles) > 0 {
 		b.WriteString("Inbox: ")
 		b.WriteString(strings.Join(hot.inboxTitles, " | "))
 		b.WriteString("\n")

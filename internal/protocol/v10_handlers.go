@@ -2,7 +2,9 @@ package protocol
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -48,6 +50,10 @@ func (s *Server) handleShipInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	res, task, err := s.Workflows.ShipInboxCard(r.Context(), taskID, opts)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && task == nil {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("inbox card %q not found", taskID))
+			return
+		}
 		status := http.StatusBadRequest
 		if res != nil && len(res.Secrets) > 0 {
 			status = http.StatusUnprocessableEntity

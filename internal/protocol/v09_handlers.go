@@ -2,7 +2,9 @@ package protocol
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -122,6 +124,14 @@ func (s *Server) handleCompareVote(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetRunSteps(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
+	if _, err := s.Brain.Store.GetRun(r.Context(), runID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("run %q not found", runID))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	steps, err := s.Brain.Store.ListRunSteps(r.Context(), runID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -152,7 +162,11 @@ func (s *Server) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := s.Workflows.SteerRun(r.Context(), runID, req.Message)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("run %q not found", runID))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"steer": st})
@@ -162,6 +176,10 @@ func (s *Server) handleAuditInbox(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
 	report, task, err := s.Workflows.AuditInboxCard(r.Context(), taskID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("inbox card %q not found", taskID))
+			return
+		}
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}

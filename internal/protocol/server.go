@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -720,15 +723,34 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	proj, err := s.Brain.Store.GetProject(r.Context(), id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("project %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	tasks, _ := s.Brain.Store.ListTasks(r.Context(), id, "")
+	if tasks == nil {
+		tasks = []brain.Task{}
+	}
 	claims, _ := s.Brain.Store.ListClaims(r.Context(), "project:"+id, true)
+	if claims == nil {
+		claims = []brain.Claim{}
+	}
 	runs, _ := s.Brain.Store.ListRuns(r.Context(), id, 15)
+	if runs == nil {
+		runs = []brain.Run{}
+	}
 	recipes, _ := s.Brain.Store.ListRecipes(r.Context(), true)
+	if recipes == nil {
+		recipes = []brain.Recipe{}
+	}
 	compiled, _ := s.Brain.Store.GetCompiledContext(r.Context(), "project:"+id)
 	policies, _ := s.Router.EffectivePolicies(r.Context(), id)
+	if policies == nil {
+		policies = []router.PolicyView{}
+	}
 	proj.Resume = s.buildFallbackProjectResume(r.Context(), proj, runs, tasks)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -745,7 +767,11 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.Brain.Store.DeleteProject(r.Context(), id); err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("project %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "deleted": true})
@@ -761,6 +787,10 @@ func (s *Server) handleTransitionStage(w http.ResponseWriter, r *http.Request) {
 	}
 	proj, err := s.Workflows.TransitionProjectStage(r.Context(), id, req.Stage, req.WakeCondition)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("project %q not found", id))
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -847,6 +877,10 @@ func (s *Server) handleDecideInbox(w http.ResponseWriter, r *http.Request) {
 			Draft:      req.Draft,
 		})
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) && task == nil {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("inbox card %q not found", id))
+				return
+			}
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "ship": shipRes, "task": task})
 			return
 		}
@@ -861,6 +895,10 @@ func (s *Server) handleDecideInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.Workflows.ResolveHumanGate(r.Context(), id, req.Choice, req.Notes)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("inbox card %q not found", id))
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1440,9 +1478,14 @@ func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	run, err := s.Brain.Store.GetRun(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	run, err := s.Brain.Store.GetRun(r.Context(), id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("run %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	steps, _ := s.Brain.Store.ListRunSteps(r.Context(), run.ID)
@@ -1465,13 +1508,18 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	var req struct {
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	run, err := s.Brain.Store.CancelRun(r.Context(), r.PathValue("id"), req.Reason)
+	run, err := s.Brain.Store.CancelRun(r.Context(), id, req.Reason)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("run %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	if s.Workflows != nil && run.RestateInvocationID != "" {
@@ -1588,16 +1636,54 @@ func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": items})
 }
 
+func sanitizeArtifactFilename(name string) string {
+	s := strings.ReplaceAll(name, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, `\`, "/")
+	s = filepath.Base(s)
+	s = strings.NewReplacer("\r", "", "\n", "", `"`, "_", `\`, "_", "/", "_").Replace(s)
+	s = strings.TrimSpace(s)
+	if s == "" || s == "." || s == ".." {
+		return "artifact.bin"
+	}
+	return s
+}
+
+func isActiveWebMIME(mimeType string) bool {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if parsed, _, err := mime.ParseMediaType(mt); err == nil && parsed != "" {
+		mt = strings.ToLower(parsed)
+	} else if idx := strings.IndexByte(mt, ';'); idx >= 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	switch mt {
+	case "text/html", "image/svg+xml", "application/xhtml+xml":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	art, data, err := s.Brain.Store.ReadArtifact(r.Context(), id, 0, 0)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("artifact %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	w.Header().Set("Content-Type", art.MimeType)
+	ctype := strings.TrimSpace(art.MimeType)
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("X-Pantheon-Artifact-SHA256", art.SHA256)
-	w.Header().Set("X-Pantheon-Artifact-Filename", art.Filename)
+	w.Header().Set("X-Pantheon-Artifact-Filename", sanitizeArtifactFilename(art.Filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
@@ -1606,18 +1692,25 @@ func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) 
 	id := r.PathValue("id")
 	art, data, err := s.Brain.Store.ReadArtifact(r.Context(), id, 0, 0)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("artifact %q not found", id))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	ctype := strings.TrimSpace(art.MimeType)
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
 	disp := "attachment"
-	if r.URL.Query().Get("inline") == "1" {
+	if r.URL.Query().Get("inline") == "1" && !isActiveWebMIME(ctype) {
 		disp = "inline"
 	}
-	safeName := strings.ReplaceAll(art.Filename, `"`, `_`)
-	if safeName == "" {
-		safeName = "artifact.bin"
-	}
-	w.Header().Set("Content-Type", art.MimeType)
+	safeName := sanitizeArtifactFilename(art.Filename)
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, safeName))
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-Pantheon-Artifact-SHA256", art.SHA256)
