@@ -48,10 +48,34 @@ func TestCleanSuggestSuffix(t *testing.T) {
 			want:   "app structure",
 		},
 		{
-			name:   "preserves mid-word continuation without adding space",
-			prefix: "check kuber",
-			raw:    "netes pods",
-			want:   "netes pods",
+			name:   "mid-word stays attached on short prefix token",
+			prefix: "check why the fl",
+			raw:    "ux",
+			want:   "ux",
+		},
+		{
+			name:   "short inflection suffix stays attached on longer word",
+			prefix: "check deploy",
+			raw:    "ment status",
+			want:   "ment status",
+		},
+		{
+			name:   "inserts leading space for standalone word after finished word (no clusterwith mash)",
+			prefix: "to the cluster",
+			raw:    "with the expected namespace",
+			want:   " with the expected namespace",
+		},
+		{
+			name:   "inserts leading space for full non-inflection word after >=4 char word",
+			prefix: "check the cluster",
+			raw:    "health right now",
+			want:   " health right now",
+		},
+		{
+			name:   "punctuation stays attached directly after finished word",
+			prefix: "check the cluster",
+			raw:    ", then restart",
+			want:   ", then restart",
 		},
 		{
 			name:   "strips trailing partial-word overlap cleanly",
@@ -222,7 +246,11 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		}
 	}
 
-	// 3. Multi-line full prompt prefix is accepted cleanly.
+	for _, leaked := range []string{"the new suggest endpoint", "refactor todo-demo", "kustomization failed to reconcile"} {
+		if strings.Contains(sysMsg, leaked) {
+			t.Fatalf("system prompt must not contain leaky domain example %q, got:\n%s", leaked, sysMsg)
+		}
+	}
 	capturedBody = nil
 	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Line one details\ncheck f"}`)
 	rec = httptest.NewRecorder()

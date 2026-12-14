@@ -258,9 +258,10 @@ func runConfig(cur config.Config, args []string) {
 	path := config.DefaultTOMLPath()
 	if len(args) == 0 || strings.EqualFold(args[0], "show") {
 		fmt.Printf("Config file: %s\n", path)
-		fmt.Printf("server_url = %s\n", cur.ServerURL)
-		fmt.Printf("token      = %v\n", cur.Token != "")
-		fmt.Printf("theme      = %s\n\n", cur.Theme)
+		fmt.Printf("server_url   = %s\n", cur.ServerURL)
+		fmt.Printf("token        = %v\n", cur.Token != "")
+		fmt.Printf("theme        = %s\n", cur.Theme)
+		fmt.Printf("autocomplete = %v\n\n", cur.AutocompleteEnabled())
 		fmt.Println("[keybindings]")
 		for _, spec := range cur.KeyBindings.AllActions() {
 			mark := ""

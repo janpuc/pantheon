@@ -22,11 +22,17 @@ type Config struct {
 	ServerURL      string             `json:"server_url"`
 	Token          string             `json:"token"`
 	Theme          string             `json:"theme"` // dark | light
+	Autocomplete   *bool              `json:"autocomplete,omitempty"`
 	DefaultProfile string             `json:"default_profile,omitempty"`
 	ActiveProfile  string             `json:"active_profile,omitempty"`
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
 	ConfigExists   bool               `json:"-"`
+}
+
+// AutocompleteEnabled reports whether inline ghost-text autocomplete is enabled (defaults to true).
+func (c Config) AutocompleteEnabled() bool {
+	return c.Autocomplete == nil || *c.Autocomplete
 }
 
 // ConfigDir resolves $XDG_CONFIG_HOME/pantheon or ~/.config/pantheon.
@@ -149,6 +155,7 @@ func SaveTOML(path string, cfg Config) error {
 	fmt.Fprintf(&b, "server_url = %q\n", strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/"))
 	fmt.Fprintf(&b, "token = %q\n", strings.TrimSpace(cfg.Token))
 	fmt.Fprintf(&b, "theme = %q\n", theme)
+	fmt.Fprintf(&b, "autocomplete = %t\n", cfg.AutocompleteEnabled())
 	if strings.TrimSpace(cfg.DefaultProfile) != "" {
 		fmt.Fprintf(&b, "default_profile = %q\n", strings.TrimSpace(cfg.DefaultProfile))
 	}
@@ -227,10 +234,21 @@ func (c *Config) SetField(key, value string) error {
 			return fmt.Errorf("theme must be dark or light")
 		}
 		c.Theme = t
+	case "autocomplete":
+		switch strings.ToLower(v) {
+		case "true", "on", "1", "yes":
+			b := true
+			c.Autocomplete = &b
+		case "false", "off", "0", "no":
+			b := false
+			c.Autocomplete = &b
+		default:
+			return fmt.Errorf("autocomplete must be true or false")
+		}
 	case "default_profile":
 		c.DefaultProfile = v
 	default:
-		return fmt.Errorf("unknown config key %q (use server_url, token, theme, default_profile, or keybindings.<action>)", key)
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, or keybindings.<action>)", key)
 	}
 	return nil
 }
@@ -274,6 +292,15 @@ func parseTOML(raw string, cfg *Config) {
 			case "theme":
 				if val != "" {
 					cfg.Theme = strings.ToLower(val)
+				}
+			case "autocomplete":
+				switch strings.ToLower(val) {
+				case "true", "on", "1":
+					b := true
+					cfg.Autocomplete = &b
+				case "false", "off", "0":
+					b := false
+					cfg.Autocomplete = &b
 				}
 			case "default_profile":
 				cfg.DefaultProfile = val

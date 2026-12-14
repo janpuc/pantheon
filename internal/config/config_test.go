@@ -45,6 +45,22 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 	if loaded.KeyBindings.CancelRun != "x" {
 		t.Fatalf("expected cancel_run=x, got %q", loaded.KeyBindings.CancelRun)
 	}
+	if !loaded.AutocompleteEnabled() {
+		t.Fatalf("expected autocomplete to default to true")
+	}
+	if err := loaded.SetField("autocomplete", "false"); err != nil {
+		t.Fatalf("SetField autocomplete: %v", err)
+	}
+	if loaded.AutocompleteEnabled() {
+		t.Fatalf("expected autocomplete=false after SetField")
+	}
+	if err := SaveTOML(path, loaded); err != nil {
+		t.Fatalf("SaveTOML after autocomplete=false: %v", err)
+	}
+	reloaded := LoadFromDir(dir)
+	if reloaded.AutocompleteEnabled() {
+		t.Fatalf("expected autocomplete=false to persist across TOML save/load")
+	}
 	if err := loaded.SetField("keybindings.unknown_action", "z"); err == nil {
 		t.Fatalf("expected error for unknown keybinding action")
 	}

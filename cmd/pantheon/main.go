@@ -138,7 +138,7 @@ func main() {
 		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isInteractiveTTY() {
 			cfg = runFirstTimeOnboarding(cfg)
 		}
-		if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings, cfg.Theme); err != nil {
+		if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings, cfg.Theme, cfg.AutocompleteEnabled()); err != nil {
 			fatal(err)
 		}
 		return
@@ -200,7 +200,7 @@ func runIn(cfg config.Config, client *apiClient, args []string) {
 		fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 		return
 	}
-	if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings, cfg.Theme); err != nil {
+	if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings, cfg.Theme, cfg.AutocompleteEnabled()); err != nil {
 		fatal(err)
 	}
 }

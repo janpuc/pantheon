@@ -26,23 +26,35 @@ var (
 	suggestLabelRe = regexp.MustCompile(`(?i)^\s*(output|continuation|completion|suffix)\s*:`)
 )
 
-// commonLeadingWords are standalone words that should be preceded by a space
-// when continuing directly after a completed word with no trailing whitespace.
+// commonLeadingWords are standalone words that must be preceded by a space
+// when continuing directly after a finished word with no trailing whitespace.
 var commonLeadingWords = map[string]bool{
 	"a": true, "about": true, "after": true, "again": true, "all": true,
 	"also": true, "an": true, "and": true, "are": true, "as": true, "at": true,
 	"be": true, "because": true, "before": true, "between": true, "but": true,
 	"by": true, "can": true, "check": true, "could": true, "do": true, "does": true,
-	"for": true, "from": true, "get": true, "have": true, "how": true, "if": true,
-	"in": true, "into": true, "is": true, "it": true, "make": true, "more": true,
-	"not": true, "now": true, "of": true, "on": true, "or": true, "out": true,
-	"please": true, "run": true, "see": true, "set": true, "should": true,
-	"show": true, "so": true, "still": true, "than": true, "that": true,
-	"the": true, "their": true, "them": true, "then": true, "there": true,
-	"these": true, "this": true, "to": true, "up": true, "update": true,
-	"use": true, "using": true, "via": true, "was": true, "we": true,
-	"what": true, "when": true, "where": true, "which": true, "while": true,
-	"why": true, "will": true, "with": true, "without": true, "would": true,
+	"for": true, "from": true, "get": true, "has": true, "have": true, "how": true,
+	"if": true, "in": true, "into": true, "is": true, "it": true, "just": true,
+	"make": true, "more": true, "not": true, "now": true, "of": true, "on": true,
+	"or": true, "out": true, "please": true, "run": true, "see": true, "set": true,
+	"should": true, "show": true, "so": true, "still": true, "than": true,
+	"that": true, "the": true, "their": true, "them": true, "then": true,
+	"there": true, "these": true, "this": true, "to": true, "up": true,
+	"update": true, "use": true, "using": true, "via": true, "was": true,
+	"we": true, "were": true, "what": true, "when": true, "where": true,
+	"which": true, "while": true, "why": true, "will": true, "with": true,
+	"without": true, "would": true, "you": true,
+}
+
+// shortInflectionSuffixes stay attached without an inserted space when the model
+// completes an inflection or derivation on a word of >= 4 characters.
+var shortInflectionSuffixes = map[string]bool{
+	"s": true, "es": true, "ed": true, "d": true, "ing": true, "er": true,
+	"ers": true, "est": true, "ly": true, "tion": true, "ation": true,
+	"sion": true, "ment": true, "ness": true, "ity": true, "al": true,
+	"ic": true, "ous": true, "ive": true, "able": true, "ible": true,
+	"ful": true, "less": true, "ize": true, "ise": true, "ized": true,
+	"izing": true, "y": true, "ies": true, "ied": true,
 }
 
 func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
@@ -109,15 +121,13 @@ func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// buildSuggestSystemPrompt constructs a KV-cache-friendly prompt containing the mounted project
-// resume state, up to 6 recent user+assistant conversation turns, and open Inbox titles.
+// buildSuggestSystemPrompt constructs a KV-cache-friendly prompt containing neutral format rules
+// (zero sticky domain examples that could leak), mounted project resume state, up to 6 recent
+// user+assistant conversation turns, and open Inbox titles.
 func (s *Server) buildSuggestSystemPrompt(ctx context.Context, projectID string) string {
 	var b strings.Builder
-	b.WriteString("/no_think Inline autocomplete for a developer chat composer. Continue the unfinished user Input from the exact final character. Never answer it. Output ONLY the missing continuation (3 to 10 words, single line, no quotes).\n")
-	b.WriteString("Rules: if Input ends mid-word, output only the remaining letters of that word plus next words. If Input ends on a complete word with no trailing space and you continue with a new word, start Output with a single space. Ground completions in the recent conversation and project context.\n")
-	b.WriteString("Example 1:\nInput: check why the flux \nOutput: kustomization failed to reconcile\n")
-	b.WriteString("Example 2:\nInput: check kuber\nOutput: netes pods in namespace ai\n")
-	b.WriteString("Example 3:\nInput: refactor todo-demo\nOutput:  and add unit tests\n")
+	b.WriteString("/no_think Inline autocomplete for a chat composer. Continue the unfinished Input from its exact final character. Never answer the prompt, never repeat Input, and output ONLY the missing continuation (3 to 10 words, single line, no quotes).\n")
+	b.WriteString("Word-boundary rule: if Input ends mid-word, return only the remaining letters of that word plus next words. If Input ends on a complete word with no trailing space, start Output with a single leading space when continuing with a new word, or start directly with punctuation when continuing with punctuation. Ground continuations strictly in the conversation and project context below.\n")
 
 	if projectID != "" {
 		b.WriteString("Project: ")
@@ -174,7 +184,6 @@ func (s *Server) buildSuggestSystemPrompt(ctx context.Context, projectID string)
 			if len(turns) > 0 {
 				b.WriteString("Recent conversation:\n")
 				for i, t := range turns {
-					// Richer snippets for the most recent 3 turns, concise snippets for older turns.
 					limit := 160
 					if i >= len(turns)-3 {
 						limit = 350
@@ -206,13 +215,14 @@ func (s *Server) buildSuggestSystemPrompt(ctx context.Context, projectID string)
 }
 
 // cleanSuggestSuffix strips thinking tags, echoed prefixes, partial-word overlaps, quotes, and newlines
-// while preserving natural word-boundary spacing so prefix + suffix joins cleanly every time.
+// while preserving legitimate leading spaces and deterministic word boundaries so prefix + suffix
+// never mashes words together and never inserts stray spaces mid-word or before punctuation.
 func cleanSuggestSuffix(prefix, raw string) string {
 	s := thinkBlockRe.ReplaceAllString(raw, "")
 	s = thinkOpenRe.ReplaceAllString(s, "")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 
-	// Keep only the first non-empty line.
+	// Keep only the first non-empty line, preserving any leading space on that line.
 	firstLine := ""
 	for _, line := range strings.Split(s, "\n") {
 		if strings.TrimSpace(line) != "" {
@@ -227,7 +237,7 @@ func cleanSuggestSuffix(prefix, raw string) string {
 
 	if loc := suggestLabelRe.FindStringIndex(s); loc != nil {
 		s = s[loc[1]:]
-		// Drop the single separator space immediately after "Output:" while keeping any extra intentional space.
+		// Drop the single separator space immediately after "Output:" while keeping any extra leading space.
 		if strings.HasPrefix(s, " ") {
 			s = s[1:]
 		}
@@ -235,7 +245,7 @@ func cleanSuggestSuffix(prefix, raw string) string {
 
 	rawHadLeadingSpace := len(s) > 0 && (s[0] == ' ' || s[0] == '\t')
 
-	// Trim matching wrapping quotes or backticks without losing meaningful leading space inside them.
+	// Trim matching wrapping quotes or backticks without losing leading space inside them.
 	trimmed := strings.TrimSpace(s)
 	for _, q := range []string{"\"", "'", "`"} {
 		if len(trimmed) >= 2 && strings.HasPrefix(trimmed, q) && strings.HasSuffix(trimmed, q) {
@@ -283,6 +293,7 @@ func cleanSuggestSuffix(prefix, raw string) string {
 	prefixRunes := []rune(prefix)
 	prefixEndsSpace := len(prefixRunes) > 0 && unicode.IsSpace(prefixRunes[len(prefixRunes)-1])
 	prefixEndsWord := len(prefixRunes) > 0 && (unicode.IsLetter(prefixRunes[len(prefixRunes)-1]) || unicode.IsDigit(prefixRunes[len(prefixRunes)-1]))
+	lastTok := trailingNonSpaceToken(activePrefix)
 
 	strippedPartialWord := false
 	if prefixEndsSpace {
@@ -293,27 +304,27 @@ func cleanSuggestSuffix(prefix, raw string) string {
 		if len(pFields) > 0 && len(sFields) > 1 && strings.EqualFold(pFields[len(pFields)-1], sFields[0]) {
 			s = strings.TrimLeft(s[len(sFields[0]):], " \t")
 		}
-	} else if !strippedPrefix && len(activePrefix) > 0 {
+	} else if !strippedPrefix && lastTok != "" && !rawHadLeadingSpace {
 		// Detect trailing partial-word overlap (e.g. prefix="check why the f" + raw="flux logs" -> "lux logs").
-		lastTok := trailingNonSpaceToken(activePrefix)
-		if lastTok != "" && !rawHadLeadingSpace {
-			sTrim := strings.TrimLeft(s, " \t")
-			if strings.HasPrefix(strings.ToLower(sTrim), strings.ToLower(lastTok)) && len(sTrim) > len(lastTok) {
-				s = sTrim[len(lastTok):]
-				strippedPartialWord = true
-			}
+		sTrim := strings.TrimLeft(s, " \t")
+		if strings.HasPrefix(strings.ToLower(sTrim), strings.ToLower(lastTok)) && len(sTrim) > len(lastTok) {
+			s = sTrim[len(lastTok):]
+			strippedPartialWord = true
 		}
 	}
 
-	// Normalize leading space when prefix ends on a word character (no trailing space).
-	if !prefixEndsSpace && prefixEndsWord && !strippedPartialWord {
-		if rawHadLeadingSpace || (len(s) > 0 && (s[0] == ' ' || s[0] == '\t')) {
+	// Deterministic word-boundary spacing when prefix ends on a word character (no trailing space).
+	if !prefixEndsSpace && prefixEndsWord && !strippedPartialWord && len(s) > 0 {
+		if rawHadLeadingSpace || s[0] == ' ' || s[0] == '\t' {
 			s = " " + strings.TrimLeft(s, " \t")
-		} else if len(s) > 0 {
+		} else {
 			firstRune := []rune(s)[0]
 			if unicode.IsLetter(firstRune) || unicode.IsDigit(firstRune) {
 				firstWord := strings.ToLower(leadingWordToken(s))
-				if commonLeadingWords[firstWord] {
+				prevWordLen := len([]rune(lastTok))
+				needsSpace := commonLeadingWords[firstWord] ||
+					(prevWordLen >= 4 && len([]rune(firstWord)) >= 2 && !shortInflectionSuffixes[firstWord])
+				if needsSpace {
 					s = " " + s
 				}
 			}

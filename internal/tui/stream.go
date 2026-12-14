@@ -69,6 +69,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/usage", Hint: "open multi-window subscription quotas overlay"},
 	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
 	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
+	{Cmd: "/suggest", Hint: "[on|off] toggle inline ghost-text autocomplete"},
 	{Cmd: "/undo", Hint: "undo last turn back into composer"},
 	{Cmd: "/retry", Hint: "undo and resend last turn"},
 	{Cmd: "/brain", Hint: "<query> hybrid recall from Brain"},

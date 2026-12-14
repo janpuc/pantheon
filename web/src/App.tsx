@@ -217,6 +217,10 @@ export default function App() {
   const [forkMode, setForkMode] = useState(false);
   const [composer, setComposer] = useState("");
   const [ghostSuffix, setGhostSuffix] = useState("");
+  const [autocompleteEnabled, setAutocompleteEnabled] = useState<boolean>(() => {
+    const saved = localStorage.getItem("pantheon_autocomplete");
+    return saved === null ? true : saved !== "false";
+  });
   const [sending, setSending] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -664,6 +668,18 @@ export default function App() {
     setGhostSuffix("");
   }, []);
 
+  const toggleAutocomplete = useCallback(() => {
+    setAutocompleteEnabled((prev) => {
+      const next = !prev;
+      localStorage.setItem("pantheon_autocomplete", next ? "true" : "false");
+      if (!next) {
+        dismissGhost();
+      }
+      showToast(next ? "Autocomplete on" : "Autocomplete off");
+      return next;
+    });
+  }, [dismissGhost, showToast]);
+
   const scheduleGhostFetch = useCallback(
     (prefix: string, delayMs = 160) => {
       if (ghostTimerRef.current !== null) {
@@ -675,7 +691,7 @@ export default function App() {
         ghostAbortRef.current = null;
       }
       const trimmed = prefix.trim();
-      if (sending || trimmed.length < 1 || trimmed.startsWith("/")) {
+      if (!autocompleteEnabled || sending || trimmed.length < 1 || trimmed.startsWith("/")) {
         return;
       }
       const payloadPrefix = prefix.length > 2000 ? prefix.slice(-2000) : prefix;
@@ -713,7 +729,7 @@ export default function App() {
         }
       }, delayMs);
     },
-    [mountedProject, sending]
+    [autocompleteEnabled, mountedProject, sending]
   );
 
   const composerHistory = useMemo(
@@ -736,7 +752,7 @@ export default function App() {
     }
     ghostSeqRef.current += 1;
 
-    if (!nextVal) {
+    if (!autocompleteEnabled || !nextVal) {
       setGhostSuffix("");
       return;
     }
@@ -1379,6 +1395,7 @@ export default function App() {
       { label: "Open Quotas, Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
       { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
       { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
+      { label: `Toggle Autocomplete (${autocompleteEnabled ? "on" : "off"})`, group: "Actions", run: () => toggleAutocomplete() },
       {
         label: "Refresh project memory",
         group: "Brain",
@@ -1393,7 +1410,7 @@ export default function App() {
     const q = cmdQuery.trim().toLowerCase();
     if (!q) return items;
     return items.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
-  }, [cmdQuery, distinctModels, mountedProject]);
+  }, [autocompleteEnabled, cmdQuery, distinctModels, mountedProject, toggleAutocomplete]);
 
   if (auth && !auth.authenticated) {
     return (
@@ -1548,6 +1565,26 @@ export default function App() {
                   {status?.active_runs}
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autocompleteEnabled}
+              onClick={toggleAutocomplete}
+              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+            >
+              <span>Inline autocomplete</span>
+              <span
+                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                  autocompleteEnabled ? "bg-[#0891b2] dark:bg-[#22d3ee]" : "bg-zinc-300 dark:bg-zinc-700"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 rounded-full bg-white dark:bg-[#0a0b0e] transition-transform ${
+                    autocompleteEnabled ? "translate-x-3.5" : "translate-x-0.5"
+                  }`}
+                />
+              </span>
             </button>
           </div>
         </div>
@@ -2376,6 +2413,11 @@ export default function App() {
                     </button>
                   )}
                 </form>
+                {ghostSuffix && !sending && (
+                  <div className="hidden sm:flex items-center justify-end px-2 text-[11px] font-mono text-[var(--cr-muted)]">
+                    Tab word · → accept · Esc dismiss
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2560,6 +2602,29 @@ export default function App() {
                   <ChevronRight className="w-4 h-4 text-[var(--cr-muted)]" />
                 </button>
               ))}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autocompleteEnabled}
+                onClick={toggleAutocomplete}
+                className="cr-press w-full min-h-[48px] px-5 py-3 flex items-center justify-between text-left hover:bg-[var(--cr-elevated)] cursor-pointer"
+              >
+                <span className="flex items-center gap-3 font-medium">
+                  <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
+                  Inline autocomplete
+                </span>
+                <span
+                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                    autocompleteEnabled ? "bg-[#0891b2] dark:bg-[#22d3ee]" : "bg-zinc-300 dark:bg-zinc-700"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white dark:bg-[#0a0b0e] transition-transform ${
+                      autocompleteEnabled ? "translate-x-4" : "translate-x-0.5"
+                    }`}
+                  />
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -2658,6 +2723,7 @@ export default function App() {
                     { key: "/", desc: "Focus Stream composer" },
                     { key: "Tab", desc: "Accept next suggested word in composer" },
                     { key: "Right / Shift+Tab", desc: "Accept full inline suggestion" },
+                    { key: "Esc (in composer)", desc: "Dismiss active inline suggestion" },
                     { key: "Alt + Z", desc: "Undo last turn back into composer" },
                     { key: "Alt + R", desc: "Undo and retry last turn" },
                     { key: "f", desc: "Start a quick question (?) in Stream" },

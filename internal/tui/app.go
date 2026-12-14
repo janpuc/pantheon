@@ -147,11 +147,12 @@ type Model struct {
 	toolsExpanded bool
 
 	// Prompt history & inline ghost-text autocomplete
-	history     []string
-	historyIdx  int
-	ghostSuffix string
-	ghostSeq    int
-	ghostCancel context.CancelFunc
+	history             []string
+	historyIdx          int
+	autocompleteEnabled bool
+	ghostSuffix         string
+	ghostSeq            int
+	ghostCancel         context.CancelFunc
 
 	// Active SSE stream state
 	streaming      bool
@@ -231,8 +232,9 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		spinner:    sp,
 		keys:       config.DefaultKeyMap(),
 		configPath: config.DefaultTOMLPath(),
-		autoScroll: true,
-		historyIdx: -1,
+		autoScroll:          true,
+		autocompleteEnabled: true,
+		historyIdx:          -1,
 		inbox: InboxState{
 			PreviewBundles: make(map[string]*ArtifactBundle),
 		},
@@ -249,13 +251,17 @@ func RunWithBindings(baseURL, token, initialProject string, kb config.KeyBinding
 	return RunWithOptions(baseURL, token, initialProject, kb, "dark")
 }
 
-// RunWithOptions starts the Pantheon TUI with user-configured [keybindings] and theme ("dark" or "light").
-func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings, themeName string) error {
+// RunWithOptions starts the Pantheon TUI with user-configured [keybindings], theme ("dark" or "light"),
+// and optional inline autocomplete setting.
+func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings, themeName string, autocompleteOpt ...bool) error {
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 
 	m := NewModelWithTheme(NewClient(baseURL, token), initialProject, themeName)
 	m.keys = mergeKeyBindings(kb)
+	if len(autocompleteOpt) > 0 {
+		m.autocompleteEnabled = autocompleteOpt[0]
+	}
 	m.statusReporter = reporter
 	reporter.SetTitle(m.terminalTitleContext())
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
@@ -313,7 +319,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ghostDebounceMsg:
-		if msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming || m.client == nil {
+		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming || m.client == nil {
 			return m, nil
 		}
 		if m.composer.Value() != msg.prefix || !composerCursorAtEnd(m.composer) {
@@ -325,7 +331,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.cmdFetchGhost(ctx, msg.seq, m.project, msg.prefix)
 
 	case ghostResultMsg:
-		if msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
+		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
 			return m, nil
 		}
 		if m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
@@ -362,7 +368,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			wasRunning := m.hadActiveRun
 			m.status = msg.status
 			m.notice = ""
-			m.palette.Items = BuildPaletteItems(msg.status, m.keys)
+			m.palette.Items = BuildPaletteItemsWithAutocomplete(msg.status, m.autocompleteEnabled, m.keys)
 			if msg.status != nil && msg.status.ActiveRuns > 0 {
 				m.hadActiveRun = true
 				m.lastOutcome = ""
@@ -721,7 +727,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.palette.Open {
 			m.palette.Query = ""
 			m.palette.Cursor = 0
-			m.palette.Items = BuildPaletteItems(m.status, kb)
+			m.palette.Items = BuildPaletteItemsWithAutocomplete(m.status, m.autocompleteEnabled, kb)
 		}
 		return m, nil
 	}
@@ -922,6 +928,9 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		return m, nil
 	case "fork":
 		m.forkMode = !m.forkMode
+		return m, nil
+	case "toggle_autocomplete":
+		m.setAutocomplete(!m.autocompleteEnabled)
 		return m, nil
 	case "select_model":
 		return m, m.cmdSelectModel(chosen.Payload)
@@ -1252,6 +1261,19 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "/bind":
 			return m.handleBindCommand(rest)
+		case "/suggest":
+			switch strings.ToLower(strings.TrimSpace(rest)) {
+			case "":
+				m.setAutocomplete(!m.autocompleteEnabled)
+			case "on", "true", "1":
+				m.setAutocomplete(true)
+			case "off", "false", "0":
+				m.setAutocomplete(false)
+			default:
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /suggest [on|off]"})
+				m.refreshViewportContent()
+			}
+			return m, nil
 		case "/undo":
 			return m.triggerUndoOrRetry(false)
 		case "/retry":
@@ -1852,6 +1874,9 @@ func (m Model) renderPiFooter(width int) string {
 		}
 	}
 	brainLabel := m.theme.MetaText.Render("brain " + brainScope)
+	if m.activeTab == TabStream && m.ghostSuffix != "" && !m.exitArmed {
+		brainLabel = m.theme.MetaText.Render("Tab word · → accept · Esc dismiss")
+	}
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
@@ -2350,9 +2375,28 @@ const (
 	ghostDebounceChain = 80 * time.Millisecond
 )
 
+func (m *Model) setAutocomplete(enabled bool) {
+	m.autocompleteEnabled = enabled
+	if !enabled {
+		m.clearGhost()
+		m.notice = "Autocomplete off"
+	} else {
+		m.notice = "Autocomplete on"
+	}
+	path := m.configPath
+	if path == "" {
+		path = config.DefaultTOMLPath()
+	}
+	cfg := config.LoadFromDir(filepath.Dir(path))
+	b := enabled
+	cfg.Autocomplete = &b
+	_ = config.SaveTOML(path, cfg)
+	m.palette.Items = BuildPaletteItemsWithAutocomplete(m.status, m.autocompleteEnabled, m.keys)
+}
+
 func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {
 	trimmed := strings.TrimSpace(prefix)
-	if m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") {
+	if !m.autocompleteEnabled || m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") {
 		return nil
 	}
 	if delay <= 0 {
@@ -2371,7 +2415,7 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 	m.cancelGhostRequest()
 	m.ghostSeq++
 
-	if newVal == "" || !composerCursorAtEnd(m.composer) {
+	if !m.autocompleteEnabled || newVal == "" || !composerCursorAtEnd(m.composer) {
 		m.ghostSuffix = ""
 		return nil
 	}

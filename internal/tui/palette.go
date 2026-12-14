@@ -28,9 +28,18 @@ type PaletteState struct {
 // BuildPaletteItems constructs the searchable list of models (with tier, quota, and rolling speed) and actions,
 // rendering all shortcut hints dynamically from the active KeyMap.
 func BuildPaletteItems(status *StatusPayload, kb ...config.KeyMap) []PaletteItem {
+	return BuildPaletteItemsWithAutocomplete(status, true, kb...)
+}
+
+// BuildPaletteItemsWithAutocomplete builds palette items reflecting live autocomplete enabled state.
+func BuildPaletteItemsWithAutocomplete(status *StatusPayload, autocomplete bool, kb ...config.KeyMap) []PaletteItem {
 	keys := config.DefaultKeyMap()
 	if len(kb) > 0 {
 		keys = kb[0].Merge()
+	}
+	acState := "on"
+	if !autocomplete {
+		acState = "off"
 	}
 	items := []PaletteItem{
 		{Group: "View", Label: "Stream", Detail: displayKey(keys.ViewStream), Kind: "view", Payload: "stream"},
@@ -41,6 +50,7 @@ func BuildPaletteItems(status *StatusPayload, kb ...config.KeyMap) []PaletteItem
 		{Group: "Action", Label: "Refresh Live Quotas", Detail: "POST /api/v1/tanks/refresh", Kind: "refresh_quotas"},
 		{Group: "Action", Label: "Toggle Tool Block Details", Detail: displayKey(keys.ToggleOut), Kind: "toggle_tools"},
 		{Group: "Action", Label: "Toggle ? Side-Fork", Detail: displayKey(keys.ForkMode), Kind: "fork"},
+		{Group: "Action", Label: fmt.Sprintf("Toggle Autocomplete (%s)", acState), Detail: "/suggest", Kind: "toggle_autocomplete"},
 	}
 	if status != nil {
 		seen := make(map[string]bool)

@@ -1025,3 +1025,67 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 		t.Fatalf("expected ghost cursor + muted suffix on active last line, got %q", multiLines[1])
 	}
 }
+
+func TestStreamGhostFooterTipAndAutocompleteTogglePersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	m := NewModel(NewClient("http://127.0.0.1:0", "tok"), "")
+	m.configPath = cfgPath
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+	m.history = []string{"check cluster pods right now"}
+
+	// 1. Idle footer has ZERO ghost hint clutter.
+	idleView := m.View()
+	if strings.Contains(idleView, "Tab word") {
+		t.Fatalf("idle footer must not show ghost accept tips when no suggestion is active")
+	}
+	if len(strings.Split(idleView, "\n")) != 30 {
+		t.Fatalf("expected exact height 30 in idle view")
+	}
+
+	// 2. Active ghost shows calm contextual tip on top footer line with zero layout shift.
+	m.composer.SetValue("check ")
+	m.composer.CursorEnd()
+	m.ghostSuffix = "cluster pods right now"
+	activeView := m.View()
+	if !strings.Contains(activeView, "Tab word · → accept · Esc dismiss") {
+		t.Fatalf("expected contextual ghost accept tip in footer when ghostSuffix is active, got:\n%s", activeView)
+	}
+	if len(strings.Split(activeView, "\n")) != 30 {
+		t.Fatalf("expected zero vertical shift (height 30) with ghost footer tip, got %d", len(strings.Split(activeView, "\n")))
+	}
+
+	// 3. /suggest off clears ghost immediately, persists autocomplete=false, and skips Tier-0 + Tier-1.
+	updated, _ = m.submitComposerText("/suggest off")
+	m = updated.(Model)
+	if m.autocompleteEnabled || m.ghostSuffix != "" || m.notice != "Autocomplete off" {
+		t.Fatalf("expected /suggest off to disable and clear ghost, enabled=%v ghost=%q notice=%q", m.autocompleteEnabled, m.ghostSuffix, m.notice)
+	}
+	if persisted := config.LoadFromDir(dir); persisted.AutocompleteEnabled() {
+		t.Fatalf("expected /suggest off to persist autocomplete=false in %s", cfgPath)
+	}
+	m.composer.Reset()
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m = updated.(Model)
+	if m.ghostSuffix != "" || cmd != nil {
+		t.Fatalf("expected Tier-0 and Tier-1 to be skipped while autocomplete is off, ghost=%q cmd=%v", m.ghostSuffix, cmd)
+	}
+
+	// 4. Bare /suggest toggles back ON and persists autocomplete=true.
+	updated, _ = m.submitComposerText("/suggest")
+	m = updated.(Model)
+	if !m.autocompleteEnabled || m.notice != "Autocomplete on" {
+		t.Fatalf("expected bare /suggest to toggle back on, enabled=%v notice=%q", m.autocompleteEnabled, m.notice)
+	}
+	if persisted := config.LoadFromDir(dir); !persisted.AutocompleteEnabled() {
+		t.Fatalf("expected /suggest toggle on to persist autocomplete=true")
+	}
+
+	// 5. Shortcuts overlay includes ghost text and /suggest tips.
+	ov := RenderShortcutsOverlay(m.theme, m.keys, cfgPath, 120, 40)
+	if !strings.Contains(ov, "Tab word") || !strings.Contains(ov, "/suggest") {
+		t.Fatalf("expected Shortcuts overlay to list ghost tips and /suggest, got:\n%s", ov)
+	}
+}
