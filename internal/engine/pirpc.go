@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,31 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+// ResolveSubModel splits a Pantheon subscription model ID (sub/<cli-or-provider>/<model>)
+// into its engine adapter name, optional provider flag, and bare CLI model ID.
+func ResolveSubModel(model string) (adapter, provider, rawModel string) {
+	m := strings.TrimSpace(model)
+	if !strings.HasPrefix(m, "sub/") {
+		return "", "", m
+	}
+	rest := strings.TrimPrefix(m, "sub/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) < 2 {
+		return "", "", m
+	}
+	head, tail := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	switch strings.ToLower(head) {
+	case "claude":
+		return "claude-cli", "", tail
+	case "codex":
+		return "codex-cli", "", tail
+	case "agy":
+		return "acp", "", tail
+	default:
+		return "pi-rpc", head, tail
+	}
+}
 
 // PiRPCAdapter drives official `pi --mode rpc --no-builtin-tools --no-session`
 // wired to Pantheon's internal pantheon-codemode MCP server via a temporary agent dir mcp.json.
@@ -34,12 +60,20 @@ func NewPiRPCAdapter(binary string, extraArgs ...string) *PiRPCAdapter {
 
 func (p *PiRPCAdapter) Name() string { return "pi-rpc" }
 
-// RunTurn sends a prompt over pi's JSON-lines RPC protocol and collects streamed text and tool traces.
+// RunTurn sends a prompt over pi's JSON-lines RPC protocol and collects streamed text, tool traces, and token usage.
 func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	args := make([]string, len(p.Args))
 	copy(args, p.Args)
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
+
+	if strings.TrimSpace(req.Model) != "" {
+		_, provider, bareModel := ResolveSubModel(req.Model)
+		if provider != "" && bareModel != "" {
+			args = append(args, "--provider", provider, "--model", bareModel)
+		} else if idx := strings.Index(req.Model, "/"); idx > 0 && !strings.HasPrefix(req.Model, "sub/") {
+			args = append(args, "--provider", req.Model[:idx], "--model", req.Model[idx+1:])
+		} else {
+			args = append(args, "--model", bareModel)
+		}
 	}
 
 	var agentDir string
@@ -51,9 +85,9 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		agentDir = dir
 		defer os.RemoveAll(agentDir)
 
-		// Symlink auth and settings from the base agent dir when present so consumer logins carry over.
+		// Symlink auth, settings, and model catalogs from the base agent dir so consumer logins carry over.
 		if p.BaseAgentDir != "" {
-			for _, name := range []string{"auth.json", "settings.json", "models.json", "credentials"} {
+			for _, name := range []string{"auth.json", "settings.json", "models.json", "models-store.json", "credentials"} {
 				src := filepath.Join(p.BaseAgentDir, name)
 				if _, err := os.Stat(src); err == nil {
 					_ = os.Symlink(src, filepath.Join(agentDir, name))
@@ -62,9 +96,8 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		}
 
 		serverCfg := map[string]any{
-			"url":       req.MCPServerURL,
-			"transport": "streamable-http",
-			"exposure":  "direct",
+			"url":      req.MCPServerURL,
+			"exposure": "direct",
 		}
 		if req.MCPToken != "" {
 			serverCfg["headers"] = map[string]string{
@@ -89,6 +122,11 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	if agentDir != "" {
 		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
 	}
+	if req.WorkDir != "" {
+		cmd.Dir = req.WorkDir
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("pi-rpc stdin pipe: %w", err)
@@ -123,9 +161,15 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	}
 
 	var (
-		text   strings.Builder
-		traces []ToolTrace
+		text          strings.Builder
+		traces        []ToolTrace
+		traceIdxByID  = map[string]int{}
+		toolArgsByID  = map[string]json.RawMessage{}
+		inputTokens   int
+		cachedTokens  int
+		outputTokens  int
 	)
+
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -134,18 +178,83 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			continue
 		}
 		var ev struct {
-			Type       string          `json:"type"`
-			Delta      string          `json:"delta"`
-			Text       string          `json:"text"`
-			ToolCallID string          `json:"tool_call_id"`
-			ToolName   string          `json:"tool_name"`
-			Args       json.RawMessage `json:"args"`
-			Result     string          `json:"result"`
-			IsError    bool            `json:"is_error"`
-			Error      string          `json:"error"`
+			Type                  string          `json:"type"`
+			Delta                 string          `json:"delta"`
+			Text                  string          `json:"text"`
+			ToolCallID            string          `json:"tool_call_id"`
+			ToolCallIDCamel       string          `json:"toolCallId"`
+			ToolName              string          `json:"tool_name"`
+			ToolNameCamel         string          `json:"toolName"`
+			Args                  json.RawMessage `json:"args"`
+			Result                json.RawMessage `json:"result"`
+			IsError               bool            `json:"is_error"`
+			IsErrorCamel          bool            `json:"isError"`
+			Error                 string          `json:"error"`
+			AssistantMessageEvent *struct {
+				Type  string `json:"type"`
+				Delta string `json:"delta"`
+			} `json:"assistantMessageEvent"`
+			Message *struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"toolCallId"`
+				ToolName   string `json:"toolName"`
+				IsError    bool   `json:"isError"`
+				Content    []struct {
+					Type      string          `json:"type"`
+					Text      string          `json:"text"`
+					ID        string          `json:"id"`
+					Name      string          `json:"name"`
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"content"`
+				Usage *struct {
+					Input     int `json:"input"`
+					Output    int `json:"output"`
+					CacheRead int `json:"cacheRead"`
+				} `json:"usage"`
+			} `json:"message"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"messages"`
 		}
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 			continue
+		}
+		tcID := ev.ToolCallID
+		if tcID == "" {
+			tcID = ev.ToolCallIDCamel
+		}
+		tcName := ev.ToolName
+		if tcName == "" {
+			tcName = ev.ToolNameCamel
+		}
+		tcErr := ev.IsError || ev.IsErrorCamel
+		upsertTrace := func(id, name string, args json.RawMessage, out string, isErr bool) {
+			if id != "" {
+				if idx, ok := traceIdxByID[id]; ok {
+					if name != "" {
+						traces[idx].Name = name
+					}
+					if len(args) > 0 {
+						traces[idx].Arguments = args
+					}
+					if out != "" {
+						traces[idx].Output = out
+					}
+					traces[idx].IsError = isErr
+					return
+				}
+				traceIdxByID[id] = len(traces)
+			}
+			traces = append(traces, ToolTrace{
+				Name:      name,
+				Arguments: args,
+				Output:    out,
+				IsError:   isErr,
+			})
 		}
 		switch ev.Type {
 		case "message_update", "text_delta":
@@ -153,54 +262,131 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			if chunk == "" {
 				chunk = ev.Text
 			}
-			text.WriteString(chunk)
-			if onEvent != nil && chunk != "" {
-				onEvent(StreamEvent{Type: "text_delta", Text: chunk})
+			if chunk == "" && ev.AssistantMessageEvent != nil && ev.AssistantMessageEvent.Type == "text_delta" {
+				chunk = ev.AssistantMessageEvent.Delta
+			}
+			if chunk != "" {
+				text.WriteString(chunk)
+				if onEvent != nil {
+					onEvent(StreamEvent{Type: "text_delta", Text: chunk})
+				}
 			}
 		case "tool_execution_start":
+			if tcID != "" && len(ev.Args) > 0 {
+				toolArgsByID[tcID] = ev.Args
+			}
 			if onEvent != nil {
 				onEvent(StreamEvent{
 					Type:       "tool_start",
-					ToolCallID: ev.ToolCallID,
-					ToolName:   ev.ToolName,
+					ToolCallID: tcID,
+					ToolName:   tcName,
 					ToolArgs:   string(ev.Args),
 				})
 			}
 		case "tool_execution_end":
-			traces = append(traces, ToolTrace{
-				Name:      ev.ToolName,
-				Arguments: ev.Args,
-				Output:    ev.Result,
-				IsError:   ev.IsError,
-			})
+			argsRaw := ev.Args
+			if len(argsRaw) == 0 && tcID != "" {
+				argsRaw = toolArgsByID[tcID]
+			}
+			outStr := ""
+			if len(ev.Result) > 0 {
+				var s string
+				if err := json.Unmarshal(ev.Result, &s); err == nil {
+					outStr = s
+				} else {
+					outStr = string(ev.Result)
+				}
+			}
+			upsertTrace(tcID, tcName, argsRaw, outStr, tcErr)
 			if onEvent != nil {
 				onEvent(StreamEvent{
 					Type:       "tool_result",
-					ToolCallID: ev.ToolCallID,
-					ToolName:   ev.ToolName,
-					ToolResult: ev.Result,
+					ToolCallID: tcID,
+					ToolName:   tcName,
+					ToolResult: outStr,
 				})
+			}
+		case "message_end":
+			if ev.Message != nil && ev.Message.Role == "toolResult" {
+				var outParts []string
+				for _, c := range ev.Message.Content {
+					if c.Text != "" {
+						outParts = append(outParts, c.Text)
+					}
+				}
+				outStr := strings.Join(outParts, "\n")
+				upsertTrace(ev.Message.ToolCallID, ev.Message.ToolName, toolArgsByID[ev.Message.ToolCallID], outStr, ev.Message.IsError)
+				if onEvent != nil {
+					onEvent(StreamEvent{
+						Type:       "tool_result",
+						ToolCallID: ev.Message.ToolCallID,
+						ToolName:   ev.Message.ToolName,
+						ToolResult: outStr,
+					})
+				}
+			}
+		case "turn_end":
+			if ev.Message != nil && ev.Message.Role == "assistant" {
+				if ev.Message.Usage != nil {
+					inputTokens += ev.Message.Usage.Input
+					cachedTokens += ev.Message.Usage.CacheRead
+					outputTokens += ev.Message.Usage.Output
+				}
+				for _, c := range ev.Message.Content {
+					if c.Type == "toolCall" && c.ID != "" && len(c.Arguments) > 0 {
+						toolArgsByID[c.ID] = c.Arguments
+						// Backfill already recorded trace if message_end arrived before turn_end.
+						for i := range traces {
+							if traces[i].Name == c.Name && len(traces[i].Arguments) == 0 {
+								traces[i].Arguments = c.Arguments
+							}
+						}
+					}
+				}
 			}
 		case "error":
 			return nil, fmt.Errorf("pi-rpc error: %s", ev.Error)
 		case "agent_end":
+			if text.Len() == 0 {
+				for i := len(ev.Messages) - 1; i >= 0; i-- {
+					if ev.Messages[i].Role == "assistant" {
+						for _, c := range ev.Messages[i].Content {
+							if c.Type == "text" && c.Text != "" {
+								text.WriteString(c.Text)
+							}
+						}
+						if text.Len() > 0 {
+							break
+						}
+					}
+				}
+			}
 			return &TurnResult{
-				Engine:     p.Name(),
-				Model:      req.Model,
-				Text:       text.String(),
-				ToolTraces: traces,
-				Steps:      1 + len(traces),
+				Engine:       p.Name(),
+				Model:        req.Model,
+				Text:         text.String(),
+				ToolTraces:   traces,
+				InputTokens:  inputTokens,
+				CachedTokens: cachedTokens,
+				OutputTokens: outputTokens,
+				Steps:        1 + len(traces),
 			}, nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read pi-rpc stdout: %w", err)
 	}
+	if text.Len() == 0 && len(traces) == 0 && stderr.Len() > 0 {
+		return nil, fmt.Errorf("pi-rpc exited with no output: %s", strings.TrimSpace(stderr.String()))
+	}
 	return &TurnResult{
-		Engine:     p.Name(),
-		Model:      req.Model,
-		Text:       text.String(),
-		ToolTraces: traces,
-		Steps:      1 + len(traces),
+		Engine:       p.Name(),
+		Model:        req.Model,
+		Text:         text.String(),
+		ToolTraces:   traces,
+		InputTokens:  inputTokens,
+		CachedTokens: cachedTokens,
+		OutputTokens: outputTokens,
+		Steps:        1 + len(traces),
 	}, nil
 }

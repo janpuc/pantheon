@@ -37,7 +37,7 @@ flowchart TB
 
 - **3-View PWA and CLI (`Inbox`, `Stream`, `Projects`):** Triage verified Artifact Cards and Sparks in `Inbox`, chat with instant `/in <project>` context mounting and disposable `?` side-forks in `Stream`, inspect lifecycle stages in `Projects`, or drive everything from `Cmd/Ctrl+K` Command Palette, keyboard shortcuts (`1`/`2`/`3`, `j`/`k`, `?`), mobile bottom navigation with safe-area insets, and the `pantheon` CLI.
 - **Universal 2-Tool Code Mode and RLM:** Every model and CLI engine sees exactly two tools (`discover_apis`, `execute_code`) backed by an embedded QuickJS-WASM isolate on `wazero`. Scripts call upstream `mcp.<server>.<tool>(args)`, fan out sub-calls with `llm.query` and `llm.map`, spill outputs above 4 KiB into `artifact://` URIs via `artifacts.read/write`, and reuse saved `recipes.*`.
-- **Ban-Proof Subscription Parity:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `acp` (`coder/acp-go-sdk`), and `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`) share identical tools and permissions.
+- **Ban-Proof Subscription Parity:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`), `claude-cli` (`claude -p --strict-mcp-config`), `codex-cli` (`codex exec --sandbox read-only`), and `acp` (`coder/acp-go-sdk`) share identical tools and permissions.
 - **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
 - **Durable Hands (Restate + Hardened Workers):** `Restate` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` (`ProcessSpark` and periodic 7-day `DecayCheck`) across control-plane restarts. Workers run as non-root (`UID 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp) `k8s-job` pods with a deterministic 3-strike loop breaker, automatic stale-run reconciliation, `POST /api/v1/runs/{id}/cancel`, and RWO `PodAffinity` co-location for shared `worker.toolCache` PVCs.
 - **Git Workspace Mode and Code Intelligence:** Pass `repo_url` and `branch` on a run to shallow-clone inside the worker, run `code-intel outline`, apply edits, verify sensors (`go test`, linters, custom commands), and store `git diff --stat` plus a unified patch rendered in the PWA Artifact Inspector.
@@ -48,7 +48,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.4.1 \
+  --version 0.5.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -69,7 +69,7 @@ helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 
 ## Optional Subscription CLI Runner
 
-Enable `subscriptionRunner.enabled=true` to deploy an isolated Debian glibc `pantheon-sub-runner` Deployment backed by a persistent `1Gi` auth PVC carrying official `pi`, `claude`, and `codex` CLIs (disabled by default in the public chart):
+Enable `subscriptionRunner.enabled=true` and list `sub/*` models under `subscriptionRunner.models` to deploy an isolated Debian glibc `pantheon-sub-runner` Deployment backed by a persistent `1Gi` auth PVC carrying official `pi`, `claude`, and `codex` CLIs (disabled by default in the public chart). Selecting any `sub/*` model in Stream, Compare, or CLI dispatches automatically through `pi-rpc`, `claude-cli`, or `codex-cli` with `cost_tier: included` and full `pantheon-codemode` MCP access:
 
 ```bash
 kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login pi

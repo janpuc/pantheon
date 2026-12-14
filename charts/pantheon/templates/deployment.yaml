@@ -119,6 +119,10 @@ spec:
             {{- if .Values.subscriptionRunner.enabled }}
             - name: PANTHEON_SUB_RUNNER_URL
               value: "http://{{ include "pantheon.fullname" . }}-sub-runner:9090"
+            {{- if .Values.subscriptionRunner.models }}
+            - name: PANTHEON_SUB_MODELS
+              value: {{ join "," .Values.subscriptionRunner.models | quote }}
+            {{- end }}
             {{- if .Values.subscriptionRunner.tokenSecretRef.name }}
             - name: PANTHEON_SUB_RUNNER_TOKEN
               valueFrom:

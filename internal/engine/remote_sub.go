@@ -113,8 +113,15 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decode subscription runner response: %w", err)
 	}
-	if onEvent != nil && out.Text != "" {
-		onEvent(StreamEvent{Type: "text_delta", Text: out.Text})
+	if onEvent != nil {
+		for i, tr := range out.ToolTraces {
+			cid := fmt.Sprintf("sub-%d", i+1)
+			onEvent(StreamEvent{Type: "tool_start", ToolCallID: cid, ToolName: tr.Name, ToolArgs: string(tr.Arguments)})
+			onEvent(StreamEvent{Type: "tool_result", ToolCallID: cid, ToolName: tr.Name, ToolResult: tr.Output})
+		}
+		if out.Text != "" {
+			onEvent(StreamEvent{Type: "text_delta", Text: out.Text})
+		}
 	}
 	return &out, nil
 }

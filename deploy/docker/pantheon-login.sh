@@ -35,7 +35,7 @@ case "$target" in
     exec claude auth login
     ;;
   codex)
-    exec codex login
+    exec codex login --device-auth
     ;;
   agy)
     if command -v agy >/dev/null 2>&1; then

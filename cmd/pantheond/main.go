@@ -123,18 +123,31 @@ func main() {
 	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
 	acpArgs := strings.Fields(os.Getenv("PANTHEON_ACP_ARGS"))
 	piBin := envOr("PANTHEON_PI_BIN", "pi")
+	claudeBin := envOr("PANTHEON_CLAUDE_BIN", "claude")
+	codexBin := envOr("PANTHEON_CODEX_BIN", "codex")
 	subRunnerURL := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_URL"))
 	subRunnerToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
 	var acpAdapter engine.EngineAdapter = engine.NewACPAdapter(acpCmd, acpArgs...)
 	var piAdapter engine.EngineAdapter = engine.NewPiRPCAdapter(piBin)
+	var claudeAdapter engine.EngineAdapter = engine.NewClaudeCLIAdapter(claudeBin)
+	var codexAdapter engine.EngineAdapter = engine.NewCodexCLIAdapter(codexBin, os.Getenv("HOME"))
 	if subRunnerURL != "" {
 		acpAdapter = engine.NewRemoteSubAdapter("acp", subRunnerURL, subRunnerToken, acpCmd, acpArgs...)
 		piAdapter = engine.NewRemoteSubAdapter("pi-rpc", subRunnerURL, subRunnerToken, piBin)
+		claudeAdapter = engine.NewRemoteSubAdapter("claude-cli", subRunnerURL, subRunnerToken, claudeBin)
+		codexAdapter = engine.NewRemoteSubAdapter("codex-cli", subRunnerURL, subRunnerToken, codexBin)
+		if subModels := splitCSV(os.Getenv("PANTHEON_SUB_MODELS")); len(subModels) > 0 {
+			if err := tankRouter.SeedSubscriptionTanks(ctx, subRunnerURL, subModels); err != nil {
+				logger.Warn("failed to seed subscription tanks", "err", err)
+			}
+		}
 	}
 	engines := engine.NewRegistry(
 		apiAdapter,
 		acpAdapter,
 		piAdapter,
+		claudeAdapter,
+		codexAdapter,
 	)
 
 	var workerRT runtime.WorkerRuntime

@@ -545,6 +545,8 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 	if engineName == "" {
 		if tank, err := s.Router.SelectTank(ctx, model); err == nil {
 			engineName = tank.EngineAdapter
+		} else if subAdapter, _, _ := engine.ResolveSubModel(model); subAdapter != "" {
+			engineName = subAdapter
 		} else {
 			engineName = "api"
 		}

@@ -119,10 +119,45 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 	return nil
 }
 
+// SeedSubscriptionTanks upserts included-tier tanks for configured sub/* models.
+func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
+	for i, raw := range models {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		adapter := "pi-rpc"
+		lower := strings.ToLower(m)
+		switch {
+		case strings.HasPrefix(lower, "sub/claude/"):
+			adapter = "claude-cli"
+		case strings.HasPrefix(lower, "sub/codex/"):
+			adapter = "codex-cli"
+		case strings.HasPrefix(lower, "sub/agy/"):
+			adapter = "acp"
+		}
+		t := &brain.Tank{
+			ID:            "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")),
+			LogicalModel:  m,
+			EngineAdapter: adapter,
+			Endpoint:      subEndpoint,
+			CostTier:      "included",
+			WindowType:    "subscription",
+			RemainingPct:  100.0,
+			Priority:      1 + i,
+			Enabled:       true,
+		}
+		if err := r.store.UpsertTank(ctx, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
 func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") {
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") {
 		return 0
 	}
 	inRate, outRate := 2.0, 8.0 // USD per 1M tokens default
@@ -290,7 +325,7 @@ func tierRank(tier string) int {
 	switch tier {
 	case "local":
 		return 0
-	case "sub":
+	case "included", "sub":
 		return 1
 	case "flat":
 		return 2

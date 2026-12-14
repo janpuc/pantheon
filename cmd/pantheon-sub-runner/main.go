@@ -61,6 +61,18 @@ func main() {
 			a := engine.NewPiRPCAdapter(bin, req.Args...)
 			a.BaseAgentDir = filepath.Join(homeDir, ".pi", "agent")
 			adapter = a
+		case "claude-cli":
+			bin := req.Command
+			if bin == "" {
+				bin = "claude"
+			}
+			adapter = engine.NewClaudeCLIAdapter(bin, req.Args...)
+		case "codex-cli":
+			bin := req.Command
+			if bin == "" {
+				bin = "codex"
+			}
+			adapter = engine.NewCodexCLIAdapter(bin, homeDir, req.Args...)
 		case "acp":
 			cmd := req.Command
 			args := req.Args
@@ -136,7 +148,7 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 		},
 		{
 			name:    "claude",
-			adapter: "acp",
+			adapter: "claude-cli",
 			authPaths: []string{
 				filepath.Join(homeDir, ".claude", ".credentials.json"),
 				filepath.Join(homeDir, ".claude.json"),
@@ -145,7 +157,7 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 		},
 		{
 			name:      "codex",
-			adapter:   "acp",
+			adapter:   "codex-cli",
 			authPaths: []string{filepath.Join(homeDir, ".codex", "auth.json")},
 			loginCmd:  "pantheon-login codex",
 		},
