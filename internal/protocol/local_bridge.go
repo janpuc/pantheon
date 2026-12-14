@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -258,10 +259,22 @@ func (b *wsLocalBridge) serve(reg *LocalBridgeRegistry) {
 	}
 }
 
+func checkLocalBridgeOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
 var localBridgeUpgrader = websocket.Upgrader{
 	ReadBufferSize:  8192,
 	WriteBufferSize: 8192,
-	CheckOrigin:     func(_ *http.Request) bool { return true },
+	CheckOrigin:     checkLocalBridgeOrigin,
 }
 
 func (s *Server) localBridges() *LocalBridgeRegistry {

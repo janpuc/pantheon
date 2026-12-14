@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -73,6 +75,10 @@ func (s *Server) handleStartRace(w http.ResponseWriter, r *http.Request) {
 	}
 	outcome, err := s.Workflows.RunBestOf2Race(r.Context(), req)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

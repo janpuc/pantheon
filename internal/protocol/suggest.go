@@ -198,11 +198,16 @@ func (s *Server) runSuggestCandidate(
 	sendPrefix string,
 	hadTrailingSpace bool,
 ) (string, error) {
+	temp := suggestTemperature
+	if hot.mode == "command" {
+		temp = 0.0
+	}
+
 	// Local models use raw POST /v1/completions with an open user turn for exact BPE token continuity.
 	// Cloud models go straight to /v1/chat/completions to skip a wasted /v1/completions 404 probe.
 	if isLocalSuggestModel(model) {
 		rawPrompt, stops := buildSuggestRawPrompt(model, hot, sendPrefix)
-		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
+		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, model, rawPrompt, suggestMaxTokens, temp, stops)
 		if rawErr == nil {
 			return cleanRawSuggestSuffixForMode(rawRes.Text, rawRes.FinishReason, hot.mode, hadTrailingSpace), nil
 		}
@@ -213,7 +218,7 @@ func (s *Server) runSuggestCandidate(
 
 	sysPrompt := buildSuggestChatSystemPrompt(hot)
 	userPrompt := "Input: " + prefix + "\nOutput:"
-	chatRaw, chatErr := apiAdapter.CompleteSuggest(ctx, model, sysPrompt, userPrompt, suggestMaxTokens, suggestTemperature)
+	chatRaw, chatErr := apiAdapter.CompleteSuggest(ctx, model, sysPrompt, userPrompt, suggestMaxTokens, temp)
 	if chatErr != nil {
 		return "", chatErr
 	}
@@ -380,7 +385,7 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 		cmdCtx := formatSuggestCommandContext(hot)
 		if isChatMLModel(model) {
 			b.WriteString("<|im_start|>system\n")
-			b.WriteString("You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after \"$ \" with no explanation or markdown.")
+			b.WriteString("You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after \"$ \" with the most common runnable command continuation, using no <placeholder> tokens, no explanation, and no markdown.")
 			b.WriteString("<|im_end|>\n")
 			b.WriteString("<|im_start|>user\n")
 			if cmdCtx != "" {
@@ -588,7 +593,7 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 	var b strings.Builder
 	switch hot.mode {
 	case "command":
-		b.WriteString("/no_think Inline autocomplete for a local shell command composer. Continue the unfinished shell command Input from its exact final character. Output ONLY the missing continuation (single line, no quotes, no explanation).\n")
+		b.WriteString("/no_think Inline autocomplete for a local shell command composer. Continue the unfinished shell command Input from its exact final character with the most common runnable command continuation. Output ONLY the missing continuation (single line, no <placeholder> tokens, no quotes, no explanation).\n")
 	case "question":
 		b.WriteString("/no_think Inline autocomplete for a quick side question about the recent reply. Continue the unfinished Input from its exact final character. Never answer the question, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n")
 	default:

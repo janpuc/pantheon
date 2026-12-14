@@ -2,7 +2,9 @@ package workflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,9 +12,22 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/usage"
 )
+
+type projectNotFoundError struct {
+	id string
+}
+
+func (e projectNotFoundError) Error() string {
+	return fmt.Sprintf("project %q not found", e.id)
+}
+
+func (e projectNotFoundError) Unwrap() error {
+	return sql.ErrNoRows
+}
 
 // HarvestPolicy configures opt-in Spare-Quota Harvesting when expiring quota windows still have unused headroom.
 type HarvestPolicy struct {
@@ -287,11 +302,31 @@ type RaceOutcome struct {
 	CardID      string            `json:"card_id,omitempty"`
 }
 
+func (m *Manager) resolveRaceArmEngine(ctx context.Context, projectID, model string) (string, string) {
+	if m.Router != nil {
+		dec := m.Router.ResolveRole(ctx, router.RoleCode, projectID, model, "")
+		if dec.Tank != nil && strings.TrimSpace(dec.Tank.EngineAdapter) != "" {
+			return dec.Tank.EngineAdapter, dec.Tank.ID
+		}
+	}
+	if subAdapter, _, _ := engine.ResolveSubModel(model); subAdapter != "" {
+		return subAdapter, ""
+	}
+	return "api", ""
+}
+
 // RunBestOf2Race executes two distinct models in parallel on the same brief and promotes
 // the first passing verification verdict (with Scoreboard tracking and an Inbox Race summary card).
 func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcome, error) {
-	if strings.TrimSpace(in.ProjectID) == "" || strings.TrimSpace(in.Brief) == "" {
+	in.ProjectID = strings.TrimSpace(in.ProjectID)
+	if in.ProjectID == "" || strings.TrimSpace(in.Brief) == "" {
 		return nil, fmt.Errorf("project_id and brief are required")
+	}
+	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, projectNotFoundError{id: in.ProjectID}
+		}
+		return nil, err
 	}
 	modelA := strings.TrimSpace(in.ModelA)
 	modelB := strings.TrimSpace(in.ModelB)
@@ -312,17 +347,24 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 		err     error
 	}
 
+	driver := "inline"
+	if m.Runtime != nil {
+		driver = m.Runtime.Driver()
+	}
+
 	runArm := func(label, model string) armRes {
 		start := time.Now()
 		runID := brain.NewID()
+		armEngine, armTankID := m.resolveRaceArmEngine(ctx, in.ProjectID, model)
 		runRec := &brain.Run{
 			ID:           runID,
 			ProjectID:    in.ProjectID,
-			Engine:       "api",
+			Engine:       armEngine,
 			Role:         string(router.RoleCode),
 			Model:        model,
+			TankID:       armTankID,
 			RouteReason:  "best-of-2 race (" + label + ")",
-			WorkerDriver: m.Runtime.Driver(),
+			WorkerDriver: driver,
 			Status:       "running",
 			Budget:       brain.DefaultRunBudget(),
 			StartedAt:    start.UTC(),
@@ -384,37 +426,58 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 			out.WinnerModel, out.WinnerRunID = modelB, resB.run.ID
 		}
 	default:
-		out.WinnerModel, out.WinnerRunID = modelA, resA.run.ID
+		out.WinnerModel, out.WinnerRunID = "", ""
 	}
 
 	if out.WinnerModel != "" && (aPass || bPass) {
 		_ = m.Brain.Store.RecordCompareWin(ctx, string(router.RoleCode), out.WinnerModel)
 	}
 
-	winArt := ""
-	if out.WinnerRunID == resA.run.ID && resA.verdict != nil {
-		winArt = resA.verdict.ArtifactID
-	} else if resB.verdict != nil {
-		winArt = resB.verdict.ArtifactID
-	}
-	raceCard := &brain.Task{
-		ProjectID: in.ProjectID,
-		Title:     fmt.Sprintf("Winner: %s", out.WinnerModel),
-		Brief:     in.Brief,
-		Kind:      brain.TaskKindChallenger,
-		Status:    brain.TaskStatusWaitingHuman,
-		Priority:  14,
-		Card: &brain.InboxCard{
-			Summary:    fmt.Sprintf("Winner: %s (%s vs %s)", out.WinnerModel, formatDurationShort(resA.durMs), formatDurationShort(resB.durMs)),
-			RunID:      out.WinnerRunID,
-			ArtifactID: winArt,
-			Role:       string(router.RoleCode),
-			Model:      out.WinnerModel,
-			Options: []brain.CardOption{
-				{Key: "approve", Label: "Approve Winner", Style: "primary"},
-				{Key: "park", Label: "Park", Style: "secondary"},
+	var raceCard *brain.Task
+	if !aPass && !bPass {
+		raceCard = &brain.Task{
+			ProjectID: in.ProjectID,
+			Title:     "Race failed (0/2 passed)",
+			Brief:     in.Brief,
+			Kind:      brain.TaskKindChallenger,
+			Status:    brain.TaskStatusWaitingHuman,
+			Priority:  14,
+			Card: &brain.InboxCard{
+				Summary: fmt.Sprintf("Both models failed verification (%s %s vs %s %s)", modelA, formatDurationShort(resA.durMs), modelB, formatDurationShort(resB.durMs)),
+				RunID:   resA.run.ID,
+				Role:    string(router.RoleCode),
+				Options: []brain.CardOption{
+					{Key: "retry", Label: "Retry", Style: "primary"},
+					{Key: "park", Label: "Park", Style: "secondary"},
+				},
 			},
-		},
+		}
+	} else {
+		winArt := ""
+		if out.WinnerRunID == resA.run.ID && resA.verdict != nil {
+			winArt = resA.verdict.ArtifactID
+		} else if resB.verdict != nil {
+			winArt = resB.verdict.ArtifactID
+		}
+		raceCard = &brain.Task{
+			ProjectID: in.ProjectID,
+			Title:     fmt.Sprintf("Winner: %s", out.WinnerModel),
+			Brief:     in.Brief,
+			Kind:      brain.TaskKindChallenger,
+			Status:    brain.TaskStatusWaitingHuman,
+			Priority:  14,
+			Card: &brain.InboxCard{
+				Summary:    fmt.Sprintf("Winner: %s (%s vs %s)", out.WinnerModel, formatDurationShort(resA.durMs), formatDurationShort(resB.durMs)),
+				RunID:      out.WinnerRunID,
+				ArtifactID: winArt,
+				Role:       string(router.RoleCode),
+				Model:      out.WinnerModel,
+				Options: []brain.CardOption{
+					{Key: "approve", Label: "Approve Winner", Style: "primary"},
+					{Key: "park", Label: "Park", Style: "secondary"},
+				},
+			},
+		}
 	}
 	if err := m.Brain.Store.CreateTask(ctx, raceCard); err == nil {
 		out.CardID = raceCard.ID

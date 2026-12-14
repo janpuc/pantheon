@@ -21,6 +21,8 @@ type WebClient struct {
 	SearchURL        string // Optional JSON search endpoint (e.g. SearXNG)
 	BraveAPIKey      string // Optional Brave Search API key (PANTHEON_BRAVE_API_KEY)
 	AllowPrivateForT bool   // Strictly for local unit tests against httptest.Server
+	lookupIPAddr     func(ctx context.Context, host string) ([]net.IPAddr, error)
+	dialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // WebFetchResult is returned by web.fetch(url, maxChars?).
@@ -55,18 +57,32 @@ func NewWebClient(searchURL string) *WebClient {
 
 func (w *WebClient) buildClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	rawDial := w.dialContext
+	if rawDial == nil {
+		rawDial = dialer.DialContext
+	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !w.AllowPrivateForT {
-				host, _, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				if err := checkHostSafe(ctx, host); err != nil {
-					return nil, err
-				}
+			if w.AllowPrivateForT {
+				return rawDial(ctx, network, addr)
 			}
-			return dialer.DialContext(ctx, network, addr)
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := w.resolveSafeIPs(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := rawDial(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
@@ -77,7 +93,7 @@ func (w *WebClient) buildClient() *http.Client {
 				return fmt.Errorf("too many redirects")
 			}
 			if !w.AllowPrivateForT {
-				return validatePublicURL(req.Context(), req.URL.String())
+				return w.validatePublicURL(req.Context(), req.URL.String())
 			}
 			return nil
 		},
@@ -89,7 +105,22 @@ func ValidatePublicURL(ctx context.Context, rawURL string) error {
 	return validatePublicURL(ctx, rawURL)
 }
 
+func isBlockedHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "" ||
+		h == "localhost" ||
+		strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") ||
+		strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".svc") ||
+		strings.HasSuffix(h, ".cluster.local")
+}
+
 func validatePublicURL(ctx context.Context, rawURL string) error {
+	return (&WebClient{}).validatePublicURL(ctx, rawURL)
+}
+
+func (w *WebClient) validatePublicURL(ctx context.Context, rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return fmt.Errorf("invalid url: %w", err)
@@ -101,32 +132,42 @@ func validatePublicURL(ctx context.Context, rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("url host is required")
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".cluster.local") {
+	if isBlockedHostname(host) {
 		return fmt.Errorf("blocked internal host %q", host)
 	}
-	return checkHostSafe(ctx, host)
+	_, err = w.resolveSafeIPs(ctx, host)
+	return err
 }
 
-func checkHostSafe(ctx context.Context, host string) error {
+func (w *WebClient) resolveSafeIPs(ctx context.Context, host string) ([]net.IP, error) {
+	if isBlockedHostname(host) {
+		return nil, fmt.Errorf("blocked internal host %q", host)
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if isBlockedIP(ip) {
-			return fmt.Errorf("blocked private or non-routable IP %s", ip.String())
+			return nil, fmt.Errorf("blocked private or non-routable IP %s", ip.String())
 		}
-		return nil
+		return []net.IP{ip}, nil
 	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	lookup := w.lookupIPAddr
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
+	}
+	ips, err := lookup(ctx, host)
 	if err != nil {
-		return fmt.Errorf("resolve host %s: %w", host, err)
+		return nil, fmt.Errorf("resolve host %s: %w", host, err)
 	}
 	if len(ips) == 0 {
-		return fmt.Errorf("no IP addresses resolved for %s", host)
+		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
 	}
+	safe := make([]net.IP, 0, len(ips))
 	for _, ipAddr := range ips {
 		if isBlockedIP(ipAddr.IP) {
-			return fmt.Errorf("host %s resolves to blocked IP %s", host, ipAddr.IP.String())
+			return nil, fmt.Errorf("host %s resolves to blocked IP %s", host, ipAddr.IP.String())
 		}
+		safe = append(safe, ipAddr.IP)
 	}
-	return nil
+	return safe, nil
 }
 
 func isBlockedIP(ip net.IP) bool {
@@ -160,7 +201,7 @@ var (
 // Fetch downloads a public URL safely and extracts clean readable text bounded by maxChars.
 func (w *WebClient) Fetch(ctx context.Context, rawURL string, maxChars int) (*WebFetchResult, error) {
 	if !w.AllowPrivateForT {
-		if err := validatePublicURL(ctx, rawURL); err != nil {
+		if err := w.validatePublicURL(ctx, rawURL); err != nil {
 			return nil, err
 		}
 	}
@@ -202,8 +243,8 @@ func (w *WebClient) Fetch(ctx context.Context, rawURL string, maxChars int) (*We
 		text = stripHTMLToText(bodyStr)
 	}
 	truncated := false
-	if len(text) > maxChars {
-		text = text[:maxChars]
+	if runes := []rune(text); len(runes) > maxChars {
+		text = string(runes[:maxChars])
 		truncated = true
 	}
 	return &WebFetchResult{
@@ -245,6 +286,9 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int) ([]WebS
 			return nil, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("search HTTP %d", resp.StatusCode)
+		}
 		var parsed struct {
 			Results []struct {
 				Title   string `json:"title"`
@@ -286,6 +330,9 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int) ([]WebS
 			return nil, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("brave search HTTP %d", resp.StatusCode)
+		}
 		var parsed struct {
 			Web struct {
 				Results []struct {
@@ -328,6 +375,9 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int) ([]WebS
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("duckduckgo search HTTP %d", resp.StatusCode)
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	matches := reDDG.FindAllStringSubmatch(string(raw), limit)
 	hits := make([]WebSearchHit, 0, len(matches))
