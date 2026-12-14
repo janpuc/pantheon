@@ -315,3 +315,54 @@ func TestTUIExitGuardThreeTierCtrlCAndEsc(t *testing.T) {
 		t.Fatalf("expected tea.QuitMsg, got %T", cmd())
 	}
 }
+
+func TestTUIOSC11GuardArrowHistoryAndCleanComposer(t *testing.T) {
+	m := NewModel(NewClient("http://127.0.0.1:1", ""), "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+
+	// 1. Empty composer has single prompt line (no stacked '›' rows).
+	compView := m.composer.View()
+	if strings.Count(compView, "›") != 1 {
+		t.Fatalf("expected exactly one prompt chevron on empty composer, got %d in %q", strings.Count(compView, "›"), compView)
+	}
+
+	// 2. Stray OSC 11 terminal reply cannot pollute composer.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]11;rgb:1e1e/1e1e/2e2e\\")})
+	m = updated.(Model)
+	if m.composer.Value() != "" {
+		t.Fatalf("expected stray OSC 11 reply to be dropped, got %q", m.composer.Value())
+	}
+
+	// 3. Up/Down arrow prompt history works cleanly.
+	m.history = []string{"first prompt", "second prompt"}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = updated.(Model)
+	if m.composer.Value() != "second prompt" {
+		t.Fatalf("expected Up arrow to recall 'second prompt', got %q", m.composer.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = updated.(Model)
+	if m.composer.Value() != "first prompt" {
+		t.Fatalf("expected second Up arrow to recall 'first prompt', got %q", m.composer.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.composer.Value() != "second prompt" {
+		t.Fatalf("expected Down arrow to move forward to 'second prompt', got %q", m.composer.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.composer.Value() != "" {
+		t.Fatalf("expected second Down arrow to clear back to empty, got %q", m.composer.Value())
+	}
+
+	// 4. Static Cyber-Roman glamour rendering produces clean inline code without orange background (ANSI 48;5;203 or 38;5;203).
+	rendered := RenderMarkdown("Use `k8s-job` workers in **Pantheon**.", 80)
+	if !strings.Contains(rendered, "k8s-job") {
+		t.Fatalf("expected rendered inline code to contain k8s-job, got %q", rendered)
+	}
+	if strings.Contains(rendered, "38;5;203") {
+		t.Fatalf("expected default orange glamour inline code to be replaced, got %q", rendered)
+	}
+}

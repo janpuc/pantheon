@@ -6,21 +6,23 @@ import (
 	"time"
 
 	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/glamour/ansi"
+	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Theme defines a calm, Pi-inspired adaptive dark/light palette with minimal chrome.
+// Theme defines a calm, static Cyber-Roman palette with zero runtime OSC 11 terminal queries.
 type Theme struct {
-	Accent       lipgloss.AdaptiveColor
-	AccentSoft   lipgloss.AdaptiveColor
-	Muted        lipgloss.AdaptiveColor
-	Faint        lipgloss.AdaptiveColor
-	Text         lipgloss.AdaptiveColor
-	Success      lipgloss.AdaptiveColor
-	Warning      lipgloss.AdaptiveColor
-	Danger       lipgloss.AdaptiveColor
-	Purple       lipgloss.AdaptiveColor
-	Surface      lipgloss.AdaptiveColor
+	Accent     lipgloss.Color
+	AccentSoft lipgloss.Color
+	Muted      lipgloss.Color
+	Faint      lipgloss.Color
+	Text       lipgloss.Color
+	Success    lipgloss.Color
+	Warning    lipgloss.Color
+	Danger     lipgloss.Color
+	Purple     lipgloss.Color
+	Surface    lipgloss.Color
 
 	TabActive    lipgloss.Style
 	TabInactive  lipgloss.Style
@@ -45,18 +47,18 @@ type Theme struct {
 	DiffHunk     lipgloss.Style
 }
 
-// DefaultTheme constructs the adaptive dark/light Pantheon TUI theme.
+// DefaultTheme constructs the static Cyber-Roman Pantheon TUI theme (never emits OSC 11 queries).
 func DefaultTheme() Theme {
-	accent := lipgloss.AdaptiveColor{Light: "#2563eb", Dark: "#60a5fa"}
-	accentSoft := lipgloss.AdaptiveColor{Light: "#dbeafe", Dark: "#1e293b"}
-	muted := lipgloss.AdaptiveColor{Light: "#6b7280", Dark: "#9ca3af"}
-	faint := lipgloss.AdaptiveColor{Light: "#d1d5db", Dark: "#374151"}
-	text := lipgloss.AdaptiveColor{Light: "#111827", Dark: "#f3f4f6"}
-	success := lipgloss.AdaptiveColor{Light: "#059669", Dark: "#34d399"}
-	warning := lipgloss.AdaptiveColor{Light: "#d97706", Dark: "#fbbf24"}
-	danger := lipgloss.AdaptiveColor{Light: "#dc2626", Dark: "#f87171"}
-	purple := lipgloss.AdaptiveColor{Light: "#7c3aed", Dark: "#c084fc"}
-	surface := lipgloss.AdaptiveColor{Light: "#f3f4f6", Dark: "#181c24"}
+	accent := lipgloss.Color("#22d3ee")     // Cyber Cyan
+	accentSoft := lipgloss.Color("#1c2430") // Subtle Basalt highlight
+	muted := lipgloss.Color("#94a3b8")      // Slate Stone
+	faint := lipgloss.Color("#334155")      // Hairline Divider
+	text := lipgloss.Color("#f1f5f9")       // Alabaster
+	success := lipgloss.Color("#34d399")    // Emerald
+	warning := lipgloss.Color("#fbbf24")    // Amber
+	danger := lipgloss.Color("#f87171")     // Coral Red
+	purple := lipgloss.Color("#c084fc")     // Imperial Violet
+	surface := lipgloss.Color("#141923")    // Basalt Footer Surface
 
 	return Theme{
 		Accent:     accent,
@@ -139,7 +141,50 @@ func DefaultTheme() Theme {
 	}
 }
 
-// RenderMarkdown renders assistant prose and code blocks cleanly via glamour.
+func strPtr(s string) *string { return &s }
+func boolPtr(b bool) *bool    { return &b }
+func uintPtr(u uint) *uint    { return &u }
+
+// cyberRomanGlamourStyle builds a static Cyber-Roman glamour stylesheet with ZERO runtime terminal queries.
+// Inline code renders as crisp Cyber Cyan (#22d3ee) on a subtle basalt tint (#1c222d) without orange/brown pills.
+func cyberRomanGlamourStyle() ansi.StyleConfig {
+	cfg := styles.DarkStyleConfig
+	cfg.Document.Margin = uintPtr(0)
+	cfg.Document.Color = strPtr("#e2e8f0")
+
+	cfg.Heading.Color = strPtr("#f8fafc")
+	cfg.Heading.Bold = boolPtr(true)
+	cfg.H1.Prefix = ""
+	cfg.H1.Suffix = ""
+	cfg.H1.BackgroundColor = nil
+	cfg.H1.Color = strPtr("#f8fafc")
+	cfg.H2.Prefix = ""
+	cfg.H2.Color = strPtr("#f1f5f9")
+	cfg.H3.Prefix = ""
+	cfg.H3.Color = strPtr("#e2e8f0")
+
+	cfg.Code.Prefix = ""
+	cfg.Code.Suffix = ""
+	cfg.Code.Color = strPtr("#22d3ee")
+	cfg.Code.BackgroundColor = strPtr("#1c222d")
+
+	cfg.CodeBlock.Margin = uintPtr(1)
+	cfg.CodeBlock.Color = strPtr("#cbd5e1")
+	if cfg.CodeBlock.Chroma != nil {
+		cp := *cfg.CodeBlock.Chroma
+		cp.Background.BackgroundColor = strPtr("#141923")
+		cp.Text.Color = strPtr("#e2e8f0")
+		cfg.CodeBlock.Chroma = &cp
+	}
+
+	cfg.Link.Color = strPtr("#38bdf8")
+	cfg.LinkText.Color = strPtr("#22d3ee")
+	cfg.Strong.Color = strPtr("#f8fafc")
+	cfg.BlockQuote.IndentToken = strPtr("│ ")
+	return cfg
+}
+
+// RenderMarkdown renders assistant prose and code blocks cleanly via static Cyber-Roman glamour styles.
 func RenderMarkdown(md string, width int) string {
 	md = strings.TrimSpace(md)
 	if md == "" {
@@ -149,7 +194,7 @@ func RenderMarkdown(md string, width int) string {
 		width = 24
 	}
 	r, err := glamour.NewTermRenderer(
-		glamour.WithAutoStyle(),
+		glamour.WithStyles(cyberRomanGlamourStyle()),
 		glamour.WithWordWrap(width),
 	)
 	if err != nil {

@@ -144,12 +144,27 @@ type Model struct {
 
 // NewModel builds the Pantheon TUI model ready for tea.NewProgram or unit testing.
 func NewModel(client *Client, initialProject string) Model {
+	theme := DefaultTheme()
+
 	ta := textarea.New()
-	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? side-fork)..."
-	ta.Prompt = "› "
+	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? side-fork)"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 8000
-	ta.SetHeight(3)
+	ta.SetHeight(1)
+	ta.SetPromptFunc(2, func(lineIdx int) string {
+		if lineIdx == 0 {
+			return "› "
+		}
+		return "  "
+	})
+	ta.FocusedStyle.Base = lipgloss.NewStyle()
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.FocusedStyle.Prompt = lipgloss.NewStyle().Foreground(theme.Accent).Bold(true)
+	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(theme.Muted)
+	ta.FocusedStyle.Text = lipgloss.NewStyle().Foreground(theme.Text)
+	ta.BlurredStyle.Base = lipgloss.NewStyle()
+	ta.BlurredStyle.CursorLine = lipgloss.NewStyle()
+	ta.BlurredStyle.Prompt = lipgloss.NewStyle().Foreground(theme.Muted)
 	ta.Focus()
 
 	sp := spinner.New()
@@ -159,7 +174,7 @@ func NewModel(client *Client, initialProject string) Model {
 
 	return Model{
 		client:     client,
-		theme:      DefaultTheme(),
+		theme:      theme,
 		activeTab:  TabStream,
 		project:    initialProject,
 		viewport:   vp,
@@ -653,6 +668,11 @@ func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Defensive guard: drop any stray terminal OSC/CSI background replies (such as ]11;rgb:...) so they never pollute composer.
+	if len(msg.Runes) > 0 && isStrayTerminalReply(string(msg.Runes)) {
+		return m, nil
+	}
+
 	// Drag-and-drop / bracketed paste containing local file path(s): auto-upload immediately!
 	if msg.Paste && len(msg.Runes) > 0 {
 		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
@@ -685,6 +705,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "shift+enter", "alt+enter", "ctrl+j":
 		m.composer.InsertString("\n")
+		m.syncComposerHeight()
 		return m, nil
 	case "up":
 		if m.composer.Line() == 0 && len(m.history) > 0 {
@@ -695,6 +716,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.composer.SetValue(m.history[m.historyIdx])
 			m.composer.CursorEnd()
+			m.syncComposerHeight()
 			return m, nil
 		}
 	case "down":
@@ -707,6 +729,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.composer.SetValue("")
 			}
 			m.composer.CursorEnd()
+			m.syncComposerHeight()
 			return m, nil
 		}
 	case "enter":
@@ -715,6 +738,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.composer.Reset()
+		m.syncComposerHeight()
 		m.history = append(m.history, text)
 		m.historyIdx = -1
 		return m.submitComposerText(text)
@@ -722,7 +746,29 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.composer, cmd = m.composer.Update(msg)
+	m.syncComposerHeight()
 	return m, cmd
+}
+
+func (m *Model) syncComposerHeight() {
+	lines := strings.Count(m.composer.Value(), "\n") + 1
+	if lines < 1 {
+		lines = 1
+	}
+	if lines > 6 {
+		lines = 6
+	}
+	if m.composer.Height() != lines {
+		m.composer.SetHeight(lines)
+		m.resizeLayout()
+	}
+}
+
+func isStrayTerminalReply(s string) bool {
+	if strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") {
+		return true
+	}
+	return false
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
@@ -999,15 +1045,17 @@ func (m *Model) resizeLayout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
-	compH := 3
-	vpH := m.height - compH - 6
+	compH := m.composer.Height()
+	if compH < 1 {
+		compH = 1
+	}
+	vpH := m.height - compH - 7
 	if vpH < 5 {
 		vpH = 5
 	}
 	m.viewport.Width = maxInt(24, m.width-2)
 	m.viewport.Height = vpH
 	m.composer.SetWidth(maxInt(24, m.width-2))
-	m.composer.SetHeight(compH)
 }
 
 func (m *Model) refreshViewportContent() {
@@ -1102,6 +1150,7 @@ func (m Model) View() string {
 		}
 		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		middle = append(middle, m.composer.View())
+		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, strings.Join(middle, "\n"), footer)
 	}
 }
