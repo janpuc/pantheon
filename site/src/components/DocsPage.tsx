@@ -22,7 +22,17 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
     return "";
   };
 
+  const extractLanguage = (node: React.ReactNode): string => {
+    if (React.isValidElement(node)) {
+      const props = node.props as { className?: string };
+      const match = (props.className || "").match(/language-([a-z0-9_-]+)/i);
+      if (match) return match[1];
+    }
+    return "";
+  };
+
   const raw = extractText(children).replace(/\n$/, "");
+  const lang = extractLanguage(children);
 
   const handleCopy = async () => {
     try {
@@ -35,19 +45,20 @@ const CodeBlock: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
   };
 
   return (
-    <div className="relative group my-5 border border-[var(--border)] bg-[var(--code-bg)] text-[var(--code-text)]">
-      <button
-        type="button"
-        onClick={() => void handleCopy()}
-        aria-label="Copy code block"
-        className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono text-[#8b92a1] hover:text-[#22d3ee] bg-[#0c0e14]/90 border border-[#f4f4f6]/12 cursor-pointer"
-      >
-        {copied ? <Check className="w-3 h-3 text-[#22d3ee]" /> : <Copy className="w-3 h-3" />}
-        <span>{copied ? "Copied" : "Copy"}</span>
-      </button>
-      <pre className="overflow-x-auto p-4 pr-20 text-[13px] leading-relaxed font-mono">
-        {children}
-      </pre>
+    <div className="my-5 rounded-xl border border-[var(--border)] bg-[var(--code-bg)] text-[var(--code-text)] overflow-hidden">
+      <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.08] bg-white/[0.02]">
+        <span className="font-mono text-[11px] text-[#8b92a1]">{lang || "code"}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          aria-label="Copy code block"
+          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-mono text-[#8b92a1] hover:text-[#22d3ee] hover:bg-white/[0.05] transition-colors cursor-pointer"
+        >
+          {copied ? <Check className="w-3 h-3 text-[#22d3ee]" /> : <Copy className="w-3 h-3" />}
+          <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-4 text-[13px] leading-relaxed font-mono">{children}</pre>
     </div>
   );
 };
@@ -68,12 +79,12 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
   return (
     <div className="mx-auto max-w-6xl px-4 sm:px-6 py-8 sm:py-12">
       {/* Mobile Doc Section Picker */}
-      <div className="md:hidden mb-6 flex items-center justify-between border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5">
+      <div className="md:hidden mb-4 flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
         <span className="text-sm font-medium text-[var(--text)]">{current.title}</span>
         <button
           type="button"
           onClick={() => setMobileNavOpen((o) => !o)}
-          className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer"
         >
           {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           <span>Chapters</span>
@@ -81,16 +92,16 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
       </div>
 
       {mobileNavOpen && (
-        <nav className="md:hidden mb-6 border border-[var(--border)] bg-[var(--surface)] p-2 space-y-1">
+        <nav className="md:hidden mb-6 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 space-y-1">
           {DOC_PAGES.map((page) => (
             <button
               key={page.slug}
               type="button"
               onClick={() => selectDoc(page.slug)}
-              className={`w-full text-left px-3 py-2 text-sm transition-colors cursor-pointer ${
+              className={`w-full text-left rounded-lg px-3 py-2 text-sm transition-colors cursor-pointer ${
                 page.slug === current.slug
-                  ? "text-[var(--accent)] font-medium bg-[var(--elevated)]"
-                  : "text-[var(--muted)] hover:text-[var(--text)]"
+                  ? "text-[var(--text)] font-medium bg-[var(--elevated)]"
+                  : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60"
               }`}
             >
               {page.title}
@@ -101,12 +112,10 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-10 lg:gap-14 items-start">
         {/* Sticky Sidebar */}
-        <aside className="hidden md:block md:col-span-3 sticky top-20 space-y-6">
+        <aside className="hidden md:block md:col-span-3 sticky top-24 space-y-6">
           <div>
-            <div className="text-xs font-medium text-[var(--muted)] mb-2.5 px-2.5">
-              Documentation
-            </div>
-            <nav className="space-y-0.5 border-l border-[var(--border)]">
+            <div className="text-xs font-medium text-[var(--muted)] mb-2 px-3">Documentation</div>
+            <nav className="space-y-1">
               {DOC_PAGES.map((page) => {
                 const active = page.slug === current.slug;
                 return (
@@ -114,10 +123,10 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
                     key={page.slug}
                     type="button"
                     onClick={() => selectDoc(page.slug)}
-                    className={`w-full text-left pl-3.5 pr-2 py-2 text-sm border-l-2 -ml-px transition-colors cursor-pointer ${
+                    className={`w-full text-left rounded-lg px-3 py-2 text-sm transition-colors cursor-pointer ${
                       active
-                        ? "border-[var(--accent)] text-[var(--text)] font-medium"
-                        : "border-transparent text-[var(--muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)]"
+                        ? "bg-[var(--elevated)] text-[var(--text)] font-medium ring-1 ring-[var(--border)]"
+                        : "text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60"
                     }`}
                   >
                     {page.title}
@@ -127,7 +136,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
             </nav>
           </div>
 
-          <div className="border-t border-[var(--border)] pt-5 px-2.5 space-y-2">
+          <div className="border-t border-[var(--border)] pt-5 px-3 space-y-2.5">
             <div className="text-xs font-medium text-[var(--muted)]">Reference</div>
             <button
               type="button"
@@ -153,7 +162,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
               components={{
                 pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
                 table: ({ children }) => (
-                  <div className="overflow-x-auto my-5">
+                  <div className="overflow-x-auto my-6 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
                     <table>{children}</table>
                   </div>
                 ),
@@ -169,7 +178,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
               <button
                 type="button"
                 onClick={() => selectDoc(prevPage.slug)}
-                className="text-left border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)] transition-colors cursor-pointer"
+                className="text-left rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)]/60 transition-colors cursor-pointer"
               >
                 <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -187,7 +196,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
               <button
                 type="button"
                 onClick={() => selectDoc(nextPage.slug)}
-                className="text-right border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)] transition-colors cursor-pointer"
+                className="text-right rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)]/60 transition-colors cursor-pointer"
               >
                 <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
                   <span>Next</span>
@@ -201,7 +210,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
               <button
                 type="button"
                 onClick={() => onNavigate("/api")}
-                className="text-right border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)] transition-colors cursor-pointer"
+                className="text-right rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)]/60 transition-colors cursor-pointer"
               >
                 <div className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
                   <span>Next</span>
