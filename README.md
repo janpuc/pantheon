@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://pantheon.is">
-    <img src="docs/banner.svg" alt="Pantheon (pantheon.is)" width="100%" />
+    <img src="docs/banner.jpg" alt="Pantheon (pantheon.is)" width="100%" />
   </a>
 </p>
 
