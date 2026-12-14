@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -61,6 +62,12 @@ type projectDetailMsg struct {
 	detail   *ProjectDetail
 	stepRail []brain.RunStep
 	err      error
+}
+
+type runStepsMsg struct {
+	runID string
+	steps []brain.RunStep
+	err   error
 }
 
 type systemDumpMsg struct {
@@ -139,7 +146,9 @@ type Model struct {
 	inbox              InboxState
 	projects           ProjectsState
 	palette            PaletteState
-	keys               config.KeyBindings
+	keys               config.KeyMap
+	configPath         string
+	streamToolLines    []LineRange
 	usageOpen          bool
 	shortcutsOpen      bool
 	refreshingQ        bool
@@ -193,7 +202,8 @@ func NewModel(client *Client, initialProject string) Model {
 		viewport:   vp,
 		composer:   ta,
 		spinner:    sp,
-		keys:       config.DefaultKeyBindings(),
+		keys:       config.DefaultKeyMap(),
+		configPath: config.DefaultTOMLPath(),
 		autoScroll: true,
 		historyIdx: -1,
 		inbox: InboxState{
@@ -224,29 +234,7 @@ func RunWithBindings(baseURL, token, initialProject string, kb config.KeyBinding
 }
 
 func mergeKeyBindings(kb config.KeyBindings) config.KeyBindings {
-	def := config.DefaultKeyBindings()
-	if kb.Palette == "" {
-		kb.Palette = def.Palette
-	}
-	if kb.Usage == "" {
-		kb.Usage = def.Usage
-	}
-	if kb.Shortcuts == "" {
-		kb.Shortcuts = def.Shortcuts
-	}
-	if kb.NextTab == "" {
-		kb.NextTab = def.NextTab
-	}
-	if kb.PrevTab == "" {
-		kb.PrevTab = def.PrevTab
-	}
-	if kb.ToggleOut == "" {
-		kb.ToggleOut = def.ToggleOut
-	}
-	if kb.ForkMode == "" {
-		kb.ForkMode = def.ForkMode
-	}
-	return kb
+	return kb.Merge()
 }
 
 func (m Model) Init() tea.Cmd {
@@ -301,7 +289,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			wasRunning := m.hadActiveRun
 			m.status = msg.status
 			m.notice = ""
-			m.palette.Items = BuildPaletteItems(msg.status)
+			m.palette.Items = BuildPaletteItems(msg.status, m.keys)
 			if msg.status != nil && msg.status.ActiveRuns > 0 {
 				m.hadActiveRun = true
 				m.lastOutcome = ""
@@ -383,6 +371,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.projects.Detail = msg.detail
 			m.projects.StepRail = msg.stepRail
+			if msg.detail != nil && len(msg.detail.Runs) > 0 && m.projects.SelectedRunID == "" {
+				m.projects.SelectedRunID = msg.detail.Runs[0].ID
+			}
+		}
+		return m, nil
+
+	case runStepsMsg:
+		if msg.err != nil {
+			m.projects.StatusNote = "steps error: " + msg.err.Error()
+		} else {
+			m.projects.SelectedRunID = msg.runID
+			m.projects.StepRail = msg.steps
+			m.projects.StatusNote = ""
 		}
 		return m, nil
 
@@ -629,29 +630,35 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.exitHint = ""
 	}
 
+	kb := m.keys.Merge()
+
 	// Global Command & Model Picker (default Ctrl+K, remappable via [keybindings].palette).
-	if key == m.keys.Palette {
+	if config.MatchesKey(key, kb.Palette) {
 		m.usageOpen = false
 		m.shortcutsOpen = false
 		m.palette.Open = !m.palette.Open
 		if m.palette.Open {
 			m.palette.Query = ""
 			m.palette.Cursor = 0
-			m.palette.Items = BuildPaletteItems(m.status)
+			m.palette.Items = BuildPaletteItems(m.status, kb)
 		}
 		return m, nil
 	}
 
 	// Global Quota & Usage overlay (default Ctrl+U, remappable via [keybindings].usage).
-	if key == m.keys.Usage {
+	if config.MatchesKey(key, kb.Usage) {
 		m.palette.Open = false
 		m.shortcutsOpen = false
 		m.usageOpen = !m.usageOpen
 		return m, nil
 	}
 
-	// Global Shortcuts overlay (default Ctrl+/ which terminals send as ctrl+_ or ctrl+/, remappable via [keybindings].shortcuts).
-	if key == m.keys.Shortcuts || (m.keys.Shortcuts == "ctrl+_" && key == "ctrl+/") {
+	// Global Shortcuts overlay (default F1, plus Ctrl+/ secondary alias when default; remappable via [keybindings].help).
+	helpMatch := config.MatchesKey(key, kb.Shortcuts)
+	if !helpMatch && !kb.IsCustomized("help") && (config.MatchesKey(key, "ctrl+_") || config.MatchesKey(key, "ctrl+/")) {
+		helpMatch = true
+	}
+	if helpMatch {
 		m.palette.Open = false
 		m.usageOpen = false
 		m.shortcutsOpen = !m.shortcutsOpen
@@ -659,14 +666,14 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Global toggle tool block details (default Ctrl+O, remappable via [keybindings].toggle_tools).
-	if key == m.keys.ToggleOut {
+	if config.MatchesKey(key, kb.ToggleOut) {
 		m.toolsExpanded = !m.toolsExpanded
 		m.refreshViewportContent()
 		return m, nil
 	}
 
 	// Global side-fork mode toggle (default Alt+F, remappable via [keybindings].fork_mode).
-	if key == m.keys.ForkMode {
+	if config.MatchesKey(key, kb.ForkMode) {
 		m.forkMode = !m.forkMode
 		return m, nil
 	}
@@ -714,28 +721,36 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Top-level tab switches: Alt+1/2/3 or Ctrl+Tab.
-	switch key {
-	case "alt+1":
+	// Top-level tab switches (all dynamically bound via [keybindings]).
+	switch {
+	case config.MatchesKey(key, kb.ViewStream):
 		m.activeTab = TabStream
 		m.composer.Focus()
 		return m, nil
-	case "alt+2":
+	case config.MatchesKey(key, kb.ViewInbox):
 		m.activeTab = TabInbox
 		return m, m.cmdFetchInbox()
-	case "alt+3":
+	case config.MatchesKey(key, kb.ViewProjects):
 		m.activeTab = TabProjects
 		return m, m.cmdFetchProjects()
-	case "ctrl+tab":
+	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") && kb.NextTab == "tab"):
 		m.activeTab = (m.activeTab + 1) % 3
 		if m.activeTab == TabStream {
 			m.composer.Focus()
+			return m, nil
 		} else if m.activeTab == TabInbox {
 			return m, m.cmdFetchInbox()
-		} else {
-			return m, m.cmdFetchProjects()
 		}
-		return m, nil
+		return m, m.cmdFetchProjects()
+	case config.MatchesKey(key, kb.PrevTab):
+		m.activeTab = (m.activeTab + 2) % 3
+		if m.activeTab == TabStream {
+			m.composer.Focus()
+			return m, nil
+		} else if m.activeTab == TabInbox {
+			return m, m.cmdFetchInbox()
+		}
+		return m, m.cmdFetchProjects()
 	}
 
 	switch m.activeTab {
@@ -771,41 +786,7 @@ func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyEnter:
-		filtered := m.palette.Filtered()
-		m.palette.Open = false
-		if len(filtered) == 0 || m.palette.Cursor >= len(filtered) {
-			return m, nil
-		}
-		chosen := filtered[m.palette.Cursor]
-		switch chosen.Kind {
-		case "view":
-			if chosen.Payload == "inbox" {
-				m.activeTab = TabInbox
-				return m, m.cmdFetchInbox()
-			} else if chosen.Payload == "projects" {
-				m.activeTab = TabProjects
-				return m, m.cmdFetchProjects()
-			}
-			m.activeTab = TabStream
-			m.composer.Focus()
-			return m, nil
-		case "usage":
-			m.usageOpen = true
-			return m, nil
-		case "refresh_quotas":
-			m.refreshingQ = true
-			return m, m.cmdRefreshQuotas()
-		case "toggle_tools":
-			m.toolsExpanded = !m.toolsExpanded
-			m.refreshViewportContent()
-			return m, nil
-		case "fork":
-			m.forkMode = !m.forkMode
-			return m, nil
-		case "select_model":
-			return m, m.cmdSelectModel(chosen.Payload)
-		}
-		return m, nil
+		return m.executePaletteSelection()
 	default:
 		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 			m.palette.Query += msg.String()
@@ -813,6 +794,47 @@ func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+}
+
+func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
+	filtered := m.palette.Filtered()
+	m.palette.Open = false
+	if len(filtered) == 0 || m.palette.Cursor >= len(filtered) {
+		return m, nil
+	}
+	chosen := filtered[m.palette.Cursor]
+	switch chosen.Kind {
+	case "view":
+		if chosen.Payload == "inbox" {
+			m.activeTab = TabInbox
+			return m, m.cmdFetchInbox()
+		} else if chosen.Payload == "projects" {
+			m.activeTab = TabProjects
+			return m, m.cmdFetchProjects()
+		}
+		m.activeTab = TabStream
+		m.composer.Focus()
+		return m, nil
+	case "shortcuts":
+		m.shortcutsOpen = true
+		return m, nil
+	case "usage":
+		m.usageOpen = true
+		return m, nil
+	case "refresh_quotas":
+		m.refreshingQ = true
+		return m, m.cmdRefreshQuotas()
+	case "toggle_tools":
+		m.toolsExpanded = !m.toolsExpanded
+		m.refreshViewportContent()
+		return m, nil
+	case "fork":
+		m.forkMode = !m.forkMode
+		return m, nil
+	case "select_model":
+		return m, m.cmdSelectModel(chosen.Payload)
+	}
+	return m, nil
 }
 
 func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -831,6 +853,17 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.String()
+	kb := m.keys.Merge()
+	if config.MatchesKey(key, kb.ScrollTop) {
+		m.viewport.GotoTop()
+		m.autoScroll = m.viewport.AtBottom()
+		return m, nil
+	}
+	if config.MatchesKey(key, kb.ScrollBottom) {
+		m.viewport.GotoBottom()
+		m.autoScroll = true
+		return m, nil
+	}
 	switch key {
 	case "pgup":
 		m.viewport.HalfViewUp()
@@ -839,10 +872,6 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		m.viewport.HalfViewDown()
 		m.autoScroll = m.viewport.AtBottom()
-		return m, nil
-	case "end":
-		m.viewport.GotoBottom()
-		m.autoScroll = true
 		return m, nil
 	case "tab":
 		matches := MatchingSlashCommands(m.composer.Value())
@@ -1052,6 +1081,11 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		case "/usage", "/quotas":
 			m.usageOpen = true
 			return m, nil
+		case "/keys", "/help", "/shortcuts":
+			m.shortcutsOpen = true
+			return m, nil
+		case "/bind":
+			return m.handleBindCommand(rest)
 		case "/inbox":
 			m.activeTab = TabInbox
 			return m, m.cmdFetchInbox()
@@ -1079,7 +1113,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			if rest == "" {
 				m.palette.Open = true
 				m.palette.Query = "model"
-				m.palette.Items = BuildPaletteItems(m.status)
+				m.palette.Items = BuildPaletteItems(m.status, m.keys)
 				return m, nil
 			}
 			return m, m.cmdSelectModel(rest)
@@ -1219,8 +1253,110 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(readNextStreamChunk(ch), tickEvery200ms())
 }
 
+func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(rest)
+	path := m.configPath
+	if path == "" {
+		path = config.DefaultTOMLPath()
+	}
+	if len(fields) == 0 {
+		m.items = append(m.items, ChatItem{
+			Role: "system",
+			Text: "Usage: /bind <action> <key> or /bind reset\nActions: " + strings.Join(config.ValidKeyActions(), ", "),
+		})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	if strings.EqualFold(fields[0], "reset") {
+		m.keys = config.DefaultKeyMap()
+		cfg := config.LoadFromDir(filepath.Dir(path))
+		cfg.KeyBindings = m.keys
+		if err := config.SaveTOML(path, cfg); err != nil {
+			m.notice = "bind save failed: " + err.Error()
+		} else {
+			m.notice = "reset keybindings to defaults"
+		}
+		m.palette.Items = BuildPaletteItems(m.status, m.keys)
+		m.refreshViewportContent()
+		return m, nil
+	}
+	if len(fields) < 2 {
+		m.items = append(m.items, ChatItem{
+			Role: "system",
+			Text: "Usage: /bind <action> <key> (example: /bind palette ctrl+p)",
+		})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	action, newKey := fields[0], fields[1]
+	next := m.keys.Merge()
+	if err := next.Set(action, newKey); err != nil {
+		m.items = append(m.items, ChatItem{Role: "error", Text: err.Error()})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	m.keys = next
+	cfg := config.LoadFromDir(filepath.Dir(path))
+	cfg.KeyBindings = m.keys
+	if err := config.SaveTOML(path, cfg); err != nil {
+		m.notice = fmt.Sprintf("bound %s -> %s (save error: %v)", action, displayKey(newKey), err)
+	} else {
+		m.notice = fmt.Sprintf("bound %s -> %s (saved)", action, displayKey(newKey))
+	}
+	m.palette.Items = BuildPaletteItems(m.status, m.keys)
+	m.items = append(m.items, ChatItem{
+		Role: "system",
+		Text: fmt.Sprintf("Remapped %s -> %s in %s", action, displayKey(newKey), path),
+	})
+	m.refreshViewportContent()
+	return m, nil
+}
+
+func (m Model) triggerInboxAction(actionID string) (tea.Model, tea.Cmd) {
+	if len(m.inbox.Cards) == 0 {
+		return m, nil
+	}
+	idx := minInt(maxInt(0, m.inbox.Cursor), len(m.inbox.Cards)-1)
+	c := m.inbox.Cards[idx]
+	switch actionID {
+	case "approve":
+		return m, m.cmdDecideInbox(c.ID, "approve")
+	case "iterate":
+		return m, m.cmdDecideInbox(c.ID, "iterate")
+	case "park":
+		return m, m.cmdDecideInbox(c.ID, "park")
+	case "audit":
+		m.inbox.StatusNote = "Running opt-in cross-family blocker audit"
+		return m, m.cmdAuditInbox(c.ID)
+	case "preview":
+		if c.Card != nil && c.Card.RunID != "" && m.client != nil && m.client.BaseURL != "" {
+			previewURL := strings.TrimRight(m.client.BaseURL, "/") + "/preview/" + c.Card.RunID + "/"
+			m.inbox.StatusNote = "Live preview: " + previewURL
+			return m, nil
+		}
+		if c.Card != nil && c.Card.ArtifactID != "" {
+			return m.triggerInboxAction("inspect")
+		}
+		m.inbox.StatusNote = "No preview bundle available for this card"
+		return m, nil
+	case "inspect":
+		if c.Card != nil && c.Card.ArtifactID != "" {
+			if b, ok := m.inbox.PreviewBundles[c.Card.ArtifactID]; ok && b != nil {
+				m.inbox.Inspecting = b
+				m.inbox.InspectArtifact = c.Card.ArtifactID
+				m.inbox.InspectTab = 0
+				m.inbox.InspectScroll = 0
+				return m, nil
+			}
+			return m, m.cmdFetchArtifact(c.Card.ArtifactID, true)
+		}
+	}
+	return m, nil
+}
+
 func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	kb := m.keys.Merge()
 	if m.inbox.Inspecting != nil {
 		switch key {
 		case "h", "left", "shift+tab":
@@ -1241,77 +1377,59 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	switch key {
-	case "j", "down":
+	switch {
+	case key == "j" || key == "down":
 		if m.inbox.Cursor < len(m.inbox.Cards)-1 {
 			m.inbox.Cursor++
 			return m, m.maybePrefetchInboxArtifact()
 		}
-	case "k", "up":
+	case key == "k" || key == "up":
 		if m.inbox.Cursor > 0 {
 			m.inbox.Cursor--
 			return m, m.maybePrefetchInboxArtifact()
 		}
-	case "r":
+	case key == "r":
 		return m, m.cmdFetchInbox()
-	case "a":
-		if len(m.inbox.Cards) > 0 {
-			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "approve")
-		}
-	case "i":
-		if len(m.inbox.Cards) > 0 {
-			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "iterate")
-		}
-	case "p":
-		if len(m.inbox.Cards) > 0 {
-			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "park")
-		}
-	case "u":
-		if len(m.inbox.Cards) > 0 {
-			m.inbox.StatusNote = "Running opt-in cross-family blocker audit"
-			return m, m.cmdAuditInbox(m.inbox.Cards[m.inbox.Cursor].ID)
-		}
-	case "enter":
-		if len(m.inbox.Cards) > 0 {
-			c := m.inbox.Cards[m.inbox.Cursor]
-			if c.Card != nil && c.Card.ArtifactID != "" {
-				if b, ok := m.inbox.PreviewBundles[c.Card.ArtifactID]; ok && b != nil {
-					m.inbox.Inspecting = b
-					m.inbox.InspectArtifact = c.Card.ArtifactID
-					m.inbox.InspectTab = 0
-					m.inbox.InspectScroll = 0
-					return m, nil
-				}
-				return m, m.cmdFetchArtifact(c.Card.ArtifactID, true)
-			}
-		}
+	case config.MatchesKey(key, kb.Approve):
+		return m.triggerInboxAction("approve")
+	case config.MatchesKey(key, kb.Iterate):
+		return m.triggerInboxAction("iterate")
+	case config.MatchesKey(key, kb.Park):
+		return m.triggerInboxAction("park")
+	case config.MatchesKey(key, kb.Audit):
+		return m.triggerInboxAction("audit")
+	case key == "enter":
+		return m.triggerInboxAction("inspect")
 	}
 	return m, nil
 }
 
 func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	switch key {
-	case "j", "down":
+	kb := m.keys.Merge()
+	switch {
+	case key == "j" || key == "down":
 		if m.projects.Cursor < len(m.projects.Projects)-1 {
 			m.projects.Cursor++
+			m.projects.SelectedRunID = ""
 			return m, m.cmdFetchProjectDetail(m.projects.Projects[m.projects.Cursor].ID)
 		}
-	case "k", "up":
+	case key == "k" || key == "up":
 		if m.projects.Cursor > 0 {
 			m.projects.Cursor--
+			m.projects.SelectedRunID = ""
 			return m, m.cmdFetchProjectDetail(m.projects.Projects[m.projects.Cursor].ID)
 		}
-	case "r":
+	case key == "r":
 		return m, m.cmdFetchProjects()
-	case "enter":
+	case key == "enter":
 		if len(m.projects.Projects) > 0 {
 			m.project = m.projects.Projects[m.projects.Cursor].ID
 			m.activeTab = TabStream
 			m.composer.Focus()
 			return m, m.cmdFetchEvents()
 		}
-	case "c":
+	case config.MatchesKey(key, kb.CancelRun):
 		if m.projects.Detail != nil {
 			for _, r := range m.projects.Detail.Runs {
 				if r.Status == "running" || r.Status == "queued" {
@@ -1374,7 +1492,8 @@ func (m *Model) refreshViewportContent() {
 	if m.client != nil {
 		baseURL = m.client.BaseURL
 	}
-	doc := RenderStreamDocument(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project, baseURL)
+	doc, toolZones := RenderStreamDocumentWithToolZones(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project, baseURL, m.keys)
+	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
 		m.viewport.GotoBottom()
@@ -1396,7 +1515,7 @@ func (m Model) View() string {
 		return RenderPalette(m.theme, &m.palette, w, h)
 	}
 	if m.shortcutsOpen {
-		return RenderShortcutsOverlay(m.theme, m.keys, w, h)
+		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
 	}
 	if m.usageOpen {
 		var quotas []usage.PlanQuota
@@ -1416,7 +1535,7 @@ func (m Model) View() string {
 
 	switch m.activeTab {
 	case TabInbox:
-		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-4))
+		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-4), m.keys)
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
 
 	case TabProjects:
@@ -1424,14 +1543,14 @@ func (m Model) View() string {
 		if m.status != nil {
 			recent = m.status.RecentRuns
 		}
-		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-4))
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-4), m.keys)
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
 
 	default:
 		var middle []string
 		middle = append(middle, m.viewport.View())
 		if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
-			middle = append(middle, m.theme.BadgeInfo.Render("  ↓ Jump to bottom (End)"))
+			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
 		}
 		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 			var ac []string
@@ -1465,32 +1584,7 @@ func (m Model) View() string {
 }
 
 func (m Model) renderTopBar(width int) string {
-	inboxN := len(m.inbox.Cards)
-	if m.status != nil && m.status.InboxOpenCount > inboxN {
-		inboxN = m.status.InboxOpenCount
-	}
-	tabs := []struct {
-		tab   ViewTab
-		label string
-	}{
-		{TabStream, "1 Stream"},
-		{TabInbox, fmt.Sprintf("2 Inbox (%d)", inboxN)},
-		{TabProjects, "3 Projects & Brain"},
-	}
-	var pills []string
-	for _, tb := range tabs {
-		if m.activeTab == tb.tab {
-			pills = append(pills, m.theme.TabActive.Render(tb.label))
-		} else {
-			pills = append(pills, m.theme.TabInactive.Render(tb.label))
-		}
-	}
-	left := strings.Join(pills, " ")
-	rightText := fmt.Sprintf("%s picker · %s keys", displayKey(m.keys.Palette), displayKey(m.keys.Shortcuts))
-	if m.notice != "" {
-		rightText = m.notice
-	}
-	right := m.theme.MetaText.Render(rightText)
+	left, right, _ := m.topBarLayout(width)
 	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
 	return left + strings.Repeat(" ", pad) + right + "\n" + m.theme.Rule(maxInt(20, width-1))
 }
@@ -1770,6 +1864,18 @@ func (m Model) cmdFetchProjectDetail(projectID string) tea.Cmd {
 			steps, _, _ = m.client.FetchRunSteps(ctx, d.Runs[0].ID)
 		}
 		return projectDetailMsg{detail: d, stepRail: steps, err: err}
+	}
+}
+
+func (m Model) cmdFetchRunSteps(runID string) tea.Cmd {
+	return func() tea.Msg {
+		if m.client == nil {
+			return runStepsMsg{runID: runID}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		steps, _, err := m.client.FetchRunSteps(ctx, runID)
+		return runStepsMsg{runID: runID, steps: steps, err: err}
 	}
 }
 

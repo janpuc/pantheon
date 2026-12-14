@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -436,5 +437,218 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 	}, 90, false, "", "", "", "")
 	if !strings.Contains(doc, "code · gpt-6.3-astra (agy at 91%)") {
 		t.Fatalf("expected transparent route badge in Stream, got:\n%s", doc)
+	}
+}
+
+func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	m := NewModel(NewClient("http://127.0.0.1:1", "tok"), "")
+	m.configPath = cfgPath
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+
+	// 1. Verify top-right clickable utility triggers (Picker, Usage, Keys) via exact layout zones.
+	_, _, zones := m.topBarLayout(120)
+	findZone := func(id string) HitZone {
+		for _, z := range zones {
+			if z.ID == id {
+				return z
+			}
+		}
+		t.Fatalf("missing topbar hit zone %q in %+v", id, zones)
+		return HitZone{}
+	}
+
+	zPicker := findZone("util:picker")
+	updated, _ = m.Update(tea.MouseMsg{X: zPicker.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.palette.Open {
+		t.Fatal("expected clicking Picker trigger to open palette")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	zUsage := findZone("util:usage")
+	updated, _ = m.Update(tea.MouseMsg{X: zUsage.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.usageOpen {
+		t.Fatal("expected clicking Usage trigger to open usage overlay")
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: 5, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.usageOpen {
+		t.Fatal("expected click to dismiss usage overlay")
+	}
+
+	zKeys := findZone("util:keys")
+	updated, _ = m.Update(tea.MouseMsg{X: zKeys.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.shortcutsOpen {
+		t.Fatal("expected clicking Keys trigger to open shortcuts overlay")
+	}
+	sv := m.View()
+	for _, want := range []string{"Pantheon Keyboard Shortcuts", "Global", "Navigation", "Inbox", "Projects", cfgPath} {
+		if !strings.Contains(sv, want) {
+			t.Fatalf("shortcuts overlay missing %q:\n%s", want, sv)
+		}
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// 2. Press F1 and type /keys to open Shortcuts overlay.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	m = updated.(Model)
+	if !m.shortcutsOpen {
+		t.Fatal("expected F1 to open shortcuts overlay")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	m = updated.(Model)
+	if m.shortcutsOpen {
+		t.Fatal("expected second F1 to close shortcuts overlay")
+	}
+	updated, _ = m.submitComposerText("/keys")
+	m = updated.(Model)
+	if !m.shortcutsOpen {
+		t.Fatal("expected /keys command to open shortcuts overlay")
+	}
+	m.shortcutsOpen = false
+
+	// 3. Remap bindings live via /bind, verify persistence to config.toml and dynamic UI hints everywhere.
+	updated, _ = m.submitComposerText("/bind approve y")
+	m = updated.(Model)
+	updated, _ = m.submitComposerText("/bind toggle_tools ctrl+t")
+	m = updated.(Model)
+	updated, _ = m.submitComposerText("/bind palette ctrl+p")
+	m = updated.(Model)
+
+	loaded := config.LoadFromDir(dir)
+	if loaded.KeyBindings.Approve != "y" || loaded.KeyBindings.ToggleOut != "ctrl+t" || loaded.KeyBindings.Palette != "ctrl+p" {
+		t.Fatalf("expected /bind changes persisted to config.toml, got %+v", loaded.KeyBindings)
+	}
+	topRendered := m.renderTopBar(120)
+	if !strings.Contains(topRendered, "Ctrl+P Picker") {
+		t.Fatalf("expected topbar to dynamically show remapped Ctrl+P Picker, got %q", topRendered)
+	}
+	m.shortcutsOpen = true
+	sv = m.View()
+	if !strings.Contains(sv, "[custom]") || !strings.Contains(sv, "Ctrl+P") || !strings.Contains(sv, "Ctrl+T") {
+		t.Fatalf("expected shortcuts overlay to show [custom] and remapped keys, got:\n%s", sv)
+	}
+	m.shortcutsOpen = false
+
+	// 4. Stream mouse click on Code Mode tool block toggles toolsExpanded; click composer focuses composer.
+	m.items = []ChatItem{
+		{
+			Role: "assistant",
+			Text: "Checked cluster.",
+			ToolTraces: []engine.ToolTrace{
+				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"return 42;"}`), Output: "42", DurationMs: 9},
+			},
+		},
+	}
+	m.refreshViewportContent()
+	if len(m.streamToolLines) == 0 {
+		t.Fatal("expected streamToolLines to track Code Mode tool block")
+	}
+	toolClickY := m.bodyTopY() + m.streamToolLines[0].Start - m.viewport.YOffset
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: toolClickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.toolsExpanded {
+		t.Fatal("expected clicking Code Mode tool block in Stream to expand tools")
+	}
+	if !strings.Contains(m.viewport.View(), "Ctrl+T or click to collapse") {
+		t.Fatalf("expected tool block hint to reflect remapped Ctrl+T, got:\n%s", m.viewport.View())
+	}
+	m.composer.Blur()
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: m.bodyTopY() + m.viewport.Height + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.composer.Focused() {
+		t.Fatal("expected clicking composer region to focus composer")
+	}
+
+	// 5. Switch to Inbox by clicking tab, select card 1 by click, then click inline Audit & Inspect pills.
+	zInbox := findZone("tab:inbox")
+	m.inbox.Cards = []brain.Task{
+		{ID: "t1", ProjectID: "p1", Title: "First Card"},
+		{
+			ID: "t2", ProjectID: "p2", Title: "Second Card",
+			Card: &brain.InboxCard{ArtifactID: "art-2", RunID: "run-2", Summary: "Ready to review"},
+		},
+	}
+	m.inbox.PreviewBundles["art-2"] = &ArtifactBundle{Summary: "Bundle 2", Files: map[string]string{"main.go": "package main"}}
+
+	updated, _ = m.Update(tea.MouseMsg{X: zInbox.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.activeTab != TabInbox {
+		t.Fatalf("expected TabInbox after clicking Inbox tab, got %v", m.activeTab)
+	}
+	inboxView := m.View()
+	if !strings.Contains(inboxView, "[y] Approve") {
+		t.Fatalf("expected Inbox inline pill to reflect remapped 'y' approve key, got:\n%s", inboxView)
+	}
+	// Click card 1 (Y = bodyTopY(2) + header(1) + rule(1) + idx(1) = 5)
+	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.inbox.Cursor != 1 {
+		t.Fatalf("expected clicking Inbox card 1 to select cursor=1, got %d", m.inbox.Cursor)
+	}
+
+	// Compute exact X of inline Inspect pill and click it.
+	listW := minInt(38, 120/3)
+	detailX := listW + 2
+	pills := buildInboxActionPills(m.theme, m.keys, m.inbox.Cards[1])
+	px := detailX + 2
+	inspectX := -1
+	for _, p := range pills {
+		if p.ID == "inspect" {
+			inspectX = px + 1
+			break
+		}
+		px += p.Width + 2
+	}
+	if inspectX < 0 {
+		t.Fatal("expected inline Inspect pill for card with artifact")
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: inspectX, Y: 6, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.inbox.Inspecting == nil || m.inbox.InspectArtifact != "art-2" {
+		t.Fatalf("expected clicking inline Inspect pill to open artifact inspector for art-2, got %+v", m.inbox.Inspecting)
+	}
+	m.inbox.Inspecting = nil
+
+	// 6. Switch to Projects by clicking tab, select project 1, then click Run row 1 to inspect its Step Rail.
+	zProj := findZone("tab:projects")
+	m.projects.Projects = []brain.Project{
+		{ID: "p1", Name: "Alpha", Stage: brain.StageShaping, DefaultBranch: "main"},
+		{ID: "p2", Name: "Beta", Stage: brain.StageBuilding, DefaultBranch: "main"},
+	}
+	m.projects.Detail = &ProjectDetail{
+		Project: m.projects.Projects[1],
+		Runs: []brain.Run{
+			{ID: "run-a", ProjectID: "p2", Status: "succeeded", Model: "sub/codex/gpt-6.3-astra"},
+			{ID: "run-b", ProjectID: "p2", Status: "running", Model: "sub/claude/claude-opus-5-5"},
+		},
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: zProj.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.activeTab != TabProjects {
+		t.Fatalf("expected TabProjects after clicking Projects tab, got %v", m.activeTab)
+	}
+	// Click project 1 (Y = 2 + 2 + 1 = 5)
+	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.projects.Cursor != 1 {
+		t.Fatalf("expected clicking project row 1 to select cursor=1, got %d", m.projects.Cursor)
+	}
+	pListW := minInt(36, 120/3)
+	pDetailX := pListW + 2
+	_, runMeta := renderProjectDetail(m.theme, &m.projects, nil, 120-pListW-3, 25)
+	run1Y := 4 + runMeta.runsStartRow + 1
+	updated, _ = m.Update(tea.MouseMsg{X: pDetailX + 4, Y: run1Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.projects.SelectedRunID != "run-b" {
+		t.Fatalf("expected clicking Run row 1 to select run-b, got %q", m.projects.SelectedRunID)
 	}
 }

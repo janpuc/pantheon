@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,17 @@ import (
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
-var version = "v0.1.0"
+var version = "dev"
+
+func resolvedVersion() string {
+	if version != "" && version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 type apiClient struct {
 	baseURL string
@@ -130,11 +141,13 @@ func main() {
 
 	switch sub {
 	case "version", "--version", "-v":
-		fmt.Printf("pantheon %s\n", version)
+		fmt.Printf("pantheon %s\n", resolvedVersion())
 	case "help", "--help", "-h":
 		printHelp()
 	case "init":
 		runInit(cfg, args)
+	case "config":
+		runConfig(cfg, args)
 	case "doctor":
 		runDoctor(cfg, client)
 	case "completion":
@@ -723,6 +736,7 @@ func printHelp() {
 Usage:
   pantheon                          Open interactive TUI (Stream, Inbox, Projects)
   pantheon init                     Interactive XDG config.toml onboarding
+  pantheon config show|set ...      Inspect or update config.toml and [keybindings]
   pantheon doctor                   Verify health, auth, Restate, SubCLIs, quotas, push, TTY
   pantheon in <project> [-p "..."]  Mount project directly in Stream
   pantheon spark [--build] "<idea>" Capture a spark and run background spike

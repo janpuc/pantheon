@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
@@ -37,6 +38,12 @@ type ChatItem struct {
 	Streaming    bool
 }
 
+// LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.
+type LineRange struct {
+	Start int
+	End   int
+}
+
 // SlashCommand describes one inline autocomplete entry in the composer.
 type SlashCommand struct {
 	Cmd  string
@@ -60,6 +67,8 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/attach", Hint: "<local-path> upload and attach a file"},
 	{Cmd: "/download", Hint: "<artifact-id> [dest] download artifact to cwd"},
 	{Cmd: "/usage", Hint: "open multi-window subscription quotas overlay"},
+	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
+	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
 	{Cmd: "/brain", Hint: "<query> hybrid recall from Brain"},
 	{Cmd: "/quit", Hint: "exit Pantheon TUI"},
 }
@@ -83,7 +92,18 @@ func MatchingSlashCommands(input string) []SlashCommand {
 }
 
 // RenderStreamDocument renders the calm, document-like vertical flow of the Stream view.
-func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string) string {
+func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) string {
+	doc, _ := RenderStreamDocumentWithToolZones(theme, items, width, toolsExpanded, spinnerView, liveStats, project, baseURL, kbOpt...)
+	return doc
+}
+
+// RenderStreamDocumentWithToolZones renders the Stream document and returns exact [Start, End) line ranges
+// for every rendered Code Mode tool block so mouse clicks expand or collapse tools cleanly.
+func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
+	kb := config.DefaultKeyMap()
+	if len(kbOpt) > 0 {
+		kb = kbOpt[0].Merge()
+	}
 	docW := maxInt(30, width-2)
 	if len(items) == 0 {
 		scope := "Unified Pantheon Stream"
@@ -95,13 +115,27 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 			theme.AsstLabel.Render(scope),
 			theme.MetaText.Render("Pi-inspired document flow connected live to pantheond."),
 			"",
-			theme.MetaText.Render("  Enter send · Shift+Enter newline · ? side-fork · Ctrl+O tools · Ctrl+K picker"),
-			theme.MetaText.Render("  Alt+1 Stream · Alt+2 Inbox · Alt+3 Projects · /usage quotas · Esc cancel stream"),
-		}, "\n")
+			theme.MetaText.Render(fmt.Sprintf(
+				"  Enter send · Shift+Enter newline · %s side-fork · %s tools · %s picker · %s keys",
+				displayKey(kb.ForkMode), displayKey(kb.ToggleOut), displayKey(kb.Palette), displayKey(kb.Shortcuts),
+			)),
+			theme.MetaText.Render(fmt.Sprintf(
+				"  %s Stream · %s Inbox · %s Projects · %s quotas · /bind <action> <key>",
+				displayKey(kb.ViewStream), displayKey(kb.ViewInbox), displayKey(kb.ViewProjects), displayKey(kb.Usage),
+			)),
+		}, "\n"), nil
 	}
 
 	var blocks []string
-	for _, it := range items {
+	var toolZones []LineRange
+	lineCursor := 0
+	sep := "\n\n" + theme.Rule(minInt(docW, 90)) + "\n\n"
+	sepLines := strings.Count(sep, "\n") // 4 newlines between blocks
+
+	for idx, it := range items {
+		if idx > 0 {
+			lineCursor += sepLines
+		}
 		switch it.Role {
 		case "user":
 			label := "you"
@@ -125,7 +159,9 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 				}
 			}
 			body := theme.UserBar.Width(docW - 2).Render(bodyText)
-			blocks = append(blocks, head+"\n"+body)
+			blk := head + "\n" + body
+			blocks = append(blocks, blk)
+			lineCursor += strings.Count(blk, "\n") + 1
 
 		case "assistant":
 			head := theme.AsstLabel.Render("pantheon")
@@ -149,9 +185,14 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 
 			var parts []string
 			parts = append(parts, head)
+			subLine := lineCursor + strings.Count(head, "\n") + 1
 
 			if len(it.ToolTraces) > 0 {
-				parts = append(parts, renderToolTraces(theme, it.ToolTraces, docW-4, toolsExpanded))
+				tb := renderToolTraces(theme, it.ToolTraces, docW-4, toolsExpanded, kb)
+				tbLines := strings.Count(tb, "\n") + 1
+				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines})
+				parts = append(parts, tb)
+				subLine += tbLines
 			}
 
 			if strings.TrimSpace(it.Text) != "" {
@@ -161,7 +202,7 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, docW-2), baseURL))
 				}
 			} else if it.Streaming {
-				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token..."))
+				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token"))
 			}
 
 			if !it.Streaming {
@@ -169,24 +210,32 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 					parts = append(parts, theme.MetaText.Render(meta))
 				}
 			}
-			blocks = append(blocks, strings.Join(parts, "\n"))
+			blk := strings.Join(parts, "\n")
+			blocks = append(blocks, blk)
+			lineCursor += strings.Count(blk, "\n") + 1
 
 		case "compare":
 			if it.Compare != nil {
-				blocks = append(blocks, renderCompareBlock(theme, it.Compare, docW))
+				blk := renderCompareBlock(theme, it.Compare, docW)
+				blocks = append(blocks, blk)
+				lineCursor += strings.Count(blk, "\n") + 1
 			}
 
 		case "error":
-			blocks = append(blocks, theme.BadgeErr.Render("error")+"\n"+theme.ToolBar.Render(it.Text))
+			blk := theme.BadgeErr.Render("error") + "\n" + theme.ToolBar.Render(it.Text)
+			blocks = append(blocks, blk)
+			lineCursor += strings.Count(blk, "\n") + 1
 
 		default:
-			blocks = append(blocks, theme.MetaText.Render("· "+it.Text))
+			blk := theme.MetaText.Render("· " + it.Text)
+			blocks = append(blocks, blk)
+			lineCursor += strings.Count(blk, "\n") + 1
 		}
 	}
-	return strings.Join(blocks, "\n\n"+theme.Rule(minInt(docW, 90))+"\n\n")
+	return strings.Join(blocks, sep), toolZones
 }
 
-func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool) string {
+func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {
 	rlmCalls := 0
 	var totalMs int64
 	for _, tr := range traces {
@@ -204,9 +253,10 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	if totalMs > 0 {
 		summary += fmt.Sprintf(" · %dms", totalMs)
 	}
-	toggleHint := "Ctrl+O expand"
+	toggleKey := displayKey(kb.Merge().ToggleOut)
+	toggleHint := toggleKey + " or click to expand"
 	if expanded {
-		toggleHint = "Ctrl+O collapse"
+		toggleHint = toggleKey + " or click to collapse"
 	}
 
 	var lines []string

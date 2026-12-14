@@ -205,6 +205,7 @@ export default function App() {
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [selectedProject, setSelectedProject] = useState<ProjectDetail | null>(null);
   const [sparkModalOpen, setSparkModalOpen] = useState(false);
@@ -369,6 +370,7 @@ export default function App() {
       }
       if (e.key === "Escape") {
         setCmdOpen(false);
+        setShortcutsOpen(false);
         setSparkModalOpen(false);
         setSelectedProject(null);
         setDrawerRunsOpen(false);
@@ -379,8 +381,9 @@ export default function App() {
         setArtifactModal(null);
         return;
       }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) {
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || targetEl?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       const now = Date.now();
@@ -405,6 +408,11 @@ export default function App() {
         return;
       }
       if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((open) => !open);
+        return;
+      }
+      if (e.key === "f") {
         e.preventDefault();
         setView("stream");
         setForkMode(true);
@@ -910,6 +918,7 @@ export default function App() {
       { label: "Go to Inbox (1)", group: "Navigation", run: () => setView("inbox") },
       { label: "Go to Stream (2)", group: "Navigation", run: () => setView("stream") },
       { label: "Go to Projects (3)", group: "Navigation", run: () => setView("projects") },
+      { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setShortcutsOpen(true) },
       { label: "Capture New Spark (n)", group: "Actions", run: () => setSparkModalOpen(true) },
       { label: "Compare Two Models Side by Side", group: "Actions", run: () => setCompareOpen(true) },
       { label: "Open Brain Inspector", group: "Actions", run: () => setBrainDrawerOpen(true) },
@@ -1019,6 +1028,13 @@ export default function App() {
               className="px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
             >
               <Command className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard Shortcuts (?)"
+              className="px-2 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] text-xs font-mono transition cursor-pointer"
+            >
+              ?
             </button>
           </div>
 
@@ -1907,6 +1923,81 @@ export default function App() {
                   <span className="text-[10px] font-mono text-zinc-400">{act.group}</span>
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Keyboard Shortcuts Overlay (Bottom Sheet on mobile, centered modal on desktop) */}
+      {shortcutsOpen && (
+        <div
+          onClick={() => setShortcutsOpen(false)}
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[85dvh] md:max-w-lg border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="md:hidden flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
+            <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between">
+              <h3 className="text-sm font-semibold tracking-tight">Keyboard Shortcuts</h3>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                className="p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {[
+                {
+                  category: "Navigation",
+                  items: [
+                    { key: "1 / g i", desc: "Switch to Inbox" },
+                    { key: "2 / g s", desc: "Switch to Stream" },
+                    { key: "3 / g p", desc: "Switch to Projects" },
+                  ],
+                },
+                {
+                  category: "Global & Overlays",
+                  items: [
+                    { key: "Cmd / Ctrl + K", desc: "Open Command & Model Picker" },
+                    { key: "?", desc: "Toggle Keyboard Shortcuts" },
+                    { key: "n", desc: "Capture New Spark" },
+                    { key: "Esc", desc: "Close active modal or sheet" },
+                  ],
+                },
+                {
+                  category: "Stream & Inbox",
+                  items: [
+                    { key: "/", desc: "Focus Stream composer" },
+                    { key: "f", desc: "Start disposable ? side-fork in Stream" },
+                    { key: "j / k", desc: "Move selection in Inbox" },
+                  ],
+                },
+              ].map((sec) => (
+                <div key={sec.category} className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[var(--cr-muted)]">{sec.category}</div>
+                  <div className="divide-y divide-[var(--cr-border)] border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                    {sec.items.map((item) => (
+                      <div key={item.key} className="flex items-center justify-between px-3 py-2 gap-3">
+                        <span className="text-[var(--cr-text)]">{item.desc}</span>
+                        <kbd className="font-mono text-[11px] px-1.5 py-0.5 border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[#0891b2] dark:text-[#22d3ee] shrink-0">
+                          {item.key}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <p className="text-[11px] text-[var(--cr-muted)]">
+                Terminal TUI bindings are customizable under <span className="font-mono">[keybindings]</span> in{" "}
+                <span className="font-mono">~/.config/pantheon/config.toml</span> or live via{" "}
+                <span className="font-mono">/bind &lt;action&gt; &lt;key&gt;</span>.
+              </p>
             </div>
           </div>
         </div>

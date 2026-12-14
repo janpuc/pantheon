@@ -7,23 +7,33 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
 // ProjectsState tracks selected project, detail packet, runs, Step Rail, and Brain claims.
 type ProjectsState struct {
-	Projects   []brain.Project
-	Cursor     int
-	Detail     *ProjectDetail
-	StepRail   []brain.RunStep
-	Claims     []brain.Claim
-	StatusNote string
+	Projects      []brain.Project
+	Cursor        int
+	SelectedRunID string
+	Detail        *ProjectDetail
+	StepRail      []brain.RunStep
+	Claims        []brain.Claim
+	StatusNote    string
 }
 
-// RenderProjectsView renders the Projects, live Runs, and Brain Context Packet view.
-func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, height int) string {
+// RenderProjectsView renders the Projects, live Runs, and Brain Context Packet view with dynamic key hints.
+func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, height int, kbOpt ...config.KeyMap) string {
+	kb := config.DefaultKeyMap()
+	if len(kbOpt) > 0 {
+		kb = kbOpt[0].Merge()
+	}
+
 	var lines []string
 	head := theme.AsstLabel.Render(fmt.Sprintf("Projects and Brain (%d)", len(st.Projects)))
-	keys := theme.MetaText.Render("j/k select · Enter mount /in project · c cancel active run · r reload")
+	keys := theme.MetaText.Render(fmt.Sprintf(
+		"j/k select · Enter mount /in project · %s cancel active run · r reload",
+		displayKey(kb.CancelRun),
+	))
 	lines = append(lines, head+"   "+keys)
 	if st.StatusNote != "" {
 		lines = append(lines, theme.BadgeInfo.Render(st.StatusNote))
@@ -45,12 +55,13 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 		leftW := minInt(36, width/3)
 		rightW := width - leftW - 3
 		left := renderProjectList(theme, st, leftW)
-		right := renderProjectDetail(theme, st, recentRuns, rightW, height-5)
+		right, _ := renderProjectDetail(theme, st, recentRuns, rightW, height-5)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
 		lines = append(lines, renderProjectList(theme, st, width-2))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		lines = append(lines, renderProjectDetail(theme, st, recentRuns, width-2, maxInt(10, height/2)))
+		right, _ := renderProjectDetail(theme, st, recentRuns, width-2, maxInt(10, height/2))
+		lines = append(lines, right)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -73,7 +84,24 @@ func renderProjectList(theme Theme, st *ProjectsState, width int) string {
 	return strings.Join(rows, "\n")
 }
 
-func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, maxLines int) string {
+type projectRunMeta struct {
+	runsStartRow int
+	visibleRuns  []brain.Run
+}
+
+func projectDetailRuns(st *ProjectsState, recentRuns []brain.Run) []brain.Run {
+	if len(st.Projects) == 0 {
+		return recentRuns
+	}
+	idx := minInt(maxInt(0, st.Cursor), len(st.Projects)-1)
+	proj := st.Projects[idx]
+	if st.Detail != nil && st.Detail.Project.ID == proj.ID && len(st.Detail.Runs) > 0 {
+		return st.Detail.Runs
+	}
+	return recentRuns
+}
+
+func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, maxLines int) (string, projectRunMeta) {
 	proj := st.Projects[st.Cursor]
 	var parts []string
 	parts = append(parts, theme.AsstLabel.Render(proj.Name)+"  "+theme.BadgeInfo.Render(string(proj.Stage)))
@@ -96,15 +124,14 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 	}
 
 	// Show runs for this project (falling back to global recent runs).
-	runs := recentRuns
-	if st.Detail != nil && st.Detail.Project.ID == proj.ID && len(st.Detail.Runs) > 0 {
-		runs = st.Detail.Runs
-	}
-	parts = append(parts, "", theme.ToolHeader.Render("Runs"))
+	runs := projectDetailRuns(st, recentRuns)
+	parts = append(parts, "", theme.ToolHeader.Render("Runs (click row to inspect Step Rail)"))
+	meta := projectRunMeta{runsStartRow: len(parts)}
 	if len(runs) == 0 {
 		parts = append(parts, theme.MetaText.Render("  no runs recorded"))
 	} else {
 		limit := minInt(4, len(runs))
+		meta.visibleRuns = runs[:limit]
 		for _, r := range runs[:limit] {
 			badge := theme.MetaText.Render(r.Status)
 			switch r.Status {
@@ -120,13 +147,25 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 			if roleTag == "" {
 				roleTag = "code"
 			}
-			parts = append(parts, fmt.Sprintf("  %s  %s · %s · %s · steps=%d", badge, truncateStr(r.ID, 12), roleTag, truncateStr(shortName(r.Model), 20), r.Steps))
+			prefix := "  "
+			if st.SelectedRunID != "" && r.ID == st.SelectedRunID {
+				prefix = "▸ "
+			}
+			rowLine := fmt.Sprintf("%s%s  %s · %s · %s · steps=%d", prefix, badge, truncateStr(r.ID, 12), roleTag, truncateStr(shortName(r.Model), 20), r.Steps)
+			if st.SelectedRunID != "" && r.ID == st.SelectedRunID {
+				rowLine = theme.SelectedRow.Render(rowLine)
+			}
+			parts = append(parts, rowLine)
 		}
 	}
 
-	// Vertical Step Rail for latest/active run
+	// Vertical Step Rail for selected or latest run
 	if len(st.StepRail) > 0 {
-		parts = append(parts, "", theme.ToolHeader.Render("Step Rail (latest run)"))
+		railTitle := "Step Rail (latest run)"
+		if st.SelectedRunID != "" {
+			railTitle = fmt.Sprintf("Step Rail (%s)", truncateStr(st.SelectedRunID, 12))
+		}
+		parts = append(parts, "", theme.ToolHeader.Render(railTitle))
 		for _, step := range st.StepRail[:minInt(6, len(st.StepRail))] {
 			dot := "●"
 			dotStyle := theme.BadgeInfo
@@ -137,11 +176,11 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 				dot = "✗"
 				dotStyle = theme.BadgeErr
 			}
-			meta := fmt.Sprintf("%s · %dms", step.Phase, step.ElapsedMs)
+			metaTxt := fmt.Sprintf("%s · %dms", step.Phase, step.ElapsedMs)
 			if step.Model != "" {
-				meta += " · " + shortName(step.Model)
+				metaTxt += " · " + shortName(step.Model)
 			}
-			parts = append(parts, fmt.Sprintf("  %s %-16s %s", dotStyle.Render(dot), truncateStr(step.StepName, 16), theme.MetaText.Render(meta)))
+			parts = append(parts, fmt.Sprintf("  %s %-16s %s", dotStyle.Render(dot), truncateStr(step.StepName, 16), theme.MetaText.Render(metaTxt)))
 		}
 	}
 
@@ -174,5 +213,5 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 			out = strings.Join(ls, "\n")
 		}
 	}
-	return theme.ToolBar.Width(width).Render(out)
+	return theme.ToolBar.Width(width).Render(out), meta
 }

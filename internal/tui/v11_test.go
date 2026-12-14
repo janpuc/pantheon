@@ -39,8 +39,8 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 		t.Fatalf("expected ctrl+_ (Ctrl+/) to open shortcuts overlay")
 	}
 	view := m.View()
-	if !strings.Contains(view, "Pantheon Keyboard Shortcuts") || !strings.Contains(view, "ctrl+p") {
-		t.Fatalf("expected shortcuts overlay to include remapped ctrl+p, got:\n%s", view)
+	if !strings.Contains(view, "Pantheon Keyboard Shortcuts") || !strings.Contains(view, "Ctrl+P") {
+		t.Fatalf("expected shortcuts overlay to include remapped Ctrl+P, got:\n%s", view)
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
@@ -58,9 +58,9 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 	if m.activeTab != TabInbox {
 		t.Fatalf("expected topbar click at X=16 to switch to TabInbox, got %v", m.activeTab)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 6, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)
 	if m.inbox.Cursor != 1 {
-		t.Fatalf("expected Inbox row click at Y=6 to select cursor=1, got %d", m.inbox.Cursor)
+		t.Fatalf("expected Inbox row click at Y=5 to select cursor=1, got %d", m.inbox.Cursor)
 	}
 }

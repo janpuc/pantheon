@@ -9,36 +9,12 @@ import (
 	"strings"
 )
 
-// KeyBindings allows users to remap primary Pantheon TUI shortcuts via [keybindings] in config.toml.
-type KeyBindings struct {
-	Palette   string `json:"palette"`
-	Usage     string `json:"usage"`
-	Shortcuts string `json:"shortcuts"`
-	NextTab   string `json:"next_tab"`
-	PrevTab   string `json:"prev_tab"`
-	ToggleOut string `json:"toggle_tools"`
-	ForkMode  string `json:"fork_mode"`
-}
-
-// DefaultKeyBindings returns the standard Pi-inspired Pantheon TUI bindings.
-func DefaultKeyBindings() KeyBindings {
-	return KeyBindings{
-		Palette:   "ctrl+k",
-		Usage:     "ctrl+u",
-		Shortcuts: "ctrl+_", // Ctrl+/ reports as ctrl+_ in most terminals
-		NextTab:   "tab",
-		PrevTab:   "shift+tab",
-		ToggleOut: "ctrl+o",
-		ForkMode:  "alt+f",
-	}
-}
-
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
 type Config struct {
-	ServerURL   string      `json:"server_url"`
-	Token       string      `json:"token"`
-	Theme       string      `json:"theme"` // dark | light
-	KeyBindings KeyBindings `json:"keybindings"`
+	ServerURL   string `json:"server_url"`
+	Token       string `json:"token"`
+	Theme       string `json:"theme"` // dark | light
+	KeyBindings KeyMap `json:"keybindings"`
 }
 
 // ConfigDir resolves $XDG_CONFIG_HOME/pantheon or ~/.config/pantheon.
@@ -64,7 +40,7 @@ func Load() Config {
 func LoadFromDir(dir string) Config {
 	cfg := Config{
 		Theme:       "dark",
-		KeyBindings: DefaultKeyBindings(),
+		KeyBindings: DefaultKeyMap(),
 	}
 
 	// 1. Legacy config.json fallback.
@@ -105,6 +81,7 @@ func LoadFromDir(dir string) Config {
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = "http://127.0.0.1:8080"
 	}
+	cfg.KeyBindings = cfg.KeyBindings.Merge()
 	return cfg
 }
 
@@ -113,29 +90,7 @@ func SaveTOML(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	kb := cfg.KeyBindings
-	def := DefaultKeyBindings()
-	if kb.Palette == "" {
-		kb.Palette = def.Palette
-	}
-	if kb.Usage == "" {
-		kb.Usage = def.Usage
-	}
-	if kb.Shortcuts == "" {
-		kb.Shortcuts = def.Shortcuts
-	}
-	if kb.NextTab == "" {
-		kb.NextTab = def.NextTab
-	}
-	if kb.PrevTab == "" {
-		kb.PrevTab = def.PrevTab
-	}
-	if kb.ToggleOut == "" {
-		kb.ToggleOut = def.ToggleOut
-	}
-	if kb.ForkMode == "" {
-		kb.ForkMode = def.ForkMode
-	}
+	kb := cfg.KeyBindings.Merge()
 	theme := cfg.Theme
 	if theme == "" {
 		theme = "dark"
@@ -147,15 +102,56 @@ theme = %q
 
 [keybindings]
 palette = %q
+help = %q
 usage = %q
-shortcuts = %q
-next_tab = %q
-prev_tab = %q
 toggle_tools = %q
 fork_mode = %q
+view_stream = %q
+view_inbox = %q
+view_projects = %q
+next_tab = %q
+prev_tab = %q
+scroll_top = %q
+scroll_bottom = %q
+approve = %q
+iterate = %q
+park = %q
+audit = %q
+cancel_run = %q
 `, strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/"), strings.TrimSpace(cfg.Token), theme,
-		kb.Palette, kb.Usage, kb.Shortcuts, kb.NextTab, kb.PrevTab, kb.ToggleOut, kb.ForkMode)
+		kb.Palette, kb.Shortcuts, kb.Usage, kb.ToggleOut, kb.ForkMode,
+		kb.ViewStream, kb.ViewInbox, kb.ViewProjects, kb.NextTab, kb.PrevTab,
+		kb.ScrollTop, kb.ScrollBottom,
+		kb.Approve, kb.Iterate, kb.Park, kb.Audit, kb.CancelRun)
 	return os.WriteFile(path, []byte(content), 0o600)
+}
+
+// SetField updates a dotted config key (such as "theme" or "keybindings.palette") on Config.
+func (c *Config) SetField(key, value string) error {
+	k := strings.ToLower(strings.TrimSpace(key))
+	v := strings.TrimSpace(value)
+	if strings.HasPrefix(k, "keybindings.") {
+		action := strings.TrimPrefix(k, "keybindings.")
+		return c.KeyBindings.Set(action, v)
+	}
+	switch k {
+	case "server_url", "url":
+		if v == "" {
+			return fmt.Errorf("server_url cannot be empty")
+		}
+		c.ServerURL = strings.TrimRight(v, "/")
+	case "token":
+		c.Token = v
+	case "theme":
+		t := strings.ToLower(v)
+		if t != "dark" && t != "light" {
+			return fmt.Errorf("theme must be dark or light")
+		}
+		c.Theme = t
+	default:
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, or keybindings.<action>)", key)
+	}
+	return nil
 }
 
 func parseTOML(raw string, cfg *Config) {
@@ -199,22 +195,7 @@ func parseTOML(raw string, cfg *Config) {
 			if val == "" {
 				continue
 			}
-			switch key {
-			case "palette":
-				cfg.KeyBindings.Palette = val
-			case "usage":
-				cfg.KeyBindings.Usage = val
-			case "shortcuts":
-				cfg.KeyBindings.Shortcuts = val
-			case "next_tab":
-				cfg.KeyBindings.NextTab = val
-			case "prev_tab":
-				cfg.KeyBindings.PrevTab = val
-			case "toggle_tools":
-				cfg.KeyBindings.ToggleOut = val
-			case "fork_mode":
-				cfg.KeyBindings.ForkMode = val
-			}
+			_ = cfg.KeyBindings.Set(key, val)
 		}
 	}
 }

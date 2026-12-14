@@ -62,7 +62,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (mouse clicks on tabs and rows, remappable `[keybindings]`, `Ctrl+/` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `F1` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
 
 ### With `mise`
 
@@ -103,7 +103,7 @@ pantheon doctor
 pantheon completion fish > ~/.config/fish/completions/pantheon.fish
 ```
 
-User settings and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`):
+User settings and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Remap live inside the TUI with `/bind <action> <key>` or from the CLI with `pantheon config set keybindings.<action> <key>`:
 
 ```toml
 server_url = "https://pantheon.example.com"
@@ -112,10 +112,20 @@ theme = "dark"
 
 [keybindings]
 palette = "ctrl+k"
+help = "f1"
 usage = "ctrl+u"
-shortcuts = "ctrl+_"
 toggle_tools = "ctrl+o"
 fork_mode = "alt+f"
+view_stream = "alt+1"
+view_inbox = "alt+2"
+view_projects = "alt+3"
+approve = "a"
+iterate = "i"
+park = "p"
+audit = "u"
+cancel_run = "c"
+scroll_top = "home"
+scroll_bottom = "end"
 ```
 
 ## Quickstart with Helm
@@ -124,7 +134,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.2.1 \
+  --version 1.3.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -160,6 +170,8 @@ Check live login state and resilient fault-isolated quota probes from the PWA, `
 ```bash
 pantheon                          # Open interactive Cyber-Roman TUI
 pantheon init                     # Interactive XDG config.toml setup
+pantheon config show              # Inspect config.toml and [keybindings]
+pantheon config set keybindings.palette ctrl+p # Remap a TUI shortcut
 pantheon doctor                   # Verify health, auth, Restate, SubCLIs, quotas, push, TTY
 pantheon status                   # Show server health, voice, quotas, and spend savings
 pantheon policy                   # Inspect 5-role model policy

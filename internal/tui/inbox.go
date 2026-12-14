@@ -7,29 +7,76 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
 // InboxState tracks triage cursor and optional full artifact inspector overlay.
 type InboxState struct {
-	Cards            []brain.Task
-	Cursor           int
-	PreviewBundles   map[string]*ArtifactBundle
-	Inspecting       *ArtifactBundle
-	InspectArtifact  string
-	InspectTab       int
-	InspectScroll    int
-	StatusNote       string
+	Cards           []brain.Task
+	Cursor          int
+	PreviewBundles  map[string]*ArtifactBundle
+	Inspecting      *ArtifactBundle
+	InspectArtifact string
+	InspectTab      int
+	InspectScroll   int
+	StatusNote      string
 }
 
-// RenderInboxView renders the Unblock Queue with j/k card triage, sensor pills, and colorized Git diff preview.
-func RenderInboxView(theme Theme, st *InboxState, width, height int) string {
+type inboxActionPill struct {
+	ID       string // approve | iterate | park | audit | preview | inspect
+	Label    string
+	Rendered string
+	Width    int
+}
+
+func buildInboxActionPills(theme Theme, kb config.KeyMap, card brain.Task) []inboxActionPill {
+	k := kb.Merge()
+	makePill := func(id, label string, style lipgloss.Style) inboxActionPill {
+		r := style.Render(label)
+		return inboxActionPill{ID: id, Label: label, Rendered: r, Width: lipgloss.Width(r)}
+	}
+	pills := []inboxActionPill{
+		makePill("approve", fmt.Sprintf("[%s] Approve", displayKey(k.Approve)), theme.BadgeOK),
+		makePill("iterate", fmt.Sprintf("[%s] Iterate", displayKey(k.Iterate)), theme.BadgeInfo),
+		makePill("park", fmt.Sprintf("[%s] Park", displayKey(k.Park)), theme.BadgeWarn),
+		makePill("audit", fmt.Sprintf("[%s] Audit", displayKey(k.Audit)), theme.BadgeSub),
+	}
+	hasArtifact := card.Card != nil && card.Card.ArtifactID != ""
+	hasRun := card.Card != nil && card.Card.RunID != ""
+	if hasRun || hasArtifact {
+		pills = append(pills, makePill("preview", "[Preview]", theme.MetaText))
+	}
+	if hasArtifact {
+		pills = append(pills, makePill("inspect", "[Enter] Inspect", theme.AsstLabel))
+	}
+	return pills
+}
+
+func renderInboxActionBar(theme Theme, kb config.KeyMap, card brain.Task) string {
+	pills := buildInboxActionPills(theme, kb, card)
+	parts := make([]string, 0, len(pills))
+	for _, p := range pills {
+		parts = append(parts, p.Rendered)
+	}
+	return strings.Join(parts, "  ")
+}
+
+// RenderInboxView renders the Unblock Queue with card triage, dynamic key hints, clickable action pills, and diff preview.
+func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...config.KeyMap) string {
+	kb := config.DefaultKeyMap()
+	if len(kbOpt) > 0 {
+		kb = kbOpt[0].Merge()
+	}
 	if st.Inspecting != nil {
 		return renderArtifactInspector(theme, st, width, height)
 	}
 
 	var lines []string
 	head := theme.AsstLabel.Render(fmt.Sprintf("Unblock Queue (%d)", len(st.Cards)))
-	keys := theme.MetaText.Render("j/k select · a approve · i iterate · p park · u audit · Enter inspect · r reload")
+	keys := theme.MetaText.Render(fmt.Sprintf(
+		"j/k select · %s approve · %s iterate · %s park · %s audit · Enter inspect · r reload",
+		displayKey(kb.Approve), displayKey(kb.Iterate), displayKey(kb.Park), displayKey(kb.Audit),
+	))
 	lines = append(lines, head+"   "+keys)
 	if st.StatusNote != "" {
 		lines = append(lines, theme.BadgeInfo.Render(st.StatusNote))
@@ -39,7 +86,7 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int) string {
 	if len(st.Cards) == 0 {
 		lines = append(lines, "")
 		lines = append(lines, theme.BadgeOK.Render("Inbox zero"))
-		lines = append(lines, theme.MetaText.Render("No blocked decisions. Press Alt+1 to return to Stream."))
+		lines = append(lines, theme.MetaText.Render(fmt.Sprintf("No blocked decisions. Press %s to return to Stream.", displayKey(kb.ViewStream))))
 		return strings.Join(lines, "\n")
 	}
 
@@ -54,12 +101,12 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int) string {
 		listW := minInt(38, width/3)
 		detailW := width - listW - 3
 		left := renderInboxList(theme, st, listW)
-		right := renderInboxCardDetail(theme, st, st.Cards[st.Cursor], detailW, height-5)
+		right := renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], detailW, height-5)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
 		lines = append(lines, renderInboxList(theme, st, width-2))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		lines = append(lines, renderInboxCardDetail(theme, st, st.Cards[st.Cursor], width-2, maxInt(10, height/2)))
+		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(10, height/2)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -81,10 +128,14 @@ func renderInboxList(theme Theme, st *InboxState, width int) string {
 	return strings.Join(rows, "\n")
 }
 
-func renderInboxCardDetail(theme Theme, st *InboxState, card brain.Task, width, maxLines int) string {
+func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card brain.Task, width, maxLines int) string {
 	var parts []string
+	// Row 0: title
 	parts = append(parts, theme.AsstLabel.Render(card.Title)+"  "+theme.BadgeInfo.Render(card.ProjectID))
+	// Row 1: metadata
 	parts = append(parts, theme.MetaText.Render(fmt.Sprintf("%s · %s · %s", card.Kind, card.ID, card.CreatedAt.Format("15:04"))))
+	// Row 2: clickable inline action pills (deterministic fixed row offset = 2 inside detail pane)
+	parts = append(parts, renderInboxActionBar(theme, kb, card))
 
 	if card.Card != nil {
 		if card.Card.Summary != "" {
@@ -144,20 +195,19 @@ func renderInboxCardDetail(theme Theme, st *InboxState, card brain.Task, width, 
 	if maxLines > 4 {
 		ls := strings.Split(out, "\n")
 		if len(ls) > maxLines {
-			ls = append(ls[:maxLines-1], theme.MetaText.Render("... press Enter to inspect full artifact"))
+			ls = append(ls[:maxLines-1], theme.MetaText.Render("press Enter or click Inspect for full artifact"))
 			out = strings.Join(ls, "\n")
 		}
 	}
 	return theme.ToolBar.Width(width).Render(out)
 }
 
-func renderArtifactInspector(theme Theme, st *InboxState, width, height int) string {
-	b := st.Inspecting
+func inspectorTabs(b *ArtifactBundle) ([]string, []string) {
 	var tabs []string
 	var contents []string
 	if b.DiffPatch != "" {
 		tabs = append(tabs, "git diff")
-		contents = append(contents, colorizeDiff(theme, b.DiffPatch, 200))
+		contents = append(contents, b.DiffPatch)
 	}
 	var fnames []string
 	for k := range b.Files {
@@ -170,19 +220,36 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 	}
 	if len(b.Sensors) > 0 {
 		tabs = append(tabs, "sensors")
-		var sl []string
-		for _, s := range b.Sensors {
-			mark := theme.BadgeOK.Render("PASS")
-			if !s.Passed {
-				mark = theme.BadgeErr.Render("FAIL")
-			}
-			sl = append(sl, fmt.Sprintf("%s  %s (exit %d, %dms)\n%s", mark, s.Name, s.ExitCode, s.DurationMs, s.Output))
-		}
-		contents = append(contents, strings.Join(sl, "\n\n"))
+		contents = append(contents, "__sensors__")
 	}
 	if len(tabs) == 0 {
 		tabs = []string{"summary"}
 		contents = []string{b.Summary}
+	}
+	return tabs, contents
+}
+
+func renderArtifactInspector(theme Theme, st *InboxState, width, height int) string {
+	b := st.Inspecting
+	tabs, rawContents := inspectorTabs(b)
+	contents := make([]string, len(rawContents))
+	for i, c := range rawContents {
+		switch {
+		case tabs[i] == "git diff":
+			contents[i] = colorizeDiff(theme, c, 200)
+		case c == "__sensors__":
+			var sl []string
+			for _, s := range b.Sensors {
+				mark := theme.BadgeOK.Render("PASS")
+				if !s.Passed {
+					mark = theme.BadgeErr.Render("FAIL")
+				}
+				sl = append(sl, fmt.Sprintf("%s  %s (exit %d, %dms)\n%s", mark, s.Name, s.ExitCode, s.DurationMs, s.Output))
+			}
+			contents[i] = strings.Join(sl, "\n\n")
+		default:
+			contents[i] = c
+		}
 	}
 	if st.InspectTab >= len(tabs) {
 		st.InspectTab = 0
@@ -212,7 +279,7 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 	visible := strings.Join(bodyLines[st.InspectScroll:end], "\n")
 
 	lines := []string{
-		theme.AsstLabel.Render("Artifact Inspector: "+st.InspectArtifact) + "  " + theme.MetaText.Render("h/l or Tab switch file · j/k scroll · Esc back"),
+		theme.AsstLabel.Render("Artifact Inspector: "+st.InspectArtifact) + "  " + theme.MetaText.Render("h/l or click tab · j/k or wheel scroll · Esc back"),
 		strings.Join(tabBar, " "),
 		theme.Rule(maxInt(20, width-2)),
 		visible,
@@ -223,7 +290,7 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 func colorizeDiff(theme Theme, patch string, maxLines int) string {
 	rawLines := strings.Split(strings.TrimSpace(patch), "\n")
 	if maxLines > 0 && len(rawLines) > maxLines {
-		rawLines = append(rawLines[:maxLines], fmt.Sprintf("... (%d more diff lines)", len(rawLines)-maxLines))
+		rawLines = append(rawLines[:maxLines], fmt.Sprintf("(%d more diff lines)", len(rawLines)-maxLines))
 	}
 	out := make([]string, 0, len(rawLines))
 	for _, l := range rawLines {

@@ -71,7 +71,7 @@ func runInit(cur config.Config, args []string) {
 }
 
 func runDoctor(cfg config.Config, client *apiClient) {
-	fmt.Printf("Pantheon Doctor (%s)\n", version)
+	fmt.Printf("Pantheon Doctor (%s)\n", resolvedVersion())
 	fmt.Printf("  Config:      %s (url=%s, token=%v)\n", config.DefaultTOMLPath(), cfg.ServerURL, cfg.Token != "")
 
 	okAll := true
@@ -138,7 +138,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	if oscEnv == "" {
 		oscEnv = "auto"
 	}
-	check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s shortcuts=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
+	check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
 
 	_ = tui.DefaultTheme()
 	if !okAll {
@@ -276,11 +276,54 @@ func runRace(client *apiClient, args []string) {
 	fmt.Printf("Race Winner: %s (run %s, A=%dms B=%dms, card %s)\n", out.WinnerModel, out.WinnerRunID, out.DurationMsA, out.DurationMsB, out.CardID)
 }
 
+func runConfig(cur config.Config, args []string) {
+	path := config.DefaultTOMLPath()
+	if len(args) == 0 || strings.EqualFold(args[0], "show") {
+		fmt.Printf("Config file: %s\n", path)
+		fmt.Printf("server_url = %s\n", cur.ServerURL)
+		fmt.Printf("token      = %v\n", cur.Token != "")
+		fmt.Printf("theme      = %s\n\n", cur.Theme)
+		fmt.Println("[keybindings]")
+		for _, spec := range cur.KeyBindings.AllActions() {
+			mark := ""
+			if spec.Customized {
+				mark = " [custom]"
+			}
+			fmt.Printf("  %-14s = %-16s (%s)%s\n", spec.Action, spec.Key, config.FormatKeyDisplay(spec.Key), mark)
+		}
+		return
+	}
+	switch strings.ToLower(args[0]) {
+	case "set":
+		if len(args) < 3 {
+			fatal(fmt.Errorf("usage: pantheon config set <key|keybindings.action> <value>"))
+		}
+		// Reload from disk without env overrides where possible so token/url stay clean.
+		cfg := cur
+		if err := cfg.SetField(args[1], args[2]); err != nil {
+			fatal(err)
+		}
+		if err := config.SaveTOML(path, cfg); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Updated %s = %s in %s\n", args[1], args[2], path)
+	case "reset-keybindings":
+		cfg := cur
+		cfg.KeyBindings = config.DefaultKeyMap()
+		if err := config.SaveTOML(path, cfg); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Reset all [keybindings] to defaults in %s\n", path)
+	default:
+		fatal(fmt.Errorf("usage: pantheon config [show | set <key> <value> | reset-keybindings]"))
+	}
+}
+
 func printCompletion(args []string) {
 	if len(args) < 1 {
 		fatal(fmt.Errorf("usage: pantheon completion <bash|zsh|fish>"))
 	}
-	cmds := "init doctor status tanks subs policy scoreboard inbox decide audit ship spark run steps steer cancel race wake harvest project in fork compare push pull recall completion version help"
+	cmds := "init config doctor status tanks subs policy scoreboard inbox decide audit ship spark run steps steer cancel race wake harvest project in fork compare push pull recall completion version help"
 	switch strings.ToLower(args[0]) {
 	case "bash":
 		fmt.Printf(`_pantheon_completions() {

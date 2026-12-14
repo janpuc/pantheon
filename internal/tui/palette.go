@@ -5,18 +5,19 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
-// PaletteItem is one selectable entry in the Ctrl+K fuzzy Command & Model Picker.
+// PaletteItem is one selectable entry in the fuzzy Command & Model Picker.
 type PaletteItem struct {
 	Group   string // Model | View | Action
 	Label   string
 	Detail  string
-	Kind    string // select_model | view | refresh_quotas | usage | fork | toggle_tools | quit
+	Kind    string // select_model | view | refresh_quotas | usage | shortcuts | fork | toggle_tools | quit
 	Payload string
 }
 
-// PaletteState holds interactive filter and cursor state for Ctrl+K.
+// PaletteState holds interactive filter and cursor state for the Command Picker.
 type PaletteState struct {
 	Open   bool
 	Query  string
@@ -24,16 +25,22 @@ type PaletteState struct {
 	Items  []PaletteItem
 }
 
-// BuildPaletteItems constructs the searchable list of models (with tier, quota, and rolling speed) and actions.
-func BuildPaletteItems(status *StatusPayload) []PaletteItem {
+// BuildPaletteItems constructs the searchable list of models (with tier, quota, and rolling speed) and actions,
+// rendering all shortcut hints dynamically from the active KeyMap.
+func BuildPaletteItems(status *StatusPayload, kb ...config.KeyMap) []PaletteItem {
+	keys := config.DefaultKeyMap()
+	if len(kb) > 0 {
+		keys = kb[0].Merge()
+	}
 	items := []PaletteItem{
-		{Group: "View", Label: "Stream", Detail: "Alt+1", Kind: "view", Payload: "stream"},
-		{Group: "View", Label: "Inbox", Detail: "Alt+2", Kind: "view", Payload: "inbox"},
-		{Group: "View", Label: "Projects and Brain", Detail: "Alt+3", Kind: "view", Payload: "projects"},
-		{Group: "Action", Label: "Open /usage Quotas", Detail: "multi-window bars", Kind: "usage"},
+		{Group: "View", Label: "Stream", Detail: displayKey(keys.ViewStream), Kind: "view", Payload: "stream"},
+		{Group: "View", Label: "Inbox", Detail: displayKey(keys.ViewInbox), Kind: "view", Payload: "inbox"},
+		{Group: "View", Label: "Projects and Brain", Detail: displayKey(keys.ViewProjects), Kind: "view", Payload: "projects"},
+		{Group: "Action", Label: "Keyboard Shortcuts", Detail: displayKey(keys.Shortcuts), Kind: "shortcuts"},
+		{Group: "Action", Label: "Open /usage Quotas", Detail: displayKey(keys.Usage), Kind: "usage"},
 		{Group: "Action", Label: "Refresh Live Quotas", Detail: "POST /api/v1/tanks/refresh", Kind: "refresh_quotas"},
-		{Group: "Action", Label: "Toggle Tool Block Details", Detail: "Ctrl+O", Kind: "toggle_tools"},
-		{Group: "Action", Label: "Toggle ? Side-Fork", Detail: "1-turn disposable", Kind: "fork"},
+		{Group: "Action", Label: "Toggle Tool Block Details", Detail: displayKey(keys.ToggleOut), Kind: "toggle_tools"},
+		{Group: "Action", Label: "Toggle ? Side-Fork", Detail: displayKey(keys.ForkMode), Kind: "fork"},
 	}
 	if status != nil {
 		seen := make(map[string]bool)
@@ -89,31 +96,45 @@ func (p *PaletteState) Filtered() []PaletteItem {
 	return out
 }
 
-// RenderPalette draws the Ctrl+K fuzzy Command & Model Picker overlay.
-func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
-	boxW := minInt(width-4, 92)
+// paletteLayout computes deterministic geometry for RenderPalette and mouse click hit-testing.
+func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, startY, startIdx, endIdx int) {
+	boxW = minInt(width-4, 92)
 	if boxW < 40 {
 		boxW = maxInt(width-2, 34)
 	}
-	innerW := boxW - 6
-
-	var lines []string
-	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter select · Esc close"))
-	lines = append(lines, theme.BadgeInfo.Render("> ")+p.Query+"█")
-	lines = append(lines, theme.Rule(innerW))
-
 	filtered := p.Filtered()
 	if p.Cursor >= len(filtered) {
 		p.Cursor = maxInt(0, len(filtered)-1)
 	}
-
 	maxRows := minInt(14, maxInt(4, height-12))
-	start := 0
+	startIdx = 0
 	if p.Cursor >= maxRows {
-		start = p.Cursor - maxRows + 1
+		startIdx = p.Cursor - maxRows + 1
 	}
-	end := minInt(len(filtered), start+maxRows)
+	endIdx = minInt(len(filtered), startIdx+maxRows)
+	rowCount := endIdx - startIdx
+	if rowCount == 0 {
+		rowCount = 1
+	}
+	// Content lines: header(1) + input(1) + rule(1) + rows(rowCount).
+	// OverlayFrame adds border(2) + top/bottom padding(2) = 4 vertical rows.
+	boxH = 3 + rowCount + 4
+	startX = maxInt(0, (width-boxW)/2)
+	startY = maxInt(0, (height-boxH)/2)
+	return boxW, boxH, startX, startY, startIdx, endIdx
+}
 
+// RenderPalette draws the fuzzy Command & Model Picker overlay.
+func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
+	boxW, _, _, _, start, end := paletteLayout(p, width, height)
+	innerW := boxW - 6
+
+	var lines []string
+	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter or click select · Esc close"))
+	lines = append(lines, theme.BadgeInfo.Render("> ")+p.Query+"█")
+	lines = append(lines, theme.Rule(innerW))
+
+	filtered := p.Filtered()
 	if len(filtered) == 0 {
 		lines = append(lines, theme.MetaText.Render("No matching commands or models."))
 	} else {

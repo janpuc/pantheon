@@ -6,152 +6,451 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 )
 
-// handleMouseMsg supports direct left-clicks on topbar tabs, Inbox rows, and Projects rows,
-// plus mouse wheel scrolling inside Stream.
+// HitZone represents a deterministic clickable rectangle [X1, X2) x [Y1, Y2).
+type HitZone struct {
+	ID string
+	X1 int
+	Y1 int
+	X2 int
+	Y2 int
+}
+
+// Contains reports whether (x, y) falls inside the HitZone.
+func (z HitZone) Contains(x, y int) bool {
+	return x >= z.X1 && x < z.X2 && y >= z.Y1 && y < z.Y2
+}
+
+type topBarTrigger struct {
+	ID    string // util:picker | util:usage | util:keys
+	Label string
+}
+
+func (m Model) topBarLayout(width int) (left string, right string, zones []HitZone) {
+	if width <= 0 {
+		width = 80
+	}
+	inboxN := len(m.inbox.Cards)
+	if m.status != nil && m.status.InboxOpenCount > inboxN {
+		inboxN = m.status.InboxOpenCount
+	}
+	tabs := []struct {
+		id    string
+		tab   ViewTab
+		label string
+	}{
+		{"tab:stream", TabStream, "1 Stream"},
+		{"tab:inbox", TabInbox, fmt.Sprintf("2 Inbox (%d)", inboxN)},
+		{"tab:projects", TabProjects, "3 Projects & Brain"},
+	}
+
+	var pills []string
+	cursorX := 0
+	for i, tb := range tabs {
+		var rendered string
+		if m.activeTab == tb.tab {
+			rendered = m.theme.TabActive.Render(tb.label)
+		} else {
+			rendered = m.theme.TabInactive.Render(tb.label)
+		}
+		w := lipgloss.Width(rendered)
+		zones = append(zones, HitZone{ID: tb.id, X1: cursorX, Y1: 0, X2: cursorX + w, Y2: 1})
+		pills = append(pills, rendered)
+		cursorX += w
+		if i < len(tabs)-1 {
+			cursorX++ // single space separator
+		}
+	}
+	left = strings.Join(pills, " ")
+
+	kb := m.keys.Merge()
+	compact := width < 96
+	var triggers []topBarTrigger
+	if compact {
+		triggers = []topBarTrigger{
+			{ID: "util:picker", Label: "Picker"},
+			{ID: "util:usage", Label: "Usage"},
+			{ID: "util:keys", Label: "Keys"},
+		}
+	} else {
+		triggers = []topBarTrigger{
+			{ID: "util:picker", Label: displayKey(kb.Palette) + " Picker"},
+			{ID: "util:usage", Label: displayKey(kb.Usage) + " Usage"},
+			{ID: "util:keys", Label: displayKey(kb.Shortcuts) + " Keys"},
+		}
+	}
+
+	var rParts []string
+	var rWidths []int
+	sep := m.theme.Divider.Render(" · ")
+	sepW := lipgloss.Width(sep)
+	for _, tr := range triggers {
+		r := m.theme.MetaText.Render(tr.Label)
+		rParts = append(rParts, r)
+		rWidths = append(rWidths, lipgloss.Width(r))
+	}
+	rightTriggers := strings.Join(rParts, sep)
+	prefixNotice := ""
+	if m.notice != "" {
+		noticeMax := maxInt(10, width-lipgloss.Width(left)-lipgloss.Width(rightTriggers)-6)
+		if noticeMax >= 12 {
+			prefixNotice = m.theme.BadgeInfo.Render(truncateStr(m.notice, noticeMax)) + "  "
+		}
+	}
+	right = prefixNotice + rightTriggers
+	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
+	rightStartX := lipgloss.Width(left) + pad + lipgloss.Width(prefixNotice)
+
+	rx := rightStartX
+	for i, tr := range triggers {
+		zones = append(zones, HitZone{ID: tr.ID, X1: rx, Y1: 0, X2: rx + rWidths[i], Y2: 1})
+		rx += rWidths[i]
+		if i < len(triggers)-1 {
+			rx += sepW
+		}
+	}
+	return left, right, zones
+}
+
+func (m Model) bodyTopY() int {
+	y := 2 // topbar line 0 + hairline rule line 1
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	if m.renderNowRunningBar(w) != "" {
+		y++
+	}
+	return y
+}
+
+// handleMouseMsg supports deterministic left-clicks on topbar tabs, topbar utility triggers
+// (Picker, Usage, Keys), Inbox cards & inline action pills, Projects & Runs rows, collapsible
+// Stream Code Mode tool blocks, composer focus, Palette items, and smooth wheel scrolling.
 func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-		// Dismiss overlays on click outside.
-		if m.shortcutsOpen {
-			m.shortcutsOpen = false
-			return m, nil
-		}
-		if m.usageOpen {
-			m.usageOpen = false
-			return m, nil
-		}
-		if m.palette.Open {
-			return m, nil
-		}
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	h := m.height
+	if h <= 0 {
+		h = 24
+	}
 
-		// Row 0: Topbar tabs ("1 Stream", "2 Inbox (N)", "3 Projects & Brain").
-		if msg.Y == 0 {
-			inboxN := len(m.inbox.Cards)
-			if m.status != nil && m.status.InboxOpenCount > inboxN {
-				inboxN = m.status.InboxOpenCount
-			}
-			labels := []struct {
-				tab   ViewTab
-				label string
-			}{
-				{TabStream, "1 Stream"},
-				{TabInbox, fmt.Sprintf("2 Inbox (%d)", inboxN)},
-				{TabProjects, "3 Projects & Brain"},
-			}
-			cursorX := 0
-			for _, tb := range labels {
-				var rendered string
-				if m.activeTab == tb.tab {
-					rendered = m.theme.TabActive.Render(tb.label)
-				} else {
-					rendered = m.theme.TabInactive.Render(tb.label)
-				}
-				w := lipgloss.Width(rendered)
-				if msg.X >= cursorX && msg.X < cursorX+w {
-					m.activeTab = tb.tab
-					switch tb.tab {
-					case TabStream:
-						m.composer.Focus()
-						return m, nil
-					case TabInbox:
-						return m, m.cmdFetchInbox()
-					case TabProjects:
-						return m, m.cmdFetchProjects()
-					}
-				}
-				cursorX += w + 1
-			}
-			// Clicking right side of topbar opens Command & Model Picker.
-			if m.width > 0 && msg.X >= m.width-26 {
-				m.palette.Open = true
-				m.palette.Query = ""
-				m.palette.Cursor = 0
-				m.palette.Items = BuildPaletteItems(m.status)
-				return m, nil
+	// Wheel scrolling inside Stream or Artifact Inspector.
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		if m.activeTab == TabInbox && m.inbox.Inspecting != nil && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.inbox.InspectScroll = maxInt(0, m.inbox.InspectScroll-3)
+			} else {
+				m.inbox.InspectScroll += 3
 			}
 			return m, nil
 		}
+		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			m.autoScroll = m.viewport.AtBottom()
+			return m, cmd
+		}
+		return m, nil
+	}
 
-		// Left-list click selection in Inbox or Projects (rows start below topbar + header).
-		topOffset := 4
-		if m.status != nil && m.status.ActiveRuns > 0 {
-			topOffset++
-		}
-		if m.activeTab == TabInbox && m.inbox.Inspecting == nil && len(m.inbox.Cards) > 0 && msg.X < maxInt(28, m.width/2) {
-			idx := (msg.Y - topOffset) / 2
-			if idx >= 0 && idx < len(m.inbox.Cards) {
-				m.inbox.Cursor = idx
-				return m, m.maybePrefetchInboxArtifact()
-			}
-		}
-		if m.activeTab == TabProjects && len(m.projects.Projects) > 0 && msg.X < maxInt(28, m.width/2) {
-			idx := (msg.Y - topOffset) / 2
-			if idx >= 0 && idx < len(m.projects.Projects) {
-				m.projects.Cursor = idx
-				return m, m.cmdFetchProjectDetail(m.projects.Projects[idx].ID)
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return m, nil
+	}
+
+	// 1. Active overlays intercept clicks.
+	if m.shortcutsOpen {
+		m.shortcutsOpen = false
+		return m, nil
+	}
+	if m.usageOpen {
+		m.usageOpen = false
+		return m, nil
+	}
+	if m.palette.Open {
+		return m.handlePaletteClick(msg.X, msg.Y, w, h)
+	}
+
+	// 2. Row 0: Topbar tabs and utility triggers (Picker, Usage, Keys).
+	if msg.Y == 0 {
+		_, _, zones := m.topBarLayout(w)
+		for _, z := range zones {
+			if z.Contains(msg.X, msg.Y) {
+				switch z.ID {
+				case "tab:stream":
+					m.activeTab = TabStream
+					m.composer.Focus()
+					return m, nil
+				case "tab:inbox":
+					m.activeTab = TabInbox
+					return m, m.cmdFetchInbox()
+				case "tab:projects":
+					m.activeTab = TabProjects
+					return m, m.cmdFetchProjects()
+				case "util:picker":
+					m.usageOpen = false
+					m.shortcutsOpen = false
+					m.palette.Open = true
+					m.palette.Query = ""
+					m.palette.Cursor = 0
+					m.palette.Items = BuildPaletteItems(m.status, m.keys)
+					return m, nil
+				case "util:usage":
+					m.palette.Open = false
+					m.shortcutsOpen = false
+					m.usageOpen = true
+					return m, nil
+				case "util:keys":
+					m.palette.Open = false
+					m.usageOpen = false
+					m.shortcutsOpen = true
+					return m, nil
+				}
 			}
 		}
 		return m, nil
 	}
 
-	if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
-		m.autoScroll = m.viewport.AtBottom()
-		return m, cmd
+	topY := m.bodyTopY()
+
+	// 3. View-specific click targets.
+	switch m.activeTab {
+	case TabStream:
+		return m.handleStreamClick(msg.X, msg.Y, topY)
+	case TabInbox:
+		return m.handleInboxClick(msg.X, msg.Y, topY, w)
+	case TabProjects:
+		return m.handleProjectsClick(msg.X, msg.Y, topY, w, h)
 	}
 	return m, nil
 }
 
-// RenderShortcutsOverlay renders the Ctrl+/ Keyboard Shortcuts help overlay using active [keybindings].
-func RenderShortcutsOverlay(theme Theme, kb config.KeyBindings, width, height int) string {
-	boxW := minInt(maxInt(54, width-10), 76)
-	rows := []struct {
-		key  string
-		desc string
-	}{
-		{displayKey(kb.Palette), "Open Command & Model Picker"},
-		{displayKey(kb.Usage), "Open live Quota & Usage overlay"},
-		{displayKey(kb.Shortcuts), "Toggle this Shortcuts overlay"},
-		{displayKey(kb.ToggleOut), "Expand or collapse Code Mode tool blocks"},
-		{displayKey(kb.ForkMode), "Toggle disposable ? side-fork mode"},
-		{"Alt+1 / Alt+2 / Alt+3", "Switch Stream / Inbox / Projects (or click topbar)"},
-		{"Ctrl+Tab", "Cycle to next top-level view"},
-		{"Enter / Shift+Enter", "Send message / insert newline in Stream"},
-		{"Esc", "Cancel active stream or close overlay"},
-		{"Ctrl+C (twice)", "Clear input or exit Pantheon cleanly"},
-		{"Inbox: j/k Enter a i p u", "Navigate, inspect bundle, approve, iterate, park, audit"},
-		{"Projects: j/k Enter c", "Navigate, mount /in project, cancel active run"},
+func (m Model) handlePaletteClick(x, y, w, h int) (tea.Model, tea.Cmd) {
+	boxW, boxH, startX, startY, startIdx, endIdx := paletteLayout(&m.palette, w, h)
+	if x < startX || x >= startX+boxW || y < startY || y >= startY+boxH {
+		m.palette.Open = false
+		return m, nil
+	}
+	// Rows start after border(1) + paddingTop(1) + header(1) + query(1) + rule(1) = +5
+	rowY := y - (startY + 5)
+	filtered := m.palette.Filtered()
+	idx := startIdx + rowY
+	if rowY >= 0 && idx >= startIdx && idx < endIdx && idx < len(filtered) {
+		m.palette.Cursor = idx
+		return m.executePaletteSelection()
+	}
+	return m, nil
+}
+
+func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
+	_ = x
+	vpEndY := topY + m.viewport.Height
+	// Click inside Stream viewport -> toggle Code Mode tool block if click lands on a tool block line.
+	if y >= topY && y < vpEndY {
+		docLine := m.viewport.YOffset + (y - topY)
+		for _, rng := range m.streamToolLines {
+			if docLine >= rng.Start && docLine < rng.End {
+				m.toolsExpanded = !m.toolsExpanded
+				m.refreshViewportContent()
+				return m, nil
+			}
+		}
+		return m, nil
+	}
+
+	// Click on "Jump to bottom" line when scrolled up.
+	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height && y == vpEndY {
+		m.viewport.GotoBottom()
+		m.autoScroll = true
+		return m, nil
+	}
+
+	// Click on composer region focuses the composer.
+	if y >= vpEndY {
+		m.composer.Focus()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleInboxClick(x, y, topY, w int) (tea.Model, tea.Cmd) {
+	// Artifact Inspector tab clicks.
+	if m.inbox.Inspecting != nil {
+		if y == topY+1 {
+			tabs, _ := inspectorTabs(m.inbox.Inspecting)
+			cx := 0
+			for i, name := range tabs {
+				var r string
+				if i == m.inbox.InspectTab {
+					r = m.theme.TabActive.Render(name)
+				} else {
+					r = m.theme.TabInactive.Render(name)
+				}
+				tw := lipgloss.Width(r)
+				if x >= cx && x < cx+tw {
+					m.inbox.InspectTab = i
+					m.inbox.InspectScroll = 0
+					return m, nil
+				}
+				cx += tw + 1
+			}
+		}
+		return m, nil
+	}
+
+	if len(m.inbox.Cards) == 0 {
+		return m, nil
+	}
+
+	listStartY := topY + 2 // header + rule
+	if m.inbox.StatusNote != "" {
+		listStartY++
+	}
+
+	// Determine list and detail pane geometry matching RenderInboxView.
+	var listW, detailX, detailStartY int
+	if w >= 96 {
+		listW = minInt(38, w/3)
+		detailX = listW + 2 // "  " gap
+		detailStartY = listStartY
+	} else {
+		listW = w
+		detailX = 0
+		detailStartY = listStartY + len(m.inbox.Cards) + 1 // list + rule
+	}
+
+	// Left list (or stacked top list) card selection: 1 row per card.
+	if x < listW && y >= listStartY && y < listStartY+len(m.inbox.Cards) {
+		idx := y - listStartY
+		if idx >= 0 && idx < len(m.inbox.Cards) {
+			m.inbox.Cursor = idx
+			return m, m.maybePrefetchInboxArtifact()
+		}
+	}
+
+	// Inline action pills row inside detail pane:
+	// ToolBar has BorderLeft(1) + PaddingLeft(1) = +2 horizontal offset, 0 vertical offset.
+	// Action bar is on Row 2 inside renderInboxCardDetail (after title + meta).
+	actionRowY := detailStartY + 2
+	if y == actionRowY && x >= detailX {
+		card := m.inbox.Cards[minInt(maxInt(0, m.inbox.Cursor), len(m.inbox.Cards)-1)]
+		pills := buildInboxActionPills(m.theme, m.keys, card)
+		px := detailX + 2 // ToolBar left border + padding
+		for _, p := range pills {
+			if x >= px && x < px+p.Width {
+				return m.triggerInboxAction(p.ID)
+			}
+			px += p.Width + 2 // "  " separator
+		}
+	}
+	return m, nil
+}
+
+func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
+	if len(m.projects.Projects) == 0 {
+		return m, nil
+	}
+
+	listStartY := topY + 2 // header + rule
+	if m.projects.StatusNote != "" {
+		listStartY++
+	}
+
+	var listW, detailX, detailW, detailStartY, detailMaxLines int
+	if w >= 96 {
+		listW = minInt(36, w/3)
+		detailX = listW + 2
+		detailW = w - listW - 3
+		detailStartY = listStartY
+		detailMaxLines = maxInt(10, h-4) - 5
+	} else {
+		listW = w
+		detailX = 0
+		detailW = w - 2
+		detailStartY = listStartY + len(m.projects.Projects) + 1
+		detailMaxLines = maxInt(10, maxInt(10, h-4)/2)
+	}
+
+	// Project row click: 1 line per project.
+	if x < listW && y >= listStartY && y < listStartY+len(m.projects.Projects) {
+		idx := y - listStartY
+		if idx >= 0 && idx < len(m.projects.Projects) {
+			m.projects.Cursor = idx
+			m.projects.SelectedRunID = ""
+			return m, m.cmdFetchProjectDetail(m.projects.Projects[idx].ID)
+		}
+	}
+
+	// Run row click inside right/bottom detail pane.
+	if x >= detailX && y >= detailStartY {
+		var recent []brain.Run
+		if m.status != nil {
+			recent = m.status.RecentRuns
+		}
+		_, meta := renderProjectDetail(m.theme, &m.projects, recent, detailW, detailMaxLines)
+		runRowIdx := y - (detailStartY + meta.runsStartRow)
+		if runRowIdx >= 0 && runRowIdx < len(meta.visibleRuns) {
+			run := meta.visibleRuns[runRowIdx]
+			m.projects.SelectedRunID = run.ID
+			m.projects.StatusNote = "Inspecting Step Rail for run " + truncateStr(run.ID, 12)
+			return m, m.cmdFetchRunSteps(run.ID)
+		}
+	}
+	return m, nil
+}
+
+// RenderShortcutsOverlay renders the categorized Cyber-Roman Keyboard Shortcuts overlay using active [keybindings].
+func RenderShortcutsOverlay(theme Theme, kb config.KeyMap, configPath string, width, height int) string {
+	boxW := minInt(maxInt(60, width-8), 86)
+	if configPath == "" {
+		configPath = "~/.config/pantheon/config.toml"
 	}
 
 	var b strings.Builder
 	b.WriteString(theme.AsstLabel.Render("Pantheon Keyboard Shortcuts"))
 	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Remap bindings under [keybindings] in ~/.config/pantheon/config.toml"))
+	b.WriteString(theme.MetaText.Render("Config: " + configPath + " [keybindings]"))
+	b.WriteString("\n")
+	b.WriteString(theme.MetaText.Render("Remap live: /bind <action> <key>   Reset: /bind reset"))
 	b.WriteString("\n")
 	b.WriteString(theme.Rule(maxInt(20, boxW-4)))
 	b.WriteString("\n")
+
 	textStyle := lipgloss.NewStyle().Foreground(theme.Text)
-	for _, r := range rows {
-		left := theme.BadgeInfo.Render(fmt.Sprintf("%-24s", r.key))
-		b.WriteString(left + " " + textStyle.Render(r.desc) + "\n")
+	specs := kb.Merge().AllActions()
+	lastCat := ""
+	for _, sp := range specs {
+		if sp.Category != lastCat {
+			if lastCat != "" {
+				b.WriteString("\n")
+			}
+			b.WriteString(theme.ToolHeader.Render(sp.Category) + "\n")
+			lastCat = sp.Category
+		}
+		keyStr := displayKey(sp.Key)
+		left := theme.BadgeInfo.Render(fmt.Sprintf("  %-14s", keyStr))
+		actionTag := theme.MetaText.Render(fmt.Sprintf("%-14s", sp.Action))
+		customBadge := ""
+		if sp.Customized {
+			customBadge = " " + theme.BadgeWarn.Render("[custom]")
+		}
+		b.WriteString(left + " " + actionTag + " " + textStyle.Render(sp.Label) + customBadge + "\n")
 	}
+
 	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Press Esc, q, or " + displayKey(kb.Shortcuts) + " to close"))
+	b.WriteString(theme.MetaText.Render("Also: Enter send · Shift+Enter newline · Esc cancel/close · Ctrl+C (x2) exit · Mouse clicks + wheel"))
+	b.WriteString("\n")
+	b.WriteString(theme.MetaText.Render("Press Esc, q, click anywhere, or " + displayKey(kb.Merge().Shortcuts) + " to close"))
 
 	box := theme.OverlayFrame.Width(boxW).Render(b.String())
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
 func displayKey(k string) string {
-	switch strings.ToLower(strings.TrimSpace(k)) {
-	case "ctrl+_", "ctrl+/":
-		return "Ctrl+/"
-	case "":
-		return "-"
-	default:
-		return k
-	}
+	return config.FormatKeyDisplay(k)
 }
