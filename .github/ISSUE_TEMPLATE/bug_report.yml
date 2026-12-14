@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a defect in pantheond, pantheon CLI/TUI, workers, sub-runner, PWA, or Helm chart
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Control plane (pantheond)
+        - CLI / TUI (pantheon)
+        - PWA (web)
+        - Worker (k8s-job / openshell)
+        - Subscription runner (pantheon-sub-runner)
+        - Quota probes / Tank router
+        - Helm chart
+        - Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Pantheon Version
+      description: Output of `pantheon version` or `/healthz`
+      placeholder: v0.8.3
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear summary of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands, Helm values, or API requests needed to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Environment
+      description: Redacted pod logs, terminal output, OS, Kubernetes version, and database driver (SQLite or PostgreSQL).
+      render: text

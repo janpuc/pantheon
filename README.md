@@ -1,5 +1,10 @@
 # Pantheon
 
+[![CI](https://img.shields.io/github/actions/workflow/status/janpuc/pantheon/ci.yaml?branch=main&style=flat&label=CI)](https://github.com/janpuc/pantheon/actions/workflows/ci.yaml)
+[![Release](https://img.shields.io/github/v/release/janpuc/pantheon?style=flat&label=Release)](https://github.com/janpuc/pantheon/releases/latest)
+[![License](https://img.shields.io/github/license/janpuc/pantheon?style=flat&label=License)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/janpuc/pantheon?style=flat&label=Go)](go.mod)
+
 Pantheon is a Kubernetes-native AI operating system shipped as a single Go control plane (`pantheond`), a fast CLI (`pantheon`), an embedded 3-view PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart.
 
 ## Architecture
@@ -129,6 +134,8 @@ Verified end to end on Kubernetes `1.37` (Talos Linux `amd64`), PostgreSQL `18` 
 
 - [Architecture](docs/architecture.md)
 - [Quickstart and Configuration](docs/quickstart.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
 - [Repository Rules](AGENTS.md)
 
 ## License
