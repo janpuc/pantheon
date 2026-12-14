@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -206,7 +208,7 @@ func TestStreamChatSSEClient(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "tok")
-	ch := c.StreamChat(context.Background(), "", "hello", "", false)
+	ch := c.StreamChat(context.Background(), "", "hello", "", false, nil)
 	var deltas strings.Builder
 	var gotDone *engine.TurnResult
 	for chunk := range ch {
@@ -219,5 +221,43 @@ func TestStreamChatSSEClient(t *testing.T) {
 	}
 	if deltas.String() != "Hi there" || gotDone == nil || gotDone.TokensPerSec != 55.0 {
 		t.Fatalf("unexpected SSE stream client result: deltas=%q done=%+v", deltas.String(), gotDone)
+	}
+}
+
+func TestDroppedFilePathsAndOSC8Links(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "My Report.txt")
+	f2 := filepath.Join(dir, "data.csv")
+	if err := os.WriteFile(f1, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte("a,b\n1,2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shell-escaped space path
+	escaped := strings.ReplaceAll(f1, " ", `\ `)
+	got := ExtractDroppedFilePaths(escaped)
+	if len(got) != 1 || got[0] != f1 {
+		t.Fatalf("expected [%s], got %v", f1, got)
+	}
+
+	// Quoted multi-file drop
+	multi := "'" + f1 + "' \"" + f2 + "\""
+	got = ExtractDroppedFilePaths(multi)
+	if len(got) != 2 || got[0] != f1 || got[1] != f2 {
+		t.Fatalf("expected 2 files, got %v", got)
+	}
+
+	// Normal prose paste must NOT trigger upload
+	if got := ExtractDroppedFilePaths("hello world not a file"); len(got) != 0 {
+		t.Fatalf("expected empty for prose paste, got %v", got)
+	}
+
+	// OSC 8 hyperlink wrapping
+	linked := LinkifyArtifacts("Download artifact://01TESTARTIFACT1234567890 here", "https://pantheon.example.com")
+	wantURL := "\x1b]8;;https://pantheon.example.com/api/v1/artifacts/01TESTARTIFACT1234567890/download\x1b\\"
+	if !strings.Contains(linked, wantURL) || !strings.Contains(linked, "\x1b]8;;\x1b\\") {
+		t.Fatalf("expected OSC 8 hyperlink in %q", linked)
 	}
 }

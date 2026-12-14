@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -267,5 +268,97 @@ func TestChatSSEStreamingEndpoint(t *testing.T) {
 	body := raw.String()
 	if !strings.Contains(body, "event: start") || !strings.Contains(body, "event: delta") || !strings.Contains(body, "Hello ") || !strings.Contains(body, "event: done") || !strings.Contains(body, "tokens_per_sec") {
 		t.Fatalf("unexpected SSE chat stream output: %s", body)
+	}
+}
+
+func TestArtifactUploadDownloadListAndCodeMode(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "files.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	bEng := brain.NewEngine(store, "", "")
+	rtr := router.New(store, "gemini/gemini-4-neon")
+	cm := codemode.NewEngine(bEng, nil, nil)
+	api := engine.NewAPIAdapter("", "", cm)
+	authn, _ := auth.New(ctx, auth.Config{Mode: "token", BearerToken: "tok"})
+	srv := &Server{
+		Brain:     bEng,
+		Router:    rtr,
+		CodeMode:  cm,
+		Engines:   engine.NewRegistry(api),
+		Workflows: workflow.NewManager(workflow.Manager{Brain: bEng, Router: rtr, LLM: api, Runtime: &runtime.LocalRuntime{BaseDir: tmp}}),
+		Auth:      authn,
+		Broker:    NewBroker(),
+		Metrics:   NewMetrics(prometheus.NewRegistry()),
+		Version:   "v0.8.0-test",
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Multipart upload via POST /api/v1/artifacts
+	var mb bytes.Buffer
+	mw := multipart.NewWriter(&mb)
+	fw, _ := mw.CreateFormFile("file", "input-metrics.csv")
+	_, _ = fw.Write([]byte("name,val\nalpha,10\nbeta,32\n"))
+	_ = mw.WriteField("project_id", "demo")
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/artifacts", &mb)
+	upReq.Header.Set("Authorization", "Bearer tok")
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil || upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/artifacts failed: resp=%v err=%v", upResp, err)
+	}
+	var uploaded brain.Artifact
+	_ = json.NewDecoder(upResp.Body).Decode(&uploaded)
+	upResp.Body.Close()
+	if uploaded.Filename != "input-metrics.csv" || !strings.HasPrefix(uploaded.ID, "artifact://") || !strings.HasSuffix(uploaded.DownloadURL, "/download") {
+		t.Fatalf("unexpected uploaded artifact: %+v", uploaded)
+	}
+
+	// 2. Code Mode reads uploaded file via pantheon.readArtifact and creates transformed report via pantheon.saveArtifact
+	script := `
+		const a = pantheon.readArtifact("` + uploaded.ID + `");
+		console.log("READ:", JSON.stringify(a));
+		const lines = a.text.trim().split("\n").slice(1);
+		let sum = 0;
+		for (const l of lines) sum += Number(l.split(",")[1]);
+		const out = pantheon.saveArtifact("summary.txt", "total=" + sum + "\n", "text/plain", "demo");
+		console.log("SAVED:", JSON.stringify(out));
+		const all = pantheon.listArtifacts("demo");
+		console.log("ALL:", all.length);
+		return { readName: a.filename, sum: sum, saved: out, count: all.length };
+	`
+	cmRes, err := cm.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: "demo"})
+	if err != nil {
+		t.Fatalf("Code Mode File I/O failed: %v", err)
+	}
+	resMap, ok := cmRes.Result.(map[string]any)
+	if !ok || resMap["sum"] != float64(42) || resMap["count"] != float64(2) {
+		t.Fatalf("unexpected Code Mode result: %#v stdout=%q", cmRes.Result, cmRes.Stdout)
+	}
+	savedMap := resMap["saved"].(map[string]any)
+	dlPath := savedMap["download_url"].(string)
+
+	// 3. Download transformed file via GET /api/v1/artifacts/{id}/download
+	dlReq, _ := http.NewRequest(http.MethodGet, ts.URL+dlPath, nil)
+	dlReq.Header.Set("Authorization", "Bearer tok")
+	dlResp, err := http.DefaultClient.Do(dlReq)
+	if err != nil || dlResp.StatusCode != 200 {
+		t.Fatalf("GET %s failed: resp=%v err=%v", dlPath, dlResp, err)
+	}
+	var dlBuf bytes.Buffer
+	_, _ = dlBuf.ReadFrom(dlResp.Body)
+	dlResp.Body.Close()
+	if cd := dlResp.Header.Get("Content-Disposition"); !strings.Contains(cd, `attachment; filename="summary.txt"`) {
+		t.Fatalf("expected attachment Content-Disposition, got %q", cd)
+	}
+	if dlBuf.String() != "total=42\n" {
+		t.Fatalf("expected 'total=42\\n', got %q", dlBuf.String())
 	}
 }

@@ -40,6 +40,7 @@ flowchart TB
 - **Ban-Proof Subscription Parity and Resilient Quota Probes:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`), `claude-cli` (`claude -p --strict-mcp-config`), `codex-cli` (`codex exec --sandbox read-only`), and `acp` (`coder/acp-go-sdk`) share identical tools and permissions. Modular, fault-isolated quota probes (`agy`, `codex`, `claude`, `minimax`, `opencode-go`) run without paid prompts on a configurable interval plus `POST /api/v1/tanks/refresh`, retaining last good readings marked `stale` on schema drift (`parse_error`), exporting Prometheus gauges (`pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`), triggering optional Pushover alerts with 85% / 75% hysteresis, and falling back reactively on live 429 rate-limit errors.
 - **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
 - **Durable Hands (Restate + Hardened Workers):** `Restate` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` (`ProcessSpark` and periodic 7-day `DecayCheck`) across control-plane restarts. Workers run as non-root (`UID 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp) `k8s-job` pods with a deterministic 3-strike loop breaker, automatic stale-run reconciliation, `POST /api/v1/runs/{id}/cancel`, and RWO `PodAffinity` co-location for shared `worker.toolCache` PVCs.
+- **Seamless File I/O Across TUI, PWA, Code Mode, and Workers:** Drop files onto the terminal (auto-uploaded via `POST /api/v1/artifacts` up to 50 MiB), drag/drop or `Cmd+V` paste screenshots and files in the PWA, or run `pantheon push` and `pantheon pull`. Agents inspect attachments with `pantheon.readArtifact(id)` and return downloadable outputs via `pantheon.saveArtifact(filename, content)` (or `/workspace/.pantheon/outputs/` in workers), rendered as `Cmd+Click` OSC 8 terminal links in the TUI and 1-click downloadable File Cards in the PWA (`/api/v1/artifacts/<id>/download`).
 - **Git Workspace Mode and Code Intelligence:** Pass `repo_url` and `branch` on a run to shallow-clone inside the worker, run `code-intel outline`, apply edits, verify sensors (`go test`, linters, custom commands), and store `git diff --stat` plus a unified patch rendered in the PWA Artifact Inspector.
 
 ## Quickstart with Helm
@@ -48,7 +49,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.7.1 \
+  --version 0.8.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -95,6 +96,8 @@ export PANTHEON_TOKEN="your-operator-token"
 
 pantheon status
 pantheon tanks refresh
+pantheon push --project demo ./report.csv
+pantheon pull artifact://<id>
 pantheon subs
 pantheon spark --title todo-demo "Build a Go and SQLite todo app with unit tests"
 pantheon run --project demo --repo https://github.com/org/repo.git --branch main --wait "Add unit test"

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -26,16 +27,17 @@ import (
 
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	RunID     string             `json:"run_id"`
-	ProjectID string             `json:"project_id"`
-	TaskID    string             `json:"task_id,omitempty"`
-	Title     string             `json:"title,omitempty"`
-	Brief     string             `json:"brief"`
-	Model     string             `json:"model,omitempty"`
-	RepoURL   string             `json:"repo_url,omitempty"`
-	Branch    string             `json:"branch,omitempty"`
-	Sensors   []brain.SensorSpec `json:"sensors,omitempty"`
-	Budget    brain.RunBudget    `json:"budget,omitempty"`
+	RunID       string             `json:"run_id"`
+	ProjectID   string             `json:"project_id"`
+	TaskID      string             `json:"task_id,omitempty"`
+	Title       string             `json:"title,omitempty"`
+	Brief       string             `json:"brief"`
+	Model       string             `json:"model,omitempty"`
+	RepoURL     string             `json:"repo_url,omitempty"`
+	Branch      string             `json:"branch,omitempty"`
+	Attachments []string           `json:"attachments,omitempty"`
+	Sensors     []brain.SensorSpec `json:"sensors,omitempty"`
+	Budget      brain.RunBudget    `json:"budget,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -564,6 +566,34 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		repoOutline = string(outlineBytes)
 	}
 
+	// Materialize any RunInput.Attachments into /workspace/.pantheon/inputs/<filename> and prepare outputs dir.
+	if len(in.Attachments) > 0 {
+		inputListBytes, _ := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
+			var lines []string
+			_, _ = m.Runtime.Exec(sctx, handle, []string{"mkdir", "-p", filepath.Join(handle.WorkDir, ".pantheon", "inputs"), filepath.Join(handle.WorkDir, ".pantheon", "outputs")}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+			for _, rawID := range in.Attachments {
+				art, data, aerr := m.Brain.Store.ReadArtifact(sctx, rawID, 0, 0)
+				if aerr != nil || art == nil {
+					continue
+				}
+				fname := filepath.Base(art.Filename)
+				if fname == "" || fname == "." || fname == "/" {
+					fname = strings.TrimPrefix(art.ID, "artifact://")
+				}
+				dest := filepath.Join(handle.WorkDir, ".pantheon", "inputs", fname)
+				b64 := base64.StdEncoding.EncodeToString(data)
+				cmd := []string{"sh", "-c", fmt.Sprintf("printf '%%s' %q | base64 -d > %q", b64, dest)}
+				if _, eerr := m.Runtime.Exec(sctx, handle, cmd, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second}); eerr == nil {
+					lines = append(lines, fmt.Sprintf("- %s (%s, %d bytes, %s)", dest, art.ContentType, art.SizeBytes, art.ID))
+				}
+			}
+			return []byte(strings.Join(lines, "\n")), nil
+		})
+		if len(inputListBytes) > 0 {
+			repoOutline = strings.TrimSpace(repoOutline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
+		}
+	}
+
 	sensors := in.Sensors
 	if len(sensors) == 0 {
 		sensors = []brain.SensorSpec{
@@ -708,8 +738,35 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	// Step 4: Persist verified artifact bundle and emit Inbox Artifact Card, then destroy worker sandbox.
+	// Step 4: Collect any output files written to /workspace/.pantheon/outputs/, persist verified bundle, emit card, then destroy sandbox.
 	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
+		var outputArtifacts []brain.Artifact
+		outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
+		if listRes, lerr := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir)}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second}); lerr == nil {
+			for _, fpath := range strings.Split(strings.TrimSpace(listRes.Stdout), "\n") {
+				fpath = strings.TrimSpace(fpath)
+				if fpath == "" {
+					continue
+				}
+				b64Res, rerr := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", fmt.Sprintf("base64 %q | tr -d '\\n'", fpath)}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 20 * time.Second})
+				if rerr != nil || strings.TrimSpace(b64Res.Stdout) == "" {
+					continue
+				}
+				rawData, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Res.Stdout))
+				if derr != nil {
+					continue
+				}
+				fname := filepath.Base(fpath)
+				ctype := mime.TypeByExtension(filepath.Ext(fname))
+				if ctype == "" {
+					ctype = http.DetectContentType(rawData)
+				}
+				if art, aerr := m.Brain.Store.SaveFileArtifact(sctx, in.ProjectID, in.RunID, fname, ctype, rawData); aerr == nil {
+					outputArtifacts = append(outputArtifacts, *art)
+				}
+			}
+		}
+
 		var artID string
 		if len(lastBundle.Files) > 0 {
 			bundleDump, _ := json.MarshalIndent(map[string]any{
@@ -723,7 +780,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				"files":      lastBundle.Files,
 				"sensors":    lastVerdict,
 			}, "", "  ")
-			if art, aerr := m.Brain.Store.SaveArtifact(sctx, in.RunID, "application/json", bundleDump); aerr == nil {
+			if art, aerr := m.Brain.Store.SaveFileArtifact(sctx, in.ProjectID, in.RunID, in.ProjectID+"-bundle.json", "application/json", bundleDump); aerr == nil {
 				artID = art.ID
 			}
 		}
@@ -738,13 +795,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 
 		verdict := &brain.RunVerdict{
-			Success:      allPassed,
-			Summary:      summary,
-			ArtifactID:   artID,
-			FilesCreated: mapKeys(lastBundle.Files),
-			Sensors:      lastVerdict,
-			LoopBroken:   loopBroken,
-			Error:        lastError,
+			Success:         allPassed,
+			Summary:         summary,
+			ArtifactID:      artID,
+			OutputArtifacts: outputArtifacts,
+			FilesCreated:    mapKeys(lastBundle.Files),
+			Sensors:         lastVerdict,
+			LoopBroken:      loopBroken,
+			Error:           lastError,
 		}
 		usage := runUsage{
 			InputTokens:  totalIn,
@@ -822,6 +880,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			Body:        fmt.Sprintf("Files: %s\nArtifact: %s", strings.Join(verdict.FilesCreated, ", "), verdict.ArtifactID),
 			RunID:       in.RunID,
 			ArtifactID:  verdict.ArtifactID,
+			Artifacts:   verdict.OutputArtifacts,
 			DiffSummary: diffSummary,
 			Sensors:     verdict.Sensors,
 			Options:     options,

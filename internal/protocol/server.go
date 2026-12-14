@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -276,7 +280,10 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/v1/codemode/discover", s.handleDiscoverAPIs)
 	api.HandleFunc("POST /api/v1/codemode/execute", s.handleExecuteCode)
 
+	api.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
+	api.HandleFunc("POST /api/v1/artifacts", s.handleUploadArtifact)
 	api.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
+	api.HandleFunc("GET /api/v1/artifacts/{id}/download", s.handleDownloadArtifact)
 	api.HandleFunc("GET /api/v1/tanks", s.handleListTanks)
 	api.HandleFunc("POST /api/v1/tanks/select", s.handleSelectModel)
 	api.HandleFunc("POST /api/v1/tanks/refresh", s.handleRefreshTanks)
@@ -593,13 +600,14 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 type chatRequest struct {
-	SessionID string `json:"session_id"`
-	ProjectID string `json:"project_id"`
-	Message   string `json:"message"`
-	Model     string `json:"model"`
-	Engine    string `json:"engine"`
-	Fork      bool   `json:"fork"`   // ? disposable 1-turn side-fork
-	Stream    bool   `json:"stream"` // true -> SSE streaming response with live deltas and tok/s
+	SessionID   string   `json:"session_id"`
+	ProjectID   string   `json:"project_id"`
+	Message     string   `json:"message"`
+	Model       string   `json:"model"`
+	Engine      string   `json:"engine"`
+	Fork        bool     `json:"fork"`        // ? disposable 1-turn side-fork
+	Stream      bool     `json:"stream"`      // true -> SSE streaming response with live deltas and tok/s
+	Attachments []string `json:"attachments"` // artifact://<ulid> IDs attached to this turn
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -726,8 +734,29 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		"fork":       req.Fork,
 	})
 
+	// Resolve any user-attached artifact metadata so every engine sees explicit file headers.
+	var resolvedAttachments []brain.Artifact
+	effectivePrompt := req.Message
+	if len(req.Attachments) > 0 {
+		var hdrs []string
+		for _, rawID := range req.Attachments {
+			if a, aerr := s.Brain.Store.GetArtifactMeta(ctx, rawID); aerr == nil && a != nil {
+				resolvedAttachments = append(resolvedAttachments, *a)
+				hdrs = append(hdrs, fmt.Sprintf("User attached: %s (%s, %s, %s, download: %s)",
+					a.Filename, a.ContentType, humanBytes(a.SizeBytes), a.ID, a.DownloadURL))
+			}
+		}
+		if len(hdrs) > 0 {
+			effectivePrompt = strings.Join(hdrs, "\n") + "\n\n" + req.Message
+		}
+	}
+
 	if !req.Fork {
-		up, _ := json.Marshal(map[string]any{"text": req.Message, "model": model})
+		up, _ := json.Marshal(map[string]any{
+			"text":        req.Message,
+			"model":       model,
+			"attachments": resolvedAttachments,
+		})
 		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
 			SessionID: req.SessionID,
 			ProjectID: req.ProjectID,
@@ -757,7 +786,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		Model:          model,
 		CompiledPacket: packet,
 		History:        history,
-		UserPrompt:     req.Message,
+		UserPrompt:     effectivePrompt,
 		MaxSteps:       8,
 		ProjectID:      req.ProjectID,
 		MCPServerURL:   s.InternalMCP,
@@ -1015,6 +1044,79 @@ func (s *Server) handleExecuteCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+const maxArtifactUploadBytes = 50 << 20 // 50 MiB
+
+func (s *Server) handleUploadArtifact(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactUploadBytes+1024*1024)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("parse multipart form (max 50 MiB): %w", err))
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("form field 'file' is required: %w", err))
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxArtifactUploadBytes+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("read uploaded file: %w", err))
+		return
+	}
+	if int64(len(data)) > maxArtifactUploadBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds 50 MiB upload limit"))
+		return
+	}
+
+	filename := header.Filename
+	if override := strings.TrimSpace(r.FormValue("filename")); override != "" {
+		filename = override
+	}
+	contentType := strings.TrimSpace(r.FormValue("content_type"))
+	if contentType == "" {
+		contentType = strings.TrimSpace(header.Header.Get("Content-Type"))
+	}
+	if contentType == "" || contentType == "application/octet-stream" {
+		if ext := filepath.Ext(filename); ext != "" {
+			if guessed := mime.TypeByExtension(ext); guessed != "" {
+				contentType = guessed
+			}
+		}
+	}
+	if contentType == "" {
+		contentType = http.DetectContentType(data)
+	}
+	projectID := strings.TrimSpace(r.FormValue("project_id"))
+	runID := strings.TrimSpace(r.FormValue("run_id"))
+
+	art, err := s.Brain.Store.SaveFileArtifact(r.Context(), projectID, runID, filename, contentType, data)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, art)
+}
+
+func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	items, err := s.Brain.Store.ListArtifacts(r.Context(), projectID, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if items == nil {
+		items = []brain.Artifact{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": items})
+}
+
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	art, data, err := s.Brain.Store.ReadArtifact(r.Context(), id, 0, 0)
@@ -1024,8 +1126,43 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", art.MimeType)
 	w.Header().Set("X-Pantheon-Artifact-SHA256", art.SHA256)
+	w.Header().Set("X-Pantheon-Artifact-Filename", art.Filename)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleDownloadArtifact(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	art, data, err := s.Brain.Store.ReadArtifact(r.Context(), id, 0, 0)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	disp := "attachment"
+	if r.URL.Query().Get("inline") == "1" {
+		disp = "inline"
+	}
+	safeName := strings.ReplaceAll(art.Filename, `"`, `_`)
+	if safeName == "" {
+		safeName = "artifact.bin"
+	}
+	w.Header().Set("Content-Type", art.MimeType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, safeName))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("X-Pantheon-Artifact-SHA256", art.SHA256)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 // EnrichedTank augments a persisted brain.Tank with live quota windows, probe status, and rolling speed.

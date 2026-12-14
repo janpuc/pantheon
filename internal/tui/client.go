@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -104,6 +107,7 @@ type StreamEventPayload struct {
 		DurationMs   int64              `json:"duration_ms"`
 		TokensPerSec float64            `json:"tokens_per_sec"`
 		ToolTraces   []engine.ToolTrace `json:"tool_traces"`
+		Attachments  []brain.Artifact   `json:"attachments"`
 	} `json:"payload"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -348,17 +352,116 @@ func (c *Client) CompareModels(ctx context.Context, projectID, modelA, modelB, p
 	return &out, nil
 }
 
+func (c *Client) UploadArtifact(ctx context.Context, localPath, projectID string) (*brain.Artifact, error) {
+	f, err := os.Open(localPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", filepath.Base(localPath))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(projectID) != "" {
+		_ = mw.WriteField("project_id", strings.TrimSpace(projectID))
+	}
+	if err := mw.Close(); err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/artifacts", &body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var art brain.Artifact
+	if err := json.Unmarshal(raw, &art); err != nil {
+		return nil, err
+	}
+	return &art, nil
+}
+
+func (c *Client) DownloadArtifact(ctx context.Context, artifactID, destPath string) (string, int64, error) {
+	rawID := strings.TrimPrefix(strings.TrimSpace(artifactID), "artifact://")
+	if rawID == "" {
+		return "", 0, fmt.Errorf("artifact id is required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/artifacts/"+url.PathEscape(rawID)+"/download", nil)
+	if err != nil {
+		return "", 0, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if strings.TrimSpace(destPath) == "" {
+		fname := "artifact-" + rawID
+		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+			if idx := strings.Index(cd, `filename="`); idx >= 0 {
+				rest := cd[idx+10:]
+				if end := strings.Index(rest, `"`); end > 0 {
+					fname = filepath.Base(rest[:end])
+				}
+			}
+		}
+		destPath = fname
+	}
+	if dir := filepath.Dir(destPath); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	out, err := os.Create(destPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer out.Close()
+	n, err := io.Copy(out, resp.Body)
+	if err != nil {
+		return "", 0, err
+	}
+	return destPath, n, nil
+}
+
 // StreamChat opens an SSE stream to POST /api/v1/stream/chat (stream=true) and delivers incremental chunks.
-func (c *Client) StreamChat(ctx context.Context, projectID, message, model string, fork bool) <-chan SSEChunk {
+func (c *Client) StreamChat(ctx context.Context, projectID, message, model string, fork bool, attachments []string) <-chan SSEChunk {
 	ch := make(chan SSEChunk, 64)
 	go func() {
 		defer close(ch)
 		body, _ := json.Marshal(map[string]any{
-			"project_id": projectID,
-			"message":    message,
-			"model":      model,
-			"fork":       fork,
-			"stream":     true,
+			"project_id":  projectID,
+			"message":     message,
+			"model":       model,
+			"fork":        fork,
+			"stream":      true,
+			"attachments": attachments,
 		})
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/stream/chat", bytes.NewReader(body))
 		if err != nil {

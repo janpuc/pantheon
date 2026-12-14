@@ -3,12 +3,17 @@ package codemode
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"mime"
+	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fastschema/qjs"
 	"github.com/janpuc/pantheon/internal/brain"
@@ -128,6 +133,9 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("  readState(project?: string): any;\n")
 	b.WriteString("  proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };\n")
 	b.WriteString("  emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };\n")
+	b.WriteString("  listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;\n")
+	b.WriteString("  readArtifact(id: string): { id: string; filename: string; content_type: string; size_bytes: number; text?: string; base64?: string; download_url: string };\n")
+	b.WriteString("  saveArtifact(filename: string, content: string | { base64: string }, contentType?: string, projectId?: string): { id: string; filename: string; content_type: string; size_bytes: number; download_url: string };\n")
 	b.WriteString("};\n\n")
 
 	if len(matches) > 0 {
@@ -256,14 +264,23 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 
 	stripped := StripTypeScript(req.Code)
 	wrapped := fmt.Sprintf(`(function() {
+  const __r = (function() {
 %s
+  })();
+  if (__r === undefined) return "";
+  return JSON.stringify(__r);
 })()`, stripped)
 
 	// Allow both expression-only scripts and statement scripts with return.
 	val, err := jsCtx.Eval("codemode.js", qjs.Code(wrapped))
 	if err != nil {
 		// Retry as bare expression if wrapping as block failed due to single expression syntax.
-		if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(stripped)); err2 == nil {
+		exprWrapped := fmt.Sprintf(`(function() {
+  const __r = (%s);
+  if (__r === undefined) return "";
+  return JSON.stringify(__r);
+})()`, stripped)
+		if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(exprWrapped)); err2 == nil {
 			val = val2
 			err = nil
 		} else {
@@ -273,12 +290,11 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 
 	var goResult any
 	if val != nil && !val.IsUndefined() && !val.IsNull() {
-		if rawJSON, jerr := val.JSONStringify(); jerr == nil && rawJSON != "" {
+		rawJSON := val.String()
+		if rawJSON != "" {
 			if uerr := json.Unmarshal([]byte(rawJSON), &goResult); uerr != nil {
 				goResult = rawJSON
 			}
-		} else {
-			goResult = val.String()
 		}
 	}
 
@@ -633,6 +649,129 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().ParseJSON(string(b)), nil
 	})
 
+	// Host bridge: pantheon.listArtifacts(projectId)
+	jsCtx.SetFunc("__pantheon_list_artifacts", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().NewString(`[]`), nil
+		}
+		projectID := req.ProjectID
+		if len(this.Args()) >= 1 && !this.Args()[0].IsUndefined() && !this.Args()[0].IsNull() {
+			projectID = strings.TrimSpace(this.Args()[0].String())
+		}
+		items, err := e.Brain.Store.ListArtifacts(ctx, projectID, 50)
+		if err != nil {
+			return nil, err
+		}
+		if items == nil {
+			items = []brain.Artifact{}
+		}
+		b, _ := json.Marshal(items)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.readArtifact(id) -> { id, filename, content_type, size_bytes, text?, base64?, download_url }
+	jsCtx.SetFunc("__pantheon_read_artifact", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("artifact store not configured")
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("pantheon.readArtifact requires (id)")
+		}
+		id := strings.TrimSpace(this.Args()[0].String())
+		art, data, err := e.Brain.Store.ReadArtifact(ctx, id, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{
+			"id":           art.ID,
+			"filename":     art.Filename,
+			"content_type": art.ContentType,
+			"size_bytes":   art.SizeBytes,
+			"sha256":       art.SHA256,
+			"download_url": art.DownloadURL,
+		}
+		isText := strings.HasPrefix(art.ContentType, "text/") ||
+			strings.Contains(art.ContentType, "json") ||
+			strings.Contains(art.ContentType, "xml") ||
+			strings.Contains(art.ContentType, "yaml") ||
+			strings.Contains(art.ContentType, "javascript") ||
+			strings.Contains(art.ContentType, "csv")
+		if (isText || utf8.Valid(data)) && len(data) <= 2<<20 && !bytes.ContainsRune(data, 0) {
+			out["text"] = router.RedactSecrets(string(data))
+		} else {
+			out["base64"] = base64.StdEncoding.EncodeToString(data)
+		}
+		b, _ := json.Marshal(out)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.saveArtifact(filename, content, contentType, projectId)
+	jsCtx.SetFunc("__pantheon_save_artifact", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return nil, fmt.Errorf("artifact store not configured")
+		}
+		args := this.Args()
+		if len(args) < 2 {
+			return nil, fmt.Errorf("pantheon.saveArtifact requires (filename, content, contentType?, projectId?)")
+		}
+		filename := strings.TrimSpace(args[0].String())
+		var data []byte
+		if args[1].IsObject() {
+			raw, err := args[1].JSONStringify()
+			if err != nil {
+				return nil, fmt.Errorf("encode content object: %w", err)
+			}
+			var obj struct {
+				Base64 string `json:"base64"`
+			}
+			if err := json.Unmarshal([]byte(raw), &obj); err == nil && obj.Base64 != "" {
+				dec, derr := base64.StdEncoding.DecodeString(obj.Base64)
+				if derr != nil {
+					return nil, fmt.Errorf("decode base64 content: %w", derr)
+				}
+				data = dec
+			} else {
+				data = []byte(router.RedactSecrets(raw))
+			}
+		} else {
+			data = []byte(router.RedactSecrets(args[1].String()))
+		}
+
+		contentType := ""
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() {
+			contentType = strings.TrimSpace(args[2].String())
+		}
+		if contentType == "" {
+			if ext := filepath.Ext(filename); ext != "" {
+				if guessed := mime.TypeByExtension(ext); guessed != "" {
+					contentType = guessed
+				}
+			}
+		}
+		if contentType == "" {
+			contentType = http.DetectContentType(data)
+		}
+
+		projectID := req.ProjectID
+		if len(args) >= 4 && !args[3].IsUndefined() && !args[3].IsNull() && strings.TrimSpace(args[3].String()) != "" {
+			projectID = strings.TrimSpace(args[3].String())
+		}
+
+		art, err := e.Brain.Store.SaveFileArtifact(ctx, projectID, req.RunID, filename, contentType, data)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(map[string]any{
+			"id":           art.ID,
+			"filename":     art.Filename,
+			"content_type": art.ContentType,
+			"size_bytes":   art.SizeBytes,
+			"sha256":       art.SHA256,
+			"download_url": art.DownloadURL,
+		})
+		return this.Context().NewString(string(b)), nil
+	})
+
 	// Build JS global ergonomics: console, mcp proxy, llm, artifacts, pantheon, and approved recipes.
 	var recipeSetup strings.Builder
 	if e.Brain != nil {
@@ -688,7 +827,12 @@ globalThis.artifacts = {
 globalThis.pantheon = {
   readState: function(project) { return __pantheon_read_state(project || ""); },
   proposeClaim: function(claim) { return __pantheon_propose_claim(claim); },
-  emitCard: function(card) { return __pantheon_emit_card(card); }
+  emitCard: function(card) { return __pantheon_emit_card(card); },
+  listArtifacts: function(projectId) { return JSON.parse(__pantheon_list_artifacts(projectId || "")); },
+  readArtifact: function(id) { return JSON.parse(__pantheon_read_artifact(String(id))); },
+  saveArtifact: function(filename, content, contentType, projectId) {
+    return JSON.parse(__pantheon_save_artifact(String(filename), content, contentType || "", projectId || ""));
+  }
 };
 globalThis.recipes = {};
 %s

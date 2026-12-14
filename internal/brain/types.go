@@ -114,6 +114,7 @@ type InboxCard struct {
 	Body          string          `json:"body,omitempty"`
 	RunID         string          `json:"run_id,omitempty"`
 	ArtifactID    string          `json:"artifact_id,omitempty"`
+	Artifacts     []Artifact      `json:"artifacts,omitempty"`
 	DiffSummary   string          `json:"diff_summary,omitempty"`
 	Sensors       []SensorVerdict `json:"sensors,omitempty"`
 	Options       []CardOption    `json:"options,omitempty"`
@@ -246,14 +247,15 @@ func DefaultRunBudget() RunBudget {
 
 // RunVerdict summarizes the final outcome of a worker run.
 type RunVerdict struct {
-	Success       bool            `json:"success"`
-	Summary       string          `json:"summary"`
-	ArtifactID    string          `json:"artifact_id,omitempty"`
-	FilesCreated  []string        `json:"files_created,omitempty"`
-	Sensors       []SensorVerdict `json:"sensors,omitempty"`
-	LoopBroken    bool            `json:"loop_broken,omitempty"`
-	BudgetHit     string          `json:"budget_hit,omitempty"`
-	Error         string          `json:"error,omitempty"`
+	Success         bool            `json:"success"`
+	Summary         string          `json:"summary"`
+	ArtifactID      string          `json:"artifact_id,omitempty"`
+	OutputArtifacts []Artifact      `json:"output_artifacts,omitempty"`
+	FilesCreated    []string        `json:"files_created,omitempty"`
+	Sensors         []SensorVerdict `json:"sensors,omitempty"`
+	LoopBroken      bool            `json:"loop_broken,omitempty"`
+	BudgetHit       string          `json:"budget_hit,omitempty"`
+	Error           string          `json:"error,omitempty"`
 }
 
 // Run tracks one durable background or foreground execution.
@@ -278,14 +280,18 @@ type Run struct {
 	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
 }
 
-// Artifact stores overflow outputs, patches, and build bundles outside prompt context.
+// Artifact stores uploaded files, overflow outputs, patches, and build bundles outside prompt context.
 type Artifact struct {
 	ID          string    `json:"id"` // artifact://<ulid>
+	ProjectID   string    `json:"project_id,omitempty"`
 	RunID       string    `json:"run_id,omitempty"`
+	Filename    string    `json:"filename,omitempty"`
 	MimeType    string    `json:"mime_type"`
+	ContentType string    `json:"content_type,omitempty"`
 	SizeBytes   int64     `json:"size_bytes"`
 	SHA256      string    `json:"sha256"`
-	StoragePath string    `json:"storage_path"`
+	DownloadURL string    `json:"download_url,omitempty"`
+	StoragePath string    `json:"-"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 

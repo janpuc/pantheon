@@ -10,6 +10,7 @@ import {
   Copy,
   Cpu,
   Download,
+  FileText,
   FolderKanban,
   GitBranch,
   Inbox as InboxIcon,
@@ -17,6 +18,7 @@ import {
   Layers,
   MessageSquare,
   Moon,
+  Paperclip,
   Play,
   Plus,
   RefreshCw,
@@ -33,6 +35,8 @@ import {
 import {
   apiFetch,
   ArtifactBundle,
+  artifactDownloadUrl,
+  ArtifactMeta,
   AuthInfo,
   ClaimItem,
   CompareResponse,
@@ -45,6 +49,7 @@ import {
   StreamEventRecord,
   TaskItem,
   ToolTrace,
+  uploadArtifact,
 } from "./api";
 
 type View = "inbox" | "stream" | "projects";
@@ -65,6 +70,30 @@ interface ChatMessage {
   tokens_per_sec?: number;
   streaming?: boolean;
   tool_traces?: ToolTrace[];
+  attachments?: ArtifactMeta[];
+}
+
+function formatFileSize(n?: number): string {
+  if (!n || n <= 0) return "";
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
+  if (n >= 1 << 10) return `${(n / (1 << 10)).toFixed(1)} KiB`;
+  return `${n} B`;
+}
+
+function extractArtifactRefs(text?: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/(?:artifact:\/\/[A-Za-z0-9_-]{8,}|\/api\/v1\/artifacts\/[A-Za-z0-9_-]{8,}\/download)/g);
+  if (!matches) return [];
+  const ids = new Set<string>();
+  for (const m of matches) {
+    if (m.startsWith("artifact://")) {
+      ids.add(m);
+    } else {
+      const raw = m.replace(/^\/api\/v1\/artifacts\//, "").replace(/\/download$/, "");
+      if (raw) ids.add(`artifact://${raw}`);
+    }
+  }
+  return Array.from(ids);
 }
 
 function extractTraceCode(tr: ToolTrace): string {
@@ -162,9 +191,13 @@ export default function App() {
     activeTab: string;
   } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string>("");
+  const [pendingAttachments, setPendingAttachments] = useState<ArtifactMeta[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [dragOverStream, setDragOverStream] = useState(false);
 
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const composerInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const gPressedRef = useRef<number>(0);
 
@@ -207,7 +240,11 @@ export default function App() {
           cached_tokens: e.payload?.cached_tokens,
           output_tokens: e.payload?.output_tokens,
           cost_usd: e.payload?.cost_usd,
+          ttft_ms: e.payload?.ttft_ms,
+          duration_ms: e.payload?.duration_ms,
+          tokens_per_sec: e.payload?.tokens_per_sec,
           tool_traces: e.payload?.tool_traces,
+          attachments: e.payload?.attachments,
         }));
       setMessages(mapped);
     } catch (err) {
@@ -378,17 +415,54 @@ export default function App() {
     }
   };
 
+  const handleUploadFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setUploadingFiles(true);
+    try {
+      const uploaded: ArtifactMeta[] = [];
+      for (const file of list) {
+        const meta = await uploadArtifact(file, mountedProject || undefined);
+        uploaded.push(meta);
+      }
+      setPendingAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      console.error("upload error:", err);
+      window.alert(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent) => {
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      e.preventDefault();
+      void handleUploadFiles(files);
+    }
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = composer.trim();
-    if (!text || sending) return;
+    if ((!text && pendingAttachments.length === 0) || sending) return;
+    const attachmentsToSend = pendingAttachments;
     setComposer("");
-    const isFork = forkMode || text.startsWith("? ");
-    const cleanText = text.startsWith("? ") ? text.slice(2).trim() : text;
+    setPendingAttachments([]);
+    const effectiveText = text || "Please inspect the attached file(s).";
+    const isFork = forkMode || effectiveText.startsWith("? ");
+    const cleanText = effectiveText.startsWith("? ") ? effectiveText.slice(2).trim() : effectiveText;
     const replyId = `rep-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: `tmp-${Date.now()}`, role: "user", text: cleanText, project_id: mountedProject, fork: isFork },
+      {
+        id: `tmp-${Date.now()}`,
+        role: "user",
+        text: cleanText,
+        project_id: mountedProject,
+        fork: isFork,
+        attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+      },
       { id: replyId, role: "assistant", text: "", model: status?.foreground_model, project_id: mountedProject, fork: isFork, streaming: true },
     ]);
     setSending(true);
@@ -403,7 +477,13 @@ export default function App() {
         method: "POST",
         headers,
         credentials: "same-origin",
-        body: JSON.stringify({ project_id: mountedProject, message: cleanText, fork: isFork, stream: true }),
+        body: JSON.stringify({
+          project_id: mountedProject,
+          message: cleanText,
+          fork: isFork,
+          stream: true,
+          attachments: attachmentsToSend.map((a) => a.id),
+        }),
       });
       if (!resp.ok || !resp.body) {
         throw new Error((await resp.text()) || `HTTP ${resp.status}`);
@@ -985,6 +1065,23 @@ export default function App() {
                       </div>
                     )}
 
+                    {item.card?.artifacts && item.card.artifacts.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {item.card.artifacts.map((art) => (
+                          <a
+                            key={art.id}
+                            href={artifactDownloadUrl(art.download_url || art.id)}
+                            download={art.filename}
+                            className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-stone-50 dark:bg-[#0d0f12] hover:border-blue-500/60 transition"
+                          >
+                            <Download className="w-3.5 h-3.5 text-blue-500" />
+                            <span>{art.filename}</span>
+                            <span className="text-zinc-400">({formatFileSize(art.size_bytes)})</span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+
                     {item.card?.options && item.card.options.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {item.card.options.map((opt) => (
@@ -1022,7 +1119,32 @@ export default function App() {
 
           {/* VIEW 2: STREAM */}
           {view === "stream" && (
-            <div className="max-w-3xl mx-auto h-full flex flex-col px-4 sm:px-6 pt-4">
+            <div
+              className="relative max-w-3xl mx-auto h-full flex flex-col px-4 sm:px-6 pt-4"
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverStream(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget === e.target) setDragOverStream(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverStream(false);
+                if (e.dataTransfer?.files?.length) {
+                  void handleUploadFiles(e.dataTransfer.files);
+                }
+              }}
+            >
+              {dragOverStream && (
+                <div className="fixed inset-0 z-50 bg-blue-600/15 backdrop-blur-xs border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none">
+                  <div className="rounded-2xl bg-white dark:bg-[#13161b] px-6 py-4 shadow-xl border border-blue-500/40 text-center space-y-1">
+                    <Paperclip className="w-6 h-6 mx-auto text-blue-500" />
+                    <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
+                    <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
+                  </div>
+                </div>
+              )}
               <div className="flex-1 space-y-4 pb-6">
                 {messages.length === 0 && (
                   <div className="py-16 text-center space-y-2">
@@ -1053,7 +1175,62 @@ export default function App() {
                             ? disposable side-fork
                           </div>
                         )}
+                        {m.attachments && m.attachments.length > 0 && (
+                          <div className="mb-2 flex flex-wrap gap-2">
+                            {m.attachments.map((art) => {
+                              const isImg = (art.content_type || art.mime_type || "").startsWith("image/");
+                              return (
+                                <div
+                                  key={art.id}
+                                  className="rounded-xl border border-zinc-200/40 dark:border-zinc-700/60 bg-black/5 dark:bg-white/5 p-2 flex items-center gap-2 text-xs"
+                                >
+                                  {isImg ? (
+                                    <img
+                                      src={artifactDownloadUrl(art.download_url || art.id, true)}
+                                      alt={art.filename}
+                                      className="w-10 h-10 object-cover rounded-lg border border-zinc-300/40"
+                                    />
+                                  ) : (
+                                    <FileText className="w-4 h-4 shrink-0 opacity-75" />
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="font-mono text-[11px] truncate max-w-44">{art.filename}</div>
+                                    <div className="font-mono text-[10px] opacity-70">{formatFileSize(art.size_bytes)}</div>
+                                  </div>
+                                  <a
+                                    href={artifactDownloadUrl(art.download_url || art.id)}
+                                    download={art.filename}
+                                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+                                    title="Download file"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </a>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         <div className="whitespace-pre-wrap">{m.text}</div>
+                        {m.role === "assistant" &&
+                          (() => {
+                            const refs = extractArtifactRefs(m.text);
+                            if (refs.length === 0) return null;
+                            return (
+                              <div className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800 flex flex-wrap gap-2">
+                                {refs.map((refId) => (
+                                  <a
+                                    key={refId}
+                                    href={artifactDownloadUrl(refId)}
+                                    download
+                                    className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 transition"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Download {refId.replace("artifact://", "").slice(0, 12)}</span>
+                                  </a>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         {m.tool_traces && m.tool_traces.length > 0 && (
                           <details className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
                             <summary className="text-[11px] font-mono text-zinc-500 cursor-pointer select-none flex items-center gap-2">
@@ -1117,43 +1294,104 @@ export default function App() {
                 <div ref={streamEndRef} />
               </div>
 
-              <form
-                onSubmit={handleSendChat}
-                className="sticky bottom-20 md:bottom-4 bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() => setForkMode((f) => !f)}
-                  title="Toggle 1-turn disposable side-fork (?)"
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition cursor-pointer ${
-                    forkMode
-                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                      : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  }`}
+              <div className="sticky bottom-20 md:bottom-4 space-y-2">
+                {(pendingAttachments.length > 0 || uploadingFiles) && (
+                  <div className="flex flex-wrap items-center gap-2 px-1">
+                    {uploadingFiles && (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                        <RefreshCw className="w-3 h-3 animate-spin" /> Uploading
+                      </span>
+                    )}
+                    {pendingAttachments.map((art) => {
+                      const isImg = (art.content_type || art.mime_type || "").startsWith("image/");
+                      return (
+                        <div
+                          key={art.id}
+                          className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-xl bg-white dark:bg-[#13161b] border border-zinc-200 dark:border-zinc-800 shadow-xs"
+                        >
+                          {isImg ? (
+                            <img
+                              src={artifactDownloadUrl(art.download_url || art.id, true)}
+                              alt={art.filename}
+                              className="w-5 h-5 object-cover rounded"
+                            />
+                          ) : (
+                            <FileText className="w-3.5 h-3.5 text-blue-500" />
+                          )}
+                          <span className="truncate max-w-40">{art.filename}</span>
+                          <span className="text-[10px] text-zinc-400">{formatFileSize(art.size_bytes)}</span>
+                          <button
+                            type="button"
+                            onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== art.id))}
+                            className="text-zinc-400 hover:text-red-500 cursor-pointer"
+                            title="Remove attachment"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <form
+                  onSubmit={handleSendChat}
+                  className="bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
                 >
-                  ?
-                </button>
-                <input
-                  ref={composerInputRef}
-                  value={composer}
-                  onChange={(e) => setComposer(e.target.value)}
-                  placeholder={
-                    forkMode
-                      ? "Ask a disposable side question (does not pollute thread)"
-                      : mountedProject
-                      ? `Message /in ${mountedProject}`
-                      : "Ask Pantheon across cluster MCPs or projects"
-                  }
-                  className="flex-1 bg-transparent text-sm px-1 py-1.5 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || !composer.trim()}
-                  className="p-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
-                >
-                  <ArrowUp className="w-4 h-4" />
-                </button>
-              </form>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        void handleUploadFiles(e.target.files);
+                        e.target.value = "";
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach files (or drag and drop / Cmd+V paste)"
+                    className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForkMode((f) => !f)}
+                    title="Toggle 1-turn disposable side-fork (?)"
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition cursor-pointer ${
+                      forkMode
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
+                        : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    }`}
+                  >
+                    ?
+                  </button>
+                  <input
+                    ref={composerInputRef}
+                    value={composer}
+                    onChange={(e) => setComposer(e.target.value)}
+                    onPaste={handleComposerPaste}
+                    placeholder={
+                      forkMode
+                        ? "Ask a disposable side question (does not pollute thread)"
+                        : mountedProject
+                        ? `Message /in ${mountedProject} (drop or paste files)`
+                        : "Ask Pantheon across cluster MCPs or drop/paste files"
+                    }
+                    className="flex-1 bg-transparent text-sm px-1 py-1.5 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || (!composer.trim() && pendingAttachments.length === 0)}
+                    className="p-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ArrowUp className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             </div>
           )}
 

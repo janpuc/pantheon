@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -506,6 +507,39 @@ func main() {
 			fmt.Printf("  %-8s %-7s %-14s %s\n", c.Name, c.Adapter, state, c.Version)
 		}
 
+	case "push":
+		fs := flag.NewFlagSet("push", flag.ExitOnError)
+		project := fs.String("project", "", "Optional project ID to associate with the uploaded artifact")
+		_ = fs.Parse(args)
+		rest := fs.Args()
+		if len(rest) < 1 {
+			fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [more-files...]"))
+		}
+		tc := tui.NewClient(cfg.ServerURL, cfg.Token)
+		for _, fpath := range rest {
+			art, err := tc.UploadArtifact(context.Background(), fpath, *project)
+			if err != nil {
+				fatal(err)
+			}
+			dlURL := tui.ArtifactDownloadURL(cfg.ServerURL, art.DownloadURL)
+			fmt.Printf("Uploaded %s (%s)\n  ID:       %s\n  Download: %s\n", art.Filename, tui.FormatBytes(art.SizeBytes), art.ID, dlURL)
+		}
+
+	case "pull":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon pull <artifact-id> [dest-path]"))
+		}
+		dest := ""
+		if len(args) >= 2 {
+			dest = args[1]
+		}
+		tc := tui.NewClient(cfg.ServerURL, cfg.Token)
+		saved, n, err := tc.DownloadArtifact(context.Background(), args[0], dest)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Downloaded %s (%s)\n", saved, tui.FormatBytes(n))
+
 	case "recall":
 		if len(args) < 1 {
 			fatal(fmt.Errorf("usage: pantheon recall \"<query>\""))
@@ -555,6 +589,8 @@ Usage:
   pantheon fork "<question>"        Run a 1-turn disposable ? side-fork
   pantheon status                   Show server health, voice, tanks, quotas, and MCP routes
   pantheon tanks [refresh]          Show live quota pools or trigger an on-demand quota refresh
+  pantheon push [--project p] <f>   Upload a local file as a downloadable Pantheon artifact
+  pantheon pull <artifact-id> [dst] Download a Pantheon artifact to local disk
 
 Environment:
   PANTHEON_URL    Base URL (default http://127.0.0.1:8080)

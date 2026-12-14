@@ -76,6 +76,11 @@ type actionNoteMsg struct {
 	err  error
 }
 
+type filesUploadedMsg struct {
+	artifacts []brain.Artifact
+	err       error
+}
+
 type streamChunkMsg struct {
 	chunk SSEChunk
 	ch    <-chan SSEChunk
@@ -120,13 +125,15 @@ type Model struct {
 	lastTTFTMs     int64
 
 	// Views & Overlays
-	inbox         InboxState
-	projects      ProjectsState
-	palette       PaletteState
-	usageOpen     bool
-	refreshingQ   bool
-	lastCtrlCAt   time.Time
-	notice        string
+	inbox              InboxState
+	projects           ProjectsState
+	palette            PaletteState
+	usageOpen          bool
+	refreshingQ        bool
+	uploadingFiles     int
+	pendingAttachments []brain.Artifact
+	lastCtrlCAt        time.Time
+	notice             string
 }
 
 // NewModel builds the Pantheon TUI model ready for tea.NewProgram or unit testing.
@@ -301,6 +308,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = msg.note
 		}
 		return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchProjects())
+
+	case filesUploadedMsg:
+		m.uploadingFiles = 0
+		if msg.err != nil {
+			m.notice = "upload error: " + msg.err.Error()
+			return m, nil
+		}
+		m.pendingAttachments = append(m.pendingAttachments, msg.artifacts...)
+		if len(msg.artifacts) == 1 {
+			m.notice = fmt.Sprintf("attached %s (%s)", msg.artifacts[0].Filename, FormatBytes(msg.artifacts[0].SizeBytes))
+		} else {
+			m.notice = fmt.Sprintf("attached %d files", len(msg.artifacts))
+		}
+		return m, nil
 
 	case streamChunkMsg:
 		return m.handleStreamChunk(msg)
@@ -598,6 +619,15 @@ func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Drag-and-drop / bracketed paste containing local file path(s): auto-upload immediately!
+	if msg.Paste && len(msg.Runes) > 0 {
+		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
+			m.uploadingFiles += len(paths)
+			m.notice = fmt.Sprintf("uploading %d file(s)...", len(paths))
+			return m, m.cmdUploadFiles(paths)
+		}
+	}
+
 	key := msg.String()
 	switch key {
 	case "pgup":
@@ -708,6 +738,33 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, m.cmdCreateSpark(rest)
+		case "/attach":
+			if rest == "" {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /attach <local-file-path>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			paths := ExtractDroppedFilePaths(rest)
+			if len(paths) == 0 {
+				m.items = append(m.items, ChatItem{Role: "error", Text: "file not found: " + rest})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			m.uploadingFiles += len(paths)
+			m.notice = fmt.Sprintf("uploading %d file(s)...", len(paths))
+			return m, m.cmdUploadFiles(paths)
+		case "/download":
+			parts := strings.Fields(rest)
+			if len(parts) < 1 {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /download <artifact-id> [dest-path]"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			dest := ""
+			if len(parts) >= 2 {
+				dest = parts[1]
+			}
+			return m, m.cmdDownloadArtifact(parts[0], dest)
 		case "/run":
 			parts := strings.SplitN(rest, " ", 2)
 			if len(parts) < 2 {
@@ -746,11 +803,19 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		m.forkMode = false
 	}
 
+	attached := append([]brain.Artifact(nil), m.pendingAttachments...)
+	m.pendingAttachments = nil
+	var attachIDs []string
+	for _, a := range attached {
+		attachIDs = append(attachIDs, a.ID)
+	}
+
 	m.items = append(m.items, ChatItem{
-		Role:      "user",
-		Text:      display,
-		ProjectID: m.project,
-		Fork:      fork,
+		Role:        "user",
+		Text:        display,
+		ProjectID:   m.project,
+		Fork:        fork,
+		Attachments: attached,
 	})
 	modelName := ""
 	if m.status != nil {
@@ -772,7 +837,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	m.autoScroll = true
 	m.refreshViewportContent()
 
-	ch := m.client.StreamChat(ctx, m.project, text, modelName, fork)
+	ch := m.client.StreamChat(ctx, m.project, text, modelName, fork, attachIDs)
 	return m, tea.Batch(readNextStreamChunk(ch), tickEvery200ms())
 }
 
@@ -920,7 +985,11 @@ func (m *Model) refreshViewportContent() {
 	if m.streaming {
 		liveStats = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
 	}
-	doc := RenderStreamDocument(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project)
+	baseURL := ""
+	if m.client != nil {
+		baseURL = m.client.BaseURL
+	}
+	doc := RenderStreamDocument(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project, baseURL)
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
 		m.viewport.GotoBottom()
@@ -979,6 +1048,20 @@ func (m Model) View() string {
 				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
 			}
 			middle = append(middle, strings.Join(ac, "\n"))
+		}
+		if m.uploadingFiles > 0 {
+			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)...", m.spinner.View(), m.uploadingFiles)))
+		}
+		if len(m.pendingAttachments) > 0 {
+			baseURL := ""
+			if m.client != nil {
+				baseURL = m.client.BaseURL
+			}
+			var chips []string
+			for _, a := range m.pendingAttachments {
+				chips = append(chips, m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a)))
+			}
+			middle = append(middle, "  "+strings.Join(chips, "  "))
 		}
 		if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
 			middle = append(middle, m.theme.BadgeWarn.Render("  ? side-fork active (disposable 1-turn question)"))
@@ -1328,6 +1411,35 @@ func (m Model) cmdRecallBrain(query string) tea.Cmd {
 	}
 }
 
+func (m Model) cmdUploadFiles(paths []string) tea.Cmd {
+	proj := m.project
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		var uploaded []brain.Artifact
+		for _, p := range paths {
+			art, err := m.client.UploadArtifact(ctx, p, proj)
+			if err != nil {
+				return filesUploadedMsg{err: err}
+			}
+			uploaded = append(uploaded, *art)
+		}
+		return filesUploadedMsg{artifacts: uploaded}
+	}
+}
+
+func (m Model) cmdDownloadArtifact(id, dest string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		saved, n, err := m.client.DownloadArtifact(ctx, id, dest)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		return actionNoteMsg{note: fmt.Sprintf("downloaded %s (%s)", saved, FormatBytes(n))}
+	}
+}
+
 func readNextStreamChunk(ch <-chan SSEChunk) tea.Cmd {
 	return func() tea.Msg {
 		chunk, ok := <-ch
@@ -1369,6 +1481,7 @@ func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 			DurationMs:   ev.Payload.DurationMs,
 			TokensPerSec: ev.Payload.TokensPerSec,
 			ToolTraces:   ev.Payload.ToolTraces,
+			Attachments:  ev.Payload.Attachments,
 		})
 	}
 	return out

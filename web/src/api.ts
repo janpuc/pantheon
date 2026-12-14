@@ -73,11 +73,25 @@ export interface CardOption {
   style?: string;
 }
 
+export interface ArtifactMeta {
+  id: string;
+  project_id?: string;
+  run_id?: string;
+  filename: string;
+  mime_type: string;
+  content_type?: string;
+  size_bytes: number;
+  sha256?: string;
+  download_url: string;
+  created_at?: string;
+}
+
 export interface InboxCard {
   summary: string;
   body?: string;
   run_id?: string;
   artifact_id?: string;
+  artifacts?: ArtifactMeta[];
   diff_summary?: string;
   sensors?: SensorVerdict[];
   options?: CardOption[];
@@ -219,7 +233,11 @@ export interface StreamEventRecord {
     cached_tokens?: number;
     output_tokens?: number;
     cost_usd?: number;
+    ttft_ms?: number;
+    duration_ms?: number;
+    tokens_per_sec?: number;
     tool_traces?: ToolTrace[];
+    attachments?: ArtifactMeta[];
   };
   created_at: string;
 }
@@ -260,4 +278,37 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   }
   if (resp.status === 204) return undefined as T;
   return resp.json() as Promise<T>;
+}
+
+export async function uploadArtifact(file: File, projectId?: string): Promise<ArtifactMeta> {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  if (projectId) form.append("project_id", projectId);
+  const token = getSavedToken();
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const resp = await fetch("/api/v1/artifacts", {
+    method: "POST",
+    headers,
+    body: form,
+    credentials: "same-origin",
+  });
+  if (!resp.ok) {
+    throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+  }
+  return resp.json() as Promise<ArtifactMeta>;
+}
+
+export function artifactDownloadUrl(idOrUrl: string, inline = false): string {
+  const token = getSavedToken();
+  let path = idOrUrl;
+  if (!path.startsWith("/api/v1/artifacts/")) {
+    const raw = idOrUrl.replace(/^artifact:\/\//, "");
+    path = `/api/v1/artifacts/${encodeURIComponent(raw)}/download`;
+  }
+  const params = new URLSearchParams();
+  if (inline) params.set("inline", "1");
+  if (token) params.set("token", token);
+  const q = params.toString();
+  return q ? `${path}?${q}` : path;
 }

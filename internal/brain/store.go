@@ -239,7 +239,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_runs_project_started ON runs(project_id, started_at)`,
 		`CREATE TABLE IF NOT EXISTS artifacts (
 			id TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL DEFAULT '',
 			run_id TEXT NOT NULL DEFAULT '',
+			filename TEXT NOT NULL DEFAULT '',
 			mime_type TEXT NOT NULL DEFAULT 'text/plain',
 			size_bytes BIGINT NOT NULL DEFAULT 0,
 			sha256 TEXT NOT NULL DEFAULT '',
@@ -300,6 +302,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
 		}
 	}
+
+	s.ensureArtifactColumns(ctx)
 
 	if s.driver == DriverPostgres {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)
@@ -976,42 +980,154 @@ func scanRun(r rowScanner) (*Run, error) {
 
 // --- Artifacts ---
 
+func (s *Store) ensureArtifactColumns(ctx context.Context) {
+	// Idempotent migration for existing databases created prior to v0.8.0.
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE artifacts ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE artifacts ADD COLUMN filename TEXT NOT NULL DEFAULT ''`)
+}
+
+func decorateArtifact(a *Artifact) {
+	if a == nil {
+		return
+	}
+	if a.ContentType == "" {
+		a.ContentType = a.MimeType
+	}
+	rawID := strings.TrimPrefix(a.ID, "artifact://")
+	if rawID != "" {
+		a.DownloadURL = "/api/v1/artifacts/" + rawID + "/download"
+	}
+	if a.Filename == "" && rawID != "" {
+		a.Filename = defaultFilenameForMime(rawID, a.MimeType)
+	}
+}
+
+func defaultFilenameForMime(rawID, mimeType string) string {
+	ext := ".bin"
+	switch {
+	case strings.Contains(mimeType, "json"):
+		ext = ".json"
+	case strings.Contains(mimeType, "markdown"):
+		ext = ".md"
+	case strings.Contains(mimeType, "csv"):
+		ext = ".csv"
+	case strings.Contains(mimeType, "html"):
+		ext = ".html"
+	case strings.Contains(mimeType, "png"):
+		ext = ".png"
+	case strings.Contains(mimeType, "jpeg"), strings.Contains(mimeType, "jpg"):
+		ext = ".jpg"
+	case strings.Contains(mimeType, "webp"):
+		ext = ".webp"
+	case strings.Contains(mimeType, "pdf"):
+		ext = ".pdf"
+	case strings.HasPrefix(mimeType, "text/"):
+		ext = ".txt"
+	}
+	return "artifact-" + rawID + ext
+}
+
+func sanitizeArtifactFilename(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.ReplaceAll(name, "\\", "/")
+	name = filepath.Base(name)
+	if name == "." || name == "/" || name == ".." || name == "" {
+		return ""
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 32 || r == '"' || r == '\r' || r == '\n' {
+			return '_'
+		}
+		return r
+	}, name)
+}
+
 func (s *Store) SaveArtifact(ctx context.Context, runID, mimeType string, data []byte) (*Artifact, error) {
+	return s.SaveFileArtifact(ctx, "", runID, "", mimeType, data)
+}
+
+func (s *Store) SaveFileArtifact(ctx context.Context, projectID, runID, filename, mimeType string, data []byte) (*Artifact, error) {
 	if mimeType == "" {
-		mimeType = "text/plain"
+		mimeType = "application/octet-stream"
 	}
 	rawID := NewID()
 	uri := "artifact://" + rawID
+	cleanName := sanitizeArtifactFilename(filename)
+	if cleanName == "" {
+		cleanName = defaultFilenameForMime(rawID, mimeType)
+	}
 	path := filepath.Join(s.artifactDir, rawID)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, fmt.Errorf("write artifact file: %w", err)
 	}
 	a := &Artifact{
 		ID:          uri,
-		RunID:       runID,
+		ProjectID:   strings.TrimSpace(projectID),
+		RunID:       strings.TrimSpace(runID),
+		Filename:    cleanName,
 		MimeType:    mimeType,
+		ContentType: mimeType,
 		SizeBytes:   int64(len(data)),
 		SHA256:      sha256Hex(data),
+		DownloadURL: "/api/v1/artifacts/" + rawID + "/download",
 		StoragePath: path,
 		CreatedAt:   time.Now().UTC(),
 	}
 	_, err := s.exec(ctx, `
-		INSERT INTO artifacts (id, run_id, mime_type, size_bytes, sha256, storage_path, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, a.ID, a.RunID, a.MimeType, a.SizeBytes, a.SHA256, a.StoragePath, a.CreatedAt)
+		INSERT INTO artifacts (id, project_id, run_id, filename, mime_type, size_bytes, sha256, storage_path, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, a.ID, a.ProjectID, a.RunID, a.Filename, a.MimeType, a.SizeBytes, a.SHA256, a.StoragePath, a.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func (s *Store) ReadArtifact(ctx context.Context, id string, offset, limit int) (*Artifact, []byte, error) {
+func (s *Store) GetArtifactMeta(ctx context.Context, id string) (*Artifact, error) {
 	if !strings.HasPrefix(id, "artifact://") {
 		id = "artifact://" + id
 	}
-	row := s.queryRow(ctx, `SELECT id, run_id, mime_type, size_bytes, sha256, storage_path, created_at FROM artifacts WHERE id = ?`, id)
+	row := s.queryRow(ctx, `SELECT id, project_id, run_id, filename, mime_type, size_bytes, sha256, storage_path, created_at FROM artifacts WHERE id = ?`, id)
 	var a Artifact
-	if err := row.Scan(&a.ID, &a.RunID, &a.MimeType, &a.SizeBytes, &a.SHA256, &a.StoragePath, &a.CreatedAt); err != nil {
+	if err := row.Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Filename, &a.MimeType, &a.SizeBytes, &a.SHA256, &a.StoragePath, &a.CreatedAt); err != nil {
+		return nil, err
+	}
+	decorateArtifact(&a)
+	return &a, nil
+}
+
+func (s *Store) ListArtifacts(ctx context.Context, projectID string, limit int) ([]Artifact, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT id, project_id, run_id, filename, mime_type, size_bytes, sha256, storage_path, created_at FROM artifacts`
+	var args []any
+	if strings.TrimSpace(projectID) != "" {
+		q += ` WHERE project_id = ?`
+		args = append(args, strings.TrimSpace(projectID))
+	}
+	q += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		var a Artifact
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.RunID, &a.Filename, &a.MimeType, &a.SizeBytes, &a.SHA256, &a.StoragePath, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		decorateArtifact(&a)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ReadArtifact(ctx context.Context, id string, offset, limit int) (*Artifact, []byte, error) {
+	a, err := s.GetArtifactMeta(ctx, id)
+	if err != nil {
 		return nil, nil, err
 	}
 	data, err := os.ReadFile(a.StoragePath)
@@ -1022,13 +1138,13 @@ func (s *Store) ReadArtifact(ctx context.Context, id string, offset, limit int) 
 		offset = 0
 	}
 	if offset > len(data) {
-		return &a, []byte{}, nil
+		return a, []byte{}, nil
 	}
 	end := len(data)
 	if limit > 0 && offset+limit < end {
 		end = offset + limit
 	}
-	return &a, data[offset:end], nil
+	return a, data[offset:end], nil
 }
 
 // --- Recipes ---

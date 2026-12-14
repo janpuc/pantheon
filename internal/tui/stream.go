@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
@@ -28,6 +29,7 @@ type ChatItem struct {
 	DurationMs   int64
 	TokensPerSec float64
 	ToolTraces   []engine.ToolTrace
+	Attachments  []brain.Artifact
 	Compare      *CompareResult
 	Streaming    bool
 }
@@ -47,6 +49,8 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/run", Hint: "<project> <brief> dispatch durable worker run"},
 	{Cmd: "/compare", Hint: "<model-a> <model-b> <prompt> side-by-side A/B"},
 	{Cmd: "/spark", Hint: "<idea> capture a new Spark"},
+	{Cmd: "/attach", Hint: "<local-path> upload and attach a file"},
+	{Cmd: "/download", Hint: "<artifact-id> [dest] download artifact to cwd"},
 	{Cmd: "/usage", Hint: "open multi-window subscription quotas overlay"},
 	{Cmd: "/brain", Hint: "<query> hybrid recall from Brain"},
 	{Cmd: "/quit", Hint: "exit Pantheon TUI"},
@@ -71,7 +75,7 @@ func MatchingSlashCommands(input string) []SlashCommand {
 }
 
 // RenderStreamDocument renders the calm, document-like vertical flow of the Stream view.
-func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string) string {
+func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string) string {
 	docW := maxInt(30, width-2)
 	if len(items) == 0 {
 		scope := "Unified Pantheon Stream"
@@ -100,7 +104,19 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 			if it.ProjectID != "" {
 				head += " " + theme.MetaText.Render("/in "+it.ProjectID)
 			}
-			body := theme.UserBar.Width(docW - 2).Render(it.Text)
+			bodyText := it.Text
+			if len(it.Attachments) > 0 {
+				var chips []string
+				for _, a := range it.Attachments {
+					chips = append(chips, theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a)))
+				}
+				if bodyText != "" {
+					bodyText = strings.Join(chips, "\n") + "\n" + bodyText
+				} else {
+					bodyText = strings.Join(chips, "\n")
+				}
+			}
+			body := theme.UserBar.Width(docW - 2).Render(bodyText)
 			blocks = append(blocks, head+"\n"+body)
 
 		case "assistant":
@@ -121,9 +137,9 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 
 			if strings.TrimSpace(it.Text) != "" {
 				if it.Streaming {
-					parts = append(parts, it.Text+"▍")
+					parts = append(parts, LinkifyArtifacts(it.Text, baseURL)+"▍")
 				} else {
-					parts = append(parts, RenderMarkdown(it.Text, docW-2))
+					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, docW-2), baseURL))
 				}
 			} else if it.Streaming {
 				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token..."))
