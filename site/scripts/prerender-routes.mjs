@@ -8,37 +8,62 @@ const routes = [
   {
     dir: "docs",
     title: "Documentation | Pantheon",
-    description: "Quickstart, architecture, declarative configuration schema, CLI and TUI, subscription runner, and security documentation for Pantheon.",
+    description: "Eleven-chapter operator manual covering quickstart, core concepts, architecture, configuration, routing, Code Mode, durable workflows, CLI, mobile PWA, and security.",
   },
   {
     dir: "docs/quickstart",
     title: "Quickstart | Pantheon Docs",
-    description: "Run Pantheon locally with SQLite or deploy to Kubernetes with PostgreSQL, Restate, and agentgateway.",
+    description: "Run Pantheon locally in two minutes with SQLite or deploy to Kubernetes with Helm OCI, PostgreSQL, and Restate.",
+  },
+  {
+    dir: "docs/concepts",
+    title: "Core Concepts | Pantheon Docs",
+    description: "Stream, Inbox, Projects, multi-repo splits, Human Gates, Ephemeral Side-Peek, and Undo semantics.",
   },
   {
     dir: "docs/architecture",
     title: "Architecture | Pantheon Docs",
-    description: "Control plane, hybrid Brain storage, QuickJS-WASM Code Mode, and Restate durable workflows.",
+    description: "Single-binary control plane topology, interactive Stream vs Restate durable workflows, storage schema, and AG-UI SSE.",
   },
   {
     dir: "docs/configuration",
     title: "Configuration Schema | Pantheon Docs",
-    description: "Helm values, declarative 5-role model routing, and XDG client config.toml reference.",
+    description: "Annotated Helm values, JSON Schema validation, XDG config.toml, remappable keybindings, and environment variable reference.",
+  },
+  {
+    dir: "docs/routing-and-quotas",
+    title: "Routing and Quotas | Pantheon Docs",
+    description: "Five work roles, quota-aware failover, flat-rate subscription pools, Personal Scoreboard, and Prometheus alerts.",
+  },
+  {
+    dir: "docs/code-mode-and-brain",
+    title: "Code Mode and Brain | Pantheon Docs",
+    description: "Universal two-tool Code Mode in a 64 MiB QuickJS-WASM sandbox, AGENTS.md and SKILL.md sync, and hybrid vector Brain.",
+  },
+  {
+    dir: "docs/workflows-and-superpowers",
+    title: "Workflows and Superpowers | Pantheon Docs",
+    description: "Restate Virtual Objects, mise-first worker Jobs, multi-language sensors, Watch and Wake, live previews, and Best-of-2 races.",
   },
   {
     dir: "docs/cli-tui",
-    title: "CLI and TUI | Pantheon Docs",
-    description: "Nine first-class commands, interactive terminal interface, ghost-text autocomplete, and remappable keybindings.",
+    title: "CLI and Terminal TUI | Pantheon Docs",
+    description: "Five install channels, nine first-class CLI commands, OpenAPI 3.1 pantheon api, mouse clicks, ghost text, and terminal protocols.",
+  },
+  {
+    dir: "docs/mobile-and-push",
+    title: "Mobile PWA and Web Push | Pantheon Docs",
+    description: "Installing Pantheon on iOS Home Screen, RFC 8291 Web Push with auto-generated VAPID keys, Settings drawer, and mobile review.",
   },
   {
     dir: "docs/subscription-runner",
     title: "Subscription Runner | Pantheon Docs",
-    description: "Optional non-root sidecar for official subscription CLIs and fault-isolated quota probes.",
+    description: "Optional non-root sidecar for official subscription CLIs, interactive OAuth login, and drift-tolerant quota probes.",
   },
   {
     dir: "docs/security",
-    title: "Security Model | Pantheon Docs",
-    description: "Control plane authentication, QuickJS-WASM sandboxing, hardened Kubernetes worker Jobs, and build provenance.",
+    title: "Security and Operations | Pantheon Docs",
+    description: "Threat model, bearer and OIDC auth, WASM and worker Job hardening, pre-PR secret scanning, SLSA attestations, and backups.",
   },
   {
     dir: "api",

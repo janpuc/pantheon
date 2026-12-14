@@ -1,101 +1,192 @@
 # Configuration Schema
 
-Pantheon separates cluster configuration (validated Helm values rendered to `/etc/pantheon/config.yaml`) from user client configuration (`~/.config/pantheon/config.toml`).
+Pantheon separates server configuration (declarative YAML rendered from Helm values plus 12-factor secret environment overrides) from client configuration (standard XDG `config.toml` with named profiles and remappable keybindings). Zero personal model IDs, endpoints, or namespaces are hardcoded in the binary.
 
-## Helm Chart Values (`charts/pantheon/values.yaml`)
+## Configuration Precedence
 
-Helm validates all values automatically against `charts/pantheon/values.schema.json` (JSON Schema draft-07) during `helm lint`, `helm template`, and `helm upgrade`.
+### Server (`pantheond`)
 
-Deploy Pantheon from the OCI chart registry:
+When resolving model routing and runtime settings, `pantheond` applies the following precedence from highest to lowest:
 
-```bash
-helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --namespace pantheon \
-  --create-namespace \
-  -f values.yaml
-```
-
-### Core Sections
-
-| Path | Default | Purpose |
+| Priority | Source | Use Case |
 | --- | --- | --- |
-| `database.driver` | `sqlite` | Storage engine (`sqlite` or `postgres` with `pgvector` and `tsvector`) |
-| `database.dsnSecretRef` | `""` | Kubernetes Secret containing PostgreSQL connection URI |
-| `persistence.enabled` | `true` | Persistent volume for SQLite database and artifact storage |
-| `restate.enabled` | `true` | Embedded Restate server for durable workflows and human gates |
-| `worker.driver` | `k8s-job` | Worker isolation backend (`k8s-job`, `openshell`, or `local`) |
-| `worker.toolCache.enabled` | `false` | Optional shared PVC for `mise` tool caches across runs |
-| `gateway.llmUrl` | `""` | OpenAI-compatible gateway URL |
-| `gateway.mcpBaseUrl` | `""` | Upstream MCP gateway URL for sandboxed Code Mode calls |
-| `gateway.mcpRoutes` | `[]` | Exposed MCP server route names discoverable by agents |
-| `brain.embedUrl` | `""` | Optional OpenAI-compatible embeddings endpoint for semantic recall |
-| `brain.embedModel` | `""` | Embedding model identifier sent to `brain.embedUrl` (env: `PANTHEON_EMBED_MODEL`) |
-| `brain.rerankUrl` | `""` | Optional reranker endpoint for hybrid Brain recall |
-| `brain.rerankModel` | `""` | Reranker model identifier sent to `brain.rerankUrl` (env: `PANTHEON_RERANK_MODEL`) |
-| `auth.mode` | `token` | Control plane auth (`token`, `oidc`, or `none` for local dev) |
-| `notifications.publicUrl` | `""` | Public HTTPS origin for Web Push payloads and links |
-| `httpRoute.enabled` | `false` | Gateway API `HTTPRoute` integration |
-| `serviceMonitor.enabled` | `false` | Prometheus `ServiceMonitor` scraping `/metrics` |
+| 1 (highest) | Runtime database overrides (via PWA Policy drawer or `POST /api/v1/policy`) | Temporary live adjustments or per-project overrides without redeploying |
+| 2 | Explicit environment variables (`PANTHEON_*`) | Kubernetes Secret injection, 12-factor overrides, local dev |
+| 3 | Declarative YAML file (`/etc/pantheon/config.yaml` via `PANTHEON_CONFIG`) | GitOps-managed Helm ConfigMap (`roles`, `brain`, `gateway`) |
+| 4 (lowest) | Dynamic discovery defaults | First discovered gateway or subscription model when unset |
 
-When `brain.embedUrl` or `brain.embedModel` is empty, Brain recall falls back cleanly to lexical search without calling an embedding endpoint.
+### Client (`pantheon` CLI and TUI)
 
-## Declarative Server Config (`/etc/pantheon/config.yaml`)
+| Priority | Source | Example |
+| --- | --- | --- |
+| 1 (highest) | CLI flags | `--url`, `--token`, `--profile`, `--config` |
+| 2 | Environment variables | `PANTHEON_URL`, `PANTHEON_TOKEN`, `PANTHEON_PROFILE`, `PANTHEON_CONFIG` |
+| 3 | XDG config file | `$XDG_CONFIG_HOME/pantheon/config.toml` (default `~/.config/pantheon/config.toml`) |
+| 4 (lowest) | Built-in defaults | `http://127.0.0.1:8080`, default keybindings |
 
-The chart renders `values.roles` and `values.brain` into a ConfigMap mounted at `/etc/pantheon/config.yaml` (`PANTHEON_CONFIG`) with a `checksum/config` rollout annotation so GitOps changes apply cleanly on every deploy.
+---
+
+## Helm Chart `values.yaml` Reference
+
+Every value in `charts/pantheon/values.yaml` is validated automatically against `charts/pantheon/values.schema.json` (JSON Schema draft-07) during `helm lint`, `helm template`, and `helm upgrade`.
 
 ```yaml
+image:
+  repository: ghcr.io/janpuc/pantheon
+  tag: ""                         # Defaults to Chart appVersion
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+database:
+  driver: postgres                # sqlite | postgres
+  sqlitePath: /data/pantheon.db   # Used when driver=sqlite
+  dsnSecretRef:
+    name: pantheon-postgres-app   # Required when driver=postgres
+    key: uri
+
+persistence:
+  enabled: true                   # Stores /data/artifacts and local skills
+  storageClass: ""
+  size: 2Gi
+
+restate:
+  enabled: true                   # Deploys in-cluster Restate StatefulSet
+  externalIngressUrl: ""          # Optional external Restate ingress
+  externalAdminUrl: ""            # Optional external Restate admin
+  image:
+    repository: docker.io/restatedev/restate
+    tag: "1.8.1"
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
+    limits: { memory: 512Mi }
+
+worker:
+  driver: k8s-job                 # k8s-job | openshell | local
+  image: ghcr.io/janpuc/pantheon-worker:v1.13.0
+  maxConcurrentRuns: 4
+  toolCachePvc: ""                # Existing PVC name, or use toolCache below
+  toolCache:
+    enabled: true                 # Provisions shared mise tool cache PVC
+    storageClass: ""
+    size: 5Gi
+
+subscriptionRunner:
+  enabled: false                  # Optional non-root CLI sidecar deployment
+  models: []                      # Exposed sub/<provider>/<model> IDs
+  tokenSecretRef:
+    name: ""
+    key: token
+  persistence:
+    enabled: true
+    size: 1Gi
+
+gateway:
+  llmUrl: ""                      # OpenAI-compatible /v1 endpoint
+  mcpBaseUrl: ""                  # Optional MCP proxy base URL
+  mcpRoutes: []                   # Allowed MCP route names (default empty)
+  defaultModel: ""                # Default foreground model ID
+  models: []                      # String IDs or { id, costTier, pool, inputCostPerM, outputCostPerM }
+  apiKeySecretRef:
+    name: ""
+    key: token
+
 roles:
   chat:
-    primary: openai/gpt-4o
+    primary: ""                   # Strictly pinned foreground voice
     fallbacks: []
   code:
-    primary: anthropic/claude-sonnet
-    fallbacks:
-      - openai/gpt-4o
+    primary: ""                   # Primary background build model
+    fallbacks: []                 # Failover chain when pool >= 90% used
   fast:
-    primary: openai/gpt-4o-mini
+    primary: ""                   # Sparks, RLM llm.map, titles, distillation
     fallbacks: []
   deep:
-    primary: anthropic/claude-opus
+    primary: ""                   # Explicit /deep and Loop-Breaker strike-2
     fallbacks: []
   review:
-    enabled: false
-    primary: openai/gpt-4o
+    enabled: false                # Opt-in independent cross-family audit
+    primary: ""
     fallbacks: []
-  microTask: local/small-model
+  microTask: ""                   # Local or tiny model for ghost text and slugs
 
 brain:
-  embedUrl: http://embeddings.ai.svc.cluster.local:8080/v1
-  embedModel: my-embedding-model
-  rerankUrl: http://reranker.ai.svc.cluster.local:8080/v1
-  rerankModel: my-reranker-model
+  embedUrl: ""                    # OpenAI-compatible /v1/embeddings endpoint
+  embedModel: ""                  # Embedding model ID (e.g. bge-embedding-m3)
+  rerankUrl: ""                   # Cross-encoder /v1/rerank endpoint
+  rerankModel: ""                 # Reranker model ID (e.g. bge-reranker-v2-m3)
+
+auth:
+  mode: token                     # none | token | oidc
+  tokenSecretRef:
+    name: ""
+    key: token
+  oidc:
+    issuerUrl: ""
+    redirectUrl: ""
+    credentialsSecretRef:
+      name: ""
+      clientIdKey: OIDC_CLIENT_ID
+      clientSecretKey: OIDC_CLIENT_SECRET
+
+notifications:
+  publicUrl: ""                   # Public HTTPS URL for push click links
+  webPush:
+    subject: ""                   # VAPID subject (https://... or mailto:...)
+  pushover:
+    enabled: false
+    tokenSecretRef: { name: "", key: token }
+    userSecretRef: { name: "", key: user }
+
+git:
+  tokenSecretRef:
+    name: ""                      # Optional GitHub PAT for Approve & Ship PRs
+    key: token
+
+quotaProbes:
+  refreshMinutes: 5
+  minimaxApiKeySecretRef: { name: "", key: Authorization }
+  opencodeApiKeySecretRef: { name: "", key: Authorization }
+
+httpRoute:
+  enabled: false                  # Gateway API HTTPRoute
+  annotations: {}
+  parentRefs: []
+  hostnames: []
+
+serviceMonitor:
+  enabled: false                  # Prometheus Operator ServiceMonitor
+  interval: 30s
 ```
 
-Role semantics:
+The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and sets `PANTHEON_CONFIG=/etc/pantheon/config.yaml` automatically.
 
-- `chat`: Strictly pinned foreground voice. Never silently swapped when quota drops.
-- `code`: Quota-aware builder. Fails over across configured models when a pool reaches 90% used.
-- `fast`: Background Sparks, parallel sub-queries, titles, and memory compaction.
-- `deep`: Explicit `/deep` turns or automatic Loop-Breaker strike-2 escalation.
-- `review`: Strictly opt-in cross-family blocker audit (off by default).
-- `microTask`: Optional low-latency local model used by inline ghost-text autocomplete (`POST /api/v1/stream/suggest`) with zero cloud quota burn.
+---
 
-Environment variable overrides for `brain`: `PANTHEON_EMBED_URL`, `PANTHEON_EMBED_MODEL`, `PANTHEON_RERANK_URL`, and `PANTHEON_RERANK_MODEL`.
+## Client Configuration (`~/.config/pantheon/config.toml`)
 
-## Client XDG Configuration (`~/.config/pantheon/config.toml`)
-
-Run `pantheon init` to generate `~/.config/pantheon/config.toml` with `0600` permissions:
+The `pantheon` CLI reads `$XDG_CONFIG_HOME/pantheon/config.toml` (falling back to `~/.config/pantheon/config.toml`). Whenever `pantheon init` or `pantheon config set` writes the file, it enforces `0700` on the directory and `0600` on the file.
 
 ```toml
-server_url = "https://pantheon.example.com"
-token = "your-api-token"
-theme = "dark"
-default_profile = "prod"
+active_profile = "prod"
 
 [profiles.prod]
-server_url = "https://pantheon.example.com"
-token = "your-api-token"
-theme = "dark"
+url = "https://pantheon.example.com"
+# Either store a token directly or fetch it dynamically at startup:
+token_cmd = "op read op://Infra/Pantheon/token"
+default_project = "payments-api"
+
+[profiles.local]
+url = "http://127.0.0.1:8080"
+token = "dev-local-token"
+
+[ui]
+theme = "dark"            # dark | light
+autocomplete = true       # Enable inline ghost-text suggestions
 
 [keybindings]
 palette = "ctrl+k"
@@ -106,8 +197,96 @@ fork_mode = "alt+f"
 view_stream = "alt+1"
 view_inbox = "alt+2"
 view_projects = "alt+3"
+next_tab = "ctrl+tab"
+prev_tab = "ctrl+shift+tab"
+approve = "a"
+iterate = "i"
+park = "p"
+audit = "u"
+cancel_run = "c"
+scroll_top = "home"
+scroll_bottom = "end"
 undo = "alt+z"
 retry = "alt+r"
+copy_reply = "alt+y"
 ```
 
-Environment variables (`PANTHEON_URL`, `PANTHEON_TOKEN`, `PANTHEON_THEME`, `PANTHEON_PROFILE`) override file values for scripts and CI.
+### Managing Profiles and Keybindings
+
+```bash
+# Inspect effective resolved configuration (tokens are always masked)
+pantheon config show
+
+# Switch active profile or target one for a single command
+pantheon config use local
+pantheon --profile prod doctor
+
+# Remap a shortcut (updates config.toml and live UI hints immediately)
+pantheon config set keybindings.help "ctrl+h"
+```
+
+---
+
+## Complete Environment Variable Reference
+
+### Control Plane (`pantheond`)
+
+| Variable | Description |
+| --- | --- |
+| `PANTHEON_CONFIG` | Path to declarative server YAML config (`/etc/pantheon/config.yaml`) |
+| `PANTHEON_LISTEN_ADDR` | HTTP listen address (default `:8080`) |
+| `PANTHEON_RESTATE_LISTEN_ADDR` | Internal Restate service listen address (default `:9080`) |
+| `PANTHEON_DB_DRIVER` | Database backend: `sqlite` or `postgres` |
+| `PANTHEON_DB_DSN` | SQLite file path or PostgreSQL connection URI |
+| `PANTHEON_ARTIFACT_DIR` | Persistent directory for uploaded files and worker bundles (default `/data/artifacts`) |
+| `PANTHEON_SKILLS_DIR` | Directory for global `SKILL.md` bundles (default `/data/skills`) |
+| `PANTHEON_AUTH_MODE` | Authentication mode: `none`, `token`, or `oidc` |
+| `PANTHEON_AUTH_TOKEN` | Bearer token when `auth.mode=token` |
+| `PANTHEON_OIDC_ISSUER` | OIDC issuer URL when `auth.mode=oidc` |
+| `PANTHEON_OIDC_REDIRECT_URL` | OIDC callback URL (`https://<host>/api/v1/auth/callback`) |
+| `PANTHEON_OIDC_CLIENT_ID` | OIDC client ID |
+| `PANTHEON_OIDC_CLIENT_SECRET` | OIDC client secret |
+| `PANTHEON_SESSION_KEY` | Optional HMAC signing key for OIDC session cookies |
+| `PANTHEON_LLM_URL` | OpenAI-compatible gateway `/v1` base URL |
+| `PANTHEON_GATEWAY_API_KEY` | Bearer key sent to `PANTHEON_LLM_URL` |
+| `PANTHEON_DEFAULT_MODEL` | Default foreground model ID |
+| `PANTHEON_MODELS` | Comma-separated list of gateway model IDs |
+| `PANTHEON_ROLES_JSON` | Optional JSON override for the 5-role routing policy |
+| `PANTHEON_MCP_BASE_URL` | Base URL for remote MCP gateway |
+| `PANTHEON_MCP_ROUTES` | Comma-separated allowlist of MCP server route names |
+| `PANTHEON_MCP_TOKEN` | Bearer token for remote MCP gateway |
+| `PANTHEON_EMBED_URL` | Embedding endpoint URL for Brain semantic recall |
+| `PANTHEON_EMBED_MODEL` | Embedding model name |
+| `PANTHEON_RERANK_URL` | Cross-encoder reranker endpoint URL |
+| `PANTHEON_RERANK_MODEL` | Cross-encoder reranker model name |
+| `PANTHEON_RESTATE_INGRESS_URL` | Restate Ingress URL (`http://pantheon-restate:8080`) |
+| `PANTHEON_RESTATE_ADMIN_URL` | Restate Admin URL (`http://pantheon-restate:9070`) |
+| `PANTHEON_RESTATE_SELF_URL` | Callback URL Restate uses to reach `pantheond` (`http://pantheon:9080`) |
+| `PANTHEON_WORKER_DRIVER` | Worker runtime: `k8s-job`, `openshell`, or `local` |
+| `PANTHEON_WORKER_IMAGE` | Container image for ephemeral worker Jobs |
+| `PANTHEON_WORKER_NAMESPACE` | Kubernetes namespace where worker Jobs run (detected automatically in-cluster) |
+| `PANTHEON_WORKER_TOOL_CACHE_PVC` | Optional PVC name mounted as shared `mise` tool cache |
+| `PANTHEON_SUB_RUNNER_URL` | Internal URL for `pantheon-sub-runner` service |
+| `PANTHEON_SUB_RUNNER_TOKEN` | Shared bearer token for `pantheon-sub-runner` |
+| `PANTHEON_SUB_MODELS` | Comma-separated `sub/...` models routed to `pantheon-sub-runner` |
+| `PANTHEON_GITHUB_TOKEN` | Scoped GitHub token for Approve and Ship PR creation |
+| `PANTHEON_PUBLIC_URL` | Public HTTPS URL included in push notifications and links |
+| `PANTHEON_VAPID_SUBJECT` | Web Push VAPID subject (`https://...` or `mailto:...`) |
+| `PANTHEON_VAPID_PUBLIC_KEY` | Optional explicit VAPID public key (auto-generated in DB if unset) |
+| `PANTHEON_VAPID_PRIVATE_KEY` | Optional explicit VAPID private key (auto-generated in DB if unset) |
+| `PANTHEON_QUOTA_REFRESH_MINUTES` | Background quota probe interval in minutes (default `5`) |
+| `PANTHEON_MINIMAX_API_KEY` | Optional API key for MiniMax flat-rate quota probe |
+| `PANTHEON_OPENCODE_API_KEY` | Optional API key for OpenCode flat-rate quota probe |
+| `PANTHEON_BRAVE_API_KEY` | Optional Brave Search API key for `pantheon.webSearch` |
+| `PANTHEON_SEARCH_URL` | Optional SearXNG or custom search endpoint for `pantheon.webSearch` |
+
+### CLI and TUI (`pantheon`)
+
+| Variable | Description |
+| --- | --- |
+| `PANTHEON_URL` | Override server URL |
+| `PANTHEON_TOKEN` | Override bearer token |
+| `PANTHEON_PROFILE` | Select named profile from `config.toml` |
+| `PANTHEON_CONFIG` | Override path to `config.toml` |
+| `PANTHEON_THEME` | Override TUI theme (`dark` or `light`) |
+| `PANTHEON_PROGRAM_STATUS` | Force OSC 7501 status reporting (`1` on, `0` off, default auto) |

@@ -179,3 +179,21 @@ html {
 .pantheon-prose tr:last-child td {
   border-bottom: none;
 }
+
+.pantheon-prose blockquote {
+  margin: 1.25rem 0;
+  padding: 0.75rem 1rem;
+  border-left: 2px solid var(--oculus);
+  background: var(--stone-1);
+  color: var(--ink-primary);
+}
+
+.pantheon-prose blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.pantheon-prose hr {
+  margin: 2rem 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}

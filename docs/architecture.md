@@ -1,48 +1,144 @@
-# Pantheon Architecture
+# Architecture
 
-## Control Plane (`cmd/pantheond`)
+Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired with optional Kubernetes-native durability and execution components. Every component has a narrow responsibility, an explicit network boundary, and bounded memory usage.
 
-A single static Go binary serves:
+## System Topology
 
-- HTTP API (`/api/v1/*`) and embedded 3-view PWA (`/`)
-- `AG-UI` SSE stream (`/api/v1/agui/stream`) for real-time updates
-- `ACP` JSON-RPC endpoint (`/api/v1/acp` and `/api/v1/acp/ws`)
-- Internal `pantheon-codemode` StreamableHTTP MCP server (`/mcp`)
-- Prometheus metrics (`/metrics`), `/healthz`, and `/readyz`
-- `Restate` HTTP/2 (`h2c`) service endpoint (`:9080`) with automatic self-registration
-- Pure-Go Web Push (`RFC 8291` / `RFC 8292`) with auto-generated persistent P-256 VAPID keys and `/sw.js` service worker
-- Sandboxed static preview proxy (`/preview/<run-id>/`) with strict CSP headers
+```text
++-------------------------------------------------------------------+
+| Clients                                                           |
+|  - Mobile / Desktop PWA (embedded in pantheond, AG-UI SSE + Push) |
+|  - Terminal TUI & OpenAPI CLI (pantheon binary, OSC 52 / 7501)    |
++---------------------------------+---------------------------------+
+                                  | HTTPS (Bearer token or OIDC)
+                                  v
++-------------------------------------------------------------------+
+| pantheond Control Plane (single static Go binary)                 |
+|  - HTTP + OpenAPI 3.1 API (:8080) & embedded PWA static assets    |
+|  - 5-Role Model Router + Quota-Aware Policy + Personal Scoreboard |
+|  - Universal 2-Tool Code Mode (64 MiB wazero QuickJS-WASM)        |
+|  - Hybrid Brain Store (SQLite FTS5 or Postgres pgvector+tsvector) |
+|  - Restate Workflow Service (:9080) for RunWorkflow & Watch       |
++----+--------------------+---------------------+-------------------+
+     |                    |                     |
+     | OpenAI / MCP       | Internal HTTP       | Kubernetes Jobs API
+     v                    v                     v
++------------+   +-------------------+   +--------------------------+
+| LLM & MCP  |   | pantheon-sub-     |   | Ephemeral Worker Jobs    |
+| Gateway    |   | runner (optional) |   | (non-root uid=1000)      |
+|            |   | - pi / claude /   |   | - mise 3-tier tooling    |
+| - API LLMs |   |   codex / agy     |   | - git clone + patch      |
+| - Local    |   | - 1Gi auth PVC    |   | - auto-sensors + diff    |
+|   micro    |   | - quota probes    |   | - optional 5Gi cache PVC |
+| - MCP      |   +-------------------+   +--------------------------+
++------------+
+     |
+     v
++-----------------------------+     +-------------------------------+
+| PostgreSQL 16+ (pgvector)   |     | Restate Server (1.8.1)        |
+| - projects, runs, steps     |     | - Step journaling & replay    |
+| - inbox_cards, stream_msgs  |     | - Virtual Object single-writer|
+| - claims (vector + tsvector)|     | - Durable timers (Watch/Wake) |
+| - usage, policies, push     |     | - Human Gate awakeables       |
++-----------------------------+     +-------------------------------+
+```
 
-## Storage (`internal/brain`)
+## Control Plane (`pantheond`)
 
-Dual-driver SQL store supporting SQLite (`modernc.org/sqlite`, default for zero-prerequisite installs) and PostgreSQL (`pgx/v5` + `pgvector` + `tsvector` GIN indexes).
+`pantheond` is compiled with `CGO_ENABLED=0` into a distroless non-root container image. It serves two ports:
 
-Core tables: `projects`, `tasks`, `task_edges`, `events`, `claims`, `compiled_contexts`, `runs`, `artifacts`, `recipes`, `tanks`, and `evaluations`.
+- **`:8080` (Public API and PWA)**: serves the embedded React PWA from `web/dist`, the OpenAPI 3.1.0 specification (`/api/v1/openapi.json`), REST endpoints, AG-UI SSE event streams, authenticated `/preview/{run_id}/` artifact previews, and `/metrics` for Prometheus scraping.
+- **`:9080` (Internal Restate Service)**: exposes the HTTP/2 Restate SDK handlers (`RunWorkflow`, `WatchWorkflow`, and project coordinator Virtual Objects) to the in-cluster `pantheon-restate` service. This port is never exposed outside the cluster.
 
-Prompt requests follow a fixed cache-stable order:
-1. Static Pantheon doctrine and the 2-tool Code Mode schema
-2. Frozen `compiled_contexts.packet_markdown` updated only on idle or explicit compile boundaries
-3. Append-only recent turns with inline tool outputs capped at 4 KiB
+## Interactive Stream vs Durable `RunWorkflow` Data Flow
 
-## Universal Code Mode and RLM (`internal/codemode`)
+Pantheon uses two distinct execution paths depending on whether work is interactive or asynchronous.
 
-Scripts run inside a fresh QuickJS-WASM isolate on `wazero` (`github.com/fastschema/qjs`) with a 64 MiB memory ceiling, wall timeout, and zero direct host filesystem or network access.
+### Interactive Stream Path (Low Latency)
 
-Injected host bridge globals:
-- `mcp.call(server, tool, args)` and `mcp.<server>.<tool>(args)` routed through `agentgateway`
-- `llm.query(prompt, text, role)` and parallel `llm.map(items, prompt, opts)`
-- `artifacts.read(id, offset, limit)` and `artifacts.write(content, mime)`
-- `recipes.<name>(args)` for approved deterministic scripts
-- `pantheon.readState(project)`, `pantheon.proposeClaim(claim)`, and `pantheon.emitCard(card)`
+1. Client sends `POST /api/v1/stream/chat` with `Accept: text/event-stream` (or `stream: true`).
+2. `pantheond` resolves the `chat` role policy (strictly pinned, never silently swapped), compiles the active project context packet and `AGENTS.md` / `SKILL.md` index, and calls the target model adapter (gateway HTTP or `pantheon-sub-runner`).
+3. If the model invokes `discover_apis` or `execute_code`, `pantheond` executes the generated JavaScript inside a fresh 64 MiB `wazero` QuickJS-WASM isolate, bridging authorized `mcp.*`, `pantheon.*`, and `llm.*` calls.
+4. Tokens, tool starts, tool outputs, and final telemetry (`ttft_ms`, `tokens_per_sec`, token counts, spend or savings) stream live over SSE.
+5. Upon completion, turns are stored in Postgres or SQLite and background Brain retention extracts durable facts asynchronously without delaying the reply.
 
-## Durable Workflows and Workers (`internal/workflow`, `internal/runtime`)
+### Durable `RunWorkflow` Path (Crash-Safe Background Builds)
 
-Restate binds four durable services:
-- `ProjectObject`: single-writer Virtual Object per `project_id`
-- `RunWorkflow`: step-journaled worker build and verification sensor loop with a 3-strike loop breaker
-- `HumanGateWorkflow`: zero-RAM durable promise suspended until resolved in PWA or CLI
-- `MomentumScheduler`: Spark-to-Prototype spike generator and 7-day Decay Guard
+1. A build starts from Stream, `pantheon spark --build`, `POST /api/v1/runs`, Watch and Wake, or a Best-of-2 race.
+2. `pantheond` invokes `RunWorkflow` through Restate Ingress (`:8080` on `pantheon-restate`). Restate acquires the project's single-writer lock and journals every step.
+3. Each workflow step runs inside `restate.Run(...)` so replays after pod restarts are 100% deterministic:
+   - **Plan and route**: resolves the `code` role (failing over across included pools when usage crosses `90%`).
+   - **Provision worker**: creates a hardened non-root Kubernetes Job (`pantheon-worker`) with ephemeral emptyDir workspace and optional shared `mise` tool cache PVC.
+   - **Generate, test, and iterate**: applies changes, runs auto-detected language sensors (`go test`, `npm test`, `pytest`, `cargo test`, `ruff`, `tsc`), records every step to the vertical Step Rail, and injects any live human Steer messages between turns.
+   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, escalates automatically to the `deep` role with maximum reasoning effort. After three failed strikes, stops safely and emits an Inbox card explaining the blocker.
+   - **Human Gate**: bundles the verified diff, files, and sensor logs into an artifact, sends an RFC 8291 Web Push notification, and suspends at `0 B` worker RAM until you decide in Inbox.
 
-Pluggable `WorkerRuntime` supports:
-- `k8s-job`: hardened non-root Kubernetes Jobs with `readOnlyRootFilesystem: true`, dropped Linux capabilities, and `emptyDir` workspace
-- `openshell`: gRPC client built on `github.com/ai-openshell/sdk-go`
+## Storage Schema (SQLite vs PostgreSQL)
+
+Pantheon runs an idempotent schema migration on startup and supports two database backends through one unified store interface (`internal/brain/`):
+
+| Capability | SQLite (`driver: sqlite`) | PostgreSQL (`driver: postgres`) |
+| --- | --- | --- |
+| Target environment | Local laptop, single-node dev | Production Kubernetes cluster |
+| Full-text search | SQLite FTS5 (`claims_fts`) | Native `tsvector` + GIN index |
+| Semantic vector recall | Cosine similarity over stored vectors | `pgvector` embeddings + cross-encoder rerank |
+| Concurrency | Single-writer WAL mode | Multi-connection `pgxpool` |
+| Backups | Single file copy | CloudNativePG WAL + Kopiur snapshots |
+
+Core tables maintained by `pantheond`:
+
+- `projects`: manifests, attached repo lists, stage, wake condition, compiled resume JSON, and hashed `AGENTS.md` / `SKILL.md` metadata.
+- `claims`: durable Brain memories scoped to `global` or `project:<id>` with layer (`decision`, `constraint`, `world_fact`, `experience`), `embedding` (`bytea` / vector), `tsvector`, and provenance references.
+- `runs`, `run_steps`, `run_steers`: durable run state, model and route reason, token and cost totals, per-step Step Rail telemetry, and mid-run steer log.
+- `inbox_cards`: structured Decision Cards, sensor outputs, audit verdicts, artifact references, and shipped PR URLs.
+- `stream_messages`: ordered conversation history per scope (`global` or project ID) supporting deterministic Undo.
+- `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts`).
+- `role_policies`, `usage_ledger`, `scoreboard_events`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
+- `push_subscriptions`, `kv_meta`: Web Push endpoints and auto-generated VAPID keys.
+
+## AG-UI SSE Event Model
+
+Pantheon exposes two SSE channels for real-time updates without polling:
+
+1. **Per-turn Stream SSE (`POST /api/v1/stream/chat`)**: emits `start`, `delta` (incremental text chunks), `tool_start`, `tool_end` (duration, output preview, sub-call counts), and `done` (`ttft_ms`, `duration_ms`, `tokens_per_sec`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd`, `saved_usd`, `work_role`, `model`, `route_reason`).
+2. **Global Workspace SSE (`GET /api/v1/events`)**: broadcasts live state transitions to all connected PWA tabs and TUI sessions, including `inbox_updated`, `run_started`, `run_step`, `run_completed`, `project_updated`, and `quotas_updated`. Clients reconnect automatically with exponential backoff and reconcile state via `GET /api/v1/status`.
+
+---
+
+## Sample AG-UI SSE Wire Payloads
+
+Clients consuming `POST /api/v1/stream/chat` with `Accept: text/event-stream` receive structured JSON frames:
+
+```text
+data: {"type":"start","work_role":"chat","model":"sub/claude/claude-sonnet","route_reason":"pinned"}
+
+data: {"type":"tool_start","tool":"execute_code","code":"const ks = mcp.call(\"flux\",\"get_kustomization\",{namespace:\"staging\",name:\"payments-api\"}); return ks;"}
+
+data: {"type":"tool_end","tool":"execute_code","duration_ms":385,"output_preview":"{\"ready\":false,\"reason\":\"HealthCheckFailed\"}"}
+
+data: {"type":"delta","text":"The staging rollout paused on HealthCheckFailed because REDIS_URL is unset."}
+
+data: {"type":"done","ttft_ms":410,"duration_ms":1920,"tokens_per_sec":84.2,"input_tokens":1420,"cached_tokens":980,"output_tokens":162,"cost_usd":0,"saved_usd":0.0041}
+```
+
+## Resource Footprint and Scaling Profile
+
+Pantheon is engineered to run comfortably on small self-hosted or edge Kubernetes nodes alongside full workloads:
+
+| Component | Typical Steady RAM | Scaling Model |
+| --- | --- | --- |
+| `pantheond` control plane | `65 MiB` to `120 MiB` | Single active replica (stateless HTTP + Restate handler) |
+| `pantheon-restate` server | `130 MiB` to `180 MiB` | Single-node StatefulSet (`publishNotReadyAddresses: true`) |
+| `pantheon-sub-runner` (optional) | `15 MiB` idle, spikes during CLI turns | Single Deployment mounted on `1Gi` persistent auth PVC |
+| `pantheon-worker` Job | Ephemeral (`0 B` when idle) | Bounded by `worker.maxConcurrentRuns` (default `4`) |
+
+## Prometheus Observability Endpoints
+
+When `serviceMonitor.enabled=true`, Pantheon exposes `/metrics` on port `8080` with `ServiceMonitor` labels scoped strictly to the control plane component (excluding Restate and sub-runner pods):
+
+- `pantheon_http_requests_total`: HTTP request counter by route and status class.
+- `pantheon_runs_total`: durable worker runs by terminal status (`succeeded`, `failed`, `cancelled`).
+- `pantheon_inbox_cards_open`: current count of Inbox cards waiting for human review.
+- `pantheon_llm_tokens_total`: token counters split by direction (`input`, `cached`, `output`) and model.
+- `pantheon_codemode_executions_total`: QuickJS-WASM sandbox invocation count and outcome.
+- `pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`: live subscription and flat-rate pool telemetry.

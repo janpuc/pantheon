@@ -1,53 +1,182 @@
-# CLI and Terminal Interface
+# CLI and Terminal TUI
 
-The `pantheon` static binary pairs a restrained 9-command CLI with an interactive terminal workspace.
+The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive terminal workspace matching the web app, and an OpenAPI 3.1 operation-driven command-line client.
 
-## Install
+## Installation Channels
+
+All five official install channels ship identical binaries with published SHA-256 checksums and GitHub SLSA v1 build provenance attestations:
+
+### 1. Verified Shell Installer
 
 ```bash
-# Verified one-line installer (macOS and Linux, arm64 and amd64)
 curl -fsSL https://pantheon.is/install.sh | sh
+```
 
-# mise
+Pin a specific release tag with `PANTHEON_VERSION`:
+
+```bash
+PANTHEON_VERSION=v1.13.0 curl -fsSL https://pantheon.is/install.sh | sh
+```
+
+### 2. mise
+
+```bash
 mise use -g github:janpuc/pantheon
+```
 
-# Homebrew
+### 3. Homebrew
+
+```bash
 brew tap janpuc/pantheon https://github.com/janpuc/pantheon
 brew install pantheon
 ```
 
-## First-Class Commands
+### 4. Go Install
+
+```bash
+go install github.com/janpuc/pantheon/cmd/pantheon@latest
+```
+
+### 5. Kubernetes Control Plane (Helm OCI)
+
+```bash
+helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
+  --version 1.13.0 --namespace ai --create-namespace
+```
+
+---
+
+## Nine First-Class Commands
+
+`pantheon --help` intentionally stays focused on nine interactive and local-filesystem commands. Every server REST operation is served dynamically through `pantheon api`:
 
 | Command | Purpose |
 | --- | --- |
-| `pantheon` | Open the interactive TUI connected to your control plane |
-| `pantheon in <project> [-p "<prompt>"]` | Mount a project in TUI or run a single prompt non-interactively |
-| `pantheon spark [--build] "<idea>"` | Capture a Spark from the terminal and optionally start a worker build |
-| `pantheon push [--project p] <file>` | Upload a local file as a tracked artifact |
-| `pantheon pull <id> [dest]` | Download an artifact bundle or file to local disk |
-| `pantheon api [resource action]` | OpenAPI 3.1 operation-driven client for every server endpoint |
-| `pantheon init` | Interactive `~/.config/pantheon/config.toml` setup |
-| `pantheon config <subcommand>` | Manage settings, profiles, keybindings, and shell completions |
-| `pantheon doctor` | Verify local config, server health, auth, quotas, push, and terminal setup |
+| `pantheon` | Launch the interactive terminal TUI (automatically runs `init` if unconfigured) |
+| `pantheon in <project> [-p "..."]` | Mount a project in the TUI, or run a single one-shot prompt and exit |
+| `pantheon spark [--project p] [--title t] [--build] "<idea>"` | Capture a Spark into Inbox, optionally dispatching a worker build immediately |
+| `pantheon push [--project p] <file>` | Upload a local file as a Pantheon artifact and print its ID and download URL |
+| `pantheon pull <artifact-id> [dest]` | Download an artifact or verified worker bundle to local disk |
+| `pantheon api <resource> <action> [args] [--flags]` | Call any server operation discovered live from OpenAPI 3.1 |
+| `pantheon init` | Run the interactive first-run setup wizard (`~/.config/pantheon/config.toml`) |
+| `pantheon config [show\|set\|use\|path]` | View masked config, update settings or keybindings, or switch profiles |
+| `pantheon doctor` | Run six end-to-end diagnostics against config, server, Restate, quotas, push, and terminal |
 
-## Terminal Interface Highlights
+### Shell Completions
 
-- **Three Calm Views**: Switch between Stream (`Alt+1`), Inbox (`Alt+2`), and Projects and Brain (`Alt+3`), or click tabs and utility triggers directly with your mouse.
-- **Ghost-Text Autocomplete**: Tier-0 0ms local history and `/in <project>` matching paired with Tier-1 180ms server suggestions via `roles.microTask`. Press `Tab` to accept the next word, `Right Arrow` or `Shift+Tab` to accept the full suggestion, or `Esc` to dismiss.
-- **Stream Undo and Retry**: Press `Alt+Z` (or `/undo`) to restore the last prompt into the composer, or `Alt+R` (or `/retry`) to undo and resend immediately.
-- **Live Keybinding Remapping**: Press `Ctrl+/` (or `?` on Inbox and Projects) to open the Keyboard Shortcuts overlay. Remap any binding live via `/bind <action> <key>` or reset via `/bind reset`.
-- **Transparent Terminal Theme**: Renders with zero hardcoded background fills so Catppuccin, Ghostty, Rex, and transparent terminal palettes stay crisp.
-- **OSC 7501 Program Status**: Emits native terminal state (`idle`, `working`, `done`, `blocked`, `error`) and OSC 9 progress bars for tab badges and next-waiting-agent jumps.
-- **Drag-and-Drop Uploads**: Drop or paste local file paths directly into the composer to upload and attach them to your next turn.
-
-## Operation-Driven API Client (`pantheon api`)
-
-`pantheon api` caches `/api/v1/openapi.json` locally for 10 minutes (`--refresh` forces a sync) and exposes every server route with positional path arguments and typed flags:
+Generate completions for `bash`, `zsh`, or `fish`:
 
 ```bash
-pantheon api
-pantheon api runs steer --help
-pantheon api runs steer <run-id> --message "Keep the patch minimal"
-pantheon api inbox ship <card-id> --draft --dry-run
-pantheon api stream suggest --project-id todo-demo --prefix "add unit tests for "
+pantheon completion zsh > "${fpath[1]}/_pantheon"
+pantheon completion bash > /etc/bash_completion.d/pantheon
+pantheon completion fish > ~/.config/fish/completions/pantheon.fish
 ```
+
+---
+
+## Operation-Driven `pantheon api`
+
+Rather than maintaining dozens of hand-coded CLI subcommands that drift behind the server, `pantheon api` fetches your server's live `GET /api/v1/openapi.json` spec and turns every operation into a discoverable command with typed `--flag` bindings.
+
+### Discovering Operations
+
+```bash
+# List every resource and action exposed by your control plane
+pantheon api --list
+
+# Inspect flags, path parameters, and JSON body schema for one operation
+pantheon api runs start --help
+pantheon api inbox ship --help
+```
+
+### Everyday Examples
+
+```bash
+# Check cluster status
+pantheon api status get
+
+# List waiting Inbox cards and approve one
+pantheon api inbox list
+pantheon api inbox decide <card-id> --choice approve
+
+# Inspect live quota windows across pools
+pantheon api models quotas
+
+# Preview the exact HTTP request without sending it
+pantheon api runs start --dry-run --project-id payments-api --brief "Fix race condition"
+```
+
+### Raw HTTP Path Fallback
+
+You can also invoke raw paths directly like `gh api`:
+
+```bash
+pantheon api GET /api/v1/status
+pantheon api POST /api/v1/stream/suggest -f project_id="" -f prefix="Can we check"
+```
+
+---
+
+## Interactive Terminal TUI Guide
+
+Running `pantheon` (or `pantheon in <project>`) opens the full-screen terminal workspace with transparent background styling that inherits your terminal's native palette cleanly (zero hardcoded black boxes and zero runtime OSC 11 queries).
+
+### Layout and Orientation
+
+- **Top tab bar**: switches cleanly between `Stream`, `Inbox` (with waiting count only when non-zero), and `Projects`, plus clickable utility triggers (`Picker`, `Usage`, `Keys`).
+- **Full-width responsive prose**: assistant Markdown wraps cleanly across your full terminal width (`width - 4` columns) without squeezing text into a narrow column.
+- **Mounted project indicator**: when inside a project (`/in <project>`), a subtle cyan indicator above the composer displays `in <project> · /out for global`.
+- **Two-line transparent footer**: shows current workspace scope, inbox/active counts, active model with live pool remaining percentage and reset countdown, and key hints.
+
+### Full Mouse Click Support
+
+The TUI enables mouse cell motion (`Alt` + drag still selects native terminal text):
+
+- Click top tabs (`Stream`, `Inbox`, `Projects`) and top-right utility triggers (`Picker`, `Usage`, `Keys`).
+- Click any collapsible tool block (`▸ N actions · click or Ctrl+O`) on any assistant turn in Stream to expand or collapse Code Mode traces.
+- Click Inbox cards to select them, and click inline action pills (`Approve`, `Iterate`, `Park`, `Audit`, `Preview`, `Inspect`).
+- Click project or run rows in Projects, scroll smoothly with the mouse wheel, and click the composer to focus.
+
+### Ephemeral Side-Peek (`?` or `Alt+F`)
+
+Type `? <question>` and press Enter (or press `Alt+F`) to open the floating Side-Peek overlay without touching main Stream history. Inside Side-Peek:
+
+- `Esc` dismisses with zero trace.
+- `p` promotes the exchange into the main Stream.
+- `s` saves the answer to Brain memory.
+
+### Inline Ghost-Text Autocomplete
+
+When `roles.microTask` is configured on the server, pausing briefly while typing in Stream displays muted ghost-text continuations right at the cursor (Fish-shell style):
+
+- `Tab`: accept the next word.
+- `Right Arrow` or `Shift+Tab`: accept the full suggestion.
+- `Esc`: dismiss the suggestion.
+
+Toggle autocomplete anytime in `config.toml` (`autocomplete = true | false`) or with `/autocomplete`.
+
+### Clipboard, Links, File Drop, and Terminal Status Protocols
+
+- **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
+- **OSC 8 hyperlinks**: PR URLs, live `/preview/` URLs, and artifact download links render as clickable links in supporting terminals.
+- **Drag-and-drop file upload**: dropping a file path into the composer uploads it via `/api/v1/artifacts` and attaches it to the next turn.
+- **OSC 7501 Program Status Protocol**: automatically emits `idle`, `working`, `done`, `blocked`, and `error` status sequences so terminals such as Rex, Ghostty, and iTerm show live tab indicators and jump directly to waiting Pantheon sessions. Override detection with `PANTHEON_PROGRAM_STATUS=1` or `0`.
+
+### Default Keyboard Shortcuts (All Remappable)
+
+Press `Ctrl+/` anywhere (or `?` on Inbox and Projects, or `/keys`) to open the live Shortcuts Overlay, which always reflects your custom `[keybindings]` from `~/.config/pantheon/config.toml`:
+
+| Action | Default Key | Config Key |
+| --- | --- | --- |
+| Command Palette (models, projects, commands) | `Ctrl+K` | `palette` |
+| Keyboard Shortcuts Overlay | `Ctrl+/` | `help` |
+| Quotas and Spend Drawer | `Ctrl+U` | `usage` |
+| Toggle Code Mode Tool Traces | `Ctrl+O` | `toggle_tools` |
+| Ephemeral Side-Peek | `Alt+F` | `fork_mode` |
+| Switch to Stream / Inbox / Projects | `Alt+1` / `Alt+2` / `Alt+3` | `view_stream` / `view_inbox` / `view_projects` |
+| Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `next_tab` / `prev_tab` |
+| Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
+| Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |
+| Approve / Iterate / Park / Audit Inbox Card | `a` / `i` / `p` / `u` | `approve` / `iterate` / `park` / `audit` |
+| Cancel Active Worker Run | `c` | `cancel_run` |
+| Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
