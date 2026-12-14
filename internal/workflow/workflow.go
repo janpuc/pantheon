@@ -444,7 +444,7 @@ func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (
 		cc, err = m.Brain.Reflect(ctx, projectID)
 	}
 	if err == nil && cc != nil {
-		m.RefreshProjectResume(ctx, projectID, fmt.Sprintf("Brain compiled context packet v%d (%d tokens).", cc.Version, cc.TokenCount), "", "")
+		m.RefreshProjectResume(ctx, projectID, fmt.Sprintf("Updated project memory (%d tokens).", cc.TokenCount), "", "")
 	}
 	return cc, err
 }
@@ -1067,6 +1067,12 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	diffSummary := ""
 	if diffStat != "" {
 		diffSummary = diffStat
+	} else if len(verdict.FilesCreated) > 0 {
+		if len(verdict.FilesCreated) == 1 {
+			diffSummary = "1 file updated"
+		} else {
+			diffSummary = fmt.Sprintf("%d files updated", len(verdict.FilesCreated))
+		}
 	}
 	cardTask := &brain.Task{
 		ProjectID: in.ProjectID,

@@ -9,7 +9,9 @@ A single static Go binary serves:
 - `ACP` JSON-RPC endpoint (`/api/v1/acp` and `/api/v1/acp/ws`)
 - Internal `pantheon-codemode` StreamableHTTP MCP server (`/mcp`)
 - Prometheus metrics (`/metrics`), `/healthz`, and `/readyz`
-- `Restate` HTTP/2 service endpoint (`:9080`) with automatic self-registration
+- `Restate` HTTP/2 (`h2c`) service endpoint (`:9080`) with automatic self-registration
+- Pure-Go Web Push (`RFC 8291` / `RFC 8292`) with auto-generated persistent P-256 VAPID keys and `/sw.js` service worker
+- Sandboxed static preview proxy (`/preview/<run-id>/`) with strict CSP headers
 
 ## Storage (`internal/brain`)
 

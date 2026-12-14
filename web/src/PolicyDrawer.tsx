@@ -76,7 +76,7 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
         setNotice("Disabled native Web Push on this device.");
       } else {
         if (!vapid?.public_key) {
-          setNotice("VAPID key is not ready on the server.");
+          setNotice("Push notifications are not enabled on this server.");
           return;
         }
         const perm = await Notification.requestPermission();

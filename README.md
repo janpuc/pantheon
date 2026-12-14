@@ -12,7 +12,7 @@
 <p>
   <a href="https://pantheon.is"><strong>pantheon.is</strong></a> ·
   <a href="#install-the-cli-and-tui">Quick Install</a> ·
-  <a href="#the-pantheon-architecture">Architecture</a> ·
+  <a href="#architecture">Architecture</a> ·
   <a href="#quickstart-with-helm">Helm Quickstart</a> ·
   <a href="#documentation">Docs</a>
 </p>
@@ -31,29 +31,29 @@
 - **Pantheon is visible.** Live Step Rails, token speeds, routing reasons, and mid-run steering keep every foreground turn and background worker open to inspection.
 - **Pantheon is for you.** One single Go control plane (`pantheond`), one Cyber-Roman terminal TUI (`pantheon`), and one iOS-ready PWA (`Inbox`, `Stream`, `Projects`) running on your own cluster.
 
-## The Pantheon Architecture
+## Architecture
 
-Pantheon separates foreground voice, compiled long-term memory, and durable background execution into three distinct organs guided by a 5-role Council:
+Pantheon separates foreground voice, compiled memory, and durable background execution into three organs guided by a 5-role Council. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
-- **The Mouth (Foreground Stream and Code Mode):** Low-latency streaming chat (`AG-UI SSE` and `ACP JSON-RPC`) backed by Universal 2-Tool Code Mode (`discover_apis` + `execute_code`) inside an isolated QuickJS-WASM sandbox (`wazero`) with recursive `llm.query`/`llm.map` fan-out, cross-project recall helpers, and SSRF-hardened `web.fetch`/`web.search`.
-- **The Brain (Compiled Durable Memory):** SQLite (default) or PostgreSQL + `pgvector` storing append-only WAL events, typed claims (`retain`, `recall`, `reflect`), hybrid lexical + vector + cross-encoder reranking, multi-repo project manifests with transactional `Split Project`, invisible background auto-compaction, and cache-stable Compiled Context packets under 12,000 tokens.
-- **The Hands (Restate Durable Workflows and Hardened Workers):** `Restate 1.8` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` across restarts. Non-root `k8s-job` workers (`UID 1000`, `readOnlyRootFilesystem`, RWO `PodAffinity` tool cache) auto-sync `AGENTS.md`/`CLAUDE.md`/`SKILL.md`, run multi-language auto-sensors (`go`, `npm`, `pytest`, `cargo`, `make`, static web), enforce a 3-strike loop breaker, and ship verified bundles directly to GitHub Pull Requests after passing a deterministic pre-PR secret scan.
-- **The Council (5 Work Roles and Personal Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with `local/qwen3-1.7b` narrowed to micro-tasks like Spark title generation, `deep` for `/deep` and strike-2 escalation, and `review` strictly opt-in for cross-family blocker audits). Every role carries bound reasoning effort (`fast=low`, `chat/code/review=high`, `deep=max`) and feeds `/api/v1/scoreboard`.
+- **The Mouth (Stream and Actions):** Low-latency streaming chat backed by an isolated script sandbox for tool orchestration, parallel sub-queries, cross-project recall, and safe web access.
+- **The Brain (Compiled Memory):** SQLite (default) or PostgreSQL + `pgvector` storing append-only events, typed memories, hybrid lexical and semantic recall, multi-repo project manifests with transactional split, background auto-compaction, and cache-stable project context under 12,000 tokens.
+- **The Hands (Durable Workflows and Workers):** Restate journals every workflow and Human Gate across restarts. Isolated non-root Kubernetes workers sync repo instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`), run multi-language checks (`go`, `npm`, `pytest`, `cargo`, `make`, static web), enforce a 3-strike loop breaker, and open verified GitHub Pull Requests after a pre-PR secret scan.
+- **The Council (5 Work Roles and Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with local micro-models narrowed to lightweight tasks like titles, `deep` for `/deep` and strike-2 escalation, and `review` opt-in cross-family blocker audits). Every role carries automatic reasoning effort and feeds your personal Scoreboard.
 
 ```mermaid
 flowchart TB
-    User["Operator (iOS PWA / Browser / pantheon TUI)"] -->|"HTTPS + OIDC or Bearer"| ControlPlane["pantheond (Go Control Plane)"]
+    User["Operator (iOS PWA / Browser / pantheon TUI)"] -->|"HTTPS + OIDC or Token"| ControlPlane["pantheond (Go Control Plane)"]
 
-    subgraph Mouth["The Mouth (Stream, Code Mode, Preview)"]
-        ControlPlane -->|"AG-UI SSE / ACP"| Stream["Stream, /in project, ? side-fork, A/B Compare"]
-        ControlPlane -->|"StreamableHTTP /mcp"| CodeMode["QuickJS-WASM Code Mode + RLM + SSRF-Safe Web"]
-        ControlPlane -->|"Sandboxed CSP"| Preview["Live /preview/<run>/ Static Bundle Proxy"]
+    subgraph Mouth["The Mouth (Stream, Sandbox, Preview)"]
+        ControlPlane -->|"Streaming API"| Stream["Stream, /in project, ? quick question, A/B Compare"]
+        ControlPlane -->|"MCP Tools"| Sandbox["Sandboxed Script Engine + Parallel Sub-Queries + Safe Web"]
+        ControlPlane -->|"Sandboxed Proxy"| Preview["Live /preview/<run>/ Static Bundle Proxy"]
     end
 
     subgraph Council["The Council (5 Roles, Zero OAuth Proxying)"]
-        ControlPlane -->|"OpenAI API"| Gateway["LLM + MCP Gateway"]
+        ControlPlane -->|"API Gateway"| Gateway["LLM + MCP Gateway"]
         ControlPlane -->|"Bearer HTTP"| SubRunner["pantheon-sub-runner (Optional PVC: agy, pi, claude, codex)"]
-        SubRunner -->|"pantheon-codemode MCP"| CodeMode
+        SubRunner -->|"MCP"| Sandbox
     end
 
     subgraph Brain["The Brain (Compiled Memory)"]
@@ -61,22 +61,22 @@ flowchart TB
         ControlPlane --> Compact["Hybrid Recall + Auto-Compactor + Multi-Repo Split"]
     end
 
-    subgraph Hands["The Hands (Restate + Hardened Workers)"]
-        ControlPlane <-->|"HTTP/2 h2c"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
-        ControlPlane -->|"Pod exec + Auto-Sensors"| Workers["Non-Root k8s-job Workers (AGENTS.md sync, mise cache)"]
+    subgraph Hands["The Hands (Restate + Isolated Workers)"]
+        ControlPlane <-->|"Durable RPC"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
+        ControlPlane -->|"Checks + Auto-Sync"| Workers["Non-Root Kubernetes Workers (AGENTS.md sync, mise cache)"]
         ControlPlane -->|"Pre-PR Secret Scan"| GitShip["GitHub Pull Request Shipper"]
     end
 ```
 
-## Pantheon-Native Superpowers
+## Capabilities
 
-- **Zero-Black-Box Step Rail and Mid-Run Steering:** Live `RUN_STEP_STARTED`, `RUN_STEP_PROGRESS`, and `RUN_STEP_DONE` events render on a vertical Step Rail in both PWA and TUI alongside a 1-line `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
-- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `POST /api/v1/inbox/{id}/ship`, `pantheon ship <task-id>`, or click `Ship PR` in Inbox to scan every file for keys/tokens, commit onto a branch via the GitHub Git Data API, and open a Pull Request with sensor and audit summaries.
-- **Native iOS Web Push (VAPID RFC 8291/8292):** Pure-Go Web Push with auto-generated persistent P-256 VAPID keys, `/sw.js`, and a one-tap `Enable Push` toggle in the PWA drawer so iOS Home Screen installs and desktop browsers receive Human Gate and build alerts directly without third-party relays.
-- **Watch & Wake Conditions:** Park any project with a `wake_condition` (`after:24h`, `inbox_clear`, or `url:https://example.com/ready`). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
-- **Opt-In Spare-Quota Harvesting:** Disabled by default (`GET/PUT /api/v1/superpowers/harvest`). When enabled, Pantheon checks expiring 5h/weekly pools near reset (never touching pinned `chat` headroom) to run low-priority Brain compaction and maintenance tasks.
-- **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab at `/preview/<run-id>/` from Inbox or Step Rail.
-- **Opt-In Best-of-2 Races:** Trigger `POST /api/v1/runs/race` or `pantheon race --project <id> "<brief>"` to run two distinct models in parallel and promote the first sensor-passing build while recording Scoreboard wins.
+- **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
+- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `POST /api/v1/inbox/{id}/ship`, `pantheon ship <task-id>`, or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
+- **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
+- **Watch & Wake Conditions:** Park any project with a wake condition (`after:24h`, `inbox_clear`, or a URL check). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
+- **Opt-In Spare-Quota Harvesting:** Disabled by default. When enabled, Pantheon checks expiring quota windows near reset (never touching pinned `chat` headroom) to run low-priority memory compaction and maintenance tasks.
+- **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab from Inbox or Step Rail.
+- **Race Two Models:** Trigger `POST /api/v1/runs/race` or `pantheon race --project <id> "<brief>"` to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
 
 ## Install the CLI and TUI
 
@@ -162,7 +162,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.5.0 \
+  --version 1.5.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

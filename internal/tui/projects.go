@@ -243,7 +243,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 	// Compiled Context Packet preview (only if space allows)
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && st.Detail.CompiledContext != nil {
 		cc := st.Detail.CompiledContext
-		parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Compiled Context (v%d · %d tok)", cc.Version, cc.TokenCount)))
+		parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Project context (%d tokens)", cc.TokenCount)))
 		parts = append(parts, theme.MetaText.Render(truncateStr(sanitizeHumanText(cc.PacketMarkdown), 240)))
 	}
 

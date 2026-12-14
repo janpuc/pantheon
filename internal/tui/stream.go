@@ -116,7 +116,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			theme.MetaText.Render("Pi-inspired document flow connected live to pantheond."),
 			"",
 			theme.MetaText.Render(fmt.Sprintf(
-				"  Enter send · Shift+Enter newline · %s side-fork · %s tools · %s picker · %s keys",
+				"  Enter send · Shift+Enter newline · %s quick question · %s actions · %s picker · %s keys",
 				displayKey(kb.ForkMode), displayKey(kb.ToggleOut), displayKey(kb.Palette), displayKey(kb.Shortcuts),
 			)),
 			theme.MetaText.Render(fmt.Sprintf(
@@ -140,7 +140,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 		case "user":
 			label := "you"
 			if it.Fork {
-				label = "? side-fork"
+				label = "? quick question"
 			}
 			head := theme.UserLabel.Render(label)
 			if it.ProjectID != "" {
@@ -243,15 +243,19 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 		code := extractTraceSnippet(tr)
 		rlmCalls += len(rlmCallRe.FindAllString(code, -1))
 	}
-	summary := fmt.Sprintf("Code Mode · %d call", len(traces))
+	summary := fmt.Sprintf("%d action", len(traces))
 	if len(traces) != 1 {
 		summary += "s"
 	}
 	if rlmCalls > 0 {
-		summary += fmt.Sprintf(" · RLM x%d", rlmCalls)
+		subLabel := "sub-query"
+		if rlmCalls != 1 {
+			subLabel = "sub-queries"
+		}
+		summary += fmt.Sprintf(" · %d %s", rlmCalls, subLabel)
 	}
 	if totalMs > 0 {
-		summary += fmt.Sprintf(" · %dms", totalMs)
+		summary += fmt.Sprintf(" · %s", formatHumanDuration(totalMs))
 	}
 	toggleKey := displayKey(kb.Merge().ToggleOut)
 	toggleHint := toggleKey + " or click to expand"

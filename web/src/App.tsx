@@ -802,7 +802,7 @@ export default function App() {
           }
         );
         setRaceOutcome(res);
-        showToast(`Code Race winner: ${(res.winner_model || "").split("/").pop() || "done"}`);
+        showToast(`Race winner: ${(res.winner_model || "").split("/").pop() || "done"}`);
         await refreshAll();
       } else {
         const res = await apiFetch<CompareResponse>("/api/v1/stream/compare", {
@@ -1155,7 +1155,7 @@ export default function App() {
       { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
       { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
       {
-        label: "Compile Project Context Packet",
+        label: "Refresh project memory",
         group: "Brain",
         run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) }),
       },
@@ -1194,7 +1194,7 @@ export default function App() {
 
           <form onSubmit={handleTokenSignIn} className="space-y-3">
             <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
-              {auth.mode === "oidc" ? "Or sign in with operator bearer token" : "Operator bearer token"}
+              {auth.mode === "oidc" ? "Or sign in with an API token" : "API token"}
             </label>
             <input
               type="password"
@@ -1454,12 +1454,7 @@ export default function App() {
           {view === "inbox" && (
             <div className="cr-view-enter max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between">
-                <div>
-                  <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
-                  <p className="text-xs text-[var(--cr-muted)]">
-                    Builds, sparks, and decisions waiting on you.
-                  </p>
-                </div>
+                <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
                 <button
                   onClick={() => setSparkModalOpen(true)}
                   className="md:hidden cr-press min-h-[40px] inline-flex items-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold px-3.5 py-2"
@@ -1846,7 +1841,7 @@ export default function App() {
                       {mountedProject ? `Mounted /in ${mountedProject}` : "Pantheon Stream"}
                     </p>
                     <p className="text-xs text-[var(--cr-muted)] max-w-md mx-auto">
-                      Ask a question, drop a file, or press ? for a side-fork.
+                      Ask a question, drop a file, or press ? for a quick question.
                     </p>
                   </div>
                 )}
@@ -1867,7 +1862,7 @@ export default function App() {
                       >
                         {m.fork && (
                           <div className="text-[10px] font-mono text-[#d97706] dark:text-[#f59e0b] mb-1">
-                            ? side-fork
+                            ? quick question
                           </div>
                         )}
                         {m.attachments && m.attachments.length > 0 && (
@@ -1921,10 +1916,10 @@ export default function App() {
                                     key={refId}
                                     href={artifactDownloadUrl(refId)}
                                     download
-                                    className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]"
+                                    className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]"
                                   >
                                     <Download className="w-3.5 h-3.5" />
-                                    <span>Download {refId.replace("artifact://", "").slice(0, 12)}</span>
+                                    <span>Download artifact</span>
                                   </a>
                                 ))}
                               </div>
@@ -2085,7 +2080,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setForkMode((f) => !f)}
-                    title="Toggle 1-turn disposable side-fork (?)"
+                    title="Quick question (not saved to thread)"
                     className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${
                       forkMode
                         ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b] border border-amber-500/35"
@@ -2101,7 +2096,7 @@ export default function App() {
                     onPaste={handleComposerPaste}
                     placeholder={
                       forkMode
-                        ? "Disposable side-fork question"
+                        ? "Quick question (not saved to thread)"
                         : mountedProject
                         ? `Message /in ${mountedProject}`
                         : "Message Pantheon"
@@ -2278,7 +2273,7 @@ export default function App() {
                   run: () => setBrainDrawerOpen(true),
                 },
                 {
-                  label: "Compare & Code Race",
+                  label: "Compare & Race models",
                   icon: <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
                   run: () => setCompareOpen(true),
                 },
@@ -2401,7 +2396,7 @@ export default function App() {
                   items: [
                     { key: "Cmd / Ctrl + K", desc: "Open Command & Model Picker" },
                     { key: "Cmd / Ctrl + /", desc: "Toggle Keyboard Shortcuts anywhere" },
-                    { key: "?", desc: "Toggle Shortcuts on Inbox & Projects (side-fork in Stream)" },
+                    { key: "?", desc: "Toggle Shortcuts on Inbox & Projects (quick question in Stream)" },
                     { key: "n", desc: "Capture New Spark" },
                     { key: "Esc", desc: "Close active modal or sheet" },
                   ],
@@ -2410,7 +2405,7 @@ export default function App() {
                   category: "Stream & Inbox",
                   items: [
                     { key: "/", desc: "Focus Stream composer" },
-                    { key: "f", desc: "Start disposable ? side-fork in Stream" },
+                    { key: "f", desc: "Start a quick question (?) in Stream" },
                     { key: "j / k", desc: "Move selection in Inbox" },
                   ],
                 },
@@ -2474,7 +2469,7 @@ export default function App() {
                       : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                   }`}
                 >
-                  <Code2 className="w-3.5 h-3.5" /> Code Race (Best-of-2)
+                  <Code2 className="w-3.5 h-3.5" /> Race two models
                 </button>
               </div>
               <button onClick={() => setCompareOpen(false)} className="p-1 text-[var(--cr-muted)] cursor-pointer">
@@ -2549,11 +2544,10 @@ export default function App() {
                       Winner: {raceOutcome.winner_model || "completed"}
                     </div>
                     <div className="font-mono text-[var(--cr-muted)] space-y-1">
-                      {raceOutcome.winner_run_id && <div>Run: {raceOutcome.winner_run_id}</div>}
-                      {raceOutcome.card_id && <div>Inbox card: {raceOutcome.card_id}</div>}
                       <div>
-                        Timings: A={raceOutcome.duration_ms_a || 0}ms · B={raceOutcome.duration_ms_b || 0}ms
+                        Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}
                       </div>
+                      {raceOutcome.card_id && <div>Result promoted to Inbox.</div>}
                     </div>
                   </div>
                 ) : (
@@ -2609,7 +2603,7 @@ export default function App() {
                 </div>
               ) : (
                 <p className="text-xs text-zinc-400 text-center py-8">
-                  Runs both models in parallel as disposable forks without modifying your Stream thread.
+                  Runs both models side by side without changing your thread.
                 </p>
               )}
             </div>
@@ -2671,14 +2665,14 @@ export default function App() {
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Retained Claims ({claims.length})
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                  Saved memories ({claims.length})
                 </h4>
                 <button
                   onClick={() => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) })}
                   className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                 >
-                  Compile Context
+                  Refresh memory
                 </button>
               </div>
               {claims.map((c) => (
@@ -2830,7 +2824,7 @@ export default function App() {
 
             {selectedProject.project.resume && (
               <section className="rounded-xs border border-[#0891b2] dark:border-[#22d3ee]/25 bg-cyan-500/8 p-3.5 space-y-2 text-xs">
-                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#0891b2] dark:text-[#22d3ee]">
+                <h4 className="text-xs font-semibold text-[#0891b2] dark:text-[#22d3ee]">
                   Where we left off
                 </h4>
                 <ul className="space-y-1.5 text-zinc-700 dark:text-zinc-300">
@@ -2861,8 +2855,8 @@ export default function App() {
 
             {selectedProject.runs && selectedProject.runs.length > 0 && (
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" /> Runs ({selectedProject.runs.length})
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" /> Recent runs ({selectedProject.runs.length})
                 </h4>
                 {selectedProject.runs.slice(0, 6).map((r) => (
                   <div
@@ -2890,9 +2884,8 @@ export default function App() {
 
             {selectedProject.compiled_context && (
               <section className="space-y-1.5">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" /> Compiled Context Packet (v{selectedProject.compiled_context.version},{" "}
-                  {selectedProject.compiled_context.token_count} tok)
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" /> Project context ({selectedProject.compiled_context.token_count} tokens)
                 </h4>
                 <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-3 max-h-48 overflow-y-auto">
                   {selectedProject.compiled_context.packet_markdown}
@@ -2901,7 +2894,7 @@ export default function App() {
             )}
 
             <section className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
                 <GitBranch className="w-3.5 h-3.5" /> Tasks ({selectedProject.tasks?.length || 0})
               </h4>
               {(selectedProject.tasks || []).map((t) => (
@@ -3054,8 +3047,8 @@ export default function App() {
 
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" /> Live Quota Pools
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" /> Quotas
                 </h4>
                 <button
                   onClick={() => void handleRefreshQuotas()}
@@ -3071,7 +3064,7 @@ export default function App() {
                 if (activeQuotas.length === 0) {
                   return (
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      No quota pools probed yet. Click Refresh to query configured providers.
+                      No quota data yet.
                     </p>
                   );
                 }
@@ -3172,8 +3165,8 @@ export default function App() {
 
             {(status?.usage || []).length > 0 && (
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Spend and Included Savings
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                  Spend and savings
                 </h4>
                 {(() => {
                   const ledger = status?.usage || [];
@@ -3240,9 +3233,9 @@ export default function App() {
                             {cli.name} <span className="font-normal text-zinc-400">({cli.adapter})</span>
                           </span>
                           <span
-                            className={`font-mono text-[10px] px-2 py-0.5 rounded-full ${
+                            className={`font-mono text-[10px] px-2 py-0.5 rounded-sm ${
                               cli.authenticated
-                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                ? "text-[var(--cr-muted)]"
                                 : cli.installed
                                 ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                                 : "bg-zinc-200 dark:bg-zinc-800 text-zinc-500"
@@ -3269,7 +3262,7 @@ export default function App() {
             )}
 
             <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Recent Durable Runs</h4>
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Recent runs</h4>
               {(status?.recent_runs || []).map((run: RunItem) => (
                 <div
                   key={run.id}
@@ -3278,9 +3271,9 @@ export default function App() {
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold">{run.project_id}</span>
                     <span
-                      className={`font-mono px-2 py-0.5 rounded-full text-[10px] ${
+                      className={`font-mono px-2 py-0.5 rounded-sm text-[10px] ${
                         run.status === "succeeded"
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          ? "text-[var(--cr-muted)]"
                           : run.status === "running"
                           ? "bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee]"
                           : "bg-red-500/15 text-red-600 dark:text-red-400"
@@ -3290,7 +3283,7 @@ export default function App() {
                     </span>
                   </div>
                   <div className="font-mono text-[11px] text-zinc-500">
-                    {run.worker_driver} / {formatRouteBadge(run.role || "code", run.model, run.route_reason)} / steps={run.steps}
+                    {formatRouteBadge(run.role || "code", run.model, run.route_reason)} · {formatRelativeTime(run.started_at)} · {run.steps} {run.steps === 1 ? "step" : "steps"}
                   </div>
                   {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
                   <div className="flex items-center gap-3">
@@ -3305,7 +3298,7 @@ export default function App() {
                         onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
                         className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
-                        Inspect {run.verdict.artifact_id}
+                        Inspect bundle
                       </button>
                     )}
                   </div>
@@ -3429,7 +3422,7 @@ export default function App() {
               )}
               {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
                 <div className="space-y-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Verification Sensors</h4>
+                  <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Checks</h4>
                   {artifactModal.bundle.sensors.map((s) => (
                     <details key={s.name} open className="rounded-xs border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
                       <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">

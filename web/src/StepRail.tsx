@@ -293,7 +293,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
 
           {steers.length > 0 && (
             <div className="pt-3 border-t border-[var(--cr-border)] space-y-1.5">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Operator Steers</h4>
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Steering notes</h4>
               {steers.map((st) => (
                 <div
                   key={st.id}

@@ -399,13 +399,13 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 	}
 	raceCard := &brain.Task{
 		ProjectID: in.ProjectID,
-		Title:     fmt.Sprintf("Best-of-2 Race Winner: %s", out.WinnerModel),
+		Title:     fmt.Sprintf("Winner: %s", out.WinnerModel),
 		Brief:     in.Brief,
 		Kind:      brain.TaskKindChallenger,
 		Status:    brain.TaskStatusWaitingHuman,
 		Priority:  14,
 		Card: &brain.InboxCard{
-			Summary:    fmt.Sprintf("%s won Best-of-2 race (A=%v in %dms vs B=%v in %dms).", out.WinnerModel, aPass, resA.durMs, bPass, resB.durMs),
+			Summary:    fmt.Sprintf("Winner: %s (%s vs %s)", out.WinnerModel, formatDurationShort(resA.durMs), formatDurationShort(resB.durMs)),
 			RunID:      out.WinnerRunID,
 			ArtifactID: winArt,
 			Role:       string(router.RoleCode),
@@ -421,6 +421,13 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 	}
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": raceCard.ID, "project_id": in.ProjectID, "race": true})
 	return out, nil
+}
+
+func formatDurationShort(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 }
 
 func poolForModel(model string) string {

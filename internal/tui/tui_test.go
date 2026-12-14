@@ -123,8 +123,8 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 		t.Fatalf("expected finished stream with 68.4 tok/s and 380ms TTFT, got streaming=%v tok/s=%v ttft=%v", m.streaming, m.lastTokSec, m.lastTTFTMs)
 	}
 	v = m.View()
-	if !strings.Contains(v, "68.4 tok/s") || !strings.Contains(v, "RLM x1") {
-		t.Fatalf("expected tok/s and RLM badge in rendered stream: %s", v)
+	if !strings.Contains(v, "68.4 tok/s") || !strings.Contains(v, "1 action · 1 sub-query") {
+		t.Fatalf("expected tok/s and action/sub-query summary in rendered stream: %s", v)
 	}
 
 	// 4. Ctrl+O toggles tool block expand/collapse.

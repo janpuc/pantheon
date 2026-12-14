@@ -34,9 +34,9 @@ export function humanizeAction(tr: ToolTrace, code: string): string {
   if (c.includes("mcp.kubectl") || c.includes(`"kubectl"`)) return "Inspecting Kubernetes state";
   if (c.includes("mcp.prometheus") || c.includes(`"prometheus"`)) return "Querying Prometheus metrics";
   if (c.includes("mcp.victoria") || c.includes(`"victoria-logs"`)) return "Searching cluster logs";
-  if (c.includes("llm.map")) return "Fanning out parallel RLM calls";
-  if (c.includes("llm.query")) return "Running RLM sub-query";
-  if (name === "execute_code" || name.endsWith("__execute_code")) return "Running Code Mode script";
+  if (c.includes("llm.map")) return "Running parallel analysis";
+  if (c.includes("llm.query")) return "Running sub-query";
+  if (name === "execute_code" || name.endsWith("__execute_code")) return "Running script";
   return tr.name || "Running action";
 }
 

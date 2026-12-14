@@ -174,7 +174,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	theme := ThemeByName(themeName)
 
 	ta := textarea.New()
-	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? side-fork)"
+	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? quick question)"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 8000
 	ta.SetHeight(1)
@@ -1618,7 +1618,7 @@ func (m Model) View() string {
 			middle = append(middle, "  "+strings.Join(chips, "  "))
 		}
 		if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
-			middle = append(middle, m.theme.BadgeWarn.Render("  ? side-fork active (disposable 1-turn question)"))
+			middle = append(middle, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
 		}
 		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		middle = append(middle, m.composer.View())
