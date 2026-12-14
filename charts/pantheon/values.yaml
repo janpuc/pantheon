@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.7.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.8.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -115,18 +115,31 @@ quotaProbes:
 gateway:
   llmUrl: ""
   mcpBaseUrl: ""
-  mcpRoutes:
-    - flux
-    - kubectl
-    - kubesearch
-    - prometheus
-    - victoria-logs
-    - home-assistant
-  defaultModel: gemini/gemini-4-neon
+  mcpRoutes: []
+  defaultModel: ""
   models: []
   apiKeySecretRef:
     name: ""
     key: token
+
+roles:
+  chat:
+    primary: ""
+    fallbacks: []
+  code:
+    primary: ""
+    fallbacks: []
+  fast:
+    primary: ""
+    fallbacks: []
+  deep:
+    primary: ""
+    fallbacks: []
+  review:
+    enabled: false
+    primary: ""
+    fallbacks: []
+  microTask: ""
 
 brain:
   embedUrl: ""

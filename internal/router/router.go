@@ -30,68 +30,59 @@ type TrialWindow struct {
 
 // Router manages same-model tank pooling, explicit foreground voice, and background role selection.
 type Router struct {
-	mu               sync.RWMutex
-	store            *brain.Store
-	foregroundModel  string
-	roleDefaults     map[Role][]string
-	trials           map[string]TrialWindow
+	mu              sync.RWMutex
+	store           *brain.Store
+	foregroundModel string
+	rolesConfig     RolesConfig
+	trials          map[string]TrialWindow
 }
 
 // New creates a Tank Router backed by the Pantheon store.
 func New(store *brain.Store, defaultForeground string) *Router {
-	if defaultForeground == "" {
-		defaultForeground = "gemini/gemini-4-neon"
-	}
 	return &Router{
 		store:           store,
-		foregroundModel: defaultForeground,
-		roleDefaults: map[Role][]string{
-			RoleLocalInstant: {
-				"local/qwen3-1.7b",
-				"gemini/gemini-3.5-flash-lite",
-				"alibaba/qwen3.8-flash",
-			},
-			RoleBulkCompiler: {
-				"alibaba/deepseek-v4.1-flash",
-				"opencode-go/deepseek-v4.1-flash",
-				"minimax/MiniMax-M3.1-Flash",
-				"anthropic/claude-haiku-5-5",
-			},
-			RoleBuilder: {
-				"gemini/gemini-4-neon",
-				"anthropic/claude-sonnet-5-5",
-				"openai/gpt-6.2-sol",
-				"alibaba/deepseek-v4.1-flash",
-			},
-			RoleAdversarialReviewer: {
-				"anthropic/claude-sonnet-5-5",
-				"openai/gpt-6.2-sol",
-				"gemini/gemini-4-neon",
-			},
-		},
-		trials: make(map[string]TrialWindow),
+		foregroundModel: strings.TrimSpace(defaultForeground),
+		trials:          make(map[string]TrialWindow),
 	}
 }
 
-// SeedDefaultTanks upserts API tanks for all configured models so newly added gateway models appear immediately.
+// SetRolesConfig applies declarative role defaults (loaded from /etc/pantheon/config.yaml or PANTHEON_ROLES_JSON).
+// Precedence: runtime DB override > config.yaml > dynamic default derived from configured models.
+func (r *Router) SetRolesConfig(cfg RolesConfig) {
+	cfg = sanitizeRolesConfig(cfg)
+	r.mu.Lock()
+	r.rolesConfig = cfg
+	if r.foregroundModel == "" && cfg.Chat.Primary != "" {
+		r.foregroundModel = cfg.Chat.Primary
+	}
+	r.mu.Unlock()
+}
+
+// RolesConfig returns a copy of the loaded declarative roles config.
+func (r *Router) RolesConfig() RolesConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.rolesConfig
+}
+
+// SeedDefaultTanks upserts API tanks for all user-configured models.
+// When models is empty, only the configured foreground model (if any) is seeded (zero hardcoded vendor models).
 func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, models []string) error {
 	if len(models) == 0 {
-		models = []string{
-			"local/qwen3-1.7b",
-			"gemini/gemini-4-neon",
-			"gemini/gemini-4-hydrogen",
-			"gemini/gemini-3.5-flash-lite",
-			"anthropic/claude-sonnet-5-5",
-			"anthropic/claude-haiku-5-5",
-			"openai/gpt-6.2-sol",
-			"alibaba/deepseek-v4.1-flash",
-			"alibaba/qwen3.8-max",
-			"alibaba/qwen3.8-flash",
-			"minimax/MiniMax-M3.1-Flash",
-			"opencode-go/deepseek-v4.1-flash",
+		if fg := r.ForegroundModel(); fg != "" && !strings.HasPrefix(fg, "sub/") {
+			models = []string{fg}
+		} else {
+			return nil
 		}
 	}
 	for i, m := range models {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if r.ForegroundModel() == "" {
+			r.SetForegroundModel(m)
+		}
 		tier := "metered"
 		window := "unlimited"
 		switch {
@@ -267,20 +258,20 @@ func (r *Router) SelectForRole(ctx context.Context, role Role, scope string, avo
 		}
 	}
 
-	candidates := r.roleDefaults[role]
-	avoidFam := modelFamily(avoidModel)
-	for _, m := range candidates {
-		if avoidFam != "" && modelFamily(m) == avoidFam {
-			continue
-		}
-		if t, err := r.SelectTank(ctx, m); err == nil {
-			return t, nil
-		}
+	if dec := r.ResolveRole(ctx, role, strings.TrimPrefix(scope, "project:"), "", avoidModel); dec.Tank != nil {
+		return dec.Tank, nil
 	}
 	// Fallback to any enabled tank with headroom.
 	tanks, err := r.store.ListTanks(ctx)
 	if err != nil {
 		return nil, err
+	}
+	avoidFam := modelFamily(avoidModel)
+	for _, t := range tanks {
+		if t.Enabled && t.RemainingPct > 0 && (avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam) {
+			cp := t
+			return &cp, nil
+		}
 	}
 	for _, t := range tanks {
 		if t.Enabled && t.RemainingPct > 0 {

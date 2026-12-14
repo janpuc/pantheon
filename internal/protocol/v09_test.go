@@ -84,7 +84,7 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 
 	brainEng := brain.NewEngine(store, "", "")
 	tankRouter := router.New(store, "gemini/gemini-4-neon")
-	_ = tankRouter.SeedDefaultTanks(ctx, fakeGW.URL, nil)
+	_ = tankRouter.SeedDefaultTanks(ctx, fakeGW.URL, []string{"gemini/gemini-4-neon", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"})
 	apiAdapter := engine.NewAPIAdapter(fakeGW.URL, "test-key", nil)
 	cmEngine := codemode.NewEngine(brainEng, nil, nil)
 	apiAdapter.CodeMode = cmEngine

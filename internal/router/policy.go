@@ -101,81 +101,184 @@ func (d RouteDecision) Badge() string {
 	return fmt.Sprintf("%s · %s (%s)", d.Role, short, d.Reason)
 }
 
-func (r *Router) defaultWorkPolicies() map[Role]PolicyView {
+func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
+	rc := r.RolesConfig()
+
+	// Collect user-configured enabled models in deterministic order (included subs first, then others).
+	var subModels, otherModels, allModels []string
+	seen := make(map[string]bool)
+	addModel := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			return
+		}
+		seen[m] = true
+		allModels = append(allModels, m)
+		if strings.HasPrefix(strings.ToLower(m), "sub/") {
+			subModels = append(subModels, m)
+		} else {
+			otherModels = append(otherModels, m)
+		}
+	}
+	if r.store != nil {
+		if tanks, err := r.store.ListTanks(ctx); err == nil {
+			for _, t := range tanks {
+				if t.Enabled {
+					addModel(t.LogicalModel)
+				}
+			}
+		}
+	}
+
 	fg := r.ForegroundModel()
+	if fg == "" {
+		if rc.Chat.Primary != "" {
+			fg = rc.Chat.Primary
+		} else if len(subModels) > 0 {
+			fg = subModels[0]
+		} else if len(allModels) > 0 {
+			fg = allModels[0]
+		}
+	}
+
+	remainingExcept := func(primary string, preferSub bool) []string {
+		var out []string
+		ordered := make([]string, 0, len(allModels))
+		if preferSub {
+			ordered = append(ordered, subModels...)
+			ordered = append(ordered, otherModels...)
+		} else {
+			ordered = append(ordered, otherModels...)
+			ordered = append(ordered, subModels...)
+		}
+		for _, m := range ordered {
+			if m != primary {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	// Chat: declarative roles.chat.primary > ForegroundModel(). Strictly pinned (empty fallbacks by default).
+	chatPrimary := rc.Chat.Primary
+	if chatPrimary == "" {
+		chatPrimary = fg
+	}
+	chatFallbacks := rc.Chat.Fallbacks
+	if chatFallbacks == nil {
+		chatFallbacks = []string{}
+	}
+
+	// Code: declarative roles.code.primary > first configured sub/* model > fg.
+	codePrimary := rc.Code.Primary
+	if codePrimary == "" {
+		if len(subModels) > 0 {
+			codePrimary = subModels[0]
+		} else {
+			codePrimary = fg
+		}
+	}
+	codeFallbacks := rc.Code.Fallbacks
+	if len(codeFallbacks) == 0 {
+		codeFallbacks = remainingExcept(codePrimary, true)
+	}
+
+	// Fast: declarative roles.fast.primary > fg.
+	fastPrimary := rc.Fast.Primary
+	if fastPrimary == "" {
+		fastPrimary = fg
+	}
+	fastFallbacks := rc.Fast.Fallbacks
+	if len(fastFallbacks) == 0 {
+		fastFallbacks = remainingExcept(fastPrimary, false)
+	}
+
+	// Deep: declarative roles.deep.primary > first configured sub/* model > fg.
+	deepPrimary := rc.Deep.Primary
+	if deepPrimary == "" {
+		if len(subModels) > 0 {
+			deepPrimary = subModels[0]
+		} else {
+			deepPrimary = fg
+		}
+	}
+	deepFallbacks := rc.Deep.Fallbacks
+	if len(deepFallbacks) == 0 {
+		deepFallbacks = remainingExcept(deepPrimary, true)
+	}
+
+	// Review: strictly opt-in (OFF by default unless roles.review.enabled=true).
+	// Dynamic primary picks the first configured model from a different family than codePrimary.
+	reviewEnabled := false
+	if rc.Review.Enabled != nil {
+		reviewEnabled = *rc.Review.Enabled
+	}
+	reviewPrimary := rc.Review.Primary
+	if reviewPrimary == "" {
+		codeFam := modelFamily(codePrimary)
+		ordered := append(append([]string(nil), subModels...), otherModels...)
+		for _, m := range ordered {
+			if m != codePrimary && (codeFam == "" || modelFamily(m) != codeFam) {
+				reviewPrimary = m
+				break
+			}
+		}
+		if reviewPrimary == "" {
+			reviewPrimary = fg
+		}
+	}
+	reviewFallbacks := rc.Review.Fallbacks
+	if len(reviewFallbacks) == 0 {
+		reviewFallbacks = remainingExcept(reviewPrimary, true)
+	}
+
 	return map[Role]PolicyView{
 		RoleChat: {
 			Scope:        "global",
 			Role:         RoleChat,
-			PrimaryModel: fg,
-			Fallbacks:    []string{},
+			PrimaryModel: chatPrimary,
+			Fallbacks:    chatFallbacks,
 			Enabled:      true,
 			Description:  "Strictly pinned foreground voice. Never silently swapped on quota.",
 		},
 		RoleCode: {
 			Scope:        "global",
 			Role:         RoleCode,
-			PrimaryModel: "sub/agy/gemini-4-neon",
-			Fallbacks: []string{
-				"sub/codex/gpt-6.3-astra",
-				"sub/claude/claude-sonnet-5-5",
-				"sub/google-ai-ultra/gemini-4-neon",
-				"gemini/gemini-4-neon",
-				"anthropic/claude-sonnet-5-5",
-				"openai/gpt-6.2-sol",
-				"alibaba/deepseek-v4.1-flash",
-			},
-			Enabled:     true,
-			Description: "Quota-aware builder. Fails over across included subscriptions when a pool reaches 90% used.",
+			PrimaryModel: codePrimary,
+			Fallbacks:    codeFallbacks,
+			Enabled:      true,
+			Description:  "Quota-aware builder. Fails over across configured models when a pool reaches 90% used.",
 		},
 		RoleFast: {
 			Scope:        "global",
 			Role:         RoleFast,
-			PrimaryModel: "alibaba/qwen3.8-flash",
-			Fallbacks: []string{
-				"sub/google-ai-ultra/gemini-3.5-flash-lite",
-				"minimax/MiniMax-M3.1-Flash",
-				"gemini/gemini-3.5-flash-lite",
-				"opencode-go/deepseek-v4.1-flash",
-				"local/qwen3-1.7b",
-			},
-			Enabled:     true,
-			Description: "Background Sparks, RLM llm.map, titles, and Brain distillation. Cloud flash first, local fallback.",
+			PrimaryModel: fastPrimary,
+			Fallbacks:    fastFallbacks,
+			Enabled:      true,
+			Description:  "Background Sparks, parallel sub-queries, titles, and memory compaction.",
 		},
 		RoleDeep: {
 			Scope:        "global",
 			Role:         RoleDeep,
-			PrimaryModel: "sub/claude/claude-opus-5-5",
-			Fallbacks: []string{
-				"sub/agy/gemini-4-neon",
-				"sub/codex/gpt-6.3-astra",
-				"gemini/gemini-4-neon",
-				"anthropic/claude-sonnet-5-5",
-				"openai/gpt-6.2-sol",
-			},
-			Enabled:     true,
-			Description: "Explicit /deep reasoning and automatic Loop-Breaker strike-2 escalation.",
+			PrimaryModel: deepPrimary,
+			Fallbacks:    deepFallbacks,
+			Enabled:      true,
+			Description:  "Explicit /deep reasoning and automatic Loop-Breaker strike-2 escalation.",
 		},
 		RoleReview: {
 			Scope:        "global",
 			Role:         RoleReview,
-			PrimaryModel: "sub/claude/claude-sonnet-5-5",
-			Fallbacks: []string{
-				"sub/codex/gpt-6.3-astra",
-				"sub/agy/gemini-4-neon",
-				"anthropic/claude-sonnet-5-5",
-				"openai/gpt-6.2-sol",
-				"gemini/gemini-4-neon",
-			},
-			Enabled:     false, // Strictly opt-in, OFF by default!
-			Description: "Strictly opt-in cross-family blocker audit (OFF by default). Never blocks Approve & Ship.",
+			PrimaryModel: reviewPrimary,
+			Fallbacks:    reviewFallbacks,
+			Enabled:      reviewEnabled,
+			Description:  "Strictly opt-in cross-family blocker audit (OFF by default). Never blocks Approve & Ship.",
 		},
 	}
 }
 
-// EffectivePolicies returns all 5 Work Roles merged from defaults <- global DB <- project DB override.
+// EffectivePolicies returns all 5 Work Roles merged from dynamic defaults <- config.yaml <- global DB <- project DB override.
 func (r *Router) EffectivePolicies(ctx context.Context, projectID string) ([]PolicyView, error) {
-	merged := r.defaultWorkPolicies()
+	merged := r.defaultWorkPolicies(ctx)
 
 	if r.store != nil {
 		if globals, err := r.store.ListModelPolicies(ctx, "global"); err == nil {
@@ -300,7 +403,7 @@ func (r *Router) SavePolicy(ctx context.Context, scope string, role Role, primar
 // ResolveRole resolves a Work Role to an exact model + tank + transparent reason string.
 //   - chat: strictly pinned, NEVER silently swapped (emits QuotaWarning if tank remaining_pct <= 0)
 //   - code: quota-aware failover across included subs first when any pool crosses >=90% used (remaining_pct <= 10%)
-//   - fast: prioritizes fast cloud flash/flat models ahead of local/qwen3-1.7b
+//   - fast: routes background sparks, parallel sub-queries, titles, and memory compaction
 //   - deep: explicit /deep or Loop-Breaker strike-2 escalation
 //   - review: cross-family blocker audit avoiding avoidModel's family
 func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicitModel, avoidModel string) RouteDecision {
@@ -483,18 +586,23 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: EffortForRole(normRole), Reason: "default fallback"}
 }
 
-// ResolveMicroTask narrows local/qwen3-1.7b strictly to tiny micro-tasks (slugify, title,
-// intent classification) or offline fallback, keeping RoleFast cloud-flash-first for reasoning.
+// ResolveMicroTask uses roles.microTask when configured, falling back to RoleFast with low effort.
 func (r *Router) ResolveMicroTask(ctx context.Context) RouteDecision {
-	if r.store != nil {
-		if t := r.findBestTankAnyHeadroom(ctx, "local/qwen3-1.7b"); t != nil {
+	if micro := r.RolesConfig().MicroTask; micro != "" {
+		if t := r.findBestTankAnyHeadroom(ctx, micro); t != nil {
 			return RouteDecision{
 				Role:   RoleFast,
 				Model:  t.LogicalModel,
 				Effort: "low",
 				Tank:   t,
-				Reason: "micro-task local",
+				Reason: "micro-task",
 			}
+		}
+		return RouteDecision{
+			Role:   RoleFast,
+			Model:  micro,
+			Effort: "low",
+			Reason: "micro-task",
 		}
 	}
 	dec := r.ResolveRole(ctx, RoleFast, "", "", "")

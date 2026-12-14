@@ -13,6 +13,8 @@ spec:
       {{- include "pantheon.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
       labels:
         {{- include "pantheon.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: server
@@ -61,6 +63,8 @@ spec:
             {{- end }}
             - name: PANTHEON_ARTIFACT_DIR
               value: /data/artifacts
+            - name: PANTHEON_CONFIG
+              value: /etc/pantheon/config.yaml
             - name: PANTHEON_WORKER_DRIVER
               value: {{ .Values.worker.driver | quote }}
             - name: PANTHEON_WORKER_IMAGE
@@ -245,6 +249,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            - name: config
+              mountPath: /etc/pantheon
+              readOnly: true
             - name: data
               mountPath: /data
             - name: tmp
@@ -255,6 +262,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        - name: config
+          configMap:
+            name: {{ include "pantheon.fullname" . }}-config
         - name: data
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:

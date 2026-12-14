@@ -73,8 +73,10 @@ func main() {
 	llmURL := envOr("PANTHEON_LLM_URL", "")
 	mcpBaseURL := envOr("PANTHEON_MCP_BASE_URL", "")
 	gatewayKey := os.Getenv("PANTHEON_GATEWAY_API_KEY")
-	mcpRoutesRaw := envOr("PANTHEON_MCP_ROUTES", "flux,kubectl,kubesearch,prometheus,victoria-logs,home-assistant")
-	foregroundModel := envOr("PANTHEON_DEFAULT_MODEL", "gemini/gemini-4-neon")
+	mcpRoutesRaw := os.Getenv("PANTHEON_MCP_ROUTES")
+	foregroundModel := os.Getenv("PANTHEON_DEFAULT_MODEL")
+	configPath := os.Getenv("PANTHEON_CONFIG")
+	rolesJSON := os.Getenv("PANTHEON_ROLES_JSON")
 
 	restateIngress := os.Getenv("PANTHEON_RESTATE_INGRESS_URL")
 	restateAdmin := os.Getenv("PANTHEON_RESTATE_ADMIN_URL")
@@ -96,6 +98,23 @@ func main() {
 
 	brainEngine := brain.NewEngine(store, embedURL, rerankURL)
 	tankRouter := router.New(store, foregroundModel)
+	if configPath != "" {
+		rc, err := router.LoadRolesConfig(configPath)
+		if err != nil {
+			logger.Warn("failed to load PANTHEON_CONFIG roles", "path", configPath, "err", err)
+		} else {
+			tankRouter.SetRolesConfig(rc)
+			logger.Info("loaded declarative roles config", "path", configPath, "chat", rc.Chat.Primary, "code", rc.Code.Primary, "fast", rc.Fast.Primary, "deep", rc.Deep.Primary, "micro_task", rc.MicroTask)
+		}
+	} else if rolesJSON != "" {
+		rc, err := router.LoadRolesConfigJSON(rolesJSON)
+		if err != nil {
+			logger.Warn("failed to parse PANTHEON_ROLES_JSON", "err", err)
+		} else {
+			tankRouter.SetRolesConfig(rc)
+			logger.Info("loaded declarative roles config from PANTHEON_ROLES_JSON")
+		}
+	}
 	if err := tankRouter.SeedDefaultTanks(ctx, llmURL, splitCSV(os.Getenv("PANTHEON_MODELS"))); err != nil {
 		logger.Warn("failed to seed default tanks", "err", err)
 	}
