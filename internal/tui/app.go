@@ -380,7 +380,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			wasRunning := m.hadActiveRun
 			m.status = msg.status
 			m.notice = ""
-			m.palette.Items = BuildPaletteItemsWithAutocomplete(msg.status, m.autocompleteEnabled, m.keys)
+			m.refreshPaletteItems()
 			if msg.status != nil && msg.status.ActiveRuns > 0 {
 				m.hadActiveRun = true
 				m.lastOutcome = ""
@@ -458,6 +458,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.projects.Projects = msg.projects
 			m.projects.Claims = msg.claims
+			m.refreshPaletteItems()
 			if len(msg.projects) > 0 {
 				idx := minInt(m.projects.Cursor, len(msg.projects)-1)
 				return m, m.cmdFetchProjectDetail(msg.projects[idx].ID)
@@ -758,7 +759,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.palette.Open {
 			m.palette.Query = ""
 			m.palette.Cursor = 0
-			m.palette.Items = BuildPaletteItemsWithAutocomplete(m.status, m.autocompleteEnabled, kb)
+			m.refreshPaletteItems()
 		}
 		return m, nil
 	}
@@ -977,6 +978,24 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		m.peek.Open = true
 		m.peek.Input = ""
 		return m, nil
+	case "leave_project":
+		m.project = ""
+		m.activeTab = TabStream
+		m.composer.Focus()
+		m.syncProgramStatus()
+		m.refreshPaletteItems()
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Returned to global stream."})
+		m.refreshViewportContent()
+		return m, m.cmdFetchEvents()
+	case "mount_project":
+		m.project = chosen.Payload
+		m.activeTab = TabStream
+		m.composer.Focus()
+		m.syncProgramStatus()
+		m.refreshPaletteItems()
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
+		m.refreshViewportContent()
+		return m, m.cmdFetchEvents()
 	case "toggle_autocomplete":
 		m.setAutocomplete(!m.autocompleteEnabled)
 		return m, nil
@@ -1373,6 +1392,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		case "/out":
 			m.project = ""
 			m.syncProgramStatus()
+			m.refreshPaletteItems()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Returned to global stream."})
 			m.refreshViewportContent()
 			return m, m.cmdFetchEvents()
@@ -1384,6 +1404,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			}
 			m.project = rest
 			m.syncProgramStatus()
+			m.refreshPaletteItems()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
 			m.refreshViewportContent()
 			return m, m.cmdFetchEvents()
@@ -1391,7 +1412,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			if rest == "" {
 				m.palette.Open = true
 				m.palette.Query = "model"
-				m.palette.Items = BuildPaletteItems(m.status, m.keys)
+				m.refreshPaletteItems()
 				return m, nil
 			}
 			return m, m.cmdSelectModel(rest)
@@ -1560,7 +1581,7 @@ func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
 		} else {
 			m.notice = "reset keybindings to defaults"
 		}
-		m.palette.Items = BuildPaletteItems(m.status, m.keys)
+		m.refreshPaletteItems()
 		m.refreshViewportContent()
 		return m, nil
 	}
@@ -1587,7 +1608,7 @@ func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
 	} else {
 		m.notice = fmt.Sprintf("bound %s -> %s (saved)", action, displayKey(newKey))
 	}
-	m.palette.Items = BuildPaletteItems(m.status, m.keys)
+	m.refreshPaletteItems()
 	m.items = append(m.items, ChatItem{
 		Role: "system",
 		Text: fmt.Sprintf("Remapped %s -> %s in %s", action, displayKey(newKey), path),
@@ -1802,6 +1823,9 @@ func (m Model) renderStreamBottomDock(width int) string {
 	}
 	if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
 		dock = append(dock, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
+	}
+	if mounted := strings.TrimSpace(m.project); mounted != "" {
+		dock = append(dock, m.theme.BadgeInfo.Render("  in "+mounted)+m.theme.MetaText.Render("  (/out to return to global)"))
 	}
 	dock = append(dock, m.theme.Rule(maxInt(20, width-1)))
 	dock = append(dock, renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
@@ -2767,7 +2791,11 @@ func (m *Model) setAutocomplete(enabled bool) {
 	b := enabled
 	cfg.Autocomplete = &b
 	_ = config.SaveTOML(path, cfg)
-	m.palette.Items = BuildPaletteItemsWithAutocomplete(m.status, m.autocompleteEnabled, m.keys)
+	m.refreshPaletteItems()
+}
+
+func (m *Model) refreshPaletteItems() {
+	m.palette.Items = BuildPaletteItemsWithContext(m.status, m.autocompleteEnabled, m.project, m.projects.Projects, m.keys)
 }
 
 func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {

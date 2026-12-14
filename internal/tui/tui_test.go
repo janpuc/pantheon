@@ -1200,3 +1200,70 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 		t.Fatalf("expected OSC 52 sequence %q and notice='copied', got seq=%q notice=%q", wantOSC, oscBuf.String(), m.notice)
 	}
 }
+
+func TestMountedProjectOrientationAndPaletteSwitch(t *testing.T) {
+	m := NewModel(nil, "")
+	m.projects.Projects = []brain.Project{
+		{ID: "todo-demo", Name: "Todo Demo", Stage: brain.StageShipping},
+		{ID: "payments-api", Name: "Payments API", Stage: brain.StageBuilding},
+	}
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+
+	// 1. Global stream should NOT show mounted project tag above composer.
+	vGlobal := m.View()
+	if strings.Contains(vGlobal, "(/out to return to global)") {
+		t.Fatalf("did not expect mounted project banner in global stream: %s", vGlobal)
+	}
+	if len(strings.Split(vGlobal, "\n")) != 30 {
+		t.Fatalf("expected exact height 30 in global stream")
+	}
+
+	// 2. Open Ctrl+K picker from global stream: should offer Switch to /in <project>, NOT /out.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	m = updated.(Model)
+	var hasOut, hasTodo, hasPayments bool
+	for _, it := range m.palette.Items {
+		if it.Kind == "leave_project" {
+			hasOut = true
+		}
+		if it.Kind == "mount_project" && it.Payload == "todo-demo" {
+			hasTodo = true
+		}
+		if it.Kind == "mount_project" && it.Payload == "payments-api" {
+			hasPayments = true
+		}
+	}
+	if hasOut || !hasTodo || !hasPayments {
+		t.Fatalf("unexpected global palette items: hasOut=%v hasTodo=%v hasPayments=%v", hasOut, hasTodo, hasPayments)
+	}
+
+	// 3. Select 'Switch to /in todo-demo' via palette -> mounts project and displays cyan tag above composer.
+	m.palette.Query = "todo-demo"
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.project != "todo-demo" {
+		t.Fatalf("expected palette mount_project to set m.project='todo-demo', got %q", m.project)
+	}
+	vMounted := m.View()
+	if !strings.Contains(vMounted, "in todo-demo") || !strings.Contains(vMounted, "(/out to return to global)") {
+		t.Fatalf("expected mounted project tag above composer, got: %s", vMounted)
+	}
+	if len(strings.Split(vMounted, "\n")) != 30 {
+		t.Fatalf("expected exact height 30 with mounted project banner")
+	}
+
+	// 4. Open Ctrl+K picker while mounted -> offers 'Return to global stream (/out)' and selecting it returns to global.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	m = updated.(Model)
+	m.palette.Query = "/out"
+	filtered := m.palette.Filtered()
+	if len(filtered) != 1 || filtered[0].Kind != "leave_project" {
+		t.Fatalf("expected Return to global stream (/out) entry, got: %+v", filtered)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.project != "" {
+		t.Fatalf("expected leave_project to return to global stream, got m.project=%q", m.project)
+	}
+}

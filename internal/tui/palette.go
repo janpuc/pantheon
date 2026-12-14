@@ -5,15 +5,16 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 )
 
 // PaletteItem is one selectable entry in the fuzzy Command & Model Picker.
 type PaletteItem struct {
-	Group   string // Model | View | Action
+	Group   string // Stream | Model | View | Action
 	Label   string
 	Detail  string
-	Kind    string // select_model | view | refresh_quotas | usage | shortcuts | fork | toggle_tools | quit
+	Kind    string // select_model | view | leave_project | mount_project | refresh_quotas | usage | shortcuts | fork | toggle_tools | quit
 	Payload string
 }
 
@@ -33,6 +34,12 @@ func BuildPaletteItems(status *StatusPayload, kb ...config.KeyMap) []PaletteItem
 
 // BuildPaletteItemsWithAutocomplete builds palette items reflecting live autocomplete enabled state.
 func BuildPaletteItemsWithAutocomplete(status *StatusPayload, autocomplete bool, kb ...config.KeyMap) []PaletteItem {
+	return BuildPaletteItemsWithContext(status, autocomplete, "", nil, kb...)
+}
+
+// BuildPaletteItemsWithContext builds palette items including mounted-project orientation actions
+// (Return to global stream via /out, quick Switch to /in <project>), views, actions, and models.
+func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, mountedProject string, projects []brain.Project, kb ...config.KeyMap) []PaletteItem {
 	keys := config.DefaultKeyMap()
 	if len(kb) > 0 {
 		keys = kb[0].Merge()
@@ -41,17 +48,43 @@ func BuildPaletteItemsWithAutocomplete(status *StatusPayload, autocomplete bool,
 	if !autocomplete {
 		acState = "off"
 	}
-	items := []PaletteItem{
-		{Group: "View", Label: "Stream", Detail: displayKey(keys.ViewStream), Kind: "view", Payload: "stream"},
-		{Group: "View", Label: "Inbox", Detail: displayKey(keys.ViewInbox), Kind: "view", Payload: "inbox"},
-		{Group: "View", Label: "Projects and Brain", Detail: displayKey(keys.ViewProjects), Kind: "view", Payload: "projects"},
-		{Group: "Action", Label: "Keyboard Shortcuts", Detail: displayKey(keys.Shortcuts), Kind: "shortcuts"},
-		{Group: "Action", Label: "Open /usage Quotas", Detail: displayKey(keys.Usage), Kind: "usage"},
-		{Group: "Action", Label: "Refresh Live Quotas", Detail: "POST /api/v1/tanks/refresh", Kind: "refresh_quotas"},
-		{Group: "Action", Label: "Toggle Tool Block Details", Detail: displayKey(keys.ToggleOut), Kind: "toggle_tools"},
-		{Group: "Action", Label: "Toggle ? Side-Fork", Detail: displayKey(keys.ForkMode), Kind: "fork"},
-		{Group: "Action", Label: fmt.Sprintf("Toggle Autocomplete (%s)", acState), Detail: "/suggest", Kind: "toggle_autocomplete"},
+	mounted := strings.TrimSpace(mountedProject)
+	var items []PaletteItem
+	if mounted != "" {
+		items = append(items, PaletteItem{
+			Group:  "Stream",
+			Label:  "Return to global stream (/out)",
+			Detail: "leave /in " + mounted,
+			Kind:   "leave_project",
+		})
 	}
+	for _, p := range projects {
+		if p.ID == "" || p.ID == mounted {
+			continue
+		}
+		detail := string(p.Stage)
+		if p.Name != "" && p.Name != p.ID {
+			detail = p.Name + " · " + string(p.Stage)
+		}
+		items = append(items, PaletteItem{
+			Group:   "Stream",
+			Label:   fmt.Sprintf("Switch to /in %s", p.ID),
+			Detail:  detail,
+			Kind:    "mount_project",
+			Payload: p.ID,
+		})
+	}
+	items = append(items,
+		PaletteItem{Group: "View", Label: "Stream", Detail: displayKey(keys.ViewStream), Kind: "view", Payload: "stream"},
+		PaletteItem{Group: "View", Label: "Inbox", Detail: displayKey(keys.ViewInbox), Kind: "view", Payload: "inbox"},
+		PaletteItem{Group: "View", Label: "Projects and Brain", Detail: displayKey(keys.ViewProjects), Kind: "view", Payload: "projects"},
+		PaletteItem{Group: "Action", Label: "Keyboard Shortcuts", Detail: displayKey(keys.Shortcuts), Kind: "shortcuts"},
+		PaletteItem{Group: "Action", Label: "Open /usage Quotas", Detail: displayKey(keys.Usage), Kind: "usage"},
+		PaletteItem{Group: "Action", Label: "Refresh Live Quotas", Detail: "POST /api/v1/tanks/refresh", Kind: "refresh_quotas"},
+		PaletteItem{Group: "Action", Label: "Toggle Tool Block Details", Detail: displayKey(keys.ToggleOut), Kind: "toggle_tools"},
+		PaletteItem{Group: "Action", Label: "Toggle ? Side-Fork", Detail: displayKey(keys.ForkMode), Kind: "fork"},
+		PaletteItem{Group: "Action", Label: fmt.Sprintf("Toggle Autocomplete (%s)", acState), Detail: "/suggest", Kind: "toggle_autocomplete"},
+	)
 	if status != nil {
 		seen := make(map[string]bool)
 		for _, t := range status.Tanks {
