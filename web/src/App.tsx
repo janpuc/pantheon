@@ -151,6 +151,49 @@ function formatResetCountdown(iso?: string): string {
   return `resets in ${remMins}m`;
 }
 
+const SIGN_IN_MOTIF_PHRASES = [
+  "one council.",
+  "one memory.",
+  "durable.",
+  "visible.",
+  "for you.",
+];
+
+function SignInMotif() {
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const [index, setIndex] = useState(reducedMotion ? SIGN_IN_MOTIF_PHRASES.length - 1 : 0);
+  const [visible, setVisible] = useState(true);
+
+  useEffect(() => {
+    if (reducedMotion || index >= SIGN_IN_MOTIF_PHRASES.length - 1) return;
+    const fadeTimer = window.setTimeout(() => setVisible(false), 1850);
+    const nextTimer = window.setTimeout(() => {
+      setIndex((i) => Math.min(i + 1, SIGN_IN_MOTIF_PHRASES.length - 1));
+      setVisible(true);
+    }, 2300);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(nextTimer);
+    };
+  }, [index, reducedMotion]);
+
+  const settled = index === SIGN_IN_MOTIF_PHRASES.length - 1;
+  return (
+    <p className="text-xs text-[var(--cr-muted)] mt-0.5">
+      Pantheon is{" "}
+      <span
+        className={`cr-motif inline-block ${
+          visible ? "opacity-100" : "opacity-0"
+        } ${settled ? "text-[var(--cr-text)] font-medium" : "text-[var(--cr-muted)]"}`}
+      >
+        {SIGN_IN_MOTIF_PHRASES[index]}
+      </span>
+    </p>
+  );
+}
+
 export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem("pantheon_theme");
@@ -1076,13 +1119,13 @@ export default function App() {
 
   if (auth && !auth.authenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-[#f7f7f5] dark:bg-[#0a0b0e]">
+      <div className="min-h-dvh flex items-center justify-center p-6 bg-[#f7f7f5] dark:bg-[#0a0b0e]">
         <div className="w-full max-w-sm border border-[var(--cr-border)] bg-white dark:bg-[#111319] p-7">
           <div className="flex items-center gap-3 mb-6">
             <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
             <div>
               <h1 className="text-base font-semibold tracking-tight">Pantheon</h1>
-              <p className="text-xs text-[var(--cr-muted)]">Sign in to continue</p>
+              <SignInMotif />
             </div>
           </div>
 

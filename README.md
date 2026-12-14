@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="Pantheon" width="100%" />
+  <a href="https://pantheon.is">
+    <img src="docs/banner.svg" alt="Pantheon (pantheon.is)" width="100%" />
+  </a>
 </p>
 
 # Pantheon
@@ -9,11 +11,13 @@
 [![License](https://img.shields.io/github/license/janpuc/pantheon?style=flat&label=License)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/janpuc/pantheon?style=flat&label=Go)](go.mod)
 
-Modern AI workflows scatter across browser tabs, isolated CLI logins, disposable shells, and fragile scripts. Every provider speaks a different dialect, forgets yesterday's decisions, and drops work when a process restarts.
+[pantheon.is](https://pantheon.is)
 
-Pantheon is a temple of marble and silicon for your models: **one threshold uniting a Council of APIs and subscriptions behind one carved Brain, one calm Mouth, and one durable set of Hands.** Every engine inherits identical Universal 2-Tool Code Mode tools, compiled long-term memory, and non-root Kubernetes execution sandboxes.
-
-It ships as a single Go control plane (`pantheond`), an interactive Cyber-Roman CLI and TUI (`pantheon`), an embedded 3-view iOS-ready PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart with signed SLSA build provenance attestations.
+- **Pantheon is one council.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, transparent 5-role routing, and live quota awareness.
+- **Pantheon is one memory.** Decisions, constraints, and multi-repo project context are compiled into durable, cache-stable memory packets shared across every session and device.
+- **Pantheon is durable.** Restate journals every workflow and Human Gate across restarts, while isolated non-root Kubernetes workers verify code with deterministic sensors before shipping Pull Requests.
+- **Pantheon is visible.** Live Step Rails, token speeds, routing reasons, and mid-run steering keep every foreground turn and background worker open to inspection.
+- **Pantheon is for you.** One single Go control plane (`pantheond`), one Cyber-Roman terminal TUI (`pantheon`), and one iOS-ready PWA (`Inbox`, `Stream`, `Projects`) running on your own cluster.
 
 ## The Pantheon Architecture
 
@@ -146,7 +150,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.4.1 \
+  --version 1.4.2 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

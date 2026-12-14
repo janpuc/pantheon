@@ -198,6 +198,10 @@
   animation: cr-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.cr-motif {
+  transition: opacity 420ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cr-backdrop,
   .cr-sheet,
@@ -205,7 +209,8 @@
   .cr-card-enter,
   .cr-action-sweep::before,
   .cr-cursor,
-  .cr-toast {
+  .cr-toast,
+  .cr-motif {
     animation: none !important;
     transition: none !important;
   }
