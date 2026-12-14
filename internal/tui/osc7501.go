@@ -171,7 +171,7 @@ func FormatTerminalTitle(contextLabel string) string {
 	if clean == "" {
 		clean = "Stream"
 	}
-	title := "⌶ Pantheon · " + truncateStr(clean, 64)
+	title := "Pantheon · " + truncateStr(clean, 64)
 	return "\x1b]0;" + title + "\x1b\\"
 }
 
@@ -238,7 +238,7 @@ func (r *StatusReporter) Report(st ProgramStatus) {
 	}
 }
 
-// SetTitle emits an OSC 0 terminal title ("⌶ Pantheon · <context>") when changed.
+// SetTitle emits an OSC 0 terminal title ("Pantheon · <context>") when changed.
 func (r *StatusReporter) SetTitle(contextLabel string) {
 	if r == nil {
 		return

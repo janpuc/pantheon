@@ -1622,7 +1622,6 @@ func (m Model) View() string {
 		}
 		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		middle = append(middle, m.composer.View())
-		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(strings.Join(middle, "\n")), footer)
 	}
 }
@@ -1710,8 +1709,8 @@ func (m Model) renderPiFooter(width int) string {
 			right1Parts = append(right1Parts, m.theme.BadgeInfo.Render(fmt.Sprintf("%d running", runsN)))
 		}
 	}
-	brainDot := m.theme.BadgeOK.Render("●") + " " + m.theme.MetaText.Render("brain "+brainScope)
-	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainDot), "  ")
+	brainLabel := m.theme.MetaText.Render("brain " + brainScope)
+	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
 	line1Left := m.theme.AsstLabel.Render(leftScope)
@@ -1834,7 +1833,7 @@ func (m Model) renderPiFooter(width int) string {
 	pad2 := maxInt(1, innerW-lipgloss.Width(l2)-lipgloss.Width(r2))
 	line2 := l2 + strings.Repeat(" ", pad2) + r2
 
-	return m.theme.FooterStyle.Width(width).Render(line1 + "\n" + line2)
+	return m.theme.Rule(maxInt(20, width)) + "\n" + m.theme.FooterStyle.Render(line1+"\n"+line2)
 }
 
 // --- Async commands ---

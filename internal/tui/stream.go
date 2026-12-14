@@ -129,8 +129,8 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 	var blocks []string
 	var toolZones []LineRange
 	lineCursor := 0
-	sep := "\n\n" + theme.Rule(minInt(docW, 90)) + "\n\n"
-	sepLines := strings.Count(sep, "\n") // 4 newlines between blocks
+	sep := "\n\n"
+	sepLines := strings.Count(sep, "\n") // 2 newlines between blocks
 
 	for idx, it := range items {
 		if idx > 0 {
@@ -199,7 +199,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 				if it.Streaming {
 					parts = append(parts, LinkifyArtifacts(it.Text, baseURL)+"▍")
 				} else {
-					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, docW-2), baseURL))
+					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, minInt(docW-4, 96))), baseURL))
 				}
 			} else if it.Streaming {
 				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token"))
@@ -258,37 +258,25 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 		summary += fmt.Sprintf(" · %s", formatHumanDuration(totalMs))
 	}
 	toggleKey := displayKey(kb.Merge().ToggleOut)
-	toggleHint := toggleKey + " or click to expand"
-	if expanded {
-		toggleHint = toggleKey + " or click to collapse"
+	if !expanded {
+		return theme.MetaText.Render(fmt.Sprintf("  ▸ %s · %s to inspect", summary, toggleKey))
 	}
 
 	var lines []string
-	lines = append(lines, theme.ToolHeader.Render(summary)+"  "+theme.MetaText.Render("("+toggleHint+")"))
-	if !expanded {
-		for _, tr := range traces {
-			dur := ""
-			if tr.DurationMs > 0 {
-				dur = fmt.Sprintf(" (%dms)", tr.DurationMs)
-			}
-			snippet := singleLine(extractTraceSnippet(tr), maxInt(20, width-len(tr.Name)-12))
-			lines = append(lines, theme.MetaText.Render("  "+tr.Name+dur+": ")+theme.CodeText.Render(snippet))
+	lines = append(lines, theme.ToolHeader.Render("▾ "+summary)+"  "+theme.MetaText.Render("("+toggleKey+" or click to collapse)"))
+	for i, tr := range traces {
+		dur := ""
+		if tr.DurationMs > 0 {
+			dur = fmt.Sprintf(" · %s", formatHumanDuration(tr.DurationMs))
 		}
-	} else {
-		for i, tr := range traces {
-			dur := ""
-			if tr.DurationMs > 0 {
-				dur = fmt.Sprintf(" · %dms", tr.DurationMs)
+		lines = append(lines, theme.AsstLabel.Render(fmt.Sprintf("  [%d] %s%s", i+1, tr.Name, dur)))
+		if code := extractTraceSnippet(tr); code != "" {
+			for _, cl := range strings.Split(truncateStr(code, 500), "\n") {
+				lines = append(lines, "    "+theme.CodeText.Render(cl))
 			}
-			lines = append(lines, theme.AsstLabel.Render(fmt.Sprintf("  [%d] %s%s", i+1, tr.Name, dur)))
-			if code := extractTraceSnippet(tr); code != "" {
-				for _, cl := range strings.Split(truncateStr(code, 500), "\n") {
-					lines = append(lines, "    "+theme.CodeText.Render(cl))
-				}
-			}
-			if out := strings.TrimSpace(tr.Output); out != "" {
-				lines = append(lines, theme.MetaText.Render("    -> "+singleLine(out, maxInt(24, width-8))))
-			}
+		}
+		if out := strings.TrimSpace(tr.Output); out != "" {
+			lines = append(lines, theme.MetaText.Render("    -> "+singleLine(out, maxInt(24, width-8))))
 		}
 	}
 	return theme.ToolBar.Width(width).Render(strings.Join(lines, "\n"))

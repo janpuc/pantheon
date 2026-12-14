@@ -84,8 +84,7 @@ func LightTheme() Theme {
 
 		TabActive: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(text).
-			Background(accentSoft).
+			Foreground(accent).
 			Padding(0, 1),
 		TabInactive: lipgloss.NewStyle().
 			Foreground(muted).
@@ -117,7 +116,6 @@ func LightTheme() Theme {
 			Foreground(muted),
 		FooterStyle: lipgloss.NewStyle().
 			Foreground(muted).
-			Background(surface).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
@@ -140,8 +138,7 @@ func LightTheme() Theme {
 			Padding(1, 2),
 		SelectedRow: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(text).
-			Background(accentSoft),
+			Foreground(text),
 		DiffAdd: lipgloss.NewStyle().
 			Foreground(success),
 		DiffDel: lipgloss.NewStyle().
@@ -179,8 +176,7 @@ func DefaultTheme() Theme {
 
 		TabActive: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(text).
-			Background(accentSoft).
+			Foreground(accent).
 			Padding(0, 1),
 		TabInactive: lipgloss.NewStyle().
 			Foreground(muted).
@@ -212,7 +208,6 @@ func DefaultTheme() Theme {
 			Foreground(muted),
 		FooterStyle: lipgloss.NewStyle().
 			Foreground(muted).
-			Background(surface).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
@@ -235,8 +230,7 @@ func DefaultTheme() Theme {
 			Padding(1, 2),
 		SelectedRow: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(text).
-			Background(accentSoft),
+			Foreground(text),
 		DiffAdd: lipgloss.NewStyle().
 			Foreground(success),
 		DiffDel: lipgloss.NewStyle().
@@ -250,12 +244,13 @@ func strPtr(s string) *string { return &s }
 func boolPtr(b bool) *bool    { return &b }
 func uintPtr(u uint) *uint    { return &u }
 
-// cyberRomanGlamourStyle builds a static Cyber-Roman glamour stylesheet with ZERO runtime terminal queries.
-// Inline code renders as crisp Cyber Cyan (#22d3ee) on a subtle basalt tint (#1c222d) without orange/brown pills.
+// cyberRomanGlamourStyle builds a static Cyber-Roman glamour stylesheet with ZERO runtime terminal queries
+// and ZERO hardcoded background patches so it adapts cleanly to Catppuccin, Ghostty, and transparent terminals.
 func cyberRomanGlamourStyle() ansi.StyleConfig {
 	cfg := styles.DarkStyleConfig
 	cfg.Document.Margin = uintPtr(0)
 	cfg.Document.Color = strPtr("#f4f4f6")
+	cfg.Document.BackgroundColor = nil
 
 	cfg.Heading.Color = strPtr("#f4f4f6")
 	cfg.Heading.Bold = boolPtr(true)
@@ -271,13 +266,14 @@ func cyberRomanGlamourStyle() ansi.StyleConfig {
 	cfg.Code.Prefix = ""
 	cfg.Code.Suffix = ""
 	cfg.Code.Color = strPtr("#22d3ee")
-	cfg.Code.BackgroundColor = strPtr("#171a22")
+	cfg.Code.BackgroundColor = nil
 
 	cfg.CodeBlock.Margin = uintPtr(1)
 	cfg.CodeBlock.Color = strPtr("#d9dde5")
+	cfg.CodeBlock.BackgroundColor = nil
 	if cfg.CodeBlock.Chroma != nil {
 		cp := *cfg.CodeBlock.Chroma
-		cp.Background.BackgroundColor = strPtr("#111319")
+		cp.Background.BackgroundColor = nil
 		cp.Text.Color = strPtr("#f4f4f6")
 		cfg.CodeBlock.Chroma = &cp
 	}

@@ -673,3 +673,44 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 		}
 	}
 }
+
+func TestTransparentThemeAndCollapsedTools(t *testing.T) {
+	// 1. Verify zero hardcoded dark background patches in theme styles and glamour inline code.
+	for _, th := range []Theme{DefaultTheme(), LightTheme()} {
+		samples := []string{
+			th.TabActive.Render("1 Stream"),
+			th.SelectedRow.Render("▸ todo-demo"),
+			th.FooterStyle.Render("pantheon · global"),
+		}
+		for _, s := range samples {
+			if strings.Contains(s, "48;2;") || strings.Contains(s, "48;5;") {
+				t.Fatalf("expected transparent theme style without ANSI background escape, got %q", s)
+			}
+		}
+	}
+	mdOut := RenderMarkdown("Checked `todo-demo` and `go-test` cleanly.", 80)
+	if strings.Contains(mdOut, "48;2;") || strings.Contains(mdOut, "48;5;") {
+		t.Fatalf("expected glamour inline code without ANSI background patch, got %q", mdOut)
+	}
+
+	// 2. Verify collapsed tool traces render ONE clean line without dumping raw JS.
+	traces := []engine.ToolTrace{
+		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const s1 = pantheon.readState('todo-demo');"}`), DurationMs: 14},
+		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const s2 = pantheon.readState('other');"}`), DurationMs: 9},
+	}
+	collapsed := renderToolTraces(DefaultTheme(), traces, 90, false, config.DefaultKeyMap())
+	if strings.Contains(collapsed, "\n") {
+		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
+	}
+	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "to inspect") {
+		t.Fatalf("expected collapsed summary with inspect hint, got %q", collapsed)
+	}
+	if strings.Contains(collapsed, "const s1") || strings.Contains(collapsed, "execute_code") {
+		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
+	}
+
+	expanded := renderToolTraces(DefaultTheme(), traces, 90, true, config.DefaultKeyMap())
+	if !strings.Contains(expanded, "const s1") || !strings.Contains(expanded, "[1] execute_code") {
+		t.Fatalf("expanded tool block should show code and labels, got %q", expanded)
+	}
+}
