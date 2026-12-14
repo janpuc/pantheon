@@ -41,7 +41,7 @@ type recallArgs struct {
 type retainArgs struct {
 	Statement  string  `json:"statement" jsonschema:"Durable claim statement to retain in Pantheon Brain"`
 	Scope      string  `json:"scope,omitempty" jsonschema:"Scope (global or project:<id>, defaults to global)"`
-	Layer      string  `json:"layer,omitempty" jsonschema:"Memory layer (world_fact, decision, constraint, preference)"`
+	Layer      string  `json:"layer,omitempty" jsonschema:"Memory layer (world_fact, experience, preference, decision, constraint, procedure, mental_model; defaults to world_fact)"`
 	Confidence float64 `json:"confidence,omitempty" jsonschema:"Optional confidence score between 0 and 1"`
 }
 

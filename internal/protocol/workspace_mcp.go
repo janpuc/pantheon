@@ -2,13 +2,27 @@ package protocol
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
+
+var validBrainClaimLayers = map[brain.ClaimLayer]bool{
+	brain.LayerWorldFact:   true,
+	brain.LayerExperience:  true,
+	brain.LayerPreference:  true,
+	brain.LayerDecision:    true,
+	brain.LayerConstraint:  true,
+	brain.LayerProcedure:   true,
+	brain.LayerMentalModel: true,
+}
+
+const validBrainClaimLayerList = "world_fact, experience, preference, decision, constraint, procedure, mental_model"
 
 // protocolWorkspaceBackend bridges the external /mcp/workspace MCP server to Server's Brain, Router, and Workflows.
 type protocolWorkspaceBackend struct {
@@ -73,11 +87,23 @@ func (b *protocolWorkspaceBackend) GetProject(ctx context.Context, projectID str
 	s := b.srv
 	proj, err := s.Brain.Store.GetProject(ctx, projectID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("project %q not found", projectID)
+		}
 		return nil, err
 	}
 	tasks, _ := s.Brain.Store.ListTasks(ctx, projectID, "")
+	if tasks == nil {
+		tasks = []brain.Task{}
+	}
 	claims, _ := s.Brain.Store.ListClaims(ctx, "project:"+projectID, true)
+	if claims == nil {
+		claims = []brain.Claim{}
+	}
 	runs, _ := s.Brain.Store.ListRuns(ctx, projectID, 15)
+	if runs == nil {
+		runs = []brain.Run{}
+	}
 	proj.Resume = s.buildFallbackProjectResume(ctx, proj, runs, tasks)
 	return map[string]any{
 		"project": proj,
@@ -102,12 +128,22 @@ func (b *protocolWorkspaceBackend) Retain(ctx context.Context, scope, layer, sta
 	if scope == "" {
 		scope = "global"
 	}
-	if confidence <= 0 {
+	if confidence < 0 || confidence > 1 {
+		return nil, fmt.Errorf("confidence must be between 0 and 1 (got %v)", confidence)
+	}
+	if confidence == 0 {
 		confidence = 0.85
+	}
+	cl := brain.ClaimLayer(strings.TrimSpace(layer))
+	if cl == "" {
+		cl = brain.LayerWorldFact
+	}
+	if !validBrainClaimLayers[cl] {
+		return nil, fmt.Errorf("invalid layer %q (valid layers: %s)", layer, validBrainClaimLayerList)
 	}
 	c := &brain.Claim{
 		Scope:      scope,
-		Layer:      brain.ClaimLayer(layer),
+		Layer:      cl,
 		Statement:  statement,
 		Confidence: confidence,
 	}
@@ -123,6 +159,12 @@ func (b *protocolWorkspaceBackend) Spark(ctx context.Context, projectID, title, 
 		return nil, fmt.Errorf("workflow manager not configured")
 	}
 	if build && projectID != "" {
+		if _, err := s.Brain.Store.GetProject(ctx, projectID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("project %q not found", projectID)
+			}
+			return nil, err
+		}
 		run, err := s.Workflows.StartRun(ctx, workflow.RunInput{
 			ProjectID: projectID,
 			Title:     title,
@@ -135,6 +177,7 @@ func (b *protocolWorkspaceBackend) Spark(ctx context.Context, projectID, title, 
 		return map[string]any{"run": run}, nil
 	}
 	task, err := s.Workflows.SubmitSpark(ctx, workflow.SparkInput{
+		ProjectID: projectID,
 		Title:     title,
 		Idea:      idea,
 		AutoBuild: build,
@@ -144,13 +187,16 @@ func (b *protocolWorkspaceBackend) Spark(ctx context.Context, projectID, title, 
 	}
 	var run *brain.Run
 	if build {
-		run, _ = s.Workflows.StartRun(ctx, workflow.RunInput{
+		run, err = s.Workflows.StartRun(ctx, workflow.RunInput{
 			ProjectID: task.ProjectID,
 			TaskID:    task.ID,
 			Title:     "MVP Build: " + task.ProjectID,
 			Brief:     idea,
 			RepoURL:   repoURL,
 		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{
 		"task": task,
@@ -173,6 +219,9 @@ func (b *protocolWorkspaceBackend) InspectInboxCard(ctx context.Context, taskID 
 	s := b.srv
 	task, err := s.Brain.Store.GetTask(ctx, taskID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("inbox card %q not found", taskID)
+		}
 		return nil, err
 	}
 	out := map[string]any{
@@ -217,6 +266,9 @@ func (b *protocolWorkspaceBackend) SteerRun(ctx context.Context, runID, message 
 	}
 	st, err := b.srv.Workflows.SteerRun(ctx, runID, message)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("run %q not found", runID)
+		}
 		return nil, err
 	}
 	return map[string]any{"steer": st}, nil

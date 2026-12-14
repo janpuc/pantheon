@@ -67,7 +67,7 @@ func LightTheme() Theme {
 	text := lipgloss.Color("#111319")       // Carved Obsidian Ink
 	success := lipgloss.Color("#059669")    // Emerald
 	warning := lipgloss.Color("#d97706")    // Amber
-	command := lipgloss.Color("#ea580c")    // Coral/Orange (Local Command Mode)
+	command := lipgloss.Color("#dc2626")    // Crimson Red (Local Command Mode)
 	danger := lipgloss.Color("#dc2626")     // Destructive Red
 	purple := lipgloss.Color("#0891b2")     // Deep Cyan secondary tag
 	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
@@ -165,7 +165,7 @@ func DefaultTheme() Theme {
 	text := lipgloss.Color("#f4f4f6")       // Carved Alabaster
 	success := lipgloss.Color("#34d399")    // Emerald
 	warning := lipgloss.Color("#f59e0b")    // Amber (Waiting/Attention)
-	command := lipgloss.Color("#fb923c")    // Coral/Orange (Local Command Mode)
+	command := lipgloss.Color("#ef4444")    // Crimson Red (Local Command Mode)
 	danger := lipgloss.Color("#ef4444")     // Destructive Red
 	purple := lipgloss.Color("#22d3ee")     // Cyber Cyan secondary tag
 	surface := lipgloss.Color("#111319")    // Basalt Surface

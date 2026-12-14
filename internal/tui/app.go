@@ -179,7 +179,6 @@ type Model struct {
 
 	activeTab ViewTab
 	project   string
-	forkMode  bool
 
 	status   *StatusPayload
 	items    []ChatItem
@@ -1927,10 +1926,9 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Route '? <question>' or active forkMode directly into the Ephemeral Side-Peek overlay
+	// Route pasted '? <question>' directly into the Ephemeral Side-Peek overlay
 	// so main Stream history stays completely untouched.
-	if m.forkMode || strings.HasPrefix(text, "? ") || text == "?" {
-		m.forkMode = false
+	if strings.HasPrefix(text, "? ") || text == "?" {
 		cleanQ := strings.TrimSpace(strings.TrimPrefix(text, "?"))
 		m.peek.Open = true
 		m.peek.Input = ""
@@ -2472,9 +2470,6 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		}
 		appendBlock(strings.Join(rows, "\n"))
 	}
-	if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
-		appendBlock(m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
-	}
 	if mounted := strings.TrimSpace(m.project); mounted != "" {
 		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render("  (/out for global)"))
 	}
@@ -2482,16 +2477,12 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 	switch m.composerMode {
 	case modeQuestion:
 		appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
-		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
-		appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
 	case modeCommand:
-		appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
-		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
 		appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
 	default:
 		appendBlock(m.theme.Rule(ruleW))
-		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
 	}
+	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
 	return strings.Join(dock, "\n"), attachStartLine
 }
 
@@ -2805,7 +2796,16 @@ func (m Model) renderPiFooter(width int) string {
 	pad2 := maxInt(1, innerW-lipgloss.Width(l2)-lipgloss.Width(r2))
 	line2 := l2 + strings.Repeat(" ", pad2) + r2
 
-	return m.theme.Rule(maxInt(20, width)) + "\n" + m.theme.FooterStyle.Render(line1+"\n"+line2)
+	footerRule := m.theme.Rule(maxInt(20, width))
+	if m.activeTab == TabStream {
+		switch m.composerMode {
+		case modeQuestion:
+			footerRule = m.theme.RuleColored(maxInt(20, width), m.theme.Warning)
+		case modeCommand:
+			footerRule = m.theme.RuleColored(maxInt(20, width), m.theme.Command)
+		}
+	}
+	return footerRule + "\n" + m.theme.FooterStyle.Render(line1+"\n"+line2)
 }
 
 // --- Async commands ---
@@ -3418,7 +3418,7 @@ func clampSlashIdx(idx, n int) int {
 	return idx
 }
 
-const defaultComposerPlaceholder = "Message Pantheon (/model, /usage, /pin, ? question, ! command)"
+const defaultComposerPlaceholder = "Message Pantheon"
 
 func (m *Model) setComposerMode(mode ComposerMode) {
 	if m.composerMode != mode {
@@ -3435,13 +3435,9 @@ func (m *Model) setComposerMode(mode ComposerMode) {
 	})
 	switch mode {
 	case modeQuestion:
-		m.composer.Placeholder = "Quick side question (ephemeral, Backspace to exit)"
+		m.composer.Placeholder = "Quick question"
 	case modeCommand:
-		dirLbl := ShortenLocalPath(m.pinnedDir)
-		if dirLbl == "" {
-			dirLbl = "cwd"
-		}
-		m.composer.Placeholder = fmt.Sprintf("Run local command in %s (output sent to model, Backspace to exit)", dirLbl)
+		m.composer.Placeholder = "Run local command"
 	default:
 		m.composer.Placeholder = defaultComposerPlaceholder
 	}

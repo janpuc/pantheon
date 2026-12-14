@@ -199,10 +199,32 @@ func (c *LocalBridgeClient) Stop() {
 }
 
 func (c *LocalBridgeClient) emitEvent(ev LocalBridgeEvent) {
+	if ev.Approval != nil {
+		select {
+		case c.Events <- ev:
+		case <-c.stopCh:
+		}
+		return
+	}
 	select {
 	case c.Events <- ev:
 	default:
 	}
+}
+
+func (c *LocalBridgeClient) emitEventCtx(ctx context.Context, ev LocalBridgeEvent) error {
+	if ev.Approval != nil {
+		select {
+		case c.Events <- ev:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.stopCh:
+			return errors.New("bridge stopped")
+		}
+	}
+	c.emitEvent(ev)
+	return nil
 }
 
 func (c *LocalBridgeClient) emitConnected(state bool) {
@@ -394,10 +416,8 @@ func (c *LocalBridgeClient) HandleCall(ctx context.Context, req codemode.LocalTo
 
 func (c *LocalBridgeClient) requestApproval(ctx context.Context, ar *LocalApprovalRequest) (bool, error) {
 	ar.Decision = make(chan bool, 1)
-	select {
-	case c.Events <- LocalBridgeEvent{Approval: ar}:
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := c.emitEventCtx(ctx, LocalBridgeEvent{Approval: ar}); err != nil {
+		return false, err
 	}
 	select {
 	case ok := <-ar.Decision:
@@ -405,7 +425,7 @@ func (c *LocalBridgeClient) requestApproval(ctx context.Context, ar *LocalApprov
 	case <-ctx.Done():
 		return false, ctx.Err()
 	case <-c.stopCh:
-		return false, fmt.Errorf("local bridge stopped")
+		return false, errors.New("bridge stopped")
 	}
 }
 

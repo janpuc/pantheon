@@ -1383,14 +1383,38 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
 	m = updated.(Model)
 
-	// 1. Pressing '?' on empty composer consumes '?' (zero literal '?') and switches to modeQuestion.
+	// 0. Baseline normal mode dock height, minimal placeholder, and distinct Crimson Red Command color.
+	if m.composer.Placeholder != "Message Pantheon" {
+		t.Fatalf("expected minimal normal placeholder 'Message Pantheon', got %q", m.composer.Placeholder)
+	}
+	normalDockH := lipgloss.Height(m.renderStreamBottomDock(m.width))
+	normalFooter := m.renderPiFooter(m.width)
+	if DefaultTheme().Command != lipgloss.Color("#ef4444") || LightTheme().Command != lipgloss.Color("#dc2626") {
+		t.Fatalf("expected distinct Crimson Red Command color, got dark=%q light=%q", DefaultTheme().Command, LightTheme().Command)
+	}
+	if DefaultTheme().Command == DefaultTheme().Warning || LightTheme().Command == LightTheme().Warning {
+		t.Fatalf("Command and Warning colors must be distinct")
+	}
+
+	// 1. Pressing '?' on empty composer consumes '?' (zero literal '?') and switches to modeQuestion
+	// with IDENTICAL dock height (zero 1-row jump) and tinted footer top hairline.
 	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	m = updated.(Model)
 	if m.composerMode != modeQuestion || m.composer.Value() != "" {
 		t.Fatalf("expected modeQuestion with empty value, got mode=%v val=%q", m.composerMode, m.composer.Value())
 	}
+	if m.composer.Placeholder != "Quick question" {
+		t.Fatalf("expected minimal question placeholder 'Quick question', got %q", m.composer.Placeholder)
+	}
+	if qDockH := lipgloss.Height(m.renderStreamBottomDock(m.width)); qDockH != normalDockH {
+		t.Fatalf("expected zero-jump identical dock height in modeQuestion (%d == %d)", qDockH, normalDockH)
+	}
+	qFooter := m.renderPiFooter(m.width)
+	if !strings.HasPrefix(qFooter, m.theme.RuleColored(maxInt(20, m.width), m.theme.Warning)+"\n") {
+		t.Fatalf("expected footer top rule tinted Warning in modeQuestion")
+	}
 	vQ := stripOSCAndCSI(m.View())
-	if !strings.Contains(vQ, "? ") || !strings.Contains(vQ, "Quick side question") {
+	if !strings.Contains(vQ, "? ") || !strings.Contains(vQ, "Quick question") {
 		t.Fatalf("expected amber ? prompt and question placeholder in View(), got:\n%s", vQ)
 	}
 	// Backspace on empty exits back to modeNormal.
@@ -1399,22 +1423,81 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 	if m.composerMode != modeNormal {
 		t.Fatalf("expected Backspace on empty to return to modeNormal, got %v", m.composerMode)
 	}
+	if m.renderPiFooter(m.width) != normalFooter {
+		t.Fatalf("expected footer rule to revert to normal after exiting modeQuestion")
+	}
 
-	// 2. Pressing '!' on empty composer consumes '!' (zero literal '!') and switches to modeCommand.
+	// 2. Pressing '!' on empty composer consumes '!' (zero literal '!') and switches to modeCommand
+	// with IDENTICAL dock height (zero 1-row jump) and Crimson Red footer top hairline.
 	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'!'}})
 	m = updated.(Model)
 	if m.composerMode != modeCommand || m.composer.Value() != "" {
 		t.Fatalf("expected modeCommand with empty value, got mode=%v val=%q", m.composerMode, m.composer.Value())
 	}
+	if m.composer.Placeholder != "Run local command" {
+		t.Fatalf("expected minimal command placeholder 'Run local command', got %q", m.composer.Placeholder)
+	}
+	if cDockH := lipgloss.Height(m.renderStreamBottomDock(m.width)); cDockH != normalDockH {
+		t.Fatalf("expected zero-jump identical dock height in modeCommand (%d == %d)", cDockH, normalDockH)
+	}
+	cFooter := m.renderPiFooter(m.width)
+	if !strings.HasPrefix(cFooter, m.theme.RuleColored(maxInt(20, m.width), m.theme.Command)+"\n") {
+		t.Fatalf("expected footer top rule tinted Command in modeCommand")
+	}
 	vCmd := stripOSCAndCSI(m.View())
 	if !strings.Contains(vCmd, "! ") || !strings.Contains(vCmd, "Run local command") {
-		t.Fatalf("expected coral ! prompt and command placeholder in View(), got:\n%s", vCmd)
+		t.Fatalf("expected red ! prompt and command placeholder in View(), got:\n%s", vCmd)
 	}
 	// Esc exits back to modeNormal cleanly.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = updated.(Model)
 	if m.composerMode != modeNormal {
 		t.Fatalf("expected Esc to exit modeCommand, got %v", m.composerMode)
+	}
+
+	// 2b. Bridge approval delivery never silently drops approval events when Events channel is full.
+	br := NewLocalBridgeClient("http://127.0.0.1:0", "", t.TempDir(), nil)
+	for i := 0; i < cap(br.Events); i++ {
+		br.Events <- LocalBridgeEvent{WriteNotice: fmt.Sprintf("fill-%d", i)}
+	}
+	ar := &LocalApprovalRequest{CallID: "c-full", Kind: "exec", Command: "rm -rf /tmp/x"}
+	// Context-canceled delivery unblocks cleanly with context.DeadlineExceeded.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer shortCancel()
+	if err := br.emitEventCtx(shortCtx, LocalBridgeEvent{Approval: ar}); err != context.DeadlineExceeded {
+		t.Fatalf("expected context.DeadlineExceeded on full channel, got %v", err)
+	}
+	// Once consumer drains a slot, emitEventCtx delivers the approval cleanly without dropping it.
+	delivered := make(chan error, 1)
+	go func() {
+		delivered <- br.emitEventCtx(context.Background(), LocalBridgeEvent{Approval: ar})
+	}()
+	<-br.Events
+	select {
+	case err := <-delivered:
+		if err != nil {
+			t.Fatalf("expected approval event delivered once channel drained, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for approval event delivery")
+	}
+	// Stop unblocks waiting approval send cleanly.
+	for len(br.Events) < cap(br.Events) {
+		br.Events <- LocalBridgeEvent{WriteNotice: "refill"}
+	}
+	stopErr := make(chan error, 1)
+	go func() {
+		stopErr <- br.emitEventCtx(context.Background(), LocalBridgeEvent{Approval: ar})
+	}()
+	time.Sleep(10 * time.Millisecond)
+	br.Stop()
+	select {
+	case err := <-stopErr:
+		if err == nil || !strings.Contains(err.Error(), "bridge stopped") {
+			t.Fatalf("expected 'bridge stopped' error when bridge stops, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for stopped bridge to unblock approval send")
 	}
 
 	// 3. Vibrant live tool step tree during streaming -> collapses cleanly to 1-line summary when finished.

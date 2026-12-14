@@ -3000,7 +3000,7 @@ export default function App() {
                       onPaste={handleComposerPaste}
                       placeholder={
                         forkMode
-                          ? "Quick side question (Backspace to exit)"
+                          ? "Quick question"
                           : mountedProject
                           ? `Message /in ${mountedProject}`
                           : "Message Pantheon"
