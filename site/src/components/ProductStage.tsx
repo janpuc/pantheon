@@ -15,26 +15,21 @@ import { Button, Kbd, SegmentedTabs } from "@pantheon/ui";
 
 type StageSurface = "stream" | "inbox" | "tui";
 
-export const ProductStage: React.FC = () => {
+export interface ProductStageProps {
+  embedded?: boolean;
+}
+
+export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) => {
   const [surface, setSurface] = useState<StageSurface>("stream");
   const [streamToolsOpen, setStreamToolsOpen] = useState(false);
   const [tuiToolsOpen, setTuiToolsOpen] = useState(false);
   const [inboxApproved, setInboxApproved] = useState(false);
   const [inboxDiffOpen, setInboxDiffOpen] = useState(false);
 
-  return (
-    <section className="mx-auto max-w-6xl px-4 sm:px-6 pb-20 sm:pb-28">
-      <div className="text-center max-w-2xl mx-auto mb-8">
-        <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">
-          Same workspace on phone, browser, and terminal
-        </h2>
-        <p className="mt-2.5 text-sm sm:text-base text-[var(--ink-secondary)]">
-          Inspect live tool traces, review verified builds at your own pace, and keep the exact same workspace in your terminal.
-        </p>
-      </div>
-
+  const stageBody = (
+    <>
       {/* Segmented Surface Switcher */}
-      <div className="flex justify-center mb-6">
+      <div className={embedded ? "flex justify-start mb-4" : "flex justify-center mb-6"}>
         <SegmentedTabs
           value={surface}
           onChange={setSurface}
@@ -48,7 +43,7 @@ export const ProductStage: React.FC = () => {
       </div>
 
       {/* Framed Product Stage */}
-      <div className="mx-auto max-w-5xl rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
+      <div className={`${embedded ? "w-full" : "mx-auto max-w-5xl"} rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden`}>
         {surface === "stream" && (
           <div className="flex flex-col">
             {/* Stream Window Top Bar */}
@@ -348,6 +343,24 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
           </div>
         )}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="w-full">{stageBody}</div>;
+  }
+
+  return (
+    <section className="mx-auto max-w-6xl px-4 sm:px-6 pb-20 sm:pb-28">
+      <div className="text-center max-w-2xl mx-auto mb-8">
+        <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">
+          Same workspace on phone, browser, and terminal
+        </h2>
+        <p className="mt-2.5 text-sm sm:text-base text-[var(--ink-secondary)]">
+          Inspect live tool traces, review verified builds at your own pace, and keep the exact same workspace in your terminal.
+        </p>
+      </div>
+      {stageBody}
     </section>
   );
 };

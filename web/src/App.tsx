@@ -169,11 +169,11 @@ function formatResetCountdown(iso?: string): string {
 }
 
 const SIGN_IN_MOTIF_PHRASES = [
-  "every frontier mind, united.",
-  "memory that never forgets.",
-  "work that outlasts the night.",
-  "glass, never a black box.",
-  "sovereign, on your metal.",
+  "every mind, one roof.",
+  "a brain that endures.",
+  "hands that outlast the night.",
+  "one voice, nothing hidden.",
+  "yours, on your metal.",
   "for you.",
 ];
 

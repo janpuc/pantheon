@@ -25,11 +25,12 @@
 
 ---
 
-- **Pantheon is one council.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, transparent 5-role routing, and live quota awareness.
-- **Pantheon is one memory.** Decisions, constraints, and multi-repo project context are compiled into durable, cache-stable memory packets shared across every session and device.
-- **Pantheon is durable.** Restate journals every workflow and Human Gate across restarts, while isolated non-root Kubernetes workers verify code with deterministic sensors before shipping Pull Requests.
-- **Pantheon is visible.** Live Step Rails, token speeds, routing reasons, and mid-run steering keep every foreground turn and background worker open to inspection.
-- **Pantheon is for you.** One single Go control plane (`pantheond`), one interactive terminal TUI (`pantheon`), and one iOS-ready PWA (`Inbox`, `Stream`, `Projects`) running on your own cluster.
+- **Pantheon is every mind, one roof.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, declarative 5-role routing, and live quota awareness.
+- **Pantheon is a brain that endures.** Decisions, constraints, repository rules (`AGENTS.md`, `SKILL.md`), and multi-repo project context are compiled into durable memory shared across every session and device.
+- **Pantheon is hands that outlast the night.** Restate journals every workflow and Human Gate across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before shipping Pull Requests.
+- **Pantheon is one voice, nothing hidden.** Live Step Rails, token speeds, routing reasons, inline ghost text, and mid-run steering keep every foreground turn and background worker open to inspection.
+- **Pantheon is yours, on your metal.** One Apache-2.0 Go control plane (`pantheond`), zero telemetry, and verifiable SLSA v1 build provenance running on your own cluster.
+- **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready PWA (`Inbox`, `Stream`, `Projects`), and one OpenAPI 3.1 CLI united under a single roof.
 
 ## Architecture
 

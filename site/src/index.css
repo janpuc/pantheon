@@ -62,9 +62,69 @@ html {
   will-change: transform, opacity;
 }
 
+.oculus-descent-thread {
+  transform: scaleY(var(--descent-p, 0));
+  transform-origin: top center;
+  will-change: transform;
+}
+
+.oculus-descent-bar {
+  transform: scaleX(var(--descent-p, 0));
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.oculus-conduit-fill {
+  transform: scaleX(clamp(0, calc((var(--ch-0, 0) - var(--stagger, 0)) / 0.28), 1));
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.oculus-stratum {
+  transform: translate3d(0, calc((1 - var(--ch-1, 0)) * var(--stratum-y, 24px)), 0);
+  opacity: clamp(0.32, calc(0.32 + var(--ch-1, 0) * 0.68), 1);
+  will-change: transform, opacity;
+}
+
+.oculus-stratum-connector {
+  transform: scaleY(var(--ch-1, 0));
+  transform-origin: top center;
+  will-change: transform;
+}
+
+.oculus-step-spine {
+  transform: scaleY(var(--ch-2, 0));
+  transform-origin: top center;
+  will-change: transform;
+}
+
+.oculus-step-node {
+  opacity: clamp(0.28, calc((var(--ch-2, 0) - var(--step-at, 0)) * 4 + 0.28), 1);
+  transform: translate3d(calc((1 - clamp(0, calc((var(--ch-2, 0) - var(--step-at, 0)) * 3.5), 1)) * 6px), 0, 0);
+  will-change: transform, opacity;
+}
+
+.oculus-perimeter-stroke {
+  stroke-dasharray: 1000;
+  stroke-dashoffset: calc(1000 * (1 - var(--ch-4, 0)));
+  will-change: stroke-dashoffset;
+}
+
+.oculus-climax-reveal {
+  transform: scale(calc(0.95 + var(--climax-p, 1) * 0.05));
+  opacity: calc(0.35 + var(--climax-p, 1) * 0.65);
+  will-change: transform, opacity;
+}
+
 .oculus-phrase-stage {
   display: grid;
   place-items: center;
+}
+
+.oculus-phrase-stage-left {
+  display: grid;
+  align-items: start;
+  justify-items: start;
 }
 
 .oculus-phrase-item {
@@ -97,8 +157,22 @@ html {
     animation: none !important;
     transition: none !important;
   }
-  .oculus-dome-img {
+  .oculus-dome-img,
+  .oculus-stratum,
+  .oculus-step-node,
+  .oculus-climax-reveal {
     transform: none !important;
+    opacity: 1 !important;
+  }
+  .oculus-descent-thread,
+  .oculus-descent-bar,
+  .oculus-conduit-fill,
+  .oculus-stratum-connector,
+  .oculus-step-spine {
+    transform: scale(1) !important;
+  }
+  .oculus-perimeter-stroke {
+    stroke-dashoffset: 0 !important;
   }
   html {
     scroll-behavior: auto;
