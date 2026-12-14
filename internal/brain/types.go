@@ -3,14 +3,22 @@ package brain
 import (
 	"crypto/rand"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 )
 
-// NewID generates a monotonic sortable ULID string.
+var (
+	ulidMu      sync.Mutex
+	ulidEntropy = ulid.Monotonic(rand.Reader, 0)
+)
+
+// NewID generates a strictly monotonic sortable ULID string.
 func NewID() string {
-	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), rand.Reader).String()
+	ulidMu.Lock()
+	defer ulidMu.Unlock()
+	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), ulidEntropy).String()
 }
 
 // ProjectStage tracks the anti-abandonment lifecycle of a project.

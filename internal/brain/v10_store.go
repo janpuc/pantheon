@@ -361,7 +361,7 @@ func (s *Store) DeleteLastStreamTurn(ctx context.Context, sessionID, projectID s
 	rows, err := s.query(ctx, `
 		SELECT id, kind FROM events
 		WHERE session_id = ? AND project_id = ? AND kind IN (?, ?)
-		ORDER BY id DESC LIMIT 2
+		ORDER BY created_at DESC, id DESC LIMIT 2
 	`, sessionID, projectID, string(EventUserMsg), string(EventAssistantMsg))
 	if err != nil {
 		return 0, err

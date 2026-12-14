@@ -676,7 +676,7 @@ func (s *Store) ListEvents(ctx context.Context, sessionID, projectID string, lim
 		q += ` AND project_id = ?`
 		args = append(args, projectID)
 	}
-	q += ` ORDER BY created_at DESC LIMIT ?`
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
@@ -1142,7 +1142,7 @@ func (s *Store) ListArtifacts(ctx context.Context, projectID string, limit int) 
 		q += ` WHERE project_id = ?`
 		args = append(args, strings.TrimSpace(projectID))
 	}
-	q += ` ORDER BY created_at DESC LIMIT ?`
+	q += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {

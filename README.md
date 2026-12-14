@@ -1,17 +1,29 @@
-<p align="center">
-  <a href="https://pantheon.is">
-    <img src="docs/banner.jpg" alt="Pantheon (pantheon.is)" width="100%" />
-  </a>
-</p>
+<div align="center">
 
-# Pantheon
+<a href="https://pantheon.is">
+  <img src="docs/banner.jpg" alt="Pantheon (pantheon.is)" width="100%" />
+</a>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/janpuc/pantheon/ci.yaml?branch=main&style=flat&label=CI)](https://github.com/janpuc/pantheon/actions/workflows/ci.yaml)
 [![Release](https://img.shields.io/github/v/release/janpuc/pantheon?style=flat&label=Release)](https://github.com/janpuc/pantheon/releases/latest)
 [![License](https://img.shields.io/github/license/janpuc/pantheon?style=flat&label=License)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/janpuc/pantheon?style=flat&label=Go)](go.mod)
 
-[pantheon.is](https://pantheon.is)
+<p>
+  <a href="https://pantheon.is"><strong>pantheon.is</strong></a> ·
+  <a href="#install-the-cli-and-tui">Quick Install</a> ·
+  <a href="#the-pantheon-architecture">Architecture</a> ·
+  <a href="#quickstart-with-helm">Helm Quickstart</a> ·
+  <a href="#documentation">Docs</a>
+</p>
+
+<p>
+  <strong>Pantheon is for you.</strong> A self-hosted Kubernetes AI operating system uniting your models, official subscription CLIs, compiled memory, and durable Restate workflows behind one Go control plane, terminal TUI, and iOS-ready PWA.
+</p>
+
+</div>
+
+---
 
 - **Pantheon is one council.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, transparent 5-role routing, and live quota awareness.
 - **Pantheon is one memory.** Decisions, constraints, and multi-repo project context are compiled into durable, cache-stable memory packets shared across every session and device.
