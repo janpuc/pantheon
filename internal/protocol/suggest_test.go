@@ -302,10 +302,10 @@ func TestStreamSuggestRawCompletionsBPEAndFallback(t *testing.T) {
 		}
 	}
 
-	// 6. Timeout handling: slow gateway (>1500ms) returns HTTP 200 {"suffix":""} silently.
+	// 6. Timeout handling: slow gateway (>2500ms) returns HTTP 200 {"suffix":""} silently.
 	slowGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-time.After(2200 * time.Millisecond):
+		case <-time.After(3500 * time.Millisecond):
 		case <-r.Context().Done():
 		}
 	}))
@@ -314,8 +314,8 @@ func TestStreamSuggestRawCompletionsBPEAndFallback(t *testing.T) {
 	start := time.Now()
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"check pods "}`)))
-	if rec.Code != http.StatusOK || time.Since(start) > 2000*time.Millisecond {
-		t.Fatalf("expected 200 within 1500ms timeout, code=%d elapsed=%s", rec.Code, time.Since(start))
+	if rec.Code != http.StatusOK || time.Since(start) > 3000*time.Millisecond {
+		t.Fatalf("expected 200 within 2500ms timeout, code=%d elapsed=%s", rec.Code, time.Since(start))
 	}
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)

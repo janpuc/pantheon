@@ -5,6 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "site/**"
+      - "packages/ui/**"
       - "docs/**"
       - "scripts/install.sh"
       - "scripts/sync-site-assets.sh"
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "site/**"
+      - "packages/ui/**"
       - "docs/**"
       - "scripts/install.sh"
       - "scripts/sync-site-assets.sh"

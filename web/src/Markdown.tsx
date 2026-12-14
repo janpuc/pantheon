@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Check, Copy } from "lucide-react";
+import React from "react";
+import { CodeBlock } from "./ui";
 
 interface MarkdownProps {
   content: string;
@@ -87,35 +87,6 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
-  return (
-    <div className="my-2.5 border border-[var(--cr-border)] bg-[var(--cr-bg)] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--cr-border)] text-[11px] font-mono text-[var(--cr-muted)]">
-        <span>{lang || "code"}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="cr-press inline-flex items-center gap-1 text-[11px] hover:text-[var(--cr-text)] cursor-pointer"
-        >
-          {copied ? <Check className="w-3 h-3 text-[#059669] dark:text-[#34d399]" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
-      </div>
-      <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed text-[var(--cr-text)]">
-        <code>{code}</code>
-      </pre>
-    </div>
-  );
-}
-
 function parseTableRow(line: string): string[] {
   return line
     .trim()
@@ -150,7 +121,7 @@ export function Markdown({ content, streaming }: MarkdownProps) {
         i++;
       }
       if (i < lines.length) i++;
-      blocks.push(<CodeBlock key={`b-${blockIdx++}`} lang={lang} code={codeLines.join("\n")} />);
+      blocks.push(<CodeBlock key={`b-${blockIdx++}`} label={lang} code={codeLines.join("\n")} />);
       continue;
     }
 

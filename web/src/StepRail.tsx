@@ -62,23 +62,23 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
   }
 
   return (
-    <div className="shrink-0 border-b border-[var(--cr-border)] bg-[var(--cr-accent-dim)] px-4 py-1.5">
+    <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--oculus-dim)] px-4 py-1.5">
       <div className="flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <RefreshCw className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee] animate-spin shrink-0" />
-          <span className="font-semibold text-[#0891b2] dark:text-[#22d3ee] shrink-0">Now Running</span>
-          <span className="font-mono truncate text-[var(--cr-text)]">{primary.project_id}</span>
+          <RefreshCw className="w-3.5 h-3.5 text-[var(--oculus)] animate-spin shrink-0" />
+          <span className="font-semibold text-[var(--oculus)] shrink-0">Now Running</span>
+          <span className="font-mono truncate text-[var(--ink-primary)]">{primary.project_id}</span>
           {step?.phase && (
-            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee] shrink-0">
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)] shrink-0">
               {step.phase}
             </span>
           )}
-          {badge && <span className="hidden md:inline font-mono text-[11px] text-[var(--cr-muted)] truncate">{badge}</span>}
-          <span className="font-mono text-[11px] text-[var(--cr-muted)] shrink-0">
+          {badge && <span className="hidden md:inline font-mono text-[11px] text-[var(--ink-secondary)] truncate">{badge}</span>}
+          <span className="font-mono text-[11px] text-[var(--ink-secondary)] shrink-0">
             {formatElapsed(step?.elapsed_ms, step?.started_at || primary.started_at)}
           </span>
           {active.length > 1 && (
-            <span className="font-mono text-[10px] text-[var(--cr-muted)] shrink-0">+{active.length - 1} more</span>
+            <span className="font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">+{active.length - 1} more</span>
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -99,7 +99,7 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
             value={steerMsg}
             onChange={(e) => setSteerMsg(e.target.value)}
             placeholder={`Steer run ${primary.id.slice(0, 10)} before its next iteration`}
-            className="flex-1 rounded-md text-xs border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 focus:outline-none focus:border-[#0891b2] dark:focus:border-[#22d3ee]"
+            className="flex-1 rounded-[2px] text-xs border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1.5 focus:outline-none focus:border-[var(--oculus)]"
           />
           <Button type="submit" variant="primary" size="sm" disabled={busy || !steerMsg.trim()}>
             <Send className="w-3 h-3" /> Send
@@ -145,15 +145,15 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
       onClose={onClose}
       title={
         <>
-          <Activity className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+          <Activity className="w-4 h-4 text-[var(--oculus)] shrink-0" />
           <span className="truncate">Step Rail: {run.project_id}</span>
           <span
-            className={`text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 ${
+            className={`text-[10px] font-mono px-2 py-0.5 rounded-[2px] border shrink-0 ${
               run.status === "succeeded"
-                ? "border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-muted)]"
+                ? "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]"
                 : isActive
-                ? "border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]"
-                : "border-red-500/35 bg-red-500/10 text-[#dc2626] dark:text-[#ef4444]"
+                ? "border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]"
+                : "border-[var(--crimson)]/35 bg-[var(--crimson)]/10 text-[var(--crimson)]"
             }`}
           >
             {run.status}
@@ -168,7 +168,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
               href={`/preview/${encodeURIComponent(run.id)}/`}
               target="_blank"
               rel="noreferrer"
-              className="h-8 inline-flex items-center px-2.5 rounded-md text-xs font-medium border border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition"
+              className="h-8 inline-flex items-center px-2.5 rounded-[2px] text-xs font-medium border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-primary)] hover:bg-[var(--stone-3)] transition-colors"
             >
               Preview
             </a>
@@ -187,7 +187,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
               value={steerText}
               onChange={(e) => setSteerText(e.target.value)}
               placeholder="Steer this active run before the next step"
-              className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-xs focus:outline-none focus:border-[#0891b2] dark:focus:border-[#22d3ee]"
+              className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-xs focus:outline-none focus:border-[var(--oculus)]"
             />
             <Button type="submit" variant="primary" disabled={sending || !steerText.trim()}>
               <Send className="w-3.5 h-3.5" /> Steer
@@ -197,9 +197,9 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
       }
     >
       {steps.length === 0 ? (
-        <p className="text-xs text-[var(--cr-muted)] font-mono">Waiting for first step event</p>
+        <p className="text-xs text-[var(--ink-secondary)] font-mono">Waiting for first step event</p>
       ) : (
-        <ol className="relative border-l border-[var(--cr-border)] ml-2 space-y-3">
+        <ol className="relative border-l border-[var(--hairline)] ml-2 space-y-3">
           {steps.map((st) => {
             const isOpen = !!expanded[st.id];
             const hasTail = Boolean(st.stdout_tail || st.stderr_tail);
@@ -207,44 +207,44 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
             return (
               <li key={st.id} className="ml-4">
                 <span
-                  className={`absolute -left-[5.5px] mt-2.5 w-2.5 h-2.5 rounded-full border border-[var(--cr-surface)] ${
+                  className={`absolute -left-[5px] mt-2.5 w-2 h-2 border border-[var(--stone-1)] ${
                     st.status === "done"
-                      ? "bg-[#0891b2] dark:bg-[#22d3ee]"
+                      ? "bg-[var(--oculus)]"
                       : st.status === "failed"
-                      ? "bg-[#dc2626] dark:bg-[#ef4444]"
-                      : "bg-[#d97706] dark:bg-[#f59e0b]"
+                      ? "bg-[var(--crimson)]"
+                      : "bg-[var(--amber)]"
                   }`}
                 />
-                <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-1.5">
+                <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       {st.status === "done" ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
                       ) : st.status === "failed" ? (
-                        <XCircle className="w-3.5 h-3.5 text-[#dc2626] dark:text-[#ef4444] shrink-0" />
+                        <XCircle className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" />
                       ) : (
-                        <RefreshCw className="w-3.5 h-3.5 text-[#d97706] dark:text-[#f59e0b] animate-spin shrink-0" />
+                        <RefreshCw className="w-3.5 h-3.5 text-[var(--amber)] animate-spin shrink-0" />
                       )}
-                      <span className="font-mono font-semibold text-[11px] text-[var(--cr-muted)]">{st.phase}</span>
+                      <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>
                       <span className="font-medium truncate">{st.step_name}</span>
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--cr-muted)] shrink-0">
+                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">
                       {st.tokens_per_sec && st.tokens_per_sec > 0 ? (
-                        <span className="text-[#0891b2] dark:text-[#22d3ee]">{st.tokens_per_sec.toFixed(1)} tok/s</span>
+                        <span className="text-[var(--oculus)]">{st.tokens_per_sec.toFixed(1)} tok/s</span>
                       ) : null}
                       <span>{formatElapsed(st.elapsed_ms, st.started_at)}</span>
                     </div>
                   </div>
 
-                  {stBadge && <div className="font-mono text-[10px] text-[var(--cr-muted)]">{stBadge}</div>}
-                  {st.summary && <p className="text-xs text-[var(--cr-text)]/90">{st.summary}</p>}
+                  {stBadge && <div className="font-mono text-[10px] text-[var(--ink-secondary)]">{stBadge}</div>}
+                  {st.summary && <p className="text-xs text-[var(--ink-primary)]/90">{st.summary}</p>}
 
                   {st.files_touched && st.files_touched.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {st.files_touched.map((f) => (
                         <span
                           key={f}
-                          className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-elevated)] text-[var(--cr-text)]"
+                          className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]"
                         >
                           {f}
                         </span>
@@ -257,7 +257,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
                       <button
                         type="button"
                         onClick={() => setExpanded((prev) => ({ ...prev, [st.id]: !prev[st.id] }))}
-                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer"
                       >
                         {isOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                         {isOpen ? "Hide output tail" : "Show output tail"}
@@ -265,12 +265,12 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
                       {isOpen && (
                         <div className="mt-1.5 space-y-1.5">
                           {st.stdout_tail && (
-                            <pre className="rounded-md text-[10px] font-mono whitespace-pre-wrap bg-[var(--cr-surface)] border border-[var(--cr-border)] p-2.5 max-h-48 overflow-y-auto text-[var(--cr-text)]">
+                            <pre className="text-[10px] font-mono whitespace-pre-wrap bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-48 overflow-y-auto text-[var(--ink-primary)]">
                               {st.stdout_tail}
                             </pre>
                           )}
                           {st.stderr_tail && (
-                            <pre className="rounded-md text-[10px] font-mono whitespace-pre-wrap bg-red-500/5 border border-red-500/30 p-2.5 max-h-48 overflow-y-auto text-[#dc2626] dark:text-[#ef4444]">
+                            <pre className="text-[10px] font-mono whitespace-pre-wrap bg-[var(--crimson)]/5 border border-[var(--crimson)]/30 p-2.5 max-h-48 overflow-y-auto text-[var(--crimson)]">
                               {st.stderr_tail}
                             </pre>
                           )}
@@ -286,15 +286,15 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
       )}
 
       {steers.length > 0 && (
-        <div className="pt-4 border-t border-[var(--cr-border)] space-y-2">
-          <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Steering notes</h4>
+        <div className="pt-4 border-t border-[var(--hairline)] space-y-2">
+          <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Steering notes</h4>
           {steers.map((st) => (
             <div
               key={st.id}
-              className="rounded-md border border-amber-500/30 bg-amber-500/8 px-3 py-2 text-xs flex items-center justify-between gap-2"
+              className="border border-[var(--amber)]/30 bg-[var(--amber)]/8 px-3 py-2 text-xs flex items-center justify-between gap-2"
             >
               <span>{st.message}</span>
-              <span className="font-mono text-[10px] text-[var(--cr-muted)] shrink-0">
+              <span className="font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">
                 {st.applied_at ? `applied (${st.applied_step || "next"})` : "queued"}
               </span>
             </div>

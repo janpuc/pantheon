@@ -11,7 +11,14 @@
     "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": true
+    "strict": true,
+    "paths": {
+      "@pantheon/ui": ["../packages/ui/src/index.ts"],
+      "@pantheon/ui/*": ["../packages/ui/src/*"],
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "lucide-react": ["./node_modules/lucide-react/dist/lucide-react.d.ts"]
+    }
   },
-  "include": ["src"]
+  "include": ["src", "../packages/ui/src"]
 }

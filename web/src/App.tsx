@@ -28,6 +28,7 @@ import {
   RefreshCw,
   Scale,
   Search,
+  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -62,15 +63,19 @@ import {
 } from "./api";
 import { formatRouteBadge, NowRunningBar, StepRailModal } from "./StepRail";
 import { PolicyDrawer } from "./PolicyDrawer";
+import { SettingsDrawer } from "./SettingsDrawer";
 import { LiveActionRail } from "./ActionRail";
 import {
   buildGroupedModelOptions,
   Button,
+  Dialog,
+  Kbd,
   SegmentedTabs,
   Select,
   shortModelName,
   SlideDrawer,
   Switch,
+  Toast,
 } from "./ui";
 
 type View = "inbox" | "stream" | "projects";
@@ -325,6 +330,7 @@ export default function App() {
 
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [inspectedRun, setInspectedRun] = useState<RunItem | null>(null);
   const [inspectedSteps, setInspectedSteps] = useState<RunStep[]>([]);
   const [inspectedSteers, setInspectedSteers] = useState<RunSteer[]>([]);
@@ -1816,9 +1822,10 @@ export default function App() {
       { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setShortcutsOpen(true) },
       { label: "Capture New Spark (n)", group: "Actions", run: () => setSparkModalOpen(true) },
       { label: "Compare Two Models Side by Side", group: "Actions", run: () => setCompareOpen(true) },
-      { label: "Open Brain Inspector", group: "Actions", run: () => setBrainDrawerOpen(true) },
-      { label: "Open 5-Role Policy & Scoreboard", group: "Actions", run: () => setPolicyDrawerOpen(true) },
-      { label: "Open Quotas, Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
+      { label: "Open Brain", group: "Actions", run: () => setBrainDrawerOpen(true) },
+      { label: "Open Policy & Scoreboard", group: "Actions", run: () => setPolicyDrawerOpen(true) },
+      { label: "Open Quotas", group: "Actions", run: () => setDrawerRunsOpen(true) },
+      { label: "Open Settings", group: "Actions", run: () => setSettingsOpen(true) },
       { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
       { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
       { label: `Toggle Autocomplete (${autocompleteEnabled ? "on" : "off"})`, group: "Actions", run: () => toggleAutocomplete() },
@@ -1851,11 +1858,11 @@ export default function App() {
           aria-hidden="true"
           className="absolute inset-0 bg-gradient-to-b from-[#07080b]/80 via-[#07080b]/60 to-[#07080b]/92 pointer-events-none"
         />
-        <div className="relative z-10 w-full max-w-sm rounded-xl border border-white/10 bg-[#111319]/90 backdrop-blur-md p-7 shadow-2xl">
+        <div className="relative z-10 w-full max-w-sm basalt-rim border border-white/12 bg-[#0d0f15]/92 backdrop-blur-md p-7 shadow-2xl">
           <div className="flex items-center gap-3 mb-6">
             <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
             <div>
-              <h1 className="font-display text-lg font-semibold tracking-tight text-[#f4f4f6]">Pantheon</h1>
+              <h1 className="font-display text-lg font-semibold tracking-tight text-[#f2f4f8]">Pantheon</h1>
               <SignInMotif />
             </div>
           </div>
@@ -1871,7 +1878,7 @@ export default function App() {
           )}
 
           <form onSubmit={handleTokenSignIn} className="space-y-3">
-            <label className="block text-xs font-medium text-zinc-400">
+            <label className="block text-xs font-medium text-[#9ba3b4]">
               {auth.mode === "oidc" ? "Or sign in with an API token" : "API token"}
             </label>
             <input
@@ -1879,14 +1886,14 @@ export default function App() {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Paste token"
-              className="w-full rounded-md border border-white/10 bg-[#0a0b0e]/90 px-3 py-2 text-sm text-[#f4f4f6] placeholder:text-zinc-500 focus:outline-none focus:border-[#22d3ee]"
+              className="w-full rounded-[2px] border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
             />
-            {authError && <p className="text-xs text-red-400">{authError}</p>}
+            {authError && <p className="text-xs text-[#ef4444]">{authError}</p>}
             <button
               type="submit"
               className={
                 auth.mode === "oidc"
-                  ? "w-full rounded-md border border-white/12 py-2 text-sm font-medium text-[#f4f4f6] hover:bg-white/6 transition cursor-pointer"
+                  ? "w-full rounded-[2px] border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
                   : "w-full bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
               }
             >
@@ -1907,58 +1914,65 @@ export default function App() {
   return (
     <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[#111319] dark:text-[#f4f4f6]">
       {/* Desktop Left Rail */}
-      <aside className="hidden md:flex md:w-58 md:flex-col border-r border-[var(--cr-border)] bg-white dark:bg-[#111319] p-3.5 justify-between">
+      <aside className="hidden md:flex md:w-56 md:flex-col border-r border-[var(--hairline)] bg-[var(--stone-1)] p-3 justify-between">
         <div>
-          <div className="flex items-center justify-between px-2 py-1.5 mb-3 border-b border-[var(--cr-border)] pb-3">
+          <div className="flex items-center justify-between px-2 pb-3 mb-3 border-b border-[var(--hairline)]">
             <div className="flex items-center gap-2.5">
               <img src="/icon.svg" alt="Pantheon" className="w-6 h-6" />
-              <span className="font-display text-sm font-semibold tracking-tight">Pantheon</span>
+              <span className="font-display text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+                Pantheon
+              </span>
             </div>
             {!sseConnected && (
-              <span className="text-[10px] font-mono text-[#d97706] dark:text-[#f59e0b]">
-                Reconnecting
-              </span>
+              <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>
             )}
           </div>
 
           <div className="flex gap-1.5 mb-4">
-            <button
+            <Button
+              variant="primary"
+              size="sm"
               onClick={() => setSparkModalOpen(true)}
               title="Capture Spark (n)"
-              className="flex-1 flex items-center justify-center gap-1.5 rounded-md bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] text-xs font-semibold py-2 px-3 hover:opacity-90 transition cursor-pointer"
+              className="flex-1"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Spark
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setCmdOpen(true);
                 setTimeout(() => cmdInputRef.current?.focus(), 20);
               }}
               title="Command Palette (Cmd/Ctrl+K)"
-              className="rounded-md px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+              className="px-2.5"
             >
               <Command className="w-3.5 h-3.5" />
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => setShortcutsOpen(true)}
               title="Keyboard Shortcuts (Cmd/Ctrl+/ or ?)"
-              className="rounded-md px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] text-xs font-mono transition cursor-pointer"
+              className="px-2.5 font-mono"
             >
               ?
-            </button>
+            </Button>
           </div>
 
           <nav className="space-y-0.5">
             {navItems.map((item) => (
               <button
                 key={item.id}
+                type="button"
                 onClick={() => setView(item.id)}
                 title={`${item.label} (${item.keyHint})`}
-                className={`w-full flex items-center justify-between rounded-r-md px-2.5 py-2 text-sm font-medium border-l-2 transition cursor-pointer ${
+                className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer ${
                   view === item.id
-                    ? "border-[#0891b2] dark:border-[#22d3ee] bg-[#f0f0ed] dark:bg-[#171a22] text-[#111319] dark:text-[#f4f4f6]"
-                    : "border-transparent text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]/60 hover:text-[var(--cr-text)]"
+                    ? "border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]/60 hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <span className="flex items-center gap-2.5">
@@ -1966,7 +1980,7 @@ export default function App() {
                   {item.label}
                 </span>
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span className="rounded-sm text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-amber-500/35 bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
+                  <span className="rounded-[2px] text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">
                     {item.badge}
                   </span>
                 )}
@@ -1974,73 +1988,67 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="mt-5 pt-4 border-t border-zinc-200/70 dark:border-zinc-800/70 space-y-1">
+          <div className="mt-4 pt-4 border-t border-[var(--hairline)] space-y-0.5">
             <button
+              type="button"
               onClick={() => setBrainDrawerOpen(true)}
-              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer"
             >
-              <Brain className="w-3.5 h-3.5" /> Brain Inspector
+              <Brain className="w-3.5 h-3.5" /> Brain
             </button>
             <button
+              type="button"
               onClick={() => setCompareOpen(true)}
-              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer"
             >
-              <Scale className="w-3.5 h-3.5" /> Compare Models
+              <Scale className="w-3.5 h-3.5" /> Compare
             </button>
             <button
+              type="button"
               onClick={() => setPolicyDrawerOpen(true)}
-              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" /> Policy & Scoreboard
+              <SlidersHorizontal className="w-3.5 h-3.5" /> Policy
             </button>
             <button
+              type="button"
               onClick={() => setDrawerRunsOpen(true)}
-              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+              className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer"
             >
               <span className="flex items-center gap-2.5">
-                <Activity className="w-3.5 h-3.5" /> Quotas & Workers
+                <Activity className="w-3.5 h-3.5" /> Quotas
               </span>
               {(status?.active_runs || 0) > 0 && (
-                <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]">
+                <span className="rounded-[2px] font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                   {status?.active_runs}
                 </span>
               )}
             </button>
-            <div className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              <span>Inline autocomplete</span>
-              <Switch
-                checked={autocompleteEnabled}
-                onChange={() => toggleAutocomplete()}
-                ariaLabel="Toggle inline autocomplete"
-              />
-            </div>
           </div>
         </div>
 
-        <div className="space-y-2 pt-3 border-t border-[var(--cr-border)]">
-          <div className="px-2 text-[11px] text-[var(--cr-muted)] space-y-1">
-            {status?.foreground_model && (
-              <div className="flex items-center gap-1.5 font-mono truncate">
-                <Cpu className="w-3 h-3 shrink-0" />
-                <span className="truncate">{status.foreground_model}</span>
-              </div>
-            )}
-            {status?.version && (
-              <div className="font-mono text-[10px] text-[var(--cr-muted)]">
-                <span>{status.version}</span>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center justify-between px-2">
-            <span className="text-[10px] font-mono text-[var(--cr-muted)]">Cmd+K</span>
-            <button
-              onClick={() => setDark((d) => !d)}
-              className="cr-press p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
-              aria-label="Toggle theme"
-            >
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
+        <div className="space-y-2 pt-3 border-t border-[var(--hairline)]">
+          {(status?.foreground_model || status?.version) && (
+            <div className="px-2.5 text-[11px] text-[var(--ink-muted)] space-y-0.5">
+              {status?.foreground_model && (
+                <div className="flex items-center gap-1.5 font-mono truncate" title={status.foreground_model}>
+                  <Cpu className="w-3 h-3 shrink-0 text-[var(--ink-secondary)]" />
+                  <span className="truncate">{shortModelName(status.foreground_model)}</span>
+                </div>
+              )}
+              {status?.version && <div className="font-mono text-[10px]">{status.version}</div>}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <Settings className="w-3.5 h-3.5" /> Settings
+            </span>
+            <span className="font-mono text-[10px] text-[var(--ink-muted)]">Cmd+K</span>
+          </button>
         </div>
       </aside>
 
@@ -2072,7 +2080,7 @@ export default function App() {
                       setCmdOpen(true);
                       setTimeout(() => cmdInputRef.current?.focus(), 20);
                     }}
-                    className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 rounded-md text-[11px] font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 text-[var(--cr-text)] max-w-36 truncate"
+                    className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 rounded-[2px] text-[11px] font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-[var(--ink-primary)] max-w-36 truncate"
                   >
                     <Cpu className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
                     <span className="truncate">{shortModelName(status?.foreground_model)}</span>
@@ -2186,45 +2194,45 @@ export default function App() {
                       key={item.id}
                       style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
                       onClick={() => setInboxCursor(idx)}
-                      className={`cr-card-enter rounded-lg border bg-[var(--cr-surface)] p-4 sm:p-5 space-y-3.5 transition ${
+                      className={`cr-card-enter basalt-rim rounded-none border bg-[var(--stone-1)] p-4 sm:p-5 space-y-3.5 transition-colors duration-120 ${
                         idx === inboxCursor
-                          ? "border-[#0891b2] dark:border-[#22d3ee]/60 ring-1 ring-cyan-500/20"
-                          : "border-[var(--cr-border)]"
+                          ? "border-[var(--oculus)]/60 border-l-2 border-l-[var(--oculus)]"
+                          : "border-[var(--hairline-strong)]"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-sm bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]">
                               {item.project_id}
                             </span>
                             {(item.card?.role || item.card?.model) && (
-                              <span className="text-[11px] font-mono px-2 py-0.5 rounded-sm bg-[var(--cr-bg)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
+                              <span className="text-[11px] font-mono px-2 py-0.5 rounded-[2px] bg-[var(--stone-0)] border border-[var(--hairline)] text-[var(--ink-secondary)]">
                                 {formatRouteBadge(item.card.role, item.card.model, item.card.route_reason)}
                               </span>
                             )}
                           </div>
                           <h3 className="text-sm font-semibold">{item.title}</h3>
                         </div>
-                        <span className="text-[11px] text-[var(--cr-muted)] font-mono shrink-0">
+                        <span className="text-[11px] text-[var(--ink-muted)] font-mono shrink-0">
                           {formatRelativeTime(item.created_at)}
                         </span>
                       </div>
 
                       {item.card?.summary && (
-                        <p className="text-sm text-[var(--cr-text)]/85 leading-relaxed">
+                        <p className="text-sm text-[var(--ink-primary)]/85 leading-relaxed">
                           {sanitizeHumanText(item.card.summary)}
                         </p>
                       )}
 
                       {cleanDiffSummary && (
-                        <div className="text-xs font-mono text-[var(--cr-muted)] bg-[var(--cr-bg)] rounded-md px-3 py-1.5 border border-[var(--cr-border)]">
+                        <div className="text-xs font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] rounded-none px-3 py-1.5 border border-[var(--hairline)]">
                           {cleanDiffSummary}
                         </div>
                       )}
 
                       {cleanBody && (
-                        <pre className="text-xs font-mono whitespace-pre-wrap rounded-md bg-[var(--cr-bg)] border border-[var(--cr-border)] p-3 text-[var(--cr-text)]/85 max-h-48 overflow-y-auto">
+                        <pre className="text-xs font-mono whitespace-pre-wrap rounded-none bg-[var(--stone-0)] border border-[var(--hairline)] p-3 text-[var(--ink-primary)]/85 max-h-48 overflow-y-auto">
                           {cleanBody}
                         </pre>
                       )}
@@ -2234,7 +2242,7 @@ export default function App() {
                           {(item.card?.sensors || []).map((s) => (
                             <span
                               key={s.name}
-                              className={`inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-sm border ${
+                              className={`inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-[2px] border ${
                                 s.passed
                                   ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                                   : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
@@ -2253,15 +2261,15 @@ export default function App() {
                                   e.stopPropagation();
                                   void openArtifactInspector(item.card!.artifact_id!, fname);
                                 }}
-                                className="cr-press inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                                className="cr-press inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                               >
-                                <FileText className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee]" />
+                                <FileText className="w-3 h-3 text-[var(--oculus)]" />
                                 {fname}
                               </button>
                             ) : (
                               <span
                                 key={fname}
-                                className="inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-muted)]"
+                                className="inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]"
                               >
                                 <FileText className="w-3 h-3" />
                                 {fname}
@@ -2278,11 +2286,11 @@ export default function App() {
                               key={art.id}
                               href={artifactDownloadUrl(art.download_url || art.id)}
                               download={art.filename}
-                              className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] hover:border-[var(--cr-border-accent)] transition"
+                              className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] hover:border-[var(--oculus)]/60 transition-colors"
                             >
-                              <Download className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                              <Download className="w-3.5 h-3.5 text-[var(--oculus)]" />
                               <span>{art.filename}</span>
-                              <span className="text-[var(--cr-muted)]">({formatFileSize(art.size_bytes)})</span>
+                              <span className="text-[var(--ink-muted)]">({formatFileSize(art.size_bytes)})</span>
                             </a>
                           ))}
                         </div>
@@ -2290,7 +2298,7 @@ export default function App() {
 
                       {item.card?.audit && (
                         <div
-                          className={`rounded-md border p-3 text-xs space-y-1.5 ${
+                          className={`rounded-none border p-3 text-xs space-y-1.5 ${
                             item.card.audit.clean
                               ? "border-emerald-500/30 bg-emerald-500/5"
                               : "border-amber-500/35 bg-amber-500/8"
@@ -2324,22 +2332,22 @@ export default function App() {
                       )}
 
                       {item.card?.pr_url && (
-                        <div className="rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] px-3 py-2 text-xs flex items-center justify-between gap-2">
-                          <span className="font-mono text-[#0891b2] dark:text-[#22d3ee]">
+                        <div className="rounded-none border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] px-3 py-2 text-xs flex items-center justify-between gap-2">
+                          <span className="font-mono text-[var(--oculus)]">
                             Shipped PR #{item.card.pr_number} ({item.card.ship_branch})
                           </span>
                           <a
                             href={item.card.pr_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono underline text-[#0891b2] dark:text-[#22d3ee]"
+                            className="font-mono underline text-[var(--oculus)]"
                           >
                             Open PR
                           </a>
                         </div>
                       )}
                       {shipBanner[item.id] && !item.card?.pr_url && (
-                        <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-xs font-mono text-[var(--cr-muted)]">
+                        <div className="rounded-none border border-[var(--hairline)] bg-[var(--stone-0)] px-3 py-2 text-xs font-mono text-[var(--ink-secondary)]">
                           {shipBanner[item.id]}
                         </div>
                       )}
@@ -2366,7 +2374,7 @@ export default function App() {
                                 e.stopPropagation();
                                 void handleDecide(item.id, secondaryOpt.key);
                               }}
-                              className="cr-press min-h-[36px] text-xs font-medium px-3 py-1.5 rounded-md border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer disabled:opacity-50"
+                              className="cr-press min-h-[36px] text-xs font-medium px-3 py-1.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] hover:bg-[var(--stone-3)] transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {secondaryOpt.label}
                             </button>
@@ -2378,9 +2386,9 @@ export default function App() {
                                 e.stopPropagation();
                                 void openArtifactInspector(item.card!.artifact_id!);
                               }}
-                              className="cr-press min-h-[36px] inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+                              className="cr-press min-h-[36px] inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] hover:bg-[var(--stone-3)] transition-colors cursor-pointer"
                             >
-                              <Code2 className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                              <Code2 className="w-3.5 h-3.5 text-[var(--oculus)]" />
                               Inspect
                             </button>
                           )}
@@ -2393,14 +2401,14 @@ export default function App() {
                                 e.stopPropagation();
                                 setOpenCardMenuId(menuOpen ? "" : item.id);
                               }}
-                              className="cr-press min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-md border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+                              className="cr-press min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[2px] border border-[var(--hairline-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors cursor-pointer"
                             >
                               <MoreHorizontal className="w-4 h-4" />
                             </button>
                             {menuOpen && (
                               <div
                                 onClick={(e) => e.stopPropagation()}
-                                className="absolute right-0 bottom-11 z-30 w-48 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-xl py-1 text-xs"
+                                className="basalt-popover basalt-rim absolute right-0 bottom-11 z-30 w-48 rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-2)] shadow-2xl py-1 text-xs"
                               >
                                 {item.card.artifact_id && !item.card.pr_url && (
                                   <button
@@ -2514,7 +2522,7 @@ export default function App() {
             >
               {dragOverStream && (
                 <div className="fixed inset-0 z-50 bg-cyan-500/12  border-2 border-dashed border-[#0891b2] dark:border-[#22d3ee] flex items-center justify-center pointer-events-none">
-                  <div className="rounded-xs bg-white dark:bg-[#111319] px-6 py-4 shadow-xl border border-[#0891b2] dark:border-[#22d3ee]/40 text-center space-y-1">
+                  <div className="basalt-rim rounded-none bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1">
                     <Paperclip className="w-6 h-6 mx-auto text-[#0891b2] dark:text-[#22d3ee]" />
                     <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
                     <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
@@ -2619,7 +2627,7 @@ export default function App() {
                                     key={refId}
                                     href={artifactDownloadUrl(refId)}
                                     download
-                                    className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]"
+                                    className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-[2px] border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                     <span>Download artifact</span>
@@ -2735,7 +2743,7 @@ export default function App() {
                 {(pendingAttachments.length > 0 || uploadingFiles) && (
                   <div className="flex flex-wrap items-center gap-2 px-1">
                     {uploadingFiles && (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-xs bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee] border border-[#0891b2] dark:border-[#22d3ee]/20">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--oculus-dim)] text-[var(--oculus)] border border-[var(--oculus)]/30">
                         <RefreshCw className="w-3 h-3 animate-spin" /> Uploading
                       </span>
                     )}
@@ -2744,13 +2752,13 @@ export default function App() {
                       return (
                         <div
                           key={art.id}
-                          className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-xs bg-white dark:bg-[#111319] border border-zinc-200 dark:border-zinc-800 shadow-xs"
+                          className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)]"
                         >
                           {isImg ? (
                             <img
                               src={artifactDownloadUrl(art.download_url || art.id, true)}
                               alt={art.filename}
-                              className="w-5 h-5 object-cover rounded"
+                              className="w-5 h-5 object-cover rounded-none"
                             />
                           ) : (
                             <FileText className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
@@ -2842,7 +2850,7 @@ export default function App() {
                       onClick={acceptFullGhost}
                       title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)"
                       aria-label="Accept suggestion"
-                      className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center rounded-sm border border-[var(--cr-border)] bg-[var(--cr-elevated)] text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] cursor-pointer"
+                      className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer"
                     >
                       →
                     </button>
@@ -2971,354 +2979,256 @@ export default function App() {
           })}
         </nav>
 
-        {/* Smooth Toast Notification */}
-        {toast && (
-          <div className="cr-toast fixed bottom-20 md:bottom-6 left-1/2 z-50 border border-[var(--cr-border-accent)] bg-[var(--cr-surface)] px-3.5 py-2 text-xs font-mono text-[#0891b2] dark:text-[#22d3ee] shadow-lg">
-            {toast}
-          </div>
-        )}
+        <Toast message={toast} onDismiss={() => setToast("")} />
       </div>
 
       {/* Ephemeral Side-Peek '?' Overlay (never pollutes main Stream) */}
-      {peekOpen && (
-        <div
-          onClick={closePeek}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-w-2xl rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="md:hidden flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="px-4 py-3 border-b border-[var(--cr-border)] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-mono text-xs font-semibold text-[#d97706] dark:text-[#f59e0b]">? Side-Peek</span>
-                <span className="text-[11px] text-[var(--cr-muted)] truncate">
-                  {mountedProject ? `/in ${mountedProject} · ephemeral` : "ephemeral · not saved to Stream"}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={closePeek}
-                title="Dismiss (Esc)"
-                className="p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 text-sm">
-              {peekTurns.length === 0 ? (
-                <p className="text-xs text-[var(--cr-muted)] py-6 text-center">
-                  Ask a quick side question without polluting your main Stream. Dismiss with Esc, promote to Stream, or save to Brain.
-                </p>
-              ) : (
-                peekTurns.map((t) => (
-                  <div key={t.id} className="space-y-2">
-                    <div className="text-xs font-medium text-[var(--cr-text)] flex items-start gap-2">
-                      <span className="font-mono text-[#d97706] dark:text-[#f59e0b] shrink-0">?</span>
-                      <span className="whitespace-pre-wrap">{t.question}</span>
-                    </div>
-                    <div className="pl-4 border-l border-[var(--cr-border)] text-sm leading-relaxed text-[var(--cr-text)]">
-                      {t.streaming && !t.answer ? (
-                        <span className="text-xs font-mono text-[var(--cr-muted)]">Thinking</span>
-                      ) : (
-                        <Markdown content={t.answer} streaming={t.streaming} />
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {peekTurns.some((t) => t.answer.trim() && !t.streaming) && (
-              <div className="px-4 py-2 border-t border-[var(--cr-border)] bg-[var(--cr-bg)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handlePromotePeek()}
-                    disabled={peekSending}
-                    className="cr-press px-3 py-1.5 rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee] font-medium cursor-pointer disabled:opacity-40"
-                  >
-                    Promote to Stream
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleSavePeekToBrain()}
-                    disabled={peekSending}
-                    className="cr-press px-3 py-1.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] cursor-pointer disabled:opacity-40"
-                  >
-                    Save to Brain
-                  </button>
+      <Dialog
+        open={peekOpen}
+        onClose={closePeek}
+        maxWidthClass="md:max-w-2xl"
+        title={
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="font-mono text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
+            <span className="text-[11px] font-normal text-[var(--ink-secondary)] truncate">
+              {mountedProject ? `/in ${mountedProject} · ephemeral` : "ephemeral · not saved to Stream"}
+            </span>
+          </span>
+        }
+      >
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4 text-sm">
+          {peekTurns.length === 0 ? (
+            <p className="text-xs text-[var(--ink-secondary)] py-6 text-center">
+              Ask a quick side question without polluting your main Stream. Dismiss with Esc, promote to Stream, or save to Brain.
+            </p>
+          ) : (
+            peekTurns.map((t) => (
+              <div key={t.id} className="space-y-2">
+                <div className="text-xs font-medium text-[var(--ink-primary)] flex items-start gap-2">
+                  <span className="font-mono text-[var(--amber)] shrink-0">?</span>
+                  <span className="whitespace-pre-wrap">{t.question}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={closePeek}
-                  className="text-[var(--cr-muted)] hover:text-[var(--cr-text)] font-mono text-[11px] cursor-pointer"
-                >
-                  Esc dismiss
-                </button>
+                <div className="pl-4 border-l border-[var(--hairline)] text-sm leading-relaxed text-[var(--ink-primary)]">
+                  {t.streaming && !t.answer ? (
+                    <span className="text-xs font-mono text-[var(--ink-secondary)]">Thinking</span>
+                  ) : (
+                    <Markdown content={t.answer} streaming={t.streaming} />
+                  )}
+                </div>
               </div>
-            )}
+            ))
+          )}
+        </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void askInPeek(peekInput);
-              }}
-              className="p-2.5 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] flex items-center gap-2"
-            >
-              <input
-                ref={peekInputRef}
-                value={peekInput}
-                onChange={(e) => setPeekInput(e.target.value)}
-                placeholder={peekTurns.length > 0 ? "Ask a follow-up" : "Ask a quick side question"}
-                className="flex-1 bg-transparent text-[16px] sm:text-sm px-2 py-1.5 focus:outline-none"
-              />
+        {peekTurns.some((t) => t.answer.trim() && !t.streaming) && (
+          <div className="px-6 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-0)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
               <Button
-                type="submit"
                 variant="primary"
-                disabled={!peekInput.trim() || peekSending}
-                className="min-w-[36px] min-h-[36px] px-0"
+                size="sm"
+                onClick={() => void handlePromotePeek()}
+                disabled={peekSending}
               >
-                <ArrowUp className="w-4 h-4" />
+                Promote to Stream
               </Button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Mobile Control Sheet (1-tap access on iPhone to Policy/Push, Quotas, Brain, Compare, Shortcuts, Theme) */}
-      {mobileMenuOpen && (
-        <div
-          onClick={() => setMobileMenuOpen(false)}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full md:max-w-sm border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden"
-          >
-            <div className="flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="px-5 py-3 border-b border-[var(--cr-border)] flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Controls</h3>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)]"
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleSavePeekToBrain()}
+                disabled={peekSending}
               >
-                <X className="w-4 h-4" />
-              </button>
+                Save to Brain
+              </Button>
             </div>
-            <div className="divide-y divide-[var(--cr-border)] text-sm">
-              {[
-                {
-                  label: "Policy, Scoreboard & Push Alerts",
-                  icon: <SlidersHorizontal className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
-                  run: () => setPolicyDrawerOpen(true),
-                },
-                {
-                  label: "Quotas, Workers & Subscription CLIs",
-                  icon: <Activity className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
-                  run: () => setDrawerRunsOpen(true),
-                },
-                {
-                  label: "Brain Inspector",
-                  icon: <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
-                  run: () => setBrainDrawerOpen(true),
-                },
-                {
-                  label: "Compare & Race models",
-                  icon: <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
-                  run: () => setCompareOpen(true),
-                },
-                {
-                  label: "Keyboard Shortcuts",
-                  icon: <Command className="w-4 h-4 text-[var(--cr-muted)]" />,
-                  run: () => setShortcutsOpen(true),
-                },
-                {
-                  label: dark ? "Switch to Light Theme" : "Switch to Dark Theme",
-                  icon: dark ? <Sun className="w-4 h-4 text-[var(--cr-muted)]" /> : <Moon className="w-4 h-4 text-[var(--cr-muted)]" />,
-                  run: () => setDark((d) => !d),
-                },
-                {
-                  label: "Refresh Data",
-                  icon: <RefreshCw className="w-4 h-4 text-[var(--cr-muted)]" />,
-                  run: () => void refreshAll(),
-                },
-              ].map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    item.run();
-                  }}
-                  className="cr-press w-full min-h-[48px] px-5 py-3 flex items-center justify-between text-left hover:bg-[var(--cr-elevated)] cursor-pointer"
-                >
-                  <span className="flex items-center gap-3 font-medium">
-                    {item.icon}
-                    {item.label}
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-[var(--cr-muted)]" />
-                </button>
-              ))}
-              <div className="w-full min-h-[48px] px-5 py-3 flex items-center justify-between">
-                <span className="flex items-center gap-3 font-medium">
-                  <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
-                  Inline autocomplete
-                </span>
-                <Switch
-                  checked={autocompleteEnabled}
-                  onChange={() => toggleAutocomplete()}
-                  size="md"
-                  ariaLabel="Toggle inline autocomplete"
-                />
+            <button
+              type="button"
+              onClick={closePeek}
+              className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-mono text-[11px] cursor-pointer"
+            >
+              Esc dismiss
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void askInPeek(peekInput);
+          }}
+          className="p-3 border-t border-[var(--hairline)] bg-[var(--stone-1)] flex items-center gap-2"
+        >
+          <input
+            ref={peekInputRef}
+            value={peekInput}
+            onChange={(e) => setPeekInput(e.target.value)}
+            placeholder={peekTurns.length > 0 ? "Ask a follow-up" : "Ask a quick side question"}
+            className="flex-1 bg-transparent text-[16px] sm:text-sm px-2 py-1.5 focus:outline-none"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={!peekInput.trim() || peekSending}
+            className="min-w-[36px] min-h-[36px] px-0"
+          >
+            <ArrowUp className="w-4 h-4" />
+          </Button>
+        </form>
+      </Dialog>
+
+      {/* Mobile Control Sheet */}
+      <Dialog open={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} title="Menu" maxWidthClass="md:max-w-sm">
+        <div className="divide-y divide-[var(--hairline)] text-sm">
+          {[
+            {
+              label: "Brain",
+              icon: <Brain className="w-4 h-4 text-[var(--oculus)]" />,
+              run: () => setBrainDrawerOpen(true),
+            },
+            {
+              label: "Compare",
+              icon: <Scale className="w-4 h-4 text-[var(--oculus)]" />,
+              run: () => setCompareOpen(true),
+            },
+            {
+              label: "Policy",
+              icon: <SlidersHorizontal className="w-4 h-4 text-[var(--oculus)]" />,
+              run: () => setPolicyDrawerOpen(true),
+            },
+            {
+              label: "Quotas",
+              icon: <Activity className="w-4 h-4 text-[var(--oculus)]" />,
+              run: () => setDrawerRunsOpen(true),
+            },
+            {
+              label: "Settings",
+              icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />,
+              run: () => setSettingsOpen(true),
+            },
+            {
+              label: "Shortcuts",
+              icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />,
+              run: () => setShortcutsOpen(true),
+            },
+            {
+              label: "Refresh",
+              icon: <RefreshCw className="w-4 h-4 text-[var(--ink-secondary)]" />,
+              run: () => void refreshAll(),
+            },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                item.run();
+              }}
+              className="cr-press w-full min-h-[48px] px-6 py-3 flex items-center justify-between text-left hover:bg-[var(--stone-2)] cursor-pointer"
+            >
+              <span className="flex items-center gap-3 font-medium">
+                {item.icon}
+                {item.label}
+              </span>
+              <ChevronRight className="w-4 h-4 text-[var(--ink-secondary)]" />
+            </button>
+          ))}
+        </div>
+      </Dialog>
+
+      {/* Command & Model Picker */}
+      <Dialog open={cmdOpen} onClose={() => setCmdOpen(false)} alignTop>
+        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[var(--hairline)]">
+          <Search className="w-4 h-4 text-[var(--ink-secondary)]" />
+          <input
+            ref={cmdInputRef}
+            value={cmdQuery}
+            onChange={(e) => setCmdQuery(e.target.value)}
+            placeholder="Jump to view, switch model, or run action"
+            className="flex-1 bg-transparent text-sm focus:outline-none"
+          />
+          <Kbd>ESC</Kbd>
+        </div>
+        <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+          {commandActions.map((act, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                act.run();
+                setCmdOpen(false);
+                setCmdQuery("");
+              }}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-[2px] text-xs hover:bg-[var(--stone-2)] text-left cursor-pointer"
+            >
+              <span className="font-medium">{act.label}</span>
+              <span className="text-[10px] font-mono text-[var(--ink-muted)]">{act.group}</span>
+            </button>
+          ))}
+        </div>
+      </Dialog>
+
+      {/* Keyboard Shortcuts Overlay */}
+      <Dialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard Shortcuts">
+        <div className="px-6 py-5 overflow-y-auto space-y-4 text-xs">
+          {(
+            [
+              {
+                category: "Navigation",
+                items: [
+                  { desc: "Switch to Inbox", chords: [["1"], ["G", "I"]] },
+                  { desc: "Switch to Stream", chords: [["2"], ["G", "S"]] },
+                  { desc: "Switch to Projects", chords: [["3"], ["G", "P"]] },
+                ],
+              },
+              {
+                category: "Global",
+                items: [
+                  { desc: "Command and model picker", chords: [["Cmd", "K"], ["Ctrl", "K"]] },
+                  { desc: "Toggle keyboard shortcuts", chords: [["Cmd", "/"], ["Ctrl", "/"]] },
+                  { desc: "Shortcuts on Inbox and Projects", chords: [["?"]] },
+                  { desc: "Capture new Spark", chords: [["N"]] },
+                  { desc: "Close active panel", chords: [["Esc"]] },
+                ],
+              },
+              {
+                category: "Stream & Inbox",
+                items: [
+                  { desc: "Focus Stream composer", chords: [["/"]] },
+                  { desc: "Accept next suggested word", chords: [["Tab"]] },
+                  { desc: "Accept full inline suggestion", chords: [["→"], ["Shift", "Tab"]] },
+                  { desc: "Dismiss inline suggestion", chords: [["Esc"]] },
+                  { desc: "Undo last turn into composer", chords: [["Alt", "Z"]] },
+                  { desc: "Undo and retry last turn", chords: [["Alt", "R"]] },
+                  { desc: "Open Side-Peek quick question", chords: [["F"]] },
+                  { desc: "Move selection in Inbox", chords: [["J"], ["K"]] },
+                ],
+              },
+            ] as Array<{ category: string; items: Array<{ desc: string; chords: string[][] }> }>
+          ).map((sec) => (
+            <div key={sec.category} className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[var(--ink-secondary)]">{sec.category}</div>
+              <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-0)]">
+                {sec.items.map((item) => (
+                  <div key={item.desc} className="flex items-center justify-between px-3.5 py-2 gap-3">
+                    <span className="text-[var(--ink-primary)]">{item.desc}</span>
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {item.chords.map((chord, ci) => (
+                        <React.Fragment key={ci}>
+                          {ci > 0 && <span className="text-[10px] text-[var(--ink-muted)]">or</span>}
+                          <span className="inline-flex items-center gap-0.5">
+                            {chord.map((k, ki) => (
+                              <Kbd key={ki}>{k}</Kbd>
+                            ))}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
-          </div>
+          ))}
         </div>
-      )}
-
-      {/* Command & Model Picker (Bottom Sheet on mobile, centered palette on desktop) */}
-      {cmdOpen && (
-        <div
-          onClick={() => setCmdOpen(false)}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-start justify-center md:pt-[14vh] md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-h-none md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
-          >
-            <div className="md:hidden flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="flex items-center gap-2.5 px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
-              <Search className="w-4 h-4 text-zinc-400" />
-              <input
-                ref={cmdInputRef}
-                value={cmdQuery}
-                onChange={(e) => setCmdQuery(e.target.value)}
-                placeholder="Jump to view, switch model, or run action"
-                className="flex-1 bg-transparent text-sm focus:outline-none"
-              />
-              <span className="text-[10px] font-mono text-zinc-400">ESC</span>
-            </div>
-            <div className="max-h-72 overflow-y-auto p-2 space-y-0.5">
-              {commandActions.map((act, i) => (
-                <button
-                  key={i}
-                  onClick={() => {
-                    act.run();
-                    setCmdOpen(false);
-                    setCmdQuery("");
-                  }}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 text-left cursor-pointer"
-                >
-                  <span className="font-medium">{act.label}</span>
-                  <span className="text-[10px] font-mono text-zinc-400">{act.group}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Keyboard Shortcuts Overlay (Bottom Sheet on mobile, centered modal on desktop) */}
-      {shortcutsOpen && (
-        <div
-          onClick={() => setShortcutsOpen(false)}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[85dvh] md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
-          >
-            <div className="md:hidden flex justify-center pt-2.5 pb-1">
-              <div className="w-10 h-1 rounded-full bg-[var(--cr-border)]" />
-            </div>
-            <div className="h-14 px-6 border-b border-[var(--cr-border)] flex items-center justify-between">
-              <h3 className="text-sm font-semibold tracking-tight">Keyboard Shortcuts</h3>
-              <button
-                type="button"
-                onClick={() => setShortcutsOpen(false)}
-                className="p-1.5 rounded-md text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="px-6 py-5 overflow-y-auto space-y-4 text-xs">
-              {(
-                [
-                  {
-                    category: "Navigation",
-                    items: [
-                      { desc: "Switch to Inbox", chords: [["1"], ["G", "I"]] },
-                      { desc: "Switch to Stream", chords: [["2"], ["G", "S"]] },
-                      { desc: "Switch to Projects", chords: [["3"], ["G", "P"]] },
-                    ],
-                  },
-                  {
-                    category: "Global",
-                    items: [
-                      { desc: "Command and model picker", chords: [["Cmd", "K"], ["Ctrl", "K"]] },
-                      { desc: "Toggle keyboard shortcuts", chords: [["Cmd", "/"], ["Ctrl", "/"]] },
-                      { desc: "Shortcuts on Inbox and Projects", chords: [["?"]] },
-                      { desc: "Capture new Spark", chords: [["N"]] },
-                      { desc: "Close active panel", chords: [["Esc"]] },
-                    ],
-                  },
-                  {
-                    category: "Stream & Inbox",
-                    items: [
-                      { desc: "Focus Stream composer", chords: [["/"]] },
-                      { desc: "Accept next suggested word", chords: [["Tab"]] },
-                      { desc: "Accept full inline suggestion", chords: [["→"], ["Shift", "Tab"]] },
-                      { desc: "Dismiss inline suggestion", chords: [["Esc"]] },
-                      { desc: "Undo last turn into composer", chords: [["Alt", "Z"]] },
-                      { desc: "Undo and retry last turn", chords: [["Alt", "R"]] },
-                      { desc: "Open Side-Peek quick question", chords: [["F"]] },
-                      { desc: "Move selection in Inbox", chords: [["J"], ["K"]] },
-                    ],
-                  },
-                ] as Array<{ category: string; items: Array<{ desc: string; chords: string[][] }> }>
-              ).map((sec) => (
-                <div key={sec.category} className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[var(--cr-muted)]">{sec.category}</div>
-                  <div className="rounded-lg divide-y divide-[var(--cr-border)] border border-[var(--cr-border)] bg-[var(--cr-bg)]">
-                    {sec.items.map((item) => (
-                      <div key={item.desc} className="flex items-center justify-between px-3.5 py-2 gap-3">
-                        <span className="text-[var(--cr-text)]">{item.desc}</span>
-                        <span className="inline-flex items-center gap-1.5 shrink-0">
-                          {item.chords.map((chord, ci) => (
-                            <React.Fragment key={ci}>
-                              {ci > 0 && <span className="text-[10px] text-[var(--cr-muted)]">or</span>}
-                              <span className="inline-flex items-center gap-0.5">
-                                {chord.map((k, ki) => (
-                                  <kbd
-                                    key={ki}
-                                    className="font-mono text-[10px] leading-none min-w-[22px] text-center px-1.5 py-1 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-text)] shadow-2xs"
-                                  >
-                                    {k}
-                                  </kbd>
-                                ))}
-                              </span>
-                            </React.Fragment>
-                          ))}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      </Dialog>
 
       {/* Compare & Race Slide-Over Drawer */}
       <SlideDrawer
@@ -3371,7 +3281,7 @@ export default function App() {
                   ? "Describe the build brief to race both models in isolated workers"
                   : "Enter prompt to compare both models side by side"
               }
-              className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
+              className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
             />
             <Button
               type="submit"
@@ -3387,11 +3297,11 @@ export default function App() {
         <div>
           {compareMode === "race" ? (
             raceOutcome ? (
-              <div className="rounded-lg border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] p-4 space-y-2 text-xs">
-                <div className="font-semibold text-[#0891b2] dark:text-[#22d3ee]">
+              <div className="rounded-none border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] p-4 space-y-2 text-xs">
+                <div className="font-semibold text-[var(--oculus)]">
                   Winner: {raceOutcome.winner_model || "completed"}
                 </div>
-                <div className="font-mono text-[var(--cr-muted)] space-y-1">
+                <div className="font-mono text-[var(--ink-secondary)] space-y-1">
                   <div>
                     Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}
                   </div>
@@ -3399,7 +3309,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-[var(--cr-muted)] text-center py-8">
+              <p className="text-xs text-[var(--ink-secondary)] text-center py-8">
                 Runs two isolated worker builds in parallel and promotes the first verified result to Inbox.
               </p>
             )
@@ -3412,7 +3322,7 @@ export default function App() {
                     { label: "B", side: compareResult.b },
                   ] as const
                 ).map(({ label, side }) => (
-                  <div key={label} className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2">
+                  <div key={label} className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-2">
                     <div className="flex items-center justify-between text-xs font-mono">
                       <span className="font-semibold" title={side.model}>
                         [{label}] {shortModelName(side.model)}
@@ -3489,10 +3399,10 @@ export default function App() {
         {brainAddOpen && (
           <form
             onSubmit={handleBrainRetain}
-            className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2.5"
+            className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[var(--cr-text)]">Save a memory</span>
+              <span className="text-xs font-medium text-[var(--ink-primary)]">Save a memory</span>
               <Select
                 size="sm"
                 align="right"
@@ -3513,7 +3423,7 @@ export default function App() {
                 value={newClaimText}
                 onChange={(e) => setNewClaimText(e.target.value)}
                 placeholder="Record a durable decision, constraint, or fact"
-                className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
+                className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
               />
               <Button type="submit" variant="primary" size="sm" disabled={!newClaimText.trim()}>
                 Save
@@ -3529,7 +3439,7 @@ export default function App() {
                 value={recallQuery}
                 onChange={(e) => setRecallQuery(e.target.value)}
                 placeholder="Search saved decisions and notes"
-                className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-1.5 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
+                className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-1.5 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
               />
               <Button type="submit" variant="secondary" size="sm">
                 Search
@@ -3556,10 +3466,10 @@ export default function App() {
                     key={layer}
                     type="button"
                     onClick={() => setBrainLayerFilter(layer)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium border transition cursor-pointer ${
+                    className={`rounded-[2px] px-2.5 py-1 text-[11px] font-medium border transition-colors cursor-pointer ${
                       active
-                        ? "border-[var(--cr-border-accent)] bg-[var(--cr-elevated)] text-[var(--cr-text)]"
-                        : "border-[var(--cr-border)] bg-transparent text-[var(--cr-muted)] hover:text-[var(--cr-text)]"
+                        ? "border-[var(--oculus)]/50 bg-[var(--stone-2)] text-[var(--ink-primary)]"
+                        : "border-[var(--hairline)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     {label}
@@ -3567,14 +3477,14 @@ export default function App() {
                 );
               })}
             </div>
-            <span className="text-[11px] font-mono text-[var(--cr-muted)]">
+            <span className="text-[11px] font-mono text-[var(--ink-muted)]">
               {filteredClaims.length} {filteredClaims.length === 1 ? "memory" : "memories"}
             </span>
           </div>
         </div>
 
         {filteredClaims.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--cr-border)] p-8 text-center text-xs text-[var(--cr-muted)]">
+          <div className="rounded-none border border-dashed border-[var(--hairline-strong)] p-8 text-center text-xs text-[var(--ink-secondary)]">
             No matching memories.
             {(brainProjectFilter || brainLayerFilter !== "all") && (
               <div className="mt-2">
@@ -3592,7 +3502,7 @@ export default function App() {
             )}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+          <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
             {filteredClaims.map((c) => {
               const related = relatedClaimsMap.get(c.id) || [];
               const relOpen = !!expandedRelatedClaims[c.id];
@@ -3602,7 +3512,7 @@ export default function App() {
                   key={c.id}
                   id={`claim-${c.id}`}
                   className={`p-3.5 text-xs space-y-2 transition-colors ${
-                    isHighlighted ? "bg-[var(--cr-accent-dim)]" : ""
+                    isHighlighted ? "bg-[var(--oculus-dim)]" : ""
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -3615,15 +3525,15 @@ export default function App() {
                             ? "Click to clear scope filter"
                             : `Filter by ${c.scope}`
                         }
-                        className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[#0891b2] dark:text-[#22d3ee] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--oculus)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                       >
                         {c.scope.replace(/^project:/, "")}
                       </button>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] text-[var(--cr-muted)]">
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">
                         {c.layer}
                       </span>
                       {c.score ? (
-                        <span className="font-mono text-[10px] text-[var(--cr-muted)]">
+                        <span className="font-mono text-[10px] text-[var(--ink-muted)]">
                           {c.score.toFixed(2)}
                         </span>
                       ) : null}
@@ -3632,12 +3542,12 @@ export default function App() {
                       type="button"
                       onClick={() => void handlePruneClaim(c.id)}
                       title="Remove memory"
-                      className="p-1 rounded text-[var(--cr-muted)] hover:text-[#dc2626] dark:hover:text-[#ef4444] cursor-pointer"
+                      className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <p className="text-[var(--cr-text)]/90 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                  <p className="text-[var(--ink-primary)]/90 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
                   {related.length > 0 && (
                     <div className="pt-0.5">
                       <button
@@ -3645,13 +3555,13 @@ export default function App() {
                         onClick={() =>
                           setExpandedRelatedClaims((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
                         }
-                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] transition cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] transition-colors cursor-pointer"
                       >
                         {relOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                         <span>Related ({related.length})</span>
                       </button>
                       {relOpen && (
-                        <div className="mt-2 pl-3 border-l border-[var(--cr-border)] space-y-1.5">
+                        <div className="mt-2 pl-3 border-l border-[var(--hairline-strong)] space-y-1.5">
                           {related.map((rc) => (
                             <button
                               key={rc.id}
@@ -3667,7 +3577,7 @@ export default function App() {
                                   });
                                 }, 40);
                               }}
-                              className="w-full text-left rounded-md px-2.5 py-1.5 bg-[var(--cr-surface)] border border-[var(--cr-border)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                              className="w-full text-left rounded-[2px] px-2.5 py-1.5 bg-[var(--stone-1)] border border-[var(--hairline)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                             >
                               <div className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--cr-muted)]">
                                 <span className="text-[#0891b2] dark:text-[#22d3ee]">
@@ -3692,65 +3602,49 @@ export default function App() {
         )}
       </SlideDrawer>
 
-      {/* Spark Modal (Centered Quick Focal Dialog on desktop, Bottom Sheet on mobile) */}
-      {sparkModalOpen && (
-        <div
-          onClick={() => setSparkModalOpen(false)}
-          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-center justify-center md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] p-6 shadow-2xl space-y-4"
-          >
-            <div className="md:hidden flex justify-center -mt-3 pb-1">
-              <div className="w-10 h-1 rounded-full bg-[var(--cr-border)]" />
-            </div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Capture Spark
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSparkModalOpen(false)}
-                className="p-1.5 rounded-md text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleCreateSpark} className="space-y-3">
-              <input
-                value={sparkTitle}
-                onChange={(e) => setSparkTitle(e.target.value)}
-                placeholder="Short project name (optional)"
-                className="w-full rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--cr-accent)]"
-              />
-              <textarea
-                rows={4}
-                required
-                value={sparkIdea}
-                onChange={(e) => setSparkIdea(e.target.value)}
-                placeholder="Describe the idea, constraints, and what done looks like"
-                className="w-full rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--cr-accent)]"
-              />
-              <div className="pt-0.5">
-                <Switch
-                  checked={sparkAutoBuild}
-                  onChange={setSparkAutoBuild}
-                  label="Start build immediately"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <Button variant="secondary" onClick={() => setSparkModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" disabled={busyId === "spark"}>
-                  {busyId === "spark" ? "Capturing" : "Create Spark"}
-                </Button>
-              </div>
-            </form>
+      {/* Spark Modal */}
+      <Dialog
+        open={sparkModalOpen}
+        onClose={() => setSparkModalOpen(false)}
+        title={
+          <>
+            <Sparkles className="w-4 h-4 text-[var(--oculus)]" />
+            <span>Capture Spark</span>
+          </>
+        }
+      >
+        <form onSubmit={handleCreateSpark} className="p-6 space-y-3">
+          <input
+            value={sparkTitle}
+            onChange={(e) => setSparkTitle(e.target.value)}
+            placeholder="Short project name (optional)"
+            className="w-full rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--oculus)]"
+          />
+          <textarea
+            rows={4}
+            required
+            value={sparkIdea}
+            onChange={(e) => setSparkIdea(e.target.value)}
+            placeholder="Describe the idea, constraints, and what done looks like"
+            className="w-full rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--oculus)]"
+          />
+          <div className="pt-0.5">
+            <Switch
+              checked={sparkAutoBuild}
+              onChange={setSparkAutoBuild}
+              label="Start build immediately"
+            />
           </div>
-        </div>
-      )}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="secondary" onClick={() => setSparkModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={busyId === "spark"}>
+              {busyId === "spark" ? "Capturing" : "Create Spark"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Project Inspector Drawer */}
       <SlideDrawer
@@ -3781,31 +3675,31 @@ export default function App() {
         {selectedProject && (
           <>
             {selectedProject.project.resume && (
-              <section className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2 text-xs">
-                <h4 className="text-xs font-semibold text-[#0891b2] dark:text-[#22d3ee]">
+              <section className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-2 text-xs">
+                <h4 className="text-xs font-semibold text-[var(--oculus)]">
                   Where we left off
                 </h4>
-                <ul className="space-y-1.5 text-[var(--cr-text)]/85">
+                <ul className="space-y-1.5 text-[var(--ink-primary)]/85">
                   <li>
-                    <span className="font-medium text-[var(--cr-text)]">Current state: </span>
+                    <span className="font-medium text-[var(--ink-primary)]">Current state: </span>
                     {sanitizeHumanText(selectedProject.project.resume.current_state)}
                   </li>
                   <li>
-                    <span className="font-medium text-[var(--cr-text)]">Last verified: </span>
+                    <span className="font-medium text-[var(--ink-primary)]">Last verified: </span>
                     {selectedProject.project.resume.last_verified_artifact ? (
                       <button
                         type="button"
                         onClick={() => void openArtifactInspector(selectedProject.project.resume!.last_verified_artifact!)}
-                        className="font-medium text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+                        className="font-medium text-[var(--oculus)] hover:underline cursor-pointer"
                       >
                         Inspect verified bundle
                       </button>
                     ) : (
-                      <span className="text-[var(--cr-muted)]">none yet</span>
+                      <span className="text-[var(--ink-muted)]">none yet</span>
                     )}
                   </li>
                   <li>
-                    <span className="font-medium text-[var(--cr-text)]">Next action: </span>
+                    <span className="font-medium text-[var(--ink-primary)]">Next action: </span>
                     {sanitizeHumanText(selectedProject.project.resume.next_suggested_action)}
                   </li>
                 </ul>
@@ -3814,17 +3708,17 @@ export default function App() {
 
             {selectedProject.runs && selectedProject.runs.length > 0 && (
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5" /> Recent runs ({selectedProject.runs.length})
                 </h4>
-                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                   {selectedProject.runs.slice(0, 6).map((r) => (
                     <div key={r.id} className="p-3 flex items-center justify-between gap-2 text-xs">
                       <div className="min-w-0">
                         <div className="font-mono text-[11px] truncate">
                           {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--cr-muted)]">
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
                           {r.status} · {formatRelativeTime(r.started_at)} · {r.steps} {r.steps === 1 ? "step" : "steps"}
                         </div>
                       </div>
@@ -3839,10 +3733,10 @@ export default function App() {
 
             {selectedProject.compiled_context && (
               <section className="space-y-1.5">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5" /> Project context ({selectedProject.compiled_context.token_count} tokens)
                 </h4>
-                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-3 max-h-48 overflow-y-auto">
+                <pre className="text-xs font-mono whitespace-pre-wrap rounded-none bg-[var(--stone-0)] border border-[var(--hairline-strong)] p-3 max-h-48 overflow-y-auto">
                   {selectedProject.compiled_context.packet_markdown}
                 </pre>
               </section>
@@ -3850,14 +3744,14 @@ export default function App() {
 
             {(selectedProject.tasks?.length || 0) > 0 && (
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5">
                   <GitBranch className="w-3.5 h-3.5" /> Tasks ({selectedProject.tasks?.length || 0})
                 </h4>
-                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                   {(selectedProject.tasks || []).map((t) => (
                     <div key={t.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium">{t.title}</span>
-                      <span className="font-mono text-[11px] text-[var(--cr-muted)] shrink-0">{t.status}</span>
+                      <span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">{t.status}</span>
                     </div>
                   ))}
                 </div>
@@ -3866,14 +3760,14 @@ export default function App() {
 
             {(selectedProject.claims?.length || 0) > 0 && (
               <section className="space-y-2">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
                   Active memories ({selectedProject.claims?.length || 0})
                 </h4>
-                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                   {(selectedProject.claims || []).map((c) => (
                     <div key={c.id} className="p-3 text-xs space-y-1">
-                      <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">{c.layer}</span>
-                      <p className="text-[var(--cr-text)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                      <span className="font-mono text-[10px] text-[var(--oculus)]">{c.layer}</span>
+                      <p className="text-[var(--ink-primary)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
                     </div>
                   ))}
                 </div>
@@ -3881,9 +3775,9 @@ export default function App() {
             )}
 
             {/* Repositories with inline disclosure */}
-            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
+            <section className="space-y-2.5 border-t border-[var(--hairline)] pt-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
                   Repositories{(selectedProject.project.manifest?.repos?.length || 0) > 0 ? ` (${selectedProject.project.manifest?.repos?.length})` : ""}
                 </h4>
                 <Button
@@ -3896,19 +3790,19 @@ export default function App() {
                 </Button>
               </div>
               {(selectedProject.project.manifest?.repos || []).length > 0 && (
-                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                   {(selectedProject.project.manifest?.repos || []).map((r) => (
                     <div key={r.name} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 font-mono">
-                        <span className="text-[#0891b2] dark:text-[#22d3ee]">{r.name}</span>
-                        <span className="text-[var(--cr-muted)]"> · {r.default_branch || "main"}</span>
-                        <div className="text-[11px] text-[var(--cr-muted)] truncate">{r.url}</div>
+                        <span className="text-[var(--oculus)]">{r.name}</span>
+                        <span className="text-[var(--ink-muted)]"> · {r.default_branch || "main"}</span>
+                        <div className="text-[11px] text-[var(--ink-muted)] truncate">{r.url}</div>
                       </div>
                       <button
                         type="button"
                         disabled={projectActionBusy}
                         onClick={() => void handleRemoveProjectRepo(r.name)}
-                        className="p-1 text-[var(--cr-muted)] hover:text-[#dc2626] dark:hover:text-[#ef4444] cursor-pointer"
+                        className="p-1 text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer"
                         title="Remove repo"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -3920,25 +3814,25 @@ export default function App() {
               {projectAddRepoOpen && (
                 <form
                   onSubmit={handleAddProjectRepo}
-                  className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3 grid grid-cols-1 sm:grid-cols-3 gap-2"
+                  className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3 grid grid-cols-1 sm:grid-cols-3 gap-2"
                 >
                   <input
                     value={newRepoAlias}
                     onChange={(e) => setNewRepoAlias(e.target.value)}
                     placeholder="alias"
-                    className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                    className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                   />
                   <input
                     value={newRepoUrl}
                     onChange={(e) => setNewRepoUrl(e.target.value)}
                     placeholder="https://github.com/org/repo"
-                    className="sm:col-span-2 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                    className="sm:col-span-2 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                   />
                   <input
                     value={newRepoBranch}
                     onChange={(e) => setNewRepoBranch(e.target.value)}
                     placeholder="branch (main)"
-                    className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                    className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                   />
                   <Button
                     type="submit"
@@ -3954,12 +3848,12 @@ export default function App() {
             </section>
 
             {/* Watch & Wake with inline disclosure */}
-            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
+            <section className="space-y-2.5 border-t border-[var(--hairline)] pt-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Watch &amp; Wake</h4>
+                  <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Watch &amp; Wake</h4>
                   {selectedProject.project.wake_condition && (
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] text-[var(--cr-muted)]">
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">
                       {selectedProject.project.wake_condition}
                     </span>
                   )}
@@ -3979,7 +3873,7 @@ export default function App() {
                     value={wakeInput}
                     onChange={(e) => setWakeInput(e.target.value)}
                     placeholder="after:24h, inbox_clear, or url:https://..."
-                    className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--cr-accent)]"
+                    className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                   />
                   {wakeInput.trim() && (
                     <Button type="submit" variant="primary" size="sm" disabled={projectActionBusy}>
@@ -4029,21 +3923,21 @@ export default function App() {
                 </Button>
               </div>
               {projectManageOpen && (
-                <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-4">
+                <div className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 space-y-4">
                   <form onSubmit={handleSplitProject} className="space-y-2">
-                    <div className="text-[11px] font-medium text-[var(--cr-muted)]">Split into a new project</div>
+                    <div className="text-[11px] font-medium text-[var(--ink-secondary)]">Split into a new project</div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         value={splitId}
                         onChange={(e) => setSplitId(e.target.value)}
                         placeholder="new-project-id"
-                        className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                        className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                       />
                       <input
                         value={splitName}
                         onChange={(e) => setSplitName(e.target.value)}
                         placeholder="New project name"
-                        className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs"
+                        className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
                       />
                       <Button
                         type="submit"
@@ -4116,13 +4010,13 @@ export default function App() {
               return <p className="text-xs text-[var(--cr-muted)]">No quota data yet.</p>;
             }
             return (
-              <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+              <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                 {activeQuotas.map((q) => {
                   const showStatusPill = q.status === "parse_error" || q.stale || q.status === "stale";
                   const badgeTone =
                     q.status === "parse_error"
-                      ? "bg-red-500/15 text-[#dc2626] dark:text-[#ef4444]"
-                      : "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]";
+                      ? "bg-red-500/15 text-[var(--crimson)]"
+                      : "bg-amber-500/15 text-[var(--amber)]";
                   const badgeText =
                     q.status === "parse_error"
                       ? q.stale
@@ -4135,19 +4029,19 @@ export default function App() {
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="font-semibold truncate">{q.label || q.pool}</span>
                           {q.plan && (
-                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)]">
                               {q.plan}
                             </span>
                           )}
                         </div>
                         {showStatusPill && (
-                          <span title={q.error || ""} className={`font-mono text-[10px] px-2 py-0.5 rounded shrink-0 ${badgeTone}`}>
+                          <span title={q.error || ""} className={`font-mono text-[10px] px-2 py-0.5 rounded-[2px] shrink-0 ${badgeTone}`}>
                             {badgeText}
                           </span>
                         )}
                       </div>
                       {q.limited_until && (
-                        <div className="text-[11px] font-mono text-[#dc2626] dark:text-[#ef4444]">
+                        <div className="text-[11px] font-mono text-[var(--crimson)]">
                           Rate limited ({formatResetCountdown(q.limited_until)})
                         </div>
                       )}
@@ -4156,29 +4050,29 @@ export default function App() {
                           {(q.windows || []).map((w, idx) => {
                             const barColor =
                               w.remaining_pct <= 15
-                                ? "bg-[#ef4444]"
+                                ? "bg-[var(--crimson)]"
                                 : w.remaining_pct <= 30
-                                ? "bg-[#f59e0b]"
-                                : "bg-[#0891b2]/75 dark:bg-[#22d3ee]/65";
+                                ? "bg-[var(--amber)]"
+                                : "bg-[var(--oculus)]/80";
                             return (
                               <div key={`${q.pool}-${w.label}-${w.model_scope || idx}`} className="space-y-1">
                                 <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                                   <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className="text-[var(--cr-text)]">{w.label}</span>
+                                    <span className="text-[var(--ink-primary)]">{w.label}</span>
                                     {w.model_scope && (
-                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] border border-[var(--cr-border)] text-[var(--cr-muted)] truncate">
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)] truncate">
                                         {w.model_scope}
                                       </span>
                                     )}
                                   </span>
-                                  <span className="text-[var(--cr-muted)] shrink-0">
+                                  <span className="text-[var(--ink-muted)] shrink-0">
                                     {Math.round(w.remaining_pct)}% left
                                     {w.reset_at ? ` · ${formatResetCountdown(w.reset_at)}` : ""}
                                   </span>
                                 </div>
-                                <div className="h-1 rounded-full bg-[var(--cr-elevated)] overflow-hidden">
+                                <div className="h-1 rounded-none bg-[var(--stone-2)] overflow-hidden">
                                   <div
-                                    className={`h-full rounded-full transition-all ${barColor}`}
+                                    className={`h-full rounded-none transition-all ${barColor}`}
                                     style={{ width: `${Math.max(0, Math.min(100, w.remaining_pct))}%` }}
                                   />
                                 </div>
@@ -4187,7 +4081,7 @@ export default function App() {
                           })}
                         </div>
                       ) : (
-                        <div className="text-[11px] font-mono text-[var(--cr-muted)]">
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
                           {q.error || "No quota windows reported"}
                         </div>
                       )}
@@ -4201,39 +4095,39 @@ export default function App() {
 
         {(status?.usage || []).length > 0 && (
           <section className="space-y-2.5">
-            <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Spend and savings</h4>
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Spend and savings</h4>
             {(() => {
               const ledger = status?.usage || [];
               const metered = ledger.reduce((acc, u) => acc + (u.cost_usd || 0), 0);
               const saved = ledger.reduce((acc, u) => acc + (u.saved_usd || 0), 0);
               return (
-                <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-3 text-xs">
+                <div className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 space-y-3 text-xs">
                   <div className="grid grid-cols-2 gap-2.5">
-                    <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] p-2.5">
-                      <div className="text-[11px] text-[var(--cr-muted)]">Included Saved</div>
-                      <div className="font-mono font-semibold text-[var(--cr-text)] mt-0.5">
+                    <div className="rounded-none border border-[var(--hairline)] bg-[var(--stone-1)] p-2.5">
+                      <div className="text-[11px] text-[var(--ink-secondary)]">Included Saved</div>
+                      <div className="font-mono font-semibold text-[var(--ink-primary)] mt-0.5">
                         ${saved.toFixed(4)}
                       </div>
-                      <div className="text-[10px] text-[var(--cr-muted)]">$0.00 actual spend</div>
+                      <div className="text-[10px] text-[var(--ink-muted)]">$0.00 actual spend</div>
                     </div>
-                    <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] p-2.5">
-                      <div className="text-[11px] text-[var(--cr-muted)]">Usage Cost</div>
-                      <div className="font-mono font-semibold text-[var(--cr-text)] mt-0.5">
+                    <div className="rounded-none border border-[var(--hairline)] bg-[var(--stone-1)] p-2.5">
+                      <div className="text-[11px] text-[var(--ink-secondary)]">Usage Cost</div>
+                      <div className="font-mono font-semibold text-[var(--ink-primary)] mt-0.5">
                         ${metered.toFixed(4)}
                       </div>
-                      <div className="text-[10px] text-[var(--cr-muted)]">direct API spend</div>
+                      <div className="text-[10px] text-[var(--ink-muted)]">direct API spend</div>
                     </div>
                   </div>
-                  <div className="divide-y divide-[var(--cr-border)] max-h-36 overflow-y-auto">
+                  <div className="divide-y divide-[var(--hairline)] max-h-36 overflow-y-auto">
                     {ledger.slice(0, 6).map((u) => (
                       <div
                         key={u.logical_model}
                         className="py-1.5 flex items-center justify-between text-[11px] font-mono"
                       >
-                        <span className="truncate pr-2 text-[var(--cr-text)]/85" title={u.logical_model}>
+                        <span className="truncate pr-2 text-[var(--ink-primary)]/85" title={u.logical_model}>
                           {shortModelName(u.logical_model)}
                         </span>
-                        <span className="shrink-0 text-[var(--cr-muted)]">
+                        <span className="shrink-0 text-[var(--ink-muted)]">
                           {u.cost_usd > 0
                             ? `$${u.cost_usd.toFixed(4)}`
                             : u.saved_usd > 0
@@ -4252,16 +4146,16 @@ export default function App() {
         {status?.subscription_runner?.enabled && (
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+              <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5" /> Subscription CLIs
               </h4>
               {!status.subscription_runner.reachable && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-[2px] bg-amber-500/15 text-[var(--amber)]">
                   offline
                 </span>
               )}
             </div>
-            <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+            <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
               {(status.subscription_runner.clis || []).map((cli) => {
                 const ns = status.namespace || "pantheon";
                 const execCmd = `kubectl -n ${ns} exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
@@ -4269,18 +4163,18 @@ export default function App() {
                   <div key={cli.name} className="p-3 text-xs space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono font-semibold text-[var(--cr-text)]">{cli.name}</span>
+                        <span className="font-mono font-semibold text-[var(--ink-primary)]">{cli.name}</span>
                         {cli.version && (
-                          <span className="font-mono text-[10px] text-[var(--cr-muted)] truncate">{cli.version}</span>
+                          <span className="font-mono text-[10px] text-[var(--ink-muted)] truncate">{cli.version}</span>
                         )}
                       </div>
                       <span
-                        className={`font-mono text-[10px] px-2 py-0.5 rounded shrink-0 ${
+                        className={`font-mono text-[10px] px-2 py-0.5 rounded-[2px] shrink-0 ${
                           cli.authenticated
-                            ? "text-[var(--cr-muted)]"
+                            ? "text-[var(--ink-muted)]"
                             : cli.installed
-                            ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]"
-                            : "bg-[var(--cr-elevated)] text-[var(--cr-muted)]"
+                            ? "bg-amber-500/15 text-[var(--amber)]"
+                            : "bg-[var(--stone-2)] text-[var(--ink-muted)]"
                         }`}
                       >
                         {cli.authenticated ? "logged in" : cli.installed ? "login needed" : "not installed"}
@@ -4290,7 +4184,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => void copyCommand(execCmd)}
-                        className="w-full flex items-center justify-between gap-2 rounded-md bg-[var(--cr-surface)] border border-[var(--cr-border)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                        className="w-full flex items-center justify-between gap-2 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                       >
                         <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
                         <Copy className="w-3 h-3 shrink-0" />
@@ -4305,19 +4199,19 @@ export default function App() {
 
         {(status?.recent_runs || []).length > 0 && (
           <section className="space-y-2.5">
-            <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Recent runs</h4>
-            <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Recent runs</h4>
+            <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
               {(status?.recent_runs || []).map((run: RunItem) => (
                 <div key={run.id} className="p-3.5 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold">{run.project_id}</span>
                     <span
-                      className={`font-mono px-2 py-0.5 rounded text-[10px] ${
+                      className={`font-mono px-2 py-0.5 rounded-[2px] text-[10px] ${
                         run.status === "succeeded"
-                          ? "text-[var(--cr-muted)]"
+                          ? "text-[var(--ink-muted)]"
                           : run.status === "running"
-                          ? "bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee]"
-                          : "bg-red-500/15 text-[#dc2626] dark:text-[#ef4444]"
+                          ? "bg-[var(--oculus-dim)] text-[var(--oculus)]"
+                          : "bg-red-500/15 text-[var(--crimson)]"
                       }`}
                     >
                       {run.status}
@@ -4365,6 +4259,33 @@ export default function App() {
         onChanged={() => void refreshAll()}
       />
 
+      {/* Settings Drawer */}
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        dark={dark}
+        onSetDark={setDark}
+        autocompleteEnabled={autocompleteEnabled}
+        onSetAutocomplete={(enabled) => {
+          setAutocompleteEnabled(enabled);
+          localStorage.setItem("pantheon_autocomplete", enabled ? "true" : "false");
+          if (!enabled) setGhostSuffix("");
+        }}
+        sseConnected={sseConnected}
+        status={status}
+        auth={auth}
+        onTokenSaved={() => void refreshAll()}
+        onSignOut={() => {
+          setSavedToken("");
+          setSettingsOpen(false);
+          void fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" })
+            .catch(() => null)
+            .finally(() => {
+              window.location.reload();
+            });
+        }}
+      />
+
       {/* Live Vertical Step Rail Modal */}
       {inspectedRun && (
         <StepRailModal
@@ -4408,15 +4329,15 @@ export default function App() {
       >
         {artifactModal && (
           <div className="space-y-4">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[var(--cr-border)]">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[var(--hairline)]">
               {artifactModal.bundle.diff_patch && (
                 <button
                   type="button"
                   onClick={() => setArtifactModal({ ...artifactModal, activeTab: "__diff__" })}
-                  className={`rounded-md px-2.5 py-1 text-xs font-mono transition cursor-pointer shrink-0 ${
+                  className={`rounded-[2px] px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer shrink-0 ${
                     artifactModal.activeTab === "__diff__"
-                      ? "bg-[var(--cr-elevated)] text-[var(--cr-text)] font-semibold border border-[var(--cr-border-accent)]"
-                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
+                      ? "bg-[var(--stone-2)] text-[var(--ink-primary)] font-semibold border border-[var(--oculus)]/50"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"
                   }`}
                 >
                   git diff
@@ -4429,10 +4350,10 @@ export default function App() {
                     key={fname}
                     type="button"
                     onClick={() => setArtifactModal({ ...artifactModal, activeTab: fname })}
-                    className={`rounded-md px-2.5 py-1 text-xs font-mono transition cursor-pointer shrink-0 ${
+                    className={`rounded-[2px] px-2.5 py-1 text-xs font-mono transition-colors cursor-pointer shrink-0 ${
                       artifactModal.activeTab === fname
-                        ? "bg-[var(--cr-elevated)] text-[var(--cr-text)] font-semibold border border-[var(--cr-border-accent)]"
-                        : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
+                        ? "bg-[var(--stone-2)] text-[var(--ink-primary)] font-semibold border border-[var(--oculus)]/50"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"
                     }`}
                   >
                     {fname}
@@ -4441,7 +4362,7 @@ export default function App() {
             </div>
 
             {artifactModal.activeTab === "__diff__" && artifactModal.bundle.diff_patch && (
-              <pre className="text-xs font-mono leading-relaxed rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-4 overflow-x-auto">
+              <pre className="text-xs font-mono leading-relaxed rounded-none bg-[var(--stone-0)] border border-[var(--hairline-strong)] p-4 overflow-x-auto">
                 {artifactModal.bundle.diff_patch.split("\n").map((line, i) => (
                   <div
                     key={i}
@@ -4451,7 +4372,7 @@ export default function App() {
                         : line.startsWith("-") && !line.startsWith("---")
                         ? "text-red-600 dark:text-red-400"
                         : line.startsWith("@@")
-                        ? "text-[#0891b2] dark:text-[#22d3ee]"
+                        ? "text-[var(--oculus)]"
                         : ""
                     }
                   >
@@ -4461,15 +4382,15 @@ export default function App() {
               </pre>
             )}
             {artifactModal.activeTab !== "__diff__" && artifactModal.bundle.files?.[artifactModal.activeTab] && (
-              <pre className="text-xs font-mono leading-relaxed rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-4 overflow-x-auto">
+              <pre className="text-xs font-mono leading-relaxed rounded-none bg-[var(--stone-0)] border border-[var(--hairline-strong)] p-4 overflow-x-auto">
                 {artifactModal.bundle.files[artifactModal.activeTab]}
               </pre>
             )}
             {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
               <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Checks</h4>
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Checks</h4>
                 {artifactModal.bundle.sensors.map((s) => (
-                  <details key={s.name} open className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3 space-y-1.5">
+                  <details key={s.name} open className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3 space-y-1.5">
                     <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
                       <span className="font-semibold">{s.name}</span>
                       <span className={s.passed ? "text-[#0891b2] dark:text-[#22d3ee]" : "text-[#dc2626] dark:text-[#ef4444]"}>

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Award, Bell, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
-import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, Tank, VAPIDInfo } from "./api";
+import { Award, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, Tank } from "./api";
 import {
   buildGroupedModelOptions,
   Button,
@@ -11,18 +11,6 @@ import {
   SlideDrawer,
   Switch,
 } from "./ui";
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = window.atob(base64);
-  const buf = new ArrayBuffer(rawData.length);
-  const outputArray = new Uint8Array(buf);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
 
 interface PolicyDrawerProps {
   open: boolean;
@@ -47,9 +35,6 @@ export function PolicyDrawer({
   const [scopeProject, setScopeProject] = useState(initialProject || "");
   const [policies, setPolicies] = useState<ModelPolicyView[]>([]);
   const [scoreboard, setScoreboard] = useState<ScoreboardResponse | null>(null);
-  const [vapid, setVapid] = useState<VAPIDInfo | null>(null);
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [pushBusy, setPushBusy] = useState(false);
   const [harvestEnabled, setHarvestEnabled] = useState(false);
   const [harvestBusy, setHarvestBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
@@ -76,82 +61,14 @@ export function PolicyDrawer({
 
   async function load() {
     const q = scopeProject ? `?project_id=${encodeURIComponent(scopeProject)}` : "";
-    const [polRes, sbRes, vapidRes, harvestRes] = await Promise.all([
+    const [polRes, sbRes, harvestRes] = await Promise.all([
       apiFetch<{ policies: ModelPolicyView[] }>(`/api/v1/policy${q}`),
       apiFetch<ScoreboardResponse>("/api/v1/scoreboard"),
-      apiFetch<VAPIDInfo>("/api/v1/push/vapid-public-key").catch(() => null),
       apiFetch<{ policy?: { enabled?: boolean } }>("/api/v1/superpowers/harvest").catch(() => null),
     ]);
     setPolicies(polRes.policies || []);
     setScoreboard(sbRes);
-    setVapid(vapidRes);
     setHarvestEnabled(Boolean(harvestRes?.policy?.enabled));
-    if ("serviceWorker" in navigator && "PushManager" in window) {
-      try {
-        const reg = await navigator.serviceWorker.ready;
-        const sub = await reg.pushManager.getSubscription();
-        setPushSubscribed(!!sub);
-      } catch {
-        setPushSubscribed(false);
-      }
-    }
-  }
-
-  async function handleTogglePush() {
-    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-      setNotice("Web Push requires HTTPS and Add to Home Screen on iOS.");
-      return;
-    }
-    setPushBusy(true);
-    setNotice("");
-    try {
-      const reg = await navigator.serviceWorker.ready;
-      const existing = await reg.pushManager.getSubscription();
-      if (existing) {
-        await apiFetch(`/api/v1/push/subscribe?endpoint=${encodeURIComponent(existing.endpoint)}`, { method: "DELETE" });
-        await existing.unsubscribe();
-        setPushSubscribed(false);
-        setNotice("Disabled Web Push on this device.");
-      } else {
-        if (!vapid?.public_key) {
-          setNotice("Push notifications are not enabled on this server.");
-          return;
-        }
-        const perm = await Notification.requestPermission();
-        if (perm !== "granted") {
-          setNotice("Notification permission was not granted.");
-          return;
-        }
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapid.public_key),
-        });
-        await apiFetch("/api/v1/push/subscribe", {
-          method: "POST",
-          body: JSON.stringify(sub.toJSON()),
-        });
-        setPushSubscribed(true);
-        setNotice("Enabled Web Push for this device.");
-      }
-      await load();
-    } catch (err) {
-      setNotice(`Web Push error: ${String(err)}`);
-    } finally {
-      setPushBusy(false);
-    }
-  }
-
-  async function handleTestPush() {
-    setPushBusy(true);
-    setNotice("");
-    try {
-      await apiFetch("/api/v1/push/test", { method: "POST", body: JSON.stringify({}) });
-      setNotice("Sent test notification.");
-    } catch (err) {
-      setNotice(`Test notification failed: ${String(err)}`);
-    } finally {
-      setPushBusy(false);
-    }
   }
 
   async function handleToggleHarvest(enabled: boolean) {
@@ -245,12 +162,16 @@ export function PolicyDrawer({
         />
       }
     >
-      {notice && <div className="text-xs font-mono text-[#0891b2] dark:text-[#22d3ee]">{notice}</div>}
+      {notice && (
+        <div className="border-l-2 border-[var(--oculus)] bg-[var(--stone-0)] px-3 py-2 text-xs font-mono text-[var(--oculus)]">
+          {notice}
+        </div>
+      )}
 
       {tab === "policy" ? (
         <>
           <div className="flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-[var(--cr-muted)]">Policy scope</span>
+            <span className="text-xs font-medium text-[var(--ink-secondary)]">Policy scope</span>
             <Select
               value={scopeProject}
               onChange={setScopeProject}
@@ -262,7 +183,7 @@ export function PolicyDrawer({
             />
           </div>
 
-          <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+          <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-0)]">
             {policies.map((pol) => {
               const fbOpen = !!expandedFallbacks[pol.role];
               const fbCount = pol.fallbacks?.length || 0;
@@ -270,9 +191,9 @@ export function PolicyDrawer({
                 <div key={pol.role} className="p-4 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono font-semibold text-[#0891b2] dark:text-[#22d3ee]">{pol.role}</span>
+                      <span className="font-mono font-semibold text-[var(--oculus)]">{pol.role}</span>
                       {pol.is_override && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[#d97706] dark:text-[#f59e0b]">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[2px] bg-[var(--amber)]/10 border border-[var(--amber)]/35 text-[var(--amber)]">
                           override
                         </span>
                       )}
@@ -290,17 +211,17 @@ export function PolicyDrawer({
                         variant="ghost"
                         size="sm"
                         onClick={() => void handleResetOverride(pol.role)}
-                        className="h-7 px-2 text-[11px] font-mono hover:text-[#dc2626] dark:hover:text-[#ef4444]"
+                        className="h-7 px-2 text-[11px] font-mono hover:text-[var(--crimson)]"
                       >
                         Reset
                       </Button>
                     )}
                   </div>
 
-                  <p className="text-[11px] text-[var(--cr-muted)] leading-relaxed">{pol.description}</p>
+                  <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">{pol.description}</p>
 
                   <div className="flex items-center gap-2.5">
-                    <span className="text-[11px] text-[var(--cr-muted)] shrink-0">Primary</span>
+                    <span className="text-[11px] text-[var(--ink-secondary)] shrink-0">Primary</span>
                     <Select
                       value={pol.primary_model}
                       disabled={savingRole === pol.role}
@@ -316,12 +237,12 @@ export function PolicyDrawer({
                     <div className="pt-0.5">
                       {fbCount <= 2 ? (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-mono text-[var(--cr-muted)]">Fallbacks</span>
+                          <span className="text-[10px] font-mono text-[var(--ink-muted)]">Fallbacks</span>
                           {pol.fallbacks.map((fb) => (
                             <span
                               key={fb}
                               title={fb}
-                              className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-muted)]"
+                              className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
                             >
                               {shortModelName(fb)}
                             </span>
@@ -334,7 +255,7 @@ export function PolicyDrawer({
                             onClick={() =>
                               setExpandedFallbacks((prev) => ({ ...prev, [pol.role]: !prev[pol.role] }))
                             }
-                            className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[var(--cr-text)] transition cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
                           >
                             {fbOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                             <span>Fallbacks ({fbCount})</span>
@@ -345,9 +266,9 @@ export function PolicyDrawer({
                                 <span
                                   key={fb}
                                   title={fb}
-                                  className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-muted)]"
+                                  className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
                                 >
-                                  <span className="text-[var(--cr-muted)]/60">{idx + 1}.</span>
+                                  <span className="text-[var(--ink-muted)]">{idx + 1}.</span>
                                   <span>{shortModelName(fb)}</span>
                                 </span>
                               ))}
@@ -362,42 +283,9 @@ export function PolicyDrawer({
             })}
           </div>
 
-          {vapid && (
-            <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-medium">
-                  <Bell className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
-                  <span>Push Notifications</span>
-                </div>
-                {vapid.subscriptions > 0 && (
-                  <span className="font-mono text-[10px] text-[var(--cr-muted)]">
-                    {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-[var(--cr-muted)]">
-                Get notified on this device when a build needs your decision.
-              </p>
-              <div className="flex items-center gap-2 pt-0.5">
-                <Button
-                  variant={pushSubscribed ? "secondary" : "primary"}
-                  disabled={pushBusy}
-                  onClick={() => void handleTogglePush()}
-                >
-                  {pushSubscribed ? "Disable Push" : "Enable Push"}
-                </Button>
-                {vapid.subscriptions > 0 && (
-                  <Button variant="secondary" disabled={pushBusy} onClick={() => void handleTestPush()}>
-                    Test Push
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2.5 text-xs">
+          <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">Spare-Quota Harvesting</span>
+              <span className="font-medium text-[var(--ink-primary)]">Spare-Quota Harvesting</span>
               <Switch
                 checked={harvestEnabled}
                 disabled={harvestBusy}
@@ -405,10 +293,10 @@ export function PolicyDrawer({
                 label={harvestEnabled ? "enabled" : "off"}
               />
             </div>
-            <p className="text-[11px] text-[var(--cr-muted)] leading-relaxed">
+            <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">
               Use expiring subscription quota near reset for background memory compaction without touching chat headroom.
             </p>
-            <Button variant="secondary" size="sm" disabled={harvestBusy} onClick={() => void handleRunHarvestCheck()}>
+            <Button variant="secondary" size="sm" loading={harvestBusy} onClick={() => void handleRunHarvestCheck()}>
               Run Harvest Check
             </Button>
           </div>
@@ -417,21 +305,21 @@ export function PolicyDrawer({
         <div className="space-y-4">
           {scoreboard && (
             <div className="grid grid-cols-3 gap-3 text-xs">
-              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
-                <div className="text-[11px] text-[var(--cr-muted)]">Actual Spend</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+              <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
+                <div className="text-[11px] text-[var(--ink-secondary)]">Actual Spend</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.actual_spend_usd.toFixed(4)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
-                <div className="text-[11px] text-[var(--cr-muted)]">List Value</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+              <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
+                <div className="text-[11px] text-[var(--ink-secondary)]">List Value</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.list_value_usd.toFixed(4)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
-                <div className="text-[11px] text-[var(--cr-muted)]">Sub Savings</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+              <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
+                <div className="text-[11px] text-[var(--ink-secondary)]">Sub Savings</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.savings_usd.toFixed(4)}
                 </div>
               </div>
@@ -439,11 +327,11 @@ export function PolicyDrawer({
           )}
 
           {!scoreboard || scoreboard.rows.length === 0 ? (
-            <p className="text-xs text-[var(--cr-muted)] font-mono">No runs or turns recorded yet.</p>
+            <p className="text-xs text-[var(--ink-secondary)] font-mono">No runs or turns recorded yet.</p>
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-[var(--cr-border)]">
+            <div className="overflow-x-auto border border-[var(--hairline)]">
               <table className="w-full text-left text-[11px] font-mono">
-                <thead className="bg-[var(--cr-bg)] text-[var(--cr-muted)] border-b border-[var(--cr-border)]">
+                <thead className="bg-[var(--stone-0)] text-[var(--ink-secondary)] border-b border-[var(--hairline)]">
                   <tr>
                     <th className="px-3 py-2.5 font-medium">Role</th>
                     <th className="px-3 py-2.5 font-medium">Model</th>
@@ -456,11 +344,11 @@ export function PolicyDrawer({
                     <th className="px-3 py-2.5 font-medium text-right">Spend</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--cr-border)]">
+                <tbody className="divide-y divide-[var(--hairline)]">
                   {scoreboard.rows.map((r) => (
-                    <tr key={`${r.role}:${r.model}`} className="hover:bg-[var(--cr-elevated)]/50 transition-colors">
-                      <td className="px-3 py-2.5 text-[#0891b2] dark:text-[#22d3ee]">{r.role}</td>
-                      <td className="px-3 py-2.5 max-w-40 truncate text-[var(--cr-text)]" title={r.model}>
+                    <tr key={`${r.role}:${r.model}`} className="hover:bg-[var(--stone-2)]/50 transition-colors">
+                      <td className="px-3 py-2.5 text-[var(--oculus)]">{r.role}</td>
+                      <td className="px-3 py-2.5 max-w-40 truncate text-[var(--ink-primary)]" title={r.model}>
                         {shortModelName(r.model)}
                       </td>
                       <td className="px-2.5 py-2.5 text-right">{r.runs}</td>

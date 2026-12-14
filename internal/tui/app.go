@@ -338,7 +338,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.cancelGhostRequest()
-		ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
 		m.ghostCancel = cancel
 		return m, m.cmdFetchGhost(ctx, msg.seq, m.project, msg.prefix)
 

@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	suggestTimeout        = 1500 * time.Millisecond
-	suggestMaxTokens      = 24
+	suggestTimeout        = 2500 * time.Millisecond
+	suggestMaxTokens      = 12
 	suggestTemperature    = 0.1
 	suggestMaxChars       = 120
 	suggestMaxPrefixChars = 2000
