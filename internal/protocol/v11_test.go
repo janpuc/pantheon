@@ -105,4 +105,13 @@ func TestV11PreviewWakeAndHarvestEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":true`) {
 		t.Fatalf("PUT harvest status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 4. Simple Stream Undo last turn endpoint.
+	_ = store.AppendEvent(ctx, &brain.Event{SessionID: "default", ProjectID: "web-demo", Kind: brain.EventUserMsg, Payload: json.RawMessage(`{"text":"hi"}`)})
+	_ = store.AppendEvent(ctx, &brain.Event{SessionID: "default", ProjectID: "web-demo", Kind: brain.EventAssistantMsg, Payload: json.RawMessage(`{"text":"hello"}`)})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/undo", bytes.NewBufferString(`{"session_id":"default","project_id":"web-demo"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"removed":2`) {
+		t.Fatalf("POST stream/undo status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }

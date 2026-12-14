@@ -286,6 +286,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
 	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
+	api.HandleFunc("POST /api/v1/stream/undo", s.handleUndoLastTurn)
 	api.HandleFunc("POST /api/v1/stream/compare", s.handleCompareModels)
 	api.HandleFunc("POST /api/v1/compare/vote", s.handleCompareVote)
 	api.HandleFunc("GET /api/v1/agui/stream", s.handleAGUIStream)
@@ -993,6 +994,19 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		})
 		if req.ProjectID != "" {
 			_ = s.Brain.Store.TouchProject(ctx, req.ProjectID)
+		}
+		// Invisible background context hygiene: when active Stream prompt size exceeds ~65% of budget,
+		// silently distill older turns into durable Brain claims and refresh the <12k CompiledContext packet.
+		streamChars := len(packet) + len(res.Text) + len(req.Message)
+		for _, h := range history {
+			streamChars += len(h.Content)
+		}
+		if res.InputTokens > 16000 || streamChars > 20000 {
+			go func() {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_, _ = s.Brain.AutoCompact(bgCtx, 4)
+			}()
 		}
 	}
 	return res, nil

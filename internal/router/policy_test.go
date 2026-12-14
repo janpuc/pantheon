@@ -120,8 +120,8 @@ func TestFiveRolePoliciesAndFailover(t *testing.T) {
 		t.Fatalf("expected 'project policy' reason, got %q", projCode.Reason)
 	}
 
-	// 8. Role-bound effort hints: fast=low, chat/code=medium, deep/review=high.
-	if chatDec.Effort != "medium" || codeDec.Effort != "medium" || fastDec.Effort != "low" || deepDec.Effort != "high" || revDec.Effort != "high" {
+	// 8. Role-bound effort hints: fast=low, chat/code/review=high, deep=max.
+	if chatDec.Effort != "high" || codeDec.Effort != "high" || fastDec.Effort != "low" || deepDec.Effort != "max" || revDec.Effort != "high" {
 		t.Fatalf("unexpected efforts: chat=%s code=%s fast=%s deep=%s review=%s", chatDec.Effort, codeDec.Effort, fastDec.Effort, deepDec.Effort, revDec.Effort)
 	}
 

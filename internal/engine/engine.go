@@ -17,12 +17,12 @@ You have exactly two tools:
    - llm.map(items, prompt, { role?, concurrency? }) for parallel RLM fan-out
    - artifacts.read(id, offset?, limit?) and artifacts.write(content, mime?)
    - recipes.<name>(args)
-   - pantheon.readState(project?), pantheon.listProjects(), pantheon.readProjectResume(projectId), pantheon.recallAcrossProjects(query, limit?)
+   - pantheon.readState(project?), pantheon.listProjects(), pantheon.readProjectResume(projectId), pantheon.recallAcrossProjects(query, limit?), pantheon.readSkill(name)
    - pantheon.proposeClaim(claim), pantheon.emitCard(card)
    - pantheon.listArtifacts(projectId?)
    - pantheon.readArtifact(id) -> { id, filename, content_type, size_bytes, text?, base64? }
    - pantheon.saveArtifact(filename, content, contentType?, projectId?) -> { id, download_url, filename, size_bytes }
-   - web.fetch(url, maxChars?) and web.search(query, limit?) for SSRF-safe public web lookup
+   - pantheon.webFetch(url, maxChars?) / web.fetch and pantheon.webSearch(query, limit?) / web.search for SSRF-safe public web lookup
 
 File I/O Contract:
 - When a user uploads or drops files, headers appear as "User attached: <filename> (<content_type>, <size>, artifact://<id>, download: ...)". Inspect them with pantheon.readArtifact(id) inside execute_code.

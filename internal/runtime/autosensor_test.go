@@ -43,6 +43,16 @@ func TestDetectAutoSensors(t *testing.T) {
 			files:    map[string]string{"index.html": "<!doctype html><html><body>Hi</body></html>"},
 			wantName: "web-bundle-check",
 		},
+		{
+			name:     "helm-chart",
+			files:    map[string]string{"Chart.yaml": "apiVersion: v2\nname: demo\n"},
+			wantName: "helm-lint",
+		},
+		{
+			name:     "mise-tasks",
+			files:    map[string]string{"mise.toml": "[tasks.test]\nrun = 'echo ok'\n"},
+			wantName: "mise-test",
+		},
 	}
 
 	for _, tc := range cases {

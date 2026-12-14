@@ -681,6 +681,22 @@ export default function App() {
     setCompareVoted(winner);
   };
 
+  const handleUndoLastTurn = async (retryAfter = false) => {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text || "";
+    try {
+      await apiFetch("/api/v1/stream/undo", {
+        method: "POST",
+        body: JSON.stringify({ session_id: "default", project_id: mountedProject }),
+      });
+      await refreshAll();
+      if (retryAfter && lastUser) {
+        setComposer(lastUser);
+      }
+    } catch (err) {
+      console.error("undo last turn error:", err);
+    }
+  };
+
   const handleAuditCard = async (taskId: string) => {
     setAuditingId(taskId);
     try {
@@ -1427,7 +1443,7 @@ export default function App() {
                   </div>
                 )}
 
-                {messages.map((m) => {
+                {messages.map((m, idx) => {
                   const rlmCalls = countRLMCalls(m.tool_traces);
                   return (
                     <div key={m.id} className="flex flex-col items-stretch">
@@ -1560,6 +1576,22 @@ export default function App() {
                             </span>
                           )}
                           {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
+                          {!sending && idx === messages.length - 1 && (
+                            <span className="ml-auto inline-flex items-center gap-2">
+                              <button
+                                onClick={() => void handleUndoLastTurn(false)}
+                                className="text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                              >
+                                Undo
+                              </button>
+                              <button
+                                onClick={() => void handleUndoLastTurn(true)}
+                                className="text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+                              >
+                                Retry
+                              </button>
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>

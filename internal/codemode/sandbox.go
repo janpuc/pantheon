@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -136,6 +137,9 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("  listProjects(): Array<{ id: string; name: string; stage: string; repo_url?: string; repos?: any[]; resume?: any }>;\n")
 	b.WriteString("  readProjectResume(projectId: string): { current_state: string; last_verified_artifact?: string; next_suggested_action: string } | null;\n")
 	b.WriteString("  recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
+	b.WriteString("  readSkill(name: string): { name: string; content: string } | null;\n")
+	b.WriteString("  webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };\n")
+	b.WriteString("  webSearch(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;\n")
 	b.WriteString("  proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };\n")
 	b.WriteString("  emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };\n")
 	b.WriteString("  listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;\n")
@@ -844,6 +848,44 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().NewString(string(b)), nil
 	})
 
+	// Host bridge: pantheon.readSkill(name) — lazy-loads SKILL.md from project meta or /data/skills/<name>/SKILL.md
+	jsCtx.SetFunc("__pantheon_read_skill", func(this *qjs.This) (*qjs.Value, error) {
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("pantheon.readSkill requires (name)")
+		}
+		name := filepath.Base(strings.TrimSpace(args[0].String()))
+		if name == "" || name == "." || name == "/" {
+			return this.Context().NewString(`null`), nil
+		}
+		var content string
+		if e.Brain != nil && e.Brain.Store != nil {
+			if req.ProjectID != "" {
+				content, _ = e.Brain.Store.GetMeta(ctx, "skill:"+req.ProjectID+":"+name)
+			}
+			if content == "" {
+				content, _ = e.Brain.Store.GetMeta(ctx, "skill:global:"+name)
+			}
+		}
+		if content == "" {
+			skillsRoot := os.Getenv("PANTHEON_SKILLS_DIR")
+			if skillsRoot == "" {
+				skillsRoot = "/data/skills"
+			}
+			if raw, err := os.ReadFile(filepath.Join(skillsRoot, name, "SKILL.md")); err == nil {
+				content = string(raw)
+			}
+		}
+		if strings.TrimSpace(content) == "" {
+			return this.Context().NewString(`null`), nil
+		}
+		b, _ := json.Marshal(map[string]string{
+			"name":    name,
+			"content": router.RedactSecrets(content),
+		})
+		return this.Context().NewString(string(b)), nil
+	})
+
 	// Host bridge: web.fetch(url, maxChars)
 	jsCtx.SetFunc("__pantheon_web_fetch", func(this *qjs.This) (*qjs.Value, error) {
 		wc := e.Web
@@ -953,6 +995,9 @@ globalThis.pantheon = {
   listProjects: function() { return JSON.parse(__pantheon_list_projects()); },
   readProjectResume: function(projectId) { return JSON.parse(__pantheon_read_project_resume(projectId || "")); },
   recallAcrossProjects: function(query, limit) { return JSON.parse(__pantheon_recall_across_projects(String(query || ""), limit || 10)); },
+  readSkill: function(name) { return JSON.parse(__pantheon_read_skill(String(name || ""))); },
+  webFetch: function(url, maxChars) { return JSON.parse(__pantheon_web_fetch(String(url), maxChars || 12000)); },
+  webSearch: function(query, limit) { return JSON.parse(__pantheon_web_search(String(query), limit || 5)); },
   proposeClaim: function(claim) { return __pantheon_propose_claim(claim); },
   emitCard: function(card) { return __pantheon_emit_card(card); },
   listArtifacts: function(projectId) { return JSON.parse(__pantheon_list_artifacts(projectId || "")); },

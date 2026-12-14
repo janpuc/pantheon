@@ -28,6 +28,8 @@ var defaultSecretRules = []secretRule{
 	{name: "aws-access-key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
 	{name: "google-api-key", re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)},
 	{name: "slack-token", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{16,}\b`)},
+	{name: "onepassword-service-token", re: regexp.MustCompile(`\bops_eyJ[A-Za-z0-9_\-]{30,}\b`)},
+	{name: "onepassword-secret-key", re: regexp.MustCompile(`\bA3-[A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b`)},
 	{name: "generic-bearer-literal", re: regexp.MustCompile(`(?i)\b(?:api_key|api_secret|access_token|secret_key|password)\s*[:=]\s*["'][A-Za-z0-9_\-\/+]{20,}["']`)},
 }
 

@@ -76,6 +76,10 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		}
 	}
 
+	if eff := strings.ToLower(strings.TrimSpace(req.Effort)); eff == "low" || eff == "medium" || eff == "high" || eff == "max" {
+		args = append(args, "--thinking", eff)
+	}
+
 	var agentDir string
 	if req.MCPServerURL != "" {
 		dir, err := os.MkdirTemp("", "pantheon-pi-agent-*")

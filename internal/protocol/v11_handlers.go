@@ -75,3 +75,22 @@ func (s *Server) handleStartRace(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, outcome)
 }
+
+func (s *Server) handleUndoLastTurn(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"session_id"`
+		ProjectID string `json:"project_id"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	removed, err := s.Brain.Store.DeleteLastStreamTurn(r.Context(), req.SessionID, req.ProjectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"undone":  removed > 0,
+		"removed": removed,
+	})
+}

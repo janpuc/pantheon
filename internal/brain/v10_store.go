@@ -352,3 +352,51 @@ func (s *Store) ListScopesWithUncompiledEvents(ctx context.Context, threshold in
 	}
 	return scopes, rows.Err()
 }
+
+// DeleteLastStreamTurn removes the latest user+assistant exchange in a Stream session/project scope for clean Undo/Retry.
+func (s *Store) DeleteLastStreamTurn(ctx context.Context, sessionID, projectID string) (int, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		sessionID = "default"
+	}
+	rows, err := s.query(ctx, `
+		SELECT id, kind FROM events
+		WHERE session_id = ? AND project_id = ? AND kind IN (?, ?)
+		ORDER BY id DESC LIMIT 2
+	`, sessionID, projectID, string(EventUserMsg), string(EventAssistantMsg))
+	if err != nil {
+		return 0, err
+	}
+	type pair struct {
+		id   string
+		kind EventKind
+	}
+	var recent []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.id, &p.kind); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		recent = append(recent, p)
+	}
+	_ = rows.Close()
+	if len(recent) == 0 {
+		return 0, nil
+	}
+	var toDelete []string
+	if recent[0].kind == EventAssistantMsg {
+		toDelete = append(toDelete, recent[0].id)
+		if len(recent) > 1 && recent[1].kind == EventUserMsg {
+			toDelete = append(toDelete, recent[1].id)
+		}
+	} else {
+		toDelete = append(toDelete, recent[0].id)
+	}
+	removed := 0
+	for _, id := range toDelete {
+		if _, err := s.exec(ctx, `DELETE FROM events WHERE id = ?`, id); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}

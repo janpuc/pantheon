@@ -79,16 +79,21 @@ func TestCrossProjectAndWebCodeModeHelpers(t *testing.T) {
 	_ = b.Retain(ctx, &brain.Claim{Scope: "project:alpha", Layer: brain.LayerDecision, Statement: "Alpha uses PostgreSQL 17", Confidence: 0.9})
 	_ = b.Retain(ctx, &brain.Claim{Scope: "project:beta", Layer: brain.LayerDecision, Statement: "Beta connects to Alpha PostgreSQL service", Confidence: 0.9})
 
+	_ = store.SetMeta(ctx, "skill:alpha:deploy", "Always run helm lint before pushing.")
+
 	eng := NewEngine(b, nil, nil)
 	execRes, err := eng.ExecuteCode(ctx, ExecRequest{
+		ProjectID: "alpha",
 		Code: `
 			const projs = pantheon.listProjects();
 			const resume = pantheon.readProjectResume("alpha");
 			const hits = pantheon.recallAcrossProjects("PostgreSQL", 5);
+			const sk = pantheon.readSkill("deploy");
 			return {
 				projectCount: projs.length,
 				alphaState: resume.current_state,
-				claimCount: hits.length
+				claimCount: hits.length,
+				skillBody: sk ? sk.content : ""
 			};
 		`,
 	})
@@ -99,7 +104,7 @@ func TestCrossProjectAndWebCodeModeHelpers(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected object result, got %#v", execRes.Result)
 	}
-	if m["projectCount"] != float64(2) || m["alphaState"] != "Alpha API verified" || m["claimCount"].(float64) < 2 {
+	if m["projectCount"] != float64(2) || m["alphaState"] != "Alpha API verified" || m["claimCount"].(float64) < 2 || m["skillBody"] != "Always run helm lint before pushing." {
 		t.Fatalf("unexpected cross-project result: %#v", m)
 	}
 }

@@ -88,6 +88,9 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 			args = append(args, "--model", bareModel)
 		}
 	}
+	if eff := strings.ToLower(strings.TrimSpace(req.Effort)); eff == "low" || eff == "medium" || eff == "high" || eff == "max" {
+		args = append(args, "--effort", eff)
+	}
 	args = append(args, c.Args...)
 
 	cmd := exec.CommandContext(ctx, c.Binary, args...)

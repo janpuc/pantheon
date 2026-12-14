@@ -617,10 +617,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
 			}
 			outRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second})
-			synced := harness.ExtractWorkspaceInstructions(sctx, m.Runtime, handle)
+			wc := harness.ExtractWorkspaceContext(sctx, m.Runtime, handle)
+			harness.SyncToBrain(sctx, m.Brain, in.ProjectID, wc)
 			combined := strings.TrimSpace(outRes.Stdout)
-			if synced != "" {
-				combined = strings.TrimSpace(combined + "\n\nRepository instructions (AGENTS.md / SKILL.md auto-synced):\n" + synced)
+			if wc.Rules != "" {
+				combined = strings.TrimSpace(combined + "\n\nRepository instructions (AGENTS.md / CLAUDE.md auto-synced):\n" + wc.Rules)
+			}
+			if idx := wc.SkillIndex(); idx != "" {
+				combined = strings.TrimSpace(combined + "\n\n" + idx)
 			}
 			m.finishVisibleStep(sctx, st, true, "Cloned repo, synced workspace rules, and extracted outline", nil, outRes.Stdout, outRes.Stderr, 0)
 			return []byte(combined), nil

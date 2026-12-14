@@ -18,7 +18,8 @@ import (
 // WebClient provides SSRF-hardened web.fetch and web.search helpers inside QuickJS Code Mode.
 type WebClient struct {
 	HTTPClient       *http.Client
-	SearchURL        string // Optional JSON/HTML search endpoint (e.g. SearXNG); defaults to DuckDuckGo HTML
+	SearchURL        string // Optional JSON search endpoint (e.g. SearXNG)
+	BraveAPIKey      string // Optional Brave Search API key (PANTHEON_BRAVE_API_KEY)
 	AllowPrivateForT bool   // Strictly for local unit tests against httptest.Server
 }
 
@@ -44,7 +45,10 @@ func NewWebClient(searchURL string) *WebClient {
 	if strings.TrimSpace(searchURL) == "" {
 		searchURL = strings.TrimSpace(os.Getenv("PANTHEON_SEARCH_URL"))
 	}
-	w := &WebClient{SearchURL: searchURL}
+	w := &WebClient{
+		SearchURL:   searchURL,
+		BraveAPIKey: strings.TrimSpace(os.Getenv("PANTHEON_BRAVE_API_KEY")),
+	}
 	w.HTTPClient = w.buildClient()
 	return w
 }
@@ -257,6 +261,49 @@ func (w *WebClient) Search(ctx context.Context, query string, limit int) ([]WebS
 				continue
 			}
 			hits = append(hits, WebSearchHit{Title: r.Title, URL: r.URL, Snippet: r.Content})
+			if len(hits) >= limit {
+				break
+			}
+		}
+		return hits, nil
+	}
+
+	if strings.TrimSpace(w.BraveAPIKey) != "" {
+		u := fmt.Sprintf("https://api.search.brave.com/res/v1/web/search?q=%s&count=%d", url.QueryEscape(query), limit)
+		if !w.AllowPrivateForT {
+			if err := validatePublicURL(ctx, u); err != nil {
+				return nil, err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-Subscription-Token", w.BraveAPIKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var parsed struct {
+			Web struct {
+				Results []struct {
+					Title       string `json:"title"`
+					URL         string `json:"url"`
+					Description string `json:"description"`
+				} `json:"results"`
+			} `json:"web"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&parsed); err != nil {
+			return nil, fmt.Errorf("decode brave search JSON: %w", err)
+		}
+		hits := make([]WebSearchHit, 0, min(limit, len(parsed.Web.Results)))
+		for _, r := range parsed.Web.Results {
+			if r.URL == "" {
+				continue
+			}
+			hits = append(hits, WebSearchHit{Title: r.Title, URL: r.URL, Snippet: r.Description})
 			if len(hits) >= limit {
 				break
 			}

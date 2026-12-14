@@ -89,6 +89,26 @@ func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSp
 		})
 	}
 
+	// 4b. Helm chart
+	if has("Chart.yaml") {
+		sensors = append(sensors, brain.SensorSpec{
+			Name:    "helm-lint",
+			Command: []string{"helm", "lint", "."},
+			Workdir: workDir,
+			Timeout: 60,
+		})
+	}
+
+	// 4c. mise.toml declarative tasks (if test task declared)
+	if miseRaw, ok := findFile(files, "mise.toml"); ok && (strings.Contains(miseRaw, "[tasks.test]") || strings.Contains(miseRaw, "test =")) {
+		sensors = append(sensors, brain.SensorSpec{
+			Name:    "mise-test",
+			Command: []string{"mise", "run", "test"},
+			Workdir: workDir,
+			Timeout: 120,
+		})
+	}
+
 	// 5. Makefile with test target (only if no language sensor matched yet)
 	if len(sensors) == 0 {
 		if mk, ok := findFile(files, "Makefile"); ok && strings.Contains(mk, "\ntest:") || strings.HasPrefix(mk, "test:") {
@@ -127,12 +147,12 @@ func DetectWorkspaceAutoSensors(ctx context.Context, rt WorkerRuntime, h Sandbox
 		merged[k] = v
 	}
 	if rt != nil {
-		probeCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Makefile index.html; do if [ -f "$f" ]; then echo "FILE:$f"; fi; done`}
+		probeCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Chart.yaml mise.toml Makefile index.html; do if [ -f "$f" ]; then echo "FILE:$f"; fi; done`}
 		if res, err := rt.Exec(ctx, h, probeCmd, ExecOpts{WorkDir: h.WorkDir, Timeout: 10 * time.Second}); err == nil {
 			for _, line := range strings.Split(res.Stdout, "\n") {
 				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE:"); ok && name != "" {
 					if _, exists := merged[name]; !exists {
-						if name == "package.json" || name == "Makefile" {
+						if name == "package.json" || name == "Makefile" || name == "mise.toml" {
 							if contentRes, cerr := rt.Exec(ctx, h, []string{"head", "-c", "8192", name}, ExecOpts{WorkDir: h.WorkDir, Timeout: 5 * time.Second}); cerr == nil {
 								merged[name] = contentRes.Stdout
 								continue

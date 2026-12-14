@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -60,16 +61,24 @@ type PolicyView struct {
 	Description  string   `json:"description"`
 }
 
-// EffortForRole returns the role-bound reasoning effort level:
-// fast -> low, chat/code -> medium, deep/review -> high.
+// EffortForRole returns the role-bound reasoning effort level (zero manual /effort UI knob):
+// chat=high, code=high, fast=low, deep=max, review=high.
+// Power users may optionally override per role via PANTHEON_EFFORT_<ROLE>.
 func EffortForRole(r Role) string {
-	switch NormalizeRole(r) {
+	norm := NormalizeRole(r)
+	if envVal := strings.ToLower(strings.TrimSpace(os.Getenv("PANTHEON_EFFORT_" + strings.ToUpper(string(norm))))); envVal != "" {
+		switch envVal {
+		case "low", "medium", "high", "max":
+			return envVal
+		}
+	}
+	switch norm {
 	case RoleFast:
 		return "low"
-	case RoleDeep, RoleReview:
-		return "high"
+	case RoleDeep:
+		return "max"
 	default:
-		return "medium"
+		return "high"
 	}
 }
 
