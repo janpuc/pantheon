@@ -276,7 +276,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Internal pantheon-codemode StreamableHTTP MCP server (mounted at both /mcp and /mcp/codemode).
 	// Mouth-only local bridge lookup: only interactive turns with an active local_session receive local.* tools.
-	rawMCPHandler := mcpserver.HTTPHandler(s.CodeMode)
+	rawMCPHandler := mcpserver.HTTPHandler(s.CodeMode, s.Version)
 	mcpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if sid := strings.TrimSpace(r.URL.Query().Get("local_session")); sid != "" {
 			if br := s.localBridges().Get(sid); br != nil {
@@ -287,6 +287,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
 	mux.Handle("/mcp/codemode", s.Auth.Middleware(mcpHandler))
+
+	// External Workspace StreamableHTTP MCP server (/mcp/workspace) with typed workspace tools + Code Mode.
+	workspaceMCPHandler := mcpserver.WorkspaceHTTPHandler(s.CodeMode, &protocolWorkspaceBackend{srv: s}, s.Version)
+	mux.Handle("/mcp/workspace", s.Auth.Middleware(workspaceMCPHandler))
 
 	// Live sandboxed web artifact previews at /preview/{runID}/...
 	previewMux := http.NewServeMux()
@@ -511,6 +515,9 @@ func (s *Server) Handler() http.Handler {
 		{Name: "project_id", Type: "string", Description: "Project slug"},
 		{Name: "scope", Type: "string", Description: "Optional scope"},
 	}}, s.handleReflectBrain)
+	reg(api, apiRouteSpec{OperationID: "brain.reindex", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/reindex", Summary: "Re-embed all active Brain claims using the configured embedding model", Body: []apiParamSpec{
+		{Name: "scope", Type: "string", Description: "Optional scope filter (global or project:<id>)"},
+	}}, s.handleReindexBrain)
 	reg(api, apiRouteSpec{OperationID: "brain.compact", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/compact", Summary: "Compact older stream history into memory claims", Body: []apiParamSpec{
 		{Name: "project_id", Type: "string", Description: "Project slug"},
 		{Name: "session_id", Type: "string", Description: "Session ID"},
@@ -1917,6 +1924,19 @@ func (s *Server) handleReflectBrain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cc)
+}
+
+func (s *Server) handleReindexBrain(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope string `json:"scope"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	res, err := s.Brain.Reindex(r.Context(), req.Scope)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleDecayCheck(w http.ResponseWriter, r *http.Request) {

@@ -15,6 +15,9 @@ spec:
     metadata:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       labels:
         {{- include "pantheon.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: server
@@ -103,6 +106,25 @@ spec:
             - name: PANTHEON_EMBED_MODEL
               value: {{ .Values.brain.embedModel | quote }}
             {{- end }}
+            {{- if and .Values.brain.embedApiKeySecretRef .Values.brain.embedApiKeySecretRef.name }}
+            - name: PANTHEON_EMBED_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.brain.embedApiKeySecretRef.name }}
+                  key: {{ .Values.brain.embedApiKeySecretRef.key }}
+            {{- end }}
+            {{- if .Values.brain.embedQueryPrefix }}
+            - name: PANTHEON_EMBED_QUERY_PREFIX
+              value: {{ .Values.brain.embedQueryPrefix | quote }}
+            {{- end }}
+            {{- if .Values.brain.embedDocumentPrefix }}
+            - name: PANTHEON_EMBED_DOCUMENT_PREFIX
+              value: {{ .Values.brain.embedDocumentPrefix | quote }}
+            {{- end }}
+            {{- if .Values.brain.embedDimensions }}
+            - name: PANTHEON_EMBED_DIMENSIONS
+              value: {{ .Values.brain.embedDimensions | quote }}
+            {{- end }}
             {{- if .Values.brain.rerankUrl }}
             - name: PANTHEON_RERANK_URL
               value: {{ .Values.brain.rerankUrl | quote }}
@@ -110,6 +132,22 @@ spec:
             {{- if .Values.brain.rerankModel }}
             - name: PANTHEON_RERANK_MODEL
               value: {{ .Values.brain.rerankModel | quote }}
+            {{- end }}
+            {{- if and .Values.brain.rerankApiKeySecretRef .Values.brain.rerankApiKeySecretRef.name }}
+            - name: PANTHEON_RERANK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.brain.rerankApiKeySecretRef.name }}
+                  key: {{ .Values.brain.rerankApiKeySecretRef.key }}
+            {{- end }}
+            {{- range $name, $prov := .Values.providers }}
+            {{- if and $prov.apiKeySecretRef $prov.apiKeySecretRef.name }}
+            - name: {{ default (printf "PANTHEON_PROVIDER_%s_API_KEY" (upper (replace "-" "_" $name))) $prov.apiKeyEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $prov.apiKeySecretRef.name }}
+                  key: {{ $prov.apiKeySecretRef.key }}
+            {{- end }}
             {{- end }}
             {{- if .Values.restate.enabled }}
             - name: PANTHEON_RESTATE_INGRESS_URL
@@ -150,6 +188,18 @@ spec:
             {{- if .Values.notifications.webPush.subject }}
             - name: PANTHEON_VAPID_SUBJECT
               value: {{ .Values.notifications.webPush.subject | quote }}
+            {{- end }}
+            {{- if and .Values.git .Values.git.provider }}
+            - name: PANTHEON_GIT_PROVIDER
+              value: {{ .Values.git.provider | quote }}
+            {{- end }}
+            {{- if and .Values.git .Values.git.host }}
+            - name: PANTHEON_GIT_HOST
+              value: {{ .Values.git.host | quote }}
+            {{- end }}
+            {{- if and .Values.git .Values.git.apiBase }}
+            - name: PANTHEON_GIT_API_BASE
+              value: {{ .Values.git.apiBase | quote }}
             {{- end }}
             {{- if and .Values.git .Values.git.tokenSecretRef.name }}
             - name: PANTHEON_GITHUB_TOKEN
@@ -269,6 +319,21 @@ spec:
               mountPath: /run/secrets/openshell-tls
               readOnly: true
             {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumes:
         - name: config
           configMap:
@@ -286,4 +351,7 @@ spec:
         - name: openshell-tls
           secret:
             secretName: {{ .Values.worker.openshell.tlsSecretName }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}

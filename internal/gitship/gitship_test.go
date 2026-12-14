@@ -122,3 +122,60 @@ func TestShipBlocksSecretsAndOpensPR(t *testing.T) {
 		t.Fatalf("expected 7 GitHub API calls, got %d: %v", len(steps), steps)
 	}
 }
+
+func TestForgejoGiteaAndCustomHostShipping(t *testing.T) {
+	// 1. ParseRepoURL supports custom enterprise and Forgejo hosts (HTTPS + SSH).
+	owner, repo, host, err := ParseRepoURL("https://git.example.org/acme/service.git", "git.example.org")
+	if err != nil || owner != "acme" || repo != "service" || host != "git.example.org" {
+		t.Fatalf("ParseRepoURL https failed: owner=%q repo=%q host=%q err=%v", owner, repo, host, err)
+	}
+	owner, repo, host, err = ParseRepoURL("git@git.example.org:acme/service.git", "git.example.org")
+	if err != nil || owner != "acme" || repo != "service" || host != "git.example.org" {
+		t.Fatalf("ParseRepoURL ssh failed: owner=%q repo=%q host=%q err=%v", owner, repo, host, err)
+	}
+
+	// 2. Forgejo/Gitea live PR flow uses "Authorization: token ...", creates branch, upserts file, opens PR.
+	var sawAuth string
+	var steps []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		steps = append(steps, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/service/branches":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"pantheon/forgejo-test"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/service/contents/README.md":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/service/contents/README.md":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"commit":{"sha":"forgejo-commit-1"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/service/pulls":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://git.example.org/acme/service/pulls/9"}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	sh := NewShipperWithConfig("forgejo-tok", "forgejo", "git.example.org", ts.URL)
+	res, err := sh.Ship(context.Background(), ShipRequest{
+		RepoURL:    "https://git.example.org/acme/service",
+		BaseBranch: "main",
+		BranchName: "pantheon/forgejo-test",
+		Title:      "Ship on Forgejo",
+		Body:       "Verified.",
+		Files:      map[string]string{"README.md": "# Hello\n"},
+	})
+	if err != nil {
+		t.Fatalf("forgejo ship failed: %v", err)
+	}
+	if sawAuth != "token forgejo-tok" {
+		t.Fatalf("expected Forgejo 'token ...' auth header, got %q", sawAuth)
+	}
+	if res.PRNumber != 9 || res.PRURL != "https://git.example.org/acme/service/pulls/9" || res.CommitSHA != "forgejo-commit-1" {
+		t.Fatalf("unexpected Forgejo ship result: %+v", res)
+	}
+}

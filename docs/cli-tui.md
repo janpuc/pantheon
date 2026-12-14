@@ -188,3 +188,21 @@ Press `Ctrl+/` anywhere (or `?` on Inbox and Projects, or `/keys`) to open the l
 | Approve / Iterate / Park / Audit Inbox Card | `a` / `i` / `p` / `u` | `approve` / `iterate` / `park` / `audit` |
 | Cancel Active Worker Run | `c` | `cancel_run` |
 | Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
+
+### External MCP Provider (`pantheon mcp`)
+
+Connect external editors and agents such as Claude Desktop, Cursor, Pi, Codex, and Antigravity directly to your Pantheon control plane over stdio:
+
+```json
+{
+  "mcpServers": {
+    "pantheon": {
+      "command": "pantheon",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+`pantheon mcp` reads your server URL and bearer token from `~/.config/pantheon/config.toml` (or `PANTHEON_URL` and `PANTHEON_TOKEN`) and bridges JSON-RPC over stdio to `/mcp/workspace` by default. Pass `--endpoint /mcp` to expose only the 2 lean Code Mode tools (`discover_apis` and `execute_code`).
+

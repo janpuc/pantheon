@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +173,119 @@ func TestBrainUsesConfiguredEmbedAndRerankModels(t *testing.T) {
 	}
 	if seenEmbedModel != "custom-embed-v2" || seenRerankModel != "custom-rerank-v2" {
 		t.Fatalf("expected custom embed/rerank models, got embed=%q rerank=%q", seenEmbedModel, seenRerankModel)
+	}
+}
+
+func TestBrainAuthPrefixesOllamaTEIRerankAndReindex(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := OpenStore(ctx, DriverSQLite, filepath.Join(tmp, "brain-v16.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	var seenEmbedAuth, seenRerankAuth string
+	var seenInputs []string
+	var seenDims int
+	var teiFallbackHit bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/embed":
+			seenEmbedAuth = r.Header.Get("Authorization")
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if s, ok := body["input"].(string); ok {
+				seenInputs = append(seenInputs, s)
+			}
+			if d, ok := body["dimensions"].(float64); ok {
+				seenDims = int(d)
+			}
+			// Ollama /api/embed response format: { "embeddings": [[...]] }
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"embeddings": [][]float32{{0.6, 0.8}},
+			})
+		case "/rerank":
+			seenRerankAuth = r.Header.Get("Authorization")
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasDocs := body["documents"]; hasDocs {
+				// Simulate HuggingFace TEI rejecting "documents" with 422 so engine retries with "texts".
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":"missing field texts"}`))
+				return
+			}
+			if _, hasTexts := body["texts"]; hasTexts {
+				teiFallbackHit = true
+				// TEI top-level JSON array response: [{ "index": 1, "score": 0.98 }, { "index": 0, "score": 0.12 }]
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{"index": 1, "score": 0.98},
+					{"index": 0, "score": 0.12},
+				})
+				return
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(store, srv.URL+"/api/embed", srv.URL)
+	eng.EmbedModel = "nomic-embed-text"
+	eng.EmbedAPIKey = "embed-secret"
+	eng.EmbedDimensions = 256
+	eng.RerankModel = "bge-reranker-v2"
+	eng.RerankAPIKey = "rerank-secret"
+
+	if err := eng.Retain(ctx, &Claim{Scope: "global", Layer: LayerWorldFact, Statement: "Flux reconciles Kubernetes manifests."}); err != nil {
+		t.Fatalf("Retain 1: %v", err)
+	}
+	if err := eng.Retain(ctx, &Claim{Scope: "global", Layer: LayerWorldFact, Statement: "Restate handles durable workflow timers."}); err != nil {
+		t.Fatalf("Retain 2: %v", err)
+	}
+	recalled, err := eng.Recall(ctx, "global", "workflow timers", 5)
+	if err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if seenEmbedAuth != "Bearer embed-secret" || seenRerankAuth != "Bearer rerank-secret" {
+		t.Fatalf("expected Bearer auth headers, got embed=%q rerank=%q", seenEmbedAuth, seenRerankAuth)
+	}
+	if seenDims != 256 {
+		t.Fatalf("expected dimensions=256 sent, got %d", seenDims)
+	}
+	if len(seenInputs) < 3 || !strings.HasPrefix(seenInputs[0], "search_document: ") || !strings.HasPrefix(seenInputs[2], "search_query: ") {
+		t.Fatalf("expected nomic asymmetric prefixes (search_document / search_query), got %+v", seenInputs)
+	}
+	if !teiFallbackHit || len(recalled) < 2 || recalled[0].Score < 0.9 {
+		t.Fatalf("expected TEI array rerank fallback to promote top score, tei=%v recalled=%+v", teiFallbackHit, recalled)
+	}
+
+	// Verify decodeEmbeddingResponse supports all 3 formats (OpenAI, Ollama /api/embed, Ollama /api/embeddings).
+	for _, sample := range []string{
+		`{"data":[{"embedding":[0.1,0.2]}]}`,
+		`{"embeddings":[[0.3,0.4]]}`,
+		`{"embedding":[0.5,0.6]}`,
+	} {
+		vec, derr := decodeEmbeddingResponse([]byte(sample))
+		if derr != nil || len(vec) != 2 {
+			t.Fatalf("decodeEmbeddingResponse(%s) failed: vec=%v err=%v", sample, vec, derr)
+		}
+	}
+
+	// Verify Reindex re-embeds all active claims.
+	eng.EmbedModel = "bge-m3"
+	seenInputs = nil
+	res, err := eng.Reindex(ctx, "global")
+	if err != nil {
+		t.Fatalf("Reindex: %v", err)
+	}
+	if res.Total != 2 || res.Reindexed != 2 || res.Failed != 0 || res.Model != "bge-m3" {
+		t.Fatalf("unexpected ReindexResult: %+v", res)
+	}
+	// bge-m3 must remain raw with zero prefix.
+	if len(seenInputs) != 2 || strings.HasPrefix(seenInputs[0], "search_document:") {
+		t.Fatalf("expected bge-m3 to send raw text without prefix, got %+v", seenInputs)
 	}
 }

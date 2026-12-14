@@ -82,12 +82,9 @@ func PoolForModel(model string) string {
 	}
 }
 
-// QuotaNoteForModel returns optional clarifying metadata for shared-subset tanks.
+// QuotaNoteForModel returns optional clarifying metadata for a model's quota pool.
 func QuotaNoteForModel(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.HasPrefix(m, "sub/google-ai-ultra/") {
-		return "Shared subset of Google AI Ultra quota (lower than agy)"
-	}
+	_ = model
 	return ""
 }
 

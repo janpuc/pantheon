@@ -1283,6 +1283,13 @@ func (s *Store) UpdateClaimStatus(ctx context.Context, id string, status ClaimSt
 	return err
 }
 
+// UpdateClaimEmbedding replaces the persisted vector embedding for an existing claim.
+func (s *Store) UpdateClaimEmbedding(ctx context.Context, id string, vec []float32) error {
+	now := time.Now().UTC()
+	_, err := s.exec(ctx, `UPDATE claims SET embedding = ?, updated_at = ? WHERE id = ?`, encodeVector(vec), now, id)
+	return err
+}
+
 // TankUsage tracks persisted token and USD spend per logical model.
 type TankUsage struct {
 	LogicalModel string    `json:"logical_model"`

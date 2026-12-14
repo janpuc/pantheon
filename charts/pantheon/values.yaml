@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.15.1
+  image: ghcr.io/janpuc/pantheon-worker:v1.16.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -99,6 +99,9 @@ notifications:
       key: user
 
 git:
+  provider: github # github | gitea | forgejo
+  host: ""
+  apiBase: ""
   tokenSecretRef:
     name: ""
     key: token
@@ -122,6 +125,8 @@ gateway:
     name: ""
     key: token
 
+providers: {}
+
 roles:
   chat:
     primary: ""
@@ -140,12 +145,22 @@ roles:
     primary: ""
     fallbacks: []
   microTask: ""
+  microTaskFallback: ""
 
 brain:
   embedUrl: ""
   embedModel: ""
+  embedApiKeySecretRef:
+    name: ""
+    key: token
+  embedQueryPrefix: ""
+  embedDocumentPrefix: ""
+  embedDimensions: 0
   rerankUrl: ""
   rerankModel: ""
+  rerankApiKeySecretRef:
+    name: ""
+    key: token
 
 auth:
   mode: token # none | token | oidc
@@ -160,6 +175,13 @@ auth:
       clientIdKey: OIDC_CLIENT_ID
       clientSecretKey: OIDC_CLIENT_SECRET
 
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  tls: []
+
 httpRoute:
   enabled: false
   annotations: {}
@@ -171,6 +193,13 @@ serviceMonitor:
   interval: 30s
 
 extraEnv: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+extraVolumes: []
+extraVolumeMounts: []
 
 resources:
   requests:

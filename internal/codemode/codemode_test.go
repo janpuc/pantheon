@@ -107,3 +107,78 @@ func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
 		t.Fatalf("expected artifact:// overflow, got %+v", bigRes)
 	}
 }
+
+func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "cm2.db"), filepath.Join(tmp, "art2"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	_ = store.UpsertProject(ctx, &brain.Project{ID: "demo", Name: "Demo", Stage: brain.StageBuilding})
+	bEng := brain.NewEngine(store, "", "")
+	_ = bEng.Retain(ctx, &brain.Claim{Scope: "project:demo", Layer: brain.LayerDecision, Statement: "Use PostgreSQL for state."})
+	_ = store.CreateTask(ctx, &brain.Task{
+		ProjectID: "demo",
+		Kind:      brain.TaskKindHumanGate,
+		Title:     "Approve schema migration",
+		Status:    brain.TaskStatusWaitingHuman,
+		Card:      &brain.InboxCard{Summary: "Review migration"},
+	})
+
+	cm := NewEngine(bEng, &fakeMCP{
+		tools: []MCPToolMeta{
+			{Server: "flux", Name: "list_kustomizations", Description: "List Flux kustomizations"},
+		},
+	}, &fakeLLM{})
+
+	dts, err := cm.DiscoverAPIs(ctx, "flux", nil)
+	if err != nil {
+		t.Fatalf("DiscoverAPIs: %v", err)
+	}
+	for _, want := range []string{
+		"'fast' | 'code' | 'deep' | 'chat'",
+		"recall(query: string, scope?: string, limit?: number)",
+		"startRun(projectId: string, prompt: string, repoUrl?: string)",
+		"getRun(runId: string)",
+		"listInbox()",
+	} {
+		if !strings.Contains(dts, want) {
+			t.Fatalf("expected DiscoverAPIs to declare %q, got:\n%s", want, dts)
+		}
+	}
+
+	res, err := cm.ExecuteCode(ctx, ExecRequest{
+		ProjectID: "demo",
+		Code: `
+			const keys = Object.keys(mcp);
+			const recalled = pantheon.recall("PostgreSQL", "project:demo", 5);
+			const inbox = pantheon.listInbox();
+			const run = pantheon.startRun("demo", "Verify migrations");
+			const fetched = pantheon.getRun(run.id);
+			const q = llm.query("classify", "ok");
+			return { keys, recalledLen: recalled.length, inboxLen: inbox.length, runStatus: fetched.run.status, q };
+		`,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteCode: %v", err)
+	}
+	m := res.Result.(map[string]any)
+	keysRaw := m["keys"].([]any)
+	gotKeys := make([]string, 0, len(keysRaw))
+	for _, k := range keysRaw {
+		gotKeys = append(gotKeys, k.(string))
+	}
+	joined := strings.Join(gotKeys, ",")
+	if !strings.Contains(joined, "call") || !strings.Contains(joined, "flux") || !strings.Contains(joined, "prometheus") {
+		t.Fatalf("expected Object.keys(mcp) to include call, flux, prometheus, got %v", gotKeys)
+	}
+	if int(m["recalledLen"].(float64)) != 1 || int(m["inboxLen"].(float64)) != 1 || m["runStatus"] != "queued" {
+		t.Fatalf("unexpected pantheon helper results: %+v", m)
+	}
+	if !strings.HasPrefix(m["q"].(string), "[fast]") {
+		t.Fatalf("expected default llm.query role 'fast', got %q", m["q"])
+	}
+}

@@ -151,49 +151,73 @@ func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apiAdapter, ok := rawAdapter.(*engine.APIAdapter)
-	if !ok || apiAdapter == nil || apiAdapter.BaseURL == "" {
+	if !ok || apiAdapter == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), suggestTimeout)
-	defer cancel()
+	candidates := []string{strings.TrimSpace(dec.Model)}
+	if fb := strings.TrimSpace(s.Router.RolesConfig().MicroTaskFallback); fb != "" && fb != candidates[0] {
+		candidates = append(candidates, fb)
+	}
 
-	hot := s.collectSuggestContext(ctx, req)
+	hotCtx, hotCancel := context.WithTimeout(r.Context(), suggestTimeout)
+	hot := s.collectSuggestContext(hotCtx, req)
+	hotCancel()
 
-	// Anthropic models do not expose OpenAI /v1/completions; go straight to /v1/chat/completions.
-	if !engine.IsAnthropicModel(dec.Model) {
-		// Primary path: raw POST /v1/completions with an open user turn for exact BPE token continuity.
-		rawPrompt, stops := buildSuggestRawPrompt(dec.Model, hot, sendPrefix)
-		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, dec.Model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
-		if rawErr == nil {
-			suffix := cleanRawSuggestSuffix(rawRes.Text, rawRes.FinishReason, hadTrailingSpace)
+	for _, candidateModel := range candidates {
+		if !apiAdapter.CanRoute(candidateModel) {
+			continue
+		}
+		callCtx, callCancel := context.WithTimeout(r.Context(), suggestTimeout)
+		suffix, callErr := s.runSuggestCandidate(callCtx, apiAdapter, candidateModel, hot, prefix, sendPrefix, hadTrailingSpace)
+		callCancel()
+		if callErr == nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"suffix": suffix,
-				"model":  dec.Model,
+				"model":  candidateModel,
 			})
 			return
 		}
+	}
 
-		// Fallback to /v1/chat/completions ONLY when the gateway does not support /v1/completions (404/405/501).
+	writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
+}
+
+func isLocalSuggestModel(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(lm, "local/") || strings.HasPrefix(lm, "ollama/")
+}
+
+func (s *Server) runSuggestCandidate(
+	ctx context.Context,
+	apiAdapter *engine.APIAdapter,
+	model string,
+	hot suggestHotContext,
+	prefix string,
+	sendPrefix string,
+	hadTrailingSpace bool,
+) (string, error) {
+	// Local models use raw POST /v1/completions with an open user turn for exact BPE token continuity.
+	// Cloud models go straight to /v1/chat/completions to skip a wasted /v1/completions 404 probe.
+	if isLocalSuggestModel(model) {
+		rawPrompt, stops := buildSuggestRawPrompt(model, hot, sendPrefix)
+		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
+		if rawErr == nil {
+			return cleanRawSuggestSuffix(rawRes.Text, rawRes.FinishReason, hadTrailingSpace), nil
+		}
 		if !errors.Is(rawErr, engine.ErrCompletionsUnsupported) {
-			writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
-			return
+			return "", rawErr
 		}
 	}
 
 	sysPrompt := buildSuggestChatSystemPrompt(hot)
 	userPrompt := "Input: " + prefix + "\nOutput:"
-	chatRaw, chatErr := apiAdapter.CompleteSuggest(ctx, dec.Model, sysPrompt, userPrompt, suggestMaxTokens, suggestTemperature)
+	chatRaw, chatErr := apiAdapter.CompleteSuggest(ctx, model, sysPrompt, userPrompt, suggestMaxTokens, suggestTemperature)
 	if chatErr != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
-		return
+		return "", chatErr
 	}
-	suffix := cleanSuggestSuffix(prefix, chatRaw)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"suffix": suffix,
-		"model":  dec.Model,
-	})
+	return cleanSuggestSuffix(prefix, chatRaw), nil
 }
 
 func isChatMLModel(model string) bool {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -16,10 +17,19 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 )
 
-// APIAdapter speaks OpenAI-compatible HTTP (such as agentgateway :8080/v1) with native 2-tool Code Mode loop.
+// ProviderEndpoint configures one direct upstream OpenAI-compatible provider (for example openai, openrouter, anthropic, ollama).
+type ProviderEndpoint struct {
+	BaseURL     string
+	APIKey      string
+	APIKeyEnv   string
+	StripPrefix *bool
+}
+
+// APIAdapter speaks OpenAI-compatible HTTP (via gateway.llmUrl and/or direct providers:) with native 2-tool Code Mode loop.
 type APIAdapter struct {
 	BaseURL    string
 	APIKey     string
+	Providers  map[string]ProviderEndpoint
 	CodeMode   *codemode.Engine
 	HTTPClient *http.Client
 }
@@ -32,6 +42,52 @@ func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
 		CodeMode:   cm,
 		HTTPClient: &http.Client{Timeout: 240 * time.Second},
 	}
+}
+
+func defaultStripProviderPrefix(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "openrouter", "gateway", "litellm", "agentgateway":
+		return false
+	default:
+		return true
+	}
+}
+
+// ResolveEndpoint returns the target base URL, bearer key, and wire model ID for model.
+// Direct providers matching "<provider>/<model>" take precedence over gateway.llmUrl.
+func (a *APIAdapter) ResolveEndpoint(model string) (baseURL, apiKey, wireModel string) {
+	m := strings.TrimSpace(model)
+	if len(a.Providers) > 0 {
+		if prefix, rest, ok := strings.Cut(m, "/"); ok {
+			key := strings.ToLower(strings.TrimSpace(prefix))
+			if prov, found := a.Providers[key]; found && strings.TrimSpace(prov.BaseURL) != "" {
+				base := strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/")
+				tok := strings.TrimSpace(prov.APIKey)
+				if tok == "" && strings.TrimSpace(prov.APIKeyEnv) != "" {
+					tok = strings.TrimSpace(os.Getenv(strings.TrimSpace(prov.APIKeyEnv)))
+				}
+				strip := defaultStripProviderPrefix(key)
+				if prov.StripPrefix != nil {
+					strip = *prov.StripPrefix
+				}
+				outModel := m
+				if strip && strings.TrimSpace(rest) != "" {
+					outModel = strings.TrimSpace(rest)
+				}
+				return base, tok, outModel
+			}
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), strings.TrimSpace(a.APIKey), m
+}
+
+// CanRoute reports whether model can be routed to either a direct provider or gateway.llmUrl.
+func (a *APIAdapter) CanRoute(model string) bool {
+	if a == nil {
+		return false
+	}
+	base, _, _ := a.ResolveEndpoint(model)
+	return base != ""
 }
 
 func (a *APIAdapter) Name() string { return "api" }
@@ -51,8 +107,8 @@ func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userProm
 
 // CompleteWithUsage performs a single chat completion and returns both text and token usage.
 func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt, userPrompt string) (string, CompletionUsage, error) {
-	if a.BaseURL == "" {
-		return "", CompletionUsage{}, fmt.Errorf("LLM gateway base URL is not configured")
+	if !a.CanRoute(model) {
+		return "", CompletionUsage{}, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
 	}
 	msgs := []Message{}
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -99,14 +155,15 @@ func modelOmitsTemperature(model string) bool {
 // CompleteRaw calls POST <BaseURL>/completions for token-continuous inline prompt completion.
 // Returns ErrCompletionsUnsupported on HTTP 404, 405, or 501 so callers can fall back cleanly.
 func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxTokens int, temperature float64, stop []string) (RawCompletionResult, error) {
-	if a.BaseURL == "" {
-		return RawCompletionResult{}, fmt.Errorf("LLM gateway base URL is not configured")
+	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
+	if baseURL == "" {
+		return RawCompletionResult{}, fmt.Errorf("LLM gateway or direct provider base URL is not configured")
 	}
 	if maxTokens <= 0 {
 		maxTokens = 24
 	}
 	payload := map[string]any{
-		"model":      model,
+		"model":      wireModel,
 		"prompt":     prompt,
 		"max_tokens": maxTokens,
 	}
@@ -120,14 +177,14 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 	if err != nil {
 		return RawCompletionResult{}, err
 	}
-	endpoint := a.BaseURL + "/completions"
+	endpoint := baseURL + "/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return RawCompletionResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if a.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := a.HTTPClient.Do(req)
 	if err != nil {
@@ -165,8 +222,9 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 
 // CompleteSuggest performs a low-latency, non-thinking completion call for inline ghost-text autocomplete.
 func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, userPrompt string, maxTokens int, temperature float64) (string, error) {
-	if a.BaseURL == "" {
-		return "", fmt.Errorf("LLM gateway base URL is not configured")
+	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
+	if baseURL == "" {
+		return "", fmt.Errorf("LLM gateway or direct provider base URL is not configured")
 	}
 	if maxTokens <= 0 {
 		maxTokens = 20
@@ -178,7 +236,7 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
 
 	payload := map[string]any{
-		"model":      model,
+		"model":      wireModel,
 		"messages":   msgs,
 		"max_tokens": maxTokens,
 	}
@@ -194,14 +252,14 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	if err != nil {
 		return "", err
 	}
-	endpoint := a.BaseURL + "/chat/completions"
+	endpoint := baseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if a.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := a.HTTPClient.Do(req)
 	if err != nil {
@@ -226,10 +284,10 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	return out.Choices[0].Message.Content, nil
 }
 
-// RunTurn runs the cache-stable 2-tool agent loop against the OpenAI-compatible gateway.
+// RunTurn runs the cache-stable 2-tool agent loop against the OpenAI-compatible gateway or direct provider.
 func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
-	if a.BaseURL == "" {
-		return nil, fmt.Errorf("LLM gateway base URL is not configured")
+	if !a.CanRoute(req.Model) {
+		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", req.Model)
 	}
 	maxSteps := req.MaxSteps
 	if maxSteps <= 0 {
@@ -446,8 +504,12 @@ func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
 }
 
 func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
+	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
+	if baseURL == "" {
+		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
+	}
 	payload := map[string]any{
-		"model":    model,
+		"model":    wireModel,
 		"messages": msgs,
 	}
 	if includeTools {
@@ -458,14 +520,14 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 	if err != nil {
 		return nil, err
 	}
-	endpoint := a.BaseURL + "/chat/completions"
+	endpoint := baseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if a.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := a.HTTPClient.Do(req)
 	if err != nil {
@@ -490,8 +552,12 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 // chatCompletionStream requests an OpenAI SSE stream and emits live text deltas as tokens arrive,
 // falling back transparently to JSON decoding if the upstream returns application/json.
 func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta func(string)) (*chatCompletionResp, bool, error) {
+	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
+	if baseURL == "" {
+		return nil, false, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
+	}
 	payload := map[string]any{
-		"model":          model,
+		"model":          wireModel,
 		"messages":       msgs,
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
@@ -504,15 +570,15 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 	if err != nil {
 		return nil, false, err
 	}
-	endpoint := a.BaseURL + "/chat/completions"
+	endpoint := baseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
-	if a.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	resp, err := a.HTTPClient.Do(req)
 	if err != nil {

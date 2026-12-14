@@ -305,7 +305,7 @@ func printCompletion(args []string) {
 	if len(args) < 1 {
 		fatal(fmt.Errorf("usage: pantheon config completion <bash|zsh|fish>"))
 	}
-	cmds := "in spark push pull api init config doctor"
+	cmds := "in spark push pull api mcp init config doctor"
 	switch strings.ToLower(args[0]) {
 	case "bash":
 		fmt.Printf(`_pantheon_completions() {
@@ -328,6 +328,7 @@ _pantheon() {
     'push:Upload a local file as an artifact'
     'pull:Download an artifact to local disk'
     'api:Call any Pantheon API endpoint (--list to browse)'
+    'mcp:Bridge stdio MCP to remote /mcp/workspace or /mcp'
     'init:Interactive XDG config.toml setup'
     'config:Manage local config, profiles, keybindings, and completions'
     'doctor:Verify local config, server, auth, quotas, and push'

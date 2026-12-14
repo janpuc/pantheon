@@ -35,6 +35,11 @@ type LLMCaller interface {
 	Query(ctx context.Context, role, prompt, text string) (string, error)
 }
 
+// RunStarter dispatches durable worker runs from Code Mode scripts (pantheon.startRun).
+type RunStarter interface {
+	StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error)
+}
+
 // ExecRequest configures one execute_code invocation.
 type ExecRequest struct {
 	Code      string `json:"code"`
@@ -57,6 +62,7 @@ type Engine struct {
 	Brain *brain.Engine
 	MCP   MCPClient
 	LLM   LLMCaller
+	Runs  RunStarter
 	Web   *WebClient
 }
 
@@ -125,8 +131,8 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	var b strings.Builder
 	b.WriteString("// Pantheon Code Mode API declarations\n")
 	b.WriteString("declare const llm: {\n")
-	b.WriteString("  query(prompt: string, text?: string, role?: 'local-instant' | 'bulk' | 'smart'): string;\n")
-	b.WriteString("  map(items: any[], prompt: string, opts?: { role?: 'local-instant' | 'bulk' | 'smart'; concurrency?: number }): string[];\n")
+	b.WriteString("  query(prompt: string, text?: string, role?: 'fast' | 'code' | 'deep' | 'chat'): string;\n")
+	b.WriteString("  map(items: any[], prompt: string, opts?: { role?: 'fast' | 'code' | 'deep' | 'chat'; concurrency?: number }): string[];\n")
 	b.WriteString("};\n")
 	b.WriteString("declare const artifacts: {\n")
 	b.WriteString("  read(id: string, offset?: number, limit?: number): string;\n")
@@ -136,7 +142,11 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("  readState(project?: string): any;\n")
 	b.WriteString("  listProjects(): Array<{ id: string; name: string; stage: string; repo_url?: string; repos?: any[]; resume?: any }>;\n")
 	b.WriteString("  readProjectResume(projectId: string): { current_state: string; last_verified_artifact?: string; next_suggested_action: string } | null;\n")
+	b.WriteString("  recall(query: string, scope?: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
 	b.WriteString("  recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
+	b.WriteString("  startRun(projectId: string, prompt: string, repoUrl?: string): { id: string; project_id: string; status: string; model?: string };\n")
+	b.WriteString("  getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;\n")
+	b.WriteString("  listInbox(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;\n")
 	b.WriteString("  readSkill(name: string): { name: string; content: string } | null;\n")
 	b.WriteString("  webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };\n")
 	b.WriteString("  webSearch(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;\n")
@@ -830,6 +840,130 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().NewString(string(b)), nil
 	})
 
+	// Host bridge: pantheon.recall(query, scope?, limit?)
+	jsCtx.SetFunc("__pantheon_recall", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().NewString(`[]`), nil
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("pantheon.recall requires (query, scope?, limit?)")
+		}
+		query := strings.TrimSpace(args[0].String())
+		scope := ""
+		if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNull() {
+			scope = strings.TrimSpace(args[1].String())
+		} else if req.ProjectID != "" {
+			scope = "project:" + req.ProjectID
+		}
+		limit := 10
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() {
+			if n := int(args[2].Int32()); n > 0 && n <= 50 {
+				limit = n
+			}
+		}
+		claims, err := e.Brain.Recall(ctx, scope, query, limit)
+		if err != nil {
+			return nil, err
+		}
+		if claims == nil {
+			claims = []brain.Claim{}
+		}
+		b, _ := json.Marshal(claims)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.startRun(projectId, prompt, repoUrl?)
+	jsCtx.SetFunc("__pantheon_start_run", func(this *qjs.This) (*qjs.Value, error) {
+		args := this.Args()
+		if len(args) < 2 {
+			return nil, fmt.Errorf("pantheon.startRun requires (projectId, prompt, repoUrl?)")
+		}
+		projectID := strings.TrimSpace(args[0].String())
+		prompt := strings.TrimSpace(args[1].String())
+		repoURL := ""
+		if len(args) >= 3 && !args[2].IsUndefined() && !args[2].IsNull() {
+			repoURL = strings.TrimSpace(args[2].String())
+		}
+		if projectID == "" {
+			projectID = req.ProjectID
+		}
+		if projectID == "" || prompt == "" {
+			return nil, fmt.Errorf("pantheon.startRun requires non-empty projectId and prompt")
+		}
+		if e.Runs != nil {
+			run, err := e.Runs.StartRun(ctx, projectID, prompt, repoURL)
+			if err != nil {
+				return nil, err
+			}
+			b, _ := json.Marshal(run)
+			return this.Context().NewString(string(b)), nil
+		}
+		if e.Brain == nil || e.Brain.Store == nil {
+			return nil, fmt.Errorf("run starter not configured")
+		}
+		run := &brain.Run{
+			ID:        brain.NewID(),
+			ProjectID: projectID,
+			Status:    "queued",
+			StartedAt: time.Now().UTC(),
+		}
+		if err := e.Brain.Store.UpsertRun(ctx, run); err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(run)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.getRun(runId)
+	jsCtx.SetFunc("__pantheon_get_run", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil || e.Brain.Store == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("pantheon.getRun requires (runId)")
+		}
+		runID := strings.TrimSpace(args[0].String())
+		if runID == "" {
+			return this.Context().NewString(`null`), nil
+		}
+		run, err := e.Brain.Store.GetRun(ctx, runID)
+		if err != nil || run == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		steps, _ := e.Brain.Store.ListRunSteps(ctx, runID)
+		steers, _ := e.Brain.Store.ListRunSteers(ctx, runID)
+		if steps == nil {
+			steps = []brain.RunStep{}
+		}
+		if steers == nil {
+			steers = []brain.RunSteer{}
+		}
+		b, _ := json.Marshal(map[string]any{
+			"run":    run,
+			"steps":  steps,
+			"steers": steers,
+		})
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.listInbox()
+	jsCtx.SetFunc("__pantheon_list_inbox", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil || e.Brain.Store == nil {
+			return this.Context().NewString(`[]`), nil
+		}
+		cards, err := e.Brain.Store.ListInboxTasks(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		if cards == nil {
+			cards = []brain.Task{}
+		}
+		b, _ := json.Marshal(cards)
+		return this.Context().NewString(string(b)), nil
+	})
+
 	// Host bridge: pantheon.recallAcrossProjects(query, limit)
 	jsCtx.SetFunc("__pantheon_recall_across_projects", func(this *qjs.This) (*qjs.Value, error) {
 		if e.Brain == nil {
@@ -996,7 +1130,15 @@ globalThis.local = {
 };`
 	}
 
-	// Build JS global ergonomics: console, mcp proxy, llm, artifacts, pantheon, and approved recipes.
+	// Build JS global ergonomics: console, mcp proxy (with real server names on Object.keys(mcp)), llm, artifacts, pantheon, and approved recipes.
+	var mcpServersJSON = "[]"
+	if e.MCP != nil {
+		if srvs := e.MCP.Servers(); len(srvs) > 0 {
+			if b, err := json.Marshal(srvs); err == nil {
+				mcpServersJSON = string(b)
+			}
+		}
+	}
 	var recipeSetup strings.Builder
 	if e.Brain != nil {
 		if recipes, err := e.Brain.Store.ListRecipes(ctx, true); err == nil {
@@ -1013,31 +1155,42 @@ globalThis.console = {
   warn: function(...args) { __pantheon_log("[warn]", ...args); },
   error: function(...args) { __pantheon_log("[error]", ...args); }
 };
-globalThis.mcp = new Proxy({
+const __makeMCPServerProxy = function(serverName) {
+  return new Proxy({}, {
+    get: function(_, toolProp) {
+      if (typeof toolProp !== "string") return undefined;
+      return function(args) {
+        return __pantheon_mcp_call(serverName, toolProp, args || {});
+      };
+    }
+  });
+};
+const __mcpTarget = {
   call: function(server, tool, args) {
     return __pantheon_mcp_call(server, tool, args || {});
   }
-}, {
+};
+const __mcpServers = %s;
+for (let i = 0; i < __mcpServers.length; i++) {
+  const srv = __mcpServers[i];
+  if (srv && !(srv in __mcpTarget)) {
+    __mcpTarget[srv] = __makeMCPServerProxy(srv);
+  }
+}
+globalThis.mcp = new Proxy(__mcpTarget, {
   get: function(target, serverProp) {
     if (serverProp in target) return target[serverProp];
     if (typeof serverProp !== "string") return undefined;
-    return new Proxy({}, {
-      get: function(_, toolProp) {
-        if (typeof toolProp !== "string") return undefined;
-        return function(args) {
-          return __pantheon_mcp_call(serverProp, toolProp, args || {});
-        };
-      }
-    });
+    return __makeMCPServerProxy(serverProp);
   }
 });
 globalThis.llm = {
   query: function(prompt, text, role) {
-    return __pantheon_llm_query(prompt, text || "", role || "local-instant");
+    return __pantheon_llm_query(prompt, text || "", role || "fast");
   },
   map: function(items, prompt, opts) {
     opts = opts || {};
-    return __pantheon_llm_map(items, prompt, opts.role || "local-instant", opts.concurrency || 4);
+    return __pantheon_llm_map(items, prompt, opts.role || "fast", opts.concurrency || 4);
   }
 };
 globalThis.artifacts = {
@@ -1052,7 +1205,11 @@ globalThis.pantheon = {
   readState: function(project) { return __pantheon_read_state(project || ""); },
   listProjects: function() { return JSON.parse(__pantheon_list_projects()); },
   readProjectResume: function(projectId) { return JSON.parse(__pantheon_read_project_resume(projectId || "")); },
+  recall: function(query, scope, limit) { return JSON.parse(__pantheon_recall(String(query || ""), scope === undefined || scope === null ? "" : String(scope), limit || 10)); },
   recallAcrossProjects: function(query, limit) { return JSON.parse(__pantheon_recall_across_projects(String(query || ""), limit || 10)); },
+  startRun: function(projectId, prompt, repoUrl) { return JSON.parse(__pantheon_start_run(String(projectId || ""), String(prompt || ""), repoUrl ? String(repoUrl) : "")); },
+  getRun: function(runId) { return JSON.parse(__pantheon_get_run(String(runId || ""))); },
+  listInbox: function() { return JSON.parse(__pantheon_list_inbox()); },
   readSkill: function(name) { return JSON.parse(__pantheon_read_skill(String(name || ""))); },
   webFetch: function(url, maxChars) { return JSON.parse(__pantheon_web_fetch(String(url), maxChars || 12000)); },
   webSearch: function(query, limit) { return JSON.parse(__pantheon_web_search(String(query), limit || 5)); },
@@ -1071,7 +1228,7 @@ globalThis.web = {
 globalThis.recipes = {};
 %s
 %s
-`, localSetup, recipeSetup.String())
+`, mcpServersJSON, localSetup, recipeSetup.String())
 
 	if _, err := jsCtx.Eval("prelude.js", qjs.Code(prelude)); err != nil {
 		return fmt.Errorf("init isolate prelude: %w", err)

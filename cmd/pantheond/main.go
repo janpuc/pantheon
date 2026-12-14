@@ -40,6 +40,8 @@ type roleLLMCaller struct {
 func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (string, error) {
 	var rt router.Role
 	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "chat":
+		rt = router.RoleChat
 	case "deep":
 		rt = router.RoleDeep
 	case "smart", "builder", "code":
@@ -55,6 +57,18 @@ func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (s
 		userMsg = prompt + "\n\nInput:\n" + text
 	}
 	return r.api.Complete(ctx, model, "Respond concisely and accurately based strictly on the provided input.", userMsg)
+}
+
+type workflowRunStarter struct {
+	wf *workflow.Manager
+}
+
+func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error) {
+	return w.wf.StartRun(ctx, workflow.RunInput{
+		ProjectID: projectID,
+		Brief:     prompt,
+		RepoURL:   repoURL,
+	})
 }
 
 func main() {
@@ -123,11 +137,16 @@ func main() {
 
 	brainEngine := brain.NewEngine(store, embedURL, rerankURL)
 	brainEngine.EmbedModel = embedModel
+	brainEngine.EmbedAPIKey = srvCfg.Brain.EmbedAPIKey
+	brainEngine.EmbedQueryPrefix = srvCfg.Brain.EmbedQueryPrefix
+	brainEngine.EmbedDocumentPrefix = srvCfg.Brain.EmbedDocumentPrefix
+	brainEngine.EmbedDimensions = srvCfg.Brain.EmbedDimensions
 	brainEngine.RerankModel = rerankModel
+	brainEngine.RerankAPIKey = srvCfg.Brain.RerankAPIKey
 	tankRouter := router.New(store, foregroundModel)
 	if configPath != "" && cfgErr == nil {
 		tankRouter.SetRolesConfig(srvCfg.Roles)
-		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "embed_model", embedModel, "rerank_model", rerankModel)
+		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "micro_task_fallback", srvCfg.Roles.MicroTaskFallback, "embed_model", embedModel, "rerank_model", rerankModel, "providers", len(srvCfg.Providers))
 	} else if rolesJSON != "" {
 		rc, err := router.LoadRolesConfigJSON(rolesJSON)
 		if err != nil {
@@ -157,6 +176,17 @@ func main() {
 	}
 
 	apiAdapter := engine.NewAPIAdapter(llmURL, gatewayKey, nil)
+	if len(srvCfg.Providers) > 0 {
+		apiAdapter.Providers = make(map[string]engine.ProviderEndpoint, len(srvCfg.Providers))
+		for name, p := range srvCfg.Providers {
+			apiAdapter.Providers[name] = engine.ProviderEndpoint{
+				BaseURL:     p.BaseURL,
+				APIKey:      p.APIKey,
+				APIKeyEnv:   p.APIKeyEnv,
+				StripPrefix: p.StripPrefix,
+			}
+		}
+	}
 	cmEngine := codemode.NewEngine(brainEngine, mcpClient, &roleLLMCaller{
 		router: tankRouter,
 		api:    apiAdapter,
@@ -224,7 +254,12 @@ func main() {
 		webPush = notify.NewWebPushNotifier(vapidKeys, protocol.StorePushAdapter{Store: store})
 	}
 	notifier := notify.NewMultiNotifier(pushover, webPush)
-	shipper := gitship.NewShipper(os.Getenv("PANTHEON_GITHUB_TOKEN"))
+	shipper := gitship.NewShipperWithConfig(
+		os.Getenv("PANTHEON_GITHUB_TOKEN"),
+		srvCfg.Git.Provider,
+		srvCfg.Git.Host,
+		srvCfg.Git.APIBase,
+	)
 
 	broker := protocol.NewBroker()
 	wfManager := workflow.NewManager(workflow.Manager{
@@ -244,6 +279,7 @@ func main() {
 		PublicURL:      publicURL,
 		Logger:         logger,
 	})
+	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
 
 	authenticator, err := auth.New(ctx, auth.Config{
 		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),

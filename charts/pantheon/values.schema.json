@@ -174,6 +174,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "provider": {
+          "type": "string",
+          "enum": ["github", "gitea", "forgejo"]
+        },
+        "host": { "type": "string" },
+        "apiBase": { "type": "string" },
         "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" }
       }
     },
@@ -213,6 +219,19 @@
         "apiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
       }
     },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "baseUrl": { "type": "string" },
+          "apiKeyEnv": { "type": "string" },
+          "apiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" },
+          "stripPrefix": { "type": "boolean" }
+        }
+      }
+    },
     "roles": {
       "type": "object",
       "additionalProperties": false,
@@ -222,7 +241,8 @@
         "fast": { "$ref": "#/definitions/roleSpec" },
         "deep": { "$ref": "#/definitions/roleSpec" },
         "review": { "$ref": "#/definitions/roleSpec" },
-        "microTask": { "type": "string" }
+        "microTask": { "type": "string" },
+        "microTaskFallback": { "type": "string" }
       }
     },
     "brain": {
@@ -231,8 +251,13 @@
       "properties": {
         "embedUrl": { "type": "string" },
         "embedModel": { "type": "string" },
+        "embedApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" },
+        "embedQueryPrefix": { "type": "string" },
+        "embedDocumentPrefix": { "type": "string" },
+        "embedDimensions": { "type": "integer", "minimum": 0 },
         "rerankUrl": { "type": "string" },
-        "rerankModel": { "type": "string" }
+        "rerankModel": { "type": "string" },
+        "rerankApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
       }
     },
     "auth": {
@@ -296,6 +321,29 @@
       }
     },
     "extraEnv": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "podAnnotations": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "nodeSelector": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "tolerations": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "extraVolumes": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "extraVolumeMounts": {
       "type": "array",
       "items": { "type": "object" }
     },

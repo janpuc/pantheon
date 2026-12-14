@@ -1,0 +1,106 @@
+# Pantheon Docker Compose stack (PostgreSQL + Restate + pantheond)
+#
+# Quick start:
+#   export PANTHEON_AUTH_TOKEN="$(openssl rand -hex 24)"
+#   export OPENAI_API_KEY="sk-..." # or set PANTHEON_LLM_URL + PANTHEON_GATEWAY_API_KEY
+#   docker compose -f deploy/docker/docker-compose.yaml up -d
+#
+# Zero-dependency SQLite quick profile (single container, no Postgres or Restate):
+#   docker compose -f deploy/docker/docker-compose.yaml --profile sqlite up -d pantheon-sqlite
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pantheon
+      POSTGRES_USER: pantheon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pantheon}
+    volumes:
+      - pantheon-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pantheon -d pantheon"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  restate:
+    image: docker.io/restatedev/restate:1.8.1
+    restart: unless-stopped
+    environment:
+      RESTATE_CLUSTER_NAME: pantheon
+      RESTATE_DEFAULT_NUM_PARTITIONS: "4"
+    volumes:
+      - pantheon-restate:/restate-data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9070/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pantheon:
+    image: ghcr.io/janpuc/pantheon:${PANTHEON_VERSION:-v1.16.0}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      restate:
+        condition: service_healthy
+    ports:
+      - "${PANTHEON_PORT:-8080}:8080"
+    environment:
+      PANTHEON_LISTEN_ADDR: ":8080"
+      PANTHEON_RESTATE_LISTEN_ADDR: ":9080"
+      PANTHEON_DB_DRIVER: postgres
+      PANTHEON_DB_DSN: "postgres://pantheon:${POSTGRES_PASSWORD:-pantheon}@postgres:5432/pantheon?sslmode=disable"
+      PANTHEON_ARTIFACT_DIR: /data/artifacts
+      PANTHEON_WORKER_DRIVER: local
+      PANTHEON_AUTH_MODE: ${PANTHEON_AUTH_MODE:-token}
+      PANTHEON_AUTH_TOKEN: ${PANTHEON_AUTH_TOKEN:-change-me-in-production}
+      PANTHEON_LLM_URL: ${PANTHEON_LLM_URL:-https://api.openai.com/v1}
+      PANTHEON_GATEWAY_API_KEY: ${PANTHEON_GATEWAY_API_KEY:-${OPENAI_API_KEY:-}}
+      PANTHEON_DEFAULT_MODEL: ${PANTHEON_DEFAULT_MODEL:-gpt-4o}
+      PANTHEON_MODELS: ${PANTHEON_MODELS:-gpt-4o,gpt-4o-mini}
+      PANTHEON_RESTATE_INGRESS_URL: http://restate:8080
+      PANTHEON_RESTATE_ADMIN_URL: http://restate:9070
+      PANTHEON_RESTATE_SELF_URL: http://pantheon:9080
+      PANTHEON_INTERNAL_MCP_URL: http://127.0.0.1:8080/mcp
+      PANTHEON_EMBED_URL: ${PANTHEON_EMBED_URL:-}
+      PANTHEON_EMBED_MODEL: ${PANTHEON_EMBED_MODEL:-}
+      PANTHEON_EMBED_API_KEY: ${PANTHEON_EMBED_API_KEY:-}
+      PANTHEON_RERANK_URL: ${PANTHEON_RERANK_URL:-}
+      PANTHEON_RERANK_MODEL: ${PANTHEON_RERANK_MODEL:-}
+      PANTHEON_RERANK_API_KEY: ${PANTHEON_RERANK_API_KEY:-}
+      PANTHEON_GIT_PROVIDER: ${PANTHEON_GIT_PROVIDER:-github}
+      PANTHEON_GIT_HOST: ${PANTHEON_GIT_HOST:-}
+      PANTHEON_GIT_API_BASE: ${PANTHEON_GIT_API_BASE:-}
+      PANTHEON_GITHUB_TOKEN: ${PANTHEON_GITHUB_TOKEN:-}
+    volumes:
+      - pantheon-data:/data
+
+  pantheon-sqlite:
+    profiles: ["sqlite"]
+    image: ghcr.io/janpuc/pantheon:${PANTHEON_VERSION:-v1.16.0}
+    restart: unless-stopped
+    ports:
+      - "${PANTHEON_PORT:-8080}:8080"
+    environment:
+      PANTHEON_LISTEN_ADDR: ":8080"
+      PANTHEON_DB_DRIVER: sqlite
+      PANTHEON_DB_DSN: /data/pantheon.db
+      PANTHEON_ARTIFACT_DIR: /data/artifacts
+      PANTHEON_WORKER_DRIVER: local
+      PANTHEON_AUTH_MODE: ${PANTHEON_AUTH_MODE:-none}
+      PANTHEON_LLM_URL: ${PANTHEON_LLM_URL:-https://api.openai.com/v1}
+      PANTHEON_GATEWAY_API_KEY: ${PANTHEON_GATEWAY_API_KEY:-${OPENAI_API_KEY:-}}
+      PANTHEON_DEFAULT_MODEL: ${PANTHEON_DEFAULT_MODEL:-gpt-4o}
+      PANTHEON_MODELS: ${PANTHEON_MODELS:-gpt-4o,gpt-4o-mini}
+      PANTHEON_INTERNAL_MCP_URL: http://127.0.0.1:8080/mcp
+    volumes:
+      - pantheon-sqlite-data:/data
+
+volumes:
+  pantheon-pgdata:
+  pantheon-restate:
+  pantheon-data:
+  pantheon-sqlite-data:

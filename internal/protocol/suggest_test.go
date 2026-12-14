@@ -463,4 +463,50 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 			t.Fatalf("expected OpenAPI spec to advertise %s on stream.suggest", field)
 		}
 	}
+	if !strings.Contains(specJSON, `"brain.reindex"`) {
+		t.Fatalf("expected OpenAPI spec to advertise brain.reindex")
+	}
+
+	// 4. Non-local cloud microTask (e.g. gemini/gemini-3.5-flash-lite) goes directly to /chat/completions
+	// without probing /completions, and falls back to microTaskFallback when primary fails.
+	var sawCompletionsCloud bool
+	var modelsTried []string
+	cloudGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/completions" {
+			sawCompletionsCloud = true
+			http.Error(w, "should not probe /completions for cloud microTask", http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		m, _ := body["model"].(string)
+		modelsTried = append(modelsTried, m)
+		if m == "gemini/gemini-3.5-flash-lite" {
+			http.Error(w, "upstream overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": " the deployment status"}},
+			},
+		})
+	}))
+	defer cloudGW.Close()
+
+	rt.SetRolesConfig(router.RolesConfig{
+		MicroTask:         "gemini/gemini-3.5-flash-lite",
+		MicroTaskFallback: "anthropic/claude-haiku-5-5",
+	})
+	srv.Engines = engine.NewRegistry(engine.NewAPIAdapter(cloudGW.URL, "", nil))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"Check"}`)))
+	if sawCompletionsCloud {
+		t.Fatalf("cloud microTask must skip /completions probe and call /chat/completions directly")
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["model"] != "anthropic/claude-haiku-5-5" || out["suffix"] != " the deployment status" {
+		t.Fatalf("expected clean fallback to microTaskFallback, got %+v (modelsTried=%v)", out, modelsTried)
+	}
 }

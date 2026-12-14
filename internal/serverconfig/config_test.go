@@ -51,3 +51,59 @@ brain:
 		t.Fatalf("env override failed: %+v", overridden.Brain)
 	}
 }
+
+func TestLoadProvidersBrainExtrasFallbackAndGitConfig(t *testing.T) {
+	raw := []byte(`roles:
+  microTask: local/qwen3-1.7b
+  microTaskFallback: gemini/gemini-3.5-flash-lite
+brain:
+  embedUrl: https://api.openai.com/v1/
+  embedModel: text-embedding-3-small
+  embedQueryPrefix: "q: "
+  embedDocumentPrefix: "d: "
+  embedDimensions: 512
+  rerankUrl: http://rerank.local:8080/
+  rerankModel: bge-reranker
+providers:
+  openai:
+    baseUrl: https://api.openai.com/v1/
+    apiKeyEnv: OPENAI_API_KEY
+  openrouter:
+    baseUrl: https://openrouter.ai/api/v1
+    stripPrefix: false
+git:
+  provider: forgejo
+  host: git.example.com
+  apiBase: https://git.example.com/api/v1/
+`)
+	cfg, err := ParseYAML(raw)
+	if err != nil {
+		t.Fatalf("ParseYAML: %v", err)
+	}
+	cfg = ApplyEnv(cfg, func(k string) string {
+		switch k {
+		case "OPENAI_API_KEY":
+			return "sk-oa"
+		case "PANTHEON_PROVIDER_OPENROUTER_API_KEY":
+			return "sk-or"
+		case "PANTHEON_EMBED_API_KEY":
+			return "emb-key"
+		case "PANTHEON_RERANK_API_KEY":
+			return "rr-key"
+		default:
+			return ""
+		}
+	})
+	if cfg.Roles.MicroTaskFallback != "gemini/gemini-3.5-flash-lite" {
+		t.Fatalf("unexpected microTaskFallback: %+v", cfg.Roles)
+	}
+	if cfg.Brain.EmbedAPIKey != "emb-key" || cfg.Brain.RerankAPIKey != "rr-key" || cfg.Brain.EmbedDimensions != 512 || cfg.Brain.EmbedQueryPrefix != "q: " {
+		t.Fatalf("unexpected brain extras: %+v", cfg.Brain)
+	}
+	if cfg.Providers["openai"].APIKey != "sk-oa" || cfg.Providers["openrouter"].APIKey != "sk-or" || cfg.Providers["openrouter"].StripPrefix == nil || *cfg.Providers["openrouter"].StripPrefix {
+		t.Fatalf("unexpected providers: %+v", cfg.Providers)
+	}
+	if cfg.Git.Provider != "forgejo" || cfg.Git.Host != "git.example.com" || cfg.Git.APIBase != "https://git.example.com/api/v1" {
+		t.Fatalf("unexpected git config: %+v", cfg.Git)
+	}
+}

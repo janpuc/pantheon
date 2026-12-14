@@ -305,4 +305,24 @@ Inspect the generated diff, verified sensor output, and Step Rail. When ready, a
 pantheon api inbox ship <card-id>
 ```
 
-Pantheon runs deterministic pre-PR secret scanning, pushes a `pantheon/<project>-<run>` branch, opens a GitHub pull request with the verification report attached, and records the PR link on the Inbox card and project resume.
+Pantheon runs deterministic pre-PR secret scanning, pushes a `pantheon/<project>-<run>` branch, opens a pull request on your configured forge (GitHub, GitHub Enterprise, Forgejo, or Gitea) with the verification report attached, and records the PR link on the Inbox card and project resume.
+
+## Docker Compose (Non-Kubernetes)
+
+Run a complete PostgreSQL, Restate, and `pantheond` stack locally or on any Linux VM with `deploy/docker/docker-compose.yaml`:
+
+```bash
+export PANTHEON_AUTH_TOKEN="$(openssl rand -hex 24)"
+export OPENAI_API_KEY="sk-your-key"
+docker compose -f deploy/docker/docker-compose.yaml up -d
+```
+
+For a zero-dependency single-container trial backed by SQLite, start the `sqlite` profile instead:
+
+```bash
+export OPENAI_API_KEY="sk-your-key"
+docker compose -f deploy/docker/docker-compose.yaml --profile sqlite up -d pantheon-sqlite
+```
+
+Point the CLI at your Compose stack with `pantheon init` or `PANTHEON_URL=http://127.0.0.1:8080`, then open the web workspace at `http://127.0.0.1:8080`.
+

@@ -9,4 +9,29 @@ data:
     roles:
       {{- toYaml .Values.roles | nindent 6 }}
     brain:
-      {{- toYaml .Values.brain | nindent 6 }}
+      embedUrl: {{ .Values.brain.embedUrl | quote }}
+      embedModel: {{ .Values.brain.embedModel | quote }}
+      embedQueryPrefix: {{ .Values.brain.embedQueryPrefix | quote }}
+      embedDocumentPrefix: {{ .Values.brain.embedDocumentPrefix | quote }}
+      embedDimensions: {{ .Values.brain.embedDimensions | default 0 }}
+      rerankUrl: {{ .Values.brain.rerankUrl | quote }}
+      rerankModel: {{ .Values.brain.rerankModel | quote }}
+    {{- if .Values.providers }}
+    providers:
+      {{- range $name, $prov := .Values.providers }}
+      {{ $name }}:
+        baseUrl: {{ $prov.baseUrl | quote }}
+        {{- if $prov.apiKeyEnv }}
+        apiKeyEnv: {{ $prov.apiKeyEnv | quote }}
+        {{- end }}
+        {{- if ne $prov.stripPrefix nil }}
+        stripPrefix: {{ $prov.stripPrefix }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if .Values.git }}
+    git:
+      provider: {{ .Values.git.provider | default "github" | quote }}
+      host: {{ .Values.git.host | default "" | quote }}
+      apiBase: {{ .Values.git.apiBase | default "" | quote }}
+    {{- end }}

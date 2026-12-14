@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.15.1"
+    "version": "v1.16.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -481,6 +481,43 @@
           }
         },
         "summary": "Refresh project memory context",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/reindex": {
+      "post": {
+        "operationId": "brain.reindex",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "scope": {
+                    "description": "Optional scope filter (global or project:\u003cid\u003e)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Re-embed all active Brain claims using the configured embedding model",
         "tags": [
           "brain"
         ]

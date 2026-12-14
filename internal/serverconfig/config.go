@@ -3,29 +3,51 @@ package serverconfig
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/router"
 	"go.yaml.in/yaml/v3"
 )
 
-// BrainConfig configures optional semantic embedding and reranking endpoints and model names.
+// BrainConfig configures optional semantic embedding and reranking endpoints, keys, prefixes, and model names.
 type BrainConfig struct {
-	EmbedURL    string `yaml:"embedUrl" json:"embedUrl"`
-	EmbedModel  string `yaml:"embedModel" json:"embedModel"`
-	RerankURL   string `yaml:"rerankUrl" json:"rerankUrl"`
-	RerankModel string `yaml:"rerankModel" json:"rerankModel"`
+	EmbedURL            string `yaml:"embedUrl" json:"embedUrl"`
+	EmbedModel          string `yaml:"embedModel" json:"embedModel"`
+	EmbedAPIKey         string `yaml:"embedApiKey,omitempty" json:"-"`
+	EmbedQueryPrefix    string `yaml:"embedQueryPrefix,omitempty" json:"embedQueryPrefix,omitempty"`
+	EmbedDocumentPrefix string `yaml:"embedDocumentPrefix,omitempty" json:"embedDocumentPrefix,omitempty"`
+	EmbedDimensions     int    `yaml:"embedDimensions,omitempty" json:"embedDimensions,omitempty"`
+	RerankURL           string `yaml:"rerankUrl" json:"rerankUrl"`
+	RerankModel         string `yaml:"rerankModel" json:"rerankModel"`
+	RerankAPIKey        string `yaml:"rerankApiKey,omitempty" json:"-"`
+}
+
+// ProviderConfig defines one optional direct upstream LLM provider (e.g. openai, openrouter, anthropic, ollama).
+type ProviderConfig struct {
+	BaseURL     string `yaml:"baseUrl" json:"baseUrl"`
+	APIKey      string `yaml:"apiKey,omitempty" json:"-"`
+	APIKeyEnv   string `yaml:"apiKeyEnv,omitempty" json:"apiKeyEnv,omitempty"`
+	StripPrefix *bool  `yaml:"stripPrefix,omitempty" json:"stripPrefix,omitempty"`
+}
+
+// GitConfig configures PR shipping forge provider, host, and API base URL.
+type GitConfig struct {
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Host     string `yaml:"host,omitempty" json:"host,omitempty"`
+	APIBase  string `yaml:"apiBase,omitempty" json:"apiBase,omitempty"`
 }
 
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
 // and optionally overridden by environment variables.
 type Config struct {
-	Roles router.RolesConfig `yaml:"roles" json:"roles"`
-	Brain BrainConfig        `yaml:"brain" json:"brain"`
+	Roles     router.RolesConfig        `yaml:"roles" json:"roles"`
+	Brain     BrainConfig               `yaml:"brain" json:"brain"`
+	Providers map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
+	Git       GitConfig                 `yaml:"git,omitempty" json:"git,omitempty"`
 }
 
-// Load reads Config from path (if non-empty) and overlays environment variable overrides
-// (PANTHEON_EMBED_URL, PANTHEON_EMBED_MODEL, PANTHEON_RERANK_URL, PANTHEON_RERANK_MODEL).
+// Load reads Config from path (if non-empty) and overlays environment variable overrides.
 func Load(path string) (Config, error) {
 	var cfg Config
 	path = strings.TrimSpace(path)
@@ -59,11 +81,12 @@ func ParseYAML(raw []byte) (Config, error) {
 	}
 	cfg.Roles = roles
 	cfg.Brain = sanitizeBrain(cfg.Brain)
+	cfg.Providers = sanitizeProviders(cfg.Providers)
+	cfg.Git = sanitizeGit(cfg.Git)
 	return cfg, nil
 }
 
-// ApplyEnv overlays PANTHEON_EMBED_URL, PANTHEON_EMBED_MODEL, PANTHEON_RERANK_URL,
-// and PANTHEON_RERANK_MODEL onto cfg when non-empty.
+// ApplyEnv overlays PANTHEON_* environment variables onto cfg when non-empty.
 func ApplyEnv(cfg Config, getenv func(string) string) Config {
 	if getenv == nil {
 		return cfg
@@ -74,20 +97,101 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_MODEL")); v != "" {
 		cfg.Brain.EmbedModel = v
 	}
+	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_API_KEY")); v != "" {
+		cfg.Brain.EmbedAPIKey = v
+	}
+	if v := getenv("PANTHEON_EMBED_QUERY_PREFIX"); v != "" {
+		cfg.Brain.EmbedQueryPrefix = v
+	}
+	if v := getenv("PANTHEON_EMBED_DOCUMENT_PREFIX"); v != "" {
+		cfg.Brain.EmbedDocumentPrefix = v
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_DIMENSIONS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Brain.EmbedDimensions = n
+		}
+	}
 	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_URL")); v != "" {
 		cfg.Brain.RerankURL = v
 	}
 	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_MODEL")); v != "" {
 		cfg.Brain.RerankModel = v
 	}
+	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_API_KEY")); v != "" {
+		cfg.Brain.RerankAPIKey = v
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_GIT_PROVIDER")); v != "" {
+		cfg.Git.Provider = v
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_GIT_HOST")); v != "" {
+		cfg.Git.Host = v
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_GIT_API_BASE")); v != "" {
+		cfg.Git.APIBase = v
+	}
+
+	// Resolve provider API keys from configured apiKeyEnv or PANTHEON_PROVIDER_<NAME>_API_KEY.
+	for name, p := range cfg.Providers {
+		if p.APIKey == "" && p.APIKeyEnv != "" {
+			if k := strings.TrimSpace(getenv(p.APIKeyEnv)); k != "" {
+				p.APIKey = k
+			}
+		}
+		if p.APIKey == "" {
+			envKey := "PANTHEON_PROVIDER_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY"
+			if k := strings.TrimSpace(getenv(envKey)); k != "" {
+				p.APIKey = k
+			}
+		}
+		cfg.Providers[name] = p
+	}
+
 	cfg.Brain = sanitizeBrain(cfg.Brain)
+	cfg.Providers = sanitizeProviders(cfg.Providers)
+	cfg.Git = sanitizeGit(cfg.Git)
 	return cfg
 }
 
 func sanitizeBrain(b BrainConfig) BrainConfig {
 	b.EmbedURL = strings.TrimRight(strings.TrimSpace(b.EmbedURL), "/")
 	b.EmbedModel = strings.TrimSpace(b.EmbedModel)
+	b.EmbedAPIKey = strings.TrimSpace(b.EmbedAPIKey)
+	if b.EmbedDimensions < 0 {
+		b.EmbedDimensions = 0
+	}
 	b.RerankURL = strings.TrimRight(strings.TrimSpace(b.RerankURL), "/")
 	b.RerankModel = strings.TrimSpace(b.RerankModel)
+	b.RerankAPIKey = strings.TrimSpace(b.RerankAPIKey)
 	return b
+}
+
+func sanitizeProviders(in map[string]ProviderConfig) map[string]ProviderConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]ProviderConfig, len(in))
+	for k, v := range in {
+		name := strings.ToLower(strings.TrimSpace(k))
+		if name == "" {
+			continue
+		}
+		v.BaseURL = strings.TrimRight(strings.TrimSpace(v.BaseURL), "/")
+		v.APIKey = strings.TrimSpace(v.APIKey)
+		v.APIKeyEnv = strings.TrimSpace(v.APIKeyEnv)
+		if v.BaseURL == "" {
+			continue
+		}
+		out[name] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizeGit(g GitConfig) GitConfig {
+	g.Provider = strings.ToLower(strings.TrimSpace(g.Provider))
+	g.Host = strings.TrimSpace(g.Host)
+	g.APIBase = strings.TrimRight(strings.TrimSpace(g.APIBase), "/")
+	return g
 }

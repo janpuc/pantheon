@@ -16,14 +16,15 @@ type RoleConfig struct {
 	Enabled   *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
-// RolesConfig holds the declarative 5-role routing table plus optional microTask model.
+// RolesConfig holds the declarative 5-role routing table plus optional microTask and microTaskFallback models.
 type RolesConfig struct {
-	Chat      RoleConfig `yaml:"chat" json:"chat"`
-	Code      RoleConfig `yaml:"code" json:"code"`
-	Fast      RoleConfig `yaml:"fast" json:"fast"`
-	Deep      RoleConfig `yaml:"deep" json:"deep"`
-	Review    RoleConfig `yaml:"review" json:"review"`
-	MicroTask string     `yaml:"microTask" json:"microTask"`
+	Chat              RoleConfig `yaml:"chat" json:"chat"`
+	Code              RoleConfig `yaml:"code" json:"code"`
+	Fast              RoleConfig `yaml:"fast" json:"fast"`
+	Deep              RoleConfig `yaml:"deep" json:"deep"`
+	Review            RoleConfig `yaml:"review" json:"review"`
+	MicroTask         string     `yaml:"microTask" json:"microTask"`
+	MicroTaskFallback string     `yaml:"microTaskFallback" json:"microTaskFallback"`
 }
 
 // ServerConfig is the top-level YAML structure mounted at /etc/pantheon/config.yaml.
@@ -95,5 +96,6 @@ func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
 	rc.Deep = clean(rc.Deep)
 	rc.Review = clean(rc.Review)
 	rc.MicroTask = strings.TrimSpace(rc.MicroTask)
+	rc.MicroTaskFallback = strings.TrimSpace(rc.MicroTaskFallback)
 	return rc
 }

@@ -186,6 +186,8 @@ func main() {
 		runPull(cfg, args)
 	case "api":
 		runAPI(client, args)
+	case "mcp":
+		runMCP(cfg, args)
 	case "init":
 		runInit(cfg, args)
 	case "config":
@@ -369,6 +371,7 @@ Usage:
   pantheon push [--project p] <f>   Upload a local file
   pantheon pull <id> [dest]         Download an artifact
   pantheon api [resource action]    Call any API operation dynamically from OpenAPI 3.1
+  pantheon mcp [--endpoint path]    Bridge stdio MCP to remote /mcp/workspace or /mcp
   pantheon init                     Interactive XDG config.toml setup
   pantheon config <subcommand>      Local config, profiles, keybindings, and completions
   pantheon doctor                   Verify server, auth, quotas, and push

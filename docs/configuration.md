@@ -255,10 +255,19 @@ pantheon config set keybindings.help "ctrl+h"
 | `PANTHEON_MCP_BASE_URL` | Base URL for remote MCP gateway |
 | `PANTHEON_MCP_ROUTES` | Comma-separated allowlist of MCP server route names |
 | `PANTHEON_MCP_TOKEN` | Bearer token for remote MCP gateway |
-| `PANTHEON_EMBED_URL` | Embedding endpoint URL for Brain semantic recall |
+| `PANTHEON_EMBED_URL` | Embedding endpoint URL for Brain semantic recall (OpenAI `/v1`, Ollama `/api/embed` or `/api/embeddings`) |
 | `PANTHEON_EMBED_MODEL` | Embedding model name |
-| `PANTHEON_RERANK_URL` | Cross-encoder reranker endpoint URL |
+| `PANTHEON_EMBED_API_KEY` | Optional Bearer API key for `PANTHEON_EMBED_URL` |
+| `PANTHEON_EMBED_QUERY_PREFIX` | Optional asymmetric query prefix (auto-defaulted for `nomic-embed`, `e5-`, `bge-*-en`, `qwen3-embedding`) |
+| `PANTHEON_EMBED_DOCUMENT_PREFIX` | Optional asymmetric document prefix for retained claims |
+| `PANTHEON_EMBED_DIMENSIONS` | Optional target vector dimensions (`> 0`) |
+| `PANTHEON_RERANK_URL` | Cross-encoder reranker endpoint URL (Cohere, llama.cpp, Jina, or HuggingFace TEI) |
 | `PANTHEON_RERANK_MODEL` | Cross-encoder reranker model name |
+| `PANTHEON_RERANK_API_KEY` | Optional Bearer API key for `PANTHEON_RERANK_URL` |
+| `PANTHEON_GIT_PROVIDER` | Git forge provider for PR shipping: `github` (default), `gitea`, or `forgejo` |
+| `PANTHEON_GIT_HOST` | Custom forge hostname for GitHub Enterprise, Gitea, or Forgejo |
+| `PANTHEON_GIT_API_BASE` | Explicit forge REST API base URL override |
+| `PANTHEON_PROVIDER_<NAME>_API_KEY` | Bearer key for a named direct provider declared under `providers:` |
 | `PANTHEON_RESTATE_INGRESS_URL` | Restate Ingress URL (`http://pantheon-restate:8080`) |
 | `PANTHEON_RESTATE_ADMIN_URL` | Restate Admin URL (`http://pantheon-restate:9070`) |
 | `PANTHEON_RESTATE_SELF_URL` | Callback URL Restate uses to reach `pantheond` (`http://pantheon:9080`) |
@@ -275,10 +284,70 @@ pantheon config set keybindings.help "ctrl+h"
 | `PANTHEON_VAPID_PUBLIC_KEY` | Optional explicit VAPID public key (auto-generated in DB if unset) |
 | `PANTHEON_VAPID_PRIVATE_KEY` | Optional explicit VAPID private key (auto-generated in DB if unset) |
 | `PANTHEON_QUOTA_REFRESH_MINUTES` | Background quota probe interval in minutes (default `5`) |
-| `PANTHEON_MINIMAX_API_KEY` | Optional API key for MiniMax flat-rate quota probe |
-| `PANTHEON_OPENCODE_API_KEY` | Optional API key for OpenCode flat-rate quota probe |
+| `PANTHEON_MINIMAX_API_KEY` | Optional API key for the MiniMax flat-rate quota probe |
+| `PANTHEON_OPENCODE_API_KEY` | Optional API key for the OpenCode flat-rate quota probe |
 | `PANTHEON_BRAVE_API_KEY` | Optional Brave Search API key for `pantheon.webSearch` |
 | `PANTHEON_SEARCH_URL` | Optional SearXNG or custom search endpoint for `pantheon.webSearch` |
+
+### Direct Multi-Provider Routing, Ingress, and Pod Hooks
+
+Instead of routing every model through a single gateway, you can declare direct upstream providers under `providers:` in Helm values (alongside or instead of `gateway.llmUrl`). Models prefixed with `<provider>/` route directly to that provider, stripping the prefix by default for direct APIs (`openai`, `anthropic`, `ollama`) and preserving it for aggregators (`openrouter`, `litellm`):
+
+```yaml
+providers:
+  openai:
+    baseUrl: https://api.openai.com/v1
+    apiKeySecretRef:
+      name: openai-secret
+      key: api-key
+  openrouter:
+    baseUrl: https://openrouter.ai/api/v1
+    stripPrefix: false
+    apiKeySecretRef:
+      name: openrouter-secret
+      key: api-key
+  ollama:
+    baseUrl: http://ollama.ai.svc.cluster.local:11434/v1
+
+roles:
+  microTask: local/qwen3-1.7b
+  microTaskFallback: openai/gpt-5-nano
+
+brain:
+  embedUrl: https://api.openai.com/v1
+  embedModel: text-embedding-3-small
+  embedDimensions: 1536
+  embedApiKeySecretRef:
+    name: openai-secret
+    key: api-key
+
+git:
+  provider: forgejo
+  host: git.example.com
+  tokenSecretRef:
+    name: forgejo-token
+    key: token
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: pantheon.example.com
+  tls:
+    - secretName: pantheon-tls
+      hosts:
+        - pantheon.example.com
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+nodeSelector: {}
+tolerations: []
+affinity: {}
+extraVolumes: []
+extraVolumeMounts: []
+```
+
+`quotaProbes` is completely optional and only activates for subscription CLIs or flat-rate provider keys you configure. Whenever you switch `brain.embedModel`, call `pantheon api brain reindex` (or `POST /api/v1/brain/reindex`) to re-embed active claims with the new model.
 
 ### CLI and TUI (`pantheon`)
 
