@@ -6,7 +6,9 @@ ARG TARGETARCH=amd64
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/code-intel/ cmd/code-intel/
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/code-intel ./cmd/code-intel && \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     GOBIN=/out go install golang.org/x/tools/gopls@latest
@@ -23,7 +25,8 @@ COPY --from=intel-builder /out/gopls /usr/local/bin/gopls
 
 # Pre-warm pure-Go SQLite module cache at /opt/gomodcache so non-root
 # readOnlyRootFilesystem worker pods run Go + SQLite builds quickly.
-RUN mkdir -p /opt/gomodcache /tmp/warmup /workspace && \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    mkdir -p /opt/gomodcache /tmp/warmup /workspace && \
     cd /tmp/warmup && \
     printf 'module warmup\n\ngo 1.24\n\nrequire modernc.org/sqlite v1.64.0\n' > go.mod && \
     printf 'package main\nimport _ "modernc.org/sqlite"\nfunc main(){}\n' > main.go && \

@@ -3,26 +3,30 @@
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25 AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=v0.2.0
+ARG VERSION=v0.8.0
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 COPY cmd/pantheon-sub-runner/ cmd/pantheon-sub-runner/
 COPY internal/ internal/
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/pantheon-sub-runner ./cmd/pantheon-sub-runner
 
-FROM node:22-bookworm-slim
-RUN apt-get update -qq && \
+FROM node:24-bookworm-slim
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    --mount=type=cache,target=/root/.npm \
+    apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends git ca-certificates curl jq bash && \
-    rm -rf /var/lib/apt/lists/* && \
     npm install -g --no-audit --no-fund \
       @earendil-works/pi-coding-agent \
       @anthropic-ai/claude-code \
       @anthropic-ai/claude-agent-sdk \
       @openai/codex && \
-    npm cache clean --force && \
     groupmod -n pantheon node && \
     usermod -l pantheon -d /home/pantheon -m -s /bin/bash node
 

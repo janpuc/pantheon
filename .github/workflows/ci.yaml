@@ -6,38 +6,48 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  web-build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Build embedded PWA
         working-directory: web
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run build
 
-      - uses: actions/setup-go@v5
+  go-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Vet and test Go packages
+      - name: Vet, test -race, and build binaries
         run: |
           go vet ./...
           go test -race ./...
           CGO_ENABLED=0 go build ./cmd/pantheond
           CGO_ENABLED=0 go build ./cmd/pantheon
 
-      - uses: azure/setup-helm@v4
+  helm-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
 
-      - name: Lint Helm chart
+      - uses: azure/setup-helm@v5
+
+      - name: Lint and template Helm chart
         run: |
           helm lint charts/pantheon
           helm template pantheon charts/pantheon > /dev/null
