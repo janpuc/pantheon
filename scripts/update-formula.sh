@@ -28,7 +28,7 @@ SHA_LINUX_AMD64="$(lookup_sha linux_amd64)"
 mkdir -p "$(dirname "$FORMULA")"
 cat >"$FORMULA" <<EOF
 class Pantheon < Formula
-  desc "Kubernetes-native AI operating system CLI and interactive Cyber-Roman TUI"
+  desc "Kubernetes-native AI workspace CLI and interactive TUI"
   homepage "https://github.com/janpuc/pantheon"
   version "${VERSION}"
   license "Apache-2.0"

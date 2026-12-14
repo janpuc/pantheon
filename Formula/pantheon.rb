@@ -1,5 +1,5 @@
 class Pantheon < Formula
-  desc "Kubernetes-native AI operating system CLI and interactive Cyber-Roman TUI"
+  desc "Kubernetes-native AI workspace CLI and interactive TUI"
   homepage "https://github.com/janpuc/pantheon"
   version "1.12.0"
   license "Apache-2.0"

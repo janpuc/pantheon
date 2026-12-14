@@ -2,7 +2,7 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Modern Cyber-Roman (1A Obsidian + Cyber Cyan) design tokens */
+/* Pantheon design tokens */
 :root {
   --cr-bg: #f7f7f5;
   --cr-surface: #ffffff;

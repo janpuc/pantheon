@@ -117,7 +117,6 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 		return strings.Join([]string{
 			"",
 			theme.AsstLabel.Render(scope),
-			theme.MetaText.Render("Pi-inspired document flow connected live to pantheond."),
 			"",
 			theme.MetaText.Render(fmt.Sprintf(
 				"  Enter send · Shift+Enter newline · %s quick question · %s actions · %s picker · %s keys",

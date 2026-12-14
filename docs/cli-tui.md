@@ -1,6 +1,6 @@
 # CLI and Terminal Interface
 
-The `pantheon` static binary pairs a restrained 9-command CLI with a Pi-inspired Bubble Tea terminal workspace.
+The `pantheon` static binary pairs a restrained 9-command CLI with an interactive terminal workspace.
 
 ## Install
 

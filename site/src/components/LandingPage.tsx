@@ -68,7 +68,7 @@ const PILLARS = [
     verb: "Command",
     title: "One static binary and a native-feel PWA",
     body: "Move seamlessly across Stream, Inbox, and Projects from your phone or terminal. Inline ghost-text autocomplete runs locally with zero cloud burn, and pantheon api discovers every endpoint live.",
-    spec: "Bubble Tea TUI + OpenAPI 3.1 CLI",
+    spec: "Terminal TUI + OpenAPI 3.1 CLI",
   },
   {
     num: "06",

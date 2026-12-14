@@ -29,7 +29,7 @@
 - **Pantheon is one memory.** Decisions, constraints, and multi-repo project context are compiled into durable, cache-stable memory packets shared across every session and device.
 - **Pantheon is durable.** Restate journals every workflow and Human Gate across restarts, while isolated non-root Kubernetes workers verify code with deterministic sensors before shipping Pull Requests.
 - **Pantheon is visible.** Live Step Rails, token speeds, routing reasons, and mid-run steering keep every foreground turn and background worker open to inspection.
-- **Pantheon is for you.** One single Go control plane (`pantheond`), one Cyber-Roman terminal TUI (`pantheon`), and one iOS-ready PWA (`Inbox`, `Stream`, `Projects`) running on your own cluster.
+- **Pantheon is for you.** One single Go control plane (`pantheond`), one interactive terminal TUI (`pantheon`), and one iOS-ready PWA (`Inbox`, `Stream`, `Projects`) running on your own cluster.
 
 ## Architecture
 
@@ -80,7 +80,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `Ctrl+/` / `?` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+The single static `pantheon` binary includes an interactive terminal TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `Ctrl+/` / `?` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
 
 ### With `mise`
 

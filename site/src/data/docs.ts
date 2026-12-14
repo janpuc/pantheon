@@ -34,7 +34,7 @@ export const DOC_PAGES: DocPage[] = [
   {
     slug: "cli-tui",
     title: "CLI and TUI",
-    summary: "Nine first-class commands, Bubble Tea workspace, ghost-text, and remappable shortcuts.",
+    summary: "Nine first-class commands, interactive terminal workspace, ghost-text, and remappable shortcuts.",
     content: cliTuiMd,
   },
   {
