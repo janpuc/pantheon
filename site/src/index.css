@@ -98,6 +98,48 @@ html {
   will-change: transform;
 }
 
+.oculus-dial-stage {
+  display: grid;
+  align-items: center;
+}
+
+.oculus-dial-panel {
+  grid-area: 1 / 1;
+  transition: opacity 460ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 460ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+
+.oculus-dial-active {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+  z-index: 2;
+}
+
+.oculus-dial-past {
+  opacity: 0;
+  transform: translate3d(0, -20px, 0) scale(0.975);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.oculus-dial-upcoming {
+  opacity: 0;
+  transform: translate3d(0, 20px, 0) scale(0.975);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.oculus-dial-spotlight {
+  background: radial-gradient(
+    ellipse 52% 58% at 68% 42%,
+    rgba(34, 211, 238, 0.08) 0%,
+    rgba(34, 211, 238, 0.025) 45%,
+    transparent 74%
+  );
+}
+
 .oculus-stage-card {
   position: relative;
   transition: opacity 380ms cubic-bezier(0.16, 1, 0.3, 1),

@@ -66,7 +66,7 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
   const stageBody = (
     <>
       {/* Segmented Surface Switcher */}
-      <div className={embedded ? "flex justify-start mb-4" : "flex justify-center mb-6"}>
+      <div className={embedded ? "flex justify-start mb-3" : "flex justify-center mb-6"}>
         <SegmentedTabs
           value={surface}
           onChange={setSurface}
@@ -84,7 +84,7 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
         {surface === "stream" && (
           <div className="flex flex-col">
             {/* Stream Window Top Bar */}
-            <div className="h-12 px-4 sm:px-6 border-b border-[var(--hairline)] bg-[var(--stone-2)]/75 flex items-center justify-between gap-3">
+            <div className={`${embedded ? "h-10 px-4" : "h-12 px-4 sm:px-6"} border-b border-[var(--hairline)] bg-[var(--stone-2)]/75 flex items-center justify-between gap-3`}>
               <div className="flex items-center gap-2.5 min-w-0">
                 <img src="/icon.svg" alt="" className="w-4 h-4 shrink-0" />
                 <span className="font-display text-xs font-semibold text-[var(--ink-primary)]">Stream</span>
@@ -101,7 +101,7 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
             </div>
 
             {/* Stream Body */}
-            <div className="p-5 sm:p-7 space-y-6 bg-[var(--stone-0)]/55">
+            <div className={`${embedded ? "p-4 sm:p-5 space-y-4 max-h-[42svh] overflow-y-auto" : "p-5 sm:p-7 space-y-6"} bg-[var(--stone-0)]/55`}>
               {/* User turn */}
               <div className="flex justify-end">
                 <div className="max-w-xl rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-2)] px-4 py-2.5 text-sm text-[var(--ink-primary)]">
@@ -161,7 +161,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
             </div>
 
             {/* Interactive Composer Preview with Live Ghost-Text Autocomplete */}
-            <div className="px-5 sm:px-7 pb-5 pt-3.5 border-t border-[var(--hairline)] bg-[var(--stone-1)]">
+            <div className={`${embedded ? "px-4 sm:px-5 pb-3.5 pt-3" : "px-5 sm:px-7 pb-5 pt-3.5"} border-t border-[var(--hairline)] bg-[var(--stone-1)]`}>
               <div
                 tabIndex={0}
                 role="textbox"
@@ -238,7 +238,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
         )}
 
         {surface === "inbox" && (
-          <div className="p-5 sm:p-7 space-y-5 bg-[var(--stone-0)]/55">
+          <div className={`${embedded ? "p-4 sm:p-5 space-y-4 max-h-[62svh] overflow-y-auto" : "p-5 sm:p-7 space-y-5"} bg-[var(--stone-0)]/55`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">Inbox</span>
@@ -346,7 +346,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
             </div>
 
             {/* TUI Body */}
-            <div className="p-5 sm:p-6 space-y-5">
+            <div className={`${embedded ? "p-4 sm:p-5 space-y-4 max-h-[58svh] overflow-y-auto" : "p-5 sm:p-6 space-y-5"}`}>
               {/* Top Tabs */}
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5 text-xs">
                 <div className="flex items-center gap-5">
