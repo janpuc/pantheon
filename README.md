@@ -68,7 +68,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `F1` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `Ctrl+/` / `?` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
 
 ### With `mise`
 
@@ -128,7 +128,7 @@ theme = "dark"
 
 [keybindings]
 palette = "ctrl+k"
-help = "f1"
+help = "ctrl+/"
 usage = "ctrl+u"
 toggle_tools = "ctrl+o"
 fork_mode = "alt+f"
@@ -150,7 +150,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.4.2 \
+  --version 1.4.3 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

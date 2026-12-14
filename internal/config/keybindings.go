@@ -43,7 +43,7 @@ type KeyBindingSpec struct {
 func DefaultKeyMap() KeyMap {
 	return KeyMap{
 		Palette:      "ctrl+k",
-		Shortcuts:    "f1",
+		Shortcuts:    "ctrl+/",
 		Usage:        "ctrl+u",
 		ToggleOut:    "ctrl+o",
 		ForkMode:     "alt+f",
@@ -127,8 +127,8 @@ func (k KeyMap) Merge() KeyMap {
 // NormalizeKey canonicalizes user keybinding notation for Bubble Tea KeyMsg matching.
 func NormalizeKey(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "ctrl+/" {
-		return "ctrl+_"
+	if s == "ctrl+_" || s == "\x1f" {
+		return "ctrl+/"
 	}
 	return s
 }

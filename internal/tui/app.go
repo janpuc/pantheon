@@ -663,12 +663,8 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Global Shortcuts overlay (default F1, plus Ctrl+/ secondary alias when default; remappable via [keybindings].help).
-	helpMatch := config.MatchesKey(key, kb.Shortcuts)
-	if !helpMatch && !kb.IsCustomized("help") && (config.MatchesKey(key, "ctrl+_") || config.MatchesKey(key, "ctrl+/")) {
-		helpMatch = true
-	}
-	if helpMatch {
+	// Global Shortcuts overlay (default Ctrl+/, matching ctrl+/, ctrl+_, and 0x1f; remappable via [keybindings].help).
+	if config.MatchesKey(key, kb.Shortcuts) {
 		m.palette.Open = false
 		m.usageOpen = false
 		m.shortcutsOpen = !m.shortcutsOpen

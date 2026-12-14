@@ -497,17 +497,25 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = updated.(Model)
 
-	// 2. Press F1 and type /keys to open Shortcuts overlay.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	// 2. Press Ctrl+/ (ctrl+_) and type /keys to open Shortcuts overlay; bare ? opens it on Inbox/Projects.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlUnderscore})
 	m = updated.(Model)
 	if !m.shortcutsOpen {
-		t.Fatal("expected F1 to open shortcuts overlay")
+		t.Fatal("expected Ctrl+/ (ctrl+_) to open shortcuts overlay")
 	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlUnderscore})
 	m = updated.(Model)
 	if m.shortcutsOpen {
-		t.Fatal("expected second F1 to close shortcuts overlay")
+		t.Fatal("expected second Ctrl+/ to close shortcuts overlay")
 	}
+	m.activeTab = TabInbox
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	m = updated.(Model)
+	if !m.shortcutsOpen {
+		t.Fatal("expected bare ? on Inbox to open shortcuts overlay")
+	}
+	m.shortcutsOpen = false
+	m.activeTab = TabStream
 	updated, _ = m.submitComposerText("/keys")
 	m = updated.(Model)
 	if !m.shortcutsOpen {
