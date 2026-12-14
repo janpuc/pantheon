@@ -235,7 +235,7 @@ func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings
 	m := NewModelWithTheme(NewClient(baseURL, token), initialProject, themeName)
 	m.keys = mergeKeyBindings(kb)
 	m.statusReporter = reporter
-	reporter.SetTitle(initialProject)
+	reporter.SetTitle(m.terminalTitleContext())
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
 
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
@@ -732,15 +732,19 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case config.MatchesKey(key, kb.ViewStream):
 		m.activeTab = TabStream
 		m.composer.Focus()
+		m.syncProgramStatus()
 		return m, nil
 	case config.MatchesKey(key, kb.ViewInbox):
 		m.activeTab = TabInbox
+		m.syncProgramStatus()
 		return m, m.cmdFetchInbox()
 	case config.MatchesKey(key, kb.ViewProjects):
 		m.activeTab = TabProjects
+		m.syncProgramStatus()
 		return m, m.cmdFetchProjects()
 	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") && kb.NextTab == "tab"):
 		m.activeTab = (m.activeTab + 1) % 3
+		m.syncProgramStatus()
 		if m.activeTab == TabStream {
 			m.composer.Focus()
 			return m, nil
@@ -750,6 +754,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.cmdFetchProjects()
 	case config.MatchesKey(key, kb.PrevTab):
 		m.activeTab = (m.activeTab + 2) % 3
+		m.syncProgramStatus()
 		if m.activeTab == TabStream {
 			m.composer.Focus()
 			return m, nil
@@ -1037,11 +1042,32 @@ func (m Model) computeProgramStatus() ProgramStatus {
 	return ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp}
 }
 
+func (m Model) terminalTitleContext() string {
+	if strings.TrimSpace(m.project) != "" {
+		return m.project
+	}
+	switch m.activeTab {
+	case TabInbox:
+		inboxN := len(m.inbox.Cards)
+		if m.status != nil && m.status.InboxOpenCount > inboxN {
+			inboxN = m.status.InboxOpenCount
+		}
+		if inboxN > 0 {
+			return fmt.Sprintf("Inbox (%d)", inboxN)
+		}
+		return "Inbox"
+	case TabProjects:
+		return "Projects"
+	default:
+		return "Stream"
+	}
+}
+
 func (m *Model) syncProgramStatus() {
 	if m.statusReporter == nil {
 		return
 	}
-	m.statusReporter.SetTitle(m.project)
+	m.statusReporter.SetTitle(m.terminalTitleContext())
 	st := m.computeProgramStatus()
 	m.statusReporter.Report(st)
 
@@ -1544,19 +1570,25 @@ func (m Model) View() string {
 		topBar = topBar + "\n" + nowBar
 	}
 	footer := m.renderPiFooter(w)
+	topBarH := lipgloss.Height(topBar)
+	footerH := lipgloss.Height(footer)
+	bodyH := maxInt(1, h-topBarH-footerH)
+	clampBody := func(s string) string {
+		return lipgloss.NewStyle().Width(w).Height(bodyH).MaxHeight(bodyH).Render(s)
+	}
 
 	switch m.activeTab {
 	case TabInbox:
-		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-4), m.keys)
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
+		body := RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys)
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 
 	case TabProjects:
 		var recent []brain.Run
 		if m.status != nil {
 			recent = m.status.RecentRuns
 		}
-		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-4), m.keys)
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, bodyH, m.keys)
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 
 	default:
 		var middle []string
@@ -1591,7 +1623,7 @@ func (m Model) View() string {
 		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
 		middle = append(middle, m.composer.View())
 		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, strings.Join(middle, "\n"), footer)
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(strings.Join(middle, "\n")), footer)
 	}
 }
 

@@ -165,12 +165,13 @@ func stdoutIsTTY() bool {
 }
 
 // FormatTerminalTitle builds an OSC 0 (icon + window title) sequence:
-// "pantheon" or "pantheon · <project>".
-func FormatTerminalTitle(project string) string {
-	title := defaultProgramStatusApp
-	if clean := sanitizeProgramStatusMessage(project); clean != "" {
-		title = defaultProgramStatusApp + " · " + truncateStr(clean, 64)
+// "⌶ Pantheon · <context>" (defaulting to "⌶ Pantheon · Stream").
+func FormatTerminalTitle(contextLabel string) string {
+	clean := sanitizeProgramStatusMessage(contextLabel)
+	if clean == "" {
+		clean = "Stream"
 	}
+	title := "⌶ Pantheon · " + truncateStr(clean, 64)
 	return "\x1b]0;" + title + "\x1b\\"
 }
 
@@ -237,8 +238,8 @@ func (r *StatusReporter) Report(st ProgramStatus) {
 	}
 }
 
-// SetTitle emits an OSC 0 terminal title ("pantheon" or "pantheon · <project>") when changed.
-func (r *StatusReporter) SetTitle(project string) {
+// SetTitle emits an OSC 0 terminal title ("⌶ Pantheon · <context>") when changed.
+func (r *StatusReporter) SetTitle(contextLabel string) {
 	if r == nil {
 		return
 	}
@@ -247,7 +248,7 @@ func (r *StatusReporter) SetTitle(project string) {
 	if !r.enabled || r.w == nil {
 		return
 	}
-	seq := FormatTerminalTitle(project)
+	seq := FormatTerminalTitle(contextLabel)
 	if seq == r.lastTitle {
 		return
 	}

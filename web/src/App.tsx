@@ -20,6 +20,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   Paperclip,
   Play,
   Plus,
@@ -256,6 +257,7 @@ export default function App() {
   const [cmdQuery, setCmdQuery] = useState("");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [openCardMenuId, setOpenCardMenuId] = useState("");
   const [copiedMsgId, setCopiedMsgId] = useState("");
   const [wakeInput, setWakeInput] = useState("");
   const [newRepoAlias, setNewRepoAlias] = useState("");
@@ -435,6 +437,7 @@ export default function App() {
         setCmdOpen(false);
         setShortcutsOpen(false);
         setMobileMenuOpen(false);
+        setOpenCardMenuId("");
         setSparkModalOpen(false);
         setSelectedProject(null);
         setDrawerRunsOpen(false);
@@ -501,16 +504,66 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [view, inbox.length]);
 
-  const openArtifactInspector = async (artifactId: string) => {
+  const openArtifactInspector = async (artifactId: string, preferredTab?: string) => {
     const rawId = artifactId.replace(/^artifact:\/\//, "");
     try {
       const bundle = await apiFetch<ArtifactBundle>(`/api/v1/artifacts/${encodeURIComponent(rawId)}`);
       const files = Object.keys(bundle.files || {}).sort();
-      const firstTab = bundle.diff_patch ? "__diff__" : files[0] || "__sensors__";
+      const firstTab =
+        preferredTab && bundle.files && Object.prototype.hasOwnProperty.call(bundle.files, preferredTab)
+          ? preferredTab
+          : bundle.diff_patch
+          ? "__diff__"
+          : files[0] || "__sensors__";
       setArtifactModal({ id: artifactId, bundle, activeTab: firstTab });
     } catch (err) {
       console.error("load artifact error:", err);
     }
+  };
+
+  const formatHumanDuration = (ms: number): string => {
+    if (!Number.isFinite(ms) || ms < 0) return "0ms";
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  };
+
+  const formatRelativeTime = (iso?: string): string => {
+    if (!iso) return "";
+    const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    return `${days}d ago`;
+  };
+
+  const sanitizeHumanText = (raw?: string): string => {
+    if (!raw) return "";
+    return raw
+      .replace(/artifact:\/\/[0-9A-Za-z_-]{8,}/g, "verified bundle")
+      .replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, "latest run")
+      .replace(/Run latest run/g, "Latest run")
+      .replace(/produced artifact verified bundle/g, "produced a verified bundle")
+      .trim();
+  };
+
+  const extractCardFiles = (card?: TaskItem["card"]): string[] => {
+    if (!card) return [];
+    if (card.files_created && card.files_created.length > 0) return card.files_created;
+    if (card.body) {
+      for (const line of card.body.split("\n")) {
+        if (line.startsWith("Files:")) {
+          return line
+            .slice("Files:".length)
+            .split(",")
+            .map((f) => f.trim())
+            .filter(Boolean);
+        }
+      }
+    }
+    return [];
   };
 
   const downloadArtifactBundle = (id: string, bundle: ArtifactBundle) => {
@@ -1424,225 +1477,335 @@ export default function App() {
                   </p>
                 </div>
               ) : (
-                inbox.map((item, idx) => (
-                  <article
-                    key={item.id}
-                    style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
-                    onClick={() => setInboxCursor(idx)}
-                    className={`cr-card-enter border bg-[var(--cr-surface)] p-4 sm:p-5 space-y-3.5 transition ${
-                      idx === inboxCursor
-                        ? "border-[#0891b2] dark:border-[#22d3ee]/60 ring-1 ring-cyan-500/20"
-                        : "border-zinc-200/80 dark:border-zinc-800/90"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
-                            {item.project_id}
-                          </span>
-                          <span className="text-[11px] uppercase tracking-wider text-zinc-400">
-                            {item.kind.replace("_", " ")}
-                          </span>
-                          {(item.card?.role || item.card?.model) && (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                              {formatRouteBadge(item.card.role, item.card.model, item.card.route_reason)}
+                inbox.map((item, idx) => {
+                  const files = extractCardFiles(item.card);
+                  const primaryOpt =
+                    item.card?.options?.find((o) => o.style === "primary") || item.card?.options?.[0];
+                  const secondaryOpt = item.card?.options?.find(
+                    (o) => o.key !== primaryOpt?.key && (o.key === "iterate" || o.key === "revise" || o.key === "changes")
+                  );
+                  const overflowOpts = (item.card?.options || []).filter(
+                    (o) => o.key !== primaryOpt?.key && o.key !== secondaryOpt?.key
+                  );
+                  const menuOpen = openCardMenuId === item.id;
+                  const cleanDiffSummary =
+                    item.card?.diff_summary && !item.card.diff_summary.includes("isolated ")
+                      ? item.card.diff_summary
+                      : "";
+                  const cleanBody =
+                    item.card?.body && !item.card.body.includes("Artifact:") && !item.card.body.startsWith("Files:")
+                      ? sanitizeHumanText(item.card.body)
+                      : "";
+
+                  return (
+                    <article
+                      key={item.id}
+                      style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
+                      onClick={() => setInboxCursor(idx)}
+                      className={`cr-card-enter rounded-lg border bg-[var(--cr-surface)] p-4 sm:p-5 space-y-3.5 transition ${
+                        idx === inboxCursor
+                          ? "border-[#0891b2] dark:border-[#22d3ee]/60 ring-1 ring-cyan-500/20"
+                          : "border-[var(--cr-border)]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-sm bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
+                              {item.project_id}
                             </span>
+                            {(item.card?.role || item.card?.model) && (
+                              <span className="text-[11px] font-mono px-2 py-0.5 rounded-sm bg-[var(--cr-bg)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
+                                {formatRouteBadge(item.card.role, item.card.model, item.card.route_reason)}
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="text-sm font-semibold">{item.title}</h3>
+                        </div>
+                        <span className="text-[11px] text-[var(--cr-muted)] font-mono shrink-0">
+                          {formatRelativeTime(item.created_at)}
+                        </span>
+                      </div>
+
+                      {item.card?.summary && (
+                        <p className="text-sm text-[var(--cr-text)]/85 leading-relaxed">
+                          {sanitizeHumanText(item.card.summary)}
+                        </p>
+                      )}
+
+                      {cleanDiffSummary && (
+                        <div className="text-xs font-mono text-[var(--cr-muted)] bg-[var(--cr-bg)] rounded-md px-3 py-1.5 border border-[var(--cr-border)]">
+                          {cleanDiffSummary}
+                        </div>
+                      )}
+
+                      {cleanBody && (
+                        <pre className="text-xs font-mono whitespace-pre-wrap rounded-md bg-[var(--cr-bg)] border border-[var(--cr-border)] p-3 text-[var(--cr-text)]/85 max-h-48 overflow-y-auto">
+                          {cleanBody}
+                        </pre>
+                      )}
+
+                      {(files.length > 0 || (item.card?.sensors && item.card.sensors.length > 0)) && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(item.card?.sensors || []).map((s) => (
+                            <span
+                              key={s.name}
+                              className={`inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-sm border ${
+                                s.passed
+                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+                              }`}
+                            >
+                              {s.passed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                              {s.name} · {formatHumanDuration(s.duration_ms)}
+                            </span>
+                          ))}
+                          {files.map((fname) =>
+                            item.card?.artifact_id ? (
+                              <button
+                                key={fname}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void openArtifactInspector(item.card!.artifact_id!, fname);
+                                }}
+                                className="cr-press inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee]" />
+                                {fname}
+                              </button>
+                            ) : (
+                              <span
+                                key={fname}
+                                className="inline-flex items-center gap-1 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] text-[var(--cr-muted)]"
+                              >
+                                <FileText className="w-3 h-3" />
+                                {fname}
+                              </span>
+                            )
                           )}
                         </div>
-                        <h3 className="text-sm font-semibold">{item.title}</h3>
-                      </div>
-                      <span className="text-[11px] text-zinc-400 font-mono shrink-0">
-                        {new Date(item.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                    </div>
+                      )}
 
-                    {item.card?.summary && (
-                      <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">{item.card.summary}</p>
-                    )}
-
-                    {item.card?.diff_summary && (
-                      <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 bg-[#f7f7f5] dark:bg-[#0a0b0e] rounded-lg px-3 py-1.5 border border-zinc-200/60 dark:border-zinc-800">
-                        {item.card.diff_summary}
-                      </div>
-                    )}
-
-                    {item.card?.body && (
-                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-48 overflow-y-auto">
-                        {item.card.body}
-                      </pre>
-                    )}
-
-                    {item.card?.sensors && item.card.sensors.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {item.card.sensors.map((s) => (
-                          <span
-                            key={s.name}
-                            className={`inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-full border ${
-                              s.passed
-                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                                : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
-                            }`}
-                          >
-                            {s.passed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                            {s.name} ({s.duration_ms}ms)
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {item.card?.artifacts && item.card.artifacts.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {item.card.artifacts.map((art) => (
-                          <a
-                            key={art.id}
-                            href={artifactDownloadUrl(art.download_url || art.id)}
-                            download={art.filename}
-                            className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-[#f7f7f5] dark:bg-[#0a0b0e] hover:border-[#0891b2] dark:border-[#22d3ee]/60 transition"
-                          >
-                            <Download className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
-                            <span>{art.filename}</span>
-                            <span className="text-zinc-400">({formatFileSize(art.size_bytes)})</span>
-                          </a>
-                        ))}
-                      </div>
-                    )}
-
-                    {item.card?.audit && (
-                      <div
-                        className={`rounded-lg border p-3 text-xs space-y-1.5 ${
-                          item.card.audit.clean
-                            ? "border-emerald-500/30 bg-emerald-500/5"
-                            : "border-amber-500/35 bg-amber-500/8"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
-                          <span className={item.card.audit.clean ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-amber-600 dark:text-amber-400 font-semibold"}>
-                            {item.card.audit.clean ? "AUDIT CLEAN (0 blockers)" : `AUDIT BLOCKERS (${item.card.audit.blockers?.length || 0})`}
-                          </span>
-                          <span className="text-zinc-500">
-                            {formatRouteBadge(item.card.audit.role, item.card.audit.model, item.card.audit.route_reason)}
-                          </span>
+                      {item.card?.artifacts && item.card.artifacts.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.card.artifacts.map((art) => (
+                            <a
+                              key={art.id}
+                              href={artifactDownloadUrl(art.download_url || art.id)}
+                              download={art.filename}
+                              className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-sm border border-[var(--cr-border)] bg-[var(--cr-bg)] hover:border-[var(--cr-border-accent)] transition"
+                            >
+                              <Download className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                              <span>{art.filename}</span>
+                              <span className="text-[var(--cr-muted)]">({formatFileSize(art.size_bytes)})</span>
+                            </a>
+                          ))}
                         </div>
-                        <p className="text-zinc-700 dark:text-zinc-300">{item.card.audit.summary}</p>
-                        {item.card.audit.blockers && item.card.audit.blockers.length > 0 && (
-                          <ul className="list-disc pl-4 space-y-0.5 text-amber-700 dark:text-amber-300">
-                            {item.card.audit.blockers.map((b, bi) => (
-                              <li key={bi}>{b}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
+                      )}
 
-                    {item.card?.pr_url && (
-                      <div className="border border-[#0891b2]/40 dark:border-[#22d3ee]/40 bg-[var(--cr-accent-dim)] px-3 py-2 text-xs flex items-center justify-between gap-2">
-                        <span className="font-mono text-[#0891b2] dark:text-[#22d3ee]">
-                          Shipped PR #{item.card.pr_number} ({item.card.ship_branch})
-                        </span>
-                        <a
-                          href={item.card.pr_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-mono underline text-[#0891b2] dark:text-[#22d3ee]"
+                      {item.card?.audit && (
+                        <div
+                          className={`rounded-md border p-3 text-xs space-y-1.5 ${
+                            item.card.audit.clean
+                              ? "border-emerald-500/30 bg-emerald-500/5"
+                              : "border-amber-500/35 bg-amber-500/8"
+                          }`}
                         >
-                          Open PR
-                        </a>
-                      </div>
-                    )}
-                    {shipBanner[item.id] && !item.card?.pr_url && (
-                      <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-xs font-mono text-[var(--cr-muted)]">
-                        {shipBanner[item.id]}
-                      </div>
-                    )}
+                          <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                            <span
+                              className={
+                                item.card.audit.clean
+                                  ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                                  : "text-amber-600 dark:text-amber-400 font-semibold"
+                              }
+                            >
+                              {item.card.audit.clean
+                                ? "AUDIT CLEAN (0 blockers)"
+                                : `AUDIT BLOCKERS (${item.card.audit.blockers?.length || 0})`}
+                            </span>
+                            <span className="text-[var(--cr-muted)]">
+                              {formatRouteBadge(item.card.audit.role, item.card.audit.model, item.card.audit.route_reason)}
+                            </span>
+                          </div>
+                          <p className="text-[var(--cr-text)]/85">{item.card.audit.summary}</p>
+                          {item.card.audit.blockers && item.card.audit.blockers.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-amber-700 dark:text-amber-300">
+                              {item.card.audit.blockers.map((b, bi) => (
+                                <li key={bi}>{b}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
 
-                    {item.card?.options && item.card.options.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {item.card.options.map((opt) => (
-                          <button
-                            key={opt.key}
-                            disabled={busyId === item.id}
-                            onClick={() => void handleDecide(item.id, opt.key)}
-                            className={`text-xs font-medium px-3.5 py-1.5 transition cursor-pointer disabled:opacity-50 ${
-                              opt.style === "primary"
-                                ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold cr-chamfer hover:opacity-90"
-                                : opt.style === "danger"
-                                ? "border border-red-500/35 text-[#dc2626] dark:text-[#ef4444] hover:bg-red-500/10"
-                                : "border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)]"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                        <button
-                          disabled={auditingId === item.id}
-                          onClick={() => void handleAuditCard(item.id)}
-                          title="Opt-in cross-family blocker audit (never blocks Approve & Ship)"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer disabled:opacity-50"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          {auditingId === item.id ? "Auditing" : item.card.audit ? "Re-run Audit" : "Run Audit"}
-                        </button>
-                        {item.card.artifact_id && !item.card.pr_url && (
-                          <button
-                            disabled={shippingId === item.id}
-                            onClick={() => void handleShipCard(item.id)}
-                            title="Run pre-PR secret scan and open a GitHub Pull Request"
-                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer disabled:opacity-50"
-                          >
-                            <GitBranch className="w-3.5 h-3.5" />
-                            {shippingId === item.id ? "Shipping" : "Ship PR"}
-                          </button>
-                        )}
-                        {item.card.run_id && item.card.artifact_id && (
+                      {item.card?.pr_url && (
+                        <div className="rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] px-3 py-2 text-xs flex items-center justify-between gap-2">
+                          <span className="font-mono text-[#0891b2] dark:text-[#22d3ee]">
+                            Shipped PR #{item.card.pr_number} ({item.card.ship_branch})
+                          </span>
                           <a
-                            href={`/preview/${encodeURIComponent(item.card.run_id)}/`}
+                            href={item.card.pr_url}
                             target="_blank"
                             rel="noreferrer"
-                            title="Open sandboxed live web preview if bundle contains index.html"
-                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition"
+                            className="font-mono underline text-[#0891b2] dark:text-[#22d3ee]"
                           >
-                            Preview
+                            Open PR
                           </a>
-                        )}
-                        {item.card.run_id && (
-                          <button
-                            onClick={() => {
-                              const found = (status?.recent_runs || []).find((r) => r.id === item.card?.run_id);
-                              void openStepRail(
-                                found || {
-                                  id: item.card!.run_id!,
-                                  project_id: item.project_id,
-                                  engine: "api",
-                                  role: item.card?.role,
-                                  model: item.card?.model || "",
-                                  route_reason: item.card?.route_reason,
-                                  worker_driver: "k8s-job",
-                                  status: "succeeded",
-                                  steps: 0,
-                                  started_at: item.created_at,
-                                }
-                              );
-                            }}
-                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                          >
-                            <Activity className="w-3.5 h-3.5" />
-                            Step Rail
-                          </button>
-                        )}
-                        {item.card.artifact_id && (
-                          <button
-                            onClick={() => void openArtifactInspector(item.card!.artifact_id!)}
-                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-[#0891b2] dark:border-[#22d3ee]/30 text-[#0891b2] dark:text-[#22d3ee] hover:bg-cyan-500/10 transition cursor-pointer ml-auto"
-                          >
-                            <Code2 className="w-3.5 h-3.5" />
-                            Inspect Files & Diff
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                ))
+                        </div>
+                      )}
+                      {shipBanner[item.id] && !item.card?.pr_url && (
+                        <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-xs font-mono text-[var(--cr-muted)]">
+                          {shipBanner[item.id]}
+                        </div>
+                      )}
+
+                      {item.card?.options && item.card.options.length > 0 && (
+                        <div className="relative flex items-center gap-2 pt-1">
+                          {primaryOpt && (
+                            <button
+                              type="button"
+                              disabled={busyId === item.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDecide(item.id, primaryOpt.key);
+                              }}
+                              className="cr-press min-h-[36px] text-xs font-semibold px-3.5 py-1.5 rounded-md bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+                            >
+                              {primaryOpt.label}
+                            </button>
+                          )}
+                          {secondaryOpt && (
+                            <button
+                              type="button"
+                              disabled={busyId === item.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDecide(item.id, secondaryOpt.key);
+                              }}
+                              className="cr-press min-h-[36px] text-xs font-medium px-3 py-1.5 rounded-md border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer disabled:opacity-50"
+                            >
+                              {secondaryOpt.label}
+                            </button>
+                          )}
+                          {item.card.artifact_id && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void openArtifactInspector(item.card!.artifact_id!);
+                              }}
+                              className="cr-press min-h-[36px] inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-md border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+                            >
+                              <Code2 className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                              Inspect
+                            </button>
+                          )}
+
+                          <div className="relative ml-auto">
+                            <button
+                              type="button"
+                              aria-label="More actions"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenCardMenuId(menuOpen ? "" : item.id);
+                              }}
+                              className="cr-press min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-md border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+                            {menuOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 bottom-11 z-30 w-48 rounded-lg border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-xl py-1 text-xs"
+                              >
+                                {item.card.artifact_id && !item.card.pr_url && (
+                                  <button
+                                    type="button"
+                                    disabled={shippingId === item.id}
+                                    onClick={() => {
+                                      setOpenCardMenuId("");
+                                      void handleShipCard(item.id);
+                                    }}
+                                    className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <GitBranch className="w-3.5 h-3.5 text-[var(--cr-muted)]" />
+                                    {shippingId === item.id ? "Shipping" : "Ship PR"}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={auditingId === item.id}
+                                  onClick={() => {
+                                    setOpenCardMenuId("");
+                                    void handleAuditCard(item.id);
+                                  }}
+                                  className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--cr-muted)]" />
+                                  {auditingId === item.id ? "Auditing" : item.card.audit ? "Re-run Audit" : "Run Audit"}
+                                </button>
+                                {item.card.run_id && item.card.artifact_id && (
+                                  <a
+                                    href={`/preview/${encodeURIComponent(item.card.run_id)}/`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={() => setOpenCardMenuId("")}
+                                    className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-[var(--cr-elevated)]"
+                                  >
+                                    <Play className="w-3.5 h-3.5 text-[var(--cr-muted)]" />
+                                    Preview
+                                  </a>
+                                )}
+                                {item.card.run_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenCardMenuId("");
+                                      const found = (status?.recent_runs || []).find((r) => r.id === item.card?.run_id);
+                                      void openStepRail(
+                                        found || {
+                                          id: item.card!.run_id!,
+                                          project_id: item.project_id,
+                                          engine: "api",
+                                          role: item.card?.role,
+                                          model: item.card?.model || "",
+                                          route_reason: item.card?.route_reason,
+                                          worker_driver: "k8s-job",
+                                          status: "succeeded",
+                                          steps: 0,
+                                          started_at: item.created_at,
+                                        }
+                                      );
+                                    }}
+                                    className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-[var(--cr-elevated)] cursor-pointer"
+                                  >
+                                    <Activity className="w-3.5 h-3.5 text-[var(--cr-muted)]" />
+                                    Step Rail
+                                  </button>
+                                )}
+                                {overflowOpts.map((opt) => (
+                                  <button
+                                    key={opt.key}
+                                    type="button"
+                                    disabled={busyId === item.id}
+                                    onClick={() => {
+                                      setOpenCardMenuId("");
+                                      void handleDecide(item.id, opt.key);
+                                    }}
+                                    className="w-full px-3 py-2 flex items-center gap-2 text-left text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] border-t border-[var(--cr-border)] cursor-pointer"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })
               )}
             </div>
           )}
@@ -2536,7 +2699,7 @@ export default function App() {
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <p className="text-zinc-700 dark:text-zinc-300 leading-relaxed">{c.statement}</p>
+                  <p className="text-[var(--cr-text)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
                 </div>
               ))}
             </div>
@@ -2676,16 +2839,16 @@ export default function App() {
                     {selectedProject.project.resume.current_state}
                   </li>
                   <li>
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Last verified: </span>
+                    <span className="font-semibold text-[var(--cr-text)]">Last verified: </span>
                     {selectedProject.project.resume.last_verified_artifact ? (
                       <button
                         onClick={() => void openArtifactInspector(selectedProject.project.resume!.last_verified_artifact!)}
-                        className="font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+                        className="font-medium text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
-                        {selectedProject.project.resume.last_verified_artifact}
+                        Inspect verified bundle
                       </button>
                     ) : (
-                      <span className="text-zinc-500">none yet</span>
+                      <span className="text-[var(--cr-muted)]">none yet</span>
                     )}
                   </li>
                   <li>
@@ -2710,8 +2873,8 @@ export default function App() {
                       <div className="font-mono text-[11px] truncate">
                         {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
                       </div>
-                      <div className="text-[10px] font-mono text-zinc-500">
-                        {r.status} · steps={r.steps}
+                      <div className="text-[11px] font-mono text-[var(--cr-muted)]">
+                        {r.status} · {formatRelativeTime(r.started_at)} · {r.steps} {r.steps === 1 ? "step" : "steps"}
                       </div>
                     </div>
                     <button
@@ -2861,7 +3024,7 @@ export default function App() {
               {(selectedProject.claims || []).map((c) => (
                 <div key={c.id} className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2.5 text-xs space-y-0.5">
                   <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">{c.layer}</span>
-                  <p className="text-zinc-700 dark:text-zinc-300">{c.statement}</p>
+                  <p className="text-[var(--cr-text)]/85">{sanitizeHumanText(c.statement)}</p>
                 </div>
               ))}
             </section>
@@ -3193,7 +3356,9 @@ export default function App() {
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <Code2 className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> {artifactModal.bundle.project_id || "Artifact"}
                 </h3>
-                <p className="text-[11px] font-mono text-zinc-500">{artifactModal.id}</p>
+                <p className="text-[11px] font-mono text-[var(--cr-muted)]">
+                  {Object.keys(artifactModal.bundle.files || {}).length} verified file(s)
+                </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -3270,7 +3435,7 @@ export default function App() {
                       <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
                         <span className="font-semibold">{s.name}</span>
                         <span className={s.passed ? "text-emerald-500" : "text-red-500"}>
-                          {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {s.duration_ms}ms)
+                          {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {formatHumanDuration(s.duration_ms)})
                         </span>
                       </summary>
                       {s.output && (

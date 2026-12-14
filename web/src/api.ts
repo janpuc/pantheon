@@ -100,6 +100,7 @@ export interface AuditReport {
 export interface InboxCard {
   summary: string;
   body?: string;
+  files_created?: string[];
   run_id?: string;
   artifact_id?: string;
   artifacts?: ArtifactMeta[];

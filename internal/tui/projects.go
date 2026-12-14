@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,24 +22,60 @@ type ProjectsState struct {
 	StatusNote    string
 }
 
-// RenderProjectsView renders the Projects, live Runs, and Brain Context Packet view with dynamic key hints.
-func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, height int, kbOpt ...config.KeyMap) string {
-	kb := config.DefaultKeyMap()
-	if len(kbOpt) > 0 {
-		kb = kbOpt[0].Merge()
-	}
+var (
+	rawArtifactURIRe = regexp.MustCompile(`artifact://[0-9A-Za-z_-]{8,}`)
+	rawULIDRe        = regexp.MustCompile(`\b01[0-9A-HJKMNP-TV-Z]{24}\b`)
+)
 
+// sanitizeHumanText removes raw ULIDs and artifact:// URIs from human-facing display strings.
+func sanitizeHumanText(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = rawArtifactURIRe.ReplaceAllString(s, "verified bundle")
+	s = rawULIDRe.ReplaceAllString(s, "latest run")
+	s = strings.ReplaceAll(s, "Run latest run", "Latest run")
+	s = strings.ReplaceAll(s, "produced artifact verified bundle", "produced a verified bundle")
+	return strings.TrimSpace(s)
+}
+
+// formatRelativeTime returns a compact human relative timestamp ("just now", "5m ago", "2h ago", "3d ago").
+func formatRelativeTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
+// formatHumanDuration formats milliseconds cleanly ("320ms" under 1s, "41.4s" for >= 1s).
+func formatHumanDuration(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
+}
+
+// RenderProjectsView renders the Projects, live Runs, and Brain Context Packet view cleanly clamped to height.
+func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, height int, kbOpt ...config.KeyMap) string {
+	_ = kbOpt
 	var lines []string
-	head := theme.AsstLabel.Render(fmt.Sprintf("Projects and Brain (%d)", len(st.Projects)))
-	keys := theme.MetaText.Render(fmt.Sprintf(
-		"j/k select · Enter mount /in project · %s cancel active run · r reload",
-		displayKey(kb.CancelRun),
-	))
-	lines = append(lines, head+"   "+keys)
 	if st.StatusNote != "" {
 		lines = append(lines, theme.BadgeInfo.Render(st.StatusNote))
 	}
-	lines = append(lines, theme.Rule(maxInt(20, width-2)))
 
 	if len(st.Projects) == 0 {
 		lines = append(lines, "", theme.MetaText.Render("No projects yet. Use /spark <idea> in Stream to create one."))
@@ -51,16 +88,18 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 		st.Cursor = 0
 	}
 
+	availH := maxInt(4, height-len(lines))
 	if width >= 96 {
-		leftW := minInt(36, width/3)
-		rightW := width - leftW - 3
+		leftW := minInt(34, width/3)
+		rightW := maxInt(24, width-leftW-3)
 		left := renderProjectList(theme, st, leftW)
-		right, _ := renderProjectDetail(theme, st, recentRuns, rightW, height-5)
+		right, _ := renderProjectDetail(theme, st, recentRuns, rightW, availH)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
+		listH := minInt(len(st.Projects), maxInt(2, availH/3))
 		lines = append(lines, renderProjectList(theme, st, width-2))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		right, _ := renderProjectDetail(theme, st, recentRuns, width-2, maxInt(10, height/2))
+		right, _ := renderProjectDetail(theme, st, recentRuns, width-2, maxInt(4, availH-listH-1))
 		lines = append(lines, right)
 	}
 	return strings.Join(lines, "\n")
@@ -69,15 +108,13 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 func renderProjectList(theme Theme, st *ProjectsState, width int) string {
 	var rows []string
 	for i, p := range st.Projects {
-		prefix := "  "
-		if i == st.Cursor {
-			prefix = "▸ "
-		}
 		stage := string(p.Stage)
-		row := fmt.Sprintf("%s%-14s [%s]", prefix, truncateStr(p.Name, maxInt(10, width-len(stage)-6)), stage)
+		name := truncateStr(p.Name, maxInt(10, width-len(stage)-6))
 		if i == st.Cursor {
-			rows = append(rows, theme.SelectedRow.Width(width).Render(row))
+			row := theme.BadgeInfo.Render("▸ ") + theme.AsstLabel.Render(name) + " " + theme.MetaText.Render("["+stage+"]")
+			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		} else {
+			row := "  " + theme.MetaText.Render(name) + " " + theme.MetaText.Render("["+stage+"]")
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		}
 	}
@@ -105,27 +142,27 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 	proj := st.Projects[st.Cursor]
 	var parts []string
 	parts = append(parts, theme.AsstLabel.Render(proj.Name)+"  "+theme.BadgeInfo.Render(string(proj.Stage)))
-	parts = append(parts, theme.MetaText.Render("id: "+proj.ID+" · branch: "+proj.DefaultBranch))
+	parts = append(parts, theme.MetaText.Render("branch: "+proj.DefaultBranch))
 
-	// 30-Second "Where we left off" Resume Header
+	// 30-Second "Where we left off" Resume Header (zero raw artifact URIs)
 	resume := proj.Resume
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && st.Detail.Project.Resume != nil {
 		resume = st.Detail.Project.Resume
 	}
 	if resume != nil {
 		parts = append(parts, "", theme.ToolHeader.Render("Where we left off"))
-		parts = append(parts, "  • Current:  "+truncateStr(resume.CurrentState, maxInt(20, width-14)))
-		lastArt := resume.LastVerifiedArtifact
-		if lastArt == "" {
-			lastArt = "none yet"
+		parts = append(parts, "  • Current:  "+truncateStr(sanitizeHumanText(resume.CurrentState), maxInt(20, width-14)))
+		verifiedLabel := "none yet"
+		if strings.TrimSpace(resume.LastVerifiedArtifact) != "" {
+			verifiedLabel = "Verified bundle ready"
 		}
-		parts = append(parts, "  • Verified: "+truncateStr(lastArt, maxInt(20, width-14)))
-		parts = append(parts, "  • Next:     "+truncateStr(resume.NextSuggestedAction, maxInt(20, width-14)))
+		parts = append(parts, "  • Verified: "+verifiedLabel)
+		parts = append(parts, "  • Next:     "+truncateStr(sanitizeHumanText(resume.NextSuggestedAction), maxInt(20, width-14)))
 	}
 
-	// Show runs for this project (falling back to global recent runs).
+	// Runs for this project (human-readable status, relative time, model, steps; zero raw ULIDs)
 	runs := projectDetailRuns(st, recentRuns)
-	parts = append(parts, "", theme.ToolHeader.Render("Runs (click row to inspect Step Rail)"))
+	parts = append(parts, "", theme.ToolHeader.Render("Runs"))
 	meta := projectRunMeta{runsStartRow: len(parts)}
 	if len(runs) == 0 {
 		parts = append(parts, theme.MetaText.Render("  no runs recorded"))
@@ -143,30 +180,34 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 			case "failed", "timed_out":
 				badge = theme.BadgeErr.Render(r.Status)
 			}
-			roleTag := r.Role
-			if roleTag == "" {
-				roleTag = "code"
+			rel := formatRelativeTime(r.StartedAt)
+			stepWord := "steps"
+			if r.Steps == 1 {
+				stepWord = "step"
 			}
-			prefix := "  "
-			if st.SelectedRunID != "" && r.ID == st.SelectedRunID {
-				prefix = "▸ "
+			infoParts := []string{}
+			if rel != "" {
+				infoParts = append(infoParts, rel)
 			}
-			rowLine := fmt.Sprintf("%s%s  %s · %s · %s · steps=%d", prefix, badge, truncateStr(r.ID, 12), roleTag, truncateStr(shortName(r.Model), 20), r.Steps)
-			if st.SelectedRunID != "" && r.ID == st.SelectedRunID {
-				rowLine = theme.SelectedRow.Render(rowLine)
+			if r.Model != "" {
+				infoParts = append(infoParts, truncateStr(shortName(r.Model), 22))
 			}
-			parts = append(parts, rowLine)
+			infoParts = append(infoParts, fmt.Sprintf("%d %s", r.Steps, stepWord))
+			info := strings.Join(infoParts, " · ")
+
+			selected := st.SelectedRunID != "" && r.ID == st.SelectedRunID
+			if selected {
+				parts = append(parts, theme.BadgeInfo.Render("▸ ")+badge+"  "+theme.AsstLabel.Render(info))
+			} else {
+				parts = append(parts, "  "+badge+"  "+theme.MetaText.Render(info))
+			}
 		}
 	}
 
-	// Vertical Step Rail for selected or latest run
+	// Vertical Step Rail for selected or latest run (no raw ULID in heading)
 	if len(st.StepRail) > 0 {
-		railTitle := "Step Rail (latest run)"
-		if st.SelectedRunID != "" {
-			railTitle = fmt.Sprintf("Step Rail (%s)", truncateStr(st.SelectedRunID, 12))
-		}
-		parts = append(parts, "", theme.ToolHeader.Render(railTitle))
-		for _, step := range st.StepRail[:minInt(6, len(st.StepRail))] {
+		parts = append(parts, "", theme.ToolHeader.Render("Step Rail"))
+		for _, step := range st.StepRail[:minInt(5, len(st.StepRail))] {
 			dot := "●"
 			dotStyle := theme.BadgeInfo
 			if step.Status == "done" {
@@ -176,7 +217,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 				dot = "✗"
 				dotStyle = theme.BadgeErr
 			}
-			metaTxt := fmt.Sprintf("%s · %dms", step.Phase, step.ElapsedMs)
+			metaTxt := fmt.Sprintf("%s · %s", step.Phase, formatHumanDuration(step.ElapsedMs))
 			if step.Model != "" {
 				metaTxt += " · " + shortName(step.Model)
 			}
@@ -184,7 +225,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 		}
 	}
 
-	// Brain Claims
+	// Brain Claims (human prose, zero raw ULIDs)
 	claims := st.Claims
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && len(st.Detail.Claims) > 0 {
 		claims = st.Detail.Claims
@@ -194,19 +235,20 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 		parts = append(parts, theme.MetaText.Render("  no active claims"))
 	} else {
 		for _, c := range claims[:minInt(5, len(claims))] {
-			parts = append(parts, fmt.Sprintf("  %s %s", theme.BadgeSub.Render("["+string(c.Layer)+"]"), truncateStr(c.Statement, maxInt(16, width-16))))
+			cleanStmt := sanitizeHumanText(c.Statement)
+			parts = append(parts, fmt.Sprintf("  %s %s", theme.BadgeSub.Render("["+string(c.Layer)+"]"), truncateStr(cleanStmt, maxInt(16, width-16))))
 		}
 	}
 
-	// Compiled Context Packet preview
+	// Compiled Context Packet preview (only if space allows)
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && st.Detail.CompiledContext != nil {
 		cc := st.Detail.CompiledContext
-		parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Compiled Context Packet (v%d · %d tok)", cc.Version, cc.TokenCount)))
-		parts = append(parts, theme.MetaText.Render(truncateStr(cc.PacketMarkdown, 420)))
+		parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Compiled Context (v%d · %d tok)", cc.Version, cc.TokenCount)))
+		parts = append(parts, theme.MetaText.Render(truncateStr(sanitizeHumanText(cc.PacketMarkdown), 240)))
 	}
 
 	out := strings.Join(parts, "\n")
-	if maxLines > 4 {
+	if maxLines > 0 {
 		ls := strings.Split(out, "\n")
 		if len(ls) > maxLines {
 			ls = ls[:maxLines]

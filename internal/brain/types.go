@@ -142,6 +142,7 @@ type AuditReport struct {
 type InboxCard struct {
 	Summary       string          `json:"summary"`
 	Body          string          `json:"body,omitempty"`
+	FilesCreated  []string        `json:"files_created,omitempty"`
 	RunID         string          `json:"run_id,omitempty"`
 	ArtifactID    string          `json:"artifact_id,omitempty"`
 	Artifacts     []Artifact      `json:"artifacts,omitempty"`

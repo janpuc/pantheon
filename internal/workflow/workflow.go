@@ -1064,7 +1064,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			{Key: "park", Label: "Park", Style: "secondary"},
 		}
 	}
-	diffSummary := fmt.Sprintf("%d files created in isolated %s sandbox", len(verdict.FilesCreated), m.Runtime.Driver())
+	diffSummary := ""
 	if diffStat != "" {
 		diffSummary = diffStat
 	}
@@ -1076,26 +1076,48 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		Status:    brain.TaskStatusWaitingHuman,
 		Priority:  15,
 		Card: &brain.InboxCard{
-			Summary:     verdict.Summary,
-			Body:        fmt.Sprintf("Files: %s\nArtifact: %s", strings.Join(verdict.FilesCreated, ", "), verdict.ArtifactID),
-			RunID:       in.RunID,
-			ArtifactID:  verdict.ArtifactID,
-			Artifacts:   verdict.OutputArtifacts,
-			DiffSummary: diffSummary,
-			Role:        in.Role,
-			Model:       in.Model,
-			RouteReason: in.RouteReason,
-			Sensors:     verdict.Sensors,
-			Options:     options,
+			Summary:      verdict.Summary,
+			FilesCreated: verdict.FilesCreated,
+			RunID:        in.RunID,
+			ArtifactID:   verdict.ArtifactID,
+			Artifacts:    verdict.OutputArtifacts,
+			DiffSummary:  diffSummary,
+			Role:         in.Role,
+			Model:        in.Model,
+			RouteReason:  in.RouteReason,
+			Sensors:      verdict.Sensors,
+			Options:      options,
 		},
 	}
 	_ = m.Brain.Store.CreateTask(ctx, cardTask)
 	if verdict.Success {
 		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
+		projLabel := in.ProjectID
+		if p, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err == nil && p != nil && strings.TrimSpace(p.Name) != "" {
+			projLabel = p.Name
+		}
+		var sensorNames []string
+		for _, s := range verdict.Sensors {
+			if s.Name != "" {
+				sensorNames = append(sensorNames, s.Name)
+			}
+		}
+		sensorDesc := "all verification sensors"
+		if len(sensorNames) > 0 {
+			sensorDesc = strings.Join(sensorNames, ", ")
+		}
+		fileDesc := ""
+		if len(verdict.FilesCreated) > 0 {
+			shown := verdict.FilesCreated
+			if len(shown) > 5 {
+				shown = shown[:5]
+			}
+			fileDesc = fmt.Sprintf(" (%d files: %s)", len(verdict.FilesCreated), strings.Join(shown, ", "))
+		}
 		_ = m.Brain.Retain(ctx, &brain.Claim{
 			Scope:      "project:" + in.ProjectID,
 			Layer:      brain.LayerExperience,
-			Statement:  fmt.Sprintf("Run %s passed all %d verification sensors and produced artifact %s.", in.RunID, len(verdict.Sensors), verdict.ArtifactID),
+			Statement:  fmt.Sprintf("%s passed %s%s.", projLabel, sensorDesc, fileDesc),
 			Confidence: 0.95,
 		})
 		m.RefreshProjectResume(ctx, in.ProjectID,

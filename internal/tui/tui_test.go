@@ -425,10 +425,13 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 		},
 	}
 	projView := RenderProjectsView(DefaultTheme(), projSt, m.status.RecentRuns, 110, 34)
-	for _, want := range []string{"Where we left off", "Build verified", "artifact://01M9DEMOART", "Step Rail", "generate_code_1"} {
+	for _, want := range []string{"Where we left off", "Build verified", "Verified bundle ready", "Step Rail", "generate_code_1"} {
 		if !strings.Contains(projView, want) {
 			t.Fatalf("expected Projects view to contain %q, got:\n%s", want, projView)
 		}
+	}
+	if strings.Contains(projView, "artifact://01M9DEMOART") || strings.Contains(projView, "01M9RUNACTIVE123") {
+		t.Fatalf("expected zero raw ULIDs or artifact:// URIs in Projects view, got:\n%s", projView)
 	}
 
 	// 5. Stream document renders transparent "role · model (reason)" badge.
@@ -596,14 +599,14 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if !strings.Contains(inboxView, "[y] Approve") {
 		t.Fatalf("expected Inbox inline pill to reflect remapped 'y' approve key, got:\n%s", inboxView)
 	}
-	// Click card 1 (Y = bodyTopY(2) + header(1) + rule(1) + idx(1) = 5)
-	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// Click card 1 (Y = bodyTopY(2) + idx(1) = 3)
+	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
 	if m.inbox.Cursor != 1 {
 		t.Fatalf("expected clicking Inbox card 1 to select cursor=1, got %d", m.inbox.Cursor)
 	}
 
-	// Compute exact X of inline Inspect pill and click it.
+	// Compute exact X of inline Inspect pill and click it (Y = bodyTopY(2) + actionRow(2) = 4).
 	listW := minInt(38, 120/3)
 	detailX := listW + 2
 	pills := buildInboxActionPills(m.theme, m.keys, m.inbox.Cards[1])
@@ -619,7 +622,7 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if inspectX < 0 {
 		t.Fatal("expected inline Inspect pill for card with artifact")
 	}
-	updated, _ = m.Update(tea.MouseMsg{X: inspectX, Y: 6, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	updated, _ = m.Update(tea.MouseMsg{X: inspectX, Y: 4, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
 	if m.inbox.Inspecting == nil || m.inbox.InspectArtifact != "art-2" {
 		t.Fatalf("expected clicking inline Inspect pill to open artifact inspector for art-2, got %+v", m.inbox.Inspecting)
@@ -644,19 +647,29 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if m.activeTab != TabProjects {
 		t.Fatalf("expected TabProjects after clicking Projects tab, got %v", m.activeTab)
 	}
-	// Click project 1 (Y = 2 + 2 + 1 = 5)
-	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// Click project 1 (Y = bodyTopY(2) + idx(1) = 3)
+	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
 	if m.projects.Cursor != 1 {
 		t.Fatalf("expected clicking project row 1 to select cursor=1, got %d", m.projects.Cursor)
 	}
-	pListW := minInt(36, 120/3)
+	pListW := minInt(34, 120/3)
 	pDetailX := pListW + 2
 	_, runMeta := renderProjectDetail(m.theme, &m.projects, nil, 120-pListW-3, 25)
-	run1Y := 4 + runMeta.runsStartRow + 1
+	run1Y := 2 + runMeta.runsStartRow + 1
 	updated, _ = m.Update(tea.MouseMsg{X: pDetailX + 4, Y: run1Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
 	if m.projects.SelectedRunID != "run-b" {
 		t.Fatalf("expected clicking Run row 1 to select run-b, got %q", m.projects.SelectedRunID)
+	}
+
+	// 7. Verify exact terminal height stability across ALL 3 tabs (no jumping or footer collision).
+	for _, tab := range []ViewTab{TabStream, TabInbox, TabProjects} {
+		m.activeTab = tab
+		rendered := m.View()
+		lines := strings.Split(rendered, "\n")
+		if len(lines) != m.height {
+			t.Fatalf("tab %v rendered %d lines, expected exact height %d", tab, len(lines), m.height)
+		}
 	}
 }

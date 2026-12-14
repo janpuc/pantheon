@@ -184,7 +184,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		t.Fatalf("expected idle + progress clear on exit, got %q", buf.String())
 	}
 
-	// 6. OSC 0 title and OSC 9;4 worker build progress emit cleanly.
+	// 6. OSC 0 title ("⌶ Pantheon · <context>") and OSC 9;4 worker build progress emit cleanly.
 	buf.Reset()
 	m.project = "todo-demo"
 	m.lastOutcome = ""
@@ -197,11 +197,32 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	}
 	m.syncProgramStatus()
 	out := buf.String()
-	if !strings.Contains(out, "\x1b]0;pantheon · todo-demo\x1b\\") {
+	if !strings.Contains(out, "\x1b]0;⌶ Pantheon · todo-demo\x1b\\") {
 		t.Fatalf("expected OSC 0 title with project, got %q", out)
 	}
 	if !strings.Contains(out, "\x1b]9;4;1;80\x1b\\") {
 		t.Fatalf("expected OSC 9;4;1;80 progress bar for verify phase, got %q", out)
+	}
+
+	// Verify dynamic tab titles when no project is mounted.
+	buf.Reset()
+	m.project = ""
+	m.activeTab = TabInbox
+	m.syncProgramStatus()
+	if !strings.Contains(buf.String(), "\x1b]0;⌶ Pantheon · Inbox (1)\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Inbox (1), got %q", buf.String())
+	}
+	buf.Reset()
+	m.activeTab = TabProjects
+	m.syncProgramStatus()
+	if !strings.Contains(buf.String(), "\x1b]0;⌶ Pantheon · Projects\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Projects, got %q", buf.String())
+	}
+	buf.Reset()
+	m.activeTab = TabStream
+	m.syncProgramStatus()
+	if !strings.Contains(buf.String(), "\x1b]0;⌶ Pantheon · Stream\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Stream, got %q", buf.String())
 	}
 
 	// 7. Disabled reporter emits nothing.

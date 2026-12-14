@@ -61,7 +61,7 @@ func renderInboxActionBar(theme Theme, kb config.KeyMap, card brain.Task) string
 	return strings.Join(parts, "  ")
 }
 
-// RenderInboxView renders the Unblock Queue with card triage, dynamic key hints, clickable action pills, and diff preview.
+// RenderInboxView renders the Inbox triage queue cleanly clamped to height with zero raw ULIDs.
 func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...config.KeyMap) string {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
@@ -72,16 +72,9 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 	}
 
 	var lines []string
-	head := theme.AsstLabel.Render(fmt.Sprintf("Unblock Queue (%d)", len(st.Cards)))
-	keys := theme.MetaText.Render(fmt.Sprintf(
-		"j/k select · %s approve · %s iterate · %s park · %s audit · Enter inspect · r reload",
-		displayKey(kb.Approve), displayKey(kb.Iterate), displayKey(kb.Park), displayKey(kb.Audit),
-	))
-	lines = append(lines, head+"   "+keys)
 	if st.StatusNote != "" {
 		lines = append(lines, theme.BadgeInfo.Render(st.StatusNote))
 	}
-	lines = append(lines, theme.Rule(maxInt(20, width-2)))
 
 	if len(st.Cards) == 0 {
 		lines = append(lines, "")
@@ -97,16 +90,18 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 		st.Cursor = 0
 	}
 
+	availH := maxInt(4, height-len(lines))
 	if width >= 96 {
 		listW := minInt(38, width/3)
-		detailW := width - listW - 3
+		detailW := maxInt(24, width-listW-3)
 		left := renderInboxList(theme, st, listW)
-		right := renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], detailW, height-5)
+		right := renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], detailW, availH)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
+		listH := minInt(len(st.Cards), maxInt(2, availH/3))
 		lines = append(lines, renderInboxList(theme, st, width-2))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(10, height/2)))
+		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(4, availH-listH-1)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -114,53 +109,85 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 func renderInboxList(theme Theme, st *InboxState, width int) string {
 	var rows []string
 	for i, c := range st.Cards {
-		prefix := "  "
+		title := truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-6))
 		if i == st.Cursor {
-			prefix = "▸ "
-		}
-		line := fmt.Sprintf("%s[%s] %s", prefix, c.ProjectID, truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-6)))
-		if i == st.Cursor {
-			rows = append(rows, theme.SelectedRow.Width(width).Render(line))
+			row := theme.BadgeInfo.Render("▸ ") + theme.MetaText.Render("["+c.ProjectID+"] ") + theme.AsstLabel.Render(title)
+			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		} else {
-			rows = append(rows, lipgloss.NewStyle().Width(width).Render(line))
+			row := "  " + theme.MetaText.Render("["+c.ProjectID+"] "+title)
+			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		}
 	}
 	return strings.Join(rows, "\n")
 }
 
+func extractInboxCardFiles(card *brain.InboxCard) []string {
+	if card == nil {
+		return nil
+	}
+	if len(card.FilesCreated) > 0 {
+		return card.FilesCreated
+	}
+	for _, line := range strings.Split(card.Body, "\n") {
+		if strings.HasPrefix(line, "Files:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "Files:"))
+			var out []string
+			for _, f := range strings.Split(rest, ",") {
+				if f = strings.TrimSpace(f); f != "" {
+					out = append(out, f)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
 func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card brain.Task, width, maxLines int) string {
 	var parts []string
-	// Row 0: title
+	// Row 0: title + project badge
 	parts = append(parts, theme.AsstLabel.Render(card.Title)+"  "+theme.BadgeInfo.Render(card.ProjectID))
-	// Row 1: metadata
-	parts = append(parts, theme.MetaText.Render(fmt.Sprintf("%s · %s · %s", card.Kind, card.ID, card.CreatedAt.Format("15:04"))))
+	// Row 1: human metadata (relative time + route; zero raw ULIDs or HUMAN GATE labels)
+	var metaItems []string
+	if rel := formatRelativeTime(card.CreatedAt); rel != "" {
+		metaItems = append(metaItems, rel)
+	}
+	if card.Card != nil && (card.Card.Role != "" || card.Card.Model != "") {
+		rBadge := fmt.Sprintf("%s · %s", card.Card.Role, shortName(card.Card.Model))
+		if card.Card.RouteReason != "" {
+			rBadge += fmt.Sprintf(" (%s)", card.Card.RouteReason)
+		}
+		metaItems = append(metaItems, rBadge)
+	}
+	parts = append(parts, theme.MetaText.Render(strings.Join(metaItems, " · ")))
 	// Row 2: clickable inline action pills (deterministic fixed row offset = 2 inside detail pane)
 	parts = append(parts, renderInboxActionBar(theme, kb, card))
 
 	if card.Card != nil {
 		if card.Card.Summary != "" {
-			parts = append(parts, "", card.Card.Summary)
+			parts = append(parts, "", sanitizeHumanText(card.Card.Summary))
 		}
 		if len(card.Card.Sensors) > 0 {
 			var badges []string
 			for _, s := range card.Card.Sensors {
+				dur := formatHumanDuration(s.DurationMs)
 				if s.Passed {
-					badges = append(badges, theme.BadgeOK.Render(fmt.Sprintf("✓ %s (%dms)", s.Name, s.DurationMs)))
+					badges = append(badges, theme.BadgeOK.Render(fmt.Sprintf("✓ %s (%s)", s.Name, dur)))
 				} else {
 					badges = append(badges, theme.BadgeErr.Render(fmt.Sprintf("✗ %s (exit %d)", s.Name, s.ExitCode)))
 				}
 			}
 			parts = append(parts, "", strings.Join(badges, "   "))
 		}
-		if card.Card.DiffSummary != "" {
-			parts = append(parts, "", theme.MetaText.Render(card.Card.DiffSummary))
-		}
-		if card.Card.Role != "" || card.Card.Model != "" {
-			rBadge := fmt.Sprintf("%s · %s", card.Card.Role, shortName(card.Card.Model))
-			if card.Card.RouteReason != "" {
-				rBadge += fmt.Sprintf(" (%s)", card.Card.RouteReason)
+		if files := extractInboxCardFiles(card.Card); len(files) > 0 {
+			chips := make([]string, 0, len(files))
+			for _, f := range files {
+				chips = append(chips, theme.CodeText.Render(f))
 			}
-			parts = append(parts, theme.MetaText.Render("Route: "+rBadge))
+			parts = append(parts, "", theme.MetaText.Render("Files: ")+strings.Join(chips, "  "))
+		}
+		if card.Card.DiffSummary != "" && !strings.Contains(card.Card.DiffSummary, "isolated ") {
+			parts = append(parts, theme.MetaText.Render(card.Card.DiffSummary))
 		}
 		if card.Card.Audit != nil {
 			a := card.Card.Audit
@@ -177,25 +204,18 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 		if card.Card.ArtifactID != "" && st.PreviewBundles != nil {
 			if b, ok := st.PreviewBundles[card.Card.ArtifactID]; ok && b != nil && b.DiffPatch != "" {
 				parts = append(parts, "", theme.ToolHeader.Render("Git Diff Preview"))
-				parts = append(parts, colorizeDiff(theme, b.DiffPatch, 14))
+				parts = append(parts, colorizeDiff(theme, b.DiffPatch, 10))
 			}
-		} else if card.Card.Body != "" {
-			parts = append(parts, "", theme.ToolBar.Width(maxInt(20, width-2)).Render(truncateStr(card.Card.Body, 450)))
-		}
-		if len(card.Card.Options) > 0 {
-			var opts []string
-			for _, o := range card.Card.Options {
-				opts = append(opts, fmt.Sprintf("[%s] %s", o.Key, o.Label))
-			}
-			parts = append(parts, "", theme.MetaText.Render("Options: "+strings.Join(opts, "  ")))
+		} else if card.Card.Body != "" && !strings.Contains(card.Card.Body, "Artifact:") {
+			parts = append(parts, "", theme.ToolBar.Width(maxInt(20, width-2)).Render(truncateStr(sanitizeHumanText(card.Card.Body), 360)))
 		}
 	}
 
 	out := strings.Join(parts, "\n")
-	if maxLines > 4 {
+	if maxLines > 0 {
 		ls := strings.Split(out, "\n")
 		if len(ls) > maxLines {
-			ls = append(ls[:maxLines-1], theme.MetaText.Render("press Enter or click Inspect for full artifact"))
+			ls = append(ls[:maxInt(1, maxLines-1)], theme.MetaText.Render("press Enter or click Inspect for full bundle"))
 			out = strings.Join(ls, "\n")
 		}
 	}
@@ -224,7 +244,7 @@ func inspectorTabs(b *ArtifactBundle) ([]string, []string) {
 	}
 	if len(tabs) == 0 {
 		tabs = []string{"summary"}
-		contents = []string{b.Summary}
+		contents = append(contents, b.Summary)
 	}
 	return tabs, contents
 }
@@ -244,7 +264,7 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 				if !s.Passed {
 					mark = theme.BadgeErr.Render("FAIL")
 				}
-				sl = append(sl, fmt.Sprintf("%s  %s (exit %d, %dms)\n%s", mark, s.Name, s.ExitCode, s.DurationMs, s.Output))
+				sl = append(sl, fmt.Sprintf("%s  %s (exit %d, %s)\n%s", mark, s.Name, s.ExitCode, formatHumanDuration(s.DurationMs), s.Output))
 			}
 			contents[i] = strings.Join(sl, "\n\n")
 		default:
@@ -268,7 +288,7 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 	}
 
 	bodyLines := strings.Split(contents[st.InspectTab], "\n")
-	maxBody := maxInt(6, height-9)
+	maxBody := maxInt(4, height-4)
 	if st.InspectScroll > maxInt(0, len(bodyLines)-maxBody) {
 		st.InspectScroll = maxInt(0, len(bodyLines)-maxBody)
 	}
@@ -278,8 +298,12 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 	end := minInt(len(bodyLines), st.InspectScroll+maxBody)
 	visible := strings.Join(bodyLines[st.InspectScroll:end], "\n")
 
+	title := "Verified Bundle"
+	if b.ProjectID != "" {
+		title = "Verified Bundle · " + b.ProjectID
+	}
 	lines := []string{
-		theme.AsstLabel.Render("Artifact Inspector: "+st.InspectArtifact) + "  " + theme.MetaText.Render("h/l or click tab · j/k or wheel scroll · Esc back"),
+		theme.AsstLabel.Render(title) + "  " + theme.MetaText.Render("h/l or click tab · j/k or wheel scroll · Esc back"),
 		strings.Join(tabBar, " "),
 		theme.Rule(maxInt(20, width-2)),
 		visible,

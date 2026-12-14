@@ -58,9 +58,9 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 	if m.activeTab != TabInbox {
 		t.Fatalf("expected topbar click at X=16 to switch to TabInbox, got %v", m.activeTab)
 	}
-	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)
 	if m.inbox.Cursor != 1 {
-		t.Fatalf("expected Inbox row click at Y=5 to select cursor=1, got %d", m.inbox.Cursor)
+		t.Fatalf("expected Inbox row click at Y=3 to select cursor=1, got %d", m.inbox.Cursor)
 	}
 }

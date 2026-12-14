@@ -185,12 +185,15 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				case "tab:stream":
 					m.activeTab = TabStream
 					m.composer.Focus()
+					m.syncProgramStatus()
 					return m, nil
 				case "tab:inbox":
 					m.activeTab = TabInbox
+					m.syncProgramStatus()
 					return m, m.cmdFetchInbox()
 				case "tab:projects":
 					m.activeTab = TabProjects
+					m.syncProgramStatus()
 					return m, m.cmdFetchProjects()
 				case "util:picker":
 					m.usageOpen = false
@@ -321,7 +324,7 @@ func (m Model) handleInboxClick(x, y, topY, w int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	listStartY := topY + 2 // header + rule
+	listStartY := topY
 	if m.inbox.StatusNote != "" {
 		listStartY++
 	}
@@ -370,24 +373,24 @@ func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	listStartY := topY + 2 // header + rule
+	listStartY := topY
 	if m.projects.StatusNote != "" {
 		listStartY++
 	}
 
 	var listW, detailX, detailW, detailStartY, detailMaxLines int
 	if w >= 96 {
-		listW = minInt(36, w/3)
+		listW = minInt(34, w/3)
 		detailX = listW + 2
-		detailW = w - listW - 3
+		detailW = maxInt(24, w-listW-3)
 		detailStartY = listStartY
-		detailMaxLines = maxInt(10, h-4) - 5
+		detailMaxLines = maxInt(4, h-4)
 	} else {
 		listW = w
 		detailX = 0
 		detailW = w - 2
 		detailStartY = listStartY + len(m.projects.Projects) + 1
-		detailMaxLines = maxInt(10, maxInt(10, h-4)/2)
+		detailMaxLines = maxInt(4, maxInt(10, h-4)/2)
 	}
 
 	// Project row click: 1 line per project.
@@ -411,7 +414,7 @@ func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 		if runRowIdx >= 0 && runRowIdx < len(meta.visibleRuns) {
 			run := meta.visibleRuns[runRowIdx]
 			m.projects.SelectedRunID = run.ID
-			m.projects.StatusNote = "Inspecting Step Rail for run " + truncateStr(run.ID, 12)
+			m.projects.StatusNote = "Inspecting Step Rail"
 			return m, m.cmdFetchRunSteps(run.ID)
 		}
 	}
