@@ -1242,7 +1242,8 @@ export default function App() {
           <div className="flex gap-1.5 mb-4">
             <button
               onClick={() => setSparkModalOpen(true)}
-              className="flex-1 flex items-center justify-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold py-2 px-3 hover:opacity-90 transition cursor-pointer"
+              title="Capture Spark (n)"
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-md bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] text-xs font-semibold py-2 px-3 hover:opacity-90 transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Spark
@@ -1253,14 +1254,14 @@ export default function App() {
                 setTimeout(() => cmdInputRef.current?.focus(), 20);
               }}
               title="Command Palette (Cmd/Ctrl+K)"
-              className="px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
+              className="rounded-md px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
             >
               <Command className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => setShortcutsOpen(true)}
-              title="Keyboard Shortcuts (?)"
-              className="px-2 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] text-xs font-mono transition cursor-pointer"
+              title="Keyboard Shortcuts (Cmd/Ctrl+/ or ?)"
+              className="rounded-md px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] text-xs font-mono transition cursor-pointer"
             >
               ?
             </button>
@@ -1271,7 +1272,8 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setView(item.id)}
-                className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition cursor-pointer ${
+                title={`${item.label} (${item.keyHint})`}
+                className={`w-full flex items-center justify-between rounded-r-md px-2.5 py-2 text-sm font-medium border-l-2 transition cursor-pointer ${
                   view === item.id
                     ? "border-[#0891b2] dark:border-[#22d3ee] bg-[#f0f0ed] dark:bg-[#171a22] text-[#111319] dark:text-[#f4f4f6]"
                     : "border-transparent text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]/60 hover:text-[var(--cr-text)]"
@@ -1281,12 +1283,10 @@ export default function App() {
                   {item.icon}
                   {item.label}
                 </span>
-                {item.badge !== undefined && item.badge > 0 ? (
-                  <span className="text-[11px] font-mono px-1.5 py-0.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]">
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="rounded-sm text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-amber-500/35 bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
                     {item.badge}
                   </span>
-                ) : (
-                  <span className="text-[10px] font-mono text-[var(--cr-muted)]">{item.keyHint}</span>
                 )}
               </button>
             ))}
