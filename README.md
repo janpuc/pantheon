@@ -1,24 +1,54 @@
 # Pantheon
 
-Pantheon is a Kubernetes-native AI operating system shipped as a single Go control plane (`pantheond`), a fast CLI (`pantheon`), an embedded 3-view PWA (`Inbox`, `Stream`, `Projects`), an optional subscription CLI runner (`pantheon-sub-runner`), and an OCI Helm chart.
+Pantheon is a Kubernetes-native AI operating system shipped as a single Go control plane (`pantheond`), a fast CLI (`pantheon`), an embedded 3-view PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart.
 
 ## Architecture
 
-Pantheon separates conversational speed, compiled memory, and durable execution:
+Pantheon separates foreground conversational speed, compiled durable memory, and isolated background execution so chat stays responsive while multi-step software builds survive pod restarts.
 
-- **Mouth (Unified Stream, CLI, and PWA):** Responsive foreground chat with instant `/in <project>` context mounting, disposable `?` side-forks, explicit A/B model comparison (`Compare`), `Cmd/Ctrl+K` Command Palette, Brain Inspector drawer, mobile safe-area navigation, `AG-UI` SSE streaming, and an `ACP` JSON-RPC endpoint.
-- **Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with optional vector embeddings and cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` cost accounting, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
-- **Universal Code Mode and RLM:** Embedded QuickJS-WASM isolate on `wazero` exposing exactly two tools (`discover_apis`, `execute_code`) with host bridges for `mcp.<server>.<tool>(args)`, `llm.query`, parallel `llm.map`, `artifacts.read/write` (4 KiB inline cap with `artifact://` overflow), `recipes.*`, and `pantheon.*`.
-- **Subscription Parity without OAuth Proxying:** Exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api` (OpenAI-compatible gateway), `acp` (official CLIs via `coder/acp-go-sdk`), and `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`) share identical capabilities.
-- **Durable Hands (Restate and Isolated Workers):** Every multi-step build, Git workspace diff, verification sensor loop, human decision gate, and periodic 7-day decay check runs inside `Restate` (`ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, `MomentumScheduler`) with hardened non-root `k8s-job` or optional `openshell` workers, a deterministic 3-strike loop breaker, and automatic stale-run reconciliation.
+```mermaid
+flowchart TB
+    User["Operator (iPhone PWA / Browser / pantheon CLI)"] -->|"HTTPS + OIDC or Bearer"| ControlPlane["pantheond (Go Control Plane)"]
+
+    subgraph Mouth["Foreground Stream and APIs"]
+        ControlPlane -->|"AG-UI SSE / ACP JSON-RPC"| Stream["Stream, /in project, ? side-fork, A/B Compare"]
+        ControlPlane -->|"StreamableHTTP /mcp and /mcp/codemode"| CodeMode["QuickJS-WASM Code Mode + RLM (wazero)"]
+    end
+
+    subgraph Engines["Execution Engines (Zero OAuth Proxying)"]
+        ControlPlane -->|"OpenAI API"| Gateway["LLM + MCP Gateway (agentgateway)"]
+        ControlPlane -->|"Bearer HTTP"| SubRunner["pantheon-sub-runner (Optional PVC: pi, claude, codex)"]
+        SubRunner -->|"pantheon-codemode MCP"| CodeMode
+    end
+
+    subgraph Brain["Compiled Brain"]
+        ControlPlane --> DB["SQLite (default) or PostgreSQL + pgvector"]
+        ControlPlane --> Embed["Embedding + Cross-Encoder Reranker"]
+    end
+
+    subgraph Hands["Durable Hands"]
+        ControlPlane <-->|"HTTP/2 h2c"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
+        ControlPlane -->|"Pod exec + RWO Tool Cache Affinity"| Workers["Hardened Non-Root k8s-job Workers (go, mise, code-intel, gopls)"]
+        ControlPlane -.->|"Optional mTLS SDK"| OpenShell["OpenShell 0.1.12 (Optional)"]
+    end
+```
+
+## Core Pillars
+
+- **3-View PWA and CLI (`Inbox`, `Stream`, `Projects`):** Triage verified Artifact Cards and Sparks in `Inbox`, chat with instant `/in <project>` context mounting and disposable `?` side-forks in `Stream`, inspect lifecycle stages in `Projects`, or drive everything from `Cmd/Ctrl+K` Command Palette, keyboard shortcuts (`1`/`2`/`3`, `j`/`k`, `?`), mobile bottom navigation with safe-area insets, and the `pantheon` CLI.
+- **Universal 2-Tool Code Mode and RLM:** Every model and CLI engine sees exactly two tools (`discover_apis`, `execute_code`) backed by an embedded QuickJS-WASM isolate on `wazero`. Scripts call upstream `mcp.<server>.<tool>(args)`, fan out sub-calls with `llm.query` and `llm.map`, spill outputs above 4 KiB into `artifact://` URIs via `artifacts.read/write`, and reuse saved `recipes.*`.
+- **Ban-Proof Subscription Parity:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `acp` (`coder/acp-go-sdk`), and `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`) share identical tools and permissions.
+- **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
+- **Durable Hands (Restate + Hardened Workers):** `Restate` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` (`ProcessSpark` and periodic 7-day `DecayCheck`) across control-plane restarts. Workers run as non-root (`UID 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp) `k8s-job` pods with a deterministic 3-strike loop breaker, automatic stale-run reconciliation, `POST /api/v1/runs/{id}/cancel`, and RWO `PodAffinity` co-location for shared `worker.toolCache` PVCs.
+- **Git Workspace Mode and Code Intelligence:** Pass `repo_url` and `branch` on a run to shallow-clone inside the worker, run `code-intel outline`, apply edits, verify sensors (`go test`, linters, custom commands), and store `git diff --stat` plus a unified patch rendered in the PWA Artifact Inspector.
 
 ## Quickstart with Helm
 
-Install the OCI Helm chart with defaults (`sqlite`, bundled `Restate`, `k8s-job` workers):
+Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate`, `k8s-job` workers):
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.3.2 \
+  --version 0.4.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -30,12 +60,30 @@ helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
   --set auth.tokenSecretRef.key=token
 ```
 
-### Optional Features
+### Production Values Highlights
 
-- **Shared Worker Tool Cache (`worker.toolCache.enabled=true`):** Provisions a persistent PVC mounted at `/opt/tool-cache` (`GOMODCACHE`, `GOCACHE`, `MISE_DATA_DIR`) so repeated Go and `mise` worker builds skip cold downloads.
-- **Git Workspace Mode:** Pass `repo_url` and `branch` on `POST /api/v1/runs` or `pantheon run --repo <url> --branch main` to clone into an isolated worker, generate `code-intel` outlines, verify sensors, and store `git diff --stat` plus a unified patch in the Inbox Artifact Inspector.
-- **Subscription CLI Runner (`subscriptionRunner.enabled=true`):** Deploys an isolated `pantheon-sub-runner` Deployment with a persistent PVC carrying official `pi`, `claude`, and `codex` CLIs plus `pantheon-login <cli>` helpers (disabled by default in the chart).
-- **OpenShell Worker Driver (`worker.driver=openshell`):** Connects over mTLS to an OpenShell `0.1.12` gateway via `github.com/ai-openshell/sdk-go`. Note that OpenShell's `openshell-sandbox` runtime requires `process_vm_readv` and `/proc/<tid>/mem` access for its same-UID task-memory probe, which hardened kernels such as Talos Linux block under default `RuntimeDefault` seccomp and `ptrace_scope` settings. Use `worker.driver=k8s-job` on hardened Talos clusters.
+- **PostgreSQL + pgvector:** Set `database.driver=postgres` and `database.dsnSecretRef` pointing to a Secret with a Postgres URI, plus `brain.embedUrl` and `brain.rerankUrl` for vector recall and reranking.
+- **Shared Worker Tool Cache (`worker.toolCache.enabled=true`):** Provisions a persistent PVC mounted at `/opt/tool-cache` (`GOMODCACHE`, `GOCACHE`, `MISE_DATA_DIR`). Worker pods automatically attach `PodAffinity` so concurrent workers co-locate onto the node holding the RWO cache PVC with zero `Multi-Attach` errors.
+- **Multi-Model Catalog and A/B Compare:** List your gateway models under `gateway.models` to seed `/api/v1/tanks` with cost tiers (`local`, `flat`, `metered`), persisted `tank_usage`, and side-by-side `Compare` evaluations without silent model swapping.
+- **OIDC Authentication:** Set `auth.mode=oidc` with `auth.oidc.issuerUrl`, `auth.oidc.redirectUrl`, and `auth.oidc.credentialsSecretRef` for browser/PWA login alongside Bearer API tokens for the CLI.
+
+## Optional Subscription CLI Runner
+
+Enable `subscriptionRunner.enabled=true` to deploy an isolated Debian glibc `pantheon-sub-runner` Deployment backed by a persistent `1Gi` auth PVC carrying official `pi`, `claude`, and `codex` CLIs (disabled by default in the public chart):
+
+```bash
+kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login pi
+kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login claude
+kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login codex
+```
+
+Check live login state from the PWA Subscriptions drawer, `GET /api/v1/auth/subscriptions`, or `pantheon subs`.
+
+## Optional OpenShell Worker Driver
+
+Pantheon includes an `openshell` worker driver (`worker.driver=openshell`, `worker.openshell.address`, `worker.openshell.tlsSecretName`) built on `github.com/ai-openshell/sdk-go`.
+
+**Kernel Compatibility Note:** Live evaluation of OpenShell `0.1.12` on hardened Talos Linux confirmed that `openshell-sandbox` runs a same-UID task-memory probe requiring `process_vm_readv` and `/proc/<tid>/mem`, which fails under default `RuntimeDefault` seccomp and hardened `ptrace_scope` settings (`process_vm_readv failed: EPERM`, `/proc/<tid>/mem failed: EACCES`). Use the default hardened `worker.driver=k8s-job` driver on Talos clusters.
 
 ## CLI Usage
 
@@ -58,9 +106,9 @@ pantheon compare gemini/gemini-3.5-flash-lite local/qwen3-1.7b "Summarize Go con
 pantheon recall "shared worker tool cache"
 ```
 
-## Verified Environment
+## Tested Environment
 
-Tested on Kubernetes `1.37` (Talos Linux `amd64`), PostgreSQL `18` with `pgvector`, Restate `1.8.1`, Envoy Gateway, Pocket-ID OIDC, and `agentgateway` with 12 configured models and 6 MCP routes.
+Verified end to end on Kubernetes `1.37` (Talos Linux `amd64`), PostgreSQL `18` with `pgvector`, Restate `1.8.1`, Envoy Gateway, Pocket-ID OIDC, Prometheus `ServiceMonitor`, and `agentgateway` with 12 configured models and 6 MCP routes.
 
 ## Documentation
 

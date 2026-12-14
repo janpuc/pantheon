@@ -754,6 +754,9 @@ func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if s.Workflows != nil && run.RestateInvocationID != "" {
+		_ = s.Workflows.CancelInvocation(r.Context(), run.RestateInvocationID)
+	}
 	s.Broker.Publish("RUN_FINISHED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "status": run.Status})
 	writeJSON(w, http.StatusOK, run)
 }

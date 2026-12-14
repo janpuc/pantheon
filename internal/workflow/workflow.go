@@ -257,6 +257,29 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 }
 
 // RegisterWithRestate registers this pantheond endpoint with Restate Admin API (with retry).
+// CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
+func (m *Manager) CancelInvocation(ctx context.Context, invocationID string) error {
+	if m.RestateAdmin == "" || strings.TrimSpace(invocationID) == "" {
+		return nil
+	}
+	url := strings.TrimRight(m.RestateAdmin, "/") + "/invocations/" + invocationID + "?mode=cancel"
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("restate cancel %s status %d: %s", invocationID, resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+// RegisterWithRestate notifies the Restate admin endpoint of pantheond's HTTP/2 service port.
 func (m *Manager) RegisterWithRestate(ctx context.Context) {
 	if m.RestateAdmin == "" || m.SelfEndpoint == "" {
 		return

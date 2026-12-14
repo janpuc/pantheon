@@ -61,11 +61,35 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 	if ns == "" {
 		ns = k.Namespace
 	}
+	jobName := sanitizeK8sName("pantheon-w-" + strings.ToLower(spec.RunID))
+	job := k.buildWorkerJob(ns, jobName, spec)
+
+	if _, err := k.Client.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		return SandboxHandle{}, fmt.Errorf("create worker job %s: %w", jobName, err)
+	}
+
+	// Wait up to 90s for the Job's pod to enter Running.
+	podName, err := k.waitForJobPod(ctx, ns, jobName, 90*time.Second)
+	if err != nil {
+		_ = k.Destroy(context.Background(), SandboxHandle{Namespace: ns, JobName: jobName})
+		return SandboxHandle{}, err
+	}
+
+	return SandboxHandle{
+		ID:        jobName,
+		Driver:    k.Driver(),
+		Namespace: ns,
+		JobName:   jobName,
+		PodName:   podName,
+		WorkDir:   "/workspace",
+	}, nil
+}
+
+func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *batchv1.Job {
 	img := spec.Image
 	if img == "" {
 		img = k.DefaultImage
 	}
-	jobName := sanitizeK8sName("pantheon-w-" + strings.ToLower(spec.RunID))
 	ttl := spec.TTLSeconds
 	if ttl <= 0 {
 		ttl = 300
@@ -89,7 +113,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 		goModCache = "/opt/tool-cache/gomodcache"
 		goCache = "/opt/tool-cache/gocache"
 		miseDataDir = "/opt/tool-cache/mise"
-		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ]; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; fi; sleep %d", deadline)
+		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ] && mkdir /opt/tool-cache/.seed-lock 2>/dev/null; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; rmdir /opt/tool-cache/.seed-lock 2>/dev/null || true; fi; sleep %d", deadline)
 	}
 
 	envVars := []corev1.EnvVar{
@@ -105,7 +129,81 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 		envVars = append(envVars, corev1.EnvVar{Name: ek, Value: ev})
 	}
 
-	job := &batchv1.Job{
+	podLabels := map[string]string{
+		"app.kubernetes.io/name": "pantheon-worker",
+		"pantheon.io/job":        jobName,
+	}
+	var affinity *corev1.Affinity
+	if k.ToolCachePVC != "" {
+		cacheLabel := sanitizeK8sName(k.ToolCachePVC)
+		podLabels["pantheon.io/tool-cache-pvc"] = cacheLabel
+		affinity = &corev1.Affinity{
+			PodAffinity: &corev1.PodAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
+					{
+						Weight: 100,
+						PodAffinityTerm: corev1.PodAffinityTerm{
+							TopologyKey: "kubernetes.io/hostname",
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									"pantheon.io/tool-cache-pvc": cacheLabel,
+								},
+							},
+						},
+					},
+					{
+						Weight: 80,
+						PodAffinityTerm: corev1.PodAffinityTerm{
+							TopologyKey: "kubernetes.io/hostname",
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: map[string]string{
+									"app.kubernetes.io/name":      "pantheon",
+									"app.kubernetes.io/component": "server",
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	vms := []corev1.VolumeMount{
+		{Name: "workspace", MountPath: "/workspace"},
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	vols := []corev1.Volume{
+		{
+			Name: "workspace",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: resourcePtr("1Gi"),
+				},
+			},
+		},
+		{
+			Name: "tmp",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: resourcePtr("1Gi"),
+				},
+			},
+		},
+	}
+	if k.ToolCachePVC != "" {
+		vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: false})
+		vols = append(vols, corev1.Volume{
+			Name: "tool-cache",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: k.ToolCachePVC,
+					ReadOnly:  false,
+				},
+			},
+		})
+	}
+
+	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
 			Namespace: ns,
@@ -122,14 +220,12 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 			ActiveDeadlineSeconds:   &deadline,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{
-						"app.kubernetes.io/name": "pantheon-worker",
-						"pantheon.io/job":        jobName,
-					},
+					Labels: podLabels,
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
 					AutomountServiceAccountToken: boolPtr(false),
+					Affinity:                     affinity,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: &runAsNonRoot,
 						RunAsUser:    &runAsUser,
@@ -163,74 +259,14 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 									corev1.ResourceMemory: resource.MustParse("1536Mi"),
 								},
 							},
-							VolumeMounts: func() []corev1.VolumeMount {
-								vms := []corev1.VolumeMount{
-									{Name: "workspace", MountPath: "/workspace"},
-									{Name: "tmp", MountPath: "/tmp"},
-								}
-								if k.ToolCachePVC != "" {
-									vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: false})
-								}
-								return vms
-							}(),
+							VolumeMounts: vms,
 						},
 					},
-					Volumes: func() []corev1.Volume {
-						vols := []corev1.Volume{
-							{
-								Name: "workspace",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{
-										SizeLimit: resourcePtr("1Gi"),
-									},
-								},
-							},
-							{
-								Name: "tmp",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{
-										SizeLimit: resourcePtr("1Gi"),
-									},
-								},
-							},
-						}
-						if k.ToolCachePVC != "" {
-							vols = append(vols, corev1.Volume{
-								Name: "tool-cache",
-								VolumeSource: corev1.VolumeSource{
-									PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-										ClaimName: k.ToolCachePVC,
-										ReadOnly:  false,
-									},
-								},
-							})
-						}
-						return vols
-					}(),
+					Volumes: vols,
 				},
 			},
 		},
 	}
-
-	if _, err := k.Client.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{}); err != nil {
-		return SandboxHandle{}, fmt.Errorf("create worker job %s: %w", jobName, err)
-	}
-
-	// Wait up to 90s for the Job's pod to enter Running.
-	podName, err := k.waitForJobPod(ctx, ns, jobName, 90*time.Second)
-	if err != nil {
-		_ = k.Destroy(context.Background(), SandboxHandle{Namespace: ns, JobName: jobName})
-		return SandboxHandle{}, err
-	}
-
-	return SandboxHandle{
-		ID:        jobName,
-		Driver:    k.Driver(),
-		Namespace: ns,
-		JobName:   jobName,
-		PodName:   podName,
-		WorkDir:   "/workspace",
-	}, nil
 }
 
 func (k *K8sJobRuntime) waitForJobPod(ctx context.Context, ns, jobName string, timeout time.Duration) (string, error) {
