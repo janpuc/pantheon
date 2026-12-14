@@ -1,38 +1,26 @@
 @import "tailwindcss";
+@source "../../packages/ui/src";
+@import "../../packages/ui/src/tokens.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --elevated: #f1f5f9;
-  --border: rgba(15, 23, 42, 0.10);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --text: #0f172a;
-  --muted: #475569;
-  --accent: #0891b2;
-  --accent-ink: #ffffff;
-  --code-bg: #0c0e14;
-  --code-text: #f4f4f6;
-}
-
-.dark {
-  --bg: #07080b;
-  --surface: #0c0e15;
-  --elevated: #141722;
-  --border: rgba(244, 244, 246, 0.09);
-  --border-strong: rgba(244, 244, 246, 0.18);
-  --text: #f4f4f6;
-  --muted: #8b92a1;
-  --accent: #22d3ee;
-  --accent-ink: #061318;
-  --code-bg: #0b0d13;
-  --code-text: #f4f4f6;
+  --bg: var(--stone-0);
+  --surface: var(--stone-1);
+  --elevated: var(--stone-2);
+  --border: var(--hairline);
+  --border-strong: var(--hairline-strong);
+  --text: var(--ink-primary);
+  --muted: var(--ink-secondary);
+  --accent: var(--oculus);
+  --accent-ink: var(--oculus-ink);
+  --code-bg: var(--stone-0);
+  --code-text: var(--ink-primary);
 }
 
 html {
-  background-color: var(--bg);
-  color: var(--text);
+  background-color: var(--stone-0);
+  color: var(--ink-primary);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   scroll-behavior: smooth;
@@ -42,40 +30,15 @@ html {
   font-family: "Space Grotesk", "Inter", sans-serif;
 }
 
-.font-serif-accent {
-  font-family: "Instrument Serif", Georgia, "Times New Roman", serif;
-}
-
 .font-mono {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* Bento card luminous top edge + subtle cyan radial wash on hover */
-.bento-card {
-  position: relative;
-  overflow: hidden;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-.bento-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 280ms cubic-bezier(0.16, 1, 0.3, 1);
-  background: radial-gradient(280px circle at 50% 0%, rgba(34, 211, 238, 0.10), transparent 72%);
-}
-
-.bento-card:hover::before {
-  opacity: 1;
-}
-
 @keyframes pantheonRise {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -86,7 +49,7 @@ html {
 @keyframes pantheonPhraseIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -95,11 +58,11 @@ html {
 }
 
 .animate-rise {
-  animation: pantheonRise 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pantheonRise 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-phrase {
-  animation: pantheonPhraseIn 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: pantheonPhraseIn 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -112,9 +75,9 @@ html {
   }
 }
 
-/* Editorial documentation prose */
+/* Documentation prose */
 .pantheon-prose {
-  color: var(--text);
+  color: var(--ink-primary);
   line-height: 1.72;
   font-size: 0.96875rem;
 }
@@ -137,7 +100,7 @@ html {
   margin-top: 2.5rem;
   margin-bottom: 0.9rem;
   padding-top: 1.25rem;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--hairline);
 }
 
 .pantheon-prose h3 {
@@ -150,7 +113,7 @@ html {
 
 .pantheon-prose p {
   margin-bottom: 1.05rem;
-  color: var(--text);
+  color: var(--ink-primary);
 }
 
 .pantheon-prose ul,
@@ -173,11 +136,11 @@ html {
 
 .pantheon-prose strong {
   font-weight: 600;
-  color: var(--text);
+  color: var(--ink-primary);
 }
 
 .pantheon-prose a {
-  color: var(--accent);
+  color: var(--oculus);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -185,11 +148,11 @@ html {
 .pantheon-prose :not(pre) > code {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 0.85em;
-  color: var(--accent);
-  background: var(--elevated);
-  border: 1px solid var(--border);
-  padding: 0.1rem 0.4rem;
-  border-radius: 6px;
+  color: var(--oculus);
+  background: var(--stone-2);
+  border: 1px solid var(--hairline);
+  padding: 0.1rem 0.35rem;
+  border-radius: 2px;
 }
 
 .pantheon-prose table {
@@ -201,14 +164,14 @@ html {
 .pantheon-prose th {
   text-align: left;
   font-weight: 600;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border-strong);
+  color: var(--ink-secondary);
+  border-bottom: 1px solid var(--hairline-strong);
   padding: 0.7rem 0.9rem;
-  background: var(--elevated);
+  background: var(--stone-2);
 }
 
 .pantheon-prose td {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
   padding: 0.7rem 0.9rem;
   vertical-align: top;
 }

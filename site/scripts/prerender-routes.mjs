@@ -28,7 +28,7 @@ const routes = [
   {
     dir: "docs/cli-tui",
     title: "CLI and TUI | Pantheon Docs",
-    description: "Nine first-class commands, Bubble Tea terminal interface, ghost-text autocomplete, and remappable keybindings.",
+    description: "Nine first-class commands, interactive terminal interface, ghost-text autocomplete, and remappable keybindings.",
   },
   {
     dir: "docs/subscription-runner",
