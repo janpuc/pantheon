@@ -127,7 +127,7 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 		t.Fatalf("expected finished stream with 68.4 tok/s and 380ms TTFT, got streaming=%v tok/s=%v ttft=%v", m.streaming, m.lastTokSec, m.lastTTFTMs)
 	}
 	v = m.View()
-	if !strings.Contains(v, "68.4 tok/s") || !strings.Contains(v, "1 action · 1 sub-query") {
+	if !strings.Contains(v, "68.4 tok/s") || !strings.Contains(v, "1 action, 1 sub-query") {
 		t.Fatalf("expected tok/s and action/sub-query summary in rendered stream: %s", v)
 	}
 
@@ -438,11 +438,11 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 		t.Fatalf("expected zero raw ULIDs or artifact:// URIs in Projects view, got:\n%s", projView)
 	}
 
-	// 5. Stream document renders transparent "role · model (reason)" badge.
+	// 5. Stream document renders transparent "role / model (reason)" badge.
 	doc := RenderStreamDocument(DefaultTheme(), []ChatItem{
 		{Role: "assistant", WorkRole: "code", Model: "sub/codex/gpt-6.3-astra", RouteReason: "agy at 91%", Text: "Done."},
 	}, 90, false, "", "", "", "")
-	if !strings.Contains(doc, "code · gpt-6.3-astra (agy at 91%)") {
+	if !strings.Contains(doc, "code / gpt-6.3-astra (agy at 91%)") {
 		t.Fatalf("expected transparent route badge in Stream, got:\n%s", doc)
 	}
 }
@@ -684,7 +684,7 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 		samples := []string{
 			th.TabActive.Render("1 Stream"),
 			th.SelectedRow.Render("▸ todo-demo"),
-			th.FooterStyle.Render("pantheon · global"),
+			th.FooterStyle.Render("pantheon / global"),
 		}
 		for _, s := range samples {
 			if strings.Contains(s, "48;2;") || strings.Contains(s, "48;5;") {
@@ -706,8 +706,8 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 	if strings.Contains(collapsed, "\n") {
 		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
 	}
-	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "click or ") {
-		t.Fatalf("expected collapsed summary with click hint, got %q", collapsed)
+	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "(Ctrl+O)") {
+		t.Fatalf("expected collapsed summary with shortcut hint, got %q", collapsed)
 	}
 	if strings.Contains(collapsed, "const s1") || strings.Contains(collapsed, "execute_code") {
 		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
@@ -742,7 +742,7 @@ func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
 	if !strings.Contains(v, "/model") && !strings.Contains(v, "/in") {
 		t.Fatalf("expected slash command autocomplete suggestions in View(), got:\n%s", v)
 	}
-	if !strings.Contains(v, "pantheon · global") || !strings.Contains(v, "gemini-4-neon") {
+	if !strings.Contains(v, "pantheon / global") || !strings.Contains(v, "gemini-4-neon") {
 		t.Fatalf("expected 2-line footer to remain visible, got:\n%s", v)
 	}
 }
@@ -1133,7 +1133,7 @@ func TestStreamGhostFooterTipAndAutocompleteTogglePersistence(t *testing.T) {
 	m.composer.CursorEnd()
 	m.ghostSuffix = "cluster pods right now"
 	activeView := m.View()
-	if !strings.Contains(activeView, "Tab word · → accept · Esc dismiss") {
+	if !strings.Contains(activeView, "Tab word   → accept   Esc dismiss") {
 		t.Fatalf("expected contextual ghost accept tip in footer when ghostSuffix is active, got:\n%s", activeView)
 	}
 	if len(strings.Split(activeView, "\n")) != 30 {
@@ -1225,7 +1225,7 @@ func TestSidePeekOverlayPromoteSaveAndDismiss(t *testing.T) {
 }
 
 func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
-	// 1. Quiet assistant headers (no repetitive 'chat · gemini-4-neon (pinned)' spam) + non-default/switch badge shown.
+	// 1. Quiet assistant headers (no repetitive 'chat / gemini-4-neon (pinned)' spam) + non-default/switch badge shown.
 	items := []ChatItem{
 		{Role: "user", Text: "Hi"},
 		{Role: "assistant", WorkRole: "chat", Model: "sub/agy/gemini-4-neon", RouteReason: "pinned", Text: "Hello", TokensPerSec: 663.2, DurationMs: 4600, InputTokens: 9799, OutputTokens: 120},
@@ -1235,14 +1235,14 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 		{Role: "assistant", WorkRole: "deep", Model: "sub/claude/claude-opus-5-5", RouteReason: "explicit", Text: "Deep answer"},
 	}
 	doc := RenderStreamDocument(DefaultTheme(), items, 100, false, "", "", "", "")
-	if strings.Contains(doc, "(pinned)") || strings.Contains(doc, "chat · gemini-4-neon") {
+	if strings.Contains(doc, "(pinned)") || strings.Contains(doc, "chat / gemini-4-neon") {
 		t.Fatalf("expected repetitive default chat header spam removed, got:\n%s", doc)
 	}
-	if !strings.Contains(doc, "deep · claude-opus-5-5") {
+	if !strings.Contains(doc, "deep / claude-opus-5-5") {
 		t.Fatalf("expected non-default deep role/model badge shown, got:\n%s", doc)
 	}
-	if !strings.Contains(doc, "663 tok/s · 4.6s") || strings.Contains(doc, "9799 tok") {
-		t.Fatalf("expected compact quiet telemetry '663 tok/s · 4.6s' without raw token noise, got:\n%s", doc)
+	if !strings.Contains(doc, "663 tok/s  4.6s") || strings.Contains(doc, "9799 tok") {
+		t.Fatalf("expected compact quiet telemetry '663 tok/s  4.6s' without raw token noise, got:\n%s", doc)
 	}
 
 	// 2. Slash autocomplete Up/Down keyboard nav + Tab completion + composer stays visible.

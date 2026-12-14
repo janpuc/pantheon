@@ -164,14 +164,19 @@ func stdoutIsTTY() bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
-// FormatTerminalTitle builds an OSC 0 (icon + window title) sequence:
-// "⌶ Pantheon · <context>" (defaulting to "⌶ Pantheon · Stream").
+// FormatTerminalTitle builds an OSC 0 (icon + window title) sequence with zero middle dots.
+// Examples: "Pantheon", "Pantheon (2)", "Pantheon / my-app", "Pantheon (2) / Inbox".
 func FormatTerminalTitle(contextLabel string) string {
 	clean := sanitizeProgramStatusMessage(contextLabel)
-	if clean == "" {
-		clean = "Stream"
+	var title string
+	switch {
+	case clean == "" || strings.EqualFold(clean, "Pantheon"):
+		title = "Pantheon"
+	case strings.HasPrefix(clean, "Pantheon"):
+		title = truncateStr(clean, 72)
+	default:
+		title = "Pantheon / " + truncateStr(clean, 64)
 	}
-	title := "Pantheon · " + truncateStr(clean, 64)
 	return "\x1b]0;" + title + "\x1b\\"
 }
 
@@ -238,7 +243,7 @@ func (r *StatusReporter) Report(st ProgramStatus) {
 	}
 }
 
-// SetTitle emits an OSC 0 terminal title ("Pantheon · <context>") when changed.
+// SetTitle emits an OSC 0 terminal title ("Pantheon" / "Pantheon / <context>") when changed.
 func (r *StatusReporter) SetTitle(contextLabel string) {
 	if r == nil {
 		return

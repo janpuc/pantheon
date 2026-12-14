@@ -115,3 +115,36 @@ func TestConfigMultiProfileSelectionAndPrecedence(t *testing.T) {
 		t.Fatalf("expected PANTHEON_PROFILE=prod, got %+v", c3)
 	}
 }
+
+func TestConfigProjectDirsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	in := Config{
+		ServerURL: "https://pantheon.example.com",
+		Theme:     "dark",
+		ProjectDirs: map[string]string{
+			"payments-api": "~/Dev/payments-api",
+			"pantheon":     "/workspace/pantheon",
+		},
+		KeyBindings: DefaultKeyMap(),
+	}
+	if err := SaveTOML(path, in); err != nil {
+		t.Fatalf("SaveTOML: %v", err)
+	}
+
+	loaded := LoadFromDir(dir)
+	if loaded.ProjectDirs["payments-api"] != "~/Dev/payments-api" || loaded.ProjectDirs["pantheon"] != "/workspace/pantheon" {
+		t.Fatalf("unexpected project_dirs after load: %+v", loaded.ProjectDirs)
+	}
+	if err := loaded.SetField("project_dirs.web-app", "~/Dev/web-app"); err != nil {
+		t.Fatalf("SetField project_dirs: %v", err)
+	}
+	if err := SaveTOML(path, loaded); err != nil {
+		t.Fatalf("SaveTOML after SetField: %v", err)
+	}
+	reloaded := LoadFromDir(dir)
+	if reloaded.ProjectDirs["web-app"] != "~/Dev/web-app" {
+		t.Fatalf("expected web-app project dir persisted, got %+v", reloaded.ProjectDirs)
+	}
+}

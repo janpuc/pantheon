@@ -52,8 +52,8 @@ const BRAIN_STRATA = [
     id: "rules",
     title: "Hashed Repo Rules",
     meta: "AGENTS.md & SKILL.md",
-    detail: "SHA-256 synced on git change · lazy skill loading",
-    payload: "sha256:9f4a8c12 · 2 skills indexed (release-checklist, k8s-triage)",
+    detail: "SHA-256 synced on git change, lazy skill loading",
+    payload: "sha256:9f4a8c12, 2 skills indexed (release-checklist, k8s-triage)",
     y: "-20px",
   },
   {
@@ -61,25 +61,25 @@ const BRAIN_STRATA = [
     title: "Hybrid Memory",
     meta: "pgvector + full-text rerank",
     detail: "Decisions, constraints, and cross-project recall",
-    payload: "0.94 semantic + bm25 match · in-memory fallback when REDIS_URL unset",
+    payload: "0.94 semantic + bm25 match, in-memory fallback when REDIS_URL unset",
     y: "-10px",
   },
   {
     id: "journal",
     title: "Durable Journal",
-    meta: "Restate step #4 · 0 MiB suspended",
+    meta: "Restate step #4, 0 MiB suspended",
     detail: "Deterministic replay across pod restarts and upgrades",
-    payload: "step 4/5 checkpointed · 0 B RAM · awakeable gate armed",
+    payload: "step 4/5 checkpointed, 0 B RAM, awakeable gate armed",
     y: "0px",
   },
 ];
 
 const STEP_RAIL_NODES = [
-  { title: "Plan", detail: "Scope payments-api · 2 target files · AGENTS.md synced", time: "2.1s", at: 0.08 },
-  { title: "Write in k8s-job", detail: "Non-root uid=1000 · mise toolchain cached", time: "18.4s", at: 0.28 },
-  { title: "Run checks", detail: "5/5 passed · go vet · go test -race", time: "6.3s", at: 0.48 },
-  { title: "Secret scan", detail: "0 findings · clean unified diff verified", time: "0.2s", at: 0.68 },
-  { title: "Ready in Inbox", detail: "Human Gate suspended · 0 B worker RAM", time: "waiting", at: 0.84, gate: true },
+  { title: "Plan", detail: "Scope payments-api, 2 target files, AGENTS.md synced", time: "2.1s", at: 0.08 },
+  { title: "Write in k8s-job", detail: "Non-root uid=1000, mise toolchain cached", time: "18.4s", at: 0.28 },
+  { title: "Run checks", detail: "5/5 passed, go vet, go test -race", time: "6.3s", at: 0.48 },
+  { title: "Secret scan", detail: "0 findings, clean unified diff verified", time: "0.2s", at: 0.68 },
+  { title: "Ready in Inbox", detail: "Human Gate suspended, 0 B worker RAM", time: "waiting", at: 0.84, gate: true },
 ];
 
 const DETENT_POSITIONS = [0, 25, 50, 75, 100];
@@ -102,7 +102,7 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
     { role: "chat", policy: "strictly pinned", target: "claude-sonnet", tag: "protected", fillPct: 64, stagger: 0.0, amber: false, threshold: false },
     {
       role: "code",
-      policy: failoverActive ? "92% used · rerouted" : "64% used · healthy",
+      policy: failoverActive ? "92% used, rerouted" : "64% used, healthy",
       target: failoverActive ? "codex -> claude" : "codex",
       tag: failoverActive ? "failover" : "primary",
       fillPct: failoverActive ? 93 : 64,
@@ -112,7 +112,7 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
     },
     { role: "fast", policy: "flash cloud", target: "parallel llm.map", tag: "low latency", fillPct: 48, stagger: 0.24, amber: false, threshold: false },
     { role: "deep", policy: "max effort", target: "strike-2 escalation", tag: "loop-breaker", fillPct: 76, stagger: 0.36, amber: false, threshold: false },
-    { role: "microTask", policy: "local model", target: "ghost text · $0.00", tag: "zero burn", fillPct: 34, stagger: 0.48, amber: false, threshold: false },
+    { role: "microTask", policy: "local model", target: "ghost text ($0.00)", tag: "zero burn", fillPct: 34, stagger: 0.48, amber: false, threshold: false },
   ];
 
   return (
@@ -156,9 +156,9 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
                   {c.tag}
                 </span>
               </div>
-              <div className="text-[11px] truncate">
+              <div className="text-[11px] truncate flex items-center gap-2">
                 <span className={c.amber ? "text-[var(--amber)]" : "text-[var(--ink-secondary)]"}>{c.target}</span>
-                <span className="text-[var(--ink-muted)]"> · {c.policy}</span>
+                <span className="text-[var(--ink-muted)]">{c.policy}</span>
               </div>
             </div>
 
@@ -210,7 +210,7 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
       <div className="relative z-10 px-4 sm:px-5 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-0)] flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
         <span className="text-[var(--ink-muted)]">chat stays pinned at all times</span>
         <span className={failoverActive ? "text-[var(--amber)]" : "text-[var(--oculus)]"}>
-          {failoverActive ? "Failover active · chat pinned" : "All pools within headroom"}
+          {failoverActive ? "Failover active, chat pinned" : "All pools within headroom"}
         </span>
       </div>
     </div>
@@ -309,7 +309,7 @@ const HandsVisual: React.FC<HandsVisualProps> = ({ active, handsLitCount }) => (
         <Wrench className="w-3.5 h-3.5 text-[var(--oculus)]" />
         <span>Durable Step Rail</span>
       </div>
-      <span className="font-mono text-[11px] text-[var(--ink-muted)]">k8s-job · non-root</span>
+      <span className="font-mono text-[11px] text-[var(--ink-muted)]">k8s-job / non-root</span>
     </div>
 
     <div className="relative z-10 p-5 sm:p-6">
@@ -867,7 +867,7 @@ export const OculusDescent: React.FC = () => {
                                 : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]"
                             }`}
                           >
-                            Next · {nextDest}
+                            Next: {nextDest}
                           </span>
                           <span
                             aria-hidden="true"
@@ -1001,7 +1001,7 @@ export const OculusDescent: React.FC = () => {
                     className="w-full min-h-[44px] flex items-center justify-between border-t border-[var(--hairline)] pt-2 font-mono text-xs cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)]"
                   >
                     <span className={isLast ? "text-[var(--oculus)]" : "text-[var(--ink-muted)]"}>
-                      Next · {NEXT_DESTINATIONS[idx]}
+                      Next: {NEXT_DESTINATIONS[idx]}
                     </span>
                     <span
                       aria-hidden="true"

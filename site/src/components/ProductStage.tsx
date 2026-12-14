@@ -113,7 +113,7 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
               <div className="space-y-3 max-w-3xl">
                 <div className="flex items-center gap-2 text-xs">
                   <span className="font-mono font-semibold text-[var(--ink-primary)]">pantheon</span>
-                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">640 tok/s · 2.1s</span>
+                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">640 tok/s  2.1s</span>
                 </div>
 
                 <div>
@@ -127,14 +127,14 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
                     ) : (
                       <ChevronRight className="w-3.5 h-3.5 text-[var(--oculus)]" />
                     )}
-                    <span>3 actions · click or Ctrl+O</span>
+                    <span>3 actions (Ctrl+O)</span>
                   </button>
 
                   {streamToolsOpen && (
                     <div className="mt-2.5 rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-3 font-mono text-xs">
                       <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
                         <span className="text-[var(--oculus)]">execute_code</span>
-                        <span>3/3 ok · 410ms</span>
+                        <span>3/3 ok  410ms</span>
                       </div>
                       <pre className="overflow-x-auto text-[var(--ink-primary)] leading-relaxed">
 {`const ks = await mcp.flux.get_kustomization({ namespace: "staging", name: "payments-api" })
@@ -205,7 +205,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                   </button>
                 )}
               </div>
-              <div className="mt-2.5 flex items-center justify-end gap-2 text-[11px] font-mono text-[var(--ink-muted)]">
+              <div className="mt-2.5 flex items-center justify-end gap-3 text-[11px] font-mono text-[var(--ink-muted)]">
                 <button
                   type="button"
                   onClick={demoGhost ? acceptNextGhostWord : resetDemoGhost}
@@ -214,7 +214,6 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                   <Kbd>Tab</Kbd>
                   <span>word</span>
                 </button>
-                <span>·</span>
                 <button
                   type="button"
                   onClick={demoGhost ? acceptAllGhost : resetDemoGhost}
@@ -223,7 +222,6 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                   <Kbd>→</Kbd>
                   <span>accept</span>
                 </button>
-                <span>·</span>
                 <button
                   type="button"
                   onClick={() => (demoGhost ? setDemoGhost("") : resetDemoGhost())}
@@ -341,7 +339,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
           <div className="bg-[#1e1e2e] text-[#cdd6f4] font-mono text-xs sm:text-[13px]">
             {/* Flat Architectural Title Bar */}
             <div className="h-10 px-4 sm:px-5 border-b border-white/[0.08] bg-[#181825] flex items-center justify-between">
-              <span className="text-[11px] text-[#cdd6f4]">Pantheon · payments-api</span>
+              <span className="text-[11px] text-[#cdd6f4]">Pantheon / payments-api</span>
               <span className="text-[10px] text-[#6c7086]">OSC 7501</span>
             </div>
 
@@ -356,7 +354,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                   <span className="text-[#22d3ee] font-semibold">▸ Stream</span>
                   <span className="text-[#a6adc8]">Projects</span>
                 </div>
-                <span className="hidden sm:inline text-[11px] text-[#6c7086]">Ctrl+K picker · Ctrl+/ keys</span>
+                <span className="hidden sm:inline text-[11px] text-[#6c7086]">Ctrl+K picker   Ctrl+/ keys</span>
               </div>
 
               {/* TUI Conversation */}
@@ -371,14 +369,14 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2">
                     <span className="text-[#f4f4f6] font-semibold">pantheon</span>
-                    <span className="text-[11px] text-[#6c7086]">640 tok/s · 2.1s</span>
+                    <span className="text-[11px] text-[#6c7086]">640 tok/s  2.1s</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setTuiToolsOpen((o) => !o)}
                     className="text-[#22d3ee] hover:underline cursor-pointer text-left"
                   >
-                    {tuiToolsOpen ? "▾ 3 actions · click or Ctrl+O" : "▸ 3 actions · click or Ctrl+O"}
+                    {tuiToolsOpen ? "▾ 3 actions (Ctrl+O)" : "▸ 3 actions (Ctrl+O)"}
                   </button>
                   {tuiToolsOpen && (
                     <div className="pl-3 border-l border-[#313244] text-[11px] text-[#a6adc8] space-y-0.5">
@@ -404,20 +402,20 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                   />
                   <span className="text-[#6c7086]">deployment paused in staging.</span>
                 </div>
-                <div className="text-[11px] text-[#6c7086]">Tab word · → accept · Esc dismiss</div>
+                <div className="text-[11px] text-[#6c7086] whitespace-pre">Tab word   → accept   Esc dismiss</div>
               </div>
 
               {/* Transparent 2-Line Footer */}
               <div className="border-t border-[#313244] pt-2.5 space-y-0.5 text-[11px]">
                 <div className="flex items-center justify-between gap-2 text-[#a6adc8]">
-                  <span className="truncate">pantheon · payments-api</span>
-                  <span className="shrink-0">2 inbox · 0 active</span>
+                  <span className="truncate">pantheon / payments-api</span>
+                  <span className="shrink-0">2 inbox  0 active</span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[#6c7086]">
                   <span className="truncate">
-                    <span className="text-[#22d3ee]">claude-sonnet</span> [included] week 63% · 5d9h
+                    <span className="text-[#22d3ee]">claude-sonnet</span> [included] week 63%  5d9h
                   </span>
-                  <span className="hidden sm:inline shrink-0">↑↓ history · ? peek</span>
+                  <span className="hidden sm:inline shrink-0 whitespace-pre">↑↓ history   ? peek</span>
                 </div>
               </div>
             </div>

@@ -254,7 +254,7 @@ export function SettingsDrawer({
               <span className="text-[var(--ink-secondary)]">Server</span>
               <span className="font-mono text-[var(--ink-primary)]">
                 {status.version}
-                {status.namespace ? ` · ns/${status.namespace}` : ""}
+                {status.namespace ? ` / ns/${status.namespace}` : ""}
               </span>
             </div>
           )}

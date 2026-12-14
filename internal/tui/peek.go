@@ -71,7 +71,7 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 		scope = "/in " + project
 	}
 	headerLeft := theme.BadgeWarn.Render("? Side-Peek") + " " + theme.MetaText.Render(scope)
-	headerRight := theme.MetaText.Render("ephemeral · not saved to stream")
+	headerRight := theme.MetaText.Render("ephemeral, not saved to stream")
 	pad := maxInt(1, innerW-lipgloss.Width(headerLeft)-lipgloss.Width(headerRight))
 	header := headerLeft + strings.Repeat(" ", pad) + headerRight
 
@@ -130,11 +130,11 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 		inputLine = promptPrefix + lipgloss.NewStyle().Foreground(theme.Text).Render(st.Input) + renderGhostCaret(theme)
 	}
 
-	actions := "Enter ask · Esc dismiss"
+	actions := "Enter ask   Esc dismiss"
 	if st.HasCompletedTurn() {
-		actions = "Enter follow-up · p promote to stream · s save to brain · Esc dismiss"
+		actions = "Enter follow-up   p promote to stream   s save to brain   Esc dismiss"
 	} else if st.Streaming {
-		actions = fmt.Sprintf("%s streaming · Esc cancel & dismiss", spinnerView)
+		actions = fmt.Sprintf("%s streaming   Esc cancel", spinnerView)
 	}
 
 	content := strings.Join([]string{

@@ -18,7 +18,7 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 
 	var lines []string
 	title := theme.AsstLabel.Render("Subscription and Flat-Rate Quotas")
-	hint := theme.MetaText.Render("r refresh  ·  Esc close")
+	hint := theme.MetaText.Render("r refresh   Esc close")
 	if refreshing {
 		hint = theme.BadgeInfo.Render("probing providers...")
 	}
@@ -51,7 +51,7 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 			case q.Status == usage.StatusParseError:
 				lbl := "parse_error"
 				if q.Stale {
-					lbl = "parse_error · stale"
+					lbl = "parse_error (stale)"
 				}
 				badge = theme.BadgeErr.Render(lbl)
 			case q.Stale || q.Status == usage.StatusStale:
@@ -64,7 +64,7 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 			lines = append(lines, headLeft+strings.Repeat(" ", gap)+badge)
 
 			if q.LimitedUntil != nil {
-				lines = append(lines, theme.BadgeErr.Render("  rate-limited · resets in "+FormatCountdown(q.LimitedUntil)))
+				lines = append(lines, theme.BadgeErr.Render("  rate-limited, resets in "+FormatCountdown(q.LimitedUntil)))
 			}
 			if len(q.Windows) == 0 && q.Error != "" {
 				lines = append(lines, theme.MetaText.Render("  "+truncateStr(q.Error, innerW-2)))
@@ -77,7 +77,7 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 				bar := theme.RenderQuotaBar(w.RemainingPct, barW)
 				reset := FormatCountdown(w.ResetAt)
 				if reset != "" {
-					reset = " · " + reset
+					reset = "  " + reset
 				}
 				row := fmt.Sprintf("  %-18s %s  %5.1f%% left%s", truncateStr(winName, 18), bar, w.RemainingPct, reset)
 				lines = append(lines, row)

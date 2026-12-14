@@ -193,7 +193,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 				infoParts = append(infoParts, truncateStr(shortName(r.Model), 22))
 			}
 			infoParts = append(infoParts, fmt.Sprintf("%d %s", r.Steps, stepWord))
-			info := strings.Join(infoParts, " · ")
+			info := strings.Join(infoParts, "  ")
 
 			selected := st.SelectedRunID != "" && r.ID == st.SelectedRunID
 			if selected {
@@ -217,9 +217,9 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 				dot = "✗"
 				dotStyle = theme.BadgeErr
 			}
-			metaTxt := fmt.Sprintf("%s · %s", step.Phase, formatHumanDuration(step.ElapsedMs))
+			metaTxt := fmt.Sprintf("%s  %s", step.Phase, formatHumanDuration(step.ElapsedMs))
 			if step.Model != "" {
-				metaTxt += " · " + shortName(step.Model)
+				metaTxt += "  " + shortName(step.Model)
 			}
 			parts = append(parts, fmt.Sprintf("  %s %-16s %s", dotStyle.Render(dot), truncateStr(step.StepName, 16), theme.MetaText.Render(metaTxt)))
 		}

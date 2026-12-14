@@ -3,6 +3,7 @@ import { ExternalLink, Moon, Sun } from "lucide-react";
 import { LandingPage } from "./components/LandingPage";
 import { DocsPage } from "./components/DocsPage";
 import { ApiExplorerPage } from "./components/ApiExplorerPage";
+import { getDocBySlug } from "./data/docs";
 
 function normalizePath(pathname: string): string {
   const cleaned = pathname.replace(/\/+$/, "");
@@ -77,9 +78,9 @@ export const App: React.FC = () => {
   const docSlug = path.startsWith("/docs/") ? path.slice("/docs/".length) : "quickstart";
 
   useEffect(() => {
-    if (isLanding) document.title = "Pantheon | pantheon.is";
-    else if (isApi) document.title = "API Reference | Pantheon";
-    else document.title = "Documentation | Pantheon";
+    if (isLanding) document.title = "Pantheon";
+    else if (isApi) document.title = "API Reference - Pantheon";
+    else document.title = `${getDocBySlug(docSlug).title} - Pantheon Docs`;
   }, [isLanding, isApi, docSlug]);
 
   const headerClass = isLanding

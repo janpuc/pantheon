@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -115,6 +116,7 @@ type chatResp struct {
 func main() {
 	rawArgs := os.Args[1:]
 	profileFlag := ""
+	dirFlag := ""
 	var cliArgs []string
 	for i := 0; i < len(rawArgs); i++ {
 		arg := rawArgs[i]
@@ -127,6 +129,15 @@ func main() {
 		} else if strings.HasPrefix(arg, "--profile=") {
 			profileFlag = strings.TrimPrefix(arg, "--profile=")
 			continue
+		} else if arg == "--dir" || arg == "-dir" {
+			if i+1 < len(rawArgs) {
+				dirFlag = rawArgs[i+1]
+				i++
+				continue
+			}
+		} else if strings.HasPrefix(arg, "--dir=") {
+			dirFlag = strings.TrimPrefix(arg, "--dir=")
+			continue
 		}
 		cliArgs = append(cliArgs, arg)
 	}
@@ -138,7 +149,19 @@ func main() {
 		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isInteractiveTTY() {
 			cfg = runFirstTimeOnboarding(cfg)
 		}
-		if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings, cfg.Theme, cfg.AutocompleteEnabled()); err != nil {
+		pinnedDir, err := resolveLaunchDir(dirFlag, "", cfg.ProjectDirs)
+		if err != nil {
+			fatal(err)
+		}
+		if err := tui.RunWithConfig(tui.RunOptions{
+			BaseURL:      cfg.ServerURL,
+			Token:        cfg.Token,
+			PinnedDir:    pinnedDir,
+			ProjectDirs:  cfg.ProjectDirs,
+			KeyBindings:  cfg.KeyBindings,
+			Theme:        cfg.Theme,
+			Autocomplete: cfg.AutocompleteEnabled(),
+		}); err != nil {
 			fatal(err)
 		}
 		return
@@ -153,7 +176,7 @@ func main() {
 	case "help", "--help", "-h":
 		printHelp()
 	case "in":
-		runIn(cfg, client, args)
+		runIn(cfg, client, args, dirFlag)
 	case "spark":
 		runSpark(client, args)
 	case "push":
@@ -179,14 +202,66 @@ func main() {
 	}
 }
 
-func runIn(cfg config.Config, client *apiClient, args []string) {
+func resolveLaunchDir(dirFlag, project string, projectDirs map[string]string) (string, error) {
+	if raw := strings.TrimSpace(dirFlag); raw != "" {
+		abs, err := expandDirPath(raw)
+		if err != nil {
+			return "", fmt.Errorf("--dir %q: %w", raw, err)
+		}
+		return abs, nil
+	}
+	if project != "" && len(projectDirs) > 0 {
+		if raw, ok := projectDirs[project]; ok && strings.TrimSpace(raw) != "" {
+			if abs, err := expandDirPath(raw); err == nil {
+				return abs, nil
+			}
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", nil
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return cwd, nil
+	}
+	return abs, nil
+}
+
+func expandDirPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("not a directory")
+	}
+	return abs, nil
+}
+
+func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon in <project> [-p \"prompt\"] [--model m]"))
+		fatal(fmt.Errorf("usage: pantheon in <project> [-p \"prompt\"] [--model m] [--dir path]"))
 	}
 	project := args[0]
 	fs := flag.NewFlagSet("in", flag.ExitOnError)
 	prompt := fs.String("p", "", "Run one prompt non-interactively in this project")
 	model := fs.String("model", "", "Optional explicit model override")
+	localDir := fs.String("dir", dirFlag, "Pin a local workspace directory")
 	_ = fs.Parse(args[1:])
 	if *prompt != "" {
 		var res chatResp
@@ -200,7 +275,20 @@ func runIn(cfg config.Config, client *apiClient, args []string) {
 		fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 		return
 	}
-	if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings, cfg.Theme, cfg.AutocompleteEnabled()); err != nil {
+	pinnedDir, err := resolveLaunchDir(*localDir, project, cfg.ProjectDirs)
+	if err != nil {
+		fatal(err)
+	}
+	if err := tui.RunWithConfig(tui.RunOptions{
+		BaseURL:        cfg.ServerURL,
+		Token:          cfg.Token,
+		InitialProject: project,
+		PinnedDir:      pinnedDir,
+		ProjectDirs:    cfg.ProjectDirs,
+		KeyBindings:    cfg.KeyBindings,
+		Theme:          cfg.Theme,
+		Autocomplete:   cfg.AutocompleteEnabled(),
+	}); err != nil {
 		fatal(err)
 	}
 }
@@ -285,9 +373,10 @@ Usage:
 
 Global Flags:
   --profile <name>                  Select a named server profile from config.toml
+  --dir <path>                      Pin a local workspace directory in interactive TUI (defaults to cwd)
 
 Config & Environment:
-  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [keybindings])
+  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [project_dirs], [keybindings])
   PANTHEON_URL                      Base URL override (default http://127.0.0.1:8080)
   PANTHEON_TOKEN                    API token override
 `)

@@ -673,6 +673,20 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [view, inbox.length, peekOpen]);
 
+  // Live zero-dot browser tab title reflecting waiting Inbox count, active view, and mounted project.
+  useEffect(() => {
+    const prefix = inbox.length > 0 ? `(${inbox.length}) ` : "";
+    if (view === "inbox") {
+      document.title = `${prefix}Inbox - Pantheon`;
+    } else if (view === "projects") {
+      document.title = `${prefix}Projects - Pantheon`;
+    } else if (mountedProject) {
+      document.title = `${prefix}${mountedProject} - Pantheon`;
+    } else {
+      document.title = `${prefix}Stream - Pantheon`;
+    }
+  }, [view, mountedProject, inbox.length]);
+
   const openArtifactInspector = async (artifactId: string, preferredTab?: string) => {
     const rawId = artifactId.replace(/^artifact:\/\//, "");
     try {
@@ -2249,7 +2263,7 @@ export default function App() {
                               }`}
                             >
                               {s.passed ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                              {s.name} · {formatHumanDuration(s.duration_ms)}
+                              {s.name} ({formatHumanDuration(s.duration_ms)})
                             </span>
                           ))}
                           {files.map((fname) =>
@@ -2677,7 +2691,7 @@ export default function App() {
                                 m.duration_ms && m.duration_ms > 0 ? `${(m.duration_ms / 1000).toFixed(1)}s` : "",
                               ]
                                 .filter(Boolean)
-                                .join(" · ")}
+                                .join("  ")}
                             </button>
                           ) : null}
                           {m.role === "assistant" && m.text.trim() && (
@@ -2879,8 +2893,8 @@ export default function App() {
                   )}
                 </form>
                 {ghostSuffix && !sending && (
-                  <div className="hidden sm:flex items-center justify-end px-2 text-[11px] font-mono text-[var(--cr-muted)]">
-                    Tab word · → accept · Esc dismiss
+                  <div className="hidden sm:flex items-center justify-end px-2 text-[11px] font-mono text-[var(--cr-muted)] whitespace-pre">
+                    Tab word   → accept   Esc dismiss
                   </div>
                 )}
               </div>
@@ -2991,7 +3005,7 @@ export default function App() {
           <span className="flex items-center gap-2 min-w-0">
             <span className="font-mono text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
             <span className="text-[11px] font-normal text-[var(--ink-secondary)] truncate">
-              {mountedProject ? `/in ${mountedProject} · ephemeral` : "ephemeral · not saved to Stream"}
+              {mountedProject ? `/in ${mountedProject} (ephemeral)` : "ephemeral, not saved to Stream"}
             </span>
           </span>
         }
@@ -3328,7 +3342,7 @@ export default function App() {
                         [{label}] {shortModelName(side.model)}
                       </span>
                       <span className="text-[var(--cr-muted)]">
-                        {formatHumanDuration(side.duration_ms)} · {side.tokens} tok
+                        {formatHumanDuration(side.duration_ms)}  {side.tokens} tok
                       </span>
                     </div>
                     <div className="text-sm whitespace-pre-wrap text-[var(--cr-text)]/90 leading-relaxed">
@@ -3583,7 +3597,6 @@ export default function App() {
                                 <span className="text-[#0891b2] dark:text-[#22d3ee]">
                                   {rc.scope.replace(/^project:/, "")}
                                 </span>
-                                <span>·</span>
                                 <span>{rc.layer}</span>
                               </div>
                               <p className="text-[11px] text-[var(--cr-text)]/85 line-clamp-2 mt-0.5">
@@ -3653,7 +3666,7 @@ export default function App() {
         title={selectedProject?.project.name}
         subtitle={
           selectedProject
-            ? `${selectedProject.project.id} · ${selectedProject.project.stage}`
+            ? `${selectedProject.project.id} / ${selectedProject.project.stage}`
             : undefined
         }
         headerActions={
@@ -3718,8 +3731,12 @@ export default function App() {
                         <div className="font-mono text-[11px] truncate">
                           {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
-                          {r.status} · {formatRelativeTime(r.started_at)} · {r.steps} {r.steps === 1 ? "step" : "steps"}
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap items-center gap-2.5">
+                          <span>{r.status}</span>
+                          <span>{formatRelativeTime(r.started_at)}</span>
+                          <span>
+                            {r.steps} {r.steps === 1 ? "step" : "steps"}
+                          </span>
                         </div>
                       </div>
                       <Button variant="ghost" size="sm" onClick={() => void openStepRail(r)}>
@@ -3795,7 +3812,7 @@ export default function App() {
                     <div key={r.name} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 font-mono">
                         <span className="text-[var(--oculus)]">{r.name}</span>
-                        <span className="text-[var(--ink-muted)]"> · {r.default_branch || "main"}</span>
+                        <span className="text-[var(--ink-muted)]"> / {r.default_branch || "main"}</span>
                         <div className="text-[11px] text-[var(--ink-muted)] truncate">{r.url}</div>
                       </div>
                       <button
@@ -4067,7 +4084,7 @@ export default function App() {
                                   </span>
                                   <span className="text-[var(--ink-muted)] shrink-0">
                                     {Math.round(w.remaining_pct)}% left
-                                    {w.reset_at ? ` · ${formatResetCountdown(w.reset_at)}` : ""}
+                                    {w.reset_at ? `  ${formatResetCountdown(w.reset_at)}` : ""}
                                   </span>
                                 </div>
                                 <div className="h-1 rounded-none bg-[var(--stone-2)] overflow-hidden">
@@ -4217,8 +4234,12 @@ export default function App() {
                       {run.status}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-[var(--cr-muted)]">
-                    {formatRouteBadge(run.role || "code", run.model, run.route_reason)} · {formatRelativeTime(run.started_at)} · {run.steps} {run.steps === 1 ? "step" : "steps"}
+                  <div className="font-mono text-[11px] text-[var(--cr-muted)] flex flex-wrap items-center gap-2.5">
+                    <span>{formatRouteBadge(run.role || "code", run.model, run.route_reason)}</span>
+                    <span>{formatRelativeTime(run.started_at)}</span>
+                    <span>
+                      {run.steps} {run.steps === 1 ? "step" : "steps"}
+                    </span>
                   </div>
                   {run.verdict?.summary && (
                     <p className="text-[var(--cr-text)]/85">{sanitizeHumanText(run.verdict.summary)}</p>

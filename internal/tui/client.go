@@ -592,17 +592,26 @@ func (c *Client) DownloadArtifact(ctx context.Context, artifactID, destPath stri
 
 // StreamChat opens an SSE stream to POST /api/v1/stream/chat (stream=true) and delivers incremental chunks.
 func (c *Client) StreamChat(ctx context.Context, projectID, message, model string, fork bool, attachments []string) <-chan SSEChunk {
+	return c.StreamChatWithContext(ctx, projectID, message, model, fork, attachments, nil)
+}
+
+// StreamChatWithContext opens an SSE stream to POST /api/v1/stream/chat with optional local_context metadata.
+func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, model string, fork bool, attachments []string, localCtx *LocalContext) <-chan SSEChunk {
 	ch := make(chan SSEChunk, 64)
 	go func() {
 		defer close(ch)
-		body, _ := json.Marshal(map[string]any{
+		payload := map[string]any{
 			"project_id":  projectID,
 			"message":     message,
 			"model":       model,
 			"fork":        fork,
 			"stream":      true,
 			"attachments": attachments,
-		})
+		}
+		if localCtx != nil {
+			payload["local_context"] = localCtx
+		}
+		body, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/stream/chat", bytes.NewReader(body))
 		if err != nil {
 			ch <- SSEChunk{Event: "error", Err: err}

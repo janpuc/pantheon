@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/janpuc/pantheon/internal/auth"
@@ -355,6 +357,7 @@ func (s *Server) Handler() http.Handler {
 		{Name: "project_id", Type: "string", Description: "Optional project context"},
 		{Name: "model", Type: "string", Description: "Optional explicit model override"},
 		{Name: "fork", Type: "boolean", Description: "Run as quick question without saving to thread"},
+		{Name: "local_context", Type: "object", Description: "Optional local workspace metadata and @referenced files"},
 	}}, s.handleChat)
 	reg(api, apiRouteSpec{OperationID: "stream.undo", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/undo", Summary: "Undo the last Stream turn", Body: []apiParamSpec{
 		{Name: "session_id", Type: "string", Description: "Session ID"},
@@ -846,16 +849,34 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
+type localContextFile struct {
+	Path       string `json:"path"`
+	ArtifactID string `json:"artifact_id"`
+	SHA256     string `json:"sha256,omitempty"`
+	SizeBytes  int64  `json:"size_bytes,omitempty"`
+}
+
+type localContext struct {
+	PinnedDir       string             `json:"pinned_dir,omitempty"`
+	OS              string             `json:"os,omitempty"`
+	Arch            string             `json:"arch,omitempty"`
+	Shell           string             `json:"shell,omitempty"`
+	GitBranch       string             `json:"git_branch,omitempty"`
+	BridgeConnected bool               `json:"bridge_connected,omitempty"`
+	Files           []localContextFile `json:"files,omitempty"`
+}
+
 type chatRequest struct {
-	SessionID   string   `json:"session_id"`
-	ProjectID   string   `json:"project_id"`
-	Message     string   `json:"message"`
-	Role        string   `json:"role"`        // chat (default, strictly pinned), deep (/deep)
-	Model       string   `json:"model"`
-	Engine      string   `json:"engine"`
-	Fork        bool     `json:"fork"`        // ? disposable 1-turn side-fork
-	Stream      bool     `json:"stream"`      // true -> SSE streaming response with live deltas and tok/s
-	Attachments []string `json:"attachments"` // artifact://<ulid> IDs attached to this turn
+	SessionID    string        `json:"session_id"`
+	ProjectID    string        `json:"project_id"`
+	Message      string        `json:"message"`
+	Role         string        `json:"role"`        // chat (default, strictly pinned), deep (/deep)
+	Model        string        `json:"model"`
+	Engine       string        `json:"engine"`
+	Fork         bool          `json:"fork"`        // ? disposable 1-turn side-fork
+	Stream       bool          `json:"stream"`      // true -> SSE streaming response with live deltas and tok/s
+	Attachments  []string      `json:"attachments"` // artifact://<ulid> IDs attached to this turn
+	LocalContext *localContext `json:"local_context,omitempty"`
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -989,21 +1010,72 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		"fork":       req.Fork,
 	})
 
-	// Resolve any user-attached artifact metadata so every engine sees explicit file headers.
+	// Resolve any user-attached artifact metadata and local_context files so every engine sees explicit context.
 	var resolvedAttachments []brain.Artifact
+	seenAttachIDs := make(map[string]bool)
 	effectivePrompt := req.Message
+	var contextBlocks []string
+
+	if req.LocalContext != nil {
+		if req.LocalContext.PinnedDir != "" {
+			var metaParts []string
+			metaParts = append(metaParts, "dir="+req.LocalContext.PinnedDir)
+			if req.LocalContext.OS != "" || req.LocalContext.Arch != "" {
+				metaParts = append(metaParts, "platform="+strings.Trim(req.LocalContext.OS+"/"+req.LocalContext.Arch, "/"))
+			}
+			if req.LocalContext.GitBranch != "" {
+				metaParts = append(metaParts, "branch="+req.LocalContext.GitBranch)
+			}
+			if req.LocalContext.Shell != "" {
+				metaParts = append(metaParts, "shell="+req.LocalContext.Shell)
+			}
+			contextBlocks = append(contextBlocks, fmt.Sprintf("<local_workspace %s />", strings.Join(metaParts, " ")))
+		}
+		const maxInlineFileBytes = 32 * 1024
+		const maxInlineTotalBytes = 96 * 1024
+		totalInlined := 0
+		for _, lf := range req.LocalContext.Files {
+			if strings.TrimSpace(lf.ArtifactID) == "" {
+				continue
+			}
+			if !seenAttachIDs[lf.ArtifactID] {
+				if meta, merr := s.Brain.Store.GetArtifactMeta(ctx, lf.ArtifactID); merr == nil && meta != nil {
+					resolvedAttachments = append(resolvedAttachments, *meta)
+					seenAttachIDs[lf.ArtifactID] = true
+				}
+			}
+			_, rawData, rerr := s.Brain.Store.ReadArtifact(ctx, lf.ArtifactID, 0, maxInlineFileBytes+1)
+			isSmallUTF8 := rerr == nil && len(rawData) <= maxInlineFileBytes &&
+				totalInlined+len(rawData) <= maxInlineTotalBytes &&
+				utf8.Valid(rawData) && !bytes.ContainsRune(rawData, 0)
+			if isSmallUTF8 {
+				totalInlined += len(rawData)
+				contextBlocks = append(contextBlocks, fmt.Sprintf("<local_file path=%q artifact_id=%q>\n%s\n</local_file>", lf.Path, lf.ArtifactID, string(rawData)))
+			} else {
+				contextBlocks = append(contextBlocks, fmt.Sprintf("<local_file path=%q artifact_id=%q size_bytes=%d note=\"use pantheon.readArtifact to inspect\" />", lf.Path, lf.ArtifactID, lf.SizeBytes))
+			}
+		}
+	}
+
 	if len(req.Attachments) > 0 {
 		var hdrs []string
 		for _, rawID := range req.Attachments {
+			if seenAttachIDs[rawID] {
+				continue
+			}
 			if a, aerr := s.Brain.Store.GetArtifactMeta(ctx, rawID); aerr == nil && a != nil {
 				resolvedAttachments = append(resolvedAttachments, *a)
+				seenAttachIDs[rawID] = true
 				hdrs = append(hdrs, fmt.Sprintf("User attached: %s (%s, %s, %s, download: %s)",
 					a.Filename, a.ContentType, humanBytes(a.SizeBytes), a.ID, a.DownloadURL))
 			}
 		}
 		if len(hdrs) > 0 {
-			effectivePrompt = strings.Join(hdrs, "\n") + "\n\n" + req.Message
+			contextBlocks = append(contextBlocks, strings.Join(hdrs, "\n"))
 		}
+	}
+	if len(contextBlocks) > 0 {
+		effectivePrompt = strings.Join(contextBlocks, "\n\n") + "\n\n" + req.Message
 	}
 
 	if !req.Fork {

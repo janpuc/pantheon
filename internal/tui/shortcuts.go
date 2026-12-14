@@ -85,7 +85,7 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 
 	var rParts []string
 	var rWidths []int
-	sep := m.theme.Divider.Render(" · ")
+	sep := "   "
 	sepW := lipgloss.Width(sep)
 	for _, tr := range triggers {
 		r := m.theme.MetaText.Render(tr.Label)
@@ -487,9 +487,9 @@ func RenderShortcutsOverlay(theme Theme, kb config.KeyMap, configPath string, wi
 	}
 
 	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Ghost text: Tab word · → / Shift+Tab accept · Esc dismiss · /suggest on|off"))
+	b.WriteString(theme.MetaText.Render("Ghost text: Tab word   → / Shift+Tab accept   Esc dismiss   /suggest on|off"))
 	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Also: Enter send · Shift+Enter newline · Ctrl+C (x2) exit · Mouse clicks + wheel"))
+	b.WriteString(theme.MetaText.Render("Also: Enter send   Shift+Enter newline   Ctrl+C (x2) exit   Mouse clicks + wheel"))
 	b.WriteString("\n")
 	b.WriteString(theme.MetaText.Render("Press Esc, q, click anywhere, or " + displayKey(kb.Merge().Shortcuts) + " to close"))
 

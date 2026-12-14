@@ -8,7 +8,7 @@ export function formatRouteBadge(role?: string, model?: string, reason?: string)
   const parts: string[] = [];
   if (role) parts.push(role);
   if (shortModel) parts.push(shortModel);
-  const head = parts.join(" · ");
+  const head = parts.join(" / ");
   if (!head) return "";
   return reason ? `${head} (${reason})` : head;
 }
@@ -160,7 +160,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
           </span>
         </>
       }
-      subtitle={`${run.id}${badge ? ` · ${badge}` : ""}`}
+      subtitle={`${run.id}${badge ? `  ${badge}` : ""}`}
       headerActions={
         <>
           {run.status === "succeeded" && (

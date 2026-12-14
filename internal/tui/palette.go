@@ -64,7 +64,7 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 		}
 		detail := string(p.Stage)
 		if p.Name != "" && p.Name != p.ID {
-			detail = p.Name + " · " + string(p.Stage)
+			detail = p.Name + " (" + string(p.Stage) + ")"
 		}
 		items = append(items, PaletteItem{
 			Group:   "Stream",
@@ -106,7 +106,7 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 			items = append(items, PaletteItem{
 				Group:   "Model",
 				Label:   t.LogicalModel,
-				Detail:  strings.Join(parts, " · "),
+				Detail:  strings.Join(parts, "  "),
 				Kind:    "select_model",
 				Payload: t.LogicalModel,
 			})
@@ -173,7 +173,7 @@ func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 	innerW := boxW - 6
 
 	var lines []string
-	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter or click select · Esc close"))
+	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter or click select   Esc close"))
 	lines = append(lines, theme.BadgeInfo.Render("> ")+p.Query+"█")
 	lines = append(lines, theme.Rule(innerW))
 

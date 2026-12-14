@@ -134,6 +134,19 @@ type peekActionMsg struct {
 	err  error
 }
 
+type localRefsUploadedMsg struct {
+	prompt      string
+	projectID   string
+	modelName   string
+	fork        bool
+	attached    []brain.Artifact
+	attachIDs   []string
+	ctxFiles    []LocalContextFile
+	cacheAdds   map[string]brain.Artifact
+	uploadCount int
+	err         error
+}
+
 // Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
 type Model struct {
 	client *Client
@@ -173,6 +186,15 @@ type Model struct {
 	streamApproxTk int
 	lastTokSec     float64
 	lastTTFTMs     int64
+
+	// Local workspace pinning & @ fuzzy file picker
+	pinnedDir         string
+	projectDirs       map[string]string
+	localFiles        []string
+	localFilesRoot    string
+	uploadedFileCache map[string]brain.Artifact
+	atIdx             int
+	atDismissedToken  string
 
 	// Views & Overlays
 	inbox              InboxState
@@ -245,10 +267,12 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		composer:   ta,
 		spinner:    sp,
 		keys:       config.DefaultKeyMap(),
-		configPath: config.DefaultTOMLPath(),
+		configPath:          config.DefaultTOMLPath(),
 		autoScroll:          true,
 		autocompleteEnabled: true,
 		historyIdx:          -1,
+		projectDirs:         make(map[string]string),
+		uploadedFileCache:   make(map[string]brain.Artifact),
 		inbox: InboxState{
 			PreviewBundles: make(map[string]*ArtifactBundle),
 		},
@@ -265,16 +289,50 @@ func RunWithBindings(baseURL, token, initialProject string, kb config.KeyBinding
 	return RunWithOptions(baseURL, token, initialProject, kb, "dark")
 }
 
+// RunOptions configures interactive Pantheon TUI launch.
+type RunOptions struct {
+	BaseURL        string
+	Token          string
+	InitialProject string
+	PinnedDir      string
+	ProjectDirs    map[string]string
+	KeyBindings    config.KeyBindings
+	Theme          string
+	Autocomplete   bool
+}
+
 // RunWithOptions starts the Pantheon TUI with user-configured [keybindings], theme ("dark" or "light"),
 // and optional inline autocomplete setting.
 func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings, themeName string, autocompleteOpt ...bool) error {
+	ac := true
+	if len(autocompleteOpt) > 0 {
+		ac = autocompleteOpt[0]
+	}
+	return RunWithConfig(RunOptions{
+		BaseURL:        baseURL,
+		Token:          token,
+		InitialProject: initialProject,
+		KeyBindings:    kb,
+		Theme:          themeName,
+		Autocomplete:   ac,
+	})
+}
+
+// RunWithConfig starts the Pantheon TUI with full workspace, keybinding, theme, and autocomplete options.
+func RunWithConfig(opts RunOptions) error {
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 
-	m := NewModelWithTheme(NewClient(baseURL, token), initialProject, themeName)
-	m.keys = mergeKeyBindings(kb)
-	if len(autocompleteOpt) > 0 {
-		m.autocompleteEnabled = autocompleteOpt[0]
+	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
+	m.keys = mergeKeyBindings(opts.KeyBindings)
+	m.autocompleteEnabled = opts.Autocomplete
+	if len(opts.ProjectDirs) > 0 {
+		for k, v := range opts.ProjectDirs {
+			m.projectDirs[k] = v
+		}
+	}
+	if strings.TrimSpace(opts.PinnedDir) != "" {
+		m.setPinnedDir(opts.PinnedDir)
 	}
 	m.statusReporter = reporter
 	reporter.SetTitle(m.terminalTitleContext())
@@ -496,6 +554,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshViewportContent()
 		return m, nil
+
+	case localRefsUploadedMsg:
+		m.uploadingFiles = maxInt(0, m.uploadingFiles-msg.uploadCount)
+		if m.uploadedFileCache == nil {
+			m.uploadedFileCache = make(map[string]brain.Artifact)
+		}
+		for k, v := range msg.cacheAdds {
+			m.uploadedFileCache[k] = v
+		}
+		if msg.err != nil {
+			m.notice = "upload warning: " + msg.err.Error()
+		}
+		return m.launchStreamTurn(msg.prompt, msg.projectID, msg.modelName, msg.fork, msg.attached, msg.attachIDs, msg.ctxFiles)
 
 	case quotasRefreshedMsg:
 		m.refreshingQ = false
@@ -852,6 +923,13 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.inbox.Inspecting = nil
 			return m, nil
 		}
+		if m.activeTab == TabStream {
+			if _, _, q, matches := m.activeAtMatches(); len(matches) > 0 {
+				m.atDismissedToken = "@" + q
+				m.atIdx = 0
+				return m, nil
+			}
+		}
 		if m.activeTab == TabStream && m.ghostSuffix != "" {
 			m.clearGhost()
 			return m, nil
@@ -881,7 +959,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.activeTab = TabProjects
 		m.syncProgramStatus()
 		return m, m.cmdFetchProjects()
-	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") && kb.NextTab == "tab"):
+	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && kb.NextTab == "tab" && (strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") || m.hasActiveAtPicker())):
 		m.activeTab = (m.activeTab + 1) % 3
 		m.syncProgramStatus()
 		if m.activeTab == TabStream {
@@ -1000,6 +1078,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	case "mount_project":
 		m.project = chosen.Payload
 		m.activeTab = TabStream
+		m.adoptProjectDir(m.project)
 		m.composer.Focus()
 		m.syncProgramStatus()
 		m.refreshPaletteItems()
@@ -1058,6 +1137,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.autoScroll = m.viewport.AtBottom()
 		return m, nil
 	case "tab":
+		if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			m.applyAtSelection(start, end, matches)
+			return m, nil
+		}
 		matches := MatchingSlashCommands(m.composer.Value())
 		if len(matches) > 0 {
 			sel := clampSlashIdx(m.slashIdx, len(matches))
@@ -1113,6 +1196,11 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.syncComposerHeight()
 		return m, m.scheduleGhostDebounce(m.composer.Value(), ghostDebounceType)
 	case "up":
+		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			sel := clampSlashIdx(m.atIdx, len(matches))
+			m.atIdx = (sel - 1 + len(matches)) % len(matches)
+			return m, nil
+		}
 		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 			sel := clampSlashIdx(m.slashIdx, len(matches))
 			sel = (sel - 1 + len(matches)) % len(matches)
@@ -1132,6 +1220,11 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "down":
+		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			sel := clampSlashIdx(m.atIdx, len(matches))
+			m.atIdx = (sel + 1) % len(matches)
+			return m, nil
+		}
 		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 			sel := clampSlashIdx(m.slashIdx, len(matches))
 			sel = (sel + 1) % len(matches)
@@ -1152,6 +1245,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "enter":
+		if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			m.applyAtSelection(start, end, matches)
+			return m, nil
+		}
 		rawVal := m.composer.Value()
 		text := strings.TrimSpace(rawVal)
 		if text == "" || m.streaming {
@@ -1192,6 +1289,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	newVal := m.composer.Value()
 	if newVal != prevVal {
 		m.slashIdx = 0
+		m.atIdx = 0
+		if m.atDismissedToken != "" {
+			if _, _, q, ok := ExtractActiveAtToken(newVal, m.composerCursorByte()); !ok || "@"+q != m.atDismissedToken {
+				m.atDismissedToken = ""
+			}
+		}
 		ghostCmd := m.onComposerTextChanged(prevVal, newVal)
 		if ghostCmd != nil {
 			return m, tea.Batch(cmd, ghostCmd)
@@ -1301,23 +1404,24 @@ func (m Model) computeProgramStatus() ProgramStatus {
 }
 
 func (m Model) terminalTitleContext() string {
-	if strings.TrimSpace(m.project) != "" {
-		return m.project
+	inboxN := len(m.inbox.Cards)
+	if m.status != nil && m.status.InboxOpenCount > inboxN {
+		inboxN = m.status.InboxOpenCount
+	}
+	base := "Pantheon"
+	if inboxN > 0 {
+		base = fmt.Sprintf("Pantheon (%d)", inboxN)
+	}
+	if proj := strings.TrimSpace(m.project); proj != "" {
+		return base + " / " + proj
 	}
 	switch m.activeTab {
 	case TabInbox:
-		inboxN := len(m.inbox.Cards)
-		if m.status != nil && m.status.InboxOpenCount > inboxN {
-			inboxN = m.status.InboxOpenCount
-		}
-		if inboxN > 0 {
-			return fmt.Sprintf("Inbox (%d)", inboxN)
-		}
-		return "Inbox"
+		return base + " / Inbox"
 	case TabProjects:
-		return "Projects"
+		return base + " / Projects"
 	default:
-		return "Stream"
+		return base
 	}
 }
 
@@ -1421,11 +1525,24 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.project = rest
+			m.adoptProjectDir(m.project)
 			m.syncProgramStatus()
 			m.refreshPaletteItems()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
 			m.refreshViewportContent()
 			return m, m.cmdFetchEvents()
+		case "/pin":
+			return m.handlePinCommand(rest)
+		case "/unpin":
+			m.pinnedDir = ""
+			m.localFiles = nil
+			m.localFilesRoot = ""
+			m.atIdx = 0
+			m.atDismissedToken = ""
+			m.notice = "unpinned local workspace"
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Unpinned local workspace (remote-only mode)."})
+			m.refreshViewportContent()
+			return m, nil
 		case "/model":
 			if rest == "" {
 				m.palette.Open = true
@@ -1563,7 +1680,6 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	}
 
 	fork := false
-	display := text
 
 	attached := append([]brain.Artifact(nil), m.pendingAttachments...)
 	m.pendingAttachments = nil
@@ -1571,21 +1687,99 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		m.resizeLayout()
 	}
 	var attachIDs []string
+	seenAttach := make(map[string]bool)
 	for _, a := range attached {
 		attachIDs = append(attachIDs, a.ID)
+		seenAttach[a.ID] = true
 	}
-
-	m.items = append(m.items, ChatItem{
-		Role:        "user",
-		Text:        display,
-		ProjectID:   m.project,
-		Fork:        fork,
-		Attachments: attached,
-	})
 	modelName := ""
 	if m.status != nil {
 		modelName = m.status.ForegroundModel
 	}
+
+	// Resolve any @path local file references, using SHA-256 session cache for 0ms repeat hits.
+	refs := ExtractReferencedLocalFiles(text, m.pinnedDir)
+	var ctxFiles []LocalContextFile
+	var toUpload []ResolvedLocalFile
+	for _, rf := range refs {
+		cacheKey := rf.AbsPath + "\x00" + rf.SHA256
+		if cached, ok := m.uploadedFileCache[cacheKey]; ok && cached.ID != "" {
+			if !seenAttach[cached.ID] {
+				attached = append(attached, cached)
+				attachIDs = append(attachIDs, cached.ID)
+				seenAttach[cached.ID] = true
+			}
+			ctxFiles = append(ctxFiles, LocalContextFile{
+				Path:       rf.DisplayPath,
+				ArtifactID: cached.ID,
+				SHA256:     rf.SHA256,
+				SizeBytes:  rf.SizeBytes,
+			})
+			continue
+		}
+		toUpload = append(toUpload, rf)
+	}
+
+	if len(toUpload) > 0 && m.client != nil {
+		m.uploadingFiles += len(toUpload)
+		m.notice = fmt.Sprintf("uploading %d referenced file(s)", len(toUpload))
+		m.syncProgramStatus()
+		client := m.client
+		projID := m.project
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			cacheAdds := make(map[string]brain.Artifact, len(toUpload))
+			var firstErr error
+			for _, rf := range toUpload {
+				art, err := client.UploadArtifact(ctx, rf.AbsPath, projID)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				if art != nil {
+					cacheAdds[rf.AbsPath+"\x00"+rf.SHA256] = *art
+					if !seenAttach[art.ID] {
+						attached = append(attached, *art)
+						attachIDs = append(attachIDs, art.ID)
+						seenAttach[art.ID] = true
+					}
+					ctxFiles = append(ctxFiles, LocalContextFile{
+						Path:       rf.DisplayPath,
+						ArtifactID: art.ID,
+						SHA256:     rf.SHA256,
+						SizeBytes:  rf.SizeBytes,
+					})
+				}
+			}
+			return localRefsUploadedMsg{
+				prompt:      text,
+				projectID:   projID,
+				modelName:   modelName,
+				fork:        fork,
+				attached:    attached,
+				attachIDs:   attachIDs,
+				ctxFiles:    ctxFiles,
+				cacheAdds:   cacheAdds,
+				uploadCount: len(toUpload),
+				err:         firstErr,
+			}
+		}
+	}
+
+	return m.launchStreamTurn(text, m.project, modelName, fork, attached, attachIDs, ctxFiles)
+}
+
+func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, attached []brain.Artifact, attachIDs []string, ctxFiles []LocalContextFile) (tea.Model, tea.Cmd) {
+	m.items = append(m.items, ChatItem{
+		Role:        "user",
+		Text:        text,
+		ProjectID:   projectID,
+		Fork:        fork,
+		Attachments: attached,
+	})
 	m.items = append(m.items, ChatItem{
 		Role:      "assistant",
 		Model:     modelName,
@@ -1605,8 +1799,66 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	m.syncProgramStatus()
 	m.refreshViewportContent()
 
-	ch := m.client.StreamChat(ctx, m.project, text, modelName, fork, attachIDs)
+	localCtx := BuildLocalContext(m.pinnedDir, ctxFiles)
+	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, localCtx)
 	return m, tea.Batch(readNextStreamChunk(ch), tickEvery200ms())
+}
+
+func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		if m.pinnedDir == "" {
+			m.items = append(m.items, ChatItem{Role: "system", Text: "No local workspace pinned. Use /pin <path> to pin a directory."})
+		} else {
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Pinned local workspace: " + m.pinnedDir})
+		}
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	saveMapping := false
+	var pathTokens []string
+	for _, f := range fields {
+		if f == "--save" {
+			saveMapping = true
+			continue
+		}
+		pathTokens = append(pathTokens, f)
+	}
+
+	if len(pathTokens) == 1 && strings.EqualFold(pathTokens[0], "save") {
+		if m.pinnedDir == "" || strings.TrimSpace(m.project) == "" {
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Mount a project (/in <project>) and pin a directory first, then run /pin save."})
+			m.refreshViewportContent()
+			return m, nil
+		}
+		if err := m.persistProjectDir(m.project, m.pinnedDir); err != nil {
+			m.items = append(m.items, ChatItem{Role: "error", Text: "failed to save project dir: " + err.Error()})
+		} else {
+			m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Saved [project_dirs] %s = %s", m.project, ShortenLocalPath(m.pinnedDir))})
+		}
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	rawPath := strings.Join(pathTokens, " ")
+	absDir, err := ExpandAndValidateDir(rawPath, m.pinnedDir)
+	if err != nil {
+		m.items = append(m.items, ChatItem{Role: "error", Text: "cannot pin directory: " + err.Error()})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	m.setPinnedDir(absDir)
+	m.notice = "pinned " + ShortenLocalPath(absDir)
+	note := "Pinned local workspace: " + absDir
+	if saveMapping && strings.TrimSpace(m.project) != "" {
+		if err := m.persistProjectDir(m.project, absDir); err == nil {
+			note += fmt.Sprintf(" (saved for %s)", m.project)
+		}
+	}
+	m.items = append(m.items, ChatItem{Role: "system", Text: note})
+	m.refreshViewportContent()
+	return m, nil
 }
 
 func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
@@ -1781,8 +2033,10 @@ func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key == "enter":
 		if len(m.projects.Projects) > 0 {
 			m.project = m.projects.Projects[m.projects.Cursor].ID
+			m.adoptProjectDir(m.project)
 			m.activeTab = TabStream
 			m.composer.Focus()
+			m.syncProgramStatus()
 			return m, m.cmdFetchEvents()
 		}
 	case config.MatchesKey(key, kb.CancelRun):
@@ -1867,6 +2121,25 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			}
 		}
 		appendBlock(strings.Join(ac, "\n"))
+	} else if _, _, _, atMatches := m.activeAtMatches(); len(atMatches) > 0 {
+		sel := clampSlashIdx(m.atIdx, len(atMatches))
+		maxVisible := 6
+		start := 0
+		if sel >= maxVisible {
+			start = sel - maxVisible + 1
+		}
+		end := minInt(len(atMatches), start+maxVisible)
+		var ac []string
+		for i := start; i < end; i++ {
+			cand := atMatches[i]
+			label := "@" + truncateStr(cand, maxInt(20, width-14))
+			if i == sel {
+				ac = append(ac, m.theme.BadgeInfo.Render("▸ "+label))
+			} else {
+				ac = append(ac, "  "+m.theme.MetaText.Render(label))
+			}
+		}
+		appendBlock(strings.Join(ac, "\n"))
 	}
 	if m.uploadingFiles > 0 {
 		appendBlock(m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
@@ -1894,7 +2167,7 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		appendBlock(m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
 	}
 	if mounted := strings.TrimSpace(m.project); mounted != "" {
-		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render(" · /out for global"))
+		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render("  (/out for global)"))
 	}
 	appendBlock(m.theme.Rule(maxInt(20, width-1)))
 	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
@@ -2025,8 +2298,8 @@ func (m Model) renderNowRunningBar(width int) string {
 	}
 	left := m.theme.BadgeInfo.Render("● NOW RUNNING") + " " +
 		m.theme.AsstLabel.Render(active.ProjectID) + " " +
-		m.theme.MetaText.Render(fmt.Sprintf("[%s · %s · %s]", phase, model, elapsed))
-	right := m.theme.MetaText.Render(fmt.Sprintf("/steps %s · /steer <msg>", truncateStr(active.ID, 10)))
+		m.theme.MetaText.Render(fmt.Sprintf("[%s  %s  %s]", phase, model, elapsed))
+	right := m.theme.MetaText.Render(fmt.Sprintf("/steps %s   /steer <msg>", truncateStr(active.ID, 10)))
 	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
 	if lipgloss.Width(left)+lipgloss.Width(right)+2 > width {
 		return left
@@ -2037,8 +2310,8 @@ func (m Model) renderNowRunningBar(width int) string {
 func (m Model) renderPiFooter(width int) string {
 	innerW := maxInt(24, width-2)
 
-	// --- Line 1: left = mounted project/branch (or pantheon · global), right = waiting + runs + brain scope ---
-	leftScope := "pantheon · global"
+	// --- Line 1: left = mounted project/branch (or pantheon / global), right = waiting + runs + brain scope ---
+	leftScope := "pantheon / global"
 	brainScope := "global"
 	if m.project != "" {
 		branch := ""
@@ -2075,15 +2348,25 @@ func (m Model) renderPiFooter(width int) string {
 	}
 	brainLabel := m.theme.MetaText.Render("brain " + brainScope)
 	if m.activeTab == TabStream && m.ghostSuffix != "" && !m.exitArmed {
-		brainLabel = m.theme.MetaText.Render("Tab word · → accept · Esc dismiss")
+		brainLabel = m.theme.MetaText.Render("Tab word   → accept   Esc dismiss")
 	}
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
 	line1Left := m.theme.AsstLabel.Render(leftScope)
+	pinnedShort := ShortenLocalPath(m.pinnedDir)
+	line1LeftWithPin := line1Left
+	if pinnedShort != "" {
+		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(pinnedShort)
+	}
 	right1 := right1Full
-	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
+	if pinnedShort != "" && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
+		line1Left = line1LeftWithPin
+	} else if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		right1 = right1Compact
+		if pinnedShort != "" && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
+			line1Left = line1LeftWithPin
+		}
 	}
 	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		maxLeft := maxInt(10, innerW-lipgloss.Width(right1)-2)
@@ -2145,7 +2428,7 @@ func (m Model) renderPiFooter(width int) string {
 	if m.streaming {
 		speedStr = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
 	} else if m.lastTokSec > 0 {
-		speedStr = fmt.Sprintf("%.1f tok/s · %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
+		speedStr = fmt.Sprintf("%.1f tok/s  %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
 	}
 
 	// Context gauge from last turn input tokens or compiled context packet against 128k window.
@@ -2173,7 +2456,7 @@ func (m Model) renderPiFooter(width int) string {
 			g := m.theme.RenderSegmentedGauge(quotaUsedPct, gaugeCells)
 			qTxt := fmt.Sprintf("  %s %s %.0f%%", m.theme.MetaText.Render(quotaWinLbl), g, 100-quotaUsedPct)
 			if showReset && quotaReset != "" {
-				qTxt += m.theme.MetaText.Render(" · " + quotaReset)
+				qTxt += m.theme.MetaText.Render("  " + quotaReset)
 			}
 			mPart += qTxt
 		}
@@ -2336,7 +2619,7 @@ func (m Model) cmdShowSteps(runID string) tea.Cmd {
 			}
 			line := fmt.Sprintf("  %s [%s] %s (%dms)", mark, st.Phase, st.StepName, st.ElapsedMs)
 			if st.Model != "" {
-				line += fmt.Sprintf(" · %s · %s", st.Role, shortName(st.Model))
+				line += fmt.Sprintf("  %s / %s", st.Role, shortName(st.Model))
 				if st.RouteReason != "" {
 					line += fmt.Sprintf(" (%s)", st.RouteReason)
 				}
@@ -2394,7 +2677,7 @@ func (m Model) cmdShowScoreboard() tea.Cmd {
 			return systemDumpMsg{text: "Scoreboard is empty."}
 		}
 		var lines []string
-		lines = append(lines, "Personal Scoreboard (role · model):")
+		lines = append(lines, "Personal Scoreboard (role / model):")
 		for _, r := range rows {
 			lines = append(lines, fmt.Sprintf("  %-6s %-26s runs=%-3d pass=%3.0f%% tok/s=%5.1f wins=%d spend=$%.4f saved=$%.4f",
 				r.Role, shortName(r.Model), r.Runs, r.PassRate, r.AvgTokPerSec, r.CompareWins, r.ActualSpendUSD, r.SavingsUSD))
@@ -2808,10 +3091,130 @@ func clampSlashIdx(idx, n int) int {
 
 func isZeroArgSlashCmd(cmd string) bool {
 	switch cmd {
-	case "/usage", "/keys", "/inbox", "/projects", "/out", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
 		return true
 	}
 	return false
+}
+
+func (m *Model) setPinnedDir(absDir string) {
+	cleaned := strings.TrimSpace(absDir)
+	m.pinnedDir = cleaned
+	if cleaned == "" {
+		m.localFiles = nil
+		m.localFilesRoot = ""
+		return
+	}
+	m.localFiles = ScanWorkspaceFiles(cleaned, 4000)
+	m.localFilesRoot = cleaned
+}
+
+func (m *Model) adoptProjectDir(projectID string) {
+	if projectID == "" || len(m.projectDirs) == 0 {
+		return
+	}
+	raw, ok := m.projectDirs[projectID]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return
+	}
+	if abs, err := ExpandAndValidateDir(raw, ""); err == nil {
+		m.setPinnedDir(abs)
+	}
+}
+
+func (m *Model) persistProjectDir(projectID, absDir string) error {
+	if m.projectDirs == nil {
+		m.projectDirs = make(map[string]string)
+	}
+	m.projectDirs[projectID] = absDir
+	path := m.configPath
+	if path == "" {
+		path = config.DefaultTOMLPath()
+	}
+	cfg := config.LoadFromDir(filepath.Dir(path))
+	if cfg.ProjectDirs == nil {
+		cfg.ProjectDirs = make(map[string]string)
+	}
+	cfg.ProjectDirs[projectID] = absDir
+	return config.SaveTOML(path, cfg)
+}
+
+func (m Model) composerCursorByte() int {
+	val := m.composer.Value()
+	if val == "" {
+		return 0
+	}
+	lines := strings.Split(val, "\n")
+	curLine := m.composer.Line()
+	if curLine < 0 {
+		curLine = 0
+	}
+	if curLine >= len(lines) {
+		return len(val)
+	}
+	offset := 0
+	for i := 0; i < curLine; i++ {
+		offset += len(lines[i]) + 1
+	}
+	colRunes := m.composer.LineInfo().CharOffset
+	lineRunes := []rune(lines[curLine])
+	if colRunes < 0 {
+		colRunes = 0
+	}
+	if colRunes > len(lineRunes) {
+		colRunes = len(lineRunes)
+	}
+	return offset + len(string(lineRunes[:colRunes]))
+}
+
+func (m Model) hasActiveAtPicker() bool {
+	_, _, _, matches := m.activeAtMatches()
+	return len(matches) > 0
+}
+
+func (m Model) activeAtMatches() (start, end int, query string, matches []string) {
+	val := m.composer.Value()
+	if strings.HasPrefix(strings.TrimSpace(val), "/") {
+		return 0, 0, "", nil
+	}
+	start, end, query, ok := ExtractActiveAtToken(val, m.composerCursorByte())
+	if !ok {
+		return 0, 0, "", nil
+	}
+	if m.atDismissedToken != "" && m.atDismissedToken == "@"+query {
+		return 0, 0, "", nil
+	}
+	if IsBeyondPinnedQuery(query) {
+		return start, end, query, ListBeyondPinnedDir(query, m.pinnedDir, 6)
+	}
+	if m.pinnedDir == "" {
+		return 0, 0, "", nil
+	}
+	entries := m.localFiles
+	if m.localFilesRoot != m.pinnedDir {
+		entries = ScanWorkspaceFiles(m.pinnedDir, 4000)
+	}
+	return start, end, query, RankWorkspaceMatches(entries, query, 6)
+}
+
+func (m *Model) applyAtSelection(start, end int, matches []string) {
+	sel := clampSlashIdx(m.atIdx, len(matches))
+	chosen := matches[sel]
+	val := m.composer.Value()
+	if start < 0 || end > len(val) || start > end {
+		return
+	}
+	insert := "@" + chosen
+	if !strings.HasSuffix(chosen, "/") {
+		insert += " "
+	}
+	next := val[:start] + insert + val[end:]
+	m.composer.SetValue(next)
+	m.composer.CursorEnd()
+	m.syncComposerHeight()
+	m.atIdx = 0
+	m.atDismissedToken = ""
+	m.clearGhost()
 }
 
 func tickEvery200ms() tea.Cmd {
@@ -2869,7 +3272,7 @@ func (m *Model) refreshPaletteItems() {
 
 func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {
 	trimmed := strings.TrimSpace(prefix)
-	if !m.autocompleteEnabled || m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") {
+	if !m.autocompleteEnabled || m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") || m.hasActiveAtPicker() {
 		return nil
 	}
 	if delay <= 0 {

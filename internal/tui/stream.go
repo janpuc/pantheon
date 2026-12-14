@@ -54,6 +54,8 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/model", Hint: "<model-id> switch foreground voice"},
 	{Cmd: "/in", Hint: "<project> mount project context"},
 	{Cmd: "/out", Hint: "return to global stream"},
+	{Cmd: "/pin", Hint: "[path] pin local workspace directory (or /pin save)"},
+	{Cmd: "/unpin", Hint: "clear pinned local directory for remote-only chat"},
 	{Cmd: "/inbox", Hint: "switch to Inbox triage view"},
 	{Cmd: "/projects", Hint: "switch to Projects and Brain view"},
 	{Cmd: "/run", Hint: "<project> <brief> dispatch durable worker run"},
@@ -120,11 +122,11 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			theme.AsstLabel.Render(scope),
 			"",
 			theme.MetaText.Render(fmt.Sprintf(
-				"  Enter send · Shift+Enter newline · %s quick question · %s actions · %s picker · %s keys",
+				"  Enter send   Shift+Enter newline   %s quick question   %s actions   %s picker   %s keys",
 				displayKey(kb.ForkMode), displayKey(kb.ToggleOut), displayKey(kb.Palette), displayKey(kb.Shortcuts),
 			)),
 			theme.MetaText.Render(fmt.Sprintf(
-				"  %s Stream · %s Inbox · %s Projects · %s quotas · /bind <action> <key>",
+				"  %s Stream   %s Inbox   %s Projects   %s quotas   /bind <action> <key>",
 				displayKey(kb.ViewStream), displayKey(kb.ViewInbox), displayKey(kb.ViewProjects), displayKey(kb.Usage),
 			)),
 		}, "\n"), nil
@@ -180,7 +182,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			modelChanged := prevAsstModel != "" && it.Model != "" && it.Model != prevAsstModel
 			roleChanged := prevAsstRole != "" && wRole != prevAsstRole
 			if (it.Model != "" || isNonDefaultRole) && (isNonDefaultRole || isFailover || modelChanged || roleChanged) {
-				badge := fmt.Sprintf("%s · %s", wRole, shortName(it.Model))
+				badge := fmt.Sprintf("%s / %s", wRole, shortName(it.Model))
 				if isFailover {
 					badge += fmt.Sprintf(" (%s)", it.RouteReason)
 				}
@@ -241,7 +243,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			lineCursor += strings.Count(blk, "\n") + 1
 
 		default:
-			blk := theme.MetaText.Render("· " + it.Text)
+			blk := theme.MetaText.Render("  " + it.Text)
 			blocks = append(blocks, blk)
 			lineCursor += strings.Count(blk, "\n") + 1
 		}
@@ -266,14 +268,14 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 		if rlmCalls != 1 {
 			subLabel = "sub-queries"
 		}
-		summary += fmt.Sprintf(" · %d %s", rlmCalls, subLabel)
+		summary += fmt.Sprintf(", %d %s", rlmCalls, subLabel)
 	}
 	if totalMs > 0 {
-		summary += fmt.Sprintf(" · %s", formatHumanDuration(totalMs))
+		summary += fmt.Sprintf("  %s", formatHumanDuration(totalMs))
 	}
 	toggleKey := displayKey(kb.Merge().ToggleOut)
 	if !expanded {
-		return theme.MetaText.Render(fmt.Sprintf("  ▸ %s · click or %s", summary, toggleKey))
+		return theme.MetaText.Render(fmt.Sprintf("  ▸ %s (%s)", summary, toggleKey))
 	}
 
 	var lines []string
@@ -281,7 +283,7 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	for i, tr := range traces {
 		dur := ""
 		if tr.DurationMs > 0 {
-			dur = fmt.Sprintf(" · %s", formatHumanDuration(tr.DurationMs))
+			dur = fmt.Sprintf(" (%s)", formatHumanDuration(tr.DurationMs))
 		}
 		lines = append(lines, theme.AsstLabel.Render(fmt.Sprintf("  [%d] %s%s", i+1, tr.Name, dur)))
 		if code := extractTraceSnippet(tr); code != "" {
@@ -312,9 +314,9 @@ func renderCompareBlock(theme Theme, cmp *CompareResult, width int) string {
 }
 
 func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) string {
-	meta := fmt.Sprintf("[%s] %s · %dms · %d tok", tag, side.Model, side.DurationMs, side.Tokens)
+	meta := fmt.Sprintf("[%s] %s  %dms  %d tok", tag, side.Model, side.DurationMs, side.Tokens)
 	if side.CostUSD > 0 {
-		meta += fmt.Sprintf(" · $%.4f", side.CostUSD)
+		meta += fmt.Sprintf("  $%.4f", side.CostUSD)
 	}
 	body := side.Text
 	if side.Error != "" {
@@ -355,7 +357,7 @@ func formatTurnMeta(it ChatItem) string {
 	if it.CostUSD >= 0.0001 {
 		parts = append(parts, fmt.Sprintf("$%.4f", it.CostUSD))
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 // FormatLiveSpeed computes the ticking live speed indicator during an active stream.
@@ -371,7 +373,7 @@ func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok in
 		parts = append(parts, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0))
 	}
 	parts = append(parts, fmt.Sprintf("%.1fs", elapsed))
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "  ")
 }
 
 func singleLine(s string, maxLen int) string {

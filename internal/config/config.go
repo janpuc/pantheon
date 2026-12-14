@@ -26,6 +26,7 @@ type Config struct {
 	DefaultProfile string             `json:"default_profile,omitempty"`
 	ActiveProfile  string             `json:"active_profile,omitempty"`
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
+	ProjectDirs    map[string]string  `json:"project_dirs,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
 	ConfigExists   bool               `json:"-"`
 }
@@ -69,6 +70,7 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	cfg := Config{
 		Theme:       "dark",
 		Profiles:    make(map[string]Profile),
+		ProjectDirs: make(map[string]string),
 		KeyBindings: DefaultKeyMap(),
 	}
 
@@ -182,6 +184,22 @@ func SaveTOML(path string, cfg Config) error {
 		}
 	}
 
+	if len(cfg.ProjectDirs) > 0 {
+		pnames := make([]string, 0, len(cfg.ProjectDirs))
+		for name, dirPath := range cfg.ProjectDirs {
+			if strings.TrimSpace(name) != "" && strings.TrimSpace(dirPath) != "" {
+				pnames = append(pnames, name)
+			}
+		}
+		sort.Strings(pnames)
+		if len(pnames) > 0 {
+			b.WriteString("\n[project_dirs]\n")
+			for _, name := range pnames {
+				fmt.Fprintf(&b, "%s = %q\n", name, strings.TrimSpace(cfg.ProjectDirs[name]))
+			}
+		}
+	}
+
 	fmt.Fprintf(&b, `
 [keybindings]
 palette = %q
@@ -221,6 +239,21 @@ func (c *Config) SetField(key, value string) error {
 		action := strings.TrimPrefix(k, "keybindings.")
 		return c.KeyBindings.Set(action, v)
 	}
+	if strings.HasPrefix(k, "project_dirs.") {
+		proj := strings.TrimSpace(key[len("project_dirs."):])
+		if proj == "" {
+			return fmt.Errorf("project_dirs key requires a project name")
+		}
+		if c.ProjectDirs == nil {
+			c.ProjectDirs = make(map[string]string)
+		}
+		if v == "" {
+			delete(c.ProjectDirs, proj)
+		} else {
+			c.ProjectDirs[proj] = v
+		}
+		return nil
+	}
 	switch k {
 	case "server_url", "url":
 		if v == "" {
@@ -258,6 +291,9 @@ func parseTOML(raw string, cfg *Config) {
 	section := ""
 	if cfg.Profiles == nil {
 		cfg.Profiles = make(map[string]Profile)
+	}
+	if cfg.ProjectDirs == nil {
+		cfg.ProjectDirs = make(map[string]string)
 	}
 	sc := bufio.NewScanner(strings.NewReader(raw))
 	for sc.Scan() {
@@ -311,6 +347,12 @@ func parseTOML(raw string, cfg *Config) {
 				continue
 			}
 			_ = cfg.KeyBindings.Set(key, val)
+		case secLower == "project_dirs":
+			rawKey := strings.TrimSpace(k)
+			if rawKey == "" || val == "" {
+				continue
+			}
+			cfg.ProjectDirs[rawKey] = val
 		case strings.HasPrefix(secLower, "profiles."):
 			profName := strings.TrimSpace(section[len("profiles."):])
 			if profName == "" {

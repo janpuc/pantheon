@@ -153,13 +153,13 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 		metaItems = append(metaItems, rel)
 	}
 	if card.Card != nil && (card.Card.Role != "" || card.Card.Model != "") {
-		rBadge := fmt.Sprintf("%s · %s", card.Card.Role, shortName(card.Card.Model))
+		rBadge := fmt.Sprintf("%s / %s", card.Card.Role, shortName(card.Card.Model))
 		if card.Card.RouteReason != "" {
 			rBadge += fmt.Sprintf(" (%s)", card.Card.RouteReason)
 		}
 		metaItems = append(metaItems, rBadge)
 	}
-	parts = append(parts, theme.MetaText.Render(strings.Join(metaItems, " · ")))
+	parts = append(parts, theme.MetaText.Render(strings.Join(metaItems, "  ")))
 	// Row 2: clickable inline action pills (deterministic fixed row offset = 2 inside detail pane)
 	parts = append(parts, renderInboxActionBar(theme, kb, card))
 
@@ -195,7 +195,7 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 			if !a.Clean {
 				auditTag = theme.BadgeWarn.Render(fmt.Sprintf("AUDIT BLOCKERS (%d)", len(a.Blockers)))
 			}
-			parts = append(parts, "", auditTag+"  "+theme.MetaText.Render(fmt.Sprintf("%s · %s (%s)", a.Role, shortName(a.Model), a.RouteReason)))
+			parts = append(parts, "", auditTag+"  "+theme.MetaText.Render(fmt.Sprintf("%s / %s (%s)", a.Role, shortName(a.Model), a.RouteReason)))
 			parts = append(parts, a.Summary)
 			for _, bl := range a.Blockers {
 				parts = append(parts, "  - "+bl)
@@ -300,10 +300,10 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 
 	title := "Verified Bundle"
 	if b.ProjectID != "" {
-		title = "Verified Bundle · " + b.ProjectID
+		title = "Verified Bundle / " + b.ProjectID
 	}
 	lines := []string{
-		theme.AsstLabel.Render(title) + "  " + theme.MetaText.Render("h/l or click tab · j/k or wheel scroll · Esc back"),
+		theme.AsstLabel.Render(title) + "  " + theme.MetaText.Render("h/l or click tab   j/k or wheel scroll   Esc back"),
 		strings.Join(tabBar, " "),
 		theme.Rule(maxInt(20, width-2)),
 		visible,

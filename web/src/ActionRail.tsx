@@ -95,7 +95,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
           className="cr-press inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] py-1 cursor-pointer"
         >
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-          <span>{summaryParts.join(" · ")}</span>
+          <span>{summaryParts.join("  ")}</span>
         </button>
       </div>
     );
