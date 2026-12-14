@@ -27,7 +27,7 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 	// 1. Resize to narrow and wide terminals cleanly.
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 	m = updated.(Model)
-	if v := m.View(); !strings.Contains(v, "Stream") || !strings.Contains(v, "/in demo") {
+	if v := m.View(); !strings.Contains(v, "Stream") || !strings.Contains(v, "demo") {
 		t.Fatalf("narrow view missing expected chrome: %s", v)
 	}
 	updated, _ = m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
@@ -68,8 +68,8 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 	}})
 	m = updated.(Model)
 	v := m.View()
-	if !strings.Contains(v, "gemini-4-neon [included]") || !strings.Contains(v, "inbox:2") || !strings.Contains(v, "runs:1") {
-		t.Fatalf("Pi footer missing expected fields: %s", v)
+	if !strings.Contains(v, "gemini-4-neon [included]") || !strings.Contains(v, "2 waiting") || !strings.Contains(v, "1 running") || !strings.Contains(v, "brain demo") || !strings.Contains(v, "▰") || !strings.Contains(v, "ctx ") {
+		t.Fatalf("2-line pi-footer missing expected fields: %s", v)
 	}
 
 	// 3. Stream deltas + tool call + done speed metrics.
@@ -178,6 +178,20 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 	m = updated.(Model)
 	if !cancelled || m.streaming {
 		t.Fatal("expected Esc to cancel active stream")
+	}
+
+	// 9. Zero waiting/running badges and >30m stale quota gauge hide cleanly.
+	oldOK := time.Now().UTC().Add(-45 * time.Minute)
+	m.status.InboxOpenCount = 0
+	m.status.ActiveRuns = 0
+	m.status.Quotas[0].LastOKAt = &oldOK
+	m.status.Quotas[0].Stale = true
+	zeroView := m.View()
+	if strings.Contains(zeroView, "waiting") || strings.Contains(zeroView, "running") {
+		t.Fatalf("expected waiting/running badges hidden at 0: %s", zeroView)
+	}
+	if strings.Contains(zeroView, "5h ") {
+		t.Fatalf("expected >30m stale quota gauge hidden: %s", zeroView)
 	}
 }
 

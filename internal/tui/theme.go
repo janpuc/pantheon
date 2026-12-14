@@ -162,7 +162,33 @@ func RenderMarkdown(md string, width int) string {
 	return strings.Trim(out, "\n")
 }
 
-// RenderQuotaBar draws a crisp horizontal progress bar for remaining quota percentage.
+// RenderSegmentedGauge draws an N-cell ▰/▱ gauge colored by used percentage (<70 green, 70-84 yellow, >=85 red).
+func (t Theme) RenderSegmentedGauge(usedPct float64, cells int) string {
+	if cells < 4 {
+		cells = 4
+	}
+	if usedPct < 0 {
+		usedPct = 0
+	}
+	if usedPct > 100 {
+		usedPct = 100
+	}
+	filled := int((usedPct/100.0)*float64(cells) + 0.5)
+	if filled > cells {
+		filled = cells
+	}
+	bar := strings.Repeat("▰", filled) + strings.Repeat("▱", cells-filled)
+	switch {
+	case usedPct >= 85:
+		return t.BadgeErr.Render(bar)
+	case usedPct >= 70:
+		return t.BadgeWarn.Render(bar)
+	default:
+		return t.BadgeOK.Render(bar)
+	}
+}
+
+// RenderQuotaBar draws a crisp horizontal ▰/▱ bar for remaining quota percentage using the same color bands.
 func (t Theme) RenderQuotaBar(remPct float64, width int) string {
 	if width < 4 {
 		width = 8
@@ -173,15 +199,16 @@ func (t Theme) RenderQuotaBar(remPct float64, width int) string {
 	if remPct > 100 {
 		remPct = 100
 	}
-	filled := int((remPct / 100.0) * float64(width) + 0.5)
+	usedPct := 100 - remPct
+	filled := int((remPct/100.0)*float64(width) + 0.5)
 	if filled > width {
 		filled = width
 	}
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+	bar := strings.Repeat("▰", filled) + strings.Repeat("▱", width-filled)
 	switch {
-	case remPct <= 15:
+	case usedPct >= 85:
 		return t.BadgeErr.Render(bar)
-	case remPct <= 35:
+	case usedPct >= 70:
 		return t.BadgeWarn.Render(bar)
 	default:
 		return t.BadgeOK.Render(bar)

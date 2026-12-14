@@ -901,7 +901,7 @@ func (m *Model) resizeLayout() {
 		return
 	}
 	compH := 3
-	vpH := m.height - compH - 5
+	vpH := m.height - compH - 6
 	if vpH < 5 {
 		vpH = 5
 	}
@@ -956,7 +956,7 @@ func (m Model) View() string {
 
 	switch m.activeTab {
 	case TabInbox:
-		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-3))
+		body := RenderInboxView(m.theme, &m.inbox, w, maxInt(10, h-4))
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
 
 	case TabProjects:
@@ -964,7 +964,7 @@ func (m Model) View() string {
 		if m.status != nil {
 			recent = m.status.RecentRuns
 		}
-		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-3))
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, maxInt(10, h-4))
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, footer)
 
 	default:
@@ -1021,63 +1021,165 @@ func (m Model) renderTopBar(width int) string {
 }
 
 func (m Model) renderPiFooter(width int) string {
-	scope := "global"
+	innerW := maxInt(24, width-2)
+
+	// --- Line 1: left = mounted project/branch (or pantheon · global), right = waiting + runs + brain scope ---
+	leftScope := "pantheon · global"
+	brainScope := "global"
 	if m.project != "" {
-		scope = "/in " + m.project
+		branch := ""
+		if m.projects.Detail != nil && m.projects.Detail.Project.ID == m.project && m.projects.Detail.Project.DefaultBranch != "" {
+			branch = m.projects.Detail.Project.DefaultBranch
+		}
+		if branch != "" {
+			leftScope = fmt.Sprintf("%s (%s)", m.project, branch)
+		} else {
+			leftScope = m.project
+		}
+		brainScope = m.project
 	}
+
+	inboxN := len(m.inbox.Cards)
+	runsN := 0
+	if m.status != nil {
+		if m.status.InboxOpenCount > inboxN {
+			inboxN = m.status.InboxOpenCount
+		}
+		runsN = m.status.ActiveRuns
+	}
+
+	var right1Parts []string
+	if inboxN > 0 {
+		right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(fmt.Sprintf("%d waiting", inboxN)))
+	}
+	if runsN > 0 {
+		right1Parts = append(right1Parts, m.theme.BadgeInfo.Render(fmt.Sprintf("%d running", runsN)))
+	}
+	brainDot := m.theme.BadgeOK.Render("●") + " " + m.theme.MetaText.Render("brain "+brainScope)
+	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainDot), "  ")
+	right1Compact := strings.Join(right1Parts, "  ")
+
+	line1Left := m.theme.AsstLabel.Render(leftScope)
+	right1 := right1Full
+	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
+		right1 = right1Compact
+	}
+	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
+		maxLeft := maxInt(10, innerW-lipgloss.Width(right1)-2)
+		line1Left = m.theme.AsstLabel.Render(truncateStr(leftScope, maxLeft))
+	}
+	pad1 := maxInt(1, innerW-lipgloss.Width(line1Left)-lipgloss.Width(right1))
+	line1 := line1Left + strings.Repeat(" ", pad1) + right1
+
+	// --- Line 2: left = model + tier + 8-cell ▰/▱ quota gauge, right = speed + ctx gauge ---
 	modelLabel := "connecting"
 	tier := ""
-	quotaPart := ""
-	inboxN := 0
-	runsN := 0
+	var matchedTank *EnrichedTank
+	var matchedQuota *usage.PlanQuota
 
 	if m.status != nil {
 		modelLabel = shortName(m.status.ForegroundModel)
-		inboxN = m.status.InboxOpenCount
-		runsN = m.status.ActiveRuns
-		for _, t := range m.status.Tanks {
-			if t.LogicalModel == m.status.ForegroundModel {
-				tier = t.CostTier
-				if t.Pool != "" {
-					bar := m.theme.RenderQuotaBar(t.RemainingPct, 6)
-					winLbl := "5h"
-					if len(t.Windows) > 0 && t.Windows[0].Label != "" {
-						winLbl = t.Windows[0].Label
-					}
-					reset := FormatCountdown(t.ResetAt)
-					if reset != "" {
-						quotaPart = fmt.Sprintf("%s %s %.0f%% · %s", bar, winLbl, t.RemainingPct, reset)
-					} else {
-						quotaPart = fmt.Sprintf("%s %s %.0f%%", bar, winLbl, t.RemainingPct)
-					}
-				}
+		for i := range m.status.Tanks {
+			if m.status.Tanks[i].LogicalModel == m.status.ForegroundModel {
+				matchedTank = &m.status.Tanks[i]
+				tier = matchedTank.CostTier
 				break
+			}
+		}
+		if matchedTank != nil && matchedTank.Pool != "" {
+			for i := range m.status.Quotas {
+				if m.status.Quotas[i].Pool == matchedTank.Pool {
+					matchedQuota = &m.status.Quotas[i]
+					break
+				}
 			}
 		}
 	}
 
-	modelPart := modelLabel
-	if tier != "" {
-		modelPart = fmt.Sprintf("%s [%s]", modelLabel, tier)
+	// Hide quota gauge cleanly if unconfigured or stale >30m.
+	showQuota := false
+	var quotaUsedPct float64
+	var quotaWinLbl string
+	var quotaReset string
+	if matchedTank != nil && matchedTank.Pool != "" {
+		showQuota = true
+		quotaUsedPct = 100 - matchedTank.RemainingPct
+		quotaWinLbl = "5h"
+		if len(matchedTank.Windows) > 0 && matchedTank.Windows[0].Label != "" {
+			quotaWinLbl = matchedTank.Windows[0].Label
+		}
+		quotaReset = FormatCountdown(matchedTank.ResetAt)
+		if matchedQuota != nil {
+			if matchedQuota.Status == usage.StatusUnconfigured {
+				showQuota = false
+			} else if matchedQuota.LastOKAt != nil && time.Since(*matchedQuota.LastOKAt) > 30*time.Minute {
+				showQuota = false
+			} else if matchedQuota.Stale && matchedQuota.LastOKAt == nil {
+				showQuota = false
+			}
+		}
 	}
 
-	speedPart := ""
+	speedStr := ""
 	if m.streaming {
-		speedPart = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
+		speedStr = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
 	} else if m.lastTokSec > 0 {
-		speedPart = fmt.Sprintf("%.1f tok/s · %.2fs TTFT", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
+		speedStr = fmt.Sprintf("%.1f tok/s · %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
 	}
 
-	parts := []string{scope, modelPart}
-	if quotaPart != "" {
-		parts = append(parts, quotaPart)
+	// Context gauge from last turn input tokens or compiled context packet against 128k window.
+	ctxTokens := 0
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].InputTokens > 0 {
+			ctxTokens = m.items[i].InputTokens
+			break
+		}
 	}
-	if speedPart != "" {
-		parts = append(parts, speedPart)
+	if ctxTokens == 0 && m.projects.Detail != nil && m.projects.Detail.CompiledContext != nil {
+		ctxTokens = m.projects.Detail.CompiledContext.TokenCount
 	}
-	parts = append(parts, fmt.Sprintf("inbox:%d", inboxN), fmt.Sprintf("runs:%d", runsN))
-	line := strings.Join(parts, " | ")
-	return m.theme.FooterStyle.Width(width).Render(truncateStr(line, maxInt(20, width-2)))
+	ctxPct := (float64(ctxTokens) / 128000.0) * 100.0
+	if ctxPct > 100 {
+		ctxPct = 100
+	}
+
+	buildLine2 := func(gaugeCells int, showCtx bool, showReset bool) (string, string) {
+		mPart := m.theme.AsstLabel.Render(modelLabel)
+		if tier != "" {
+			mPart += " " + m.theme.MetaText.Render("["+tier+"]")
+		}
+		if showQuota {
+			g := m.theme.RenderSegmentedGauge(quotaUsedPct, gaugeCells)
+			qTxt := fmt.Sprintf("  %s %s %.0f%%", m.theme.MetaText.Render(quotaWinLbl), g, 100-quotaUsedPct)
+			if showReset && quotaReset != "" {
+				qTxt += m.theme.MetaText.Render(" · " + quotaReset)
+			}
+			mPart += qTxt
+		}
+		var rParts []string
+		if speedStr != "" {
+			rParts = append(rParts, m.theme.MetaText.Render(speedStr))
+		}
+		if showCtx {
+			rParts = append(rParts, m.theme.MetaText.Render("ctx ")+m.theme.RenderSegmentedGauge(ctxPct, gaugeCells))
+		}
+		return mPart, strings.Join(rParts, "  ")
+	}
+
+	l2, r2 := buildLine2(8, true, true)
+	if lipgloss.Width(l2)+lipgloss.Width(r2)+2 > innerW {
+		l2, r2 = buildLine2(6, true, false)
+	}
+	if lipgloss.Width(l2)+lipgloss.Width(r2)+2 > innerW {
+		l2, r2 = buildLine2(4, false, false)
+	}
+	if lipgloss.Width(l2)+lipgloss.Width(r2)+2 > innerW {
+		r2 = ""
+	}
+	pad2 := maxInt(1, innerW-lipgloss.Width(l2)-lipgloss.Width(r2))
+	line2 := l2 + strings.Repeat(" ", pad2) + r2
+
+	return m.theme.FooterStyle.Width(width).Render(line1 + "\n" + line2)
 }
 
 // --- Async commands ---
