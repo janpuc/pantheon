@@ -261,3 +261,57 @@ func TestDroppedFilePathsAndOSC8Links(t *testing.T) {
 		t.Fatalf("expected OSC 8 hyperlink in %q", linked)
 	}
 }
+
+func TestTUIExitGuardThreeTierCtrlCAndEsc(t *testing.T) {
+	m := NewModel(NewClient("http://127.0.0.1:1", ""), "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+
+	// 1. Single Esc on idle screen NEVER quits.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatal("expected single Esc on idle screen to be a no-op, not quit")
+	}
+
+	// 2. Ctrl+C with draft text clears draft and shows hint without quitting.
+	m.composer.SetValue("unsent draft message")
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = updated.(Model)
+	if m.composer.Value() != "" {
+		t.Fatalf("expected Ctrl+C to clear composer draft, got %q", m.composer.Value())
+	}
+	if !m.exitArmed || !strings.Contains(m.View(), "Cleared input. Press Ctrl+C again to exit") {
+		t.Fatalf("expected armed cleared-input hint in footer, got armed=%v view=%s", m.exitArmed, m.View())
+	}
+	if cmd == nil {
+		t.Fatal("expected 2s reset timer cmd")
+	}
+
+	// 3. Timeout resets the arm state so next Ctrl+C arms again instead of quitting.
+	updated, _ = m.Update(ctrlCResetMsg{seq: m.exitSeq})
+	m = updated.(Model)
+	if m.exitArmed || m.exitHint != "" {
+		t.Fatalf("expected timeout to reset exitArmed, got armed=%v hint=%q", m.exitArmed, m.exitHint)
+	}
+
+	// 4. First Ctrl+C on empty composer arms exit confirmation without quitting.
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = updated.(Model)
+	if !m.exitArmed || !strings.Contains(m.View(), "Press Ctrl+C again to exit Pantheon") {
+		t.Fatalf("expected armed exit hint, got armed=%v hint=%q", m.exitArmed, m.exitHint)
+	}
+	if cmd == nil {
+		t.Fatal("expected 2s reset timer cmd")
+	}
+
+	// 5. Second Ctrl+C within 2s quits cleanly.
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected tea.Quit command on double Ctrl+C")
+	}
+	if _, isQuit := cmd().(tea.QuitMsg); !isQuit {
+		t.Fatalf("expected tea.QuitMsg, got %T", cmd())
+	}
+}

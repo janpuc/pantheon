@@ -88,6 +88,10 @@ type streamChunkMsg struct {
 
 type tickMsg time.Time
 
+type ctrlCResetMsg struct {
+	seq int
+}
+
 // Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
 type Model struct {
 	client *Client
@@ -132,7 +136,9 @@ type Model struct {
 	refreshingQ        bool
 	uploadingFiles     int
 	pendingAttachments []brain.Artifact
-	lastCtrlCAt        time.Time
+	exitArmed          bool
+	exitSeq            int
+	exitHint           string
 	notice             string
 }
 
@@ -208,6 +214,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.streaming {
 			m.refreshViewportContent()
 			return m, tickEvery200ms()
+		}
+		return m, nil
+
+	case ctrlCResetMsg:
+		if msg.seq == m.exitSeq {
+			m.exitArmed = false
+			m.exitHint = ""
 		}
 		return m, nil
 
@@ -444,22 +457,43 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// Double Ctrl+C exits cleanly (first Ctrl+C cancels stream or warns).
+	// Smart 3-tier Ctrl+C exit guard:
+	// 1. Active stream -> abort stream without exiting.
+	// 2. Non-empty composer draft -> clear draft and arm 2s confirmation.
+	// 3. Empty composer -> first press arms 2s confirmation; second press within 2s quits.
 	if key == "ctrl+c" {
 		if m.streaming && m.streamCancel != nil {
 			m.streamCancel()
 			m.streaming = false
 			m.streamCancel = nil
-			m.notice = "stream cancelled (press Ctrl+C again to exit)"
-			m.lastCtrlCAt = time.Now()
+			if len(m.items) > 0 {
+				m.items[len(m.items)-1].Streaming = false
+			}
+			m.exitArmed = false
+			m.exitHint = ""
+			m.notice = "stream cancelled"
+			m.refreshViewportContent()
 			return m, nil
 		}
-		if time.Since(m.lastCtrlCAt) < 2*time.Second {
+		if m.activeTab == TabStream && strings.TrimSpace(m.composer.Value()) != "" {
+			m.composer.Reset()
+			m.exitArmed = true
+			m.exitSeq++
+			m.exitHint = "Cleared input. Press Ctrl+C again to exit"
+			return m, resetCtrlCAfter2s(m.exitSeq)
+		}
+		if m.exitArmed {
 			return m, tea.Quit
 		}
-		m.lastCtrlCAt = time.Now()
-		m.notice = "press Ctrl+C again or type /quit to exit"
-		return m, nil
+		m.exitArmed = true
+		m.exitSeq++
+		m.exitHint = "Press Ctrl+C again to exit Pantheon"
+		return m, resetCtrlCAfter2s(m.exitSeq)
+	}
+	// Any other key clears an armed exit confirmation.
+	if m.exitArmed {
+		m.exitArmed = false
+		m.exitHint = ""
 	}
 
 	// Global Ctrl+K Command & Model Picker.
@@ -1132,11 +1166,15 @@ func (m Model) renderPiFooter(width int) string {
 	}
 
 	var right1Parts []string
-	if inboxN > 0 {
-		right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(fmt.Sprintf("%d waiting", inboxN)))
-	}
-	if runsN > 0 {
-		right1Parts = append(right1Parts, m.theme.BadgeInfo.Render(fmt.Sprintf("%d running", runsN)))
+	if m.exitArmed && m.exitHint != "" {
+		right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(m.exitHint))
+	} else {
+		if inboxN > 0 {
+			right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(fmt.Sprintf("%d waiting", inboxN)))
+		}
+		if runsN > 0 {
+			right1Parts = append(right1Parts, m.theme.BadgeInfo.Render(fmt.Sprintf("%d running", runsN)))
+		}
 	}
 	brainDot := m.theme.BadgeOK.Render("●") + " " + m.theme.MetaText.Render("brain "+brainScope)
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainDot), "  ")
@@ -1453,6 +1491,12 @@ func readNextStreamChunk(ch <-chan SSEChunk) tea.Cmd {
 func tickEvery200ms() tea.Cmd {
 	return tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg {
 		return tickMsg(t)
+	})
+}
+
+func resetCtrlCAfter2s(seq int) tea.Cmd {
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+		return ctrlCResetMsg{seq: seq}
 	})
 }
 

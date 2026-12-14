@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (for example v0.1.0)"
+        description: "Release tag to publish (for example v0.8.0)"
         required: true
         type: string
 
@@ -17,13 +17,26 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
 
       - name: Build embedded PWA
         working-directory: web
@@ -45,21 +58,40 @@ jobs:
       - name: Lint Helm chart
         run: helm lint charts/pantheon
 
-  publish:
+  build-images:
     needs: [test]
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pantheon
+            dockerfile: deploy/docker/Dockerfile.server
+            arch: amd64
+            runner: ubuntu-24.04
+          - name: pantheon
+            dockerfile: deploy/docker/Dockerfile.server
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - name: pantheon-worker
+            dockerfile: deploy/docker/Dockerfile.worker
+            arch: amd64
+            runner: ubuntu-24.04
+          - name: pantheon-worker
+            dockerfile: deploy/docker/Dockerfile.worker
+            arch: arm64
+            runner: ubuntu-24.04-arm
+          - name: pantheon-sub-runner
+            dockerfile: deploy/docker/Dockerfile.sub-runner
+            arch: amd64
+            runner: ubuntu-24.04
+          - name: pantheon-sub-runner
+            dockerfile: deploy/docker/Dockerfile.sub-runner
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve release version
-        id: ver
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          VERSION="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -67,45 +99,67 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push pantheon server multi-arch image
-        id: build_server
+      - name: Build and push ${{ matrix.name }} (${{ matrix.arch }})
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: deploy/docker/Dockerfile.server
-          platforms: linux/amd64,linux/arm64
-          push: true
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.name }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            VERSION=${{ steps.ver.outputs.tag }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/pantheon:${{ steps.ver.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/pantheon:latest
+            VERSION=${{ needs.test.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
 
-      - name: Build and push pantheon-worker multi-arch image
-        id: build_worker
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/docker/Dockerfile.worker
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/pantheon-worker:${{ steps.ver.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/pantheon-worker:latest
+      - name: Export image digest
+        run: |
+          mkdir -p /tmp/digests
+          DIGEST="${{ steps.build.outputs.digest }}"
+          echo "$DIGEST" > "/tmp/digests/${{ matrix.name }}-${{ matrix.arch }}.digest"
 
-      - name: Build and push pantheon-sub-runner multi-arch image
-        id: build_sub_runner
-        uses: docker/build-push-action@v6
+      - uses: actions/upload-artifact@v4
         with:
-          context: .
-          file: deploy/docker/Dockerfile.sub-runner
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ steps.ver.outputs.tag }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${{ steps.ver.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:latest
+          name: digest-${{ matrix.name }}-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.name }}-${{ matrix.arch }}.digest
+          retention-days: 1
+
+  publish:
+    needs: [test, build-images]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create multi-arch manifests
+        id: manifests
+        run: |
+          TAG="${{ needs.test.outputs.tag }}"
+          OWNER="${{ github.repository_owner }}"
+          for img in pantheon pantheon-worker pantheon-sub-runner; do
+            D_AMD64=$(cat "/tmp/digests/${img}-amd64.digest")
+            D_ARM64=$(cat "/tmp/digests/${img}-arm64.digest")
+            docker buildx imagetools create \
+              -t "ghcr.io/${OWNER}/${img}:${TAG}" \
+              -t "ghcr.io/${OWNER}/${img}:latest" \
+              "ghcr.io/${OWNER}/${img}@${D_AMD64}" \
+              "ghcr.io/${OWNER}/${img}@${D_ARM64}"
+            FINAL_DIGEST=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/${img}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            KEY=$(echo "$img" | tr '-' '_')
+            echo "${KEY}=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
+          done
 
       - uses: actions/setup-go@v5
         with:
@@ -115,7 +169,7 @@ jobs:
       - name: Build pantheon CLI release binaries
         run: |
           mkdir -p dist
-          TAG="${{ steps.ver.outputs.tag }}"
+          TAG="${{ needs.test.outputs.tag }}"
           for target in "darwin/arm64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
@@ -135,9 +189,9 @@ jobs:
         run: |
           echo "$HELM_REGISTRY_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm package charts/pantheon \
-            --version "${{ steps.ver.outputs.version }}" \
-            --app-version "${{ steps.ver.outputs.tag }}"
-          PUSH_OUT=$(helm push "pantheon-${{ steps.ver.outputs.version }}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1)
+            --version "${{ needs.test.outputs.version }}" \
+            --app-version "${{ needs.test.outputs.tag }}"
+          PUSH_OUT=$(helm push "pantheon-${{ needs.test.outputs.version }}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1)
           echo "$PUSH_OUT"
           CHART_DIGEST=$(echo "$PUSH_OUT" | awk '/Digest:/ {print $2}' | tail -n1)
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
@@ -146,15 +200,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.ver.outputs.tag }}"
-          VERSION="${{ steps.ver.outputs.version }}"
+          TAG="${{ needs.test.outputs.tag }}"
+          VERSION="${{ needs.test.outputs.version }}"
           NOTES=$(cat <<EOF
           Release ${TAG} of Pantheon.
 
           ## Artifacts
-          - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.build_server.outputs.digest }}\`
-          - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.build_worker.outputs.digest }}\`
-          - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.build_sub_runner.outputs.digest }}\`
+          - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.manifests.outputs.pantheon }}\`
+          - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.manifests.outputs.pantheon_worker }}\`
+          - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.manifests.outputs.pantheon_sub_runner }}\`
           - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ steps.chart.outputs.digest }}\`)
           - CLI binaries: \`darwin/arm64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums.
           EOF
