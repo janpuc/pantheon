@@ -74,11 +74,32 @@ func TestCleanRawSuggestSuffix(t *testing.T) {
 			want:             " in namespace ai.",
 		},
 		{
-			name:             "trims chopped trailing half-word when finish_reason is length",
+			name:             "trims chopped trailing half-word and dangling stopword when finish_reason is length",
 			text:             " the deployment and service YAMLs for panth",
 			finishReason:     "length",
 			hadTrailingSpace: false,
-			want:             " the deployment and service YAMLs for",
+			want:             " the deployment and service YAMLs",
+		},
+		{
+			name:             "trims dangling trailing stopword after trailing space when finish_reason is length",
+			text:             " of all the possible ways to make a ",
+			finishReason:     "length",
+			hadTrailingSpace: false,
+			want:             " of all the possible ways to make",
+		},
+		{
+			name:             "trims multiple consecutive dangling stopwords when finish_reason is length",
+			text:             " possible ways to the",
+			finishReason:     "length",
+			hadTrailingSpace: false,
+			want:             " possible ways",
+		},
+		{
+			name:             "discards suggestion that reduces solely to dangling stopwords on length",
+			text:             " to the",
+			finishReason:     "length",
+			hadTrailingSpace: false,
+			want:             "",
 		},
 		{
 			name:             "strips accidental think and im_end tags",
@@ -321,5 +342,125 @@ func TestStreamSuggestRawCompletionsBPEAndFallback(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	if out["suffix"] != "" {
 		t.Fatalf("expected empty suffix on timeout, got %+v", out)
+	}
+}
+
+func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T) {
+	ctx := context.Background()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	_ = store.UpsertProject(ctx, &brain.Project{ID: "pantheon", Name: "Pantheon"})
+	for _, stmt := range []string{
+		"Control plane uses PostgreSQL and Restate.",
+		"Helm chart is validated by values.schema.json.",
+		"TUI connects to pantheond over SSE and WebSocket.",
+		"Fourth older claim should be capped to top 3.",
+	} {
+		_ = store.CreateClaim(ctx, &brain.Claim{
+			Scope:      "project:pantheon",
+			Statement:  stmt,
+			Confidence: 0.9,
+			Status:     "active",
+		})
+	}
+
+	var capturedPath string
+	var capturedBody map[string]any
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedPath = r.URL.Path
+		capturedBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"text": " test ./internal/tui/...", "finish_reason": "stop"},
+				},
+			})
+		case "/chat/completions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"role": "assistant", "content": " does the cache expire?"}},
+				},
+			})
+		default:
+			http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer mockGW.Close()
+
+	rt := router.New(store, "gemini/gemini-4-neon")
+	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
+	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
+	srv := &Server{
+		Brain:   brain.NewEngine(store, "", ""),
+		Router:  rt,
+		Engines: engine.NewRegistry(engine.NewAPIAdapter(mockGW.URL, "", nil)),
+		Auth:    au,
+		Broker:  NewBroker(),
+		Version: "v1.15.1-test",
+	}
+	h := srv.Handler()
+
+	// 1. Command mode with local_dir, git_branch, recent_files, last_local_cmd, and project Brain claims.
+	reqBody := `{
+		"project_id": "pantheon",
+		"prefix": "go",
+		"local_dir": "~/Development/janpuc/pantheon",
+		"git_branch": "main",
+		"recent_files": ["internal/tui/ghost.go", "internal/protocol/suggest.go"],
+		"last_local_cmd": "git status (exit 0): clean working tree",
+		"mode": "command"
+	}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(reqBody)))
+	if rec.Code != http.StatusOK || capturedPath != "/completions" {
+		t.Fatalf("expected 200 via /completions, code=%d path=%q body=%s", rec.Code, capturedPath, rec.Body.String())
+	}
+	promptStr, _ := capturedBody["prompt"].(string)
+	for _, want := range []string{
+		"predicting concise local shell commands",
+		"Workspace: ~/Development/janpuc/pantheon (branch main).",
+		"Recent files: internal/tui/ghost.go, internal/protocol/suggest.go.",
+		"Last command: git status (exit 0): clean working tree",
+		"Brain: ",
+	} {
+		if !strings.Contains(promptStr, want) {
+			t.Fatalf("expected prompt to contain %q, got:\n%s", want, promptStr)
+		}
+	}
+	if maxTok, _ := capturedBody["max_tokens"].(float64); int(maxTok) != 16 {
+		t.Fatalf("expected max_tokens=16, got %v", capturedBody["max_tokens"])
+	}
+
+	// 2. Anthropic Claude 5.5 microTask goes straight to /chat/completions and omits temperature + chat_template_kwargs.
+	rt.SetRolesConfig(router.RolesConfig{MicroTask: "anthropic/claude-haiku-5-5"})
+	capturedPath = ""
+	capturedBody = nil
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"pantheon","prefix":"When","mode":"question"}`)))
+	if rec.Code != http.StatusOK || capturedPath != "/chat/completions" {
+		t.Fatalf("expected direct /chat/completions for Anthropic model, code=%d path=%q body=%s", rec.Code, capturedPath, rec.Body.String())
+	}
+	if _, hasTemp := capturedBody["temperature"]; hasTemp {
+		t.Fatalf("expected temperature omitted for Anthropic Claude 5.5, got payload %+v", capturedBody)
+	}
+	if _, hasKwargs := capturedBody["chat_template_kwargs"]; hasKwargs {
+		t.Fatalf("expected chat_template_kwargs omitted for Anthropic model, got payload %+v", capturedBody)
+	}
+
+	// 3. OpenAPI 3.1 schema advertises all new stream.suggest request fields.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil))
+	specJSON := rec.Body.String()
+	for _, field := range []string{`"local_dir"`, `"git_branch"`, `"recent_files"`, `"last_local_cmd"`, `"mode"`} {
+		if !strings.Contains(specJSON, field) {
+			t.Fatalf("expected OpenAPI spec to advertise %s on stream.suggest", field)
+		}
 	}
 }

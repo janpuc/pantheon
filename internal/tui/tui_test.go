@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -971,14 +972,14 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 		t.Fatalf("expected 1-char input 'f' to schedule Tier-1 suggest debounce cmd")
 	}
 
-	// 3. Rendered composer displays sleek thin beam caret directly before muted ghost text without obscuring clipped[0].
+	// 3. Rendered composer displays zero-shift underlined first ghost rune + muted rest after trailing space.
 	m.composer.SetValue("check ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "flux logs"
 	line := renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, 120)
-	wantTail := renderGhostCaret(m.theme) + m.theme.MetaText.Render("flux logs")
+	wantTail := renderUnderlinedGhostRune('f', m.theme.Accent) + m.theme.MetaText.Render("lux logs")
 	if !strings.Contains(line, wantTail) {
-		t.Fatalf("expected thin beam caret + full muted 'flux logs', got %q", line)
+		t.Fatalf("expected zero-shift underlined 'f' + muted 'lux logs', got %q", line)
 	}
 
 	// 4. Shift+Tab accepts full ghost and immediately schedules follow-up chaining suggest cmd.
@@ -1025,8 +1026,8 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 	if len(multiLines) != 2 {
 		t.Fatalf("expected 2 rendered lines for multi-line composer with ghost, got %d: %q", len(multiLines), multiRendered)
 	}
-	if !strings.Contains(multiLines[1], renderGhostCaret(m.theme)+m.theme.MetaText.Render("flux pods")) {
-		t.Fatalf("expected thin beam caret + muted suffix on active last line, got %q", multiLines[1])
+	if !strings.Contains(multiLines[1], renderUnderlinedGhostRune('f', m.theme.Accent)+m.theme.MetaText.Render("lux pods")) {
+		t.Fatalf("expected zero-shift underlined first rune + muted suffix on active last line, got %q", multiLines[1])
 	}
 }
 
@@ -1479,6 +1480,139 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 	vScroll := stripOSCAndCSI(m.View())
 	if !strings.Contains(vScroll, "↓ New output") {
 		t.Fatalf("expected '↓ New output' cue when scrolled up during active stream, got:\n%s", vScroll)
+	}
+}
+
+func TestComposerSoftWrapZeroShiftCaretAndLookaheadPrefetch(t *testing.T) {
+	// 1. Soft-wrapping a 180-char single-line prompt onto multiple visual lines without ever
+	// falling back to Bubble Tea's solid block cursor or losing ghost text.
+	var prefetchCalls int
+	var lastReq SuggestRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/stream/suggest" {
+			prefetchCalls++
+			_ = json.NewDecoder(r.Body).Decode(&lastReq)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"suffix": " in namespace ai"})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	m := NewModel(NewClient(srv.URL, ""), "")
+	m.width = 70
+	m.height = 24
+	m.ready = true
+	m.autocompleteEnabled = true
+	m.pinnedDir = t.TempDir()
+	m.resizeLayout()
+
+	longPrompt := "Check why the flux kustomization in namespace ai is failing to reconcile after the latest HelmRelease upgrade and verify whether the control plane pod logs show any database timeout"
+	if len(longPrompt) < 180 {
+		t.Fatalf("expected >=180-char test prompt, got %d", len(longPrompt))
+	}
+	m.composer.SetValue(longPrompt)
+	m.composer.CursorEnd()
+	m.syncComposerHeight()
+
+	if m.composer.Height() < 3 {
+		t.Fatalf("expected soft-wrapped composer height >= 3 for 180-char prompt at width 70, got %d", m.composer.Height())
+	}
+	if !composerCursorAtEnd(m.composer) {
+		t.Fatalf("expected composerCursorAtEnd=true on soft-wrapped 180-char prompt")
+	}
+
+	renderedLong := renderComposerWithGhost(m.composer, m.theme, " errors right now", m.width, modeNormal)
+	plainLong := stripOSCAndCSI(renderedLong)
+	longLines := strings.Split(plainLong, "\n")
+	if len(longLines) < 3 {
+		t.Fatalf("expected >=3 rendered wrapped visual lines, got %d:\n%s", len(longLines), plainLong)
+	}
+	if !strings.HasPrefix(longLines[0], "› ") || !strings.HasPrefix(longLines[1], "  ") {
+		t.Fatalf("expected '› ' on line 0 and '  ' on continuation lines, got:\n%s", plainLong)
+	}
+	if !strings.Contains(plainLong, "timeout▏errors") {
+		t.Fatalf("expected thin beam caret absorbing leading space on final wrapped line, got:\n%s", plainLong)
+	}
+	if strings.Contains(renderedLong, "█") {
+		t.Fatalf("must never fall back to block cursor on wrapped prompts, got:\n%q", renderedLong)
+	}
+
+	// 2. Tab zero-shift leading-space absorption: "Give me a list" + " of all" -> "Give me a list▏of all"
+	// with exact 1 cell between "list" and "of" (never a 2-cell "list▏ of" jump).
+	m.composer.SetValue("Give me a list")
+	m.composer.CursorEnd()
+	m.syncComposerHeight()
+	renderedSpace := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, " of all the pods", m.width, modeNormal))
+	if renderedSpace != "› Give me a list▏of all the pods" {
+		t.Fatalf("expected exact 1-cell leading-space absorption '› Give me a list▏of all the pods', got %q", renderedSpace)
+	}
+
+	// 3. Mid-word and post-space ghost text insert ZERO extra columns (underlined first rune).
+	m.composer.SetValue("Check why the fl")
+	m.composer.CursorEnd()
+	renderedMid := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, "ux deployment", m.width, modeNormal))
+	if renderedMid != "› Check why the flux deployment" {
+		t.Fatalf("expected 0-shift mid-word render '› Check why the flux deployment', got %q", renderedMid)
+	}
+	m.composer.SetValue("Check why the flux ")
+	m.composer.CursorEnd()
+	renderedPostSpace := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, "deployment", m.width, modeNormal))
+	if renderedPostSpace != "› Check why the flux deployment" {
+		t.Fatalf("expected 0-shift post-space render '› Check why the flux deployment', got %q", renderedPostSpace)
+	}
+
+	// 4. 32-entry 60s-TTL LRU cache gives 0ms hit and evicts oldest past 32 entries.
+	var cache ghostLRU
+	now := time.Now()
+	for i := 0; i < 35; i++ {
+		cache.Put(ghostCacheKey("p", modeNormal, fmt.Sprintf("prefix-%d", i)), fmt.Sprintf(" suffix-%d", i), now)
+	}
+	if _, ok := cache.Get(ghostCacheKey("p", modeNormal, "prefix-0"), now); ok {
+		t.Fatalf("expected oldest entry prefix-0 to be evicted past 32 entries")
+	}
+	if got, ok := cache.Get(ghostCacheKey("p", modeNormal, "prefix-34"), now.Add(30*time.Second)); !ok || got != " suffix-34" {
+		t.Fatalf("expected hit for prefix-34 within 60s TTL, got (%q, %v)", got, ok)
+	}
+	if _, ok := cache.Get(ghostCacheKey("p", modeNormal, "prefix-34"), now.Add(61*time.Second)); ok {
+		t.Fatalf("expected prefix-34 to expire after 60s TTL")
+	}
+
+	// 5. Lookahead prefetch on Tab when <= 2 words remain, stitching seamlessly onto tail.
+	m.composer.SetValue("Give me a list")
+	m.composer.CursorEnd()
+	m.ghostSuffix = " of all the pods"
+	// Tab 1: accepts " of" -> rest = " all the pods" (3 words, no prefetch yet)
+	updated, cmd := m.handleStreamKey(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "Give me a list of" || m.ghostSuffix != " all the pods" {
+		t.Fatalf("after Tab 1 got val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	if cmd != nil {
+		t.Fatalf("expected no prefetch yet when 3 words remain")
+	}
+	// Tab 2: accepts " all" -> rest = " the pods" (2 words <= 2 -> triggers lookahead prefetch!)
+	updated, cmd = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "Give me a list of all" || m.ghostSuffix != " the pods" {
+		t.Fatalf("after Tab 2 got val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	if cmd == nil {
+		t.Fatalf("expected lookahead prefetch cmd when <= 2 words remain")
+	}
+	prefetchMsg := cmd()
+	updated, _ = m.Update(prefetchMsg)
+	m = updated.(Model)
+	if prefetchCalls != 1 {
+		t.Fatalf("expected 1 lookahead prefetch request, got %d", prefetchCalls)
+	}
+	if lastReq.Prefix != "Give me a list of all the pods" || lastReq.Mode != "normal" || lastReq.LocalDir == "" {
+		t.Fatalf("expected lookahead prefetch for full composer+ghost with rich context, got %+v", lastReq)
+	}
+	if m.ghostSuffix != " the pods in namespace ai" {
+		t.Fatalf("expected prefetched continuation stitched smoothly onto tail, got %q", m.ghostSuffix)
 	}
 }
 

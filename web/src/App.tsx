@@ -417,6 +417,9 @@ export default function App() {
   const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const gPressedRef = useRef<number>(0);
   const ghostAbortRef = useRef<AbortController | null>(null);
+  const ghostPrefetchAbortRef = useRef<AbortController | null>(null);
+  const ghostPrefetchKeyRef = useRef<string>("");
+  const ghostCacheRef = useRef<Map<string, { suffix: string; expiresAt: number }>>(new Map());
   const ghostTimerRef = useRef<number | null>(null);
   const ghostSeqRef = useRef<number>(0);
   const prevComposerRef = useRef<string>("");
@@ -817,6 +820,41 @@ export default function App() {
     }
   };
 
+  const getGhostCache = useCallback((project: string, mode: string, prefix: string): string | null => {
+    const key = `${project}\0${mode}\0${prefix}`;
+    const cache = ghostCacheRef.current;
+    const hit = cache.get(key);
+    if (!hit) return null;
+    if (Date.now() >= hit.expiresAt) {
+      cache.delete(key);
+      return null;
+    }
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit.suffix;
+  }, []);
+
+  const putGhostCache = useCallback((project: string, mode: string, prefix: string, suffix: string) => {
+    if (!suffix) return;
+    const key = `${project}\0${mode}\0${prefix}`;
+    const cache = ghostCacheRef.current;
+    cache.delete(key);
+    cache.set(key, { suffix, expiresAt: Date.now() + 60_000 });
+    while (cache.size > 32) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }, []);
+
+  const cancelGhostPrefetch = useCallback(() => {
+    if (ghostPrefetchAbortRef.current) {
+      ghostPrefetchAbortRef.current.abort();
+      ghostPrefetchAbortRef.current = null;
+    }
+    ghostPrefetchKeyRef.current = "";
+  }, []);
+
   const dismissGhost = useCallback(() => {
     if (ghostTimerRef.current !== null) {
       window.clearTimeout(ghostTimerRef.current);
@@ -826,9 +864,10 @@ export default function App() {
       ghostAbortRef.current.abort();
       ghostAbortRef.current = null;
     }
+    cancelGhostPrefetch();
     ghostSeqRef.current += 1;
     setGhostSuffix("");
-  }, []);
+  }, [cancelGhostPrefetch]);
 
   const toggleAutocomplete = useCallback(() => {
     setAutocompleteEnabled((prev) => {
@@ -841,6 +880,56 @@ export default function App() {
       return next;
     });
   }, [dismissGhost, showToast]);
+
+  const prefetchGhostTail = useCallback(
+    (targetPrefix: string) => {
+      const trimmed = targetPrefix.trim();
+      if (!autocompleteEnabled || sending || trimmed.length < 1 || trimmed.startsWith("/")) {
+        return;
+      }
+      const project = mountedProject;
+      const mode = forkMode ? "question" : "normal";
+      const cached = getGhostCache(project, mode, targetPrefix);
+      if (cached) {
+        setGhostSuffix((cur) => ((composerInputRef.current?.value ?? "") + cur === targetPrefix ? cur + cached : cur));
+        return;
+      }
+      const key = `${project}\0${mode}\0${targetPrefix}`;
+      if (ghostPrefetchKeyRef.current === key) return;
+      cancelGhostPrefetch();
+      ghostPrefetchKeyRef.current = key;
+      const ac = new AbortController();
+      ghostPrefetchAbortRef.current = ac;
+      const payloadPrefix = targetPrefix.length > 2000 ? targetPrefix.slice(-2000) : targetPrefix;
+      void (async () => {
+        try {
+          const token = getSavedToken();
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const resp = await fetch("/api/v1/stream/suggest", {
+            method: "POST",
+            signal: ac.signal,
+            headers,
+            credentials: "same-origin",
+            body: JSON.stringify({ project_id: project, prefix: payloadPrefix, mode }),
+          });
+          if (!resp.ok) return;
+          const data = (await resp.json()) as { suffix?: string };
+          if (!data.suffix) return;
+          putGhostCache(project, mode, targetPrefix, data.suffix);
+          setGhostSuffix((cur) => ((composerInputRef.current?.value ?? "") + cur === targetPrefix ? cur + data.suffix : cur));
+        } catch {
+          // Silently drop timeout/abort/network errors.
+        } finally {
+          if (ghostPrefetchAbortRef.current === ac) {
+            ghostPrefetchAbortRef.current = null;
+            ghostPrefetchKeyRef.current = "";
+          }
+        }
+      })();
+    },
+    [autocompleteEnabled, cancelGhostPrefetch, forkMode, getGhostCache, mountedProject, putGhostCache, sending]
+  );
 
   const scheduleGhostFetch = useCallback(
     (prefix: string, delayMs = 160) => {
@@ -856,10 +945,16 @@ export default function App() {
       if (!autocompleteEnabled || sending || trimmed.length < 1 || trimmed.startsWith("/")) {
         return;
       }
+      const project = mountedProject;
+      const mode = forkMode ? "question" : "normal";
+      const cached = getGhostCache(project, mode, prefix);
+      if (cached) {
+        setGhostSuffix(cached);
+        return;
+      }
       const payloadPrefix = prefix.length > 2000 ? prefix.slice(-2000) : prefix;
       ghostSeqRef.current += 1;
       const seq = ghostSeqRef.current;
-      const project = mountedProject;
       ghostTimerRef.current = window.setTimeout(async () => {
         ghostTimerRef.current = null;
         if (seq !== ghostSeqRef.current) return;
@@ -874,10 +969,13 @@ export default function App() {
             signal: ac.signal,
             headers,
             credentials: "same-origin",
-            body: JSON.stringify({ project_id: project, prefix: payloadPrefix }),
+            body: JSON.stringify({ project_id: project, prefix: payloadPrefix, mode }),
           });
           if (!resp.ok || seq !== ghostSeqRef.current) return;
           const data = (await resp.json()) as { suffix?: string };
+          if (data.suffix) {
+            putGhostCache(project, mode, prefix, data.suffix);
+          }
           if (seq !== ghostSeqRef.current) return;
           if ((composerInputRef.current?.value ?? "") === prefix && data.suffix) {
             setGhostSuffix(data.suffix);
@@ -891,7 +989,7 @@ export default function App() {
         }
       }, delayMs);
     },
-    [autocompleteEnabled, mountedProject, sending]
+    [autocompleteEnabled, forkMode, getGhostCache, mountedProject, putGhostCache, sending]
   );
 
   const composerHistory = useMemo(
@@ -927,6 +1025,8 @@ export default function App() {
       return;
     }
 
+    const mode = forkMode ? "question" : "normal";
+
     // Tier 0a: 0ms Fish-shell local slice when typed text matches active ghost suffix.
     if (ghostSuffix && nextVal.startsWith(prevVal)) {
       const added = nextVal.slice(prevVal.length);
@@ -934,21 +1034,37 @@ export default function App() {
         const remaining = ghostSuffix.slice(added.length);
         setGhostSuffix(remaining);
         if (!remaining) {
-          scheduleGhostFetch(nextVal, 80);
+          const cached = getGhostCache(mountedProject, mode, nextVal);
+          if (cached) {
+            setGhostSuffix(cached);
+          } else {
+            scheduleGhostFetch(nextVal, 80);
+          }
+        } else if (remaining.trim().split(/\s+/).filter(Boolean).length <= 2) {
+          prefetchGhostTail(nextVal + remaining);
         }
         return;
       }
     }
 
-    // Tier 0b: Instant local history / project prefix match.
-    const local = localGhostMatch(
-      nextVal,
-      composerHistory,
-      projects.map((p) => p.id)
-    );
-    if (local) {
-      setGhostSuffix(local);
+    // Tier 0b: 0ms 32-entry 60s-TTL LRU cache hit (instant on backspace/retype).
+    const cached = getGhostCache(mountedProject, mode, nextVal);
+    if (cached) {
+      setGhostSuffix(cached);
       return;
+    }
+
+    // Tier 0c: Instant local history / project prefix match.
+    if (!forkMode) {
+      const local = localGhostMatch(
+        nextVal,
+        composerHistory,
+        projects.map((p) => p.id)
+      );
+      if (local) {
+        setGhostSuffix(local);
+        return;
+      }
     }
 
     setGhostSuffix("");
@@ -986,8 +1102,19 @@ export default function App() {
         el.setSelectionRange(nextVal.length, nextVal.length);
       }
     });
+    const mode = forkMode ? "question" : "normal";
     if (!rest) {
-      scheduleGhostFetch(nextVal, 80);
+      const cached = getGhostCache(mountedProject, mode, nextVal);
+      if (cached) {
+        setGhostSuffix(cached);
+        if (cached.trim().split(/\s+/).filter(Boolean).length <= 2) {
+          prefetchGhostTail(nextVal + cached);
+        }
+      } else {
+        scheduleGhostFetch(nextVal, 80);
+      }
+    } else if (rest.trim().split(/\s+/).filter(Boolean).length <= 2) {
+      prefetchGhostTail(nextVal + rest);
     }
   };
 

@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.13.1"
+    "version": "v1.15.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1984,6 +1984,10 @@
                     "description": "Run as quick question without saving to thread",
                     "type": "boolean"
                   },
+                  "local_context": {
+                    "description": "Optional local workspace metadata and @referenced files",
+                    "type": "object"
+                  },
                   "message": {
                     "description": "Prompt text",
                     "type": "string"
@@ -2128,6 +2132,74 @@
         ]
       }
     },
+    "/api/v1/stream/local-cmd": {
+      "post": {
+        "operationId": "stream.local_cmd",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "command": {
+                    "description": "Shell command executed locally",
+                    "type": "string"
+                  },
+                  "cwd": {
+                    "description": "Local working directory",
+                    "type": "string"
+                  },
+                  "duration_ms": {
+                    "description": "Execution duration in milliseconds",
+                    "type": "integer"
+                  },
+                  "exit_code": {
+                    "description": "Process exit status code",
+                    "type": "integer"
+                  },
+                  "output": {
+                    "description": "Combined stdout/stderr output (capped at 32 KiB)",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Optional mounted project ID",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "Session ID (default 'default')",
+                    "type": "string"
+                  },
+                  "truncated": {
+                    "description": "Whether output was truncated",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Record a local shell command and output in Stream history for the Mouth",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
     "/api/v1/stream/promote": {
       "post": {
         "operationId": "stream.promote",
@@ -2200,6 +2272,22 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "git_branch": {
+                    "description": "Optional active git branch in the pinned local workspace",
+                    "type": "string"
+                  },
+                  "last_local_cmd": {
+                    "description": "Optional summary of the most recent local command, exit code, and output snippet",
+                    "type": "string"
+                  },
+                  "local_dir": {
+                    "description": "Optional short path or basename of pinned local workspace",
+                    "type": "string"
+                  },
+                  "mode": {
+                    "description": "Optional composer mode: normal, question, or command",
+                    "type": "string"
+                  },
                   "prefix": {
                     "description": "Current composer text before the cursor",
                     "type": "string"
@@ -2207,6 +2295,13 @@
                   "project_id": {
                     "description": "Optional mounted project ID for hot context",
                     "type": "string"
+                  },
+                  "recent_files": {
+                    "description": "Optional list of up to 6 recently referenced or edited filenames",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [

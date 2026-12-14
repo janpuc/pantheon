@@ -380,6 +380,11 @@ func (s *Server) Handler() http.Handler {
 	reg(api, apiRouteSpec{OperationID: "stream.suggest", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/suggest", Summary: "Suggest inline ghost-text completion for the Stream composer", Body: []apiParamSpec{
 		{Name: "project_id", Type: "string", Description: "Optional mounted project ID for hot context"},
 		{Name: "prefix", Type: "string", Description: "Current composer text before the cursor", Required: true},
+		{Name: "local_dir", Type: "string", Description: "Optional short path or basename of pinned local workspace"},
+		{Name: "git_branch", Type: "string", Description: "Optional active git branch in the pinned local workspace"},
+		{Name: "recent_files", Type: "array", Description: "Optional list of up to 6 recently referenced or edited filenames"},
+		{Name: "last_local_cmd", Type: "string", Description: "Optional summary of the most recent local command, exit code, and output snippet"},
+		{Name: "mode", Type: "string", Description: "Optional composer mode: normal, question, or command"},
 	}}, s.handleSuggestStream)
 	reg(api, apiRouteSpec{OperationID: "stream.promote", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/promote", Summary: "Promote an ephemeral Side-Peek exchange into the main Stream", Body: []apiParamSpec{
 		{Name: "session_id", Type: "string", Description: "Session ID (default 'default')"},

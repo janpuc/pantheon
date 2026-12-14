@@ -109,12 +109,23 @@ type ctrlCResetMsg struct {
 
 type ghostDebounceMsg struct {
 	seq    int
+	scope  string
+	mode   ComposerMode
 	prefix string
 }
 
 type ghostResultMsg struct {
 	seq    int
+	scope  string
+	mode   ComposerMode
 	prefix string
+	suffix string
+}
+
+type ghostPrefetchMsg struct {
+	scope  string
+	mode   ComposerMode
+	target string
 	suffix string
 }
 
@@ -186,6 +197,11 @@ type Model struct {
 	ghostSuffix         string
 	ghostSeq            int
 	ghostCancel         context.CancelFunc
+	ghostCache          ghostLRU
+	ghostPrefetchKey    string
+	ghostPrefetchCancel context.CancelFunc
+	recentLocalFiles    []string
+	lastLocalCmdSummary string
 
 	// Active SSE stream state
 	streaming      bool
@@ -397,6 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.ready = true
+		m.syncComposerHeight()
 		m.resizeLayout()
 		m.refreshViewportContent()
 		return m, nil
@@ -427,6 +444,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ev.WriteNotice != "" {
 			m.notice = ev.WriteNotice
 			m.items = append(m.items, ChatItem{Role: "system", Text: ev.WriteNotice})
+			if f := strings.TrimSpace(strings.TrimPrefix(ev.WriteNotice, "Updated local file ")); f != "" {
+				if idx := strings.Index(f, " ("); idx > 0 {
+					f = f[:idx]
+				}
+				m.recordRecentLocalFile(f)
+			}
 			if m.pinnedDir != "" {
 				m.localFiles = ScanWorkspaceFiles(m.pinnedDir, 4000)
 				m.localFilesRoot = m.pinnedDir
@@ -458,6 +481,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncProgramStatus()
 		m.refreshViewportContent()
+		if strings.TrimSpace(msg.res.Command) != "" {
+			snippet := strings.Join(strings.Fields(msg.res.Combined), " ")
+			if len([]rune(snippet)) > 120 {
+				snippet = string([]rune(snippet)[:120])
+			}
+			if snippet != "" {
+				m.lastLocalCmdSummary = fmt.Sprintf("%s (exit %d): %s", strings.TrimSpace(msg.res.Command), msg.res.ExitCode, snippet)
+			} else {
+				m.lastLocalCmdSummary = fmt.Sprintf("%s (exit %d)", strings.TrimSpace(msg.res.Command), msg.res.ExitCode)
+			}
+		}
 		if m.client != nil && strings.TrimSpace(msg.res.Command) != "" {
 			client := m.client
 			proj := m.project
@@ -482,20 +516,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming || m.client == nil {
 			return m, nil
 		}
+		if msg.scope != m.project || msg.mode != m.composerMode {
+			return m, nil
+		}
 		if m.composer.Value() != msg.prefix || !composerCursorAtEnd(m.composer) {
 			return m, nil
 		}
 		m.cancelGhostRequest()
 		ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
 		m.ghostCancel = cancel
-		return m, m.cmdFetchGhost(ctx, msg.seq, m.project, msg.prefix)
+		return m, m.cmdFetchGhost(ctx, msg.seq, msg.scope, msg.mode, m.buildSuggestRequest(msg.prefix))
 
 	case ghostResultMsg:
+		if msg.suffix != "" {
+			m.ghostCache.Put(ghostCacheKey(msg.scope, msg.mode, msg.prefix), msg.suffix, time.Now())
+		}
 		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
 			return m, nil
 		}
-		if m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
+		if msg.scope == m.project && msg.mode == m.composerMode && m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
 			m.ghostSuffix = msg.suffix
+		}
+		return m, nil
+
+	case ghostPrefetchMsg:
+		key := ghostCacheKey(msg.scope, msg.mode, msg.target)
+		if m.ghostPrefetchKey == key {
+			m.ghostPrefetchKey = ""
+			m.ghostPrefetchCancel = nil
+		}
+		if msg.suffix == "" {
+			return m, nil
+		}
+		m.ghostCache.Put(key, msg.suffix, time.Now())
+		if !m.autocompleteEnabled || m.activeTab != TabStream || m.streaming {
+			return m, nil
+		}
+		if msg.scope == m.project && msg.mode == m.composerMode && composerCursorAtEnd(m.composer) {
+			if m.composer.Value()+m.ghostSuffix == msg.target {
+				m.ghostSuffix += msg.suffix
+			}
 		}
 		return m, nil
 
@@ -1303,7 +1363,17 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.syncComposerHeight()
 				m.ghostSuffix = rest
 				if rest == "" {
+					if cached, ok := m.ghostCache.Get(ghostCacheKey(m.project, m.composerMode, nextVal), time.Now()); ok {
+						m.ghostSuffix = cached
+						if countGhostWords(cached) <= 2 {
+							return m, m.maybePrefetchGhostTail(nextVal + cached)
+						}
+						return m, nil
+					}
 					return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
+				}
+				if countGhostWords(rest) <= 2 {
+					return m, m.maybePrefetchGhostTail(nextVal + rest)
 				}
 				return m, nil
 			}
@@ -1478,7 +1548,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) syncComposerHeight() {
-	lines := strings.Count(m.composer.Value(), "\n") + 1
+	lines := len(wrapComposerLines(m.composer.Value(), composerContentWidth(m.width)))
 	if lines < 1 {
 		lines = 1
 	}
@@ -3351,6 +3421,9 @@ func clampSlashIdx(idx, n int) int {
 const defaultComposerPlaceholder = "Message Pantheon (/model, /usage, /pin, ? question, ! command)"
 
 func (m *Model) setComposerMode(mode ComposerMode) {
+	if m.composerMode != mode {
+		m.clearGhost()
+	}
 	m.composerMode = mode
 	marker, col := composerModePromptAndColor(mode, m.theme)
 	m.composer.FocusedStyle.Prompt = lipgloss.NewStyle().Foreground(col).Bold(true)
@@ -3555,6 +3628,7 @@ func (m *Model) applyAtSelection(start, end int, matches []string) {
 	insert := "@" + chosen
 	if !strings.HasSuffix(chosen, "/") {
 		insert += " "
+		m.recordRecentLocalFile(chosen)
 	}
 	next := val[:start] + insert + val[end:]
 	m.composer.SetValue(next)
@@ -3588,10 +3662,55 @@ func (m *Model) cancelGhostRequest() {
 	}
 }
 
+func (m *Model) cancelGhostPrefetch() {
+	if m.ghostPrefetchCancel != nil {
+		m.ghostPrefetchCancel()
+		m.ghostPrefetchCancel = nil
+	}
+	m.ghostPrefetchKey = ""
+}
+
 func (m *Model) clearGhost() {
 	m.cancelGhostRequest()
+	m.cancelGhostPrefetch()
 	m.ghostSuffix = ""
 	m.ghostSeq++
+}
+
+func (m *Model) recordRecentLocalFile(path string) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return
+	}
+	out := make([]string, 0, 6)
+	out = append(out, p)
+	for _, existing := range m.recentLocalFiles {
+		if existing == p {
+			continue
+		}
+		out = append(out, existing)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	m.recentLocalFiles = out
+}
+
+func (m Model) buildSuggestRequest(prefix string) SuggestRequest {
+	req := SuggestRequest{
+		ProjectID:    m.project,
+		Prefix:       prefix,
+		Mode:         composerModeString(m.composerMode),
+		LastLocalCmd: m.lastLocalCmdSummary,
+	}
+	if m.pinnedDir != "" {
+		req.LocalDir = ShortenLocalPath(m.pinnedDir)
+		req.GitBranch = DetectLocalGitBranch(m.pinnedDir)
+	}
+	if len(m.recentLocalFiles) > 0 {
+		req.RecentFiles = append([]string(nil), m.recentLocalFiles...)
+	}
+	return req
 }
 
 const (
@@ -3632,12 +3751,38 @@ func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cm
 	}
 	m.ghostSeq++
 	seq := m.ghostSeq
+	scope := m.project
+	mode := m.composerMode
 	return tea.Tick(delay, func(time.Time) tea.Msg {
-		return ghostDebounceMsg{seq: seq, prefix: prefix}
+		return ghostDebounceMsg{seq: seq, scope: scope, mode: mode, prefix: prefix}
 	})
 }
 
-// onComposerTextChanged runs Tier-0 0ms ghost slicing + local history/project match
+// maybePrefetchGhostTail triggers a background continuation fetch for target (= composer + remainingGhost)
+// when the user is within <= 2 words of finishing the active ghost suffix, or stitches instantly on LRU hit.
+func (m *Model) maybePrefetchGhostTail(target string) tea.Cmd {
+	trimmed := strings.TrimSpace(target)
+	if !m.autocompleteEnabled || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") {
+		return nil
+	}
+	key := ghostCacheKey(m.project, m.composerMode, target)
+	if cached, ok := m.ghostCache.Get(key, time.Now()); ok {
+		if m.composer.Value()+m.ghostSuffix == target {
+			m.ghostSuffix += cached
+		}
+		return nil
+	}
+	if m.client == nil || m.ghostPrefetchKey == key {
+		return nil
+	}
+	m.cancelGhostPrefetch()
+	ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
+	m.ghostPrefetchCancel = cancel
+	m.ghostPrefetchKey = key
+	return m.cmdPrefetchGhost(ctx, m.project, m.composerMode, target, m.buildSuggestRequest(target))
+}
+
+// onComposerTextChanged runs Tier-0 0ms ghost slicing + 60s LRU cache + local history/project match
 // and schedules the Tier-1 server suggest debounce (supports single-char and multi-line prompts).
 func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 	m.cancelGhostRequest()
@@ -3654,16 +3799,31 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 		if added != "" && strings.HasPrefix(m.ghostSuffix, added) {
 			m.ghostSuffix = m.ghostSuffix[len(added):]
 			if m.ghostSuffix != "" {
+				if countGhostWords(m.ghostSuffix) <= 2 {
+					return m.maybePrefetchGhostTail(newVal + m.ghostSuffix)
+				}
+				return nil
+			}
+			if cached, ok := m.ghostCache.Get(ghostCacheKey(m.project, m.composerMode, newVal), time.Now()); ok {
+				m.ghostSuffix = cached
 				return nil
 			}
 			return m.scheduleGhostDebounce(newVal, ghostDebounceChain)
 		}
 	}
 
-	// Tier 0b: Instant local history / project prefix match before server debounce fires.
-	if local := localGhostMatch(newVal, m.history, m.projects.Projects); local != "" {
-		m.ghostSuffix = local
+	// Tier 0b: 0ms 32-entry 60s-TTL LRU cache hit (instant on backspace/retype).
+	if cached, ok := m.ghostCache.Get(ghostCacheKey(m.project, m.composerMode, newVal), time.Now()); ok {
+		m.ghostSuffix = cached
 		return nil
+	}
+
+	// Tier 0c: Instant local history / project prefix match before server debounce fires.
+	if m.composerMode == modeNormal {
+		if local := localGhostMatch(newVal, m.history, m.projects.Projects); local != "" {
+			m.ghostSuffix = local
+			return nil
+		}
 	}
 
 	// Non-matching character dismisses silently in 0ms.
@@ -3671,17 +3831,31 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 	return m.scheduleGhostDebounce(newVal, ghostDebounceType)
 }
 
-func (m Model) cmdFetchGhost(ctx context.Context, seq int, projectID, prefix string) tea.Cmd {
+func (m Model) cmdFetchGhost(ctx context.Context, seq int, scope string, mode ComposerMode, req SuggestRequest) tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
 		if client == nil {
-			return ghostResultMsg{seq: seq, prefix: prefix}
+			return ghostResultMsg{seq: seq, scope: scope, mode: mode, prefix: req.Prefix}
 		}
-		suffix, err := client.SuggestStream(ctx, projectID, prefix)
+		suffix, err := client.SuggestStreamWithContext(ctx, req)
 		if err != nil {
-			return ghostResultMsg{seq: seq, prefix: prefix}
+			return ghostResultMsg{seq: seq, scope: scope, mode: mode, prefix: req.Prefix}
 		}
-		return ghostResultMsg{seq: seq, prefix: prefix, suffix: suffix}
+		return ghostResultMsg{seq: seq, scope: scope, mode: mode, prefix: req.Prefix, suffix: suffix}
+	}
+}
+
+func (m Model) cmdPrefetchGhost(ctx context.Context, scope string, mode ComposerMode, target string, req SuggestRequest) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		if client == nil {
+			return ghostPrefetchMsg{scope: scope, mode: mode, target: target}
+		}
+		suffix, err := client.SuggestStreamWithContext(ctx, req)
+		if err != nil {
+			return ghostPrefetchMsg{scope: scope, mode: mode, target: target}
+		}
+		return ghostPrefetchMsg{scope: scope, mode: mode, target: target, suffix: suffix}
 	}
 }
 

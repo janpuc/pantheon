@@ -15,11 +15,20 @@ import (
 
 const (
 	suggestTimeout        = 2500 * time.Millisecond
-	suggestMaxTokens      = 12
+	suggestMaxTokens      = 16
 	suggestTemperature    = 0.1
-	suggestMaxChars       = 120
+	suggestMaxChars       = 140
 	suggestMaxPrefixChars = 2000
 )
+
+// danglingStopwords are articles, prepositions, and conjunctions trimmed off the end
+// when finish_reason == "length" hits max_tokens so completions never stop mid-phrase.
+var danglingStopwords = map[string]bool{
+	"a": true, "an": true, "the": true, "to": true, "of": true,
+	"in": true, "on": true, "for": true, "with": true, "and": true,
+	"or": true, "by": true, "at": true, "as": true, "from": true,
+	"that": true, "which": true,
+}
 
 var (
 	thinkBlockRe   = regexp.MustCompile(`(?is)<think>.*?</think>`)
@@ -63,19 +72,43 @@ type suggestTurn struct {
 	text string
 }
 
+type suggestRequest struct {
+	ProjectID    string   `json:"project_id"`
+	Prefix       string   `json:"prefix"`
+	LocalDir     string   `json:"local_dir,omitempty"`
+	GitBranch    string   `json:"git_branch,omitempty"`
+	RecentFiles  []string `json:"recent_files,omitempty"`
+	LastLocalCmd string   `json:"last_local_cmd,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+}
+
 type suggestHotContext struct {
-	projectID   string
-	state       string
-	nextAction  string
-	inboxTitles []string
-	turns       []suggestTurn
+	projectID    string
+	mode         string
+	state        string
+	nextAction   string
+	claims       []string
+	localDir     string
+	gitBranch    string
+	recentFiles  []string
+	lastLocalCmd string
+	inboxTitles  []string
+	turns        []suggestTurn
+}
+
+func normalizeSuggestMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "question", "?":
+		return "question"
+	case "command", "!":
+		return "command"
+	default:
+		return "normal"
+	}
 }
 
 func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ProjectID string `json:"project_id"`
-		Prefix    string `json:"prefix"`
-	}
+	var req suggestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -126,25 +159,27 @@ func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), suggestTimeout)
 	defer cancel()
 
-	projectID := strings.TrimSpace(req.ProjectID)
-	hot := s.collectSuggestContext(ctx, projectID)
+	hot := s.collectSuggestContext(ctx, req)
 
-	// Primary path: raw POST /v1/completions with an open user turn for exact BPE token continuity.
-	rawPrompt, stops := buildSuggestRawPrompt(dec.Model, hot, sendPrefix)
-	rawRes, rawErr := apiAdapter.CompleteRaw(ctx, dec.Model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
-	if rawErr == nil {
-		suffix := cleanRawSuggestSuffix(rawRes.Text, rawRes.FinishReason, hadTrailingSpace)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"suffix": suffix,
-			"model":  dec.Model,
-		})
-		return
-	}
+	// Anthropic models do not expose OpenAI /v1/completions; go straight to /v1/chat/completions.
+	if !engine.IsAnthropicModel(dec.Model) {
+		// Primary path: raw POST /v1/completions with an open user turn for exact BPE token continuity.
+		rawPrompt, stops := buildSuggestRawPrompt(dec.Model, hot, sendPrefix)
+		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, dec.Model, rawPrompt, suggestMaxTokens, suggestTemperature, stops)
+		if rawErr == nil {
+			suffix := cleanRawSuggestSuffix(rawRes.Text, rawRes.FinishReason, hadTrailingSpace)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"suffix": suffix,
+				"model":  dec.Model,
+			})
+			return
+		}
 
-	// Fallback to /v1/chat/completions ONLY when the gateway does not support /v1/completions (404/405/501).
-	if !errors.Is(rawErr, engine.ErrCompletionsUnsupported) {
-		writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
-		return
+		// Fallback to /v1/chat/completions ONLY when the gateway does not support /v1/completions (404/405/501).
+		if !errors.Is(rawErr, engine.ErrCompletionsUnsupported) {
+			writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
+			return
+		}
 	}
 
 	sysPrompt := buildSuggestChatSystemPrompt(hot)
@@ -165,8 +200,25 @@ func isChatMLModel(model string) bool {
 	return strings.Contains(strings.ToLower(model), "qwen")
 }
 
-func (s *Server) collectSuggestContext(ctx context.Context, projectID string) suggestHotContext {
-	hot := suggestHotContext{projectID: projectID}
+func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) suggestHotContext {
+	projectID := strings.TrimSpace(req.ProjectID)
+	hot := suggestHotContext{
+		projectID:    projectID,
+		mode:         normalizeSuggestMode(req.Mode),
+		localDir:     truncateRunes(collapseSingleLine(req.LocalDir), 64),
+		gitBranch:    truncateRunes(collapseSingleLine(req.GitBranch), 48),
+		lastLocalCmd: truncateRunes(collapseSingleLine(req.LastLocalCmd), 220),
+	}
+	for _, f := range req.RecentFiles {
+		clean := truncateRunes(collapseSingleLine(f), 64)
+		if clean == "" {
+			continue
+		}
+		hot.recentFiles = append(hot.recentFiles, clean)
+		if len(hot.recentFiles) >= 6 {
+			break
+		}
+	}
 	if s.Brain == nil || s.Brain.Store == nil {
 		return hot
 	}
@@ -174,6 +226,13 @@ func (s *Server) collectSuggestContext(ctx context.Context, projectID string) su
 		if proj, err := s.Brain.Store.GetProject(ctx, projectID); err == nil && proj != nil && proj.Resume != nil {
 			hot.state = truncateRunes(collapseSingleLine(proj.Resume.CurrentState), 180)
 			hot.nextAction = truncateRunes(collapseSingleLine(proj.Resume.NextSuggestedAction), 160)
+		}
+		if claims, err := s.Brain.Store.ListClaims(ctx, "project:"+projectID, true); err == nil && len(claims) > 0 {
+			for i := 0; i < len(claims) && len(hot.claims) < 3; i++ {
+				if st := collapseSingleLine(claims[i].Statement); st != "" {
+					hot.claims = append(hot.claims, truncateRunes(st, 120))
+				}
+			}
 		}
 	}
 	if events, err := s.Brain.Store.ListEvents(ctx, "default", projectID, 30); err == nil && len(events) > 0 {
@@ -222,7 +281,14 @@ func (s *Server) collectSuggestContext(ctx context.Context, projectID string) su
 
 func formatSuggestSystemHeader(hot suggestHotContext) string {
 	var parts []string
-	parts = append(parts, "You are Pantheon, a helpful engineering assistant.")
+	switch hot.mode {
+	case "command":
+		parts = append(parts, "You are Pantheon, predicting concise local shell commands for the user's pinned workspace.")
+	case "question":
+		parts = append(parts, "You are Pantheon, a helpful engineering assistant. The user is writing a quick side question about the recent reply.")
+	default:
+		parts = append(parts, "You are Pantheon, a helpful engineering assistant.")
+	}
 	if hot.projectID != "" {
 		parts = append(parts, "Project: "+truncateRunes(hot.projectID, 48)+".")
 	}
@@ -231,6 +297,24 @@ func formatSuggestSystemHeader(hot suggestHotContext) string {
 	}
 	if hot.nextAction != "" {
 		parts = append(parts, "Next action: "+hot.nextAction)
+	}
+	if len(hot.claims) > 0 {
+		parts = append(parts, "Brain: "+strings.Join(hot.claims, " | "))
+	}
+	if hot.localDir != "" {
+		ws := "Workspace: " + hot.localDir
+		if hot.gitBranch != "" {
+			ws += " (branch " + hot.gitBranch + ")"
+		}
+		parts = append(parts, ws+".")
+	} else if hot.gitBranch != "" {
+		parts = append(parts, "Branch: "+hot.gitBranch+".")
+	}
+	if len(hot.recentFiles) > 0 {
+		parts = append(parts, "Recent files: "+strings.Join(hot.recentFiles, ", ")+".")
+	}
+	if hot.lastLocalCmd != "" {
+		parts = append(parts, "Last command: "+hot.lastLocalCmd)
 	}
 	if len(hot.inboxTitles) > 0 {
 		parts = append(parts, "Open inbox: "+strings.Join(hot.inboxTitles, " | "))
@@ -315,9 +399,11 @@ func cleanRawSuggestSuffix(text, finishReason string, hadTrailingSpace bool) str
 	// and the first sentence is at least 12 characters.
 	s = trimAfterFirstSentence(s, 12)
 
-	// If max_tokens cut off mid-word (finish_reason == "length"), trim the trailing chopped word.
+	// If max_tokens cut off mid-word or mid-phrase (finish_reason == "length"),
+	// trim any chopped trailing word and any dangling trailing stopwords.
 	if strings.EqualFold(strings.TrimSpace(finishReason), "length") {
 		s = trimIncompleteTrailingWord(s)
+		s = trimDanglingStopwords(s)
 	}
 
 	s = strings.TrimRight(s, " \t")
@@ -326,6 +412,7 @@ func cleanRawSuggestSuffix(text, finishReason string, hadTrailingSpace bool) str
 	}
 	if r := []rune(s); len(r) > suggestMaxChars {
 		s = trimIncompleteTrailingWord(string(r[:suggestMaxChars]))
+		s = trimDanglingStopwords(s)
 		s = strings.TrimRight(s, " \t")
 	}
 	return s
@@ -364,10 +451,60 @@ func trimIncompleteTrailingWord(s string) string {
 	return strings.TrimRight(s, " \t")
 }
 
-// buildSuggestChatSystemPrompt builds the fallback system prompt when /v1/completions returns 404/405/501.
+// trimDanglingStopwords removes trailing articles, prepositions, and conjunctions when max_tokens
+// cuts a completion short, preserving any intentional leading space.
+func trimDanglingStopwords(s string) string {
+	if s == "" {
+		return ""
+	}
+	trimmedRight := strings.TrimRight(s, " \t")
+	if trimmedRight == "" {
+		return ""
+	}
+	leadLen := len(trimmedRight) - len(strings.TrimLeft(trimmedRight, " \t"))
+	lead := trimmedRight[:leadLen]
+	body := trimmedRight[leadLen:]
+
+	for body != "" {
+		runes := []rune(body)
+		last := runes[len(runes)-1]
+		if strings.ContainsRune(".?!)]}\"'", last) {
+			break
+		}
+		lastIdx := strings.LastIndexAny(body, " \t")
+		var word string
+		if lastIdx >= 0 {
+			word = body[lastIdx+1:]
+		} else {
+			word = body
+		}
+		cleanWord := strings.ToLower(strings.TrimRight(word, ",:;"))
+		if !danglingStopwords[cleanWord] {
+			break
+		}
+		if lastIdx < 0 {
+			return ""
+		}
+		body = strings.TrimRight(body[:lastIdx], " \t")
+	}
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	return lead + body
+}
+
+// buildSuggestChatSystemPrompt builds the fallback system prompt when /v1/completions returns 404/405/501
+// or when targeting Anthropic models directly via /v1/chat/completions.
 func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 	var b strings.Builder
-	b.WriteString("/no_think Inline autocomplete for a chat composer. Continue the unfinished Input from its exact final character. Never answer the prompt, never repeat Input, and output ONLY the missing continuation (3 to 10 words, single line, no quotes).\n")
+	switch hot.mode {
+	case "command":
+		b.WriteString("/no_think Inline autocomplete for a local shell command composer. Continue the unfinished shell command Input from its exact final character. Output ONLY the missing continuation (single line, no quotes, no explanation).\n")
+	case "question":
+		b.WriteString("/no_think Inline autocomplete for a quick side question about the recent reply. Continue the unfinished Input from its exact final character. Never answer the question, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n")
+	default:
+		b.WriteString("/no_think Inline autocomplete for a chat composer. Continue the unfinished Input from its exact final character. Never answer the prompt, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n")
+	}
 	b.WriteString("Word-boundary rule: if Input ends mid-word, return only the remaining letters of that word plus next words. If Input ends on a complete word with no trailing space, start Output with a single leading space when continuing with a new word, or start directly with punctuation when continuing with punctuation.\n")
 	if hot.projectID != "" {
 		b.WriteString("Project: ")
@@ -382,6 +519,35 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 	if hot.nextAction != "" {
 		b.WriteString("Next action: ")
 		b.WriteString(hot.nextAction)
+		b.WriteString("\n")
+	}
+	if len(hot.claims) > 0 {
+		b.WriteString("Brain: ")
+		b.WriteString(strings.Join(hot.claims, " | "))
+		b.WriteString("\n")
+	}
+	if hot.localDir != "" {
+		b.WriteString("Workspace: ")
+		b.WriteString(hot.localDir)
+		if hot.gitBranch != "" {
+			b.WriteString(" (branch ")
+			b.WriteString(hot.gitBranch)
+			b.WriteString(")")
+		}
+		b.WriteString("\n")
+	} else if hot.gitBranch != "" {
+		b.WriteString("Branch: ")
+		b.WriteString(hot.gitBranch)
+		b.WriteString("\n")
+	}
+	if len(hot.recentFiles) > 0 {
+		b.WriteString("Recent files: ")
+		b.WriteString(strings.Join(hot.recentFiles, ", "))
+		b.WriteString("\n")
+	}
+	if hot.lastLocalCmd != "" {
+		b.WriteString("Last command: ")
+		b.WriteString(hot.lastLocalCmd)
 		b.WriteString("\n")
 	}
 	if len(hot.turns) > 0 {

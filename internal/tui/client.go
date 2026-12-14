@@ -252,15 +252,31 @@ func (c *Client) FetchEvents(ctx context.Context, projectID string) ([]StreamEve
 	return out.Events, nil
 }
 
+// SuggestRequest holds the prompt prefix and rich live workspace context for POST /api/v1/stream/suggest.
+type SuggestRequest struct {
+	ProjectID    string   `json:"project_id"`
+	Prefix       string   `json:"prefix"`
+	LocalDir     string   `json:"local_dir,omitempty"`
+	GitBranch    string   `json:"git_branch,omitempty"`
+	RecentFiles  []string `json:"recent_files,omitempty"`
+	LastLocalCmd string   `json:"last_local_cmd,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+}
+
 // SuggestStream fetches an inline ghost-text suffix from POST /api/v1/stream/suggest.
 func (c *Client) SuggestStream(ctx context.Context, projectID, prefix string) (string, error) {
+	return c.SuggestStreamWithContext(ctx, SuggestRequest{
+		ProjectID: projectID,
+		Prefix:    prefix,
+	})
+}
+
+// SuggestStreamWithContext fetches an inline ghost-text suffix with workspace and mode context.
+func (c *Client) SuggestStreamWithContext(ctx context.Context, req SuggestRequest) (string, error) {
 	var out struct {
 		Suffix string `json:"suffix"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/suggest", map[string]any{
-		"project_id": projectID,
-		"prefix":     prefix,
-	}, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/suggest", req, &out); err != nil {
 		return "", err
 	}
 	return out.Suffix, nil

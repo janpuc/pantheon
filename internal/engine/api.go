@@ -83,6 +83,19 @@ type RawCompletionResult struct {
 	FinishReason string
 }
 
+// IsAnthropicModel reports whether model targets Anthropic Claude.
+func IsAnthropicModel(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lm, "anthropic/") || strings.Contains(lm, "claude")
+}
+
+// modelOmitsTemperature reports whether the upstream provider deprecates/rejects temperature
+// (Anthropic Claude 5.5 family models reject the legacy temperature field).
+func modelOmitsTemperature(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5"))
+}
+
 // CompleteRaw calls POST <BaseURL>/completions for token-continuous inline prompt completion.
 // Returns ErrCompletionsUnsupported on HTTP 404, 405, or 501 so callers can fall back cleanly.
 func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxTokens int, temperature float64, stop []string) (RawCompletionResult, error) {
@@ -93,10 +106,12 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 		maxTokens = 24
 	}
 	payload := map[string]any{
-		"model":       model,
-		"prompt":      prompt,
-		"max_tokens":  maxTokens,
-		"temperature": temperature,
+		"model":      model,
+		"prompt":     prompt,
+		"max_tokens": maxTokens,
+	}
+	if !modelOmitsTemperature(model) {
+		payload["temperature"] = temperature
 	}
 	if len(stop) > 0 {
 		payload["stop"] = stop
@@ -163,13 +178,17 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
 
 	payload := map[string]any{
-		"model":       model,
-		"messages":    msgs,
-		"max_tokens":  maxTokens,
-		"temperature": temperature,
-		"chat_template_kwargs": map[string]any{
+		"model":      model,
+		"messages":   msgs,
+		"max_tokens": maxTokens,
+	}
+	if !modelOmitsTemperature(model) {
+		payload["temperature"] = temperature
+	}
+	if !IsAnthropicModel(model) {
+		payload["chat_template_kwargs"] = map[string]any{
 			"enable_thinking": false,
-		},
+		}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
