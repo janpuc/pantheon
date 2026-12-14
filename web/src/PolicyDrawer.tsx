@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Award, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, Tank } from "./api";
 import {
@@ -20,6 +20,7 @@ interface PolicyDrawerProps {
   tanks?: Tank[];
   initialProject?: string;
   onChanged: () => void;
+  closeOnEscape?: boolean;
 }
 
 export function PolicyDrawer({
@@ -30,6 +31,7 @@ export function PolicyDrawer({
   tanks,
   initialProject,
   onChanged,
+  closeOnEscape = true,
 }: PolicyDrawerProps) {
   const [tab, setTab] = useState<"policy" | "scoreboard">("policy");
   const [scopeProject, setScopeProject] = useState(initialProject || "");
@@ -39,7 +41,9 @@ export function PolicyDrawer({
   const [harvestBusy, setHarvestBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
   const [notice, setNotice] = useState("");
+  const [noticeTone, setNoticeTone] = useState<"info" | "error">("info");
   const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({});
+  const prevOpenRef = useRef(false);
 
   const scopeOptions = useMemo(
     () => [
@@ -59,30 +63,38 @@ export function PolicyDrawer({
     [availableModels, tanks]
   );
 
-  async function load() {
-    const q = scopeProject ? `?project_id=${encodeURIComponent(scopeProject)}` : "";
-    const [polRes, sbRes, harvestRes] = await Promise.all([
-      apiFetch<{ policies: ModelPolicyView[] }>(`/api/v1/policy${q}`),
-      apiFetch<ScoreboardResponse>("/api/v1/scoreboard"),
-      apiFetch<{ policy?: { enabled?: boolean } }>("/api/v1/superpowers/harvest").catch(() => null),
-    ]);
-    setPolicies(polRes.policies || []);
-    setScoreboard(sbRes);
-    setHarvestEnabled(Boolean(harvestRes?.policy?.enabled));
+  async function load(targetScope = scopeProject) {
+    try {
+      const q = targetScope ? `?project_id=${encodeURIComponent(targetScope)}` : "";
+      const [polRes, sbRes, harvestRes] = await Promise.all([
+        apiFetch<{ policies: ModelPolicyView[] }>(`/api/v1/policy${q}`),
+        apiFetch<ScoreboardResponse>("/api/v1/scoreboard"),
+        apiFetch<{ policy?: { enabled?: boolean } }>("/api/v1/superpowers/harvest").catch(() => null),
+      ]);
+      setPolicies(polRes.policies || []);
+      setScoreboard(sbRes);
+      setHarvestEnabled(Boolean(harvestRes?.policy?.enabled));
+    } catch (err) {
+      setNoticeTone("error");
+      setNotice(`Failed to load model policy: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async function handleToggleHarvest(enabled: boolean) {
     setHarvestBusy(true);
     setNotice("");
+    setNoticeTone("info");
     try {
       await apiFetch("/api/v1/superpowers/harvest", {
         method: "PUT",
         body: JSON.stringify({ enabled, min_remaining_pct: 40, window_before_reset_min: 45 }),
       });
       setHarvestEnabled(enabled);
+      setNoticeTone("info");
       setNotice(enabled ? "Enabled opt-in spare-quota harvesting." : "Disabled spare-quota harvesting.");
     } catch (err) {
-      setNotice(`Harvest update failed: ${String(err)}`);
+      setNoticeTone("error");
+      setNotice(`Harvest update failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setHarvestBusy(false);
     }
@@ -91,28 +103,45 @@ export function PolicyDrawer({
   async function handleRunHarvestCheck() {
     setHarvestBusy(true);
     setNotice("");
+    setNoticeTone("info");
     try {
       const res = await apiFetch<{ actions?: Array<{ summary?: string; action?: string }> }>(
         "/api/v1/superpowers/harvest/run",
         { method: "POST", body: JSON.stringify({}) }
       );
       const count = res.actions?.length || 0;
+      setNoticeTone("info");
       setNotice(count > 0 ? `Harvest ran ${count} maintenance action(s).` : "Harvest check complete: no expiring pools.");
     } catch (err) {
-      setNotice(`Harvest check failed: ${String(err)}`);
+      setNoticeTone("error");
+      setNotice(`Harvest check failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setHarvestBusy(false);
     }
   }
 
   useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
     if (!open) return;
-    void load();
-  }, [open, scopeProject]);
+    if (justOpened) {
+      const nextScope = initialProject || "";
+      setNotice("");
+      setNoticeTone("info");
+      if (nextScope !== scopeProject) {
+        setScopeProject(nextScope);
+        return;
+      }
+      void load(nextScope);
+      return;
+    }
+    void load(scopeProject);
+  }, [open, scopeProject, initialProject]);
 
   async function handleUpdatePolicy(pol: ModelPolicyView, primary: string, enabled: boolean) {
     setSavingRole(pol.role);
     setNotice("");
+    setNoticeTone("info");
     try {
       await apiFetch("/api/v1/policy", {
         method: "PUT",
@@ -126,7 +155,11 @@ export function PolicyDrawer({
       });
       await load();
       onChanged();
+      setNoticeTone("info");
       setNotice(`Saved ${pol.role} policy`);
+    } catch (err) {
+      setNoticeTone("error");
+      setNotice(`Failed to save ${pol.role} policy: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSavingRole("");
     }
@@ -135,13 +168,19 @@ export function PolicyDrawer({
   async function handleResetOverride(role: string) {
     if (!scopeProject) return;
     setSavingRole(role);
+    setNotice("");
+    setNoticeTone("info");
     try {
       await apiFetch(`/api/v1/policy?scope=${encodeURIComponent("project:" + scopeProject)}&role=${encodeURIComponent(role)}`, {
         method: "DELETE",
       });
       await load();
       onChanged();
+      setNoticeTone("info");
       setNotice(`Reset ${role} override to global default`);
+    } catch (err) {
+      setNoticeTone("error");
+      setNotice(`Failed to reset ${role} override: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSavingRole("");
     }
@@ -151,6 +190,7 @@ export function PolicyDrawer({
     <SlideDrawer
       open={open}
       onClose={onClose}
+      closeOnEscape={closeOnEscape}
       headerLeft={
         <SegmentedTabs
           value={tab}
@@ -163,7 +203,13 @@ export function PolicyDrawer({
       }
     >
       {notice && (
-        <div className="border-l-2 border-[var(--oculus)] bg-[var(--stone-0)] px-3 py-2 text-xs font-mono text-[var(--oculus)]">
+        <div
+          className={`border-l-2 bg-[var(--stone-0)] px-3 py-2 text-xs font-mono ${
+            noticeTone === "error"
+              ? "border-[var(--crimson)] text-[var(--crimson)]"
+              : "border-[var(--oculus)] text-[var(--oculus)]"
+          }`}
+        >
           {notice}
         </div>
       )}
@@ -304,22 +350,22 @@ export function PolicyDrawer({
       ) : (
         <div className="space-y-4">
           {scoreboard && (
-            <div className="grid grid-cols-3 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
                 <div className="text-[11px] text-[var(--ink-secondary)]">Actual Spend</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
+                <div className="text-sm font-mono font-semibold tabular-nums mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.actual_spend_usd.toFixed(4)}
                 </div>
               </div>
               <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
                 <div className="text-[11px] text-[var(--ink-secondary)]">List Value</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
+                <div className="text-sm font-mono font-semibold tabular-nums mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.list_value_usd.toFixed(4)}
                 </div>
               </div>
               <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
                 <div className="text-[11px] text-[var(--ink-secondary)]">Sub Savings</div>
-                <div className="text-sm font-mono font-semibold mt-1 text-[var(--ink-primary)]">
+                <div className="text-sm font-mono font-semibold tabular-nums mt-1 text-[var(--ink-primary)]">
                   ${scoreboard.totals.savings_usd.toFixed(4)}
                 </div>
               </div>

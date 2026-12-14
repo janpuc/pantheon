@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bell, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun } from "lucide-react";
+import { Bell, ChevronDown, ChevronRight, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun } from "lucide-react";
 import { apiFetch, AuthInfo, getSavedToken, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
 import { Button, SegmentedTabs, shortModelName, SlideDrawer, Switch } from "./ui";
 
@@ -27,6 +27,7 @@ interface SettingsDrawerProps {
   auth: AuthInfo | null;
   onSignOut: () => void;
   onTokenSaved: () => void;
+  closeOnEscape?: boolean;
 }
 
 export function SettingsDrawer({
@@ -41,6 +42,7 @@ export function SettingsDrawer({
   auth,
   onSignOut,
   onTokenSaved,
+  closeOnEscape = true,
 }: SettingsDrawerProps) {
   const [vapid, setVapid] = useState<VAPIDInfo | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -48,6 +50,7 @@ export function SettingsDrawer({
   const [notice, setNotice] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
   const [hasSavedToken, setHasSavedToken] = useState(false);
+  const [tokenOverrideOpen, setTokenOverrideOpen] = useState(false);
 
   async function loadPushState() {
     const vapidRes = await apiFetch<VAPIDInfo>("/api/v1/push/vapid-public-key").catch(() => null);
@@ -68,6 +71,7 @@ export function SettingsDrawer({
     setNotice("");
     setTokenDraft("");
     setHasSavedToken(Boolean(getSavedToken()));
+    setTokenOverrideOpen(false);
     void loadPushState();
   }, [open]);
 
@@ -144,6 +148,7 @@ export function SettingsDrawer({
     <SlideDrawer
       open={open}
       onClose={onClose}
+      closeOnEscape={closeOnEscape}
       title={
         <>
           <Settings className="w-4 h-4 text-[var(--oculus)]" />
@@ -274,23 +279,52 @@ export function SettingsDrawer({
               </span>
             </div>
           )}
-          <form onSubmit={handleSaveToken} className="p-4 space-y-2.5">
-            <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
-              {hasSavedToken ? "Replace saved API token" : "Save API token in browser"}
+          {auth?.mode === "oidc" && !hasSavedToken ? (
+            <div className="p-4 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setTokenOverrideOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+              >
+                {tokenOverrideOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                <span>API token override</span>
+              </button>
+              {tokenOverrideOpen && (
+                <form onSubmit={handleSaveToken} className="space-y-2 pt-1">
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={tokenDraft}
+                      onChange={(e) => setTokenDraft(e.target.value)}
+                      placeholder="Paste bearer token"
+                      className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--oculus)]"
+                    />
+                    <Button type="submit" variant="secondary" size="sm" disabled={!tokenDraft.trim()}>
+                      Save
+                    </Button>
+                  </div>
+                </form>
+              )}
             </div>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                value={tokenDraft}
-                onChange={(e) => setTokenDraft(e.target.value)}
-                placeholder="Paste bearer token"
-                className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--oculus)]"
-              />
-              <Button type="submit" variant="secondary" size="sm" disabled={!tokenDraft.trim()}>
-                Save
-              </Button>
-            </div>
-          </form>
+          ) : (
+            <form onSubmit={handleSaveToken} className="p-4 space-y-2.5">
+              <div className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                {hasSavedToken ? "Replace saved API token" : "Save API token in browser"}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={tokenDraft}
+                  onChange={(e) => setTokenDraft(e.target.value)}
+                  placeholder="Paste bearer token"
+                  className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--oculus)]"
+                />
+                <Button type="submit" variant="secondary" size="sm" disabled={!tokenDraft.trim()}>
+                  Save
+                </Button>
+              </div>
+            </form>
+          )}
           <div className="p-4 flex items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--ink-secondary)]">
               Clear stored API token and sign out of this browser.

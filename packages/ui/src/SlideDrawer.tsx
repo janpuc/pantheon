@@ -11,6 +11,7 @@ export interface SlideDrawerProps {
   footer?: React.ReactNode;
   children: React.ReactNode;
   zIndexClass?: string;
+  closeOnEscape?: boolean;
 }
 
 export function SlideDrawer({
@@ -23,17 +24,19 @@ export function SlideDrawer({
   footer,
   children,
   zIndexClass = "z-50",
+  closeOnEscape = true,
 }: SlideDrawerProps) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !closeOnEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, closeOnEscape, onClose]);
 
   if (!open) return null;
 

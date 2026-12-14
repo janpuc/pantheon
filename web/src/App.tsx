@@ -361,6 +361,7 @@ export default function App() {
   const [projectAddRepoOpen, setProjectAddRepoOpen] = useState(false);
   const [projectWakeOpen, setProjectWakeOpen] = useState(false);
   const [projectManageOpen, setProjectManageOpen] = useState(false);
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState("");
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [comparePrompt, setComparePrompt] = useState("");
@@ -598,7 +599,14 @@ export default function App() {
         }
       }
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        if (cmdOpen) {
+          e.preventDefault();
+          setCmdOpen(false);
+          return;
+        }
         if (peekOpen) {
+          e.preventDefault();
           peekAbortRef.current?.abort();
           setPeekOpen(false);
           setPeekTurns([]);
@@ -606,18 +614,67 @@ export default function App() {
           setPeekSending(false);
           return;
         }
-        setCmdOpen(false);
-        setShortcutsOpen(false);
-        setMobileMenuOpen(false);
-        setOpenCardMenuId("");
-        setSparkModalOpen(false);
-        setSelectedProject(null);
-        setDrawerRunsOpen(false);
-        setPolicyDrawerOpen(false);
-        setInspectedRun(null);
-        setBrainDrawerOpen(false);
-        setCompareOpen(false);
-        setArtifactModal(null);
+        if (shortcutsOpen) {
+          e.preventDefault();
+          setShortcutsOpen(false);
+          return;
+        }
+        if (sparkModalOpen) {
+          e.preventDefault();
+          setSparkModalOpen(false);
+          return;
+        }
+        if (artifactModal) {
+          e.preventDefault();
+          setArtifactModal(null);
+          return;
+        }
+        if (inspectedRun) {
+          e.preventDefault();
+          setInspectedRun(null);
+          return;
+        }
+        if (settingsOpen) {
+          e.preventDefault();
+          setSettingsOpen(false);
+          return;
+        }
+        if (policyDrawerOpen) {
+          e.preventDefault();
+          setPolicyDrawerOpen(false);
+          return;
+        }
+        if (brainDrawerOpen) {
+          e.preventDefault();
+          setBrainDrawerOpen(false);
+          return;
+        }
+        if (compareOpen) {
+          e.preventDefault();
+          setCompareOpen(false);
+          return;
+        }
+        if (drawerRunsOpen) {
+          e.preventDefault();
+          setDrawerRunsOpen(false);
+          return;
+        }
+        if (selectedProject) {
+          e.preventDefault();
+          setConfirmDeleteProjectId("");
+          setSelectedProject(null);
+          return;
+        }
+        if (openCardMenuId) {
+          e.preventDefault();
+          setOpenCardMenuId("");
+          return;
+        }
+        if (mobileMenuOpen) {
+          e.preventDefault();
+          setMobileMenuOpen(false);
+          return;
+        }
         return;
       }
       const targetEl = e.target as HTMLElement | null;
@@ -674,7 +731,24 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [view, inbox.length, peekOpen]);
+  }, [
+    view,
+    inbox.length,
+    cmdOpen,
+    peekOpen,
+    shortcutsOpen,
+    sparkModalOpen,
+    artifactModal,
+    inspectedRun,
+    settingsOpen,
+    policyDrawerOpen,
+    brainDrawerOpen,
+    compareOpen,
+    drawerRunsOpen,
+    selectedProject,
+    openCardMenuId,
+    mobileMenuOpen,
+  ]);
 
   // Live zero-dot browser tab title reflecting waiting Inbox count, active view, and mounted project.
   useEffect(() => {
@@ -806,7 +880,7 @@ export default function App() {
       setPendingAttachments((prev) => [...prev, ...uploaded]);
     } catch (err) {
       console.error("upload error:", err);
-      window.alert(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setUploadingFiles(false);
     }
@@ -1786,6 +1860,7 @@ export default function App() {
     setProjectAddRepoOpen(false);
     setProjectWakeOpen(Boolean(detail.project.wake_condition));
     setProjectManageOpen(false);
+    setConfirmDeleteProjectId("");
   };
 
   const handleSaveWakeCondition = async (e: React.FormEvent) => {
@@ -3151,6 +3226,8 @@ export default function App() {
       <Dialog
         open={peekOpen}
         onClose={closePeek}
+        zIndexClass="z-[65]"
+        closeOnEscape={false}
         maxWidthClass="md:max-w-2xl"
         title={
           <span className="flex items-center gap-2 min-w-0">
@@ -3241,7 +3318,7 @@ export default function App() {
       </Dialog>
 
       {/* Mobile Control Sheet */}
-      <Dialog open={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} title="Menu" maxWidthClass="md:max-w-sm">
+      <Dialog open={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} closeOnEscape={false} title="Menu" maxWidthClass="md:max-w-sm">
         <div className="divide-y divide-[var(--hairline)] text-sm">
           {[
             {
@@ -3300,7 +3377,7 @@ export default function App() {
       </Dialog>
 
       {/* Command & Model Picker */}
-      <Dialog open={cmdOpen} onClose={() => setCmdOpen(false)} alignTop>
+      <Dialog open={cmdOpen} onClose={() => setCmdOpen(false)} zIndexClass="z-[70]" closeOnEscape={false} alignTop>
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[var(--hairline)]">
           <Search className="w-4 h-4 text-[var(--ink-secondary)]" />
           <input
@@ -3332,7 +3409,7 @@ export default function App() {
       </Dialog>
 
       {/* Keyboard Shortcuts Overlay */}
-      <Dialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard Shortcuts">
+      <Dialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} zIndexClass="z-[60]" closeOnEscape={false} title="Keyboard Shortcuts">
         <div className="px-6 py-5 overflow-y-auto space-y-4 text-xs">
           {(
             [
@@ -3399,6 +3476,7 @@ export default function App() {
       <SlideDrawer
         open={compareOpen}
         onClose={() => setCompareOpen(false)}
+        closeOnEscape={false}
         headerLeft={
           <SegmentedTabs
             value={compareMode}
@@ -3531,6 +3609,7 @@ export default function App() {
       <SlideDrawer
         open={brainDrawerOpen}
         onClose={() => setBrainDrawerOpen(false)}
+        closeOnEscape={false}
         title={
           <>
             <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
@@ -3770,6 +3849,8 @@ export default function App() {
       <Dialog
         open={sparkModalOpen}
         onClose={() => setSparkModalOpen(false)}
+        zIndexClass="z-[60]"
+        closeOnEscape={false}
         title={
           <>
             <Sparkles className="w-4 h-4 text-[var(--oculus)]" />
@@ -3813,7 +3894,11 @@ export default function App() {
       {/* Project Inspector Drawer */}
       <SlideDrawer
         open={Boolean(selectedProject)}
-        onClose={() => setSelectedProject(null)}
+        onClose={() => {
+          setConfirmDeleteProjectId("");
+          setSelectedProject(null);
+        }}
+        closeOnEscape={false}
         title={selectedProject?.project.name}
         subtitle={
           selectedProject
@@ -4040,7 +4125,7 @@ export default function App() {
                   <input
                     value={wakeInput}
                     onChange={(e) => setWakeInput(e.target.value)}
-                    placeholder="after:24h, inbox_clear, or url:https://..."
+                    placeholder="after:24h, inbox_clear, or url:https://example.com"
                     className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]"
                   />
                   {wakeInput.trim() && (
@@ -4078,13 +4163,18 @@ export default function App() {
             </section>
 
             {/* Split or Delete inline disclosure */}
-            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
+            <section className="space-y-2.5 border-t border-[var(--hairline)] pt-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Manage project</h4>
+                <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Manage project</h4>
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setProjectManageOpen((v) => !v)}
+                  onClick={() => {
+                    setProjectManageOpen((v) => {
+                      if (v) setConfirmDeleteProjectId("");
+                      return !v;
+                    });
+                  }}
                   className="h-7 px-2 text-[11px]"
                 >
                   {projectManageOpen ? "Hide" : "Split or Delete"}
@@ -4118,31 +4208,56 @@ export default function App() {
                     </div>
                   </form>
 
-                  <div className="pt-3 border-t border-[var(--cr-border)] flex items-center justify-between gap-3">
-                    <div className="text-[11px] text-[var(--cr-muted)]">
-                      Permanently remove this project, its runs, and project memories.
+                  <div className="pt-3 border-t border-[var(--hairline)] flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-[11px] text-[var(--ink-secondary)]">
+                      {confirmDeleteProjectId === selectedProject.project.id
+                        ? `Confirm permanent deletion of "${selectedProject.project.id}", its runs, artifacts, and project memories.`
+                        : "Permanently remove this project, its runs, and project memories."}
                     </div>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={async () => {
-                        const pid = selectedProject.project.id;
-                        if (!window.confirm(`Delete project "${pid}" and all its tasks, runs, artifacts, and project memories?`)) {
-                          return;
-                        }
-                        try {
-                          await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
-                          if (mountedProject === pid) setMountedProject("");
-                          setSelectedProject(null);
-                          await refreshAll();
-                        } catch (e) {
-                          window.alert(String(e));
-                        }
-                      }}
-                    >
-                      Delete project
-                    </Button>
+                    {confirmDeleteProjectId === selectedProject.project.id ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={projectActionBusy}
+                          onClick={() => setConfirmDeleteProjectId("")}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          loading={projectActionBusy}
+                          onClick={async () => {
+                            const pid = selectedProject.project.id;
+                            setProjectActionBusy(true);
+                            try {
+                              await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
+                              if (mountedProject === pid) setMountedProject("");
+                              setConfirmDeleteProjectId("");
+                              setSelectedProject(null);
+                              await refreshAll();
+                              showToast(`Deleted project ${pid}`);
+                            } catch (err) {
+                              showToast(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+                            } finally {
+                              setProjectActionBusy(false);
+                            }
+                          }}
+                        >
+                          Confirm delete
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => setConfirmDeleteProjectId(selectedProject.project.id)}
+                      >
+                        Delete project
+                      </Button>
+                    )}
                   </div>
                 </div>
               )}
@@ -4155,6 +4270,7 @@ export default function App() {
       <SlideDrawer
         open={drawerRunsOpen}
         onClose={() => setDrawerRunsOpen(false)}
+        closeOnEscape={false}
         title="Quotas & Workers"
         headerActions={
           <Button
@@ -4424,6 +4540,7 @@ export default function App() {
       <PolicyDrawer
         open={policyDrawerOpen}
         onClose={() => setPolicyDrawerOpen(false)}
+        closeOnEscape={false}
         projects={projects}
         availableModels={distinctModels}
         tanks={status?.tanks}
@@ -4435,6 +4552,7 @@ export default function App() {
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        closeOnEscape={false}
         dark={dark}
         onSetDark={setDark}
         autocompleteEnabled={autocompleteEnabled}
@@ -4464,6 +4582,8 @@ export default function App() {
           run={inspectedRun}
           steps={inspectedSteps}
           steers={inspectedSteers}
+          zIndexClass="z-[55]"
+          closeOnEscape={false}
           onClose={() => setInspectedRun(null)}
           onSteer={handleSteerRun}
           onCancel={handleCancelRun}
@@ -4474,6 +4594,8 @@ export default function App() {
       <SlideDrawer
         open={Boolean(artifactModal)}
         onClose={() => setArtifactModal(null)}
+        zIndexClass="z-[60]"
+        closeOnEscape={false}
         title={
           artifactModal ? (
             <>

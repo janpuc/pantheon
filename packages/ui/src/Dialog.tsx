@@ -9,6 +9,7 @@ export interface DialogProps {
   maxWidthClass?: string;
   alignTop?: boolean;
   zIndexClass?: string;
+  closeOnEscape?: boolean;
   children: React.ReactNode;
 }
 
@@ -20,18 +21,20 @@ export function Dialog({
   maxWidthClass = "md:max-w-lg",
   alignTop = false,
   zIndexClass = "z-50",
+  closeOnEscape = true,
   children,
 }: DialogProps) {
   useEffect(() => {
-    if (!open) return;
+    if (!open || !closeOnEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, closeOnEscape, onClose]);
 
   if (!open) return null;
 

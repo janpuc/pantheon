@@ -114,11 +114,11 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
     if (elapsedSec > 0) summaryParts.push(`${elapsedSec.toFixed(1)}s`);
     if (tokensPerSec && tokensPerSec > 0) summaryParts.push(`${tokensPerSec.toFixed(1)} tok/s`);
     return (
-      <div className="mt-2.5 pt-2 border-t border-[var(--cr-border)]">
+      <div className="mt-2.5 pt-2 border-t border-[var(--hairline)]">
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          className="cr-press inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] py-1 cursor-pointer"
+          className="cr-press inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] py-1 cursor-pointer"
         >
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           <span>{summaryParts.join("  ")}</span>
@@ -128,12 +128,12 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
   }
 
   return (
-    <div className="mt-2.5 pt-2.5 border-t border-[var(--cr-border)] space-y-2">
+    <div className="mt-2.5 pt-2.5 border-t border-[var(--hairline)] space-y-2">
       <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
         <button
           type="button"
           onClick={() => !streaming && setExpanded(false)}
-          className="inline-flex items-center gap-1.5 text-[#0891b2] dark:text-[#22d3ee] cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[var(--oculus)] cursor-pointer"
         >
           {streaming ? (
             <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
@@ -148,16 +148,16 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
               : `${traces.length} action${traces.length === 1 ? "" : "s"}`}
           </span>
         </button>
-        <div className="flex items-center gap-2 text-[10px] text-[var(--cr-muted)] tabular-nums">
+        <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)] tabular-nums">
           {tokensPerSec && tokensPerSec > 0 ? (
-            <span className="text-[#0891b2] dark:text-[#22d3ee]">{tokensPerSec.toFixed(1)} tok/s</span>
+            <span className="text-[var(--oculus)]">{tokensPerSec.toFixed(1)} tok/s</span>
           ) : null}
           {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
         </div>
       </div>
 
       {hasTraces && (
-        <ol className="space-y-1.5 pl-2 border-l border-[var(--cr-border)]">
+        <ol className="space-y-1.5 pl-2 border-l border-[var(--hairline)]">
           {traces.map((tr, i) => {
             const code = extractCodeFromTrace(tr);
             const label = humanizeAction(tr, code);
@@ -171,7 +171,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
             return (
               <li
                 key={i}
-                className={`cr-step-enter pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--cr-accent-dim)]/50" : ""}`}
+                className={`cr-step-enter pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--oculus-dim)]" : ""}`}
               >
                 <button
                   type="button"
@@ -180,19 +180,19 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     {isActive ? (
-                      <RefreshCw className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] animate-spin shrink-0" />
+                      <RefreshCw className="w-3 h-3 text-[var(--oculus)] animate-spin shrink-0" />
                     ) : isWeb ? (
-                      <Globe className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                      <Globe className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                     ) : isRLM ? (
-                      <Layers className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                      <Layers className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                     ) : tr.output ? (
-                      <CheckCircle2 className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                      <CheckCircle2 className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                     ) : (
-                      <Code2 className="w-3 h-3 text-[var(--cr-muted)] shrink-0" />
+                      <Code2 className="w-3 h-3 text-[var(--ink-secondary)] shrink-0" />
                     )}
-                    <span className="truncate text-[var(--cr-text)]">{label}</span>
+                    <span className="truncate text-[var(--ink-primary)]">{label}</span>
                   </span>
-                  <span className="text-[10px] text-[var(--cr-muted)] tabular-nums shrink-0">
+                  <span className="text-[10px] text-[var(--ink-secondary)] tabular-nums shrink-0">
                     {isActive
                       ? `${activeStepElapsed.toFixed(1)}s`
                       : tr.duration_ms
@@ -205,13 +205,16 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
                 {stepOpen && (
                   <div className="mt-1.5 space-y-1.5">
                     {code && (
-                      <pre className="text-[10px] font-mono text-[#0891b2] dark:text-[#22d3ee] bg-[var(--cr-bg)] border border-[var(--cr-border)] p-2 whitespace-pre-wrap overflow-x-auto max-h-40">
+                      <pre className="text-[10px] font-mono text-[var(--oculus)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-40">
                         {code}
                       </pre>
                     )}
                     {tr.output && (
-                      <pre className="text-[10px] font-mono text-[var(--cr-muted)] bg-[var(--cr-bg)] border border-[var(--cr-border)] p-2 whitespace-pre-wrap overflow-x-auto max-h-36">
+                      <pre className="text-[10px] font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] p-2 whitespace-pre-wrap overflow-x-auto max-h-36">
                         {tr.output.slice(0, 900)}
+                        {tr.output.length > 900 && (
+                          <span className="block mt-1 text-[var(--ink-muted)]">(truncated)</span>
+                        )}
                       </pre>
                     )}
                   </div>

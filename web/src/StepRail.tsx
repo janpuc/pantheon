@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Activity, CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Send, XCircle } from "lucide-react";
 import { RunItem, RunSteer, RunStep } from "./api";
 import { Button, SlideDrawer } from "./ui";
@@ -36,8 +36,16 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
   const [steerOpen, setSteerOpen] = useState(false);
   const [steerMsg, setSteerMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [, setTick] = useState(0);
 
   const active = runs.filter((r) => r.status === "running" || r.status === "queued");
+
+  useEffect(() => {
+    if (active.length === 0) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [active.length]);
+
   if (active.length === 0) return null;
 
   const primary = active[0];
@@ -74,7 +82,7 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
             </span>
           )}
           {badge && <span className="hidden md:inline font-mono text-[11px] text-[var(--ink-secondary)] truncate">{badge}</span>}
-          <span className="font-mono text-[11px] text-[var(--ink-secondary)] shrink-0">
+          <span className="font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums shrink-0">
             {formatElapsed(step?.elapsed_ms, step?.started_at || primary.started_at)}
           </span>
           {active.length > 1 && (
@@ -98,7 +106,7 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
           <input
             value={steerMsg}
             onChange={(e) => setSteerMsg(e.target.value)}
-            placeholder={`Steer run ${primary.id.slice(0, 10)} before its next iteration`}
+            placeholder="Steer active run before its next iteration"
             className="flex-1 rounded-[2px] text-xs border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1.5 focus:outline-none focus:border-[var(--oculus)]"
           />
           <Button type="submit" variant="primary" size="sm" disabled={busy || !steerMsg.trim()}>
@@ -117,9 +125,20 @@ interface StepRailModalProps {
   onClose: () => void;
   onSteer: (runId: string, message: string) => Promise<void>;
   onCancel: (runId: string) => Promise<void>;
+  zIndexClass?: string;
+  closeOnEscape?: boolean;
 }
 
-export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }: StepRailModalProps) {
+export function StepRailModal({
+  run,
+  steps,
+  steers,
+  onClose,
+  onSteer,
+  onCancel,
+  zIndexClass,
+  closeOnEscape = true,
+}: StepRailModalProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [steerText, setSteerText] = useState("");
   const [sending, setSending] = useState(false);
@@ -143,6 +162,8 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
     <SlideDrawer
       open={true}
       onClose={onClose}
+      zIndexClass={zIndexClass}
+      closeOnEscape={closeOnEscape}
       title={
         <>
           <Activity className="w-4 h-4 text-[var(--oculus)] shrink-0" />
@@ -160,7 +181,7 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
           </span>
         </>
       }
-      subtitle={`${run.id}${badge ? `  ${badge}` : ""}`}
+      subtitle={badge || undefined}
       headerActions={
         <>
           {run.status === "succeeded" && (

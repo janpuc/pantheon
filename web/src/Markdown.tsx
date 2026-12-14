@@ -43,14 +43,14 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key}
-          className="font-mono text-[12px] px-1.5 py-0.5 bg-[#0891b2]/10 dark:bg-[#22d3ee]/12 text-[#0891b2] dark:text-[#22d3ee]"
+          className="font-mono text-[12px] px-1.5 py-0.5 bg-[var(--oculus-dim)] text-[var(--oculus)]"
         >
           {raw.slice(1, -1)}
         </code>
       );
     } else if (raw.startsWith("**") && raw.endsWith("**")) {
       nodes.push(
-        <strong key={key} className="font-semibold text-[var(--cr-text)]">
+        <strong key={key} className="font-semibold text-[var(--ink-primary)]">
           {raw.slice(2, -2)}
         </strong>
       );
@@ -69,7 +69,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
             href={resolveHref(m[2])}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-[#0891b2] dark:text-[#22d3ee] underline decoration-[#0891b2]/40 dark:decoration-[#22d3ee]/40 hover:decoration-current"
+            className="text-[var(--oculus)] underline decoration-[var(--oculus)]/40 hover:decoration-current"
           >
             {m[1]}
           </a>
@@ -137,10 +137,10 @@ export function Markdown({ content, streaming }: MarkdownProps) {
       const level = hMatch[1].length;
       const cls =
         level === 1
-          ? "text-base font-semibold tracking-tight mt-3 mb-1.5 text-[var(--cr-text)]"
+          ? "text-base font-semibold tracking-tight mt-3 mb-1.5 text-[var(--ink-primary)]"
           : level === 2
-          ? "text-sm font-semibold tracking-tight mt-3 mb-1 text-[var(--cr-text)]"
-          : "text-xs font-semibold mt-2.5 mb-1 text-[var(--cr-text)]";
+          ? "text-sm font-semibold tracking-tight mt-3 mb-1 text-[var(--ink-primary)]"
+          : "text-xs font-semibold mt-2.5 mb-1 text-[var(--ink-primary)]";
       blocks.push(
         <div key={`b-${blockIdx++}`} className={cls}>
           {renderInline(hMatch[2], `h-${blockIdx}`)}
@@ -161,9 +161,9 @@ export function Markdown({ content, streaming }: MarkdownProps) {
       }
       const key = `t-${blockIdx++}`;
       blocks.push(
-        <div key={key} className="my-2.5 overflow-x-auto border border-[var(--cr-border)]">
+        <div key={key} className="my-2.5 overflow-x-auto border border-[var(--hairline)]">
           <table className="w-full text-left text-xs">
-            <thead className="bg-[var(--cr-bg)] border-b border-[var(--cr-border)] text-[var(--cr-muted)]">
+            <thead className="bg-[var(--stone-0)] border-b border-[var(--hairline)] text-[var(--ink-secondary)]">
               <tr>
                 {headers.map((h, hi) => (
                   <th key={hi} className="px-2.5 py-1.5 font-medium">
@@ -172,7 +172,7 @@ export function Markdown({ content, streaming }: MarkdownProps) {
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--cr-border)]">
+            <tbody className="divide-y divide-[var(--hairline)]">
               {rows.map((r, ri) => (
                 <tr key={ri}>
                   {r.map((cell, ci) => (
@@ -198,7 +198,7 @@ export function Markdown({ content, streaming }: MarkdownProps) {
       }
       const key = `q-${blockIdx++}`;
       blocks.push(
-        <blockquote key={key} className="my-2 border-l-2 border-[var(--cr-border-accent)] pl-3 text-[var(--cr-muted)] space-y-1">
+        <blockquote key={key} className="my-2 border-l-2 border-[var(--oculus)]/40 pl-3 text-[var(--ink-secondary)] space-y-1">
           {quoteLines.map((ql, qi) => (
             <p key={qi}>{renderInline(ql, `${key}-${qi}`)}</p>
           ))}
