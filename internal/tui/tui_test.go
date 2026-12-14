@@ -714,3 +714,31 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 		t.Fatalf("expanded tool block should show code and labels, got %q", expanded)
 	}
 }
+
+func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+	m.status = &StatusPayload{
+		ForegroundModel: "sub/agy/gemini-4-neon",
+		Tanks:           []EnrichedTank{{LogicalModel: "sub/agy/gemini-4-neon", CostTier: "included", RemainingPct: 80}},
+	}
+	m.composer.SetValue("/")
+	m.resizeLayout()
+
+	v := m.View()
+	lines := strings.Split(v, "\n")
+	if len(lines) != 30 {
+		t.Fatalf("expected exact terminal height 30 with slash autocomplete open, got %d", len(lines))
+	}
+	composerLine := lines[len(lines)-4]
+	if !strings.Contains(composerLine, "› ") || !strings.Contains(composerLine, "/") {
+		t.Fatalf("expected composer prompt ('› /') on line above footer hairline, got %q\nfull view:\n%s", composerLine, v)
+	}
+	if !strings.Contains(v, "/model") && !strings.Contains(v, "/in") {
+		t.Fatalf("expected slash command autocomplete suggestions in View(), got:\n%s", v)
+	}
+	if !strings.Contains(v, "pantheon · global") || !strings.Contains(v, "gemini-4-neon") {
+		t.Fatalf("expected 2-line footer to remain visible, got:\n%s", v)
+	}
+}

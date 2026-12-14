@@ -1504,17 +1504,50 @@ func (m *Model) resizeLayout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
-	compH := m.composer.Height()
-	if compH < 1 {
-		compH = 1
-	}
-	vpH := m.height - compH - 7
-	if vpH < 5 {
-		vpH = 5
-	}
-	m.viewport.Width = maxInt(24, m.width-2)
-	m.viewport.Height = vpH
 	m.composer.SetWidth(maxInt(24, m.width-2))
+	topBar := m.renderTopBar(m.width)
+	if nowBar := m.renderNowRunningBar(m.width); nowBar != "" {
+		topBar = topBar + "\n" + nowBar
+	}
+	footer := m.renderPiFooter(m.width)
+	bodyH := maxInt(1, m.height-lipgloss.Height(topBar)-lipgloss.Height(footer))
+	dockLines := lipgloss.Height(m.renderStreamBottomDock(m.width))
+	m.viewport.Width = maxInt(24, m.width-2)
+	m.viewport.Height = maxInt(3, bodyH-dockLines)
+}
+
+func (m Model) renderStreamBottomDock(width int) string {
+	var dock []string
+	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
+		dock = append(dock, m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
+	}
+	if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+		var ac []string
+		for _, sc := range matches[:minInt(5, len(matches))] {
+			ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
+		}
+		dock = append(dock, strings.Join(ac, "\n"))
+	}
+	if m.uploadingFiles > 0 {
+		dock = append(dock, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
+	}
+	if len(m.pendingAttachments) > 0 {
+		baseURL := ""
+		if m.client != nil {
+			baseURL = m.client.BaseURL
+		}
+		var chips []string
+		for _, a := range m.pendingAttachments {
+			chips = append(chips, m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a)))
+		}
+		dock = append(dock, "  "+strings.Join(chips, "  "))
+	}
+	if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
+		dock = append(dock, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
+	}
+	dock = append(dock, m.theme.Rule(maxInt(20, width-1)))
+	dock = append(dock, m.composer.View())
+	return strings.Join(dock, "\n")
 }
 
 func (m *Model) refreshViewportContent() {
@@ -1591,38 +1624,15 @@ func (m Model) View() string {
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 
 	default:
-		var middle []string
-		middle = append(middle, m.viewport.View())
-		if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
-			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
+		bottomDock := m.renderStreamBottomDock(w)
+		bottomDockLines := lipgloss.Height(bottomDock)
+		vp := m.viewport
+		vp.Height = maxInt(3, bodyH-bottomDockLines)
+		if m.autoScroll {
+			vp.GotoBottom()
 		}
-		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
-			var ac []string
-			for _, sc := range matches[:minInt(5, len(matches))] {
-				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
-			}
-			middle = append(middle, strings.Join(ac, "\n"))
-		}
-		if m.uploadingFiles > 0 {
-			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
-		}
-		if len(m.pendingAttachments) > 0 {
-			baseURL := ""
-			if m.client != nil {
-				baseURL = m.client.BaseURL
-			}
-			var chips []string
-			for _, a := range m.pendingAttachments {
-				chips = append(chips, m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a)))
-			}
-			middle = append(middle, "  "+strings.Join(chips, "  "))
-		}
-		if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
-			middle = append(middle, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
-		}
-		middle = append(middle, m.theme.Rule(maxInt(20, w-1)))
-		middle = append(middle, m.composer.View())
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(strings.Join(middle, "\n")), footer)
+		body := vp.View() + "\n" + bottomDock
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 	}
 }
 
