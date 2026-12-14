@@ -229,6 +229,32 @@ func main() {
 		go wfManager.RegisterWithRestate(ctx)
 	}
 
+	// Reconcile any stale runs left in running/queued across restarts, then periodically every 10 minutes.
+	if n, err := store.ReconcileStaleRuns(ctx, 20*time.Minute); err != nil {
+		logger.Warn("startup stale run reconciliation failed", "err", err)
+	} else if n > 0 {
+		logger.Info("reconciled stale runs on startup", "count", n)
+	}
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				n, err := store.ReconcileStaleRuns(rctx, 20*time.Minute)
+				cancel()
+				if err != nil {
+					logger.Warn("periodic stale run reconciliation failed", "err", err)
+				} else if n > 0 {
+					logger.Info("reconciled stale runs", "count", n)
+				}
+			}
+		}
+	}()
+
 	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
 	go func() {
 		ticker := time.NewTicker(6 * time.Hour)

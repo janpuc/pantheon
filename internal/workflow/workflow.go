@@ -464,9 +464,19 @@ func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
 
 type generatedBundle struct {
-	Summary string            `json:"summary"`
-	Files   map[string]string `json:"files"`
-	Sensors []brain.SensorSpec `json:"sensors,omitempty"`
+	Summary      string             `json:"summary"`
+	Files        map[string]string  `json:"files"`
+	Sensors      []brain.SensorSpec `json:"sensors,omitempty"`
+	InputTokens  int                `json:"input_tokens,omitempty"`
+	CachedTokens int                `json:"cached_tokens,omitempty"`
+	OutputTokens int                `json:"output_tokens,omitempty"`
+}
+
+type runUsage struct {
+	InputTokens  int
+	CachedTokens int
+	OutputTokens int
+	CostUSD      float64
 }
 
 func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
@@ -497,7 +507,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	if err != nil {
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
 		_, _ = runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
-			m.finalizeRun(sctx, in, 1, "", verdict)
+			m.finalizeRun(sctx, in, 1, "", runUsage{}, verdict)
 			return nil, nil
 		})
 		return verdict, nil
@@ -545,14 +555,17 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	breaker := runtime.NewLoopBreaker(in.Budget.MaxStrikes)
 
 	var (
-		lastError   string
-		lastBundle  generatedBundle
-		lastVerdict []brain.SensorVerdict
-		diffStat    string
-		diffPatch   string
-		allPassed   bool
-		loopBroken  bool
-		stepsUsed   int
+		lastError    string
+		lastBundle   generatedBundle
+		lastVerdict  []brain.SensorVerdict
+		diffStat     string
+		diffPatch    string
+		allPassed    bool
+		loopBroken   bool
+		stepsUsed    int
+		totalIn      int
+		totalCached  int
+		totalOut     int
 	)
 
 	for iter := 1; iter <= maxIter; iter++ {
@@ -575,6 +588,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			continue
 		}
 		_ = json.Unmarshal(bundleBytes, &lastBundle)
+		totalIn += lastBundle.InputTokens
+		totalCached += lastBundle.CachedTokens
+		totalOut += lastBundle.OutputTokens
 		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
 			sensors = lastBundle.Sensors
 		}
@@ -707,7 +723,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			LoopBroken:   loopBroken,
 			Error:        lastError,
 		}
-		m.finalizeRun(sctx, in, stepsUsed, diffStat, verdict)
+		usage := runUsage{
+			InputTokens:  totalIn,
+			CachedTokens: totalCached,
+			OutputTokens: totalOut,
+			CostUSD:      router.EstimateCostUSD(in.Model, totalIn, totalCached, totalOut),
+		}
+		m.finalizeRun(sctx, in, stepsUsed, diffStat, usage, verdict)
 		return json.Marshal(verdict)
 	})
 
@@ -720,7 +742,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	return &finalVerdict, nil
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, verdict *brain.RunVerdict) {
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, usage runUsage, verdict *brain.RunVerdict) {
 	now := time.Now().UTC()
 	status := "succeeded"
 	if !verdict.Success {
@@ -729,9 +751,16 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	if run, err := m.Brain.Store.GetRun(ctx, in.RunID); err == nil {
 		run.Status = status
 		run.Steps = steps
+		run.InputTokens = usage.InputTokens
+		run.CachedTokens = usage.CachedTokens
+		run.OutputTokens = usage.OutputTokens
+		run.CostUSD = usage.CostUSD
 		run.Verdict = verdict
 		run.FinishedAt = &now
 		_ = m.Brain.Store.UpsertRun(ctx, run)
+	}
+	if in.Model != "" && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
+		_ = m.Brain.Store.RecordTankUsage(ctx, in.Model, usage.InputTokens, usage.CachedTokens, usage.OutputTokens, usage.CostUSD)
 	}
 
 	// Emit Artifact Card or Blocker Card to Inbox.
@@ -825,7 +854,7 @@ Important sandbox constraints:
 		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}
 
-	raw, err := m.LLM.Complete(ctx, in.Model, sysPrompt, userPrompt)
+	raw, usage, err := m.LLM.CompleteWithUsage(ctx, in.Model, sysPrompt, userPrompt)
 	if err != nil {
 		return nil, err
 	}
@@ -837,6 +866,9 @@ Important sandbox constraints:
 	if len(bundle.Files) == 0 {
 		return nil, fmt.Errorf("model returned zero files in bundle")
 	}
+	bundle.InputTokens = usage.InputTokens
+	bundle.CachedTokens = usage.CachedTokens
+	bundle.OutputTokens = usage.OutputTokens
 	return &bundle, nil
 }
 

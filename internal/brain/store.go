@@ -1217,3 +1217,50 @@ func (s *Store) ListEvaluations(ctx context.Context, projectID string) ([]Evalua
 	}
 	return out, rows.Err()
 }
+
+// CancelRun marks an active run as cancelled with a verdict reason.
+func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) {
+	run, err := s.GetRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != "running" && run.Status != "queued" {
+		return run, nil
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "cancelled by operator"
+	}
+	now := time.Now().UTC()
+	run.Status = "cancelled"
+	run.FinishedAt = &now
+	if run.Verdict == nil {
+		run.Verdict = &RunVerdict{Success: false, Summary: reason, Error: reason}
+	}
+	if err := s.UpsertRun(ctx, run); err != nil {
+		return nil, err
+	}
+	return run, nil
+}
+
+// ReconcileStaleRuns marks runs stuck in running or queued longer than maxAge as timed_out.
+func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (int64, error) {
+	if maxAge <= 0 {
+		maxAge = 20 * time.Minute
+	}
+	cutoff := time.Now().UTC().Add(-maxAge)
+	now := time.Now().UTC()
+	verdictJSON, _ := json.Marshal(&RunVerdict{
+		Success: false,
+		Summary: "run timed out during stale run reconciliation",
+		Error:   "stale run exceeded maximum wall time",
+	})
+	res, err := s.exec(ctx, `
+		UPDATE runs
+		SET status = 'timed_out', finished_at = ?, verdict_json = CASE WHEN verdict_json = '' THEN ? ELSE verdict_json END
+		WHERE status IN ('running', 'queued') AND started_at < ?
+	`, now, string(verdictJSON), cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

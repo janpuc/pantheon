@@ -69,17 +69,35 @@ func NewOpenShellRuntimeWithTLS(address, token, tlsDir, workspace, defaultImage 
 func (o *OpenShellRuntime) Driver() string { return "openshell" }
 
 func (o *OpenShellRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHandle, error) {
-	ws := spec.Namespace
+	ws := o.workspace
 	if ws == "" {
-		ws = o.workspace
+		ws = "default"
 	}
-	name := sanitizeK8sName("pantheon-" + spec.RunID)
+	cleanID := sanitizeK8sName(spec.RunID)
+	if len(cleanID) > 15 {
+		cleanID = cleanID[len(cleanID)-15:]
+	}
+	if cleanID == "" {
+		cleanID = fmt.Sprintf("%d", time.Now().Unix()%100000000)
+	}
+	name := "p-" + cleanID
 	img := spec.Image
 	if img == "" {
 		img = o.defaultImage
 	}
 	sbSpec := &openshell.SandboxSpec{
 		Environment: spec.Env,
+		Command:     []string{"sleep", "86400"},
+		Policy: &openshell.SandboxPolicy{
+			Version: 1,
+			Filesystem: &openshell.FilesystemPolicy{
+				IncludeWorkdir: true,
+				ReadOnly:       []string{"/usr", "/lib", "/lib64", "/proc", "/etc", "/opt", "/bin", "/dev/urandom"},
+				ReadWrite:      []string{"/sandbox", "/workspace", "/tmp", "/dev/null"},
+			},
+			Landlock: &openshell.LandlockPolicy{Compatibility: "best_effort"},
+			Process:  &openshell.ProcessPolicy{RunAsUser: "10001", RunAsGroup: "10001"},
+		},
 		Template: &openshell.SandboxTemplate{
 			Image: img,
 		},

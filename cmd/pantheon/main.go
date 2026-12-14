@@ -357,6 +357,17 @@ func main() {
 			}
 		}
 
+	case "cancel":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon cancel <run-id> [reason]"))
+		}
+		reason := strings.Join(args[1:], " ")
+		var res map[string]any
+		if err := client.doJSON(http.MethodPost, "/api/v1/runs/"+args[0]+"/cancel", map[string]any{"reason": reason}, &res); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Run %s -> %v\n", args[0], res["status"])
+
 	case "compare":
 		if len(args) < 3 {
 			fatal(fmt.Errorf("usage: pantheon compare <model-a> <model-b> \"<prompt>\""))

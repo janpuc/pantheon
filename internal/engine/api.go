@@ -34,9 +34,22 @@ func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
 func (a *APIAdapter) Name() string { return "api" }
 
 // Complete performs a single non-tool chat completion call (used by RLM llm.query / llm.map).
+// CompletionUsage holds token counts returned by a single gateway completion call.
+type CompletionUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	CachedTokens int `json:"cached_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
 func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userPrompt string) (string, error) {
+	text, _, err := a.CompleteWithUsage(ctx, model, systemPrompt, userPrompt)
+	return text, err
+}
+
+// CompleteWithUsage performs a single chat completion and returns both text and token usage.
+func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt, userPrompt string) (string, CompletionUsage, error) {
 	if a.BaseURL == "" {
-		return "", fmt.Errorf("LLM gateway base URL is not configured")
+		return "", CompletionUsage{}, fmt.Errorf("LLM gateway base URL is not configured")
 	}
 	msgs := []Message{}
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -45,12 +58,17 @@ func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userProm
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
 	resp, err := a.chatCompletion(ctx, model, msgs, false)
 	if err != nil {
-		return "", err
+		return "", CompletionUsage{}, err
 	}
 	if len(resp.Choices) == 0 {
-		return "", fmt.Errorf("empty completion choices from model %s", model)
+		return "", CompletionUsage{}, fmt.Errorf("empty completion choices from model %s", model)
 	}
-	return resp.Choices[0].Message.Content, nil
+	usage := CompletionUsage{
+		InputTokens:  resp.Usage.PromptTokens,
+		CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens,
+		OutputTokens: resp.Usage.CompletionTokens,
+	}
+	return resp.Choices[0].Message.Content, usage, nil
 }
 
 // RunTurn runs the cache-stable 2-tool agent loop against the OpenAI-compatible gateway.

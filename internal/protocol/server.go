@@ -183,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
 	api.HandleFunc("POST /api/v1/runs", s.handleStartRun)
 	api.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
+	api.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
 
 	api.HandleFunc("POST /api/v1/codemode/discover", s.handleDiscoverAPIs)
 	api.HandleFunc("POST /api/v1/codemode/execute", s.handleExecuteCode)
@@ -740,6 +741,20 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	run, err := s.Brain.Store.CancelRun(r.Context(), r.PathValue("id"), req.Reason)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	s.Broker.Publish("RUN_FINISHED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "status": run.Status})
 	writeJSON(w, http.StatusOK, run)
 }
 
