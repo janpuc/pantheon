@@ -61,6 +61,22 @@ func renderInboxActionBar(theme Theme, kb config.KeyMap, card brain.Task) string
 	return strings.Join(parts, "  ")
 }
 
+func inboxListWindow(st *InboxState, width, bodyHeight int) (listW, start, end int) {
+	availH := maxInt(4, bodyHeight)
+	if st.StatusNote != "" {
+		availH = maxInt(4, bodyHeight-1)
+	}
+	maxListH := availH
+	if width >= 96 {
+		listW = minInt(38, width/3)
+	} else {
+		listW = maxInt(20, width-2)
+		maxListH = maxInt(2, availH/3)
+	}
+	start, end = listWindowBounds(len(st.Cards), st.Cursor, maxListH)
+	return listW, start, end
+}
+
 // RenderInboxView renders the Inbox triage queue cleanly clamped to height with zero raw ULIDs.
 func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...config.KeyMap) string {
 	kb := config.DefaultKeyMap()
@@ -91,24 +107,25 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 	}
 
 	availH := maxInt(4, height-len(lines))
+	listW, start, end := inboxListWindow(st, width, height)
 	if width >= 96 {
-		listW := minInt(38, width/3)
 		detailW := maxInt(24, width-listW-3)
-		left := renderInboxList(theme, st, listW)
+		left := renderInboxListWindow(theme, st, listW, start, end)
 		right := renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], detailW, availH)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
-		listH := minInt(len(st.Cards), maxInt(2, availH/3))
-		lines = append(lines, renderInboxList(theme, st, width-2))
+		listRows := end - start
+		lines = append(lines, renderInboxListWindow(theme, st, listW, start, end))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(4, availH-listH-1)))
+		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(4, availH-listRows-1)))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func renderInboxList(theme Theme, st *InboxState, width int) string {
+func renderInboxListWindow(theme Theme, st *InboxState, width, start, end int) string {
 	var rows []string
-	for i, c := range st.Cards {
+	for i := start; i < end; i++ {
+		c := st.Cards[i]
 		title := truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-6))
 		if i == st.Cursor {
 			row := theme.BadgeInfo.Render("▸ ") + theme.MetaText.Render("["+c.ProjectID+"] ") + theme.AsstLabel.Render(title)

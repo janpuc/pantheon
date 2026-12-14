@@ -69,6 +69,37 @@ func formatHumanDuration(ms int64) string {
 	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 }
 
+func listWindowBounds(total, cursor, maxRows int) (start, end int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if maxRows <= 0 || total <= maxRows {
+		return 0, total
+	}
+	cur := minInt(maxInt(0, cursor), total-1)
+	if cur >= maxRows {
+		start = cur - maxRows + 1
+	}
+	end = minInt(total, start+maxRows)
+	return start, end
+}
+
+func projectListWindow(st *ProjectsState, width, bodyHeight int) (listW, start, end int) {
+	availH := maxInt(4, bodyHeight)
+	if st.StatusNote != "" {
+		availH = maxInt(4, bodyHeight-1)
+	}
+	maxListH := availH
+	if width >= 96 {
+		listW = minInt(34, width/3)
+	} else {
+		listW = maxInt(20, width-2)
+		maxListH = maxInt(2, availH/3)
+	}
+	start, end = listWindowBounds(len(st.Projects), st.Cursor, maxListH)
+	return listW, start, end
+}
+
 // RenderProjectsView renders the Projects, live Runs, and Brain Context Packet view cleanly clamped to height.
 func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, height int, kbOpt ...config.KeyMap) string {
 	_ = kbOpt
@@ -89,25 +120,26 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 	}
 
 	availH := maxInt(4, height-len(lines))
+	listW, start, end := projectListWindow(st, width, height)
 	if width >= 96 {
-		leftW := minInt(34, width/3)
-		rightW := maxInt(24, width-leftW-3)
-		left := renderProjectList(theme, st, leftW)
+		rightW := maxInt(24, width-listW-3)
+		left := renderProjectListWindow(theme, st, listW, start, end)
 		right, _ := renderProjectDetail(theme, st, recentRuns, rightW, availH)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
-		listH := minInt(len(st.Projects), maxInt(2, availH/3))
-		lines = append(lines, renderProjectList(theme, st, width-2))
+		listRows := end - start
+		lines = append(lines, renderProjectListWindow(theme, st, listW, start, end))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		right, _ := renderProjectDetail(theme, st, recentRuns, width-2, maxInt(4, availH-listH-1))
+		right, _ := renderProjectDetail(theme, st, recentRuns, width-2, maxInt(4, availH-listRows-1))
 		lines = append(lines, right)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func renderProjectList(theme Theme, st *ProjectsState, width int) string {
+func renderProjectListWindow(theme Theme, st *ProjectsState, width, start, end int) string {
 	var rows []string
-	for i, p := range st.Projects {
+	for i := start; i < end; i++ {
+		p := st.Projects[i]
 		stage := string(p.Stage)
 		name := truncateStr(p.Name, maxInt(10, width-len(stage)-6))
 		if i == st.Cursor {
@@ -128,14 +160,20 @@ type projectRunMeta struct {
 
 func projectDetailRuns(st *ProjectsState, recentRuns []brain.Run) []brain.Run {
 	if len(st.Projects) == 0 {
-		return recentRuns
+		return nil
 	}
 	idx := minInt(maxInt(0, st.Cursor), len(st.Projects)-1)
 	proj := st.Projects[idx]
-	if st.Detail != nil && st.Detail.Project.ID == proj.ID && len(st.Detail.Runs) > 0 {
+	if st.Detail != nil && st.Detail.Project.ID == proj.ID {
 		return st.Detail.Runs
 	}
-	return recentRuns
+	var filtered []brain.Run
+	for _, r := range recentRuns {
+		if r.ProjectID == proj.ID {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
 }
 
 func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, maxLines int) (string, projectRunMeta) {

@@ -174,7 +174,7 @@ func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 
 	var lines []string
 	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter or click select   Esc close"))
-	lines = append(lines, theme.BadgeInfo.Render("> ")+p.Query+"█")
+	lines = append(lines, theme.BadgeInfo.Render("› ")+p.Query+renderGhostCaret(theme))
 	lines = append(lines, theme.Rule(innerW))
 
 	filtered := p.Filtered()

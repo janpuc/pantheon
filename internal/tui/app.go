@@ -1293,7 +1293,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Paste && len(msg.Runes) > 0 {
 		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
 			m.uploadingFiles += len(paths)
-			m.notice = fmt.Sprintf("uploading %d file(s)...", len(paths))
+			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
 			return m, m.cmdUploadFiles(paths)
 		}
 	}
@@ -1831,7 +1831,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.uploadingFiles += len(paths)
-			m.notice = fmt.Sprintf("uploading %d file(s)...", len(paths))
+			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
 			return m, m.cmdUploadFiles(paths)
 		case "/detach":
 			if len(m.pendingAttachments) == 0 {
@@ -1914,7 +1914,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.streaming = true
-			m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Comparing %s vs %s...", parts[0], parts[1])})
+			m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Comparing %s vs %s", parts[0], parts[1])})
 			m.refreshViewportContent()
 			return m, m.cmdCompare(parts[0], parts[1], parts[2])
 		case "/brain":
@@ -3621,10 +3621,20 @@ func (m *Model) applyAtSelection(start, end int, matches []string) {
 	if start < 0 || end > len(val) || start > end {
 		return
 	}
-	insert := "@" + chosen
-	if !strings.HasSuffix(chosen, "/") {
-		insert += " "
-		m.recordRecentLocalFile(chosen)
+	var insert string
+	if strings.ContainsAny(chosen, " \t") {
+		if strings.HasSuffix(chosen, "/") {
+			insert = `@"` + chosen
+		} else {
+			insert = `@"` + chosen + `" `
+			m.recordRecentLocalFile(chosen)
+		}
+	} else {
+		insert = "@" + chosen
+		if !strings.HasSuffix(chosen, "/") {
+			insert += " "
+			m.recordRecentLocalFile(chosen)
+		}
 	}
 	next := val[:start] + insert + val[end:]
 	m.composer.SetValue(next)

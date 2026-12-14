@@ -62,8 +62,8 @@ func (p *PeekState) Reset() {
 
 // RenderPeekOverlay renders the calm, framed Ephemeral Side-Peek '?' overlay over Stream.
 func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, width, height int) string {
-	boxW := minInt(maxInt(54, width-8), 96)
-	innerW := maxInt(32, boxW-4)
+	boxW := minInt(maxInt(32, width-2), minInt(maxInt(54, width-8), 96))
+	innerW := maxInt(24, boxW-4)
 	maxBodyH := maxInt(6, height-12)
 
 	scope := "global"
@@ -90,7 +90,7 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 				if strings.TrimSpace(t.Answer) == "" {
 					aBody = theme.MetaText.Render(spinnerView + " thinking")
 				} else {
-					aBody = t.Answer + "▍"
+					aBody = t.Answer + theme.BadgeInfo.Render(ghostCaretGlyph)
 				}
 			} else {
 				aBody = RenderMarkdown(t.Answer, maxInt(24, minInt(innerW-2, 88)))
@@ -118,16 +118,17 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 	}
 	bodyRendered := strings.Join(allLines, "\n")
 
-	promptPrefix := lipgloss.NewStyle().Foreground(theme.Accent).Bold(true).Render("› ")
+	promptPrefix := lipgloss.NewStyle().Foreground(theme.Warning).Bold(true).Render("? ")
+	caret := renderColoredCaret(theme.Warning)
 	var inputLine string
 	if st.Input == "" {
 		placeholder := "Ask a quick question"
 		if len(st.Turns) > 0 {
 			placeholder = "Ask a follow-up"
 		}
-		inputLine = promptPrefix + renderGhostCaret(theme) + theme.MetaText.Render(placeholder)
+		inputLine = promptPrefix + caret + theme.MetaText.Render(placeholder)
 	} else {
-		inputLine = promptPrefix + lipgloss.NewStyle().Foreground(theme.Text).Render(st.Input) + renderGhostCaret(theme)
+		inputLine = promptPrefix + lipgloss.NewStyle().Foreground(theme.Text).Render(st.Input) + caret
 	}
 
 	actions := "Enter ask   Esc dismiss"

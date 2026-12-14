@@ -48,7 +48,7 @@ func bridgeMCPStdio(ctx context.Context, baseURL, token, endpoint string, in io.
 	}
 	targetURL := base + ep
 
-	httpClient := &http.Client{Timeout: 120 * time.Second}
+	httpClient := &http.Client{Timeout: 5 * time.Minute}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 

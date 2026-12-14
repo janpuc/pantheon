@@ -334,17 +334,18 @@ func fuzzyPathScore(candidate, qLower string) int {
 		return 420 - minInt(100, strings.Index(low, qLower)*2)
 	}
 
-	// Ordered fuzzy subsequence match across full path.
+	// Ordered fuzzy subsequence match across full path (rune-indexed for full UTF-8 safety).
 	qi := 0
 	qRunes := []rune(qLower)
+	lowRunes := []rune(low)
 	score := 180
 	prevIdx := -2
-	for i, r := range []rune(low) {
+	for i, r := range lowRunes {
 		if qi < len(qRunes) && r == qRunes[qi] {
 			if i == prevIdx+1 {
 				score += 12
 			}
-			if i == 0 || low[i-1] == '/' || low[i-1] == '_' || low[i-1] == '-' || low[i-1] == '.' {
+			if i == 0 || lowRunes[i-1] == '/' || lowRunes[i-1] == '_' || lowRunes[i-1] == '-' || lowRunes[i-1] == '.' {
 				score += 18
 			}
 			prevIdx = i
@@ -354,14 +355,14 @@ func fuzzyPathScore(candidate, qLower string) int {
 	if qi != len(qRunes) {
 		return 0
 	}
-	score -= minInt(80, len(low)/2)
+	score -= minInt(80, len(lowRunes)/2)
 	if score < 1 {
 		score = 1
 	}
 	return score
 }
 
-// ExtractActiveAtToken finds an active @path token ending at or containing cursorIdx.
+// ExtractActiveAtToken finds an active @path (or @"path with spaces) token ending at or containing cursorIdx.
 // Only triggers at start of input or when immediately preceded by whitespace (never inside emails).
 func ExtractActiveAtToken(text string, cursorIdx int) (start, end int, query string, ok bool) {
 	if len(text) == 0 {
@@ -372,6 +373,16 @@ func ExtractActiveAtToken(text string, cursorIdx int) (start, end int, query str
 	}
 	if cursorIdx > len(text) {
 		cursorIdx = len(text)
+	}
+	// Support active unclosed quoted token @"dir with spaces/file before cursor.
+	if qIdx := strings.LastIndex(text[:cursorIdx], `@"`); qIdx >= 0 {
+		if (qIdx == 0 || unicode.IsSpace(rune(text[qIdx-1]))) && !strings.Contains(text[qIdx+2:cursorIdx], `"`) {
+			endIdx := cursorIdx
+			if closeRel := strings.IndexByte(text[cursorIdx:], '"'); closeRel >= 0 {
+				endIdx = cursorIdx + closeRel + 1
+			}
+			return qIdx, endIdx, text[qIdx+2 : cursorIdx], true
+		}
 	}
 	start = cursorIdx
 	for start > 0 {
@@ -398,7 +409,7 @@ func ExtractActiveAtToken(text string, cursorIdx int) (start, end int, query str
 	return start, end, text[start+1 : end], true
 }
 
-// ExtractReferencedLocalFiles resolves every valid on-disk @path reference in text.
+// ExtractReferencedLocalFiles resolves every valid on-disk @path and @"path with spaces" reference in text.
 // Non-existent tokens (such as handles or emails) and directories are skipped cleanly.
 func ExtractReferencedLocalFiles(text, pinnedDir string) []ResolvedLocalFile {
 	if strings.TrimSpace(text) == "" {
@@ -412,17 +423,38 @@ func ExtractReferencedLocalFiles(text, pinnedDir string) []ResolvedLocalFile {
 		for i < len(text) && unicode.IsSpace(rune(text[i])) {
 			i++
 		}
-		start := i
-		for i < len(text) && !unicode.IsSpace(rune(text[i])) {
-			i++
+		if i >= len(text) {
+			break
 		}
-		tok := text[start:i]
-		if !strings.HasPrefix(tok, "@") || len(tok) < 2 {
+		var rawRef string
+		quoted := false
+		if text[i] == '@' && i+1 < len(text) && text[i+1] == '"' {
+			closeRel := strings.IndexByte(text[i+2:], '"')
+			if closeRel >= 0 {
+				rawRef = text[i+2 : i+2+closeRel]
+				quoted = true
+				i = i + 2 + closeRel + 1
+				for i < len(text) && !unicode.IsSpace(rune(text[i])) {
+					i++
+				}
+			}
+		}
+		if !quoted {
+			start := i
+			for i < len(text) && !unicode.IsSpace(rune(text[i])) {
+				i++
+			}
+			tok := text[start:i]
+			if !strings.HasPrefix(tok, "@") || len(tok) < 2 {
+				continue
+			}
+			rawRef = tok[1:]
+		}
+		if rawRef == "" {
 			continue
 		}
-		rawRef := tok[1:]
 		absPath, displayPath, ok := resolveExistingFileRef(rawRef, pinnedDir)
-		if !ok {
+		if !ok && !quoted {
 			// Retry trimming common sentence-ending punctuation like ",.;:)?!"
 			trimmed := strings.TrimRight(rawRef, ",.;:)?!\"'`")
 			if trimmed == "" || trimmed == rawRef {
@@ -433,7 +465,7 @@ func ExtractReferencedLocalFiles(text, pinnedDir string) []ResolvedLocalFile {
 				continue
 			}
 		}
-		if seen[absPath] {
+		if !ok || seen[absPath] {
 			continue
 		}
 		sum, size, err := fileSHA256AndSize(absPath)

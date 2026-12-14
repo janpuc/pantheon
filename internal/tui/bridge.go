@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	localMaxReadBytes = 256 * 1024
-	localMaxCmdOutput = 32 * 1024
-	localMaxRevertLen = 64
+	localMaxReadBytes     = 256 * 1024
+	localMaxStatReadBytes = 16 * 1024 * 1024
+	localMaxCmdOutput     = 32 * 1024
+	localMaxRevertLen     = 64
 )
 
 // LocalRevertEntry snapshots a file right before local.writeFile modifies or creates it.
@@ -479,17 +480,27 @@ func isPathWithin(absTarget, absRoot string) bool {
 
 func evalPathBestEffort(p string) string {
 	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return resolved
-	}
-	// If target file doesn't exist yet, resolve its parent directory.
-	parent := filepath.Dir(clean)
-	if parent != clean {
-		if resolvedParent, err := filepath.EvalSymlinks(parent); err == nil {
-			return filepath.Join(resolvedParent, filepath.Base(clean))
+	cur := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			if len(tail) == 0 {
+				return resolved
+			}
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
 		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	return clean
 }
 
 func (c *LocalBridgeClient) handleReadFile(ctx context.Context, req codemode.LocalToolRequest) (map[string]any, error) {
@@ -526,6 +537,9 @@ func (c *LocalBridgeClient) handleReadFile(ctx context.Context, req codemode.Loc
 	}
 	if st.IsDir() {
 		return nil, fmt.Errorf("%s is a directory (use local.listDir)", disp)
+	}
+	if st.Size() > localMaxStatReadBytes {
+		return nil, fmt.Errorf("file %s is too large to read (%d bytes, max 16 MiB)", disp, st.Size())
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
@@ -742,19 +756,21 @@ func (c *LocalBridgeClient) handleExec(ctx context.Context, req codemode.LocalTo
 		return nil, fmt.Errorf("local.exec requires cmd")
 	}
 	cwd := c.PinnedDir()
+	insidePinned := cwd != ""
 	if rawCwd, ok := req.Args["cwd"].(string); ok && strings.TrimSpace(rawCwd) != "" {
-		absCwd, _, _, err := c.resolvePath(rawCwd)
+		absCwd, _, inside, err := c.resolvePath(rawCwd)
 		if err != nil {
 			return nil, err
 		}
 		cwd = absCwd
+		insidePinned = inside
 	}
 
 	c.mu.Lock()
 	allowlist := append([]string(nil), c.autoAllow...)
 	c.mu.Unlock()
 
-	if !IsCommandAutoAllowed(cmdStr, allowlist) {
+	if !insidePinned || !IsCommandAutoAllowed(cmdStr, allowlist) {
 		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
 			CallID:  req.CallID,
 			Kind:    "exec",
@@ -805,8 +821,28 @@ func IsCommandAutoAllowed(cmd string, allowlist []string) bool {
 	if strings.Contains(trimmed, "$(") || strings.Contains(trimmed, "${") {
 		return false
 	}
-	// Block destructive find flags even when "find" is allowlisted.
+	// Block destructive find flags, path escapes (.., ~, leading /), and dangerous git execution flags.
 	fields := strings.Fields(trimmed)
+	for _, rawArg := range fields[1:] {
+		arg := strings.Trim(rawArg, "\"'")
+		if arg == "" {
+			continue
+		}
+		if strings.Contains(arg, "..") || strings.HasPrefix(arg, "~") || strings.HasPrefix(arg, "/") {
+			return false
+		}
+		if len(fields) > 0 && fields[0] == "git" {
+			switch arg {
+			case "-c", "-C", "--exec", "--exec-path", "--upload-pack", "--receive-pack", "--ext-diff", "--pager", "--git-dir", "--work-tree":
+				return false
+			}
+			for _, pfx := range []string{"-c=", "--exec=", "--exec-path=", "--upload-pack=", "--receive-pack=", "--ext-diff=", "--pager=", "--git-dir=", "--work-tree="} {
+				if strings.HasPrefix(arg, pfx) {
+					return false
+				}
+			}
+		}
+	}
 	if len(fields) > 0 && fields[0] == "find" {
 		for _, f := range fields[1:] {
 			switch f {
@@ -835,6 +871,7 @@ func RunLocalShellCommand(ctx context.Context, cmdStr, cwd string) (LocalShellRe
 	}
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, shell, "-c", cmdStr)
+	configureCmdProcessGroup(cmd)
 	if strings.TrimSpace(cwd) != "" {
 		cmd.Dir = cwd
 	}

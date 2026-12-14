@@ -140,8 +140,16 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		h = 24
 	}
 
-	// Wheel scrolling inside Stream or Artifact Inspector.
+	// Wheel scrolling inside Side-Peek, Stream, or Artifact Inspector.
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		if m.peek.Open {
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
+			} else {
+				m.peek.Scroll += 3
+			}
+			return m, nil
+		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
 			if msg.Button == tea.MouseButtonWheelUp {
 				m.inbox.InspectScroll = maxInt(0, m.inbox.InspectScroll-3)
@@ -163,7 +171,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 1. Active overlays intercept clicks.
+	// 1. Active overlays intercept clicks so clicks never leak through to hidden UI underneath.
 	if m.shortcutsOpen {
 		m.shortcutsOpen = false
 		return m, nil
@@ -174,6 +182,9 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.palette.Open {
 		return m.handlePaletteClick(msg.X, msg.Y, w, h)
+	}
+	if m.peek.Open {
+		return m, nil
 	}
 
 	// 2. Row 0: Topbar tabs and utility triggers (Picker, Usage, Keys).
@@ -201,7 +212,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					m.palette.Open = true
 					m.palette.Query = ""
 					m.palette.Cursor = 0
-					m.palette.Items = BuildPaletteItems(m.status, m.keys)
+					m.palette.Items = BuildPaletteItemsWithContext(m.status, m.autocompleteEnabled, m.project, m.projects.Projects, m.keys)
 					return m, nil
 				case "util:usage":
 					m.palette.Open = false
@@ -240,7 +251,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case TabStream:
 		return m.handleStreamClick(msg.X, msg.Y, topY)
 	case TabInbox:
-		return m.handleInboxClick(msg.X, msg.Y, topY, w)
+		return m.handleInboxClick(msg.X, msg.Y, topY, w, h)
 	case TabProjects:
 		return m.handleProjectsClick(msg.X, msg.Y, topY, w, h)
 	}
@@ -322,7 +333,7 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleInboxClick(x, y, topY, w int) (tea.Model, tea.Cmd) {
+func (m Model) handleInboxClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 	// Artifact Inspector tab clicks.
 	if m.inbox.Inspecting != nil {
 		if y == topY+1 {
@@ -351,26 +362,30 @@ func (m Model) handleInboxClick(x, y, topY, w int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	footerH := lipgloss.Height(m.renderPiFooter(w))
+	bodyH := maxInt(1, h-topY-footerH)
 	listStartY := topY
 	if m.inbox.StatusNote != "" {
 		listStartY++
 	}
 
-	// Determine list and detail pane geometry matching RenderInboxView.
-	var listW, detailX, detailStartY int
+	// Determine list and detail pane geometry matching RenderInboxView windowing.
+	listW, start, end := inboxListWindow(&m.inbox, w, bodyH)
+	visibleRows := end - start
+	var clickListW, detailX, detailStartY int
 	if w >= 96 {
-		listW = minInt(38, w/3)
+		clickListW = listW
 		detailX = listW + 2 // "  " gap
 		detailStartY = listStartY
 	} else {
-		listW = w
+		clickListW = w
 		detailX = 0
-		detailStartY = listStartY + len(m.inbox.Cards) + 1 // list + rule
+		detailStartY = listStartY + visibleRows + 1 // windowed list + rule
 	}
 
-	// Left list (or stacked top list) card selection: 1 row per card.
-	if x < listW && y >= listStartY && y < listStartY+len(m.inbox.Cards) {
-		idx := y - listStartY
+	// Left list (or stacked top list) card selection: 1 row per visible windowed card.
+	if x < clickListW && y >= listStartY && y < listStartY+visibleRows {
+		idx := start + (y - listStartY)
 		if idx >= 0 && idx < len(m.inbox.Cards) {
 			m.inbox.Cursor = idx
 			return m, m.maybePrefetchInboxArtifact()
@@ -400,29 +415,33 @@ func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	footerH := lipgloss.Height(m.renderPiFooter(w))
+	bodyH := maxInt(1, h-topY-footerH)
 	listStartY := topY
 	if m.projects.StatusNote != "" {
 		listStartY++
 	}
 
-	var listW, detailX, detailW, detailStartY, detailMaxLines int
+	listW, start, end := projectListWindow(&m.projects, w, bodyH)
+	visibleRows := end - start
+	var clickListW, detailX, detailW, detailStartY, detailMaxLines int
 	if w >= 96 {
-		listW = minInt(34, w/3)
+		clickListW = listW
 		detailX = listW + 2
 		detailW = maxInt(24, w-listW-3)
 		detailStartY = listStartY
-		detailMaxLines = maxInt(4, h-4)
+		detailMaxLines = maxInt(4, bodyH)
 	} else {
-		listW = w
+		clickListW = w
 		detailX = 0
 		detailW = w - 2
-		detailStartY = listStartY + len(m.projects.Projects) + 1
-		detailMaxLines = maxInt(4, maxInt(10, h-4)/2)
+		detailStartY = listStartY + visibleRows + 1
+		detailMaxLines = maxInt(4, bodyH-visibleRows-1)
 	}
 
-	// Project row click: 1 line per project.
-	if x < listW && y >= listStartY && y < listStartY+len(m.projects.Projects) {
-		idx := y - listStartY
+	// Project row click: 1 line per visible windowed project.
+	if x < clickListW && y >= listStartY && y < listStartY+visibleRows {
+		idx := start + (y - listStartY)
 		if idx >= 0 && idx < len(m.projects.Projects) {
 			m.projects.Cursor = idx
 			m.projects.SelectedRunID = ""
