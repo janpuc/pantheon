@@ -132,6 +132,28 @@ html {
   z-index: 1;
 }
 
+.oculus-tension-lift {
+  transform: translate3d(0, calc(var(--ch-tension, 0) * -4px), 0);
+  will-change: transform;
+}
+
+.oculus-detent-next {
+  opacity: calc(0.28 + var(--ch-tension, 0) * 0.72);
+  will-change: opacity;
+}
+
+.oculus-gauge-fill {
+  transform: scaleX(var(--ch-local, 0));
+  transform-origin: left center;
+  will-change: transform;
+}
+
+.oculus-mobile-seg-fill {
+  transform: scaleX(var(--mobile-seg-p, 0));
+  transform-origin: left center;
+  will-change: transform;
+}
+
 .oculus-dial-spotlight {
   background: radial-gradient(
     ellipse 52% 58% at 68% 42%,
@@ -294,7 +316,8 @@ html {
   .oculus-stratum,
   .oculus-step-node,
   .oculus-climax-reveal,
-  .oculus-stage-dim {
+  .oculus-stage-dim,
+  .oculus-tension-lift {
     transform: none !important;
     opacity: 1 !important;
   }
@@ -304,7 +327,9 @@ html {
   .oculus-stratum-connector,
   .oculus-step-spine,
   .oculus-climax-thread,
-  .oculus-global-progress {
+  .oculus-global-progress,
+  .oculus-gauge-fill,
+  .oculus-mobile-seg-fill {
     transform: scale(1) !important;
   }
   .oculus-perimeter-stroke {

@@ -83,6 +83,7 @@ const STEP_RAIL_NODES = [
 ];
 
 const DETENT_POSITIONS = [0, 25, 50, 75, 100];
+const NEXT_DESTINATIONS = ["The Brain", "The Hands", "The Mouth", "Sovereignty", "For you"];
 
 function handleSheenMove(e: React.MouseEvent<HTMLElement>) {
   const rect = e.currentTarget.getBoundingClientRect();
@@ -204,7 +205,7 @@ interface BrainVisualProps {
 const BrainVisual: React.FC<BrainVisualProps> = ({ active, openStratum, onToggleStratum }) => (
   <div
     onMouseMove={handleSheenMove}
-    className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+    className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden"
   >
     {active && <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />}
     <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
@@ -277,7 +278,7 @@ interface HandsVisualProps {
 const HandsVisual: React.FC<HandsVisualProps> = ({ active, handsLitCount }) => (
   <div
     onMouseMove={handleSheenMove}
-    className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+    className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden"
   >
     {active && <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />}
     <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
@@ -461,6 +462,7 @@ export const OculusDescent: React.FC = () => {
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   });
   const [activeChapter, setActiveChapter] = useState<number>(0);
+  const [inTensionZone, setInTensionZone] = useState<boolean>(false);
 
   // Interactive chapter states (discrete thresholds only, zero per-pixel React re-renders)
   const [scrollFailover, setScrollFailover] = useState<boolean>(false);
@@ -475,6 +477,7 @@ export const OculusDescent: React.FC = () => {
   const mobileStageRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const activeRef = useRef<number>(0);
+  const tensionZoneRef = useRef<boolean>(false);
   const scrollFailoverRef = useRef<boolean>(false);
   const handsLitRef = useRef<number>(handsLitCount);
   const sealedRef = useRef<boolean>(perimeterSealed);
@@ -496,10 +499,14 @@ export const OculusDescent: React.FC = () => {
       for (const el of [desktopChamberRef.current, mobileRootRef.current]) {
         if (!el) continue;
         el.style.setProperty("--descent-p", "1");
+        el.style.setProperty("--ch-local", "1");
+        el.style.setProperty("--ch-tension", "0");
+        el.style.setProperty("--mobile-seg-p", "1");
         for (let i = 0; i < CHAPTERS.length; i++) {
           el.style.setProperty(`--ch-${i}`, "1");
         }
       }
+      setInTensionZone(false);
       setHandsLitCount(STEP_RAIL_NODES.length);
       setPerimeterSealed(true);
       setScrollFailover(true);
@@ -547,10 +554,22 @@ export const OculusDescent: React.FC = () => {
           setActiveChapter(nextIdx);
         }
 
+        const activeLocalU = Math.max(0, Math.min(1, (descentP - nextIdx * 0.2) / 0.2));
+        const tension = activeLocalU > 0.78 ? Math.max(0, Math.min(1, (activeLocalU - 0.78) / 0.22)) : 0;
+        chamber.style.setProperty("--ch-local", activeLocalU.toFixed(4));
+        chamber.style.setProperty("--ch-tension", tension.toFixed(4));
+
+        const nextInTension = activeLocalU >= 0.78;
+        if (nextInTension !== tensionZoneRef.current) {
+          tensionZoneRef.current = nextInTension;
+          setInTensionZone(nextInTension);
+        }
+
         const chValues: number[] = [];
         for (let i = 0; i < CHAPTERS.length; i++) {
           const segStart = i * 0.2;
-          const chP = Math.max(0, Math.min(1, (descentP - segStart) / 0.16));
+          const localU = Math.max(0, Math.min(1, (descentP - segStart) / 0.2));
+          const chP = Math.min(1, localU / 0.42);
           chValues.push(chP);
           chamber.style.setProperty(`--ch-${i}`, chP.toFixed(4));
         }
@@ -595,6 +614,7 @@ export const OculusDescent: React.FC = () => {
         activeRef.current = closestIdx;
         setActiveChapter(closestIdx);
       }
+      container.style.setProperty("--mobile-seg-p", (chValues[closestIdx] ?? 0).toFixed(4));
       syncDiscreteThresholds(chValues[0], chValues[2], chValues[4]);
     };
 
@@ -622,11 +642,24 @@ export const OculusDescent: React.FC = () => {
     const vh = Math.max(1, window.innerHeight);
     const trackTop = track.getBoundingClientRect().top + window.scrollY;
     const scrollable = Math.max(1, track.offsetHeight - vh);
-    const targetY = trackTop + (idx * 0.2 + 0.14) * scrollable;
+    const targetY = trackTop + (idx * 0.2 + 0.095) * scrollable;
     window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
   }, []);
 
+  const advanceFromBreakpoint = useCallback(() => {
+    if (activeRef.current < CHAPTERS.length - 1) {
+      jumpToDesktopChapter(activeRef.current + 1);
+      return;
+    }
+    const track = desktopTrackRef.current;
+    if (!track) return;
+    const trackTop = track.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo({ top: Math.max(0, trackTop + track.offsetHeight), behavior: "smooth" });
+  }, [jumpToDesktopChapter]);
+
   const current = CHAPTERS[activeChapter] || CHAPTERS[0];
+  const nextDest = NEXT_DESTINATIONS[activeChapter] || "For you";
+  const isFinalChapter = activeChapter === CHAPTERS.length - 1;
   const failoverActive = failoverOverride !== null ? failoverOverride : scrollFailover;
 
   const toggleFailover = useCallback(() => {
@@ -671,7 +704,7 @@ export const OculusDescent: React.FC = () => {
     >
       {/* DESKTOP ARCHITECTURAL DIAL: ONE PINNED 100svh IN-PLACE TRANSFORMING CHAMBER */}
       {!reducedMotion && (
-        <div ref={desktopTrackRef} className="relative hidden lg:block h-[460vh]">
+        <div ref={desktopTrackRef} className="relative hidden lg:block h-[560vh]">
           <div
             ref={desktopChamberRef}
             className="sticky top-0 h-[100svh] w-full flex items-center overflow-hidden bg-[#07080b]/42"
@@ -684,7 +717,7 @@ export const OculusDescent: React.FC = () => {
                 {/* Left Column: Pinned Dial Spine + Predicate + Detents */}
                 <div className="col-span-5">
                   <div className="relative pl-8">
-                    {/* Vertical 1px Oculus Light Thread + 5 Horizontal 4px Stone Detents */}
+                    {/* Vertical 1px Oculus Light Thread + 5 Horizontal Stone Detents */}
                     <div
                       aria-hidden="true"
                       className="absolute left-0 top-1 bottom-1 w-px bg-white/[0.1]"
@@ -692,12 +725,19 @@ export const OculusDescent: React.FC = () => {
                       <div className="oculus-descent-thread absolute inset-0 bg-[var(--oculus)]" />
                       {DETENT_POSITIONS.map((pct, idx) => {
                         const passed = idx <= activeChapter;
+                        const isNext = idx === activeChapter + 1;
                         return (
                           <span
                             key={pct}
                             style={{ top: `${pct}%` }}
-                            className={`absolute left-0 -translate-y-1/2 w-[5px] h-px transition-colors duration-200 ${
-                              passed ? "bg-[var(--oculus)]" : "bg-white/25"
+                            className={`absolute left-0 -translate-y-1/2 h-px transition-all duration-150 ${
+                              passed
+                                ? "w-[5px] bg-[var(--oculus)]"
+                                : isNext
+                                ? `oculus-detent-next ${
+                                    inTensionZone ? "w-[7px] bg-[var(--oculus)]" : "w-[5px] bg-white"
+                                  }`
+                                : "w-[5px] bg-white/25"
                             }`}
                           />
                         );
@@ -752,7 +792,7 @@ export const OculusDescent: React.FC = () => {
                     </div>
 
                     {/* Quiet Single-Line Clickable Chapter Links */}
-                    <nav aria-label="Architecture chapters" className="mt-8 pt-5 border-t border-[var(--hairline)] space-y-1">
+                    <nav aria-label="Architecture chapters" className="mt-7 pt-5 border-t border-[var(--hairline)] space-y-1">
                       {CHAPTERS.map((ch, idx) => {
                         const active = idx === activeChapter;
                         return (
@@ -771,6 +811,49 @@ export const OculusDescent: React.FC = () => {
                         );
                       })}
                     </nav>
+
+                    {/* Micro Breakpoint Tension Gauge */}
+                    <div className="mt-5 pt-4 border-t border-[var(--hairline)]">
+                      <button
+                        type="button"
+                        onClick={advanceFromBreakpoint}
+                        aria-label={`Advance to next section: ${nextDest}`}
+                        className="group w-full pl-3 pr-2 py-1 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)]"
+                      >
+                        <div className="flex items-center justify-between gap-3 font-mono text-[11px]">
+                          <span
+                            className={`transition-colors duration-150 ${
+                              inTensionZone
+                                ? "text-[#f2f4f6]"
+                                : isFinalChapter
+                                ? "text-[var(--oculus)]"
+                                : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            Next · {nextDest}
+                          </span>
+                          <span
+                            aria-hidden="true"
+                            className={`transition-all duration-150 ${
+                              inTensionZone
+                                ? "text-[var(--oculus)] translate-y-[1px]"
+                                : isFinalChapter
+                                ? "text-[var(--oculus)]/85"
+                                : "text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            ↓
+                          </span>
+                        </div>
+                        <div className="mt-2 w-28 h-[2px] bg-white/[0.1] overflow-hidden">
+                          <div
+                            className={`oculus-gauge-fill h-full w-full transition-colors duration-150 ${
+                              inTensionZone ? "bg-[var(--oculus)]" : "bg-[rgba(242,244,248,0.45)]"
+                            }`}
+                          />
+                        </div>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -778,19 +861,21 @@ export const OculusDescent: React.FC = () => {
                 <div className="col-span-7">
                   <div className="oculus-dial-stage relative w-full">
                     {CHAPTERS.map((ch, idx) => {
-                      const panelState =
-                        idx === activeChapter
-                          ? "oculus-dial-active"
-                          : idx < activeChapter
-                          ? "oculus-dial-past"
-                          : "oculus-dial-upcoming";
+                      const isActive = idx === activeChapter;
+                      const panelState = isActive
+                        ? "oculus-dial-active"
+                        : idx < activeChapter
+                        ? "oculus-dial-past"
+                        : "oculus-dial-upcoming";
                       return (
                         <div
                           key={ch.id}
-                          aria-hidden={idx !== activeChapter}
+                          aria-hidden={!isActive}
                           className={`oculus-dial-panel w-full ${panelState}`}
                         >
-                          {renderChapterVisual(idx, idx === activeChapter)}
+                          <div className={isActive ? "oculus-tension-lift" : undefined}>
+                            {renderChapterVisual(idx, isActive)}
+                          </div>
                         </div>
                       );
                     })}
@@ -813,8 +898,17 @@ export const OculusDescent: React.FC = () => {
               </div>
               <span className="font-mono text-[11px] text-[var(--oculus)] shrink-0">{current.layer}</span>
             </div>
-            <div className="h-px w-full bg-white/[0.06] overflow-hidden">
-              <div className="oculus-descent-bar h-full w-full bg-[var(--oculus)]" />
+            <div aria-hidden="true" className="grid grid-cols-5 gap-[2px] h-[2px] w-full bg-[#07080b]">
+              {CHAPTERS.map((ch, idx) => {
+                const completed = idx < activeChapter;
+                const currentSeg = idx === activeChapter;
+                return (
+                  <div key={ch.id} className="h-full w-full bg-white/[0.08] overflow-hidden">
+                    {completed && <div className="h-full w-full bg-[var(--oculus)]" />}
+                    {currentSeg && <div className="oculus-mobile-seg-fill h-full w-full bg-[var(--oculus)]" />}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
