@@ -266,7 +266,21 @@ func (m Model) handlePaletteClick(x, y, w, h int) (tea.Model, tea.Cmd) {
 
 func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	_ = x
-	vpEndY := topY + m.viewport.Height
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	h := m.height
+	if h <= 0 {
+		h = 24
+	}
+	footerH := lipgloss.Height(m.renderPiFooter(w))
+	bodyH := maxInt(1, h-topY-footerH)
+	dockStr, attachStart := m.streamBottomDockLayout(w)
+	dockLines := lipgloss.Height(dockStr)
+	vpHeight := maxInt(3, bodyH-dockLines)
+	vpEndY := topY + vpHeight
+
 	// Click inside Stream viewport -> toggle Code Mode tool block if click lands on a tool block line.
 	if y >= topY && y < vpEndY {
 		docLine := m.viewport.YOffset + (y - topY)
@@ -285,6 +299,19 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 		m.viewport.GotoBottom()
 		m.autoScroll = true
 		return m, nil
+	}
+
+	// Click on a pending attachment row removes that specific attachment cleanly.
+	if attachStart >= 0 && len(m.pendingAttachments) > 0 {
+		attachY := vpEndY + attachStart
+		if y >= attachY && y < attachY+len(m.pendingAttachments) {
+			idx := y - attachY
+			removed := m.pendingAttachments[idx]
+			m.pendingAttachments = append(m.pendingAttachments[:idx], m.pendingAttachments[idx+1:]...)
+			m.notice = fmt.Sprintf("removed %s", removed.Filename)
+			m.resizeLayout()
+			return m, nil
+		}
 	}
 
 	// Click on composer region focuses the composer.

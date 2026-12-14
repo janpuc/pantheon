@@ -133,9 +133,10 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
               <div className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-4 py-3 flex items-center justify-between gap-3">
                 <div className="font-sans text-sm truncate">
                   <span className="text-[var(--ink-primary)]">Check why the flux</span>
-                  <span className="inline-block bg-[var(--oculus)] text-[var(--oculus-ink)] px-[2px] mx-[1px] font-mono text-xs align-baseline">
-                    &nbsp;
-                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-[1.5px] h-[1.05em] bg-[#22d3ee] align-[-0.14em] mx-[1px]"
+                  />
                   <span className="text-[var(--ink-muted)]">deployment paused in staging.</span>
                 </div>
                 <Kbd>→</Kbd>
@@ -321,7 +322,10 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                 <div className="border-t border-[#313244] pt-3">
                   <span className="text-[#22d3ee] mr-2">›</span>
                   <span className="text-[#cdd6f4]">Check why the flux</span>
-                  <span className="bg-[#cdd6f4] text-[#1e1e2e]">&nbsp;</span>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-[1.5px] h-[1.05em] bg-[#22d3ee] align-[-0.14em] mx-[1px]"
+                  />
                   <span className="text-[#6c7086]">deployment paused in staging.</span>
                 </div>
                 <div className="text-[11px] text-[#6c7086]">Tab word · → accept · Esc dismiss</div>

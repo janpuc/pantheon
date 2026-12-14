@@ -87,19 +87,29 @@ func composerCursorAtEnd(ta textarea.Model) bool {
 	return ta.LineInfo().CharOffset >= len([]rune(lastLine))
 }
 
-var ghostCursorStyle = lipgloss.NewStyle().Reverse(true)
+const ghostCaretGlyph = "▏"
 
-// renderGhostCursorCell styles the first rune of ghost text as a crisp reverse-video cursor cell
-// (Fish-shell style) so the cursor never vanishes when ghost text appears or clears.
-func renderGhostCursorCell(r rune) string {
-	return ghostCursorStyle.Render(string(r))
+// renderGhostCaret renders a lightweight vertical beam caret in the accent color
+// with zero background fill so typed and ghost characters are never obscured or inverted.
+func renderGhostCaret(theme Theme) string {
+	return lipgloss.NewStyle().Foreground(theme.Accent).Render(ghostCaretGlyph)
 }
 
-// renderComposerWithGhost renders the composer with a steady cursor on the first rune of inline
-// muted ghost text on the active last line (both single-line and multi-line prompts).
+// renderComposerWithGhost renders the composer with a sleek thin vertical beam caret
+// on empty prompts, at end-of-line input, and directly before muted inline ghost text.
 func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width int) string {
+	if !ta.Focused() {
+		return ta.View()
+	}
+
 	val := ta.Value()
-	if ghost == "" || val == "" || !ta.Focused() || !composerCursorAtEnd(ta) {
+	if val == "" {
+		prompt := ta.FocusedStyle.Prompt.Render("› ")
+		ph := clipRunes(ta.Placeholder, maxInt(0, width-4))
+		return prompt + renderGhostCaret(theme) + ta.FocusedStyle.Placeholder.Render(ph)
+	}
+
+	if !composerCursorAtEnd(ta) {
 		return ta.View()
 	}
 
@@ -112,14 +122,14 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 	lastLine := visible[len(visible)-1]
 
 	usedW := 2 + lipgloss.Width(lastLine)
-	avail := width - usedW - 1
-	if avail <= 0 {
+	// Reserve 1 cell for the thin beam caret and 1 margin cell so the row never soft-wraps.
+	avail := width - usedW - 2
+	if avail < 0 {
 		return ta.View()
 	}
-	clipped := clipRunes(ghost, avail)
-	runes := []rune(clipped)
-	if len(runes) == 0 {
-		return ta.View()
+	clipped := ""
+	if ghost != "" && avail > 0 {
+		clipped = clipRunes(ghost, avail)
 	}
 
 	var rendered []string
@@ -134,13 +144,11 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 			rendered = append(rendered, prompt+typed)
 			continue
 		}
-		// Render cursor cell directly on runes[0], followed by muted runes[1:].
-		curCell := renderGhostCursorCell(runes[0])
-		rest := ""
-		if len(runes) > 1 {
-			rest = theme.MetaText.Render(string(runes[1:]))
+		tail := renderGhostCaret(theme)
+		if clipped != "" {
+			tail += theme.MetaText.Render(clipped)
 		}
-		rendered = append(rendered, prompt+typed+curCell+rest)
+		rendered = append(rendered, prompt+typed+tail)
 	}
 	return strings.Join(rendered, "\n")
 }

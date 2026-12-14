@@ -125,9 +125,9 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 		if len(st.Turns) > 0 {
 			placeholder = "Ask a follow-up"
 		}
-		inputLine = promptPrefix + renderGhostCursorCell(' ') + theme.MetaText.Render(placeholder)
+		inputLine = promptPrefix + renderGhostCaret(theme) + theme.MetaText.Render(placeholder)
 	} else {
-		inputLine = promptPrefix + lipgloss.NewStyle().Foreground(theme.Text).Render(st.Input) + renderGhostCursorCell(' ')
+		inputLine = promptPrefix + lipgloss.NewStyle().Foreground(theme.Text).Render(st.Input) + renderGhostCaret(theme)
 	}
 
 	actions := "Enter ask · Esc dismiss"

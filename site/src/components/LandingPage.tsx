@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Copy, ExternalLink } from "lucide-react";
+import { ArrowRight, Brain, Check, Copy, ExternalLink, MessageSquare, Wrench } from "lucide-react";
 import { Button, SegmentedTabs } from "@pantheon/ui";
 import { ProductStage } from "./ProductStage";
 
@@ -360,6 +360,74 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
       <div className="pt-8 sm:pt-14">
         <ProductStage />
       </div>
+
+      {/* Brain, Mouth, and Hands Architectural Triptych */}
+      <section className="mx-auto max-w-6xl px-4 sm:px-6 py-16 sm:py-24 border-t border-[var(--hairline)]">
+        <div className="max-w-2xl">
+          <h2 className="font-display text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">
+            Brain, mouth, and hands
+          </h2>
+          <p className="mt-3 text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
+            Every piece of Pantheon plays one clear physical role inside your cluster.
+          </p>
+        </div>
+
+        <div className="mt-12 grid grid-cols-1 lg:grid-cols-3 border-t border-b border-[var(--hairline)] divide-y lg:divide-y-0 lg:divide-x divide-[var(--hairline)]">
+          <div className="py-8 lg:py-10 lg:pr-9 space-y-3">
+            <div className="flex items-center gap-2.5 text-[var(--ink-primary)]">
+              <Brain className="w-4 h-4 text-[var(--oculus)] shrink-0" />
+              <h3 className="font-display text-lg font-semibold tracking-[-0.015em]">The Brain</h3>
+            </div>
+            <div className="font-mono text-xs text-[var(--ink-muted)]">
+              pantheond · Memory · Durable state
+            </div>
+            <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">
+              Remembers every project across sessions with hybrid vector and full-text recall, journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
+            </p>
+          </div>
+
+          <div className="py-8 lg:py-10 lg:px-9 space-y-3">
+            <div className="flex items-center gap-2.5 text-[var(--ink-primary)]">
+              <MessageSquare className="w-4 h-4 text-[var(--oculus)] shrink-0" />
+              <h3 className="font-display text-lg font-semibold tracking-[-0.015em]">The Mouth</h3>
+            </div>
+            <div className="font-mono text-xs text-[var(--ink-muted)]">
+              Stream · Inbox · TUI · Mobile PWA
+            </div>
+            <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">
+              Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks, inline completions, and push alerts only when a decision waits on you.
+            </p>
+          </div>
+
+          <div className="py-8 lg:py-10 lg:pl-9 space-y-3">
+            <div className="flex items-center gap-2.5 text-[var(--ink-primary)]">
+              <Wrench className="w-4 h-4 text-[var(--oculus)] shrink-0" />
+              <h3 className="font-display text-lg font-semibold tracking-[-0.015em]">The Hands</h3>
+            </div>
+            <div className="font-mono text-xs text-[var(--ink-muted)]">
+              k8s-job workers · Code Mode · Subscriptions
+            </div>
+            <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">
+              Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, runs checks automatically, breaks stuck loops, previews live apps, and ships clean pull requests.
+            </p>
+          </div>
+        </div>
+
+        {/* Live Loop Flow Strip */}
+        <div className="mt-6 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-mono text-xs text-[var(--ink-secondary)]">
+          <span className="text-[var(--ink-primary)]">Mouth</span>
+          <span className="text-[var(--ink-muted)]">(Stream, Inbox, TUI)</span>
+          <ArrowRight className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+          <span className="text-[var(--ink-primary)]">Brain</span>
+          <span className="text-[var(--ink-muted)]">(Policy, Memory, Restate)</span>
+          <ArrowRight className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+          <span className="text-[var(--ink-primary)]">Hands</span>
+          <span className="text-[var(--ink-muted)]">(Code Mode, k8s-job Workers)</span>
+          <ArrowRight className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+          <span className="text-[var(--ink-primary)]">Inbox</span>
+          <span className="text-[var(--ink-muted)]">(Human Gate &amp; Ship PR)</span>
+        </div>
+      </section>
 
       {/* Architectural Specification Ledger */}
       <section className="mx-auto max-w-6xl px-4 sm:px-6 py-16 sm:py-24 border-t border-[var(--hairline)]">

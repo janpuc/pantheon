@@ -43,7 +43,7 @@ func ArtifactDownloadURL(baseURL, idOrPath string) string {
 
 // RenderArtifactChip formats an attachment or downloadable output as a clickable OSC 8 chip.
 func RenderArtifactChip(baseURL string, a brain.Artifact) string {
-	label := fmt.Sprintf("📎 %s (%s) [%s]", a.Filename, FormatBytes(a.SizeBytes), a.ID)
+	label := fmt.Sprintf("%s (%s)", a.Filename, FormatBytes(a.SizeBytes))
 	dlURL := ArtifactDownloadURL(baseURL, a.DownloadURL)
 	if dlURL == "" {
 		dlURL = ArtifactDownloadURL(baseURL, a.ID)
@@ -63,7 +63,7 @@ func LinkifyArtifacts(text, baseURL string) string {
 		if dlURL == "" {
 			return match
 		}
-		return FormatOSC8Link(dlURL, "📎 "+match)
+		return FormatOSC8Link(dlURL, match)
 	})
 }
 

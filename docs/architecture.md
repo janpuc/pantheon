@@ -1,6 +1,18 @@
 # Architecture
 
-Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired with optional Kubernetes-native durability and execution components. Every component has a narrow responsibility, an explicit network boundary, and bounded memory usage.
+Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired with optional Kubernetes-native durability and execution components. Every piece plays one clear physical role inside your cluster.
+
+## Brain, Mouth, and Hands
+
+- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall, journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
+- **The Mouth (`Stream`, `Inbox`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks, inline completions, and push alerts only when a decision waits on you.
+- **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, runs checks automatically, breaks stuck loops, previews live apps, and ships clean pull requests.
+
+Live execution loop:
+
+```text
+Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job Workers) -> Inbox (Human Gate & Ship PR)
+```
 
 ## System Topology
 

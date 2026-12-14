@@ -226,6 +226,8 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	ta.BlurredStyle.Base = lipgloss.NewStyle()
 	ta.BlurredStyle.CursorLine = lipgloss.NewStyle()
 	ta.BlurredStyle.Prompt = lipgloss.NewStyle().Foreground(theme.Muted)
+	ta.Cursor.Style = lipgloss.NewStyle().Foreground(theme.Accent)
+	ta.Cursor.TextStyle = lipgloss.NewStyle().Foreground(theme.Text)
 	ta.Cursor.SetMode(cursor.CursorStatic)
 	ta.Focus()
 
@@ -545,6 +547,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pendingAttachments = append(m.pendingAttachments, msg.artifacts...)
+		m.resizeLayout()
 		if len(msg.artifacts) == 1 {
 			m.notice = fmt.Sprintf("attached %s (%s)", msg.artifacts[0].Filename, FormatBytes(msg.artifacts[0].SizeBytes))
 		} else {
@@ -853,6 +856,13 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.clearGhost()
 			return m, nil
 		}
+		if m.activeTab == TabStream && m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
+			removed := m.pendingAttachments[len(m.pendingAttachments)-1]
+			m.pendingAttachments = m.pendingAttachments[:len(m.pendingAttachments)-1]
+			m.notice = fmt.Sprintf("removed %s", removed.Filename)
+			m.resizeLayout()
+			return m, nil
+		}
 		return m, nil
 	}
 
@@ -1088,6 +1098,14 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncComposerHeight()
 			m.clearGhost()
 			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
+		}
+	case "backspace":
+		if m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
+			removed := m.pendingAttachments[len(m.pendingAttachments)-1]
+			m.pendingAttachments = m.pendingAttachments[:len(m.pendingAttachments)-1]
+			m.notice = fmt.Sprintf("removed %s", removed.Filename)
+			m.resizeLayout()
+			return m, nil
 		}
 	case "shift+enter", "alt+enter", "ctrl+j":
 		m.clearGhost()
@@ -1438,6 +1456,36 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			m.uploadingFiles += len(paths)
 			m.notice = fmt.Sprintf("uploading %d file(s)...", len(paths))
 			return m, m.cmdUploadFiles(paths)
+		case "/detach":
+			if len(m.pendingAttachments) == 0 {
+				m.notice = "no pending attachments"
+				return m, nil
+			}
+			target := strings.TrimSpace(rest)
+			if target == "" {
+				count := len(m.pendingAttachments)
+				m.pendingAttachments = nil
+				m.notice = fmt.Sprintf("removed %d pending attachment(s)", count)
+				m.resizeLayout()
+				return m, nil
+			}
+			removedName := ""
+			var kept []brain.Artifact
+			for i, a := range m.pendingAttachments {
+				if removedName == "" && (strings.EqualFold(a.Filename, target) || fmt.Sprintf("%d", i+1) == target) {
+					removedName = a.Filename
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if removedName == "" {
+				m.notice = "attachment not found: " + target
+				return m, nil
+			}
+			m.pendingAttachments = kept
+			m.notice = fmt.Sprintf("removed %s", removedName)
+			m.resizeLayout()
+			return m, nil
 		case "/download":
 			parts := strings.Fields(rest)
 			if len(parts) < 1 {
@@ -1519,6 +1567,9 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 
 	attached := append([]brain.Artifact(nil), m.pendingAttachments...)
 	m.pendingAttachments = nil
+	if len(attached) > 0 {
+		m.resizeLayout()
+	}
 	var attachIDs []string
 	for _, a := range attached {
 		attachIDs = append(attachIDs, a.ID)
@@ -1784,9 +1835,19 @@ func (m *Model) resizeLayout() {
 }
 
 func (m Model) renderStreamBottomDock(width int) string {
+	rendered, _ := m.streamBottomDockLayout(width)
+	return rendered
+}
+
+func (m Model) streamBottomDockLayout(width int) (string, int) {
 	var dock []string
+	lineOffset := 0
+	appendBlock := func(s string) {
+		dock = append(dock, s)
+		lineOffset += strings.Count(s, "\n") + 1
+	}
 	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
-		dock = append(dock, m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
+		appendBlock(m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
 	}
 	if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 		sel := clampSlashIdx(m.slashIdx, len(matches))
@@ -1805,31 +1866,39 @@ func (m Model) renderStreamBottomDock(width int) string {
 				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
 			}
 		}
-		dock = append(dock, strings.Join(ac, "\n"))
+		appendBlock(strings.Join(ac, "\n"))
 	}
 	if m.uploadingFiles > 0 {
-		dock = append(dock, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
+		appendBlock(m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
 	}
+	attachStartLine := -1
 	if len(m.pendingAttachments) > 0 {
+		attachStartLine = lineOffset
 		baseURL := ""
 		if m.client != nil {
 			baseURL = m.client.BaseURL
 		}
-		var chips []string
-		for _, a := range m.pendingAttachments {
-			chips = append(chips, m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a)))
+		var rows []string
+		for i, a := range m.pendingAttachments {
+			chip := m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a))
+			removeBtn := m.theme.MetaText.Render("  ×")
+			hint := ""
+			if i == len(m.pendingAttachments)-1 && m.composer.Value() == "" {
+				hint = m.theme.MetaText.Render("  Backspace to remove")
+			}
+			rows = append(rows, "  "+chip+removeBtn+hint)
 		}
-		dock = append(dock, "  "+strings.Join(chips, "  "))
+		appendBlock(strings.Join(rows, "\n"))
 	}
 	if m.forkMode || strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "? ") {
-		dock = append(dock, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
+		appendBlock(m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
 	}
 	if mounted := strings.TrimSpace(m.project); mounted != "" {
-		dock = append(dock, m.theme.BadgeInfo.Render("  in "+mounted)+m.theme.MetaText.Render(" · /out for global"))
+		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render(" · /out for global"))
 	}
-	dock = append(dock, m.theme.Rule(maxInt(20, width-1)))
-	dock = append(dock, renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
-	return strings.Join(dock, "\n")
+	appendBlock(m.theme.Rule(maxInt(20, width-1)))
+	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
+	return strings.Join(dock, "\n"), attachStartLine
 }
 
 func (m *Model) refreshViewportContent() {
@@ -2739,7 +2808,7 @@ func clampSlashIdx(idx, n int) int {
 
 func isZeroArgSlashCmd(cmd string) bool {
 	switch cmd {
-	case "/usage", "/keys", "/inbox", "/projects", "/out", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/quit":
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
 		return true
 	}
 	return false

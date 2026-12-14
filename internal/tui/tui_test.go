@@ -15,6 +15,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
@@ -954,12 +955,13 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m = updated.(Model)
 
-	// 1. Composer uses steady static cursor and ghost cursor cell uses reverse video on clipped[0].
+	// 1. Composer uses steady static cursor and thin vertical beam caret with zero reverse-video block.
 	if m.composer.Cursor.Mode() != cursor.CursorStatic {
 		t.Fatalf("expected static composer cursor to prevent blink-out flicker, got %v", m.composer.Cursor.Mode())
 	}
-	if !ghostCursorStyle.GetReverse() {
-		t.Fatalf("expected ghost cursor cell style to enable Reverse video")
+	caret := renderGhostCaret(m.theme)
+	if !strings.Contains(caret, ghostCaretGlyph) {
+		t.Fatalf("expected thin beam caret glyph %q, got %q", ghostCaretGlyph, caret)
 	}
 
 	// 2. Single-character input schedules a Tier-1 suggest debounce cmd.
@@ -969,14 +971,14 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 		t.Fatalf("expected 1-char input 'f' to schedule Tier-1 suggest debounce cmd")
 	}
 
-	// 3. Rendered composer displays cursor cell on first rune of ghost text + muted remainder.
+	// 3. Rendered composer displays sleek thin beam caret directly before muted ghost text without obscuring clipped[0].
 	m.composer.SetValue("check ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "flux logs"
 	line := renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, 120)
-	wantTail := renderGhostCursorCell('f') + m.theme.MetaText.Render("lux logs")
+	wantTail := renderGhostCaret(m.theme) + m.theme.MetaText.Render("flux logs")
 	if !strings.Contains(line, wantTail) {
-		t.Fatalf("expected cursor cell on first rune 'f' + muted 'lux logs', got %q", line)
+		t.Fatalf("expected thin beam caret + full muted 'flux logs', got %q", line)
 	}
 
 	// 4. Shift+Tab accepts full ghost and immediately schedules follow-up chaining suggest cmd.
@@ -1023,8 +1025,87 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 	if len(multiLines) != 2 {
 		t.Fatalf("expected 2 rendered lines for multi-line composer with ghost, got %d: %q", len(multiLines), multiRendered)
 	}
-	if !strings.Contains(multiLines[1], renderGhostCursorCell('f')+m.theme.MetaText.Render("lux pods")) {
-		t.Fatalf("expected ghost cursor + muted suffix on active last line, got %q", multiLines[1])
+	if !strings.Contains(multiLines[1], renderGhostCaret(m.theme)+m.theme.MetaText.Render("flux pods")) {
+		t.Fatalf("expected thin beam caret + muted suffix on active last line, got %q", multiLines[1])
+	}
+}
+
+func TestPendingAttachmentsCleanRenderAndRemoval(t *testing.T) {
+	client := NewClient("http://127.0.0.1:0", "tok")
+	m := NewModel(client, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+
+	updated, _ = m.Update(filesUploadedMsg{
+		artifacts: []brain.Artifact{
+			{ID: "artifact://01M9V0N5NX3D6B3F0JH91HBJ0G", Filename: "screen-a.png", SizeBytes: 8090},
+			{ID: "artifact://01M9V0N5NX3D6B3F0JH91HBJ0H", Filename: "trace.log", SizeBytes: 2048},
+		},
+	})
+	m = updated.(Model)
+
+	view := m.View()
+	if strings.Contains(view, "📎") || strings.Contains(view, "artifact://") {
+		t.Fatalf("expected zero emoji and zero raw artifact:// ULID in pending attachment view, got:\n%s", view)
+	}
+	if !strings.Contains(view, "screen-a.png") || !strings.Contains(view, "trace.log") || !strings.Contains(view, "×") {
+		t.Fatalf("expected clean filename and × remove mark in view, got:\n%s", view)
+	}
+	if !strings.Contains(view, "Backspace to remove") {
+		t.Fatalf("expected Backspace to remove hint when composer is empty, got:\n%s", view)
+	}
+
+	// 1. Backspace on empty composer pops the last pending attachment.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m = updated.(Model)
+	if len(m.pendingAttachments) != 1 || m.pendingAttachments[0].Filename != "screen-a.png" {
+		t.Fatalf("expected Backspace on empty composer to pop trace.log, got %+v", m.pendingAttachments)
+	}
+	if m.notice != "removed trace.log" {
+		t.Fatalf("expected notice 'removed trace.log', got %q", m.notice)
+	}
+
+	// 2. Mouse click on pending attachment row removes that specific attachment.
+	m.pendingAttachments = append(m.pendingAttachments, brain.Artifact{
+		ID: "artifact://01M9V0N5NX3D6B3F0JH91HBJ0J", Filename: "second.txt", SizeBytes: 512,
+	})
+	m.resizeLayout()
+	topY := m.bodyTopY()
+	footerH := lipgloss.Height(m.renderPiFooter(m.width))
+	bodyH := maxInt(1, m.height-topY-footerH)
+	dockStr, attachStart := m.streamBottomDockLayout(m.width)
+	vpHeight := maxInt(3, bodyH-lipgloss.Height(dockStr))
+	firstAttachY := topY + vpHeight + attachStart
+
+	updated, _ = m.Update(tea.MouseMsg{
+		X:      10,
+		Y:      firstAttachY,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	m = updated.(Model)
+	if len(m.pendingAttachments) != 1 || m.pendingAttachments[0].Filename != "second.txt" {
+		t.Fatalf("expected mouse click on row 0 to remove screen-a.png, got %+v", m.pendingAttachments)
+	}
+
+	// 3. /detach clears all remaining pending attachments.
+	m.pendingAttachments = append(m.pendingAttachments, brain.Artifact{
+		ID: "artifact://01M9V0N5NX3D6B3F0JH91HBJ0K", Filename: "third.txt", SizeBytes: 128,
+	})
+	updated, _ = m.submitComposerText("/detach")
+	m = updated.(Model)
+	if len(m.pendingAttachments) != 0 {
+		t.Fatalf("expected /detach to clear all pending attachments, got %+v", m.pendingAttachments)
+	}
+
+	// 4. Esc on idle empty composer pops last pending attachment.
+	m.pendingAttachments = []brain.Artifact{
+		{ID: "artifact://01M9V0N5NX3D6B3F0JH91HBJ0M", Filename: "fourth.txt", SizeBytes: 64},
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if len(m.pendingAttachments) != 0 {
+		t.Fatalf("expected Esc on idle empty composer to pop pending attachment, got %+v", m.pendingAttachments)
 	}
 }
 

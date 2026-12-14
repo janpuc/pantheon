@@ -65,6 +65,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/compare", Hint: "<model-a> <model-b> <prompt> side-by-side A/B"},
 	{Cmd: "/spark", Hint: "<idea> capture a new Spark"},
 	{Cmd: "/attach", Hint: "<local-path> upload and attach a file"},
+	{Cmd: "/detach", Hint: "[name|index] remove pending attachments"},
 	{Cmd: "/download", Hint: "<artifact-id> [dest] download artifact to cwd"},
 	{Cmd: "/usage", Hint: "open multi-window subscription quotas overlay"},
 	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
@@ -210,7 +211,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 
 			if strings.TrimSpace(it.Text) != "" {
 				if it.Streaming {
-					parts = append(parts, LinkifyArtifacts(it.Text, baseURL)+"▍")
+					parts = append(parts, LinkifyArtifacts(it.Text, baseURL)+theme.BadgeInfo.Render(ghostCaretGlyph))
 				} else {
 					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, docW-4)), baseURL))
 				}

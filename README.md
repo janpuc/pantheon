@@ -33,12 +33,13 @@
 
 ## Architecture
 
-Pantheon separates foreground voice, compiled memory, and durable background execution into three organs guided by a 5-role Council. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
+Every piece of Pantheon plays one clear physical role inside your cluster. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
-- **The Mouth (Stream and Actions):** Low-latency streaming chat backed by an isolated script sandbox for tool orchestration, parallel sub-queries, cross-project recall, and safe web access.
-- **The Brain (Compiled Memory):** SQLite (default) or PostgreSQL + `pgvector` storing append-only events, typed memories, hybrid lexical and semantic recall, multi-repo project manifests with transactional split, background auto-compaction, and cache-stable project context under 12,000 tokens.
-- **The Hands (Durable Workflows and Workers):** Restate journals every workflow and Human Gate across restarts. Isolated non-root Kubernetes workers sync repo instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`), run multi-language checks (`go`, `npm`, `pytest`, `cargo`, `make`, static web), enforce a 3-strike loop breaker, and open verified GitHub Pull Requests after a pre-PR secret scan.
-- **The Council (5 Work Roles and Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with local micro-models narrowed to lightweight tasks like titles, `deep` for `/deep` and strike-2 escalation, and `review` opt-in cross-family blocker audits). Every role carries automatic reasoning effort and feeds your personal Scoreboard.
+- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every workflow step in Restate, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
+- **The Mouth (`Stream`, `Inbox`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks (`?`), inline completions, and RFC 8291 Web Push alerts only when a decision waits on you.
+- **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and ships clean pull requests after a deterministic secret scan.
+
+Live loop: `Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job Workers) -> Inbox (Human Gate & Ship PR)`.
 
 ```mermaid
 flowchart TB
@@ -162,7 +163,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.13.0 \
+  --version 1.13.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
