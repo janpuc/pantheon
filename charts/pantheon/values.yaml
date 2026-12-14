@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v0.10.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.0.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -87,6 +87,8 @@ subscriptionRunner:
 
 notifications:
   publicUrl: ""
+  webPush:
+    subject: ""
   pushover:
     enabled: false
     tokenSecretRef:
@@ -95,6 +97,11 @@ notifications:
     userSecretRef:
       name: ""
       key: user
+
+git:
+  tokenSecretRef:
+    name: ""
+    key: token
 
 quotaProbes:
   refreshMinutes: 5

@@ -21,6 +21,7 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/mcpserver"
+	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
@@ -171,6 +172,8 @@ type Server struct {
 	Broker      *Broker
 	Metrics     *Metrics
 	Usage       *usage.Manager
+	WebPush     *notify.WebPushNotifier
+	PublicURL   string
 	WebFS          fs.FS
 	InternalMCP    string
 	InternalMCPTok string
@@ -261,12 +264,20 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 	api.HandleFunc("POST /api/v1/projects/{id}/stage", s.handleTransitionStage)
 	api.HandleFunc("POST /api/v1/projects/{id}/compile", s.handleCompileProject)
+	api.HandleFunc("PUT /api/v1/projects/{id}/repos", s.handleUpdateProjectRepos)
+	api.HandleFunc("POST /api/v1/projects/{id}/split", s.handleSplitProject)
 
 	api.HandleFunc("POST /api/v1/sparks", s.handleCreateSpark)
 
 	api.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	api.HandleFunc("POST /api/v1/inbox/{id}/decide", s.handleDecideInbox)
 	api.HandleFunc("POST /api/v1/inbox/{id}/audit", s.handleAuditInbox)
+	api.HandleFunc("POST /api/v1/inbox/{id}/ship", s.handleShipInbox)
+
+	api.HandleFunc("GET /api/v1/push/vapid-public-key", s.handleGetVAPIDPublicKey)
+	api.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
+	api.HandleFunc("DELETE /api/v1/push/subscribe", s.handlePushUnsubscribe)
+	api.HandleFunc("POST /api/v1/push/test", s.handlePushTest)
 
 	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
 	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
@@ -305,6 +316,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/v1/brain/recall", s.handleRecallClaims)
 	api.HandleFunc("POST /api/v1/brain/claims/{id}/status", s.handleUpdateClaimStatus)
 	api.HandleFunc("POST /api/v1/brain/reflect", s.handleReflectBrain)
+	api.HandleFunc("POST /api/v1/brain/compact", s.handleBrainCompact)
 	api.HandleFunc("POST /api/v1/momentum/decay-check", s.handleDecayCheck)
 
 	api.HandleFunc("POST /api/v1/acp", s.handleACPHTTP)
@@ -570,11 +582,36 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDecideInbox(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Choice string `json:"choice"`
-		Notes  string `json:"notes"`
+		Choice     string `json:"choice"`
+		Notes      string `json:"notes"`
+		ShipPR     bool   `json:"ship_pr"`
+		RepoURL    string `json:"repo_url"`
+		BaseBranch string `json:"base_branch"`
+		BranchName string `json:"branch_name"`
+		Draft      bool   `json:"draft"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.ShipPR && strings.EqualFold(req.Choice, "approve") {
+		shipRes, task, err := s.Workflows.ShipInboxCard(r.Context(), id, workflow.ShipCardOptions{
+			RepoURL:    req.RepoURL,
+			BaseBranch: req.BaseBranch,
+			BranchName: req.BranchName,
+			Draft:      req.Draft,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "ship": shipRes, "task": task})
+			return
+		}
+		if shipRes.DryRun {
+			task, _ = s.Workflows.ResolveHumanGate(r.Context(), id, req.Choice, req.Notes)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"task": task,
+			"ship": shipRes,
+		})
 		return
 	}
 	task, err := s.Workflows.ResolveHumanGate(r.Context(), id, req.Choice, req.Notes)
@@ -811,6 +848,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 
 	res, err := adapter.RunTurn(ctx, engine.TurnRequest{
 		Model:          model,
+		Effort:         dec.Effort,
 		CompiledPacket: packet,
 		History:        history,
 		UserPrompt:     effectivePrompt,

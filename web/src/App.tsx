@@ -176,6 +176,8 @@ export default function App() {
   const [inspectedSteers, setInspectedSteers] = useState<RunSteer[]>([]);
   const [liveActiveSteps, setLiveActiveSteps] = useState<Record<string, RunStep>>({});
   const [auditingId, setAuditingId] = useState("");
+  const [shippingId, setShippingId] = useState("");
+  const [shipBanner, setShipBanner] = useState<Record<string, string>>({});
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
@@ -686,6 +688,26 @@ export default function App() {
       await refreshAll();
     } finally {
       setAuditingId("");
+    }
+  };
+
+  const handleShipCard = async (taskId: string) => {
+    setShippingId(taskId);
+    try {
+      const res = await apiFetch<{ ship?: { pr_url?: string; pr_number?: number; dry_run?: boolean; message?: string } }>(
+        `/api/v1/inbox/${encodeURIComponent(taskId)}/ship`,
+        { method: "POST", body: JSON.stringify({}) }
+      );
+      if (res.ship?.pr_url) {
+        setShipBanner((prev) => ({ ...prev, [taskId]: `Opened PR #${res.ship?.pr_number}: ${res.ship?.pr_url}` }));
+      } else if (res.ship?.message) {
+        setShipBanner((prev) => ({ ...prev, [taskId]: res.ship?.message || "Secret scan passed." }));
+      }
+      await refreshAll();
+    } catch (err) {
+      setShipBanner((prev) => ({ ...prev, [taskId]: String(err) }));
+    } finally {
+      setShippingId("");
     }
   };
 
@@ -1251,6 +1273,27 @@ export default function App() {
                       </div>
                     )}
 
+                    {item.card?.pr_url && (
+                      <div className="border border-[#0891b2]/40 dark:border-[#22d3ee]/40 bg-[var(--cr-accent-dim)] px-3 py-2 text-xs flex items-center justify-between gap-2">
+                        <span className="font-mono text-[#0891b2] dark:text-[#22d3ee]">
+                          Shipped PR #{item.card.pr_number} ({item.card.ship_branch})
+                        </span>
+                        <a
+                          href={item.card.pr_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-mono underline text-[#0891b2] dark:text-[#22d3ee]"
+                        >
+                          Open PR
+                        </a>
+                      </div>
+                    )}
+                    {shipBanner[item.id] && !item.card?.pr_url && (
+                      <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-xs font-mono text-[var(--cr-muted)]">
+                        {shipBanner[item.id]}
+                      </div>
+                    )}
+
                     {item.card?.options && item.card.options.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {item.card.options.map((opt) => (
@@ -1278,6 +1321,17 @@ export default function App() {
                           <ShieldCheck className="w-3.5 h-3.5" />
                           {auditingId === item.id ? "Auditing" : item.card.audit ? "Re-run Audit" : "Run Audit"}
                         </button>
+                        {item.card.artifact_id && !item.card.pr_url && (
+                          <button
+                            disabled={shippingId === item.id}
+                            onClick={() => void handleShipCard(item.id)}
+                            title="Run pre-PR secret scan and open a GitHub Pull Request"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition cursor-pointer disabled:opacity-50"
+                          >
+                            <GitBranch className="w-3.5 h-3.5" />
+                            {shippingId === item.id ? "Shipping" : "Ship PR"}
+                          </button>
+                        )}
                         {item.card.run_id && (
                           <button
                             onClick={() => {

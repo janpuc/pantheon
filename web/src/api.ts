@@ -108,6 +108,10 @@ export interface InboxCard {
   model?: string;
   route_reason?: string;
   audit?: AuditReport;
+  pr_url?: string;
+  pr_number?: number;
+  ship_branch?: string;
+  commit_sha?: string;
   sensors?: SensorVerdict[];
   options?: CardOption[];
   chosen_option?: string;
@@ -132,15 +136,30 @@ export interface ProjectResume {
   updated_at?: string;
 }
 
+export interface ProjectRepo {
+  name: string;
+  url: string;
+  default_branch?: string;
+  role?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   stage: "spark" | "shaping" | "building" | "shipping" | "maintaining" | "parked" | "archived";
   repo_url?: string;
   default_branch: string;
+  manifest?: { repos?: ProjectRepo[] };
   resume?: ProjectResume;
   wake_condition?: string;
   last_touched_at: string;
+}
+
+export interface VAPIDInfo {
+  enabled: boolean;
+  public_key: string;
+  subject?: string;
+  subscriptions: number;
 }
 
 export interface RunItem {

@@ -56,6 +56,7 @@ type Engine struct {
 	Brain *brain.Engine
 	MCP   MCPClient
 	LLM   LLMCaller
+	Web   *WebClient
 }
 
 // NewEngine creates a Code Mode execution engine.
@@ -64,6 +65,7 @@ func NewEngine(b *brain.Engine, mcpClient MCPClient, llm LLMCaller) *Engine {
 		Brain: b,
 		MCP:   mcpClient,
 		LLM:   llm,
+		Web:   NewWebClient(""),
 	}
 }
 
@@ -131,11 +133,18 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("};\n")
 	b.WriteString("declare const pantheon: {\n")
 	b.WriteString("  readState(project?: string): any;\n")
+	b.WriteString("  listProjects(): Array<{ id: string; name: string; stage: string; repo_url?: string; repos?: any[]; resume?: any }>;\n")
+	b.WriteString("  readProjectResume(projectId: string): { current_state: string; last_verified_artifact?: string; next_suggested_action: string } | null;\n")
+	b.WriteString("  recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
 	b.WriteString("  proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };\n")
 	b.WriteString("  emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };\n")
 	b.WriteString("  listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;\n")
 	b.WriteString("  readArtifact(id: string): { id: string; filename: string; content_type: string; size_bytes: number; text?: string; base64?: string; download_url: string };\n")
 	b.WriteString("  saveArtifact(filename: string, content: string | { base64: string }, contentType?: string, projectId?: string): { id: string; filename: string; content_type: string; size_bytes: number; download_url: string };\n")
+	b.WriteString("};\n")
+	b.WriteString("declare const web: {\n")
+	b.WriteString("  fetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };\n")
+	b.WriteString("  search(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;\n")
 	b.WriteString("};\n\n")
 
 	if len(matches) > 0 {
@@ -772,6 +781,121 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().NewString(string(b)), nil
 	})
 
+	// Host bridge: pantheon.listProjects()
+	jsCtx.SetFunc("__pantheon_list_projects", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().NewString(`[]`), nil
+		}
+		projects, err := e.Brain.Store.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if projects == nil {
+			projects = []brain.Project{}
+		}
+		b, _ := json.Marshal(projects)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.readProjectResume(projectId)
+	jsCtx.SetFunc("__pantheon_read_project_resume", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		pid := req.ProjectID
+		if len(this.Args()) >= 1 && !this.Args()[0].IsUndefined() && strings.TrimSpace(this.Args()[0].String()) != "" {
+			pid = strings.TrimSpace(this.Args()[0].String())
+		}
+		if pid == "" {
+			return this.Context().NewString(`null`), nil
+		}
+		p, err := e.Brain.Store.GetProject(ctx, pid)
+		if err != nil || p == nil || p.Resume == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		b, _ := json.Marshal(p.Resume)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.recallAcrossProjects(query, limit)
+	jsCtx.SetFunc("__pantheon_recall_across_projects", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil {
+			return this.Context().NewString(`[]`), nil
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("pantheon.recallAcrossProjects requires (query, limit?)")
+		}
+		query := strings.TrimSpace(args[0].String())
+		limit := 10
+		if len(args) >= 2 && !args[1].IsUndefined() {
+			if n := int(args[1].Int32()); n > 0 && n <= 50 {
+				limit = n
+			}
+		}
+		claims, err := e.Brain.Recall(ctx, "", query, limit)
+		if err != nil {
+			return nil, err
+		}
+		if claims == nil {
+			claims = []brain.Claim{}
+		}
+		b, _ := json.Marshal(claims)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: web.fetch(url, maxChars)
+	jsCtx.SetFunc("__pantheon_web_fetch", func(this *qjs.This) (*qjs.Value, error) {
+		wc := e.Web
+		if wc == nil {
+			wc = NewWebClient("")
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("web.fetch requires (url, maxChars?)")
+		}
+		maxChars := 12000
+		if len(args) >= 2 && !args[1].IsUndefined() {
+			if n := int(args[1].Int32()); n > 0 {
+				maxChars = n
+			}
+		}
+		res, err := wc.Fetch(ctx, args[0].String(), maxChars)
+		if err != nil {
+			return nil, err
+		}
+		res.Text = router.RedactSecrets(res.Text)
+		b, _ := json.Marshal(res)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: web.search(query, limit)
+	jsCtx.SetFunc("__pantheon_web_search", func(this *qjs.This) (*qjs.Value, error) {
+		wc := e.Web
+		if wc == nil {
+			wc = NewWebClient("")
+		}
+		args := this.Args()
+		if len(args) < 1 {
+			return nil, fmt.Errorf("web.search requires (query, limit?)")
+		}
+		limit := 5
+		if len(args) >= 2 && !args[1].IsUndefined() {
+			if n := int(args[1].Int32()); n > 0 {
+				limit = n
+			}
+		}
+		hits, err := wc.Search(ctx, args[0].String(), limit)
+		if err != nil {
+			return nil, err
+		}
+		if hits == nil {
+			hits = []WebSearchHit{}
+		}
+		b, _ := json.Marshal(hits)
+		return this.Context().NewString(string(b)), nil
+	})
+
 	// Build JS global ergonomics: console, mcp proxy, llm, artifacts, pantheon, and approved recipes.
 	var recipeSetup strings.Builder
 	if e.Brain != nil {
@@ -826,6 +950,9 @@ globalThis.artifacts = {
 };
 globalThis.pantheon = {
   readState: function(project) { return __pantheon_read_state(project || ""); },
+  listProjects: function() { return JSON.parse(__pantheon_list_projects()); },
+  readProjectResume: function(projectId) { return JSON.parse(__pantheon_read_project_resume(projectId || "")); },
+  recallAcrossProjects: function(query, limit) { return JSON.parse(__pantheon_recall_across_projects(String(query || ""), limit || 10)); },
   proposeClaim: function(claim) { return __pantheon_propose_claim(claim); },
   emitCard: function(card) { return __pantheon_emit_card(card); },
   listArtifacts: function(projectId) { return JSON.parse(__pantheon_list_artifacts(projectId || "")); },
@@ -833,6 +960,10 @@ globalThis.pantheon = {
   saveArtifact: function(filename, content, contentType, projectId) {
     return JSON.parse(__pantheon_save_artifact(String(filename), content, contentType || "", projectId || ""));
   }
+};
+globalThis.web = {
+  fetch: function(url, maxChars) { return JSON.parse(__pantheon_web_fetch(String(url), maxChars || 12000)); },
+  search: function(query, limit) { return JSON.parse(__pantheon_web_search(String(query), limit || 5)); }
 };
 globalThis.recipes = {};
 %s

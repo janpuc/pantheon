@@ -307,6 +307,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.ensureV09Schema(ctx); err != nil {
 		return err
 	}
+	if err := s.ensureV10Schema(ctx); err != nil {
+		return err
+	}
 
 	if s.driver == DriverPostgres {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)

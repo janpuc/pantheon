@@ -16,6 +16,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
@@ -176,6 +177,13 @@ func main() {
 
 	pushover := notify.NewPushover(os.Getenv("PANTHEON_PUSHOVER_TOKEN"), os.Getenv("PANTHEON_PUSHOVER_USER"))
 	publicURL := strings.TrimSpace(os.Getenv("PANTHEON_PUBLIC_URL"))
+	vapidKeys := loadOrInitVAPIDKeys(ctx, store, publicURL, logger)
+	var webPush *notify.WebPushNotifier
+	if vapidKeys.PublicKey != "" && vapidKeys.PrivateKey != "" {
+		webPush = notify.NewWebPushNotifier(vapidKeys, protocol.StorePushAdapter{Store: store})
+	}
+	notifier := notify.NewMultiNotifier(pushover, webPush)
+	shipper := gitship.NewShipper(os.Getenv("PANTHEON_GITHUB_TOKEN"))
 
 	broker := protocol.NewBroker()
 	wfManager := workflow.NewManager(workflow.Manager{
@@ -190,7 +198,8 @@ func main() {
 		Namespace:      workerNS,
 		WorkerImage:    workerImage,
 		Publish:        broker.Publish,
-		Notifier:       pushover,
+		Notifier:       notifier,
+		Shipper:        shipper,
 		PublicURL:      publicURL,
 		Logger:         logger,
 	})
@@ -217,7 +226,7 @@ func main() {
 	metrics := protocol.NewMetrics(prometheus.DefaultRegisterer)
 	usageMgr := usage.NewManager(usage.Config{
 		Store:          store,
-		Notifier:       pushover,
+		Notifier:       notifier,
 		PublicURL:      publicURL,
 		Metrics:        metrics,
 		Logger:         logger,
@@ -237,6 +246,8 @@ func main() {
 		Broker:         broker,
 		Metrics:        metrics,
 		Usage:          usageMgr,
+		WebPush:        webPush,
+		PublicURL:      publicURL,
 		WebFS:          webAssets,
 		InternalMCP:    envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
 		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
@@ -316,6 +327,27 @@ func main() {
 		}
 	}()
 
+	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				res, err := brainEngine.AutoCompact(cctx, brain.DefaultAutoCompactThreshold)
+				cancel()
+				if err != nil {
+					logger.Warn("background brain auto-compact failed", "err", err)
+				} else if res != nil && len(res.ScopesCompacted) > 0 {
+					logger.Info("background brain auto-compacted", "scopes", res.ScopesCompacted, "events", res.EventsCompiled)
+				}
+			}
+		}
+	}()
+
 	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
 	go func() {
 		ticker := time.NewTicker(6 * time.Hour)
@@ -362,6 +394,36 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pantheond error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func loadOrInitVAPIDKeys(ctx context.Context, store *brain.Store, publicURL string, logger *slog.Logger) notify.VAPIDKeys {
+	subject := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_SUBJECT"))
+	if subject == "" {
+		if strings.HasPrefix(publicURL, "https://") {
+			subject = publicURL
+		} else {
+			subject = "mailto:pantheon@localhost"
+		}
+	}
+	if pub := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_PUBLIC_KEY")); pub != "" {
+		if priv := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_PRIVATE_KEY")); priv != "" {
+			return notify.VAPIDKeys{PublicKey: pub, PrivateKey: priv, Subject: subject}
+		}
+	}
+	pub, _ := store.GetMeta(ctx, "vapid_public_key")
+	priv, _ := store.GetMeta(ctx, "vapid_private_key")
+	if pub != "" && priv != "" {
+		return notify.VAPIDKeys{PublicKey: pub, PrivateKey: priv, Subject: subject}
+	}
+	keys, err := notify.GenerateVAPIDKeys(subject)
+	if err != nil {
+		logger.Warn("failed to generate VAPID keys", "err", err)
+		return notify.VAPIDKeys{}
+	}
+	_ = store.SetMeta(ctx, "vapid_public_key", keys.PublicKey)
+	_ = store.SetMeta(ctx, "vapid_private_key", keys.PrivateKey)
+	logger.Info("generated persistent VAPID keypair for native Web Push")
+	return keys
 }
 
 func envOr(key, fallback string) string {

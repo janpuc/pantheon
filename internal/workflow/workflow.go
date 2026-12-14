@@ -17,6 +17,8 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/gitship"
+	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -100,6 +102,7 @@ type Manager struct {
 	WorkerImage    string
 	Publish        EventPublisher
 	Notifier       notify.Notifier
+	Shipper        *gitship.Shipper
 	PublicURL      string
 	Logger         *slog.Logger
 
@@ -583,13 +586,20 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	var handle runtime.SandboxHandle
 	_ = json.Unmarshal(handleBytes, &handle)
 
-	// Optional Git workspace mode: clone repo and gather code-intel outline.
+	// Optional Git workspace mode: clone repo, sync AGENTS.md/SKILL.md, and gather code-intel outline.
 	var repoOutline string
 	if in.RepoURL == "" {
-		if proj, perr := m.Brain.Store.GetProject(ctx, in.ProjectID); perr == nil && proj.RepoURL != "" {
-			in.RepoURL = proj.RepoURL
-			if in.Branch == "" {
-				in.Branch = proj.DefaultBranch
+		if proj, perr := m.Brain.Store.GetProject(ctx, in.ProjectID); perr == nil && proj != nil {
+			if proj.RepoURL != "" {
+				in.RepoURL = proj.RepoURL
+				if in.Branch == "" {
+					in.Branch = proj.DefaultBranch
+				}
+			} else if len(proj.Manifest.Repos) > 0 {
+				in.RepoURL = proj.Manifest.Repos[0].URL
+				if in.Branch == "" {
+					in.Branch = proj.Manifest.Repos[0].DefaultBranch
+				}
 			}
 		}
 	}
@@ -607,8 +617,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
 			}
 			outRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second})
-			m.finishVisibleStep(sctx, st, true, "Cloned repo and extracted code-intel outline", nil, outRes.Stdout, outRes.Stderr, 0)
-			return []byte(outRes.Stdout), nil
+			synced := harness.ExtractWorkspaceInstructions(sctx, m.Runtime, handle)
+			combined := strings.TrimSpace(outRes.Stdout)
+			if synced != "" {
+				combined = strings.TrimSpace(combined + "\n\nRepository instructions (AGENTS.md / SKILL.md auto-synced):\n" + synced)
+			}
+			m.finishVisibleStep(sctx, st, true, "Cloned repo, synced workspace rules, and extracted outline", nil, outRes.Stdout, outRes.Stderr, 0)
+			return []byte(combined), nil
 		})
 		repoOutline = string(outlineBytes)
 	}
@@ -642,11 +657,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	}
 
 	sensors := in.Sensors
-	if len(sensors) == 0 {
-		sensors = []brain.SensorSpec{
-			{Name: "go-test", Command: []string{"go", "test", "-v", "./..."}, Workdir: handle.WorkDir, Timeout: 120},
-		}
-	}
+	autoSensors := len(sensors) == 0
 
 	maxIter := in.Budget.MaxSteps
 	if maxIter <= 0 || maxIter > 4 {
@@ -766,13 +777,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
 			sensors = lastBundle.Sensors
+			autoSensors = false
 		}
 
 		// Step 3.N: Materialize files inside sandbox and execute deterministic verification sensors.
 		verifySeq := nextSeq()
 		sensorBytes, serr := runStep(fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) ([]byte, error) {
 			files := mapKeys(lastBundle.Files)
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", iterRole, iterModel, iterReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(sensors)))
+			activeSensors := sensors
+			if autoSensors || len(activeSensors) == 0 {
+				activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
+			}
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", iterRole, iterModel, iterReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors)))
 			writeFiles := func(h runtime.SandboxHandle) error {
 				for relPath, content := range lastBundle.Files {
 					clean := filepath.Clean(relPath)
@@ -813,7 +829,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				m.progressVisibleStep(sctx, st, "Running go mod tidy and verification sensors", files, "", "")
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
 			}
-			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, sensors)
+			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, activeSensors)
 			var dStat, dPatch string
 			if in.RepoURL != "" {
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' add -N . 2>/dev/null || true"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
@@ -1137,7 +1153,7 @@ Important sandbox constraints:
 		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}
 
-	comp, err := m.completeForWorkflow(ctx, in.Model, sysPrompt, userPrompt)
+	comp, err := m.completeForWorkflow(ctx, in.Model, in.Role, sysPrompt, userPrompt)
 	if err != nil {
 		return nil, err
 	}
@@ -1181,7 +1197,7 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 
 	spikeSummary := fmt.Sprintf("Spark captured: %s", in.Idea)
 	if m.LLM != nil || m.Engines != nil {
-		comp, err := m.completeForWorkflow(ctx, dec.Model,
+		comp, err := m.completeForWorkflow(ctx, dec.Model, string(router.RoleFast),
 			"Write a crisp 4-bullet technical spike (scope, existing OSS check, MVP architecture, verification sensor) in plain prose without em dashes or semicolons.",
 			fmt.Sprintf("Project: %s\nIdea: %s", title, in.Idea),
 		)

@@ -91,6 +91,9 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 			args = append(args, "--model", bareModel)
 		}
 	}
+	if eff := strings.ToLower(strings.TrimSpace(req.Effort)); eff == "low" || eff == "medium" || eff == "high" {
+		args = append(args, "--config", fmt.Sprintf("model_reasoning_effort=%q", eff))
+	}
 	args = append(args, c.Args...)
 	args = append(args, promptText)
 

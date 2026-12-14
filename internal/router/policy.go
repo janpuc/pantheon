@@ -60,10 +60,24 @@ type PolicyView struct {
 	Description  string   `json:"description"`
 }
 
-// RouteDecision captures the chosen model, tank, and human-readable routing reason.
+// EffortForRole returns the role-bound reasoning effort level:
+// fast -> low, chat/code -> medium, deep/review -> high.
+func EffortForRole(r Role) string {
+	switch NormalizeRole(r) {
+	case RoleFast:
+		return "low"
+	case RoleDeep, RoleReview:
+		return "high"
+	default:
+		return "medium"
+	}
+}
+
+// RouteDecision captures the chosen model, tank, effort hint, and human-readable routing reason.
 type RouteDecision struct {
 	Role         Role        `json:"role"`
 	Model        string      `json:"model"`
+	Effort       string      `json:"effort,omitempty"`
 	Tank         *brain.Tank `json:"tank,omitempty"`
 	Reason       string      `json:"reason"`
 	QuotaWarning string      `json:"quota_warning,omitempty"`
@@ -293,6 +307,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		dec := RouteDecision{
 			Role:   normRole,
 			Model:  m,
+			Effort: EffortForRole(normRole),
 			Tank:   tank,
 			Reason: "explicit",
 		}
@@ -325,6 +340,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		dec := RouteDecision{
 			Role:   RoleChat,
 			Model:  pinned,
+			Effort: EffortForRole(RoleChat),
 			Tank:   tank,
 			Reason: "pinned",
 		}
@@ -352,7 +368,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		r.mu.RUnlock()
 		if ok && tw.Model != "" && !tw.ExpiresAt.IsZero() && tw.ExpiresAt.After(nowUTC()) {
 			if t, err := r.SelectTank(ctx, tw.Model); err == nil && t.RemainingPct > 10 {
-				return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Tank: t, Reason: "trial override"}
+				return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: EffortForRole(RoleCode), Tank: t, Reason: "trial override"}
 			}
 		}
 	}
@@ -403,7 +419,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 			} else if m != primary {
 				reason = "policy fallback"
 			}
-			return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Tank: t, Reason: reason}
+			return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: EffortForRole(RoleCode), Tank: t, Reason: reason}
 		}
 	}
 
@@ -436,7 +452,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		} else if m != pol.PrimaryModel {
 			reason = "policy fallback"
 		}
-		return RouteDecision{Role: normRole, Model: t.LogicalModel, Tank: t, Reason: reason}
+		return RouteDecision{Role: normRole, Model: t.LogicalModel, Effort: EffortForRole(normRole), Tank: t, Reason: reason}
 	}
 
 	// Final fallback: any enabled tank with remaining headroom (still respecting avoidFam if possible).
@@ -448,14 +464,33 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 			continue
 		}
 		cp := t
-		return RouteDecision{Role: normRole, Model: cp.LogicalModel, Tank: &cp, Reason: "fallback available"}
+		return RouteDecision{Role: normRole, Model: cp.LogicalModel, Effort: EffortForRole(normRole), Tank: &cp, Reason: "fallback available"}
 	}
 
 	fallbackModel := pol.PrimaryModel
 	if fallbackModel == "" {
 		fallbackModel = r.ForegroundModel()
 	}
-	return RouteDecision{Role: normRole, Model: fallbackModel, Reason: "default fallback"}
+	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: EffortForRole(normRole), Reason: "default fallback"}
+}
+
+// ResolveMicroTask narrows local/qwen3-1.7b strictly to tiny micro-tasks (slugify, title,
+// intent classification) or offline fallback, keeping RoleFast cloud-flash-first for reasoning.
+func (r *Router) ResolveMicroTask(ctx context.Context) RouteDecision {
+	if r.store != nil {
+		if t := r.findBestTankAnyHeadroom(ctx, "local/qwen3-1.7b"); t != nil {
+			return RouteDecision{
+				Role:   RoleFast,
+				Model:  t.LogicalModel,
+				Effort: "low",
+				Tank:   t,
+				Reason: "micro-task local",
+			}
+		}
+	}
+	dec := r.ResolveRole(ctx, RoleFast, "", "", "")
+	dec.Effort = "low"
+	return dec
 }
 
 func (r *Router) findBestTankAnyHeadroom(ctx context.Context, logicalModel string) *brain.Tank {

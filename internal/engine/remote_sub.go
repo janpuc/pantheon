@@ -38,6 +38,7 @@ type RemoteSubRequest struct {
 	Command        string   `json:"command,omitempty"`
 	Args           []string `json:"args,omitempty"`
 	Model          string   `json:"model"`
+	Effort         string   `json:"effort,omitempty"` // low | medium | high
 	CompiledPacket string   `json:"compiled_packet,omitempty"`
 	UserPrompt     string   `json:"user_prompt"`
 	MCPServerURL   string   `json:"mcp_server_url"`
@@ -88,6 +89,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		Command:        r.Command,
 		Args:           r.Args,
 		Model:          req.Model,
+		Effort:         req.Effort,
 		CompiledPacket: req.CompiledPacket,
 		UserPrompt:     req.UserPrompt,
 		MCPServerURL:   req.MCPServerURL,

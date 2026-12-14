@@ -44,13 +44,22 @@ type SensorSpec struct {
 	Timeout int      `json:"timeout_sec,omitempty"`
 }
 
-// ProjectManifest holds declarative verification sensors and defaults for a project.
+// ProjectRepo describes one Git repository linked to a multi-repo project.
+type ProjectRepo struct {
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	Role          string `json:"role,omitempty"` // primary, service, infra, docs
+}
+
+// ProjectManifest holds declarative verification sensors, multi-repo links, and defaults for a project.
 type ProjectManifest struct {
-	Sensors       []SensorSpec `json:"sensors,omitempty"`
-	AllowedMCP    []string     `json:"allowed_mcp,omitempty"`
-	DefaultEngine string       `json:"default_engine,omitempty"`
-	DefaultModel  string       `json:"default_model,omitempty"`
-	WorkerImage   string       `json:"worker_image,omitempty"`
+	Repos         []ProjectRepo `json:"repos,omitempty"`
+	Sensors       []SensorSpec  `json:"sensors,omitempty"`
+	AllowedMCP    []string      `json:"allowed_mcp,omitempty"`
+	DefaultEngine string        `json:"default_engine,omitempty"`
+	DefaultModel  string        `json:"default_model,omitempty"`
+	WorkerImage   string        `json:"worker_image,omitempty"`
 }
 
 // ProjectResume captures the 3-bullet "Where we left off" header for fast project re-entry.
@@ -141,6 +150,10 @@ type InboxCard struct {
 	Model         string          `json:"model,omitempty"`
 	RouteReason   string          `json:"route_reason,omitempty"`
 	Audit         *AuditReport    `json:"audit,omitempty"`
+	PRURL         string          `json:"pr_url,omitempty"`
+	PRNumber      int             `json:"pr_number,omitempty"`
+	ShipBranch    string          `json:"ship_branch,omitempty"`
+	CommitSHA     string          `json:"commit_sha,omitempty"`
 	Sensors       []SensorVerdict `json:"sensors,omitempty"`
 	Options       []CardOption    `json:"options,omitempty"`
 	ChosenOption  string          `json:"chosen_option,omitempty"`

@@ -99,6 +99,7 @@ func main() {
 
 		turnReq := engine.TurnRequest{
 			Model:          req.Model,
+			Effort:         req.Effort,
 			CompiledPacket: req.CompiledPacket,
 			UserPrompt:     req.UserPrompt,
 			MCPServerURL:   req.MCPServerURL,

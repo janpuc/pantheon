@@ -1,6 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { Award, SlidersHorizontal, X } from "lucide-react";
-import { apiFetch, ModelPolicyView, Project, ScoreboardResponse } from "./api";
+import { Award, Bell, SlidersHorizontal, X } from "lucide-react";
+import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, VAPIDInfo } from "./api";
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const buf = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buf);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 interface PolicyDrawerProps {
   open: boolean;
@@ -16,17 +28,88 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
   const [scopeProject, setScopeProject] = useState(initialProject || "");
   const [policies, setPolicies] = useState<ModelPolicyView[]>([]);
   const [scoreboard, setScoreboard] = useState<ScoreboardResponse | null>(null);
+  const [vapid, setVapid] = useState<VAPIDInfo | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
   const [notice, setNotice] = useState("");
 
   async function load() {
     const q = scopeProject ? `?project_id=${encodeURIComponent(scopeProject)}` : "";
-    const [polRes, sbRes] = await Promise.all([
+    const [polRes, sbRes, vapidRes] = await Promise.all([
       apiFetch<{ policies: ModelPolicyView[] }>(`/api/v1/policy${q}`),
       apiFetch<ScoreboardResponse>("/api/v1/scoreboard"),
+      apiFetch<VAPIDInfo>("/api/v1/push/vapid-public-key").catch(() => null),
     ]);
     setPolicies(polRes.policies || []);
     setScoreboard(sbRes);
+    setVapid(vapidRes);
+    if ("serviceWorker" in navigator && "PushManager" in window) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        setPushSubscribed(!!sub);
+      } catch {
+        setPushSubscribed(false);
+      }
+    }
+  }
+
+  async function handleTogglePush() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setNotice("Web Push requires HTTPS and Add to Home Screen on iOS.");
+      return;
+    }
+    setPushBusy(true);
+    setNotice("");
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        await apiFetch(`/api/v1/push/subscribe?endpoint=${encodeURIComponent(existing.endpoint)}`, { method: "DELETE" });
+        await existing.unsubscribe();
+        setPushSubscribed(false);
+        setNotice("Disabled native Web Push on this device.");
+      } else {
+        if (!vapid?.public_key) {
+          setNotice("VAPID key is not ready on the server.");
+          return;
+        }
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") {
+          setNotice("Notification permission was not granted.");
+          return;
+        }
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapid.public_key),
+        });
+        await apiFetch("/api/v1/push/subscribe", {
+          method: "POST",
+          body: JSON.stringify(sub.toJSON()),
+        });
+        setPushSubscribed(true);
+        setNotice("Enabled native Web Push for this device.");
+      }
+      await load();
+    } catch (err) {
+      setNotice(`Web Push error: ${String(err)}`);
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleTestPush() {
+    setPushBusy(true);
+    setNotice("");
+    try {
+      await apiFetch("/api/v1/push/test", { method: "POST", body: JSON.stringify({}) });
+      setNotice("Sent test Web Push notification.");
+    } catch (err) {
+      setNotice(`Test push failed: ${String(err)}`);
+    } finally {
+      setPushBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -190,6 +273,45 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
                   </div>
                 ))}
               </div>
+
+              {vapid && (
+                <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <Bell className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                      <span>Native Web Push (iOS PWA &amp; Desktop)</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-[var(--cr-muted)]">
+                      {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--cr-muted)]">
+                    Direct VAPID alerts for Human Gates and finished worker builds without third-party relays.
+                  </p>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      disabled={pushBusy}
+                      onClick={() => void handleTogglePush()}
+                      className={`px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                        pushSubscribed
+                          ? "border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)]"
+                          : "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
+                      }`}
+                    >
+                      {pushSubscribed ? "Disable Push" : "Enable Push"}
+                    </button>
+                    {vapid.subscriptions > 0 && (
+                      <button
+                        disabled={pushBusy}
+                        onClick={() => void handleTestPush()}
+                        className="px-3 py-1.5 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
+                      >
+                        Test Push
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <div className="space-y-4">

@@ -164,14 +164,16 @@ type workflowCompletion struct {
 
 // completeForWorkflow dispatches a workflow LLM call to either APIAdapter or the appropriate
 // subscription EngineAdapter (for sub/* models), returning grounded text, token usage, and speed metrics.
-func (m *Manager) completeForWorkflow(ctx context.Context, model, sysPrompt, userPrompt string) (*workflowCompletion, error) {
+func (m *Manager) completeForWorkflow(ctx context.Context, model, role, sysPrompt, userPrompt string) (*workflowCompletion, error) {
 	start := time.Now()
+	effort := router.EffortForRole(router.Role(role))
 	if strings.HasPrefix(strings.ToLower(model), "sub/") && m.Engines != nil {
 		subAdapter, _, _ := engine.ResolveSubModel(model)
 		if adapter, err := m.Engines.Get(subAdapter); err == nil {
 			var firstAt time.Time
 			res, err := adapter.RunTurn(ctx, engine.TurnRequest{
 				Model:          model,
+				Effort:         effort,
 				CompiledPacket: sysPrompt,
 				UserPrompt:     userPrompt,
 				MaxSteps:       1,
@@ -285,7 +287,7 @@ If there are zero real blockers, set "clean": true and "blockers": [].`
 		task.ProjectID, task.Title, avoidModel, bundleText)
 
 	start := time.Now()
-	comp, err := m.completeForWorkflow(ctx, dec.Model, sysPrompt, userPrompt)
+	comp, err := m.completeForWorkflow(ctx, dec.Model, string(router.RoleReview), sysPrompt, userPrompt)
 	if err != nil {
 		if step != nil {
 			m.finishVisibleStep(ctx, step, false, "Audit failed: "+err.Error(), nil, "", err.Error(), 0)

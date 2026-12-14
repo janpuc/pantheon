@@ -135,6 +135,17 @@ spec:
             - name: PANTHEON_PUBLIC_URL
               value: {{ .Values.notifications.publicUrl | quote }}
             {{- end }}
+            {{- if .Values.notifications.webPush.subject }}
+            - name: PANTHEON_VAPID_SUBJECT
+              value: {{ .Values.notifications.webPush.subject | quote }}
+            {{- end }}
+            {{- if and .Values.git .Values.git.tokenSecretRef.name }}
+            - name: PANTHEON_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.git.tokenSecretRef.name }}
+                  key: {{ .Values.git.tokenSecretRef.key }}
+            {{- end }}
             {{- if .Values.notifications.pushover.enabled }}
             {{- if .Values.notifications.pushover.tokenSecretRef.name }}
             - name: PANTHEON_PUSHOVER_TOKEN

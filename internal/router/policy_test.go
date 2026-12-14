@@ -119,4 +119,15 @@ func TestFiveRolePoliciesAndFailover(t *testing.T) {
 	if projCode.Reason != "project policy" {
 		t.Fatalf("expected 'project policy' reason, got %q", projCode.Reason)
 	}
+
+	// 8. Role-bound effort hints: fast=low, chat/code=medium, deep/review=high.
+	if chatDec.Effort != "medium" || codeDec.Effort != "medium" || fastDec.Effort != "low" || deepDec.Effort != "high" || revDec.Effort != "high" {
+		t.Fatalf("unexpected efforts: chat=%s code=%s fast=%s deep=%s review=%s", chatDec.Effort, codeDec.Effort, fastDec.Effort, deepDec.Effort, revDec.Effort)
+	}
+
+	// 9. Micro-task scope strictly narrows local/qwen3-1.7b while RoleFast stays cloud-flash-first.
+	micro := r.ResolveMicroTask(ctx)
+	if micro.Model != "local/qwen3-1.7b" || micro.Effort != "low" {
+		t.Fatalf("expected ResolveMicroTask -> local/qwen3-1.7b (low), got %+v", micro)
+	}
 }
