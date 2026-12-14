@@ -1376,6 +1376,112 @@ func TestStreamMarkdownUsesFullTerminalWidth(t *testing.T) {
 	}
 }
 
+func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
+	m := NewModel(nil, "")
+	m.setPinnedDir(t.TempDir())
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
+	m = updated.(Model)
+
+	// 1. Pressing '?' on empty composer consumes '?' (zero literal '?') and switches to modeQuestion.
+	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	m = updated.(Model)
+	if m.composerMode != modeQuestion || m.composer.Value() != "" {
+		t.Fatalf("expected modeQuestion with empty value, got mode=%v val=%q", m.composerMode, m.composer.Value())
+	}
+	vQ := stripOSCAndCSI(m.View())
+	if !strings.Contains(vQ, "? ") || !strings.Contains(vQ, "Quick side question") {
+		t.Fatalf("expected amber ? prompt and question placeholder in View(), got:\n%s", vQ)
+	}
+	// Backspace on empty exits back to modeNormal.
+	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	m = updated.(Model)
+	if m.composerMode != modeNormal {
+		t.Fatalf("expected Backspace on empty to return to modeNormal, got %v", m.composerMode)
+	}
+
+	// 2. Pressing '!' on empty composer consumes '!' (zero literal '!') and switches to modeCommand.
+	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'!'}})
+	m = updated.(Model)
+	if m.composerMode != modeCommand || m.composer.Value() != "" {
+		t.Fatalf("expected modeCommand with empty value, got mode=%v val=%q", m.composerMode, m.composer.Value())
+	}
+	vCmd := stripOSCAndCSI(m.View())
+	if !strings.Contains(vCmd, "! ") || !strings.Contains(vCmd, "Run local command") {
+		t.Fatalf("expected coral ! prompt and command placeholder in View(), got:\n%s", vCmd)
+	}
+	// Esc exits back to modeNormal cleanly.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.composerMode != modeNormal {
+		t.Fatalf("expected Esc to exit modeCommand, got %v", m.composerMode)
+	}
+
+	// 3. Vibrant live tool step tree during streaming -> collapses cleanly to 1-line summary when finished.
+	liveDoc := stripOSCAndCSI(RenderStreamDocument(DefaultTheme(), []ChatItem{
+		{Role: "user", Text: "Check local git status"},
+		{
+			Role:      "assistant",
+			Model:     "sub/agy/gemini-4-neon",
+			Streaming: true,
+			StartedAt: time.Now().Add(-700 * time.Millisecond),
+			ToolTraces: []engine.ToolTrace{
+				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"local.readFile('cmd/main.go')"}`), Output: "ok", DurationMs: 12},
+				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"local.exec('git diff')"}`), Output: ""},
+			},
+			ToolStarts: []time.Time{time.Now().Add(-500 * time.Millisecond), time.Now().Add(-300 * time.Millisecond)},
+		},
+	}, 100, false, GeometricSpinner(0), "184.0 tok/s", "", ""))
+	if !strings.Contains(liveDoc, "✓ Read local cmd/main.go") || !strings.Contains(liveDoc, "◐ Running local: git diff") {
+		t.Fatalf("expected live step tree with completed + active local steps, got:\n%s", liveDoc)
+	}
+
+	doneDoc := stripOSCAndCSI(RenderStreamDocument(DefaultTheme(), []ChatItem{
+		{Role: "user", Text: "Check local git status"},
+		{
+			Role:      "assistant",
+			Model:     "sub/agy/gemini-4-neon",
+			Streaming: false,
+			Text:      "Everything is clean.",
+			ToolTraces: []engine.ToolTrace{
+				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"local.readFile('cmd/main.go')"}`), Output: "ok", DurationMs: 12},
+				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"local.exec('git diff')"}`), Output: "clean", DurationMs: 45},
+			},
+		},
+	}, 100, false, GeometricSpinner(0), "", "", ""))
+	if !strings.Contains(doneDoc, "▸ 2 actions") || strings.Contains(doneDoc, "◐ Running local") {
+		t.Fatalf("expected completed turn to collapse live step tree into 1-line summary, got:\n%s", doneDoc)
+	}
+
+	// 4. Auto-scroll preservation: scrolling up mid-stream shows "↓ New output" and never yanks back down.
+	var longHistory []ChatItem
+	for i := 0; i < 18; i++ {
+		longHistory = append(longHistory, ChatItem{Role: "user", Text: "Question line\nmore text"})
+		longHistory = append(longHistory, ChatItem{Role: "assistant", Text: "Answer paragraph with multiple lines\nline 2\nline 3"})
+	}
+	longHistory = append(longHistory, ChatItem{Role: "assistant", Streaming: true, Text: "Streaming now"})
+	m.items = longHistory
+	m.streaming = true
+	m.autoScroll = true
+	m.refreshViewportContent()
+
+	// User scrolls up to top -> autoScroll turns false; incoming delta must NOT yank back to bottom.
+	m.viewport.GotoTop()
+	m.autoScroll = m.viewport.AtBottom()
+	if m.autoScroll {
+		t.Fatalf("expected autoScroll=false after scrolling up in long transcript")
+	}
+	yBefore := m.viewport.YOffset
+	updated, _ = m.handleStreamChunk(streamChunkMsg{chunk: SSEChunk{Event: "delta", Text: " more tokens"}})
+	m = updated.(Model)
+	if m.viewport.YOffset != yBefore {
+		t.Fatalf("expected viewport YOffset=%d preserved while user scrolled up, got %d", yBefore, m.viewport.YOffset)
+	}
+	vScroll := stripOSCAndCSI(m.View())
+	if !strings.Contains(vScroll, "↓ New output") {
+		t.Fatalf("expected '↓ New output' cue when scrolled up during active stream, got:\n%s", vScroll)
+	}
+}
+
 func stripOSCAndCSI(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {

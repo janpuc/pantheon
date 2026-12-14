@@ -148,3 +148,31 @@ func TestConfigProjectDirsRoundTrip(t *testing.T) {
 		t.Fatalf("expected web-app project dir persisted, got %+v", reloaded.ProjectDirs)
 	}
 }
+
+func TestConfigLocalAutoAllowCommandsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	// Default allowlist when unset.
+	defCfg := LoadFromDir(dir)
+	defAllow := defCfg.Local.EffectiveAutoAllow()
+	if len(defAllow) < 10 || defAllow[0] != "git status" {
+		t.Fatalf("unexpected default local auto_allow_commands: %v", defAllow)
+	}
+
+	// Custom [local] allowlist persists across TOML save/load.
+	in := Config{
+		ServerURL:   "https://pantheon.example.com",
+		Theme:       "dark",
+		Local:       LocalConfig{AutoAllowCommands: []string{"git status", "git diff", "go test"}},
+		KeyBindings: DefaultKeyMap(),
+	}
+	if err := SaveTOML(path, in); err != nil {
+		t.Fatalf("SaveTOML: %v", err)
+	}
+	loaded := LoadFromDir(dir)
+	got := loaded.Local.EffectiveAutoAllow()
+	if len(got) != 3 || got[0] != "git status" || got[2] != "go test" {
+		t.Fatalf("unexpected reloaded auto_allow_commands: %v", got)
+	}
+}

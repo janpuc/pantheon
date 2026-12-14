@@ -80,6 +80,15 @@
   }
 }
 
+@keyframes cr-composer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
 @keyframes cr-caret {
   0%,
   45% {
@@ -97,6 +106,25 @@
 
 .cr-card-enter {
   animation: cr-view-in 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.cr-step-enter {
+  animation: cr-view-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cr-composer-generating {
+  position: relative;
+}
+.cr-composer-generating::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--oculus) 50%, transparent 100%);
+  animation: cr-composer-sweep 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 .cr-action-sweep {
@@ -136,6 +164,8 @@
 @media (prefers-reduced-motion: reduce) {
   .cr-view-enter,
   .cr-card-enter,
+  .cr-step-enter,
+  .cr-composer-generating::before,
   .cr-action-sweep::before,
   .cr-cursor,
   .cr-motif {

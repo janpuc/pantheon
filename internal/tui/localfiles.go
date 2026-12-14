@@ -25,6 +25,7 @@ type LocalContextFile struct {
 
 // LocalContext captures optional local workspace metadata sent with POST /api/v1/stream/chat.
 type LocalContext struct {
+	SessionID       string             `json:"session_id,omitempty"`
 	PinnedDir       string             `json:"pinned_dir,omitempty"`
 	OS              string             `json:"os,omitempty"`
 	Arch            string             `json:"arch,omitempty"`
@@ -579,17 +580,23 @@ func DetectLocalGitBranch(dir string) string {
 
 // BuildLocalContext constructs the local_context envelope for POST /api/v1/stream/chat.
 func BuildLocalContext(pinnedDir string, files []LocalContextFile) *LocalContext {
-	if strings.TrimSpace(pinnedDir) == "" && len(files) == 0 {
+	return BuildLocalContextWithBridge("", false, pinnedDir, files)
+}
+
+// BuildLocalContextWithBridge constructs the local_context envelope with optional active WS bridge info.
+func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedDir string, files []LocalContextFile) *LocalContext {
+	if strings.TrimSpace(pinnedDir) == "" && len(files) == 0 && !bridgeConnected {
 		return nil
 	}
 	shell := filepath.Base(strings.TrimSpace(os.Getenv("SHELL")))
 	return &LocalContext{
+		SessionID:       strings.TrimSpace(sessionID),
 		PinnedDir:       pinnedDir,
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
 		Shell:           shell,
 		GitBranch:       DetectLocalGitBranch(pinnedDir),
-		BridgeConnected: false,
+		BridgeConnected: bridgeConnected,
 		Files:           files,
 	}
 }

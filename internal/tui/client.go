@@ -109,6 +109,11 @@ type StreamEventPayload struct {
 	Kind      string `json:"kind"`
 	Payload   struct {
 		Text         string             `json:"text"`
+		Command      string             `json:"command"`
+		Cwd          string             `json:"cwd"`
+		ExitCode     int                `json:"exit_code"`
+		Output       string             `json:"output"`
+		Truncated    bool               `json:"truncated"`
 		Role         string             `json:"role"`
 		Model        string             `json:"model"`
 		RouteReason  string             `json:"route_reason"`
@@ -311,6 +316,20 @@ func (c *Client) RetainClaim(ctx context.Context, projectID, statement string) e
 		"statement":  strings.TrimSpace(statement),
 		"confidence": 0.9,
 		"source":     "side-peek",
+	}, nil)
+}
+
+// RecordLocalCommand persists a user-run ! local shell command and output into Stream history via POST /api/v1/stream/local-cmd.
+func (c *Client) RecordLocalCommand(ctx context.Context, projectID, command, cwd string, exitCode int, durationMs int64, output string, truncated bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/stream/local-cmd", map[string]any{
+		"session_id":  "default",
+		"project_id":  projectID,
+		"command":     command,
+		"cwd":         cwd,
+		"exit_code":   exitCode,
+		"duration_ms": durationMs,
+		"output":      output,
+		"truncated":   truncated,
 	}, nil)
 }
 

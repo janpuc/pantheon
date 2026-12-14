@@ -149,7 +149,16 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("declare const web: {\n")
 	b.WriteString("  fetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };\n")
 	b.WriteString("  search(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;\n")
-	b.WriteString("};\n\n")
+	b.WriteString("};\n")
+	if LocalBridgeFromContext(ctx) != nil {
+		b.WriteString("declare const local: {\n")
+		b.WriteString("  readFile(path: string): { path: string; content: string; sha256?: string; size_bytes: number };\n")
+		b.WriteString("  listDir(path?: string): { path: string; entries: Array<{ name: string; is_dir: boolean; size_bytes?: number }> };\n")
+		b.WriteString("  writeFile(path: string, content: string): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };\n")
+		b.WriteString("  exec(cmd: string, opts?: { cwd?: string; timeout_ms?: number }): { stdout: string; stderr: string; exit_code: number; duration_ms: number; truncated?: boolean };\n")
+		b.WriteString("};\n")
+	}
+	b.WriteString("\n")
 
 	if len(matches) > 0 {
 		byServer := make(map[string][]MCPToolMeta)
@@ -938,6 +947,55 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().NewString(string(b)), nil
 	})
 
+	// Host bridge: Mouth-only local.* tools (STRICTLY only bound when an active LocalBridge is in ctx).
+	localSetup := ""
+	if bridge := LocalBridgeFromContext(ctx); bridge != nil {
+		jsCtx.SetFunc("__pantheon_local_call", func(this *qjs.This) (*qjs.Value, error) {
+			args := this.Args()
+			if len(args) < 1 {
+				return nil, fmt.Errorf("local call requires (method, argsJSON?)")
+			}
+			method := strings.TrimSpace(args[0].String())
+			callArgs := map[string]any{}
+			if len(args) >= 2 && !args[1].IsUndefined() && !args[1].IsNull() {
+				_ = json.Unmarshal([]byte(args[1].String()), &callArgs)
+			}
+			resp, err := bridge.Call(ctx, LocalToolRequest{
+				Method: method,
+				Args:   callArgs,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !resp.OK {
+				msg := strings.TrimSpace(resp.Error)
+				if msg == "" {
+					msg = "local tool call failed"
+				}
+				return nil, fmt.Errorf("%s", msg)
+			}
+			b, err := json.Marshal(resp.Result)
+			if err != nil {
+				return nil, err
+			}
+			return this.Context().NewString(string(b)), nil
+		})
+		localSetup = `
+globalThis.local = {
+  readFile: function(path) { return JSON.parse(__pantheon_local_call("readFile", JSON.stringify({ path: String(path || "") }))); },
+  listDir: function(path) { return JSON.parse(__pantheon_local_call("listDir", JSON.stringify({ path: String(path || "") }))); },
+  writeFile: function(path, content) { return JSON.parse(__pantheon_local_call("writeFile", JSON.stringify({ path: String(path || ""), content: String(content || "") }))); },
+  exec: function(cmd, opts) {
+    var payload = { cmd: String(cmd || "") };
+    if (opts && typeof opts === "object") {
+      if (opts.cwd) payload.cwd = String(opts.cwd);
+      if (opts.timeout_ms) payload.timeout_ms = Number(opts.timeout_ms);
+    }
+    return JSON.parse(__pantheon_local_call("exec", JSON.stringify(payload)));
+  }
+};`
+	}
+
 	// Build JS global ergonomics: console, mcp proxy, llm, artifacts, pantheon, and approved recipes.
 	var recipeSetup strings.Builder
 	if e.Brain != nil {
@@ -1012,7 +1070,8 @@ globalThis.web = {
 };
 globalThis.recipes = {};
 %s
-`, recipeSetup.String())
+%s
+`, localSetup, recipeSetup.String())
 
 	if _, err := jsCtx.Eval("prelude.js", qjs.Code(prelude)); err != nil {
 		return fmt.Errorf("init isolate prelude: %w", err)

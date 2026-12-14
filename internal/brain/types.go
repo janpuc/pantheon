@@ -192,6 +192,7 @@ type EventKind string
 const (
 	EventUserMsg      EventKind = "user_msg"
 	EventAssistantMsg EventKind = "assistant_msg"
+	EventLocalCmd     EventKind = "local_cmd"
 	EventCodeExec     EventKind = "code_exec"
 	EventWorkerEvent  EventKind = "worker_event"
 	EventCardDecision EventKind = "card_decision"

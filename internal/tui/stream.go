@@ -13,12 +13,16 @@ import (
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
-// ChatItem represents one message, tool-trace turn, or inline A/B comparison in Stream.
+// ChatItem represents one message, tool-trace turn, local command, or inline A/B comparison in Stream.
 type ChatItem struct {
 	ID           string
-	Role         string // user | assistant | system | error | compare
+	Role         string // user | assistant | system | error | compare | local_cmd
 	WorkRole     string // chat | deep | code | fast | review
 	Text         string
+	Command      string
+	Cwd          string
+	ExitCode     int
+	Truncated    bool
 	Model        string
 	RouteReason  string
 	QuotaWarning string
@@ -33,9 +37,11 @@ type ChatItem struct {
 	DurationMs   int64
 	TokensPerSec float64
 	ToolTraces   []engine.ToolTrace
+	ToolStarts   []time.Time
 	Attachments  []brain.Artifact
 	Compare      *CompareResult
 	Streaming    bool
+	StartedAt    time.Time
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.
@@ -56,6 +62,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/out", Hint: "return to global stream"},
 	{Cmd: "/pin", Hint: "[path] pin local workspace directory (or /pin save)"},
 	{Cmd: "/unpin", Hint: "clear pinned local directory for remote-only chat"},
+	{Cmd: "/revert", Hint: "[path] restore previous local file before Pantheon edit"},
 	{Cmd: "/inbox", Hint: "switch to Inbox triage view"},
 	{Cmd: "/projects", Hint: "switch to Projects and Brain view"},
 	{Cmd: "/run", Hint: "<project> <brief> dispatch durable worker run"},
@@ -196,7 +203,8 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 				head += " " + theme.BadgeWarn.Render(it.QuotaWarning)
 			}
 			if it.Streaming {
-				head += " " + theme.BadgeInfo.Render(spinnerView+" "+liveStats)
+				phase := liveStreamPhase(it, liveStats)
+				head += " " + theme.BadgeInfo.Render(spinnerView+" "+phase)
 			}
 
 			var parts []string
@@ -204,7 +212,12 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			subLine := lineCursor + strings.Count(head, "\n") + 1
 
 			if len(it.ToolTraces) > 0 {
-				tb := renderToolTraces(theme, it.ToolTraces, docW-4, toolsExpanded, kb)
+				var tb string
+				if it.Streaming {
+					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, docW-4)
+				} else {
+					tb = renderToolTraces(theme, it.ToolTraces, docW-4, toolsExpanded, kb)
+				}
 				tbLines := strings.Count(tb, "\n") + 1
 				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines})
 				parts = append(parts, tb)
@@ -217,8 +230,12 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 				} else {
 					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, docW-4)), baseURL))
 				}
-			} else if it.Streaming {
-				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token"))
+			} else if it.Streaming && len(it.ToolTraces) == 0 {
+				elapsed := ""
+				if !it.StartedAt.IsZero() {
+					elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
+				}
+				parts = append(parts, theme.MetaText.Render("  "+spinnerView+" Thinking"+elapsed))
 			}
 
 			if !it.Streaming {
@@ -229,6 +246,13 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			blk := strings.Join(parts, "\n")
 			blocks = append(blocks, blk)
 			lineCursor += strings.Count(blk, "\n") + 1
+
+		case "local_cmd":
+			blk := renderLocalCmdBlock(theme, it, spinnerView, docW-2, toolsExpanded, kb)
+			tbLines := strings.Count(blk, "\n") + 1
+			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines})
+			blocks = append(blocks, blk)
+			lineCursor += tbLines
 
 		case "compare":
 			if it.Compare != nil {
@@ -249,6 +273,190 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 		}
 	}
 	return strings.Join(blocks, sep), toolZones
+}
+
+var geometricSpinnerFrames = []string{"◐", "◓", "◑", "◒"}
+
+// GeometricSpinner returns the crisp 10Hz geometric spinner glyph for frame.
+func GeometricSpinner(frame int) string {
+	if frame < 0 {
+		frame = 0
+	}
+	return geometricSpinnerFrames[frame%len(geometricSpinnerFrames)]
+}
+
+var (
+	localReadRe  = regexp.MustCompile(`local\.readFile\(\s*["']([^"']+)["']`)
+	localListRe  = regexp.MustCompile(`local\.listDir\(\s*["']([^"']*)["']`)
+	localWriteRe = regexp.MustCompile(`local\.writeFile\(\s*["']([^"']+)["']`)
+	localExecRe  = regexp.MustCompile(`local\.exec\(\s*["']([^"']+)["']`)
+)
+
+func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
+	name := strings.ToLower(strings.TrimSpace(tr.Name))
+	code := extractTraceSnippet(tr)
+	switch {
+	case strings.Contains(code, "local.readFile"):
+		verb := "Reading local"
+		if done {
+			verb = "Read local"
+		}
+		if m := localReadRe.FindStringSubmatch(code); len(m) > 1 {
+			return verb + " " + m[1]
+		}
+		return verb + " file"
+	case strings.Contains(code, "local.listDir"):
+		verb := "Listing local"
+		if done {
+			verb = "Listed local"
+		}
+		if m := localListRe.FindStringSubmatch(code); len(m) > 1 && m[1] != "" {
+			return verb + " " + m[1]
+		}
+		return verb + " workspace"
+	case strings.Contains(code, "local.writeFile"):
+		verb := "Updating local"
+		if done {
+			verb = "Updated local"
+		}
+		if m := localWriteRe.FindStringSubmatch(code); len(m) > 1 {
+			return verb + " " + m[1]
+		}
+		return verb + " file"
+	case strings.Contains(code, "local.exec"):
+		verb := "Running local:"
+		if done {
+			verb = "Ran local:"
+		}
+		if m := localExecRe.FindStringSubmatch(code); len(m) > 1 {
+			return verb + " " + truncateStr(m[1], 44)
+		}
+		return verb + " command"
+	case name == "discover_apis" || strings.HasSuffix(name, "__discover_apis"):
+		if done {
+			return "Discovered available tools"
+		}
+		return "Discovering tools"
+	case strings.Contains(code, "webFetch") || strings.Contains(code, "web.fetch"):
+		if done {
+			return "Fetched web page"
+		}
+		return "Fetching web page"
+	case strings.Contains(code, "webSearch") || strings.Contains(code, "web.search"):
+		if done {
+			return "Searched the web"
+		}
+		return "Searching the web"
+	case strings.Contains(code, "mcp."):
+		if done {
+			return "Checked cluster via Code Mode"
+		}
+		return "Checking cluster via Code Mode"
+	case strings.Contains(code, "llm.map"):
+		if done {
+			return "Completed parallel sub-queries"
+		}
+		return "Running parallel sub-queries"
+	case strings.Contains(code, "llm.query"):
+		if done {
+			return "Completed sub-query"
+		}
+		return "Running sub-query"
+	default:
+		if done {
+			return "Completed Code Mode script"
+		}
+		return "Running Code Mode script"
+	}
+}
+
+func liveStreamPhase(it ChatItem, liveStats string) string {
+	if len(it.ToolTraces) > 0 {
+		last := it.ToolTraces[len(it.ToolTraces)-1]
+		if strings.TrimSpace(last.Output) == "" {
+			lbl := humanizeToolLabel(last, false)
+			if liveStats != "" {
+				return lbl + "  " + liveStats
+			}
+			return lbl
+		}
+	}
+	if strings.TrimSpace(it.Text) != "" {
+		if liveStats != "" {
+			return "Streaming  " + liveStats
+		}
+		return "Streaming"
+	}
+	if liveStats != "" {
+		return "Thinking  " + liveStats
+	}
+	return "Thinking"
+}
+
+func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int) string {
+	var lines []string
+	for i, tr := range traces {
+		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
+		lbl := humanizeToolLabel(tr, done)
+		if done {
+			dur := ""
+			if tr.DurationMs > 0 {
+				dur = "  " + formatHumanDuration(tr.DurationMs)
+			}
+			lines = append(lines, "  "+theme.BadgeOK.Render("✓")+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
+		} else {
+			elapsed := ""
+			if i < len(starts) && !starts[i].IsZero() {
+				elapsed = fmt.Sprintf("  %.1fs", time.Since(starts[i]).Seconds())
+			}
+			lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, kb config.KeyMap) string {
+	cmdText := strings.TrimSpace(it.Command)
+	if cmdText == "" {
+		cmdText = strings.TrimSpace(it.Text)
+	}
+	head := theme.BadgeCmd.Render("! ") + lipgloss.NewStyle().Foreground(theme.Text).Bold(true).Render(cmdText)
+	if it.Streaming {
+		elapsed := ""
+		if !it.StartedAt.IsZero() {
+			elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
+		}
+		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed)
+	}
+
+	statusBadge := theme.BadgeOK.Render("exit 0")
+	if it.ExitCode != 0 {
+		statusBadge = theme.BadgeErr.Render(fmt.Sprintf("exit %d", it.ExitCode))
+	}
+	dur := ""
+	if it.DurationMs > 0 {
+		dur = "  " + formatHumanDuration(it.DurationMs)
+	}
+	outLines := []string{}
+	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
+		outLines = strings.Split(trimmed, "\n")
+	}
+	toggleKey := displayKey(kb.Merge().ToggleOut)
+	if !expanded && len(outLines) > 6 {
+		preview := strings.Join(outLines[:4], "\n")
+		more := fmt.Sprintf("  ▸ %d lines (%s to expand)", len(outLines), toggleKey)
+		return head + "  " + statusBadge + theme.MetaText.Render(dur) + "\n" +
+			theme.ToolBar.Width(maxInt(20, width)).Render(preview+"\n"+theme.MetaText.Render(more))
+	}
+	if len(outLines) == 0 {
+		return head + "  " + statusBadge + theme.MetaText.Render(dur+"  (no output)")
+	}
+	body := strings.Join(outLines, "\n")
+	if it.Truncated {
+		body += "\n" + theme.MetaText.Render("(output truncated at 32 KiB)")
+	}
+	return head + "  " + statusBadge + theme.MetaText.Render(dur) + "\n" +
+		theme.ToolBar.Width(maxInt(20, width)).Render(body)
 }
 
 func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {

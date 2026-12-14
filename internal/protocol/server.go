@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,7 +10,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -191,8 +194,10 @@ type Server struct {
 	Namespace      string
 	Version        string
 	Logger         *slog.Logger
+	LocalBridges   *LocalBridgeRegistry
 
-	upgrader   websocket.Upgrader
+	localBridgeOnce sync.Once
+	upgrader        websocket.Upgrader
 	endpoints  []EndpointInfo
 	routeSpecs []apiRouteSpec
 
@@ -270,7 +275,16 @@ func (s *Server) Handler() http.Handler {
 	reg(mux, apiRouteSpec{OperationID: "auth.logout", Tag: "auth", Method: http.MethodPost, Path: "/api/v1/auth/logout", Summary: "Clear current browser session"}, s.Auth.HandleLogout)
 
 	// Internal pantheon-codemode StreamableHTTP MCP server (mounted at both /mcp and /mcp/codemode).
-	mcpHandler := mcpserver.HTTPHandler(s.CodeMode)
+	// Mouth-only local bridge lookup: only interactive turns with an active local_session receive local.* tools.
+	rawMCPHandler := mcpserver.HTTPHandler(s.CodeMode)
+	mcpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sid := strings.TrimSpace(r.URL.Query().Get("local_session")); sid != "" {
+			if br := s.localBridges().Get(sid); br != nil {
+				r = r.WithContext(codemode.WithLocalBridge(r.Context(), br))
+			}
+		}
+		rawMCPHandler.ServeHTTP(w, r)
+	})
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
 	mux.Handle("/mcp/codemode", s.Auth.Middleware(mcpHandler))
 
@@ -376,6 +390,17 @@ func (s *Server) Handler() http.Handler {
 		{Name: "role", Type: "string", Description: "Optional work role"},
 		{Name: "turns", Type: "array", Description: "Ordered list of {question, answer, model, role} Side-Peek turns to append"},
 	}}, s.handlePromotePeek)
+	reg(api, apiRouteSpec{OperationID: "stream.local_cmd", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/local-cmd", Summary: "Record a local shell command and output in Stream history for the Mouth", Body: []apiParamSpec{
+		{Name: "session_id", Type: "string", Description: "Session ID (default 'default')"},
+		{Name: "project_id", Type: "string", Description: "Optional mounted project ID"},
+		{Name: "command", Type: "string", Description: "Shell command executed locally", Required: true},
+		{Name: "cwd", Type: "string", Description: "Local working directory"},
+		{Name: "exit_code", Type: "integer", Description: "Process exit status code"},
+		{Name: "duration_ms", Type: "integer", Description: "Execution duration in milliseconds"},
+		{Name: "output", Type: "string", Description: "Combined stdout/stderr output (capped at 32 KiB)"},
+		{Name: "truncated", Type: "boolean", Description: "Whether output was truncated"},
+	}}, s.handleLocalCmd)
+	api.HandleFunc("GET /api/v1/local/bridge", s.handleLocalBridge)
 	reg(api, apiRouteSpec{OperationID: "models.compare", Tag: "models", Method: http.MethodPost, Path: "/api/v1/stream/compare", Summary: "Compare two models side by side", Body: []apiParamSpec{
 		{Name: "message", Type: "string", Description: "Prompt to compare", Required: true},
 		{Name: "model_a", Type: "string", Description: "First model ID", Required: true},
@@ -559,6 +584,17 @@ func (sr *statusRecorder) Flush() {
 	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := sr.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, fmt.Errorf("hijack unsupported")
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -857,6 +893,7 @@ type localContextFile struct {
 }
 
 type localContext struct {
+	SessionID       string             `json:"session_id,omitempty"`
 	PinnedDir       string             `json:"pinned_dir,omitempty"`
 	OS              string             `json:"os,omitempty"`
 	Arch            string             `json:"arch,omitempty"`
@@ -985,18 +1022,36 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	if !req.Fork {
 		past, _ := s.Brain.Store.ListEvents(ctx, req.SessionID, req.ProjectID, 12)
 		for _, ev := range past {
-			var p struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(ev.Payload, &p)
-			if p.Text == "" {
-				continue
-			}
 			switch ev.Kind {
-			case brain.EventUserMsg:
-				history = append(history, engine.Message{Role: "user", Content: p.Text})
-			case brain.EventAssistantMsg:
-				history = append(history, engine.Message{Role: "assistant", Content: p.Text})
+			case brain.EventUserMsg, brain.EventAssistantMsg:
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal(ev.Payload, &p)
+				if p.Text == "" {
+					continue
+				}
+				if ev.Kind == brain.EventUserMsg {
+					history = append(history, engine.Message{Role: "user", Content: p.Text})
+				} else {
+					history = append(history, engine.Message{Role: "assistant", Content: p.Text})
+				}
+			case brain.EventLocalCmd:
+				var lc struct {
+					Command    string `json:"command"`
+					Cwd        string `json:"cwd"`
+					ExitCode   int    `json:"exit_code"`
+					DurationMs int64  `json:"duration_ms"`
+					Output     string `json:"output"`
+				}
+				if err := json.Unmarshal(ev.Payload, &lc); err == nil && lc.Command != "" {
+					var sb strings.Builder
+					fmt.Fprintf(&sb, "[Local command run by user in %s]\n$ %s\nexit=%d (%dms)", lc.Cwd, lc.Command, lc.ExitCode, lc.DurationMs)
+					if strings.TrimSpace(lc.Output) != "" {
+						fmt.Fprintf(&sb, "\n%s", lc.Output)
+					}
+					history = append(history, engine.Message{Role: "user", Content: sb.String()})
+				}
 			}
 		}
 	}
@@ -1112,16 +1167,43 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		})
 	}
 
-	res, err := adapter.RunTurn(ctx, engine.TurnRequest{
-		Model:          model,
-		Effort:         dec.Effort,
-		CompiledPacket: packet,
-		History:        history,
-		UserPrompt:     effectivePrompt,
-		MaxSteps:       8,
-		ProjectID:      req.ProjectID,
-		MCPServerURL:   s.InternalMCP,
-		MCPToken:       s.InternalMCPTok,
+	// Mouth-only local bridge wiring: bind local.* tools and Remote-vs-Local boundary ONLY when an active bridge is connected.
+	turnCtx := ctx
+	mcpURL := s.InternalMCP
+	localSysPrompt := ""
+	if req.LocalContext != nil && strings.TrimSpace(req.LocalContext.SessionID) != "" {
+		sid := strings.TrimSpace(req.LocalContext.SessionID)
+		if bridge := s.localBridges().Get(sid); bridge != nil {
+			turnCtx = codemode.WithLocalBridge(ctx, bridge)
+			localSysPrompt = buildRemoteVsLocalSystemPrompt(req.LocalContext)
+			if mcpURL != "" {
+				sep := "?"
+				if strings.Contains(mcpURL, "?") {
+					sep = "&"
+				}
+				mcpURL = mcpURL + sep + "local_session=" + url.QueryEscape(sid)
+			}
+			if adapter.Name() != "api" {
+				if packet != "" {
+					packet = localSysPrompt + "\n\n" + packet
+				} else {
+					packet = localSysPrompt
+				}
+			}
+		}
+	}
+
+	res, err := adapter.RunTurn(turnCtx, engine.TurnRequest{
+		Model:             model,
+		Effort:            dec.Effort,
+		CompiledPacket:    packet,
+		LocalSystemPrompt: localSysPrompt,
+		History:           history,
+		UserPrompt:        effectivePrompt,
+		MaxSteps:          8,
+		ProjectID:         req.ProjectID,
+		MCPServerURL:      mcpURL,
+		MCPToken:          s.InternalMCPTok,
 	}, func(ev engine.StreamEvent) {
 		switch ev.Type {
 		case "text_delta":

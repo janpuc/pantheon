@@ -154,13 +154,14 @@ func main() {
 			fatal(err)
 		}
 		if err := tui.RunWithConfig(tui.RunOptions{
-			BaseURL:      cfg.ServerURL,
-			Token:        cfg.Token,
-			PinnedDir:    pinnedDir,
-			ProjectDirs:  cfg.ProjectDirs,
-			KeyBindings:  cfg.KeyBindings,
-			Theme:        cfg.Theme,
-			Autocomplete: cfg.AutocompleteEnabled(),
+			BaseURL:        cfg.ServerURL,
+			Token:          cfg.Token,
+			PinnedDir:      pinnedDir,
+			ProjectDirs:    cfg.ProjectDirs,
+			LocalAutoAllow: cfg.Local.EffectiveAutoAllow(),
+			KeyBindings:    cfg.KeyBindings,
+			Theme:          cfg.Theme,
+			Autocomplete:   cfg.AutocompleteEnabled(),
 		}); err != nil {
 			fatal(err)
 		}
@@ -285,6 +286,7 @@ func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) 
 		InitialProject: project,
 		PinnedDir:      pinnedDir,
 		ProjectDirs:    cfg.ProjectDirs,
+		LocalAutoAllow: cfg.Local.EffectiveAutoAllow(),
 		KeyBindings:    cfg.KeyBindings,
 		Theme:          cfg.Theme,
 		Autocomplete:   cfg.AutocompleteEnabled(),

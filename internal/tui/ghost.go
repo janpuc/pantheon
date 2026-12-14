@@ -87,26 +87,56 @@ func composerCursorAtEnd(ta textarea.Model) bool {
 	return ta.LineInfo().CharOffset >= len([]rune(lastLine))
 }
 
+// ComposerMode identifies the active Stream composer prefix mode.
+type ComposerMode int
+
+const (
+	modeNormal ComposerMode = iota
+	modeQuestion
+	modeCommand
+)
+
+func composerModePromptAndColor(mode ComposerMode, theme Theme) (string, lipgloss.Color) {
+	switch mode {
+	case modeQuestion:
+		return "? ", theme.Warning
+	case modeCommand:
+		return "! ", theme.Command
+	default:
+		return "› ", theme.Accent
+	}
+}
+
 const ghostCaretGlyph = "▏"
 
 // renderGhostCaret renders a lightweight vertical beam caret in the accent color
 // with zero background fill so typed and ghost characters are never obscured or inverted.
 func renderGhostCaret(theme Theme) string {
-	return lipgloss.NewStyle().Foreground(theme.Accent).Render(ghostCaretGlyph)
+	return renderColoredCaret(theme.Accent)
+}
+
+func renderColoredCaret(col lipgloss.Color) string {
+	return lipgloss.NewStyle().Foreground(col).Render(ghostCaretGlyph)
 }
 
 // renderComposerWithGhost renders the composer with a sleek thin vertical beam caret
 // on empty prompts, at end-of-line input, and directly before muted inline ghost text.
-func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width int) string {
+func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width int, modeOpt ...ComposerMode) string {
 	if !ta.Focused() {
 		return ta.View()
 	}
+	mode := modeNormal
+	if len(modeOpt) > 0 {
+		mode = modeOpt[0]
+	}
+	marker, markerColor := composerModePromptAndColor(mode, theme)
+	promptStyle := lipgloss.NewStyle().Foreground(markerColor).Bold(true)
 
 	val := ta.Value()
 	if val == "" {
-		prompt := ta.FocusedStyle.Prompt.Render("› ")
+		prompt := promptStyle.Render(marker)
 		ph := clipRunes(ta.Placeholder, maxInt(0, width-4))
-		return prompt + renderGhostCaret(theme) + ta.FocusedStyle.Placeholder.Render(ph)
+		return prompt + renderColoredCaret(markerColor) + ta.FocusedStyle.Placeholder.Render(ph)
 	}
 
 	if !composerCursorAtEnd(ta) {
@@ -128,7 +158,7 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 		return ta.View()
 	}
 	clipped := ""
-	if ghost != "" && avail > 0 {
+	if ghost != "" && avail > 0 && mode == modeNormal {
 		clipped = clipRunes(ghost, avail)
 	}
 
@@ -136,15 +166,15 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 	for i, ln := range visible {
 		prefix := "  "
 		if startIdx+i == 0 {
-			prefix = "› "
+			prefix = marker
 		}
-		prompt := ta.FocusedStyle.Prompt.Render(prefix)
+		prompt := promptStyle.Render(prefix)
 		typed := ta.FocusedStyle.Text.Render(ln)
 		if i < len(visible)-1 {
 			rendered = append(rendered, prompt+typed)
 			continue
 		}
-		tail := renderGhostCaret(theme)
+		tail := renderColoredCaret(markerColor)
 		if clipped != "" {
 			tail += theme.MetaText.Render(clipped)
 		}

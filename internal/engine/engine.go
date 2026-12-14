@@ -67,17 +67,18 @@ type StreamEvent struct {
 
 // TurnRequest defines the cache-stable inputs to an EngineAdapter.
 type TurnRequest struct {
-	Model          string
-	Effort         string // low | medium | high (role-bound effort hint)
-	CompiledPacket string // Frozen compiled_contexts.packet_markdown
-	History        []Message
-	UserPrompt     string
-	MaxSteps       int
-	ProjectID      string
-	RunID          string
-	MCPServerURL   string // Internal pantheon-codemode StreamableHTTP URL for acp/pi-rpc
-	MCPToken       string // Optional Bearer token for authenticating to pantheon-codemode MCP
-	WorkDir        string
+	Model             string
+	Effort            string // low | medium | high (role-bound effort hint)
+	CompiledPacket    string // Frozen compiled_contexts.packet_markdown
+	LocalSystemPrompt string // Optional ephemeral remote-vs-local boundary note when local bridge is active
+	History           []Message
+	UserPrompt        string
+	MaxSteps          int
+	ProjectID         string
+	RunID             string
+	MCPServerURL      string // Internal pantheon-codemode StreamableHTTP URL for acp/pi-rpc
+	MCPToken          string // Optional Bearer token for authenticating to pantheon-codemode MCP
+	WorkDir           string
 }
 
 // ToolTrace records one tool invocation performed during a turn.
@@ -128,6 +129,12 @@ func AssembleMessages(req TurnRequest) []Message {
 		msgs = append(msgs, Message{
 			Role:    "system",
 			Content: req.CompiledPacket,
+		})
+	}
+	if strings.TrimSpace(req.LocalSystemPrompt) != "" {
+		msgs = append(msgs, Message{
+			Role:    "system",
+			Content: req.LocalSystemPrompt,
 		})
 	}
 	msgs = append(msgs, req.History...)

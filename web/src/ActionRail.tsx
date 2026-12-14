@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers, RefreshCw } from "lucide-react";
 import { ToolTrace } from "./api";
 
@@ -14,6 +14,22 @@ export function humanizeAction(tr: ToolTrace, code: string): string {
     } catch {
       return "Discovering available tools";
     }
+  }
+  if (c.includes("local.readFile")) {
+    const m = c.match(/local\.readFile\(["']([^"']+)["']\)/);
+    return m ? `Reading local ${m[1]}` : "Reading local file";
+  }
+  if (c.includes("local.listDir")) {
+    const m = c.match(/local\.listDir\(["']([^"']*)["']\)/);
+    return m && m[1] ? `Listing local ${m[1]}` : "Listing local workspace";
+  }
+  if (c.includes("local.writeFile")) {
+    const m = c.match(/local\.writeFile\(["']([^"']+)["']/);
+    return m ? `Updating local ${m[1]}` : "Updating local file";
+  }
+  if (c.includes("local.exec")) {
+    const m = c.match(/local\.exec\(["']([^"']+)["']/);
+    return m ? `Running local: ${m[1]}` : "Running local command";
   }
   if (c.includes("pantheon.webSearch") || c.includes("web.search")) return "Searching the web";
   if (c.includes("pantheon.webFetch") || c.includes("web.fetch")) {
@@ -66,10 +82,20 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
   const [expanded, setExpanded] = useState(false);
   const [openStep, setOpenStep] = useState<Record<number, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const stepStartsRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    const now = Date.now();
+    for (let i = 0; i < (traces?.length || 0); i++) {
+      if (stepStartsRef.current[i] === undefined) {
+        stepStartsRef.current[i] = now;
+      }
+    }
+  }, [traces?.length]);
 
   useEffect(() => {
     if (!streaming) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 200);
+    const id = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => window.clearInterval(id);
   }, [streaming]);
 
@@ -139,10 +165,13 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
             const stepOpen = Boolean(openStep[i]);
             const isWeb = code.includes("webFetch") || code.includes("webSearch") || code.includes("web.");
             const isRLM = code.includes("llm.map") || code.includes("llm.query");
+            const activeStepElapsed = isActive
+              ? Math.max(0.1, (nowMs - (stepStartsRef.current[i] ?? startedAt ?? nowMs)) / 1000)
+              : 0;
             return (
               <li
                 key={i}
-                className={`pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--cr-accent-dim)]/50" : ""}`}
+                className={`cr-step-enter pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--cr-accent-dim)]/50" : ""}`}
               >
                 <button
                   type="button"
@@ -163,8 +192,14 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
                     )}
                     <span className="truncate text-[var(--cr-text)]">{label}</span>
                   </span>
-                  <span className="text-[10px] text-[var(--cr-muted)] shrink-0">
-                    {tr.duration_ms ? `${(tr.duration_ms / 1000).toFixed(1)}s` : stepOpen ? "hide" : "inspect"}
+                  <span className="text-[10px] text-[var(--cr-muted)] tabular-nums shrink-0">
+                    {isActive
+                      ? `${activeStepElapsed.toFixed(1)}s`
+                      : tr.duration_ms
+                      ? `${(tr.duration_ms / 1000).toFixed(1)}s`
+                      : stepOpen
+                      ? "hide"
+                      : "inspect"}
                   </span>
                 </button>
                 {stepOpen && (

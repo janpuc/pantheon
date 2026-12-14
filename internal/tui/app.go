@@ -134,6 +134,16 @@ type peekActionMsg struct {
 	err  error
 }
 
+type localCmdDoneMsg struct {
+	itemIdx int
+	res     LocalShellResult
+	err     error
+}
+
+type bridgeEventMsg struct {
+	ev LocalBridgeEvent
+}
+
 type localRefsUploadedMsg struct {
 	prompt      string
 	projectID   string
@@ -187,14 +197,22 @@ type Model struct {
 	lastTokSec     float64
 	lastTTFTMs     int64
 
-	// Local workspace pinning & @ fuzzy file picker
+	// Local workspace pinning, @ fuzzy file picker, modal composer, and ephemeral WS bridge
+	composerMode      ComposerMode
+	animFrame         int
 	pinnedDir         string
 	projectDirs       map[string]string
+	localAutoAllow    []string
 	localFiles        []string
 	localFilesRoot    string
 	uploadedFileCache map[string]brain.Artifact
 	atIdx             int
 	atDismissedToken  string
+	localCmdRunning   bool
+	localCmdCancel    context.CancelFunc
+	bridge            *LocalBridgeClient
+	bridgeConnected   bool
+	pendingApproval   *LocalApprovalRequest
 
 	// Views & Overlays
 	inbox              InboxState
@@ -230,7 +248,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	theme := ThemeByName(themeName)
 
 	ta := textarea.New()
-	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? quick question)"
+	ta.Placeholder = defaultComposerPlaceholder
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 8000
 	ta.SetHeight(1)
@@ -272,6 +290,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		autocompleteEnabled: true,
 		historyIdx:          -1,
 		projectDirs:         make(map[string]string),
+		localAutoAllow:      config.DefaultLocalAutoAllowCommands(),
 		uploadedFileCache:   make(map[string]brain.Artifact),
 		inbox: InboxState{
 			PreviewBundles: make(map[string]*ArtifactBundle),
@@ -296,6 +315,7 @@ type RunOptions struct {
 	InitialProject string
 	PinnedDir      string
 	ProjectDirs    map[string]string
+	LocalAutoAllow []string
 	KeyBindings    config.KeyBindings
 	Theme          string
 	Autocomplete   bool
@@ -331,8 +351,17 @@ func RunWithConfig(opts RunOptions) error {
 			m.projectDirs[k] = v
 		}
 	}
+	if opts.LocalAutoAllow != nil {
+		m.localAutoAllow = append([]string(nil), opts.LocalAutoAllow...)
+	}
 	if strings.TrimSpace(opts.PinnedDir) != "" {
 		m.setPinnedDir(opts.PinnedDir)
+		if strings.TrimSpace(opts.BaseURL) != "" {
+			br := NewLocalBridgeClient(opts.BaseURL, opts.Token, m.pinnedDir, m.localAutoAllow)
+			br.Start()
+			defer br.Stop()
+			m.bridge = br
+		}
 	}
 	m.statusReporter = reporter
 	reporter.SetTitle(m.terminalTitleContext())
@@ -348,14 +377,18 @@ func mergeKeyBindings(kb config.KeyBindings) config.KeyBindings {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		textarea.Blink,
 		m.spinner.Tick,
 		m.cmdFetchStatus(),
 		m.cmdFetchEvents(),
 		m.cmdFetchInbox(),
 		m.cmdFetchProjects(),
-	)
+	}
+	if m.bridge != nil {
+		cmds = append(cmds, waitBridgeEvent(m.bridge.Events))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -377,9 +410,64 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
-		if m.streaming {
+		if m.streaming || m.localCmdRunning || m.peek.Streaming {
+			m.animFrame = (m.animFrame + 1) % len(geometricSpinnerFrames)
+			if m.streaming || m.localCmdRunning {
+				m.refreshViewportContent()
+			}
+			return m, tickEvery100ms()
+		}
+		return m, nil
+
+	case bridgeEventMsg:
+		ev := msg.ev
+		if ev.Connected != nil {
+			m.bridgeConnected = *ev.Connected
+		}
+		if ev.WriteNotice != "" {
+			m.notice = ev.WriteNotice
+			m.items = append(m.items, ChatItem{Role: "system", Text: ev.WriteNotice})
+			if m.pinnedDir != "" {
+				m.localFiles = ScanWorkspaceFiles(m.pinnedDir, 4000)
+				m.localFilesRoot = m.pinnedDir
+			}
 			m.refreshViewportContent()
-			return m, tickEvery200ms()
+		}
+		if ev.Approval != nil {
+			m.pendingApproval = ev.Approval
+			m.resizeLayout()
+		}
+		if m.bridge != nil {
+			return m, waitBridgeEvent(m.bridge.Events)
+		}
+		return m, nil
+
+	case localCmdDoneMsg:
+		m.localCmdRunning = false
+		m.localCmdCancel = nil
+		if msg.itemIdx >= 0 && msg.itemIdx < len(m.items) {
+			it := &m.items[msg.itemIdx]
+			it.Streaming = false
+			it.ExitCode = msg.res.ExitCode
+			it.DurationMs = msg.res.DurationMs
+			it.Truncated = msg.res.Truncated
+			it.Text = msg.res.Combined
+			if msg.err != nil && it.Text == "" {
+				it.Text = msg.err.Error()
+			}
+		}
+		m.syncProgramStatus()
+		m.refreshViewportContent()
+		if m.client != nil && strings.TrimSpace(msg.res.Command) != "" {
+			client := m.client
+			proj := m.project
+			res := msg.res
+			return m, func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = client.RecordLocalCommand(ctx, proj, res.Command, res.Cwd, res.ExitCode, res.DurationMs, res.Combined, res.Truncated)
+				return nil
+			}
 		}
 		return m, nil
 
@@ -715,10 +803,14 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			Name:      ch.ToolName,
 			Arguments: json.RawMessage(ch.ToolArgs),
 		})
+		cur.ToolStarts = append(cur.ToolStarts, time.Now())
 	case "tool_result":
 		for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
 			if cur.ToolTraces[i].Name == ch.ToolName && cur.ToolTraces[i].Output == "" {
 				cur.ToolTraces[i].Output = ch.ToolResult
+				if i < len(cur.ToolStarts) && !cur.ToolStarts[i].IsZero() {
+					cur.ToolTraces[i].DurationMs = time.Since(cur.ToolStarts[i]).Milliseconds()
+				}
 				break
 			}
 		}
@@ -788,6 +880,14 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// 2. Non-empty composer draft -> clear draft and arm 2s confirmation.
 	// 3. Empty composer -> first press arms 2s confirmation; second press within 2s quits.
 	if key == "ctrl+c" {
+		if m.localCmdRunning && m.localCmdCancel != nil {
+			m.localCmdCancel()
+			m.localCmdRunning = false
+			m.localCmdCancel = nil
+			m.notice = "local command cancelled"
+			m.refreshViewportContent()
+			return m, nil
+		}
 		if m.streaming && m.streamCancel != nil {
 			m.streamCancel()
 			m.streaming = false
@@ -824,6 +924,32 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	kb := m.keys.Merge()
+
+	// Pending local bridge approval bar intercepts y/Enter (approve) and n/Esc (deny) immediately.
+	if m.pendingApproval != nil {
+		switch key {
+		case "y", "Y", "enter":
+			ap := m.pendingApproval
+			m.pendingApproval = nil
+			m.resizeLayout()
+			select {
+			case ap.Decision <- true:
+			default:
+			}
+			m.notice = "approved local action"
+			return m, nil
+		case "n", "N", "esc":
+			ap := m.pendingApproval
+			m.pendingApproval = nil
+			m.resizeLayout()
+			select {
+			case ap.Decision <- false:
+			default:
+			}
+			m.notice = "denied local action"
+			return m, nil
+		}
+	}
 
 	// Global Command & Model Picker (default Ctrl+K, remappable via [keybindings].palette).
 	if config.MatchesKey(key, kb.Palette) {
@@ -921,6 +1047,10 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil {
 			m.inbox.Inspecting = nil
+			return m, nil
+		}
+		if m.activeTab == TabStream && m.composerMode != modeNormal {
+			m.setComposerMode(modeNormal)
 			return m, nil
 		}
 		if m.activeTab == TabStream {
@@ -1109,6 +1239,20 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// Modal Composer Prefix Modes: consume leading '?' (Question) or '!' (Local Command) on an empty composer.
+	if m.composerMode == modeNormal && m.composer.Value() == "" && !msg.Paste && len(msg.Runes) == 1 {
+		switch msg.Runes[0] {
+		case '?':
+			m.setComposerMode(modeQuestion)
+			m.clearGhost()
+			return m, nil
+		case '!':
+			m.setComposerMode(modeCommand)
+			m.clearGhost()
+			return m, nil
+		}
+	}
+
 	key := msg.String()
 	kb := m.keys.Merge()
 	if config.MatchesKey(key, kb.ScrollTop) {
@@ -1183,6 +1327,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
 		}
 	case "backspace":
+		if m.composer.Value() == "" && m.composerMode != modeNormal {
+			m.setComposerMode(modeNormal)
+			return m, nil
+		}
 		if m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
 			removed := m.pendingAttachments[len(m.pendingAttachments)-1]
 			m.pendingAttachments = m.pendingAttachments[:len(m.pendingAttachments)-1]
@@ -1251,6 +1399,30 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		rawVal := m.composer.Value()
 		text := strings.TrimSpace(rawVal)
+		if m.composerMode == modeQuestion {
+			m.setComposerMode(modeNormal)
+			m.clearGhost()
+			m.composer.Reset()
+			m.syncComposerHeight()
+			m.peek.Open = true
+			m.peek.Input = ""
+			if text == "" {
+				return m, nil
+			}
+			return m.askInPeek(text)
+		}
+		if m.composerMode == modeCommand {
+			m.setComposerMode(modeNormal)
+			m.clearGhost()
+			m.composer.Reset()
+			m.syncComposerHeight()
+			if text == "" || m.localCmdRunning {
+				return m, nil
+			}
+			m.history = append(m.history, "!"+text)
+			m.historyIdx = -1
+			return m.startLocalCommand(text)
+		}
 		if text == "" || m.streaming {
 			return m, nil
 		}
@@ -1340,6 +1512,9 @@ func (m Model) computeProgramStatus() ProgramStatus {
 			}
 		}
 		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: msg}
+	}
+	if m.localCmdRunning {
+		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: "running local command"}
 	}
 	if m.uploadingFiles > 0 {
 		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: "uploading attachments"}
@@ -1534,6 +1709,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		case "/pin":
 			return m.handlePinCommand(rest)
 		case "/unpin":
+			m.stopBridge()
 			m.pinnedDir = ""
 			m.localFiles = nil
 			m.localFilesRoot = ""
@@ -1541,6 +1717,21 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			m.atDismissedToken = ""
 			m.notice = "unpinned local workspace"
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Unpinned local workspace (remote-only mode)."})
+			m.refreshViewportContent()
+			return m, nil
+		case "/revert":
+			if m.bridge == nil {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "No local edits to revert."})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			msgText, err := m.bridge.RevertFile(rest)
+			if err != nil {
+				m.items = append(m.items, ChatItem{Role: "error", Text: err.Error()})
+			} else {
+				m.notice = "reverted local edit"
+				m.items = append(m.items, ChatItem{Role: "system", Text: msgText})
+			}
 			m.refreshViewportContent()
 			return m, nil
 		case "/model":
@@ -1702,6 +1893,9 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	var ctxFiles []LocalContextFile
 	var toUpload []ResolvedLocalFile
 	for _, rf := range refs {
+		if m.bridge != nil {
+			m.bridge.RecordReferencedFile(rf.AbsPath, rf.SHA256)
+		}
 		cacheKey := rf.AbsPath + "\x00" + rf.SHA256
 		if cached, ok := m.uploadedFileCache[cacheKey]; ok && cached.ID != "" {
 			if !seenAttach[cached.ID] {
@@ -1784,6 +1978,7 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 		Role:      "assistant",
 		Model:     modelName,
 		Streaming: true,
+		StartedAt: time.Now(),
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1799,9 +1994,15 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	m.syncProgramStatus()
 	m.refreshViewportContent()
 
-	localCtx := BuildLocalContext(m.pinnedDir, ctxFiles)
+	sid := ""
+	connected := false
+	if m.bridge != nil {
+		sid = m.bridge.SessionID
+		connected = m.bridgeConnected || m.bridge.IsConnected()
+	}
+	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles)
 	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, localCtx)
-	return m, tea.Batch(readNextStreamChunk(ch), tickEvery200ms())
+	return m, tea.Batch(readNextStreamChunk(ch), tickEvery100ms())
 }
 
 func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
@@ -1849,6 +2050,7 @@ func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.setPinnedDir(absDir)
+	bridgeCmd := m.ensureBridgeStarted()
 	m.notice = "pinned " + ShortenLocalPath(absDir)
 	note := "Pinned local workspace: " + absDir
 	if saveMapping && strings.TrimSpace(m.project) != "" {
@@ -1858,7 +2060,7 @@ func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
 	}
 	m.items = append(m.items, ChatItem{Role: "system", Text: note})
 	m.refreshViewportContent()
-	return m, nil
+	return m, bridgeCmd
 }
 
 func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
@@ -2101,7 +2303,44 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		lineOffset += strings.Count(s, "\n") + 1
 	}
 	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
-		appendBlock(m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
+		jumpLbl := fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))
+		if m.streaming || m.localCmdRunning {
+			jumpLbl = fmt.Sprintf("  ↓ New output (%s)", displayKey(m.keys.Merge().ScrollBottom))
+		}
+		appendBlock(m.theme.BadgeInfo.Render(jumpLbl))
+	}
+	if m.pendingApproval != nil {
+		ap := m.pendingApproval
+		var promptLine string
+		switch ap.Kind {
+		case "write":
+			promptLine = fmt.Sprintf("  %s %s (%s)   %s  %s",
+				m.theme.BadgeWarn.Render("Write outside workspace:"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-48))),
+				ap.Summary,
+				m.theme.BadgeOK.Render("[Apply (y)]"),
+				m.theme.BadgeErr.Render("[Skip (n)]"),
+			)
+		case "read":
+			promptLine = fmt.Sprintf("  %s %s   %s  %s",
+				m.theme.BadgeWarn.Render("Read outside workspace:"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-46))),
+				m.theme.BadgeOK.Render("[Allow (y)]"),
+				m.theme.BadgeErr.Render("[Deny (n)]"),
+			)
+		default:
+			dirLbl := ShortenLocalPath(ap.Cwd)
+			if dirLbl == "" {
+				dirLbl = "local"
+			}
+			promptLine = fmt.Sprintf("  %s  %s   %s  %s",
+				m.theme.BadgeCmd.Render("Local command in "+dirLbl+":"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(truncateStr(ap.Command, maxInt(16, width-48))),
+				m.theme.BadgeOK.Render("[Run (y)]"),
+				m.theme.BadgeErr.Render("[Deny (n)]"),
+			)
+		}
+		appendBlock(m.theme.RuleColored(maxInt(20, width-1), m.theme.Warning) + "\n" + promptLine)
 	}
 	if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 		sel := clampSlashIdx(m.slashIdx, len(matches))
@@ -2169,8 +2408,20 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 	if mounted := strings.TrimSpace(m.project); mounted != "" {
 		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render("  (/out for global)"))
 	}
-	appendBlock(m.theme.Rule(maxInt(20, width-1)))
-	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
+	ruleW := maxInt(20, width-1)
+	switch m.composerMode {
+	case modeQuestion:
+		appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
+		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
+		appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
+	case modeCommand:
+		appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
+		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
+		appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
+	default:
+		appendBlock(m.theme.Rule(ruleW))
+		appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
+	}
 	return strings.Join(dock, "\n"), attachStartLine
 }
 
@@ -2187,7 +2438,8 @@ func (m *Model) refreshViewportContent() {
 	if m.client != nil {
 		baseURL = m.client.BaseURL
 	}
-	doc, toolZones := RenderStreamDocumentWithToolZones(m.theme, m.items, w, m.toolsExpanded, m.spinner.View(), liveStats, m.project, baseURL, m.keys)
+	spinGlyph := GeometricSpinner(m.animFrame)
+	doc, toolZones := RenderStreamDocumentWithToolZones(m.theme, m.items, w, m.toolsExpanded, spinGlyph, liveStats, m.project, baseURL, m.keys)
 	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
@@ -2210,7 +2462,7 @@ func (m Model) View() string {
 		return RenderPalette(m.theme, &m.palette, w, h)
 	}
 	if m.peek.Open {
-		return RenderPeekOverlay(m.theme, &m.peek, m.spinner.View(), m.project, w, h)
+		return RenderPeekOverlay(m.theme, &m.peek, GeometricSpinner(m.animFrame), m.project, w, h)
 	}
 	if m.shortcutsOpen {
 		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
@@ -2936,8 +3188,15 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.peek.Cancel = cancel
 	m.peek.Streaming = true
-	ch := m.client.StreamChat(ctx, m.project, promptToSend, modelName, true, nil)
-	return m, readNextPeekChunk(ch)
+	sid := ""
+	connected := false
+	if m.bridge != nil {
+		sid = m.bridge.SessionID
+		connected = m.bridgeConnected || m.bridge.IsConnected()
+	}
+	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, nil)
+	ch := m.client.StreamChatWithContext(ctx, m.project, promptToSend, modelName, true, nil, localCtx)
+	return m, tea.Batch(readNextPeekChunk(ch), tickEvery100ms())
 }
 
 func (m Model) handlePeekChunk(msg peekChunkMsg) (tea.Model, tea.Cmd) {
@@ -3089,9 +3348,95 @@ func clampSlashIdx(idx, n int) int {
 	return idx
 }
 
+const defaultComposerPlaceholder = "Message Pantheon (/model, /usage, /pin, ? question, ! command)"
+
+func (m *Model) setComposerMode(mode ComposerMode) {
+	m.composerMode = mode
+	marker, col := composerModePromptAndColor(mode, m.theme)
+	m.composer.FocusedStyle.Prompt = lipgloss.NewStyle().Foreground(col).Bold(true)
+	m.composer.SetPromptFunc(2, func(lineIdx int) string {
+		if lineIdx == 0 {
+			return marker
+		}
+		return "  "
+	})
+	switch mode {
+	case modeQuestion:
+		m.composer.Placeholder = "Quick side question (ephemeral, Backspace to exit)"
+	case modeCommand:
+		dirLbl := ShortenLocalPath(m.pinnedDir)
+		if dirLbl == "" {
+			dirLbl = "cwd"
+		}
+		m.composer.Placeholder = fmt.Sprintf("Run local command in %s (output sent to model, Backspace to exit)", dirLbl)
+	default:
+		m.composer.Placeholder = defaultComposerPlaceholder
+	}
+	m.resizeLayout()
+}
+
+func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
+	cwd := m.pinnedDir
+	item := ChatItem{
+		Role:      "local_cmd",
+		Command:   cmdStr,
+		Cwd:       cwd,
+		Streaming: true,
+		StartedAt: time.Now(),
+	}
+	m.items = append(m.items, item)
+	itemIdx := len(m.items) - 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m.localCmdRunning = true
+	m.localCmdCancel = cancel
+	m.autoScroll = true
+	m.syncProgramStatus()
+	m.refreshViewportContent()
+
+	runCmd := func() tea.Msg {
+		res, err := RunLocalShellCommand(ctx, cmdStr, cwd)
+		return localCmdDoneMsg{itemIdx: itemIdx, res: res, err: err}
+	}
+	return m, tea.Batch(runCmd, tickEvery100ms())
+}
+
+func (m *Model) stopBridge() {
+	if m.bridge != nil {
+		m.bridge.Stop()
+		m.bridge = nil
+	}
+	m.bridgeConnected = false
+	m.pendingApproval = nil
+}
+
+func (m *Model) ensureBridgeStarted() tea.Cmd {
+	if m.pinnedDir == "" || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
+		return nil
+	}
+	if m.bridge != nil {
+		m.bridge.SetPinnedDir(m.pinnedDir)
+		return nil
+	}
+	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.pinnedDir, m.localAutoAllow)
+	br.Start()
+	m.bridge = br
+	return waitBridgeEvent(br.Events)
+}
+
+func waitBridgeEvent(ch <-chan LocalBridgeEvent) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return bridgeEventMsg{ev: ev}
+	}
+}
+
 func isZeroArgSlashCmd(cmd string) bool {
 	switch cmd {
-	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/revert", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
 		return true
 	}
 	return false
@@ -3100,6 +3445,9 @@ func isZeroArgSlashCmd(cmd string) bool {
 func (m *Model) setPinnedDir(absDir string) {
 	cleaned := strings.TrimSpace(absDir)
 	m.pinnedDir = cleaned
+	if m.bridge != nil {
+		m.bridge.SetPinnedDir(cleaned)
+	}
 	if cleaned == "" {
 		m.localFiles = nil
 		m.localFilesRoot = ""
@@ -3217,10 +3565,14 @@ func (m *Model) applyAtSelection(start, end int, matches []string) {
 	m.clearGhost()
 }
 
-func tickEvery200ms() tea.Cmd {
-	return tea.Tick(200*time.Millisecond, func(t time.Time) tea.Msg {
+func tickEvery100ms() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg {
 		return tickMsg(t)
 	})
+}
+
+func tickEvery200ms() tea.Cmd {
+	return tickEvery100ms()
 }
 
 func resetCtrlCAfter2s(seq int) tea.Cmd {
@@ -3395,6 +3747,20 @@ func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
 func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 	var out []ChatItem
 	for _, ev := range events {
+		if ev.Kind == "local_cmd" {
+			out = append(out, ChatItem{
+				ID:         ev.ID,
+				Role:       "local_cmd",
+				Command:    ev.Payload.Command,
+				Cwd:        ev.Payload.Cwd,
+				ExitCode:   ev.Payload.ExitCode,
+				DurationMs: ev.Payload.DurationMs,
+				Text:       ev.Payload.Output,
+				Truncated:  ev.Payload.Truncated,
+				ProjectID:  ev.ProjectID,
+			})
+			continue
+		}
 		if ev.Kind != "user_msg" && ev.Kind != "assistant_msg" {
 			continue
 		}

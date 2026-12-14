@@ -901,6 +901,14 @@ export default function App() {
 
   const handleComposerChange = (nextVal: string) => {
     const prevVal = prevComposerRef.current;
+    // Modal '?' Question Mode: consume leading '?' on an empty composer cleanly without inserting literal '?'.
+    if (!forkMode && prevVal === "" && nextVal === "?") {
+      setForkMode(true);
+      prevComposerRef.current = "";
+      setComposer("");
+      dismissGhost();
+      return;
+    }
     prevComposerRef.current = nextVal;
     setComposer(nextVal);
 
@@ -984,6 +992,12 @@ export default function App() {
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (forkMode && (e.key === "Escape" || (e.key === "Backspace" && composer === ""))) {
+      e.preventDefault();
+      e.stopPropagation();
+      setForkMode(false);
+      return;
+    }
     if (!ghostSuffix) return;
     if (e.key === "Escape") {
       e.preventDefault();
@@ -2794,7 +2808,13 @@ export default function App() {
                 )}
                 <form
                   onSubmit={handleSendChat}
-                  className="bg-[var(--cr-surface)] border border-[var(--cr-border)] p-1.5 flex items-center gap-1.5"
+                  className={`relative overflow-hidden bg-[var(--cr-surface)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 ${
+                    sending
+                      ? "cr-composer-generating border-[var(--oculus)]/55"
+                      : forkMode
+                      ? "border-amber-500/55"
+                      : "border-[var(--cr-border)]"
+                  }`}
                 >
                   <input
                     ref={fileInputRef}
@@ -2819,12 +2839,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setPeekOpen(true);
-                      setTimeout(() => peekInputRef.current?.focus(), 30);
+                      if (forkMode) {
+                        setForkMode(false);
+                      } else {
+                        setForkMode(true);
+                        composerInputRef.current?.focus();
+                      }
                     }}
-                    title="Open Ephemeral Side-Peek (? or Alt+F)"
+                    title="Toggle Question Mode (? on empty input or Alt+F)"
                     className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${
-                      peekOpen
+                      forkMode || peekOpen
                         ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b] border border-amber-500/35"
                         : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                     }`}
@@ -2849,7 +2873,7 @@ export default function App() {
                       onPaste={handleComposerPaste}
                       placeholder={
                         forkMode
-                          ? "Quick question (not saved to thread)"
+                          ? "Quick side question (Backspace to exit)"
                           : mountedProject
                           ? `Message /in ${mountedProject}`
                           : "Message Pantheon"

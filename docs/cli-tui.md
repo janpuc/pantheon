@@ -125,25 +125,33 @@ Running `pantheon` (or `pantheon in <project>`) opens the full-screen terminal w
 
 - **Top tab bar**: switches cleanly between `Stream`, `Inbox` (with waiting count only when non-zero), and `Projects`, plus clickable utility triggers (`Picker`, `Usage`, `Keys`).
 - **Full-width responsive prose**: assistant Markdown wraps cleanly across your full terminal width (`width - 4` columns) without squeezing text into a narrow column.
-- **Mounted project indicator**: when inside a project (`/in <project>`), a subtle cyan indicator above the composer displays `in <project> · /out for global`.
-- **Two-line transparent footer**: shows current workspace scope, inbox/active counts, active model with live pool remaining percentage and reset countdown, and key hints.
+- **Mounted project indicator**: when inside a project (`/in <project>`), a subtle cyan indicator above the composer displays `in <project>  (/out for global)`.
+- **Two-line transparent footer**: shows current workspace scope, shortened pinned local path (when pinned), inbox/active counts, active model with live pool remaining percentage and reset countdown, and key hints.
 
 ### Full Mouse Click Support
 
 The TUI enables mouse cell motion (`Alt` + drag still selects native terminal text):
 
 - Click top tabs (`Stream`, `Inbox`, `Projects`) and top-right utility triggers (`Picker`, `Usage`, `Keys`).
-- Click any collapsible tool block (`▸ N actions · click or Ctrl+O`) on any assistant turn in Stream to expand or collapse Code Mode traces.
+- Click any collapsible tool block (`▸ N actions (Ctrl+O)`) on any assistant turn in Stream to expand or collapse Code Mode traces.
 - Click Inbox cards to select them, and click inline action pills (`Approve`, `Iterate`, `Park`, `Audit`, `Preview`, `Inspect`).
 - Click project or run rows in Projects, scroll smoothly with the mouse wheel, and click the composer to focus.
 
-### Ephemeral Side-Peek (`?` or `Alt+F`)
+### Modal Composer Prefix Modes (`?` and `!`)
 
-Type `? <question>` and press Enter (or press `Alt+F`) to open the floating Side-Peek overlay without touching main Stream history. Inside Side-Peek:
+Typing `?` or `!` as the first character on an empty Stream composer switches composer mode cleanly without inserting literal `?` or `!` into your text:
 
-- `Esc` dismisses with zero trace.
-- `p` promotes the exchange into the main Stream.
-- `s` saves the answer to Brain memory.
+- **Question Mode (`?`, or `Alt+F`)**: tints the prompt marker and composer hairlines warm amber (`? `). Press `Enter` to open the Ephemeral Side-Peek overlay without polluting main Stream history. Press `Backspace` on empty input or `Esc` to exit back to normal mode. Inside Side-Peek, press `Esc` to dismiss with zero trace, `p` to promote to Stream, or `s` to save to Brain memory.
+- **Local Command Mode (`!`)**: tints the prompt marker and composer hairlines coral/orange (`! `). Press `Enter` to run a shell command locally in your pinned workspace (cancellable with `Ctrl+C`, output capped at `32 KiB`). Output renders directly in Stream and is recorded via `POST /api/v1/stream/local-cmd` so the Mouth sees the exact exit status and output on your next turn without spending an LLM turn.
+
+### Local Workspace Pinning, `@` File Picker, and Ephemeral Bridge
+
+Running `pantheon` automatically pins your current working directory (override with `--dir <path>`, change live with `/pin <path>`, save per project with `/pin save` or `[project_dirs]` in `config.toml`, or clear with `/unpin` for pure remote mode):
+
+- **`@` fuzzy file picker**: type `@` in Stream to search `.gitignore`-filtered workspace files (or traverse outside with `@../`, `@~/`, or `@/`). Referenced files are SHA-256 cached and uploaded automatically via `/api/v1/artifacts`, with small UTF-8 files (`<= 32 KiB`) inlined cleanly into the Mouth turn.
+- **Ephemeral Mouth-only Local Bridge**: while a directory is pinned, the TUI connects over an authenticated reverse WebSocket (`GET /api/v1/local/bridge`) so interactive Mouth turns (and Side-Peek) can call `local.readFile`, `local.listDir`, `local.writeFile`, and `local.exec`. Background Kubernetes worker runs never see or touch the local bridge.
+- **Safe local writes and `/revert`**: `local.writeFile` writes atomically inside the pinned workspace after verifying SHA-256 conflict safety and snapshots previous bytes into a local undo ring. Run `/revert [path]` to restore the exact prior file anytime. Writes outside the pinned workspace always pause for inline `[Apply (y) / Skip (n)]` confirmation.
+- **Read-only `local.exec` allowlist**: configure `[local] auto_allow_commands` in `~/.config/pantheon/config.toml` (defaults to `git status`, `git diff`, `git log`, `ls`, `rg`, `find`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`). Any command containing shell metacharacters, pipes, redirection, chaining, or non-allowlisted prefixes always pauses on an inline `[Run (y) / Deny (n)]` bar above the composer.
 
 ### Inline Ghost-Text Autocomplete
 

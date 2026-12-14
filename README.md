@@ -140,6 +140,12 @@ server_url = "https://pantheon.example.com"
 token = "your-operator-token"
 theme = "dark"
 
+[project_dirs]
+payments-api = "~/Dev/payments-api"
+
+[local]
+auto_allow_commands = ["git status", "git diff", "git log", "ls", "rg", "find", "cat", "head", "tail", "wc", "pwd", "which"]
+
 [keybindings]
 palette = "ctrl+k"
 help = "ctrl+/"
@@ -164,7 +170,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.13.1 \
+  --version 1.15.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

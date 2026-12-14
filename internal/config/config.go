@@ -17,6 +17,39 @@ type Profile struct {
 	Theme     string `json:"theme"`
 }
 
+// DefaultLocalAutoAllowCommands returns the safe read-only command prefixes auto-allowed for local.exec.
+func DefaultLocalAutoAllowCommands() []string {
+	return []string{
+		"git status",
+		"git diff",
+		"git log",
+		"ls",
+		"rg",
+		"find",
+		"cat",
+		"head",
+		"tail",
+		"wc",
+		"pwd",
+		"which",
+	}
+}
+
+// LocalConfig controls local workstation bridge behavior in ~/.config/pantheon/config.toml under [local].
+type LocalConfig struct {
+	AutoAllowCommands []string `json:"auto_allow_commands,omitempty"`
+}
+
+// EffectiveAutoAllow returns the configured auto_allow_commands or DefaultLocalAutoAllowCommands if unset.
+func (l LocalConfig) EffectiveAutoAllow() []string {
+	if l.AutoAllowCommands != nil {
+		out := make([]string, len(l.AutoAllowCommands))
+		copy(out, l.AutoAllowCommands)
+		return out
+	}
+	return DefaultLocalAutoAllowCommands()
+}
+
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
 type Config struct {
 	ServerURL      string             `json:"server_url"`
@@ -27,6 +60,7 @@ type Config struct {
 	ActiveProfile  string             `json:"active_profile,omitempty"`
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
 	ProjectDirs    map[string]string  `json:"project_dirs,omitempty"`
+	Local          LocalConfig        `json:"local,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
 	ConfigExists   bool               `json:"-"`
 }
@@ -200,6 +234,15 @@ func SaveTOML(path string, cfg Config) error {
 		}
 	}
 
+	allowCmds := cfg.Local.EffectiveAutoAllow()
+	quotedCmds := make([]string, 0, len(allowCmds))
+	for _, cmd := range allowCmds {
+		if s := strings.TrimSpace(cmd); s != "" {
+			quotedCmds = append(quotedCmds, fmt.Sprintf("%q", s))
+		}
+	}
+	fmt.Fprintf(&b, "\n[local]\nauto_allow_commands = [%s]\n", strings.Join(quotedCmds, ", "))
+
 	fmt.Fprintf(&b, `
 [keybindings]
 palette = %q
@@ -353,6 +396,24 @@ func parseTOML(raw string, cfg *Config) {
 				continue
 			}
 			cfg.ProjectDirs[rawKey] = val
+		case secLower == "local":
+			if key == "auto_allow_commands" {
+				rawList := strings.TrimSpace(v)
+				if strings.HasPrefix(rawList, "[") && strings.HasSuffix(rawList, "]") {
+					inner := strings.TrimSpace(rawList[1 : len(rawList)-1])
+					parsed := make([]string, 0)
+					if inner != "" {
+						for _, part := range strings.Split(inner, ",") {
+							item := strings.TrimSpace(part)
+							item = strings.Trim(item, `"'`)
+							if item != "" {
+								parsed = append(parsed, item)
+							}
+						}
+					}
+					cfg.Local.AutoAllowCommands = parsed
+				}
+			}
 		case strings.HasPrefix(secLower, "profiles."):
 			profName := strings.TrimSpace(section[len("profiles."):])
 			if profName == "" {

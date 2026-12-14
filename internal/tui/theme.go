@@ -21,6 +21,7 @@ type Theme struct {
 	Text       lipgloss.Color
 	Success    lipgloss.Color
 	Warning    lipgloss.Color
+	Command    lipgloss.Color
 	Danger     lipgloss.Color
 	Purple     lipgloss.Color
 	Surface    lipgloss.Color
@@ -38,6 +39,7 @@ type Theme struct {
 	FooterStyle  lipgloss.Style
 	BadgeOK      lipgloss.Style
 	BadgeWarn    lipgloss.Style
+	BadgeCmd     lipgloss.Style
 	BadgeErr     lipgloss.Style
 	BadgeInfo    lipgloss.Style
 	BadgeSub     lipgloss.Style
@@ -65,6 +67,7 @@ func LightTheme() Theme {
 	text := lipgloss.Color("#111319")       // Carved Obsidian Ink
 	success := lipgloss.Color("#059669")    // Emerald
 	warning := lipgloss.Color("#d97706")    // Amber
+	command := lipgloss.Color("#ea580c")    // Coral/Orange (Local Command Mode)
 	danger := lipgloss.Color("#dc2626")     // Destructive Red
 	purple := lipgloss.Color("#0891b2")     // Deep Cyan secondary tag
 	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
@@ -78,6 +81,7 @@ func LightTheme() Theme {
 		Text:       text,
 		Success:    success,
 		Warning:    warning,
+		Command:    command,
 		Danger:     danger,
 		Purple:     purple,
 		Surface:    surface,
@@ -122,6 +126,9 @@ func LightTheme() Theme {
 			Bold(true),
 		BadgeWarn: lipgloss.NewStyle().
 			Foreground(warning).
+			Bold(true),
+		BadgeCmd: lipgloss.NewStyle().
+			Foreground(command).
 			Bold(true),
 		BadgeErr: lipgloss.NewStyle().
 			Foreground(danger).
@@ -158,6 +165,7 @@ func DefaultTheme() Theme {
 	text := lipgloss.Color("#f4f4f6")       // Carved Alabaster
 	success := lipgloss.Color("#34d399")    // Emerald
 	warning := lipgloss.Color("#f59e0b")    // Amber (Waiting/Attention)
+	command := lipgloss.Color("#fb923c")    // Coral/Orange (Local Command Mode)
 	danger := lipgloss.Color("#ef4444")     // Destructive Red
 	purple := lipgloss.Color("#22d3ee")     // Cyber Cyan secondary tag
 	surface := lipgloss.Color("#111319")    // Basalt Surface
@@ -170,6 +178,7 @@ func DefaultTheme() Theme {
 		Text:       text,
 		Success:    success,
 		Warning:    warning,
+		Command:    command,
 		Danger:     danger,
 		Purple:     purple,
 		Surface:    surface,
@@ -214,6 +223,9 @@ func DefaultTheme() Theme {
 			Bold(true),
 		BadgeWarn: lipgloss.NewStyle().
 			Foreground(warning).
+			Bold(true),
+		BadgeCmd: lipgloss.NewStyle().
+			Foreground(command).
 			Bold(true),
 		BadgeErr: lipgloss.NewStyle().
 			Foreground(danger).
@@ -389,4 +401,12 @@ func (t Theme) Rule(width int) string {
 		width = 4
 	}
 	return t.Divider.Render(strings.Repeat("─", width))
+}
+
+// RuleColored draws a horizontal divider tinted with col (used for ? and ! modal composer modes).
+func (t Theme) RuleColored(width int, col lipgloss.Color) string {
+	if width < 4 {
+		width = 4
+	}
+	return lipgloss.NewStyle().Foreground(col).Render(strings.Repeat("─", width))
 }
