@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Code2,
   Command,
@@ -62,6 +63,15 @@ import {
 import { formatRouteBadge, NowRunningBar, StepRailModal } from "./StepRail";
 import { PolicyDrawer } from "./PolicyDrawer";
 import { LiveActionRail } from "./ActionRail";
+import {
+  buildGroupedModelOptions,
+  Button,
+  SegmentedTabs,
+  Select,
+  shortModelName,
+  SlideDrawer,
+  Switch,
+} from "./ui";
 
 type View = "inbox" | "stream" | "projects";
 
@@ -154,12 +164,101 @@ function formatResetCountdown(iso?: string): string {
 }
 
 const SIGN_IN_MOTIF_PHRASES = [
-  "one council.",
-  "one memory.",
-  "durable.",
-  "visible.",
+  "every frontier mind, united.",
+  "memory that never forgets.",
+  "work that outlasts the night.",
+  "glass, never a black box.",
+  "sovereign, on your metal.",
   "for you.",
 ];
+
+const RELATED_STOPWORDS = new Set([
+  "about",
+  "after",
+  "again",
+  "all",
+  "also",
+  "build",
+  "check",
+  "checks",
+  "claim",
+  "default",
+  "file",
+  "files",
+  "from",
+  "have",
+  "into",
+  "just",
+  "latest",
+  "make",
+  "more",
+  "need",
+  "only",
+  "over",
+  "passed",
+  "project",
+  "ready",
+  "should",
+  "some",
+  "that",
+  "their",
+  "there",
+  "these",
+  "this",
+  "using",
+  "verified",
+  "when",
+  "with",
+  "work",
+]);
+
+function extractClaimTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  const raw = text.toLowerCase().match(/[a-z0-9][a-z0-9_-]{3,}/g) || [];
+  for (const tok of raw) {
+    if (!RELATED_STOPWORDS.has(tok) && !/^\d+$/.test(tok)) {
+      tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function computeRelatedClaims(list: ClaimItem[]): Map<string, ClaimItem[]> {
+  const tokenMap = new Map<string, Set<string>>();
+  for (const c of list) {
+    tokenMap.set(c.id, extractClaimTokens(c.statement));
+  }
+  const result = new Map<string, ClaimItem[]>();
+  for (const c of list) {
+    const cTokens = tokenMap.get(c.id) || new Set<string>();
+    const scored: Array<{ item: ClaimItem; weight: number }> = [];
+    for (const other of list) {
+      if (other.id === c.id) continue;
+      let weight = 0;
+      if (c.scope && c.scope !== "global" && c.scope === other.scope) {
+        weight += 2;
+      }
+      const oTokens = tokenMap.get(other.id) || new Set<string>();
+      let shared = 0;
+      for (const tok of cTokens) {
+        if (oTokens.has(tok)) shared++;
+      }
+      if (shared >= 2) {
+        weight += shared;
+      } else if (shared === 1 && weight > 0) {
+        weight += 1;
+      }
+      if (weight >= 2) {
+        scored.push({ item: other, weight });
+      }
+    }
+    scored.sort((a, b) => b.weight - a.weight);
+    if (scored.length > 0) {
+      result.set(c.id, scored.slice(0, 4).map((s) => s.item));
+    }
+  }
+  return result;
+}
 
 function SignInMotif() {
   const reducedMotion =
@@ -183,12 +282,12 @@ function SignInMotif() {
 
   const settled = index === SIGN_IN_MOTIF_PHRASES.length - 1;
   return (
-    <p className="text-xs text-[var(--cr-muted)] mt-0.5">
+    <p className="text-xs text-zinc-400 mt-0.5 min-h-[1.125rem]">
       Pantheon is{" "}
       <span
         className={`cr-motif inline-block ${
           visible ? "opacity-100" : "opacity-0"
-        } ${settled ? "text-[var(--cr-text)] font-medium" : "text-[var(--cr-muted)]"}`}
+        } ${settled ? "text-[#f4f4f6] font-medium" : "text-zinc-300"}`}
       >
         {SIGN_IN_MOTIF_PHRASES[index]}
       </span>
@@ -247,6 +346,15 @@ export default function App() {
   const [claims, setClaims] = useState<ClaimItem[]>([]);
   const [recallQuery, setRecallQuery] = useState("");
   const [newClaimText, setNewClaimText] = useState("");
+  const [newClaimLayer, setNewClaimLayer] = useState<"decision" | "constraint" | "world_fact" | "experience">("decision");
+  const [brainAddOpen, setBrainAddOpen] = useState(false);
+  const [brainProjectFilter, setBrainProjectFilter] = useState<string>("");
+  const [brainLayerFilter, setBrainLayerFilter] = useState<string>("all");
+  const [expandedRelatedClaims, setExpandedRelatedClaims] = useState<Record<string, boolean>>({});
+  const [highlightedClaimId, setHighlightedClaimId] = useState<string>("");
+  const [projectAddRepoOpen, setProjectAddRepoOpen] = useState(false);
+  const [projectWakeOpen, setProjectWakeOpen] = useState(false);
+  const [projectManageOpen, setProjectManageOpen] = useState(false);
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [comparePrompt, setComparePrompt] = useState("");
@@ -601,6 +709,9 @@ export default function App() {
       .replace(/\b01[0-9A-HJKMNP-TV-Z]{24}\b/g, "latest run")
       .replace(/Run latest run/g, "Latest run")
       .replace(/produced artifact verified bundle/g, "produced a verified bundle")
+      .replace(/verification sensors/gi, "checks")
+      .replace(/\bsensors\b/gi, "checks")
+      .replace(/\bsensor\b/gi, "check")
       .trim();
   };
 
@@ -1415,17 +1526,25 @@ export default function App() {
   const handleBrainRetain = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newClaimText.trim()) return;
+    const scope =
+      brainProjectFilter && brainProjectFilter !== ""
+        ? brainProjectFilter
+        : mountedProject
+        ? `project:${mountedProject}`
+        : "global";
     await apiFetch("/api/v1/brain/retain", {
       method: "POST",
       body: JSON.stringify({
-        scope: mountedProject ? `project:${mountedProject}` : "global",
-        layer: "decision",
+        scope,
+        layer: newClaimLayer,
         statement: newClaimText.trim(),
         confidence: 0.95,
       }),
     });
     setNewClaimText("");
+    setBrainAddOpen(false);
     await loadClaims();
+    showToast("Saved memory");
   };
 
   const handlePruneClaim = async (id: string) => {
@@ -1503,6 +1622,9 @@ export default function App() {
     setNewRepoBranch("main");
     setSplitId("");
     setSplitName("");
+    setProjectAddRepoOpen(false);
+    setProjectWakeOpen(Boolean(detail.project.wake_condition));
+    setProjectManageOpen(false);
   };
 
   const handleSaveWakeCondition = async (e: React.FormEvent) => {
@@ -1604,6 +1726,80 @@ export default function App() {
     return Array.from(set);
   }, [status]);
 
+  const groupedModelOptions = useMemo(
+    () => buildGroupedModelOptions(distinctModels, status?.tanks),
+    [distinctModels, status?.tanks]
+  );
+
+  const headerProjectOptions = useMemo(
+    () => [
+      { value: "", label: "global", title: "Global stream" },
+      ...projects.map((p) => ({
+        value: p.id,
+        label: `/in ${p.id}`,
+        sublabel: p.name !== p.id ? p.name : undefined,
+        title: `${p.id} (${p.name})`,
+      })),
+    ],
+    [projects]
+  );
+
+  const raceProjectOptions = useMemo(
+    () =>
+      projects.map((p) => ({
+        value: p.id,
+        label: p.id,
+        sublabel: p.name !== p.id ? p.name : undefined,
+        title: `${p.id} (${p.name})`,
+      })),
+    [projects]
+  );
+
+  const brainScopeOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: Array<{ value: string; label: string; sublabel?: string; title?: string }> = [
+      { value: "", label: "All scopes", title: "Show memories across all scopes" },
+      { value: "global", label: "global", title: "Global memories" },
+    ];
+    seen.add("global");
+    for (const p of projects) {
+      const sc = `project:${p.id}`;
+      if (!seen.has(sc)) {
+        seen.add(sc);
+        opts.push({ value: sc, label: p.id, sublabel: sc, title: `${p.name} (${sc})` });
+      }
+    }
+    for (const c of claims) {
+      if (c.scope && !seen.has(c.scope)) {
+        seen.add(c.scope);
+        opts.push({
+          value: c.scope,
+          label: c.scope.replace(/^project:/, ""),
+          sublabel: c.scope,
+          title: c.scope,
+        });
+      }
+    }
+    return opts;
+  }, [projects, claims]);
+
+  const relatedClaimsMap = useMemo(() => computeRelatedClaims(claims), [claims]);
+
+  const filteredClaims = useMemo(() => {
+    return claims.filter((c) => {
+      if (brainProjectFilter && c.scope !== brainProjectFilter) return false;
+      if (brainLayerFilter !== "all") {
+        const norm = c.layer.toLowerCase();
+        if (brainLayerFilter === "fact") {
+          if (norm !== "world_fact" && norm !== "fact") return false;
+        } else if (norm !== brainLayerFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [claims, brainProjectFilter, brainLayerFilter]);
+
   const commandActions = useMemo(() => {
     const items: Array<{ label: string; group: string; run: () => void }> = [
       { label: "Go to Inbox (1)", group: "Navigation", run: () => setView("inbox") },
@@ -1636,12 +1832,22 @@ export default function App() {
 
   if (auth && !auth.authenticated) {
     return (
-      <div className="min-h-dvh flex items-center justify-center p-6 bg-[#f7f7f5] dark:bg-[#0a0b0e]">
-        <div className="w-full max-w-sm border border-[var(--cr-border)] bg-white dark:bg-[#111319] p-7">
+      <div className="relative min-h-dvh flex items-center justify-center p-6 bg-[#07080b] text-[#f4f4f6] overflow-hidden">
+        <img
+          src="/hero-backdrop.jpg"
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-55 select-none pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-[#07080b]/80 via-[#07080b]/60 to-[#07080b]/92 pointer-events-none"
+        />
+        <div className="relative z-10 w-full max-w-sm rounded-xl border border-white/10 bg-[#111319]/90 backdrop-blur-md p-7 shadow-2xl">
           <div className="flex items-center gap-3 mb-6">
             <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
             <div>
-              <h1 className="text-base font-semibold tracking-tight">Pantheon</h1>
+              <h1 className="font-display text-lg font-semibold tracking-tight text-[#f4f4f6]">Pantheon</h1>
               <SignInMotif />
             </div>
           </div>
@@ -1649,7 +1855,7 @@ export default function App() {
           {auth.mode === "oidc" && (
             <a
               href={auth.login_url}
-              className="w-full mb-4 flex items-center justify-center gap-2 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition"
+              className="w-full mb-5 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition"
             >
               <ShieldCheck className="w-4 h-4" />
               Continue with SSO
@@ -1657,7 +1863,7 @@ export default function App() {
           )}
 
           <form onSubmit={handleTokenSignIn} className="space-y-3">
-            <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+            <label className="block text-xs font-medium text-zinc-400">
               {auth.mode === "oidc" ? "Or sign in with an API token" : "API token"}
             </label>
             <input
@@ -1665,12 +1871,16 @@ export default function App() {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Paste token"
-              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500/35"
+              className="w-full rounded-md border border-white/10 bg-[#0a0b0e]/90 px-3 py-2 text-sm text-[#f4f4f6] placeholder:text-zinc-500 focus:outline-none focus:border-[#22d3ee]"
             />
-            {authError && <p className="text-xs text-red-500">{authError}</p>}
+            {authError && <p className="text-xs text-red-400">{authError}</p>}
             <button
               type="submit"
-              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 py-2 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition"
+              className={
+                auth.mode === "oidc"
+                  ? "w-full rounded-md border border-white/12 py-2 text-sm font-medium text-[#f4f4f6] hover:bg-white/6 transition cursor-pointer"
+                  : "w-full bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
+              }
             >
               Sign in with token
             </button>
@@ -1694,7 +1904,7 @@ export default function App() {
           <div className="flex items-center justify-between px-2 py-1.5 mb-3 border-b border-[var(--cr-border)] pb-3">
             <div className="flex items-center gap-2.5">
               <img src="/icon.svg" alt="Pantheon" className="w-6 h-6" />
-              <span className="text-sm font-semibold tracking-tight">Pantheon</span>
+              <span className="font-display text-sm font-semibold tracking-tight">Pantheon</span>
             </div>
             {!sseConnected && (
               <span className="text-[10px] font-mono text-[#d97706] dark:text-[#f59e0b]">
@@ -1788,26 +1998,14 @@ export default function App() {
                 </span>
               )}
             </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autocompleteEnabled}
-              onClick={toggleAutocomplete}
-              className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
-            >
+            <div className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400">
               <span>Inline autocomplete</span>
-              <span
-                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                  autocompleteEnabled ? "bg-[#0891b2] dark:bg-[#22d3ee]" : "bg-zinc-300 dark:bg-zinc-700"
-                }`}
-              >
-                <span
-                  className={`inline-block h-3 w-3 rounded-full bg-white dark:bg-[#0a0b0e] transition-transform ${
-                    autocompleteEnabled ? "translate-x-3.5" : "translate-x-0.5"
-                  }`}
-                />
-              </span>
-            </button>
+              <Switch
+                checked={autocompleteEnabled}
+                onChange={() => toggleAutocomplete()}
+                ariaLabel="Toggle inline autocomplete"
+              />
+            </div>
           </div>
         </div>
 
@@ -1844,20 +2042,16 @@ export default function App() {
           <div className="h-12 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
-              <h2 className="text-sm font-semibold capitalize">{view}</h2>
+              <h2 className="font-display text-sm font-semibold capitalize">{view}</h2>
               {view === "stream" && (
-                <select
+                <Select
+                  size="sm"
                   value={mountedProject}
-                  onChange={(e) => setMountedProject(e.target.value)}
-                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2 py-1 text-[var(--cr-text)] max-w-36 sm:max-w-48 truncate"
-                >
-                  <option value="">global</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      /in {p.id}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setMountedProject}
+                  options={headerProjectOptions}
+                  className="w-36 sm:w-44"
+                  ariaLabel="Mounted project"
+                />
               )}
             </div>
 
@@ -1870,26 +2064,24 @@ export default function App() {
                       setCmdOpen(true);
                       setTimeout(() => cmdInputRef.current?.focus(), 20);
                     }}
-                    className="sm:hidden cr-press min-h-[36px] inline-flex items-center gap-1 text-[11px] font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1 text-[var(--cr-text)] max-w-36 truncate"
+                    className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 rounded-md text-[11px] font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 text-[var(--cr-text)] max-w-36 truncate"
                   >
                     <Cpu className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
-                    <span className="truncate">{(status?.foreground_model || "").split("/").pop()}</span>
+                    <span className="truncate">{shortModelName(status?.foreground_model)}</span>
                   </button>
-                  <select
+                  <Select
+                    size="sm"
+                    align="right"
                     value={status?.foreground_model || ""}
-                    onChange={(e) => {
-                      void handleSelectModel(e.target.value);
-                      showToast(`Voice: ${e.target.value.split("/").pop()}`);
+                    onChange={(val) => {
+                      void handleSelectModel(val);
+                      showToast(`Voice: ${shortModelName(val)}`);
                     }}
-                    className="hidden sm:block text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1 text-[var(--cr-text)] max-w-56 truncate"
+                    options={groupedModelOptions}
+                    className="hidden sm:block w-52"
                     title={status?.status_line}
-                  >
-                    {distinctModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                    ariaLabel="Foreground model"
+                  />
                 </>
               )}
               <button
@@ -1908,19 +2100,23 @@ export default function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setCompareOpen(true)}
-                className="hidden sm:inline-flex cr-press items-center gap-1 text-xs font-medium px-2.5 py-1 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
+                className="hidden sm:inline-flex"
               >
                 <Scale className="w-3.5 h-3.5" /> Compare
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
                 onClick={() => void refreshAll()}
-                className="hidden sm:inline-flex cr-press p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
+                className="hidden sm:inline-flex px-2"
                 title="Refresh"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              </Button>
             </div>
           </div>
         </header>
@@ -1938,13 +2134,14 @@ export default function App() {
           {view === "inbox" && (
             <div className="cr-view-enter max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between">
-                <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
-                <button
+                <h1 className="font-display text-lg font-semibold tracking-tight">Inbox</h1>
+                <Button
+                  variant="primary"
                   onClick={() => setSparkModalOpen(true)}
-                  className="md:hidden cr-press min-h-[40px] inline-flex items-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold px-3.5 py-2"
+                  className="md:hidden"
                 >
                   <Plus className="w-3.5 h-3.5" /> Spark
-                </button>
+                </Button>
               </div>
 
               {inbox.length === 0 ? (
@@ -2142,17 +2339,16 @@ export default function App() {
                       {item.card?.options && item.card.options.length > 0 && (
                         <div className="relative flex items-center gap-2 pt-1">
                           {primaryOpt && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="primary"
                               disabled={busyId === item.id}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void handleDecide(item.id, primaryOpt.key);
                               }}
-                              className="cr-press min-h-[36px] text-xs font-semibold px-3.5 py-1.5 rounded-md bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer hover:opacity-90 transition cursor-pointer disabled:opacity-50"
                             >
                               {primaryOpt.label}
-                            </button>
+                            </Button>
                           )}
                           {secondaryOpt && (
                             <button
@@ -2644,25 +2840,26 @@ export default function App() {
                     </button>
                   )}
                   {sending ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="danger"
                       onClick={() => {
                         streamAbortRef.current?.abort();
                         showToast("Stopped stream");
                       }}
                       title="Stop streaming"
-                      className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center border border-red-500/40 bg-red-500/10 text-[#dc2626] dark:text-[#ef4444] cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] px-0"
                     >
                       <X className="w-4 h-4" />
-                    </button>
+                    </Button>
                   ) : (
-                    <button
+                    <Button
                       type="submit"
+                      variant="primary"
                       disabled={!composer.trim() && pendingAttachments.length === 0}
-                      className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer disabled:opacity-35 cursor-pointer"
+                      className="min-w-[40px] min-h-[40px] px-0"
                     >
                       <ArrowUp className="w-4 h-4" />
-                    </button>
+                    </Button>
                   )}
                 </form>
                 {ghostSuffix && !sending && (
@@ -2679,17 +2876,14 @@ export default function App() {
             <div className="cr-view-enter max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <h1 className="text-lg font-semibold tracking-tight">Projects</h1>
+                  <h1 className="font-display text-lg font-semibold tracking-tight">Projects</h1>
                   <p className="text-xs text-[var(--cr-muted)]">
                     Projects organized by current stage.
                   </p>
                 </div>
-                <button
-                  onClick={() => setSparkModalOpen(true)}
-                  className="cr-press min-h-[40px] inline-flex items-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold px-3.5 py-2 cursor-pointer"
-                >
+                <Button variant="primary" onClick={() => setSparkModalOpen(true)}>
                   <Sparkles className="w-3.5 h-3.5" /> New Spark
-                </button>
+                </Button>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -2785,7 +2979,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-w-2xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
+            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-w-2xl rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="md:hidden flex justify-center pt-2 pb-1">
               <div className="w-10 h-1 bg-[var(--cr-border)]" />
@@ -2875,13 +3069,14 @@ export default function App() {
                 placeholder={peekTurns.length > 0 ? "Ask a follow-up" : "Ask a quick side question"}
                 className="flex-1 bg-transparent text-[16px] sm:text-sm px-2 py-1.5 focus:outline-none"
               />
-              <button
+              <Button
                 type="submit"
+                variant="primary"
                 disabled={!peekInput.trim() || peekSending}
-                className="cr-press min-w-[36px] min-h-[36px] inline-flex items-center justify-center bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer disabled:opacity-35 cursor-pointer"
+                className="min-w-[36px] min-h-[36px] px-0"
               >
                 <ArrowUp className="w-4 h-4" />
-              </button>
+              </Button>
             </form>
           </div>
         </div>
@@ -2964,29 +3159,18 @@ export default function App() {
                   <ChevronRight className="w-4 h-4 text-[var(--cr-muted)]" />
                 </button>
               ))}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autocompleteEnabled}
-                onClick={toggleAutocomplete}
-                className="cr-press w-full min-h-[48px] px-5 py-3 flex items-center justify-between text-left hover:bg-[var(--cr-elevated)] cursor-pointer"
-              >
+              <div className="w-full min-h-[48px] px-5 py-3 flex items-center justify-between">
                 <span className="flex items-center gap-3 font-medium">
                   <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
                   Inline autocomplete
                 </span>
-                <span
-                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                    autocompleteEnabled ? "bg-[#0891b2] dark:bg-[#22d3ee]" : "bg-zinc-300 dark:bg-zinc-700"
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 rounded-full bg-white dark:bg-[#0a0b0e] transition-transform ${
-                      autocompleteEnabled ? "translate-x-4" : "translate-x-0.5"
-                    }`}
-                  />
-                </span>
-              </button>
+                <Switch
+                  checked={autocompleteEnabled}
+                  onChange={() => toggleAutocomplete()}
+                  size="md"
+                  ariaLabel="Toggle inline autocomplete"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -3000,7 +3184,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-h-none md:max-w-lg border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
+            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-h-none md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
           >
             <div className="md:hidden flex justify-center pt-2 pb-1">
               <div className="w-10 h-1 bg-[var(--cr-border)]" />
@@ -3044,347 +3228,463 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[85dvh] md:max-w-lg border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
+            className="cr-sheet cr-safe-bottom w-full max-h-[85dvh] md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
           >
-            <div className="md:hidden flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            <div className="md:hidden flex justify-center pt-2.5 pb-1">
+              <div className="w-10 h-1 rounded-full bg-[var(--cr-border)]" />
             </div>
-            <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between">
+            <div className="h-14 px-6 border-b border-[var(--cr-border)] flex items-center justify-between">
               <h3 className="text-sm font-semibold tracking-tight">Keyboard Shortcuts</h3>
               <button
                 type="button"
                 onClick={() => setShortcutsOpen(false)}
-                className="p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                className="p-1.5 rounded-md text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 overflow-y-auto space-y-4 text-xs">
-              {[
-                {
-                  category: "Navigation",
-                  items: [
-                    { key: "1 / g i", desc: "Switch to Inbox" },
-                    { key: "2 / g s", desc: "Switch to Stream" },
-                    { key: "3 / g p", desc: "Switch to Projects" },
-                  ],
-                },
-                {
-                  category: "Global & Overlays",
-                  items: [
-                    { key: "Cmd / Ctrl + K", desc: "Open Command & Model Picker" },
-                    { key: "Cmd / Ctrl + /", desc: "Toggle Keyboard Shortcuts anywhere" },
-                    { key: "?", desc: "Toggle Shortcuts on Inbox & Projects (quick question in Stream)" },
-                    { key: "n", desc: "Capture New Spark" },
-                    { key: "Esc", desc: "Close active modal or sheet" },
-                  ],
-                },
-                {
-                  category: "Stream & Inbox",
-                  items: [
-                    { key: "/", desc: "Focus Stream composer" },
-                    { key: "Tab", desc: "Accept next suggested word in composer" },
-                    { key: "Right / Shift+Tab", desc: "Accept full inline suggestion" },
-                    { key: "Esc (in composer)", desc: "Dismiss active inline suggestion" },
-                    { key: "Alt + Z", desc: "Undo last turn back into composer" },
-                    { key: "Alt + R", desc: "Undo and retry last turn" },
-                    { key: "f", desc: "Start a quick question (?) in Stream" },
-                    { key: "j / k", desc: "Move selection in Inbox" },
-                  ],
-                },
-              ].map((sec) => (
+            <div className="px-6 py-5 overflow-y-auto space-y-4 text-xs">
+              {(
+                [
+                  {
+                    category: "Navigation",
+                    items: [
+                      { desc: "Switch to Inbox", chords: [["1"], ["G", "I"]] },
+                      { desc: "Switch to Stream", chords: [["2"], ["G", "S"]] },
+                      { desc: "Switch to Projects", chords: [["3"], ["G", "P"]] },
+                    ],
+                  },
+                  {
+                    category: "Global",
+                    items: [
+                      { desc: "Command and model picker", chords: [["Cmd", "K"], ["Ctrl", "K"]] },
+                      { desc: "Toggle keyboard shortcuts", chords: [["Cmd", "/"], ["Ctrl", "/"]] },
+                      { desc: "Shortcuts on Inbox and Projects", chords: [["?"]] },
+                      { desc: "Capture new Spark", chords: [["N"]] },
+                      { desc: "Close active panel", chords: [["Esc"]] },
+                    ],
+                  },
+                  {
+                    category: "Stream & Inbox",
+                    items: [
+                      { desc: "Focus Stream composer", chords: [["/"]] },
+                      { desc: "Accept next suggested word", chords: [["Tab"]] },
+                      { desc: "Accept full inline suggestion", chords: [["→"], ["Shift", "Tab"]] },
+                      { desc: "Dismiss inline suggestion", chords: [["Esc"]] },
+                      { desc: "Undo last turn into composer", chords: [["Alt", "Z"]] },
+                      { desc: "Undo and retry last turn", chords: [["Alt", "R"]] },
+                      { desc: "Open Side-Peek quick question", chords: [["F"]] },
+                      { desc: "Move selection in Inbox", chords: [["J"], ["K"]] },
+                    ],
+                  },
+                ] as Array<{ category: string; items: Array<{ desc: string; chords: string[][] }> }>
+              ).map((sec) => (
                 <div key={sec.category} className="space-y-1.5">
                   <div className="text-[11px] font-medium text-[var(--cr-muted)]">{sec.category}</div>
-                  <div className="divide-y divide-[var(--cr-border)] border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                  <div className="rounded-lg divide-y divide-[var(--cr-border)] border border-[var(--cr-border)] bg-[var(--cr-bg)]">
                     {sec.items.map((item) => (
-                      <div key={item.key} className="flex items-center justify-between px-3 py-2 gap-3">
+                      <div key={item.desc} className="flex items-center justify-between px-3.5 py-2 gap-3">
                         <span className="text-[var(--cr-text)]">{item.desc}</span>
-                        <kbd className="font-mono text-[11px] px-1.5 py-0.5 border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[#0891b2] dark:text-[#22d3ee] shrink-0">
-                          {item.key}
-                        </kbd>
+                        <span className="inline-flex items-center gap-1.5 shrink-0">
+                          {item.chords.map((chord, ci) => (
+                            <React.Fragment key={ci}>
+                              {ci > 0 && <span className="text-[10px] text-[var(--cr-muted)]">or</span>}
+                              <span className="inline-flex items-center gap-0.5">
+                                {chord.map((k, ki) => (
+                                  <kbd
+                                    key={ki}
+                                    className="font-mono text-[10px] leading-none min-w-[22px] text-center px-1.5 py-1 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-text)] shadow-2xs"
+                                  >
+                                    {k}
+                                  </kbd>
+                                ))}
+                              </span>
+                            </React.Fragment>
+                          ))}
+                        </span>
                       </div>
                     ))}
                   </div>
                 </div>
               ))}
-              <p className="text-[11px] text-[var(--cr-muted)]">
-                Terminal TUI bindings are customizable under <span className="font-mono">[keybindings]</span> in{" "}
-                <span className="font-mono">~/.config/pantheon/config.toml</span> or live via{" "}
-                <span className="font-mono">/bind &lt;action&gt; &lt;key&gt;</span>.
-              </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Explicit A/B Model Compare Modal (Bottom Sheet on mobile) */}
-      {compareOpen && (
-        <div
-          onClick={() => setCompareOpen(false)}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-w-4xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="md:hidden flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCompareMode("chat")}
-                  className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 cursor-pointer ${
-                    compareMode === "chat"
-                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
-                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
-                  }`}
-                >
-                  <Scale className="w-3.5 h-3.5" /> A/B Compare
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCompareMode("race")}
-                  className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 cursor-pointer ${
-                    compareMode === "race"
-                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
-                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
-                  }`}
-                >
-                  <Code2 className="w-3.5 h-3.5" /> Race two models
-                </button>
-              </div>
-              <button onClick={() => setCompareOpen(false)} className="p-1 text-[var(--cr-muted)] cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleRunCompare} className="p-4 border-b border-[var(--cr-border)] space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <select
-                  value={compareModelA}
-                  onChange={(e) => setCompareModelA(e.target.value)}
-                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
-                >
-                  {!distinctModels.includes(compareModelA) && <option value={compareModelA}>Model A: {compareModelA}</option>}
-                  {distinctModels.map((m) => (
-                    <option key={m} value={m}>
-                      Model A: {m}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={compareModelB}
-                  onChange={(e) => setCompareModelB(e.target.value)}
-                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
-                >
-                  {!distinctModels.includes(compareModelB) && <option value={compareModelB}>Model B: {compareModelB}</option>}
-                  {distinctModels.map((m) => (
-                    <option key={m} value={m}>
-                      Model B: {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {compareMode === "race" && projects.length > 0 && (
-                <select
-                  value={raceProjectId || mountedProject || projects[0]?.id || ""}
-                  onChange={(e) => setRaceProjectId(e.target.value)}
-                  className="w-full text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
-                >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      Project: {p.id} ({p.name})
-                    </option>
-                  ))}
-                </select>
-              )}
-              <div className="flex gap-2">
-                <input
-                  value={comparePrompt}
-                  onChange={(e) => setComparePrompt(e.target.value)}
-                  placeholder={
-                    compareMode === "race"
-                      ? "Describe the build brief to race both models in isolated workers"
-                      : "Enter prompt to compare both models side by side"
-                  }
-                  className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={compareBusy || !comparePrompt.trim()}
-                  className="cr-press px-4 py-2 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold disabled:opacity-40 cursor-pointer shrink-0"
-                >
-                  {compareBusy ? "Running" : compareMode === "race" ? "Start Race" : "Compare"}
-                </button>
-              </div>
-            </form>
-            <div className="flex-1 overflow-y-auto p-5">
-              {compareMode === "race" ? (
-                raceOutcome ? (
-                  <div className="border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] p-4 space-y-2 text-xs">
-                    <div className="font-semibold text-[#0891b2] dark:text-[#22d3ee]">
-                      Winner: {raceOutcome.winner_model || "completed"}
-                    </div>
-                    <div className="font-mono text-[var(--cr-muted)] space-y-1">
-                      <div>
-                        Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}
-                      </div>
-                      {raceOutcome.card_id && <div>Result promoted to Inbox.</div>}
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--cr-muted)] text-center py-8">
-                    Runs two isolated worker builds in parallel and promotes the first sensor-passing result to Inbox.
-                  </p>
-                )
-              ) : compareResult ? (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {(
-                      [
-                        { label: "A", side: compareResult.a },
-                        { label: "B", side: compareResult.b },
-                      ] as const
-                    ).map(({ label, side }) => (
-                      <div key={label} className="rounded-xs border border-zinc-200 dark:border-zinc-800 p-4 space-y-2">
-                        <div className="flex items-center justify-between text-xs font-mono">
-                          <span className="font-semibold">
-                            [{label}] {side.model}
-                          </span>
-                          <span className="text-zinc-400">
-                            {side.duration_ms}ms / {side.tokens} tok
-                          </span>
-                        </div>
-                        <div className="text-sm whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">
-                          {side.error ? `Error: ${side.error}` : side.text}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-center gap-2 pt-2">
-                    <button
-                      onClick={() => void handleVoteCompare("champion")}
-                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      A Wins
-                    </button>
-                    <button
-                      onClick={() => void handleVoteCompare("tie")}
-                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      Tie
-                    </button>
-                    <button
-                      onClick={() => void handleVoteCompare("challenger")}
-                      className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      B Wins
-                    </button>
-                    {compareVoted && <span className="text-xs font-mono text-emerald-500 ml-2">Saved ({compareVoted})</span>}
-                  </div>
+      {/* Compare & Race Slide-Over Drawer */}
+      <SlideDrawer
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        headerLeft={
+          <SegmentedTabs
+            value={compareMode}
+            onChange={setCompareMode}
+            options={[
+              { value: "chat", label: "A/B Compare", icon: <Scale className="w-3.5 h-3.5" /> },
+              { value: "race", label: "Race two models", icon: <Code2 className="w-3.5 h-3.5" /> },
+            ]}
+          />
+        }
+      >
+        <form onSubmit={handleRunCompare} className="space-y-3 pb-4 border-b border-[var(--cr-border)]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              prefix="A:"
+              value={compareModelA}
+              onChange={setCompareModelA}
+              options={groupedModelOptions}
+              ariaLabel="Model A"
+            />
+            <Select
+              prefix="B:"
+              value={compareModelB}
+              onChange={setCompareModelB}
+              options={groupedModelOptions}
+              align="right"
+              ariaLabel="Model B"
+            />
+          </div>
+          {compareMode === "race" && raceProjectOptions.length > 0 && (
+            <Select
+              prefix="Project:"
+              value={raceProjectId || mountedProject || projects[0]?.id || ""}
+              onChange={setRaceProjectId}
+              options={raceProjectOptions}
+              ariaLabel="Race project"
+            />
+          )}
+          <div className="flex gap-2">
+            <input
+              value={comparePrompt}
+              onChange={(e) => setComparePrompt(e.target.value)}
+              placeholder={
+                compareMode === "race"
+                  ? "Describe the build brief to race both models in isolated workers"
+                  : "Enter prompt to compare both models side by side"
+              }
+              className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
+            />
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={compareBusy || !comparePrompt.trim()}
+              className="shrink-0"
+            >
+              {compareBusy ? "Running" : compareMode === "race" ? "Start Race" : "Compare"}
+            </Button>
+          </div>
+        </form>
+
+        <div>
+          {compareMode === "race" ? (
+            raceOutcome ? (
+              <div className="rounded-lg border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] p-4 space-y-2 text-xs">
+                <div className="font-semibold text-[#0891b2] dark:text-[#22d3ee]">
+                  Winner: {raceOutcome.winner_model || "completed"}
                 </div>
-              ) : (
-                <p className="text-xs text-zinc-400 text-center py-8">
-                  Runs both models side by side without changing your thread.
-                </p>
-              )}
+                <div className="font-mono text-[var(--cr-muted)] space-y-1">
+                  <div>
+                    Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}
+                  </div>
+                  {raceOutcome.card_id && <div>Result promoted to Inbox.</div>}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--cr-muted)] text-center py-8">
+                Runs two isolated worker builds in parallel and promotes the first verified result to Inbox.
+              </p>
+            )
+          ) : compareResult ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3">
+                {(
+                  [
+                    { label: "A", side: compareResult.a },
+                    { label: "B", side: compareResult.b },
+                  ] as const
+                ).map(({ label, side }) => (
+                  <div key={label} className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono">
+                      <span className="font-semibold" title={side.model}>
+                        [{label}] {shortModelName(side.model)}
+                      </span>
+                      <span className="text-[var(--cr-muted)]">
+                        {formatHumanDuration(side.duration_ms)} · {side.tokens} tok
+                      </span>
+                    </div>
+                    <div className="text-sm whitespace-pre-wrap text-[var(--cr-text)]/90 leading-relaxed">
+                      {side.error ? `Error: ${side.error}` : side.text}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <Button variant="secondary" size="sm" onClick={() => void handleVoteCompare("champion")}>
+                  A Wins
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => void handleVoteCompare("tie")}>
+                  Tie
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => void handleVoteCompare("challenger")}>
+                  B Wins
+                </Button>
+                {compareVoted && (
+                  <span className="text-xs font-mono text-[#0891b2] dark:text-[#22d3ee] ml-2">
+                    Saved ({compareVoted})
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+          ) : (
+            <p className="text-xs text-[var(--cr-muted)] text-center py-8">
+              Runs both models side by side without changing your thread.
+            </p>
+          )}
         </div>
-      )}
+      </SlideDrawer>
 
-      {/* Brain Inspector Drawer (Bottom Sheet on mobile) */}
-      {brainDrawerOpen && (
-        <div
-          onClick={() => setBrainDrawerOpen(false)}
-          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-lg md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
+      {/* Brain Inspector Drawer */}
+      <SlideDrawer
+        open={brainDrawerOpen}
+        onClose={() => setBrainDrawerOpen(false)}
+        title={
+          <>
+            <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
+            <span>Brain Inspector</span>
+          </>
+        }
+        headerActions={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void apiFetch("/api/v1/brain/reflect", {
+                  method: "POST",
+                  body: JSON.stringify({ project_id: mountedProject }),
+                }).then(() => showToast("Refreshed project memory"))
+              }
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </Button>
+            <Button
+              variant={brainAddOpen ? "secondary" : "primary"}
+              size="sm"
+              onClick={() => setBrainAddOpen((v) => !v)}
+            >
+              <Plus className="w-3.5 h-3.5" /> Add
+            </Button>
+          </>
+        }
+      >
+        {brainAddOpen && (
+          <form
+            onSubmit={handleBrainRetain}
+            className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2.5"
           >
-            <div className="md:hidden flex justify-center -mt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[var(--cr-text)]">Save a memory</span>
+              <Select
+                size="sm"
+                align="right"
+                value={newClaimLayer}
+                onChange={(val) => setNewClaimLayer(val as "decision" | "constraint" | "world_fact" | "experience")}
+                options={[
+                  { value: "decision", label: "decision" },
+                  { value: "constraint", label: "constraint" },
+                  { value: "world_fact", label: "fact" },
+                  { value: "experience", label: "experience" },
+                ]}
+                className="w-32"
+                ariaLabel="Memory layer"
+              />
             </div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Brain Inspector
-              </h3>
-              <button onClick={() => setBrainDrawerOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
+            <div className="flex gap-2">
+              <input
+                value={newClaimText}
+                onChange={(e) => setNewClaimText(e.target.value)}
+                placeholder="Record a durable decision, constraint, or fact"
+                className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
+              />
+              <Button type="submit" variant="primary" size="sm" disabled={!newClaimText.trim()}>
+                Save
+              </Button>
             </div>
+          </form>
+        )}
 
-            <form onSubmit={handleBrainRecall} className="flex gap-2">
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <form onSubmit={handleBrainRecall} className="flex-1 flex gap-2">
               <input
                 value={recallQuery}
                 onChange={(e) => setRecallQuery(e.target.value)}
                 placeholder="Search saved decisions and notes"
-                className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs"
+                className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-1.5 text-base sm:text-xs focus:outline-none focus:border-[var(--cr-accent)]"
               />
-              <button
-                type="submit"
-                className="cr-press px-3.5 py-2 text-xs font-semibold bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
-              >
+              <Button type="submit" variant="secondary" size="sm">
                 Search
-              </button>
+              </Button>
             </form>
+            <Select
+              size="sm"
+              align="right"
+              value={brainProjectFilter}
+              onChange={setBrainProjectFilter}
+              options={brainScopeOptions}
+              className="sm:w-44"
+              ariaLabel="Filter memories by project"
+            />
+          </div>
 
-            <form onSubmit={handleBrainRetain} className="flex gap-2">
-              <input
-                value={newClaimText}
-                onChange={(e) => setNewClaimText(e.target.value)}
-                placeholder="Save a decision or constraint"
-                className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs"
-              />
-              <button
-                type="submit"
-                className="cr-press px-3.5 py-2 text-xs font-medium border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
-              >
-                Save
-              </button>
-            </form>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["all", "decision", "constraint", "fact", "experience"] as const).map((layer) => {
+                const active = brainLayerFilter === layer;
+                const label = layer === "all" ? "All" : layer.charAt(0).toUpperCase() + layer.slice(1);
+                return (
+                  <button
+                    key={layer}
+                    type="button"
+                    onClick={() => setBrainLayerFilter(layer)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium border transition cursor-pointer ${
+                      active
+                        ? "border-[var(--cr-border-accent)] bg-[var(--cr-elevated)] text-[var(--cr-text)]"
+                        : "border-[var(--cr-border)] bg-transparent text-[var(--cr-muted)] hover:text-[var(--cr-text)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] font-mono text-[var(--cr-muted)]">
+              {filteredClaims.length} {filteredClaims.length === 1 ? "memory" : "memories"}
+            </span>
+          </div>
+        </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
-                  Saved memories ({claims.length})
-                </h4>
-                <button
-                  onClick={() => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) })}
-                  className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+        {filteredClaims.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[var(--cr-border)] p-8 text-center text-xs text-[var(--cr-muted)]">
+            No matching memories.
+            {(brainProjectFilter || brainLayerFilter !== "all") && (
+              <div className="mt-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setBrainProjectFilter("");
+                    setBrainLayerFilter("all");
+                  }}
                 >
-                  Refresh memory
-                </button>
+                  Clear filters
+                </Button>
               </div>
-              {claims.map((c) => (
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+            {filteredClaims.map((c) => {
+              const related = relatedClaimsMap.get(c.id) || [];
+              const relOpen = !!expandedRelatedClaims[c.id];
+              const isHighlighted = highlightedClaimId === c.id;
+              return (
                 <div
                   key={c.id}
-                  className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                  id={`claim-${c.id}`}
+                  className={`p-3.5 text-xs space-y-2 transition-colors ${
+                    isHighlighted ? "bg-[var(--cr-accent-dim)]" : ""
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">
-                      {c.scope} / {c.layer}
-                      {c.score ? ` / score=${c.score.toFixed(3)}` : ""}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setBrainProjectFilter((cur) => (cur === c.scope ? "" : c.scope))}
+                        title={
+                          brainProjectFilter === c.scope
+                            ? "Click to clear scope filter"
+                            : `Filter by ${c.scope}`
+                        }
+                        className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[#0891b2] dark:text-[#22d3ee] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                      >
+                        {c.scope.replace(/^project:/, "")}
+                      </button>
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] text-[var(--cr-muted)]">
+                        {c.layer}
+                      </span>
+                      {c.score ? (
+                        <span className="font-mono text-[10px] text-[var(--cr-muted)]">
+                          {c.score.toFixed(2)}
+                        </span>
+                      ) : null}
+                    </div>
                     <button
+                      type="button"
                       onClick={() => void handlePruneClaim(c.id)}
-                      title="Supersede / Prune claim"
-                      className="text-zinc-400 hover:text-red-500 cursor-pointer"
+                      title="Remove memory"
+                      className="p-1 rounded text-[var(--cr-muted)] hover:text-[#dc2626] dark:hover:text-[#ef4444] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <p className="text-[var(--cr-text)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                  <p className="text-[var(--cr-text)]/90 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                  {related.length > 0 && (
+                    <div className="pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedRelatedClaims((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] transition cursor-pointer"
+                      >
+                        {relOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        <span>Related ({related.length})</span>
+                      </button>
+                      {relOpen && (
+                        <div className="mt-2 pl-3 border-l border-[var(--cr-border)] space-y-1.5">
+                          {related.map((rc) => (
+                            <button
+                              key={rc.id}
+                              type="button"
+                              onClick={() => {
+                                setBrainProjectFilter("");
+                                setBrainLayerFilter("all");
+                                setHighlightedClaimId(rc.id);
+                                window.setTimeout(() => {
+                                  document.getElementById(`claim-${rc.id}`)?.scrollIntoView({
+                                    behavior: "smooth",
+                                    block: "nearest",
+                                  });
+                                }, 40);
+                              }}
+                              className="w-full text-left rounded-md px-2.5 py-1.5 bg-[var(--cr-surface)] border border-[var(--cr-border)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                            >
+                              <div className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--cr-muted)]">
+                                <span className="text-[#0891b2] dark:text-[#22d3ee]">
+                                  {rc.scope.replace(/^project:/, "")}
+                                </span>
+                                <span>·</span>
+                                <span>{rc.layer}</span>
+                              </div>
+                              <p className="text-[11px] text-[var(--cr-text)]/85 line-clamp-2 mt-0.5">
+                                {sanitizeHumanText(rc.statement)}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
+              );
+            })}
           </div>
-        </div>
-      )}
+        )}
+      </SlideDrawer>
 
-      {/* Spark Modal (Bottom Sheet on mobile) */}
+      {/* Spark Modal (Centered Quick Focal Dialog on desktop, Bottom Sheet on mobile) */}
       {sparkModalOpen && (
         <div
           onClick={() => setSparkModalOpen(false)}
@@ -3392,16 +3692,20 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full md:max-w-md border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 shadow-xl space-y-4"
+            className="cr-sheet cr-safe-bottom w-full md:max-w-lg rounded-t-2xl md:rounded-xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] p-6 shadow-2xl space-y-4"
           >
-            <div className="md:hidden flex justify-center -mt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            <div className="md:hidden flex justify-center -mt-3 pb-1">
+              <div className="w-10 h-1 rounded-full bg-[var(--cr-border)]" />
             </div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Capture Spark
               </h3>
-              <button onClick={() => setSparkModalOpen(false)} className="p-1 text-zinc-400 hover:text-zinc-700">
+              <button
+                type="button"
+                onClick={() => setSparkModalOpen(false)}
+                className="p-1.5 rounded-md text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -3410,7 +3714,7 @@ export default function App() {
                 value={sparkTitle}
                 onChange={(e) => setSparkTitle(e.target.value)}
                 placeholder="Short project name (optional)"
-                className="w-full border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
+                className="w-full rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--cr-accent)]"
               />
               <textarea
                 rows={4}
@@ -3418,107 +3722,71 @@ export default function App() {
                 value={sparkIdea}
                 onChange={(e) => setSparkIdea(e.target.value)}
                 placeholder="Describe the idea, constraints, and what done looks like"
-                className="w-full border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
+                className="w-full rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm focus:outline-none focus:border-[var(--cr-accent)]"
               />
-              <label className="flex items-center gap-2 text-xs text-[var(--cr-muted)]">
-                <input
-                  type="checkbox"
+              <div className="pt-0.5">
+                <Switch
                   checked={sparkAutoBuild}
-                  onChange={(e) => setSparkAutoBuild(e.target.checked)}
+                  onChange={setSparkAutoBuild}
+                  label="Start build immediately"
                 />
-                Start build immediately
-              </label>
+              </div>
               <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setSparkModalOpen(false)}
-                  className="px-3.5 py-2 text-xs border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
-                >
+                <Button variant="secondary" onClick={() => setSparkModalOpen(false)}>
                   Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyId === "spark"}
-                  className="cr-press px-4 py-2 text-xs font-semibold bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
-                >
+                </Button>
+                <Button type="submit" variant="primary" disabled={busyId === "spark"}>
                   {busyId === "spark" ? "Capturing" : "Create Spark"}
-                </button>
+                </Button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Project Inspector Drawer (Bottom Sheet on mobile) */}
-      {selectedProject && (
-        <div
-          onClick={() => setSelectedProject(null)}
-          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-lg md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
-          >
-            <div className="md:hidden flex justify-center -mt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold">{selectedProject.project.name}</h3>
-                <p className="text-xs font-mono text-zinc-500">
-                  {selectedProject.project.id} / {selectedProject.project.stage}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    setMountedProject(selectedProject.project.id);
-                    setSelectedProject(null);
-                    setView("stream");
-                  }}
-                  className="cr-press inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
-                >
-                  <Play className="w-3 h-3" /> Open in Stream
-                </button>
-                <button
-                  onClick={async () => {
-                    const pid = selectedProject.project.id;
-                    if (!window.confirm(`Delete project "${pid}" and all its tasks, runs, artifacts, and project claims?`)) {
-                      return;
-                    }
-                    try {
-                      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
-                      if (mountedProject === pid) setMountedProject("");
-                      setSelectedProject(null);
-                      await refreshAll();
-                    } catch (e) {
-                      window.alert(String(e));
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-red-300 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                >
-                  Delete
-                </button>
-                <button onClick={() => setSelectedProject(null)} className="p-1 text-zinc-400">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
+      {/* Project Inspector Drawer */}
+      <SlideDrawer
+        open={Boolean(selectedProject)}
+        onClose={() => setSelectedProject(null)}
+        title={selectedProject?.project.name}
+        subtitle={
+          selectedProject
+            ? `${selectedProject.project.id} · ${selectedProject.project.stage}`
+            : undefined
+        }
+        headerActions={
+          selectedProject ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setMountedProject(selectedProject.project.id);
+                setSelectedProject(null);
+                setView("stream");
+              }}
+            >
+              <Play className="w-3 h-3" /> Open in Stream
+            </Button>
+          ) : undefined
+        }
+      >
+        {selectedProject && (
+          <>
             {selectedProject.project.resume && (
-              <section className="rounded-xs border border-[#0891b2] dark:border-[#22d3ee]/25 bg-cyan-500/8 p-3.5 space-y-2 text-xs">
+              <section className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2 text-xs">
                 <h4 className="text-xs font-semibold text-[#0891b2] dark:text-[#22d3ee]">
                   Where we left off
                 </h4>
-                <ul className="space-y-1.5 text-zinc-700 dark:text-zinc-300">
+                <ul className="space-y-1.5 text-[var(--cr-text)]/85">
                   <li>
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Current state: </span>
-                    {selectedProject.project.resume.current_state}
+                    <span className="font-medium text-[var(--cr-text)]">Current state: </span>
+                    {sanitizeHumanText(selectedProject.project.resume.current_state)}
                   </li>
                   <li>
-                    <span className="font-semibold text-[var(--cr-text)]">Last verified: </span>
+                    <span className="font-medium text-[var(--cr-text)]">Last verified: </span>
                     {selectedProject.project.resume.last_verified_artifact ? (
                       <button
+                        type="button"
                         onClick={() => void openArtifactInspector(selectedProject.project.resume!.last_verified_artifact!)}
                         className="font-medium text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
@@ -3529,8 +3797,8 @@ export default function App() {
                     )}
                   </li>
                   <li>
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Next action: </span>
-                    {selectedProject.project.resume.next_suggested_action}
+                    <span className="font-medium text-[var(--cr-text)]">Next action: </span>
+                    {sanitizeHumanText(selectedProject.project.resume.next_suggested_action)}
                   </li>
                 </ul>
               </section>
@@ -3541,27 +3809,23 @@ export default function App() {
                 <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5" /> Recent runs ({selectedProject.runs.length})
                 </h4>
-                {selectedProject.runs.slice(0, 6).map((r) => (
-                  <div
-                    key={r.id}
-                    className="rounded-lg border border-zinc-200/80 dark:border-zinc-800 p-2.5 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-mono text-[11px] truncate">
-                        {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
+                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                  {selectedProject.runs.slice(0, 6).map((r) => (
+                    <div key={r.id} className="p-3 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-mono text-[11px] truncate">
+                          {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--cr-muted)]">
+                          {r.status} · {formatRelativeTime(r.started_at)} · {r.steps} {r.steps === 1 ? "step" : "steps"}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-[var(--cr-muted)]">
-                        {r.status} · {formatRelativeTime(r.started_at)} · {r.steps} {r.steps === 1 ? "step" : "steps"}
-                      </div>
+                      <Button variant="ghost" size="sm" onClick={() => void openStepRail(r)}>
+                        Step Rail
+                      </Button>
                     </div>
-                    <button
-                      onClick={() => void openStepRail(r)}
-                      className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline shrink-0 cursor-pointer"
-                    >
-                      Step Rail
-                    </button>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </section>
             )}
 
@@ -3570,38 +3834,63 @@ export default function App() {
                 <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5" /> Project context ({selectedProject.compiled_context.token_count} tokens)
                 </h4>
-                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-3 max-h-48 overflow-y-auto">
+                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-3 max-h-48 overflow-y-auto">
                   {selectedProject.compiled_context.packet_markdown}
                 </pre>
               </section>
             )}
 
-            <section className="space-y-2">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
-                <GitBranch className="w-3.5 h-3.5" /> Tasks ({selectedProject.tasks?.length || 0})
-              </h4>
-              {(selectedProject.tasks || []).map((t) => (
-                <div
-                  key={t.id}
-                  className="rounded-lg border border-zinc-200/80 dark:border-zinc-800 p-2.5 flex items-center justify-between text-xs"
-                >
-                  <span className="truncate font-medium">{t.title}</span>
-                  <span className="font-mono text-zinc-500">{t.status}</span>
+            {(selectedProject.tasks?.length || 0) > 0 && (
+              <section className="space-y-2">
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5" /> Tasks ({selectedProject.tasks?.length || 0})
+                </h4>
+                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                  {(selectedProject.tasks || []).map((t) => (
+                    <div key={t.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium">{t.title}</span>
+                      <span className="font-mono text-[11px] text-[var(--cr-muted)] shrink-0">{t.status}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </section>
+              </section>
+            )}
 
-            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Repositories</h4>
-              {(selectedProject.project.manifest?.repos || []).length === 0 ? (
-                <p className="text-xs text-[var(--cr-muted)]">No extra repositories attached.</p>
-              ) : (
-                <div className="space-y-1.5">
+            {(selectedProject.claims?.length || 0) > 0 && (
+              <section className="space-y-2">
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                  Active memories ({selectedProject.claims?.length || 0})
+                </h4>
+                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                  {(selectedProject.claims || []).map((c) => (
+                    <div key={c.id} className="p-3 text-xs space-y-1">
+                      <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">{c.layer}</span>
+                      <p className="text-[var(--cr-text)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Repositories with inline disclosure */}
+            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
+                  Repositories{(selectedProject.project.manifest?.repos?.length || 0) > 0 ? ` (${selectedProject.project.manifest?.repos?.length})` : ""}
+                </h4>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setProjectAddRepoOpen((v) => !v)}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  <Plus className="w-3 h-3" /> {projectAddRepoOpen ? "Cancel" : "Add repo"}
+                </Button>
+              </div>
+              {(selectedProject.project.manifest?.repos || []).length > 0 && (
+                <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
                   {(selectedProject.project.manifest?.repos || []).map((r) => (
-                    <div
-                      key={r.name}
-                      className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
-                    >
+                    <div key={r.name} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 font-mono">
                         <span className="text-[#0891b2] dark:text-[#22d3ee]">{r.name}</span>
                         <span className="text-[var(--cr-muted)]"> · {r.default_branch || "main"}</span>
@@ -3620,357 +3909,420 @@ export default function App() {
                   ))}
                 </div>
               )}
-              <form onSubmit={handleAddProjectRepo} className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
-                <input
-                  value={newRepoAlias}
-                  onChange={(e) => setNewRepoAlias(e.target.value)}
-                  placeholder="alias"
-                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
-                />
-                <input
-                  value={newRepoUrl}
-                  onChange={(e) => setNewRepoUrl(e.target.value)}
-                  placeholder="https://github.com/org/repo"
-                  className="sm:col-span-2 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
-                />
-                <input
-                  value={newRepoBranch}
-                  onChange={(e) => setNewRepoBranch(e.target.value)}
-                  placeholder="branch (main)"
-                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={projectActionBusy || !newRepoUrl.trim()}
-                  className="sm:col-span-2 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
+              {projectAddRepoOpen && (
+                <form
+                  onSubmit={handleAddProjectRepo}
+                  className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3 grid grid-cols-1 sm:grid-cols-3 gap-2"
                 >
-                  Add Repository
-                </button>
-              </form>
+                  <input
+                    value={newRepoAlias}
+                    onChange={(e) => setNewRepoAlias(e.target.value)}
+                    placeholder="alias"
+                    className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                  />
+                  <input
+                    value={newRepoUrl}
+                    onChange={(e) => setNewRepoUrl(e.target.value)}
+                    placeholder="https://github.com/org/repo"
+                    className="sm:col-span-2 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                  />
+                  <input
+                    value={newRepoBranch}
+                    onChange={(e) => setNewRepoBranch(e.target.value)}
+                    placeholder="branch (main)"
+                    className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                  />
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={projectActionBusy || !newRepoUrl.trim()}
+                    className="sm:col-span-2"
+                  >
+                    Attach repository
+                  </Button>
+                </form>
+              )}
             </section>
 
-            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Watch &amp; Wake</h4>
-              <form onSubmit={handleSaveWakeCondition} className="flex gap-2">
-                <input
-                  value={wakeInput}
-                  onChange={(e) => setWakeInput(e.target.value)}
-                  placeholder="after:24h, inbox_clear, or url:https://..."
-                  className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={projectActionBusy}
-                  className="border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium cursor-pointer shrink-0"
-                >
-                  {wakeInput.trim() ? "Park & Watch" : "Clear"}
-                </button>
-              </form>
-            </section>
-
-            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Split Project</h4>
-              <form onSubmit={handleSplitProject} className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-                <input
-                  value={splitId}
-                  onChange={(e) => setSplitId(e.target.value)}
-                  placeholder="new-project-id"
-                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
-                />
-                <input
-                  value={splitName}
-                  onChange={(e) => setSplitName(e.target.value)}
-                  placeholder="New Project Name"
-                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={projectActionBusy || !splitId.trim()}
-                  className="border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
-                >
-                  Split
-                </button>
-              </form>
-            </section>
-
-            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
-                Active Claims ({selectedProject.claims?.length || 0})
-              </h4>
-              {(selectedProject.claims || []).map((c) => (
-                <div key={c.id} className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2.5 text-xs space-y-0.5">
-                  <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">{c.layer}</span>
-                  <p className="text-[var(--cr-text)]/85">{sanitizeHumanText(c.statement)}</p>
-                </div>
-              ))}
-            </section>
-          </div>
-        </div>
-      )}
-
-      {/* Quotas, Workers & Subscription CLIs Drawer (Bottom Sheet on mobile) */}
-      {drawerRunsOpen && (
-        <div
-          onClick={() => setDrawerRunsOpen(false)}
-          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-md md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
-          >
-            <div className="md:hidden flex justify-center -mt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Quotas, Workers and CLIs</h3>
-              <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <section className="space-y-2.5">
+            {/* Watch & Wake with inline disclosure */}
+            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" /> Quotas
-                </h4>
-                <button
-                  onClick={() => void handleRefreshQuotas()}
-                  disabled={refreshingQuotas}
-                  className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3 h-3 ${refreshingQuotas ? "animate-spin" : ""}`} />
-                  {refreshingQuotas ? "Probing" : "Refresh"}
-                </button>
-              </div>
-              {(() => {
-                const activeQuotas = (status?.quotas || []).filter((q) => q.status !== "unconfigured");
-                if (activeQuotas.length === 0) {
-                  return (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      No quota data yet.
-                    </p>
-                  );
-                }
-                return (
-                  <div className="space-y-2.5">
-                    {activeQuotas.map((q) => {
-                      const showStatusPill = q.status === "parse_error" || q.stale || q.status === "stale";
-                      const badgeTone =
-                        q.status === "parse_error"
-                          ? "bg-red-500/15 text-red-600 dark:text-red-400"
-                          : "bg-amber-500/15 text-amber-600 dark:text-amber-400";
-                      const badgeText =
-                        q.status === "parse_error"
-                          ? q.stale
-                            ? "parse_error (stale)"
-                            : "parse_error"
-                          : "stale";
-                      return (
-                        <div
-                          key={q.pool}
-                          className="border border-[var(--cr-border)] p-3 text-xs space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="font-semibold truncate">{q.label || q.pool}</span>
-                              {q.plan && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 bg-[var(--cr-bg)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
-                                  {q.plan}
-                                </span>
-                              )}
-                            </div>
-                            {showStatusPill && (
-                              <span
-                                title={q.error || ""}
-                                className={`font-mono text-[10px] px-2 py-0.5 shrink-0 ${badgeTone}`}
-                              >
-                                {badgeText}
-                              </span>
-                            )}
-                          </div>
-                          {q.limited_until && (
-                            <div className="text-[11px] font-mono text-red-500">
-                              Rate limited ({formatResetCountdown(q.limited_until)})
-                            </div>
-                          )}
-                          {(q.windows || []).length > 0 ? (
-                            <div className="space-y-1.5">
-                              {(q.windows || []).map((w, idx) => {
-                                const barColor =
-                                  w.remaining_pct <= 15
-                                    ? "bg-red-500"
-                                    : w.remaining_pct <= 35
-                                    ? "bg-amber-500"
-                                    : "bg-emerald-500";
-                                return (
-                                  <div key={`${q.pool}-${w.label}-${w.model_scope || idx}`} className="space-y-1">
-                                    <div className="flex items-center justify-between text-[11px] font-mono">
-                                      <span className="flex items-center gap-1.5">
-                                        <span>{w.label}</span>
-                                        {w.model_scope && (
-                                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
-                                            {w.model_scope}
-                                          </span>
-                                        )}
-                                      </span>
-                                      <span className="text-zinc-500 dark:text-zinc-400">
-                                        {Math.round(w.remaining_pct)}% left
-                                        {w.reset_at ? ` · ${formatResetCountdown(w.reset_at)}` : ""}
-                                      </span>
-                                    </div>
-                                    <div className="h-1.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 overflow-hidden">
-                                      <div
-                                        className={`h-full rounded-full transition-all ${barColor}`}
-                                        style={{ width: `${Math.max(0, Math.min(100, w.remaining_pct))}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] font-mono text-zinc-500">
-                              {q.error || "No quota windows reported"}
-                            </div>
-                          )}
-                          {q.pool === "google" && (
-                            <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                              pi sub/google-ai-ultra/* shares a lower subset of Google AI Ultra than agy.
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-            </section>
-
-            {(status?.usage || []).length > 0 && (
-              <section className="space-y-2">
-                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
-                  Spend and savings
-                </h4>
-                {(() => {
-                  const ledger = status?.usage || [];
-                  const metered = ledger.reduce((acc, u) => acc + (u.cost_usd || 0), 0);
-                  const saved = ledger.reduce((acc, u) => acc + (u.saved_usd || 0), 0);
-                  return (
-                    <div className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-2">
-                          <div className="text-[10px] text-[var(--cr-muted)]">Included Saved</div>
-                          <div className="font-mono font-semibold text-[#059669] dark:text-[#34d399]">
-                            ${saved.toFixed(4)}
-                          </div>
-                          <div className="text-[10px] text-[var(--cr-muted)]">$0.00 actual spend</div>
-                        </div>
-                        <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-2">
-                          <div className="text-[10px] text-[var(--cr-muted)]">Usage Cost</div>
-                          <div className="font-mono font-semibold">${metered.toFixed(4)}</div>
-                          <div className="text-[10px] text-[var(--cr-muted)]">direct API spend</div>
-                        </div>
-                      </div>
-                      <div className="space-y-1 max-h-32 overflow-y-auto">
-                        {ledger.slice(0, 6).map((u) => (
-                          <div key={u.logical_model} className="flex items-center justify-between text-[11px] font-mono">
-                            <span className="truncate pr-2 text-zinc-600 dark:text-zinc-300">{u.logical_model}</span>
-                            <span className="shrink-0 text-zinc-500">
-                              {u.cost_usd > 0
-                                ? `$${u.cost_usd.toFixed(4)}`
-                                : u.saved_usd > 0
-                                ? `$0 (saved $${u.saved_usd.toFixed(4)})`
-                                : `${u.requests} req`}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
-              </section>
-            )}
-
-            {status?.subscription_runner?.enabled && (
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5" /> Subscription Runner
-                  </h4>
-                  {!status.subscription_runner.reachable && (
-                    <span className="text-[10px] font-mono px-2 py-0.5 bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
-                      offline
+                <div className="flex items-center gap-2">
+                  <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Watch &amp; Wake</h4>
+                  {selectedProject.project.wake_condition && (
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] text-[var(--cr-muted)]">
+                      {selectedProject.project.wake_condition}
                     </span>
                   )}
                 </div>
-                <div className="space-y-2">
-                  {(status.subscription_runner.clis || []).map((cli) => {
-                    const execCmd = `kubectl -n ai exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
-                    return (
-                      <div
-                        key={cli.name}
-                        className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setProjectWakeOpen((v) => !v)}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  {projectWakeOpen ? "Hide" : selectedProject.project.wake_condition ? "Edit wake" : "Set wake"}
+                </Button>
+              </div>
+              {projectWakeOpen && (
+                <form onSubmit={handleSaveWakeCondition} className="flex items-center gap-2">
+                  <input
+                    value={wakeInput}
+                    onChange={(e) => setWakeInput(e.target.value)}
+                    placeholder="after:24h, inbox_clear, or url:https://..."
+                    className="flex-1 rounded-md border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--cr-accent)]"
+                  />
+                  {wakeInput.trim() && (
+                    <Button type="submit" variant="primary" size="sm" disabled={projectActionBusy}>
+                      Save
+                    </Button>
+                  )}
+                  {selectedProject.project.wake_condition && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={projectActionBusy}
+                      onClick={async () => {
+                        setWakeInput("");
+                        setProjectActionBusy(true);
+                        try {
+                          const pid = selectedProject.project.id;
+                          await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/stage`, {
+                            method: "POST",
+                            body: JSON.stringify({ stage: selectedProject.project.stage, wake_condition: "" }),
+                          });
+                          await openProjectDetail(pid);
+                          await refreshAll();
+                          showToast("Cleared wake condition");
+                        } finally {
+                          setProjectActionBusy(false);
+                        }
+                      }}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                </form>
+              )}
+            </section>
+
+            {/* Split or Delete inline disclosure */}
+            <section className="space-y-2.5 border-t border-[var(--cr-border)] pt-4">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Manage project</h4>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setProjectManageOpen((v) => !v)}
+                  className="h-7 px-2 text-[11px]"
+                >
+                  {projectManageOpen ? "Hide" : "Split or Delete"}
+                </Button>
+              </div>
+              {projectManageOpen && (
+                <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-4">
+                  <form onSubmit={handleSplitProject} className="space-y-2">
+                    <div className="text-[11px] font-medium text-[var(--cr-muted)]">Split into a new project</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        value={splitId}
+                        onChange={(e) => setSplitId(e.target.value)}
+                        placeholder="new-project-id"
+                        className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                      />
+                      <input
+                        value={splitName}
+                        onChange={(e) => setSplitName(e.target.value)}
+                        placeholder="New project name"
+                        className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5 text-base sm:text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        variant="secondary"
+                        size="sm"
+                        disabled={projectActionBusy || !splitId.trim()}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold">
-                            {cli.name} <span className="font-normal text-zinc-400">({cli.adapter})</span>
-                          </span>
-                          <span
-                            className={`font-mono text-[10px] px-2 py-0.5 rounded-sm ${
-                              cli.authenticated
-                                ? "text-[var(--cr-muted)]"
-                                : cli.installed
-                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                                : "bg-zinc-200 dark:bg-zinc-800 text-zinc-500"
-                            }`}
-                          >
-                            {cli.authenticated ? "logged in" : cli.installed ? "login needed" : "not installed"}
-                          </span>
+                        Split
+                      </Button>
+                    </div>
+                  </form>
+
+                  <div className="pt-3 border-t border-[var(--cr-border)] flex items-center justify-between gap-3">
+                    <div className="text-[11px] text-[var(--cr-muted)]">
+                      Permanently remove this project, its runs, and project memories.
+                    </div>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={async () => {
+                        const pid = selectedProject.project.id;
+                        if (!window.confirm(`Delete project "${pid}" and all its tasks, runs, artifacts, and project memories?`)) {
+                          return;
+                        }
+                        try {
+                          await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
+                          if (mountedProject === pid) setMountedProject("");
+                          setSelectedProject(null);
+                          await refreshAll();
+                        } catch (e) {
+                          window.alert(String(e));
+                        }
+                      }}
+                    >
+                      Delete project
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </SlideDrawer>
+
+      {/* Quotas, Workers & Subscription CLIs Drawer */}
+      <SlideDrawer
+        open={drawerRunsOpen}
+        onClose={() => setDrawerRunsOpen(false)}
+        title="Quotas & Workers"
+        headerActions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleRefreshQuotas()}
+            disabled={refreshingQuotas}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingQuotas ? "animate-spin" : ""}`} />
+            {refreshingQuotas ? "Probing" : "Refresh"}
+          </Button>
+        }
+      >
+        <section className="space-y-2.5">
+          <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5" /> Quotas
+          </h4>
+          {(() => {
+            const activeQuotas = (status?.quotas || []).filter((q) => q.status !== "unconfigured");
+            if (activeQuotas.length === 0) {
+              return <p className="text-xs text-[var(--cr-muted)]">No quota data yet.</p>;
+            }
+            return (
+              <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+                {activeQuotas.map((q) => {
+                  const showStatusPill = q.status === "parse_error" || q.stale || q.status === "stale";
+                  const badgeTone =
+                    q.status === "parse_error"
+                      ? "bg-red-500/15 text-[#dc2626] dark:text-[#ef4444]"
+                      : "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]";
+                  const badgeText =
+                    q.status === "parse_error"
+                      ? q.stale
+                        ? "parse_error (stale)"
+                        : "parse_error"
+                      : "stale";
+                  return (
+                    <div key={q.pool} className="p-3.5 text-xs space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-semibold truncate">{q.label || q.pool}</span>
+                          {q.plan && (
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
+                              {q.plan}
+                            </span>
+                          )}
                         </div>
-                        {cli.version && <div className="font-mono text-[10px] text-zinc-500">{cli.version}</div>}
-                        {!cli.authenticated && (
-                          <button
-                            onClick={() => void copyCommand(execCmd)}
-                            className="w-full flex items-center justify-between gap-2 rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 px-2.5 py-1.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 cursor-pointer"
-                          >
-                            <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
-                            <Copy className="w-3 h-3 shrink-0" />
-                          </button>
+                        {showStatusPill && (
+                          <span title={q.error || ""} className={`font-mono text-[10px] px-2 py-0.5 rounded shrink-0 ${badgeTone}`}>
+                            {badgeText}
+                          </span>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+                      {q.limited_until && (
+                        <div className="text-[11px] font-mono text-[#dc2626] dark:text-[#ef4444]">
+                          Rate limited ({formatResetCountdown(q.limited_until)})
+                        </div>
+                      )}
+                      {(q.windows || []).length > 0 ? (
+                        <div className="space-y-2">
+                          {(q.windows || []).map((w, idx) => {
+                            const barColor =
+                              w.remaining_pct <= 15
+                                ? "bg-[#ef4444]"
+                                : w.remaining_pct <= 30
+                                ? "bg-[#f59e0b]"
+                                : "bg-[#0891b2]/75 dark:bg-[#22d3ee]/65";
+                            return (
+                              <div key={`${q.pool}-${w.label}-${w.model_scope || idx}`} className="space-y-1">
+                                <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-[var(--cr-text)]">{w.label}</span>
+                                    {w.model_scope && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--cr-elevated)] border border-[var(--cr-border)] text-[var(--cr-muted)] truncate">
+                                        {w.model_scope}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[var(--cr-muted)] shrink-0">
+                                    {Math.round(w.remaining_pct)}% left
+                                    {w.reset_at ? ` · ${formatResetCountdown(w.reset_at)}` : ""}
+                                  </span>
+                                </div>
+                                <div className="h-1 rounded-full bg-[var(--cr-elevated)] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${barColor}`}
+                                    style={{ width: `${Math.max(0, Math.min(100, w.remaining_pct))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] font-mono text-[var(--cr-muted)]">
+                          {q.error || "No quota windows reported"}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </section>
 
-            <section className="space-y-2.5">
-              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Recent runs</h4>
+        {(status?.usage || []).length > 0 && (
+          <section className="space-y-2.5">
+            <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Spend and savings</h4>
+            {(() => {
+              const ledger = status?.usage || [];
+              const metered = ledger.reduce((acc, u) => acc + (u.cost_usd || 0), 0);
+              const saved = ledger.reduce((acc, u) => acc + (u.saved_usd || 0), 0);
+              return (
+                <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--cr-muted)]">Included Saved</div>
+                      <div className="font-mono font-semibold text-[var(--cr-text)] mt-0.5">
+                        ${saved.toFixed(4)}
+                      </div>
+                      <div className="text-[10px] text-[var(--cr-muted)]">$0.00 actual spend</div>
+                    </div>
+                    <div className="rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--cr-muted)]">Usage Cost</div>
+                      <div className="font-mono font-semibold text-[var(--cr-text)] mt-0.5">
+                        ${metered.toFixed(4)}
+                      </div>
+                      <div className="text-[10px] text-[var(--cr-muted)]">direct API spend</div>
+                    </div>
+                  </div>
+                  <div className="divide-y divide-[var(--cr-border)] max-h-36 overflow-y-auto">
+                    {ledger.slice(0, 6).map((u) => (
+                      <div
+                        key={u.logical_model}
+                        className="py-1.5 flex items-center justify-between text-[11px] font-mono"
+                      >
+                        <span className="truncate pr-2 text-[var(--cr-text)]/85" title={u.logical_model}>
+                          {shortModelName(u.logical_model)}
+                        </span>
+                        <span className="shrink-0 text-[var(--cr-muted)]">
+                          {u.cost_usd > 0
+                            ? `$${u.cost_usd.toFixed(4)}`
+                            : u.saved_usd > 0
+                            ? `$0 (saved $${u.saved_usd.toFixed(4)})`
+                            : `${u.requests} req`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
+        )}
+
+        {status?.subscription_runner?.enabled && (
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" /> Subscription CLIs
+              </h4>
+              {!status.subscription_runner.reachable && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
+                  offline
+                </span>
+              )}
+            </div>
+            <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+              {(status.subscription_runner.clis || []).map((cli) => {
+                const execCmd = `kubectl -n ai exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
+                return (
+                  <div key={cli.name} className="p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono font-semibold text-[var(--cr-text)]">{cli.name}</span>
+                        {cli.version && (
+                          <span className="font-mono text-[10px] text-[var(--cr-muted)] truncate">{cli.version}</span>
+                        )}
+                      </div>
+                      <span
+                        className={`font-mono text-[10px] px-2 py-0.5 rounded shrink-0 ${
+                          cli.authenticated
+                            ? "text-[var(--cr-muted)]"
+                            : cli.installed
+                            ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]"
+                            : "bg-[var(--cr-elevated)] text-[var(--cr-muted)]"
+                        }`}
+                      >
+                        {cli.authenticated ? "logged in" : cli.installed ? "login needed" : "not installed"}
+                      </span>
+                    </div>
+                    {!cli.authenticated && (
+                      <button
+                        type="button"
+                        onClick={() => void copyCommand(execCmd)}
+                        className="w-full flex items-center justify-between gap-2 rounded-md bg-[var(--cr-surface)] border border-[var(--cr-border)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] transition cursor-pointer"
+                      >
+                        <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
+                        <Copy className="w-3 h-3 shrink-0" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {(status?.recent_runs || []).length > 0 && (
+          <section className="space-y-2.5">
+            <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Recent runs</h4>
+            <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
               {(status?.recent_runs || []).map((run: RunItem) => (
-                <div
-                  key={run.id}
-                  className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
-                >
+                <div key={run.id} className="p-3.5 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold">{run.project_id}</span>
                     <span
-                      className={`font-mono px-2 py-0.5 rounded-sm text-[10px] ${
+                      className={`font-mono px-2 py-0.5 rounded text-[10px] ${
                         run.status === "succeeded"
                           ? "text-[var(--cr-muted)]"
                           : run.status === "running"
                           ? "bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee]"
-                          : "bg-red-500/15 text-red-600 dark:text-red-400"
+                          : "bg-red-500/15 text-[#dc2626] dark:text-[#ef4444]"
                       }`}
                     >
                       {run.status}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-zinc-500">
+                  <div className="font-mono text-[11px] text-[var(--cr-muted)]">
                     {formatRouteBadge(run.role || "code", run.model, run.route_reason)} · {formatRelativeTime(run.started_at)} · {run.steps} {run.steps === 1 ? "step" : "steps"}
                   </div>
-                  {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
-                  <div className="flex items-center gap-3">
+                  {run.verdict?.summary && (
+                    <p className="text-[var(--cr-text)]/85">{sanitizeHumanText(run.verdict.summary)}</p>
+                  )}
+                  <div className="flex items-center gap-3 pt-0.5">
                     <button
+                      type="button"
                       onClick={() => void openStepRail(run)}
                       className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                     >
@@ -3978,6 +4330,7 @@ export default function App() {
                     </button>
                     {run.verdict?.artifact_id && (
                       <button
+                        type="button"
                         onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
                         className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
@@ -3987,10 +4340,10 @@ export default function App() {
                   </div>
                 </div>
               ))}
-            </section>
-          </div>
-        </div>
-      )}
+            </div>
+          </section>
+        )}
+      </SlideDrawer>
 
       {/* Policy & Personal Scoreboard Drawer */}
       <PolicyDrawer
@@ -3998,6 +4351,7 @@ export default function App() {
         onClose={() => setPolicyDrawerOpen(false)}
         projects={projects}
         availableModels={distinctModels}
+        tanks={status?.tanks}
         initialProject={mountedProject}
         onChanged={() => void refreshAll()}
       />
@@ -4014,47 +4368,45 @@ export default function App() {
         />
       )}
 
-      {/* Upgraded Artifact Inspector Modal (Bottom Sheet on mobile) */}
-      {artifactModal && (
-        <div
-          onClick={() => setArtifactModal(null)}
-          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-w-4xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
-          >
-            <div className="md:hidden flex justify-center pt-2 pb-1">
-              <div className="w-10 h-1 bg-[var(--cr-border)]" />
-            </div>
-            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <Code2 className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> {artifactModal.bundle.project_id || "Artifact"}
-                </h3>
-                <p className="text-[11px] font-mono text-[var(--cr-muted)]">
-                  {Object.keys(artifactModal.bundle.files || {}).length} verified file(s)
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => downloadArtifactBundle(artifactModal.id, artifactModal.bundle)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" /> Download
-                </button>
-                <button onClick={() => setArtifactModal(null)} className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="px-5 py-2 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-[#f7f7f5]/70 dark:bg-[#0f1116]">
+      {/* Artifact Inspector Slide-Over Drawer */}
+      <SlideDrawer
+        open={Boolean(artifactModal)}
+        onClose={() => setArtifactModal(null)}
+        title={
+          artifactModal ? (
+            <>
+              <Code2 className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
+              <span>{artifactModal.bundle.project_id || "Artifact"}</span>
+            </>
+          ) : undefined
+        }
+        subtitle={
+          artifactModal
+            ? `${Object.keys(artifactModal.bundle.files || {}).length} verified file(s)`
+            : undefined
+        }
+        headerActions={
+          artifactModal ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => downloadArtifactBundle(artifactModal.id, artifactModal.bundle)}
+            >
+              <Download className="w-3.5 h-3.5" /> Download
+            </Button>
+          ) : undefined
+        }
+      >
+        {artifactModal && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-[var(--cr-border)]">
               {artifactModal.bundle.diff_patch && (
                 <button
+                  type="button"
                   onClick={() => setArtifactModal({ ...artifactModal, activeTab: "__diff__" })}
-                  className={`px-3 py-1 text-xs font-mono transition cursor-pointer ${
+                  className={`rounded-md px-2.5 py-1 text-xs font-mono transition cursor-pointer shrink-0 ${
                     artifactModal.activeTab === "__diff__"
-                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold"
+                      ? "bg-[var(--cr-elevated)] text-[var(--cr-text)] font-semibold border border-[var(--cr-border-accent)]"
                       : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                   }`}
                 >
@@ -4066,10 +4418,11 @@ export default function App() {
                 .map((fname) => (
                   <button
                     key={fname}
+                    type="button"
                     onClick={() => setArtifactModal({ ...artifactModal, activeTab: fname })}
-                    className={`px-3 py-1 text-xs font-mono transition cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 text-xs font-mono transition cursor-pointer shrink-0 ${
                       artifactModal.activeTab === fname
-                        ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold"
+                        ? "bg-[var(--cr-elevated)] text-[var(--cr-text)] font-semibold border border-[var(--cr-border-accent)]"
                         : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                     }`}
                   >
@@ -4077,56 +4430,55 @@ export default function App() {
                   </button>
                 ))}
             </div>
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {artifactModal.activeTab === "__diff__" && artifactModal.bundle.diff_patch && (
-                <pre className="text-xs font-mono leading-relaxed rounded-xs bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
-                  {artifactModal.bundle.diff_patch.split("\n").map((line, i) => (
-                    <div
-                      key={i}
-                      className={
-                        line.startsWith("+") && !line.startsWith("+++")
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : line.startsWith("-") && !line.startsWith("---")
-                          ? "text-red-600 dark:text-red-400"
-                          : line.startsWith("@@")
-                          ? "text-[#0891b2] dark:text-[#22d3ee]"
-                          : ""
-                      }
-                    >
-                      {line}
-                    </div>
-                  ))}
-                </pre>
-              )}
-              {artifactModal.activeTab !== "__diff__" && artifactModal.bundle.files?.[artifactModal.activeTab] && (
-                <pre className="text-xs font-mono leading-relaxed rounded-xs bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
-                  {artifactModal.bundle.files[artifactModal.activeTab]}
-                </pre>
-              )}
-              {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Checks</h4>
-                  {artifactModal.bundle.sensors.map((s) => (
-                    <details key={s.name} open className="rounded-xs border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
-                      <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
-                        <span className="font-semibold">{s.name}</span>
-                        <span className={s.passed ? "text-emerald-500" : "text-red-500"}>
-                          {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {formatHumanDuration(s.duration_ms)})
-                        </span>
-                      </summary>
-                      {s.output && (
-                        <pre className="text-[11px] font-mono whitespace-pre-wrap text-zinc-600 dark:text-zinc-400 pt-1">
-                          {s.output}
-                        </pre>
-                      )}
-                    </details>
-                  ))}
-                </div>
-              )}
-            </div>
+
+            {artifactModal.activeTab === "__diff__" && artifactModal.bundle.diff_patch && (
+              <pre className="text-xs font-mono leading-relaxed rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-4 overflow-x-auto">
+                {artifactModal.bundle.diff_patch.split("\n").map((line, i) => (
+                  <div
+                    key={i}
+                    className={
+                      line.startsWith("+") && !line.startsWith("+++")
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : line.startsWith("-") && !line.startsWith("---")
+                        ? "text-red-600 dark:text-red-400"
+                        : line.startsWith("@@")
+                        ? "text-[#0891b2] dark:text-[#22d3ee]"
+                        : ""
+                    }
+                  >
+                    {line}
+                  </div>
+                ))}
+              </pre>
+            )}
+            {artifactModal.activeTab !== "__diff__" && artifactModal.bundle.files?.[artifactModal.activeTab] && (
+              <pre className="text-xs font-mono leading-relaxed rounded-lg bg-[var(--cr-bg)] border border-[var(--cr-border)] p-4 overflow-x-auto">
+                {artifactModal.bundle.files[artifactModal.activeTab]}
+              </pre>
+            )}
+            {artifactModal.bundle.sensors && artifactModal.bundle.sensors.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Checks</h4>
+                {artifactModal.bundle.sensors.map((s) => (
+                  <details key={s.name} open className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3 space-y-1.5">
+                    <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
+                      <span className="font-semibold">{s.name}</span>
+                      <span className={s.passed ? "text-[#0891b2] dark:text-[#22d3ee]" : "text-[#dc2626] dark:text-[#ef4444]"}>
+                        {s.passed ? "PASS" : "FAIL"} (exit {s.exit_code}, {formatHumanDuration(s.duration_ms)})
+                      </span>
+                    </summary>
+                    {s.output && (
+                      <pre className="text-[11px] font-mono whitespace-pre-wrap text-[var(--cr-muted)] pt-1">
+                        {s.output}
+                      </pre>
+                    )}
+                  </details>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </SlideDrawer>
     </div>
   );
 }

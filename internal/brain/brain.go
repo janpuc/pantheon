@@ -39,7 +39,30 @@ func NewEngine(store *Store, embedURL, rerankURL string) *Engine {
 }
 
 // Retain persists a new distilled claim and enriches it with a vector embedding when configured.
+// If an active claim with the same scope, layer, and normalized statement already exists, Retain
+// returns nil without inserting a duplicate row.
 func (e *Engine) Retain(ctx context.Context, c *Claim) error {
+	if c == nil {
+		return nil
+	}
+	c.Statement = strings.TrimSpace(c.Statement)
+	if c.Statement == "" {
+		return nil
+	}
+	if c.Scope == "" {
+		c.Scope = "global"
+	}
+	if c.Layer == "" {
+		c.Layer = LayerWorldFact
+	}
+	if existing, err := e.Store.ListClaims(ctx, c.Scope, true); err == nil {
+		for _, ex := range existing {
+			if ex.Layer == c.Layer && strings.EqualFold(strings.TrimSpace(ex.Statement), c.Statement) {
+				c.ID = ex.ID
+				return nil
+			}
+		}
+	}
 	if len(c.Embedding) == 0 && e.EmbedURL != "" {
 		if vec, err := e.embed(ctx, c.Statement); err == nil {
 			c.Embedding = vec

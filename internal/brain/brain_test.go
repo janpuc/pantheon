@@ -94,3 +94,30 @@ func TestStoreLifecycleAndReflect(t *testing.T) {
 		t.Fatalf("ReadArtifact slice: got %q err=%v", string(slice), err)
 	}
 }
+
+func TestRetainDeduplicatesActiveClaims(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := OpenStore(ctx, DriverSQLite, filepath.Join(tmp, "dedup.db"), filepath.Join(tmp, "artifacts"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	eng := NewEngine(store, "", "")
+	c1 := &Claim{Scope: "project:demo", Layer: LayerExperience, Statement: "Demo verified via go-test (2 files).", Confidence: 0.95}
+	if err := eng.Retain(ctx, c1); err != nil {
+		t.Fatalf("Retain 1: %v", err)
+	}
+	c2 := &Claim{Scope: "project:demo", Layer: LayerExperience, Statement: "  demo verified via go-test (2 files). ", Confidence: 0.95}
+	if err := eng.Retain(ctx, c2); err != nil {
+		t.Fatalf("Retain 2: %v", err)
+	}
+	if c2.ID != c1.ID {
+		t.Fatalf("expected duplicate Retain to reuse ID %q, got %q", c1.ID, c2.ID)
+	}
+	active, err := store.ListClaims(ctx, "project:demo", true)
+	if err != nil || len(active) != 1 {
+		t.Fatalf("expected 1 active claim after dedup, got %d (err=%v)", len(active), err)
+	}
+}

@@ -1,6 +1,16 @@
-import React, { useEffect, useState } from "react";
-import { Award, Bell, SlidersHorizontal, X } from "lucide-react";
-import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, VAPIDInfo } from "./api";
+import React, { useEffect, useMemo, useState } from "react";
+import { Award, Bell, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, Tank, VAPIDInfo } from "./api";
+import {
+  buildGroupedModelOptions,
+  Button,
+  formatTTFT,
+  SegmentedTabs,
+  Select,
+  shortModelName,
+  SlideDrawer,
+  Switch,
+} from "./ui";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -19,11 +29,20 @@ interface PolicyDrawerProps {
   onClose: () => void;
   projects: Project[];
   availableModels: string[];
+  tanks?: Tank[];
   initialProject?: string;
   onChanged: () => void;
 }
 
-export function PolicyDrawer({ open, onClose, projects, availableModels, initialProject, onChanged }: PolicyDrawerProps) {
+export function PolicyDrawer({
+  open,
+  onClose,
+  projects,
+  availableModels,
+  tanks,
+  initialProject,
+  onChanged,
+}: PolicyDrawerProps) {
   const [tab, setTab] = useState<"policy" | "scoreboard">("policy");
   const [scopeProject, setScopeProject] = useState(initialProject || "");
   const [policies, setPolicies] = useState<ModelPolicyView[]>([]);
@@ -35,6 +54,25 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
   const [harvestBusy, setHarvestBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
   const [notice, setNotice] = useState("");
+  const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({});
+
+  const scopeOptions = useMemo(
+    () => [
+      { value: "", label: "global defaults", title: "Global defaults" },
+      ...projects.map((p) => ({
+        value: p.id,
+        label: `project:${p.id}`,
+        sublabel: p.name !== p.id ? p.name : undefined,
+        title: `${p.id} (${p.name})`,
+      })),
+    ],
+    [projects]
+  );
+
+  const modelOptions = useMemo(
+    () => buildGroupedModelOptions(availableModels, tanks),
+    [availableModels, tanks]
+  );
 
   async function load() {
     const q = scopeProject ? `?project_id=${encodeURIComponent(scopeProject)}` : "";
@@ -73,7 +111,7 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
         await apiFetch(`/api/v1/push/subscribe?endpoint=${encodeURIComponent(existing.endpoint)}`, { method: "DELETE" });
         await existing.unsubscribe();
         setPushSubscribed(false);
-        setNotice("Disabled native Web Push on this device.");
+        setNotice("Disabled Web Push on this device.");
       } else {
         if (!vapid?.public_key) {
           setNotice("Push notifications are not enabled on this server.");
@@ -93,7 +131,7 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
           body: JSON.stringify(sub.toJSON()),
         });
         setPushSubscribed(true);
-        setNotice("Enabled native Web Push for this device.");
+        setNotice("Enabled Web Push for this device.");
       }
       await load();
     } catch (err) {
@@ -155,8 +193,6 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
     void load();
   }, [open, scopeProject]);
 
-  if (!open) return null;
-
   async function handleUpdatePolicy(pol: ModelPolicyView, primary: string, enabled: boolean) {
     setSavingRole(pol.role);
     setNotice("");
@@ -195,260 +231,255 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
   }
 
   return (
-    <div onClick={onClose} className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-stretch md:justify-end">
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-2xl md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] flex flex-col overflow-hidden"
-      >
-        <div className="md:hidden flex justify-center pt-2 pb-1">
-          <div className="w-10 h-1 bg-[var(--cr-border)]" />
-        </div>
-        <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setTab("policy")}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 cursor-pointer ${
-                tab === "policy"
-                  ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
-                  : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" /> Model Policy
-            </button>
-            <button
-              onClick={() => setTab("scoreboard")}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 cursor-pointer ${
-                tab === "scoreboard"
-                  ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
-                  : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
-              }`}
-            >
-              <Award className="w-3.5 h-3.5" /> Scoreboard
-            </button>
+    <SlideDrawer
+      open={open}
+      onClose={onClose}
+      headerLeft={
+        <SegmentedTabs
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "policy", label: "Model Policy", icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
+            { value: "scoreboard", label: "Scoreboard", icon: <Award className="w-3.5 h-3.5" /> },
+          ]}
+        />
+      }
+    >
+      {notice && <div className="text-xs font-mono text-[#0891b2] dark:text-[#22d3ee]">{notice}</div>}
+
+      {tab === "policy" ? (
+        <>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-[var(--cr-muted)]">Policy scope</span>
+            <Select
+              value={scopeProject}
+              onChange={setScopeProject}
+              options={scopeOptions}
+              align="right"
+              size="sm"
+              className="w-52"
+              ariaLabel="Policy scope"
+            />
           </div>
-          <button onClick={onClose} className="p-1 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {notice && <div className="text-xs font-mono text-[#0891b2] dark:text-[#22d3ee]">{notice}</div>}
-
-          {tab === "policy" ? (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[var(--cr-muted)]">Scope:</span>
-                <select
-                  value={scopeProject}
-                  onChange={(e) => setScopeProject(e.target.value)}
-                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5"
-                >
-                  <option value="">global defaults</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      project:{p.id}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-3">
-                {policies.map((pol) => (
-                  <div
-                    key={pol.role}
-                    className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-[#0891b2] dark:text-[#22d3ee]">{pol.role}</span>
-                        {pol.is_override && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 border border-amber-500/35 bg-amber-500/10 text-[#d97706] dark:text-[#f59e0b]">
-                            override
-                          </span>
-                        )}
-                        {pol.role === "review" && (
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--cr-muted)] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={pol.enabled}
-                              disabled={savingRole === pol.role}
-                              onChange={(e) => void handleUpdatePolicy(pol, pol.primary_model, e.target.checked)}
-                            />
-                            {pol.enabled ? "enabled" : "opt-in only (OFF)"}
-                          </label>
-                        )}
-                      </div>
-                      {pol.is_override && scopeProject && (
-                        <button
-                          onClick={() => void handleResetOverride(pol.role)}
-                          className="text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#dc2626] dark:hover:text-[#ef4444] cursor-pointer"
-                        >
-                          Reset to global
-                        </button>
+          <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
+            {policies.map((pol) => {
+              const fbOpen = !!expandedFallbacks[pol.role];
+              const fbCount = pol.fallbacks?.length || 0;
+              return (
+                <div key={pol.role} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono font-semibold text-[#0891b2] dark:text-[#22d3ee]">{pol.role}</span>
+                      {pol.is_override && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[#d97706] dark:text-[#f59e0b]">
+                          override
+                        </span>
+                      )}
+                      {pol.role === "review" && (
+                        <Switch
+                          checked={pol.enabled}
+                          disabled={savingRole === pol.role}
+                          onChange={(checked) => void handleUpdatePolicy(pol, pol.primary_model, checked)}
+                          label={pol.enabled ? "enabled" : "opt-in only"}
+                        />
                       )}
                     </div>
-                    <p className="text-[11px] text-[var(--cr-muted)]">{pol.description}</p>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] text-[var(--cr-muted)] shrink-0">Primary:</span>
-                      <select
-                        value={pol.primary_model}
-                        disabled={savingRole === pol.role}
-                        onChange={(e) => void handleUpdatePolicy(pol, e.target.value, pol.enabled)}
-                        className="flex-1 text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-surface)] px-2.5 py-1.5"
+                    {pol.is_override && scopeProject && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void handleResetOverride(pol.role)}
+                        className="h-7 px-2 text-[11px] font-mono hover:text-[#dc2626] dark:hover:text-[#ef4444]"
                       >
-                        {!availableModels.includes(pol.primary_model) && (
-                          <option value={pol.primary_model}>{pol.primary_model}</option>
-                        )}
-                        {availableModels.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {pol.fallbacks.length > 0 && (
-                      <div className="font-mono text-[10px] text-[var(--cr-muted)] truncate">
-                        Fallbacks: {pol.fallbacks.join(" -> ")}
-                      </div>
+                        Reset
+                      </Button>
                     )}
                   </div>
-                ))}
-              </div>
 
-              {vapid && (
-                <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-medium">
-                      <Bell className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
-                      <span>Push Notifications</span>
-                    </div>
-                    {vapid.subscriptions > 0 && (
-                      <span className="font-mono text-[10px] text-[var(--cr-muted)]">
-                        {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[var(--cr-muted)]">
-                    Get notified on this device when a build needs your decision.
-                  </p>
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <button
-                      disabled={pushBusy}
-                      onClick={() => void handleTogglePush()}
-                      className={`min-h-[40px] px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-50 ${
-                        pushSubscribed
-                          ? "border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)]"
-                          : "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
-                      }`}
-                    >
-                      {pushSubscribed ? "Disable Push" : "Enable Push"}
-                    </button>
-                    {vapid.subscriptions > 0 && (
-                      <button
-                        disabled={pushBusy}
-                        onClick={() => void handleTestPush()}
-                        className="min-h-[40px] px-3 py-2 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
-                      >
-                        Test Push
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+                  <p className="text-[11px] text-[var(--cr-muted)] leading-relaxed">{pol.description}</p>
 
-              <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">Spare-Quota Harvesting</span>
-                  <label className="inline-flex items-center gap-2 font-mono text-[11px] text-[var(--cr-muted)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={harvestEnabled}
-                      disabled={harvestBusy}
-                      onChange={(e) => void handleToggleHarvest(e.target.checked)}
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] text-[var(--cr-muted)] shrink-0">Primary</span>
+                    <Select
+                      value={pol.primary_model}
+                      disabled={savingRole === pol.role}
+                      onChange={(val) => void handleUpdatePolicy(pol, val, pol.enabled)}
+                      options={modelOptions}
+                      size="sm"
+                      className="flex-1 min-w-0"
+                      ariaLabel={`${pol.role} primary model`}
                     />
-                    {harvestEnabled ? "enabled" : "off (opt-in)"}
-                  </label>
-                </div>
-                <p className="text-[11px] text-[var(--cr-muted)]">
-                  Use expiring subscription quota near reset for background memory compaction without touching chat headroom.
-                </p>
-                <button
-                  type="button"
-                  disabled={harvestBusy}
-                  onClick={() => void handleRunHarvestCheck()}
-                  className="min-h-[36px] px-3 py-1.5 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
-                >
-                  Run Harvest Check
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="space-y-4">
-              {scoreboard && (
-                <div className="grid grid-cols-3 gap-2.5 text-xs">
-                  <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3">
-                    <div className="text-[11px] text-[var(--cr-muted)]">Actual Spend</div>
-                    <div className="text-sm font-mono font-semibold mt-0.5">
-                      ${scoreboard.totals.actual_spend_usd.toFixed(4)}
-                    </div>
                   </div>
-                  <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3">
-                    <div className="text-[11px] text-[var(--cr-muted)]">List Value</div>
-                    <div className="text-sm font-mono font-semibold mt-0.5">
-                      ${scoreboard.totals.list_value_usd.toFixed(4)}
-                    </div>
-                  </div>
-                  <div className="border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] p-3">
-                    <div className="text-[11px] text-[#0891b2] dark:text-[#22d3ee]">Sub Savings</div>
-                    <div className="text-sm font-mono font-semibold text-[#0891b2] dark:text-[#22d3ee] mt-0.5">
-                      ${scoreboard.totals.savings_usd.toFixed(4)}
-                    </div>
-                  </div>
-                </div>
-              )}
 
-              {!scoreboard || scoreboard.rows.length === 0 ? (
-                <p className="text-xs text-[var(--cr-muted)] font-mono">No runs or turns recorded yet.</p>
-              ) : (
-                <div className="overflow-x-auto border border-[var(--cr-border)]">
-                  <table className="w-full text-left text-[11px] font-mono">
-                    <thead className="bg-[var(--cr-bg)] text-[var(--cr-muted)] border-b border-[var(--cr-border)]">
-                      <tr>
-                        <th className="px-2.5 py-2">Role</th>
-                        <th className="px-2.5 py-2">Model</th>
-                        <th className="px-2.5 py-2 text-right">Runs</th>
-                        <th className="px-2.5 py-2 text-right">Pass</th>
-                        <th className="px-2.5 py-2 text-right">Steps</th>
-                        <th className="px-2.5 py-2 text-right">tok/s</th>
-                        <th className="px-2.5 py-2 text-right">TTFT</th>
-                        <th className="px-2.5 py-2 text-right">Wins</th>
-                        <th className="px-2.5 py-2 text-right">Spend</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--cr-border)]">
-                      {scoreboard.rows.map((r) => (
-                        <tr key={`${r.role}:${r.model}`}>
-                          <td className="px-2.5 py-2 text-[#0891b2] dark:text-[#22d3ee]">{r.role}</td>
-                          <td className="px-2.5 py-2 max-w-44 truncate">{r.model}</td>
-                          <td className="px-2.5 py-2 text-right">{r.runs}</td>
-                          <td className="px-2.5 py-2 text-right">{r.runs > 0 ? `${Math.round(r.pass_rate)}%` : "-"}</td>
-                          <td className="px-2.5 py-2 text-right">{r.runs > 0 ? r.avg_steps.toFixed(1) : "-"}</td>
-                          <td className="px-2.5 py-2 text-right">{r.avg_tok_per_sec > 0 ? r.avg_tok_per_sec.toFixed(1) : "-"}</td>
-                          <td className="px-2.5 py-2 text-right">{r.avg_ttft_ms > 0 ? `${Math.round(r.avg_ttft_ms)}ms` : "-"}</td>
-                          <td className="px-2.5 py-2 text-right">{r.compare_wins}</td>
-                          <td className="px-2.5 py-2 text-right">
-                            {r.actual_spend_usd > 0 ? `$${r.actual_spend_usd.toFixed(4)}` : `$0`}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  {fbCount > 0 && (
+                    <div className="pt-0.5">
+                      {fbCount <= 2 ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-mono text-[var(--cr-muted)]">Fallbacks</span>
+                          {pol.fallbacks.map((fb) => (
+                            <span
+                              key={fb}
+                              title={fb}
+                              className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-muted)]"
+                            >
+                              {shortModelName(fb)}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedFallbacks((prev) => ({ ...prev, [pol.role]: !prev[pol.role] }))
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[var(--cr-text)] transition cursor-pointer"
+                          >
+                            {fbOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                            <span>Fallbacks ({fbCount})</span>
+                          </button>
+                          {fbOpen && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {pol.fallbacks.map((fb, idx) => (
+                                <span
+                                  key={fb}
+                                  title={fb}
+                                  className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-muted)]"
+                                >
+                                  <span className="text-[var(--cr-muted)]/60">{idx + 1}.</span>
+                                  <span>{shortModelName(fb)}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
+              );
+            })}
+          </div>
+
+          {vapid && (
+            <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium">
+                  <Bell className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
+                  <span>Push Notifications</span>
+                </div>
+                {vapid.subscriptions > 0 && (
+                  <span className="font-mono text-[10px] text-[var(--cr-muted)]">
+                    {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--cr-muted)]">
+                Get notified on this device when a build needs your decision.
+              </p>
+              <div className="flex items-center gap-2 pt-0.5">
+                <Button
+                  variant={pushSubscribed ? "secondary" : "primary"}
+                  disabled={pushBusy}
+                  onClick={() => void handleTogglePush()}
+                >
+                  {pushSubscribed ? "Disable Push" : "Enable Push"}
+                </Button>
+                {vapid.subscriptions > 0 && (
+                  <Button variant="secondary" disabled={pushBusy} onClick={() => void handleTestPush()}>
+                    Test Push
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] p-4 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">Spare-Quota Harvesting</span>
+              <Switch
+                checked={harvestEnabled}
+                disabled={harvestBusy}
+                onChange={(checked) => void handleToggleHarvest(checked)}
+                label={harvestEnabled ? "enabled" : "off"}
+              />
+            </div>
+            <p className="text-[11px] text-[var(--cr-muted)] leading-relaxed">
+              Use expiring subscription quota near reset for background memory compaction without touching chat headroom.
+            </p>
+            <Button variant="secondary" size="sm" disabled={harvestBusy} onClick={() => void handleRunHarvestCheck()}>
+              Run Harvest Check
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div className="space-y-4">
+          {scoreboard && (
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
+                <div className="text-[11px] text-[var(--cr-muted)]">Actual Spend</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+                  ${scoreboard.totals.actual_spend_usd.toFixed(4)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
+                <div className="text-[11px] text-[var(--cr-muted)]">List Value</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+                  ${scoreboard.totals.list_value_usd.toFixed(4)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)] dark:bg-[#11141c] p-3.5">
+                <div className="text-[11px] text-[var(--cr-muted)]">Sub Savings</div>
+                <div className="text-sm font-mono font-semibold mt-1 text-[var(--cr-text)]">
+                  ${scoreboard.totals.savings_usd.toFixed(4)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!scoreboard || scoreboard.rows.length === 0 ? (
+            <p className="text-xs text-[var(--cr-muted)] font-mono">No runs or turns recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-[var(--cr-border)]">
+              <table className="w-full text-left text-[11px] font-mono">
+                <thead className="bg-[var(--cr-bg)] text-[var(--cr-muted)] border-b border-[var(--cr-border)]">
+                  <tr>
+                    <th className="px-3 py-2.5 font-medium">Role</th>
+                    <th className="px-3 py-2.5 font-medium">Model</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">Runs</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">Pass</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">Steps</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">tok/s</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">TTFT</th>
+                    <th className="px-2.5 py-2.5 font-medium text-right">Wins</th>
+                    <th className="px-3 py-2.5 font-medium text-right">Spend</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--cr-border)]">
+                  {scoreboard.rows.map((r) => (
+                    <tr key={`${r.role}:${r.model}`} className="hover:bg-[var(--cr-elevated)]/50 transition-colors">
+                      <td className="px-3 py-2.5 text-[#0891b2] dark:text-[#22d3ee]">{r.role}</td>
+                      <td className="px-3 py-2.5 max-w-40 truncate text-[var(--cr-text)]" title={r.model}>
+                        {shortModelName(r.model)}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right">{r.runs}</td>
+                      <td className="px-2.5 py-2.5 text-right">{r.runs > 0 ? `${Math.round(r.pass_rate)}%` : "-"}</td>
+                      <td className="px-2.5 py-2.5 text-right">{r.runs > 0 ? r.avg_steps.toFixed(1) : "-"}</td>
+                      <td className="px-2.5 py-2.5 text-right">{r.avg_tok_per_sec > 0 ? r.avg_tok_per_sec.toFixed(1) : "-"}</td>
+                      <td className="px-2.5 py-2.5 text-right">{formatTTFT(r.avg_ttft_ms)}</td>
+                      <td className="px-2.5 py-2.5 text-right">{r.compare_wins}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        {r.actual_spend_usd > 0 ? `$${r.actual_spend_usd.toFixed(4)}` : "$0"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
-      </div>
-    </div>
+      )}
+    </SlideDrawer>
   );
 }

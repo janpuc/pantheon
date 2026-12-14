@@ -21,6 +21,9 @@ echo "Syncing OpenAPI 3.1.0 (${APP_VER}) -> site/public/openapi.json"
 echo "Syncing installer and brand assets -> site/public/"
 cp "${ROOT_DIR}/scripts/install.sh" "${SITE_PUBLIC}/install.sh"
 cp "${ROOT_DIR}/docs/banner.jpg" "${SITE_PUBLIC}/banner.jpg"
+if [ -f "${ROOT_DIR}/docs/hero-backdrop.jpg" ]; then
+  cp "${ROOT_DIR}/docs/hero-backdrop.jpg" "${SITE_PUBLIC}/hero-backdrop.jpg"
+fi
 cp "${ROOT_DIR}/web/public/icon.svg" "${SITE_PUBLIC}/icon.svg"
 cp "${ROOT_DIR}/web/public/favicon.ico" "${SITE_PUBLIC}/favicon.ico"
 cp "${ROOT_DIR}/web/public/apple-touch-icon.png" "${SITE_PUBLIC}/apple-touch-icon.png"

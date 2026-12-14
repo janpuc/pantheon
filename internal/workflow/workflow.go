@@ -1102,15 +1102,15 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		if p, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err == nil && p != nil && strings.TrimSpace(p.Name) != "" {
 			projLabel = p.Name
 		}
-		var sensorNames []string
+		var checkNames []string
 		for _, s := range verdict.Sensors {
 			if s.Name != "" {
-				sensorNames = append(sensorNames, s.Name)
+				checkNames = append(checkNames, s.Name)
 			}
 		}
-		sensorDesc := "all verification sensors"
-		if len(sensorNames) > 0 {
-			sensorDesc = strings.Join(sensorNames, ", ")
+		checkDesc := "all checks"
+		if len(checkNames) > 0 {
+			checkDesc = strings.Join(checkNames, ", ")
 		}
 		fileDesc := ""
 		if len(verdict.FilesCreated) > 0 {
@@ -1120,14 +1120,42 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			}
 			fileDesc = fmt.Sprintf(" (%d files: %s)", len(verdict.FilesCreated), strings.Join(shown, ", "))
 		}
+		summaryClean := strings.TrimSpace(verdict.Summary)
+		var outcomeStatement string
+		if summaryClean != "" && !strings.HasPrefix(summaryClean, "Verified worker build for ") {
+			if len(summaryClean) > 180 {
+				summaryClean = strings.TrimSpace(summaryClean[:180])
+			}
+			summaryClean = strings.TrimRight(summaryClean, ".")
+			outcomeStatement = fmt.Sprintf("%s: %s (verified via %s%s).", projLabel, summaryClean, checkDesc, fileDesc)
+		} else {
+			outcomeStatement = fmt.Sprintf("%s verified via %s%s.", projLabel, checkDesc, fileDesc)
+		}
+		scope := "project:" + in.ProjectID
+		if existingClaims, err := m.Brain.Store.ListClaims(ctx, scope, true); err == nil {
+			for _, ex := range existingClaims {
+				if ex.Layer != brain.LayerExperience {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(ex.Statement), outcomeStatement) {
+					continue
+				}
+				lower := strings.ToLower(ex.Statement)
+				if strings.Contains(lower, "verification sensors") ||
+					strings.Contains(lower, " passed ") ||
+					strings.Contains(lower, "verified via ") {
+					_ = m.Brain.Store.UpdateClaimStatus(ctx, ex.ID, brain.ClaimSuperseded)
+				}
+			}
+		}
 		_ = m.Brain.Retain(ctx, &brain.Claim{
-			Scope:      "project:" + in.ProjectID,
+			Scope:      scope,
 			Layer:      brain.LayerExperience,
-			Statement:  fmt.Sprintf("%s passed %s%s.", projLabel, sensorDesc, fileDesc),
+			Statement:  outcomeStatement,
 			Confidence: 0.95,
 		})
 		m.RefreshProjectResume(ctx, in.ProjectID,
-			fmt.Sprintf("Build verified (%d/%d sensors passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model),
+			fmt.Sprintf("Build verified (%d/%d checks passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model),
 			verdict.ArtifactID,
 			"Approve & Ship the open Inbox card or run an optional cross-family Audit.",
 		)
