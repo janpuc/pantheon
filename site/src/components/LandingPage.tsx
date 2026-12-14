@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Copy, ExternalLink } from "lucide-react";
 import { Button, SegmentedTabs } from "@pantheon/ui";
 import { ProductStage } from "./ProductStage";
@@ -7,10 +7,21 @@ const HERO_PHRASES = [
   "every frontier mind, united.",
   "memory that never forgets.",
   "work that outlasts the night.",
-  "visible, never a black box.",
+  "glass, never a black box.",
   "sovereign, on your metal.",
   "for you.",
 ];
+
+const PHRASE_STOPS = [0.06, 0.24, 0.41, 0.58, 0.75, 0.92];
+
+function progressToPhraseIndex(p: number): number {
+  if (p < 0.16) return 0;
+  if (p < 0.33) return 1;
+  if (p < 0.5) return 2;
+  if (p < 0.67) return 3;
+  if (p < 0.83) return 4;
+  return 5;
+}
 
 type InstallId = "curl" | "mise" | "brew" | "helm";
 
@@ -75,25 +86,108 @@ interface LandingPageProps {
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
-  const [phraseIdx, setPhraseIdx] = useState<number>(() => {
-    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return HERO_PHRASES.length - 1;
-    }
-    return 0;
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   });
+  const [phraseIdx, setPhraseIdx] = useState<number>(() => (reducedMotion ? HERO_PHRASES.length - 1 : 0));
   const [installTab, setInstallTab] = useState<InstallId>("curl");
   const [copied, setCopied] = useState(false);
 
+  const trackRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const phraseIdxRef = useRef<number>(phraseIdx);
+  const rafRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (phraseIdx >= HERO_PHRASES.length - 1) return;
-    const timer = window.setTimeout(() => {
-      setPhraseIdx((cur) => Math.min(HERO_PHRASES.length - 1, cur + 1));
-    }, 2400);
-    return () => window.clearTimeout(timer);
+    phraseIdxRef.current = phraseIdx;
   }, [phraseIdx]);
 
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => {
+      setReducedMotion(e.matches);
+      if (e.matches) {
+        setPhraseIdx(HERO_PHRASES.length - 1);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (reducedMotion) {
+      if (stage) {
+        stage.style.setProperty("--hero-p", "1");
+        stage.style.setProperty("--dome-scale", "1");
+        stage.style.setProperty("--dome-shift", "0%");
+        stage.style.setProperty("--beam-opacity", "1");
+      }
+      setPhraseIdx(HERO_PHRASES.length - 1);
+      return;
+    }
+
+    const updateProgress = () => {
+      rafRef.current = null;
+      const track = trackRef.current;
+      const st = stageRef.current;
+      if (!track || !st) return;
+
+      const rect = track.getBoundingClientRect();
+      const scrollable = Math.max(1, track.offsetHeight - window.innerHeight);
+      const raw = -rect.top / scrollable;
+      const p = Math.max(0, Math.min(1, raw));
+
+      st.style.setProperty("--hero-p", p.toFixed(4));
+      st.style.setProperty("--dome-scale", (1 + p * 0.14).toFixed(4));
+      st.style.setProperty("--dome-shift", `${(p * -2.5).toFixed(3)}%`);
+      st.style.setProperty("--beam-opacity", (0.22 + p * 0.78).toFixed(4));
+
+      const nextIdx = progressToPhraseIndex(p);
+      if (nextIdx !== phraseIdxRef.current) {
+        phraseIdxRef.current = nextIdx;
+        setPhraseIdx(nextIdx);
+      }
+    };
+
+    const scheduleUpdate = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(updateProgress);
+    };
+
+    updateProgress();
+    window.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [reducedMotion]);
+
+  const advancePhraseOnClick = useCallback(() => {
+    if (reducedMotion) return;
+    const track = trackRef.current;
+    if (!track) return;
+
+    const trackTop = track.getBoundingClientRect().top + window.scrollY;
+    const scrollable = Math.max(1, track.offsetHeight - window.innerHeight);
+    const cur = phraseIdxRef.current;
+
+    if (cur < HERO_PHRASES.length - 1) {
+      const targetY = trackTop + PHRASE_STOPS[cur + 1] * scrollable;
+      window.scrollTo({ top: targetY, behavior: "smooth" });
+    } else {
+      const nextSectionY = trackTop + track.offsetHeight;
+      window.scrollTo({ top: nextSectionY, behavior: "smooth" });
+    }
+  }, [reducedMotion]);
+
   const activeInstall = INSTALL_TABS.find((t) => t.id === installTab) || INSTALL_TABS[0];
-  const isFinalPhrase = phraseIdx === HERO_PHRASES.length - 1;
 
   const copyCommand = async () => {
     try {
@@ -107,125 +201,163 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="bg-[var(--stone-0)] text-[var(--ink-primary)]">
-      {/* Full-Bleed Oculus Hero */}
-      <section className="relative w-full min-h-[82vh] flex flex-col justify-center overflow-hidden">
-        <img
-          src="/hero-backdrop.jpg"
-          alt=""
-          aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-75 select-none pointer-events-none"
-        />
+      {/* Native CSS-Sticky Scroll-Driven Oculus Chamber */}
+      <section
+        ref={trackRef}
+        className={
+          reducedMotion
+            ? "relative w-full min-h-[82svh]"
+            : "relative w-full h-[260svh] sm:h-[300vh]"
+        }
+      >
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b]/85 via-[#07080b]/40 to-[#07080b]"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background:
-              "radial-gradient(ellipse 75% 60% at 50% 42%, rgba(7, 8, 11, 0.14) 0%, rgba(7, 8, 11, 0.72) 72%, rgba(7, 8, 11, 0.96) 100%)",
-          }}
-        />
+          ref={stageRef}
+          className={
+            reducedMotion
+              ? "relative min-h-[82svh] w-full overflow-hidden flex flex-col justify-between"
+              : "sticky top-0 h-[100svh] w-full overflow-hidden flex flex-col justify-between"
+          }
+        >
+          {/* Depth-Zoomed Basalt Dome Backdrop */}
+          <img
+            src="/hero-backdrop.jpg"
+            alt=""
+            aria-hidden="true"
+            className="oculus-dome-img absolute inset-0 w-full h-full object-cover object-center opacity-75 select-none pointer-events-none"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b]/85 via-[#07080b]/38 to-[#07080b]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(ellipse 75% 60% at 50% 42%, rgba(7, 8, 11, 0.14) 0%, rgba(7, 8, 11, 0.72) 72%, rgba(7, 8, 11, 0.96) 100%)",
+            }}
+          />
 
-        <div className="relative z-10 mx-auto w-full max-w-5xl px-4 sm:px-6 pt-28 sm:pt-36 pb-16 sm:pb-24 text-center">
-          <div className="animate-rise flex flex-col items-center">
-            <h1 className="font-display font-semibold text-4xl sm:text-6xl lg:text-[4.25rem] tracking-[-0.03em] leading-[1.06]">
-              <span className="block text-[var(--ink-primary)]">Pantheon is</span>
-              <span className="block min-h-[1.2em] mt-1">
-                <span
-                  key={phraseIdx}
-                  className={`animate-phrase inline-block ${
-                    isFinalPhrase ? "text-[var(--oculus)]" : "text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {HERO_PHRASES[phraseIdx]}
-                </span>
-              </span>
-            </h1>
-
-            {/* Flat Architectural Cadence Bars */}
-            <div className="mt-6 flex items-center justify-center gap-2" aria-label="Pantheon motto sequence">
-              {HERO_PHRASES.map((p, idx) => (
+          {/* Centered Focal Content + Always-Reachable Lower Controls */}
+          <div className="relative z-10 mx-auto w-full max-w-5xl px-4 sm:px-6 pt-20 sm:pt-28 pb-4 sm:pb-6 flex-1 flex flex-col items-center justify-center text-center">
+            <div className="animate-rise w-full flex flex-col items-center">
+              <h1 className="font-display font-semibold text-[2.15rem] sm:text-6xl lg:text-[4.5rem] tracking-[-0.03em] leading-[1.06]">
+                <span className="block text-[var(--ink-primary)]">Pantheon is</span>
                 <button
-                  key={p}
                   type="button"
-                  onClick={() => setPhraseIdx(idx)}
-                  aria-label={`Show motto: Pantheon is ${p}`}
-                  className={`h-[2px] rounded-none transition-all duration-200 cursor-pointer ${
-                    idx === phraseIdx
-                      ? "w-10 bg-[var(--oculus)]"
-                      : "w-4 bg-white/20 hover:bg-white/40"
-                  }`}
-                />
-              ))}
-            </div>
+                  onClick={advancePhraseOnClick}
+                  aria-label="Scroll to next motto phrase"
+                  className="oculus-phrase-stage mt-1.5 sm:mt-2 w-full min-h-[2.3em] sm:min-h-[1.25em] cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)]"
+                >
+                  {HERO_PHRASES.map((phrase, idx) => {
+                    const isFinal = idx === HERO_PHRASES.length - 1;
+                    const stateClass =
+                      idx === phraseIdx
+                        ? "oculus-phrase-active"
+                        : idx < phraseIdx
+                        ? "oculus-phrase-past"
+                        : "oculus-phrase-upcoming";
+                    return (
+                      <span
+                        key={phrase}
+                        aria-hidden={idx !== phraseIdx}
+                        className={`oculus-phrase-item ${stateClass} ${
+                          isFinal ? "text-[var(--oculus)]" : "text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {phrase}
+                      </span>
+                    );
+                  })}
+                </button>
+              </h1>
 
-            <p className="mt-6 max-w-2xl text-base sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
-              A self-hosted Kubernetes workspace that routes across your models, remembers your projects, and runs durable builds while you are away.
-            </p>
+              <p className="mt-4 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
+                A self-hosted Kubernetes workspace that routes across your models, remembers your projects, and runs durable builds while you are away.
+              </p>
 
-            {/* Action Strip */}
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <Button variant="primary" size="md" onClick={() => onNavigate("/docs")} className="h-11 px-5 text-sm">
-                <span>Get Started</span>
-                <ArrowRight className="w-4 h-4" />
-              </Button>
-              <Button variant="secondary" size="md" onClick={() => onNavigate("/api")} className="h-11 px-5 text-sm">
-                API Reference
-              </Button>
-              <a
-                href="https://github.com/janpuc/pantheon"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 h-11 rounded-[2px] px-4 text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
-              >
-                <span>GitHub</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-
-            {/* Install Bar */}
-            <div className="mt-10 w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 basalt-rim overflow-hidden text-left">
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3 py-2">
-                <div className="overflow-x-auto">
-                  <SegmentedTabs
-                    value={installTab}
-                    onChange={(next) => {
-                      setInstallTab(next);
-                      setCopied(false);
-                    }}
-                    ariaLabel="Install method"
-                    options={INSTALL_TABS.map((t) => ({ value: t.id, label: t.label }))}
-                  />
-                </div>
-                <Button variant="ghost" size="sm" onClick={() => void copyCommand()} className="shrink-0 font-mono">
-                  {copied ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-[var(--oculus)]" />
-                      <span className="text-[var(--oculus)]">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy</span>
-                    </>
-                  )}
+              {/* Action Strip */}
+              <div className="mt-5 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={() => onNavigate("/docs")}
+                  className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
+                >
+                  <span>Get Started</span>
+                  <ArrowRight className="w-4 h-4" />
                 </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={() => onNavigate("/api")}
+                  className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
+                >
+                  API Reference
+                </Button>
+                <a
+                  href="https://github.com/janpuc/pantheon"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 h-10 sm:h-11 rounded-[2px] px-3.5 sm:px-4 text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
+                >
+                  <span>GitHub</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
               </div>
-              <div className="px-4 py-3.5 bg-[var(--stone-0)]/85 overflow-x-auto">
-                <code className="font-mono text-xs sm:text-sm text-[var(--ink-primary)] whitespace-nowrap">
-                  <span className="text-[var(--oculus)] select-none mr-2.5">$</span>
-                  {activeInstall.command}
-                </code>
+
+              {/* Monolithic Basalt Install Bar */}
+              <div className="mt-6 sm:mt-10 w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 basalt-rim overflow-hidden text-left">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-2.5 sm:px-3 py-1.5 sm:py-2">
+                  <div className="overflow-x-auto">
+                    <SegmentedTabs
+                      value={installTab}
+                      onChange={(next) => {
+                        setInstallTab(next);
+                        setCopied(false);
+                      }}
+                      ariaLabel="Install method"
+                      options={INSTALL_TABS.map((t) => ({ value: t.id, label: t.label }))}
+                    />
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => void copyCommand()} className="shrink-0 font-mono">
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[var(--oculus)]" />
+                        <span className="text-[var(--oculus)]">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
+                <div className="px-3.5 sm:px-4 py-2.5 sm:py-3.5 bg-[var(--stone-0)]/85 overflow-x-auto">
+                  <code className="font-mono text-xs sm:text-sm text-[var(--ink-primary)] whitespace-nowrap">
+                    <span className="text-[var(--oculus)] select-none mr-2.5">$</span>
+                    {activeInstall.command}
+                  </code>
+                </div>
               </div>
+            </div>
+          </div>
+
+          {/* Razor-Thin Vertical Oculus Light Thread */}
+          <div
+            aria-hidden="true"
+            className="relative z-10 flex justify-center pb-3 sm:pb-5 pointer-events-none"
+          >
+            <div className="relative w-px h-8 sm:h-12 bg-white/[0.08] overflow-hidden">
+              <div className="oculus-thread-fill absolute inset-0 bg-[var(--oculus)]" />
             </div>
           </div>
         </div>
       </section>
 
       {/* Interactive 3-Surface Product Stage */}
-      <div className="pt-6 sm:pt-10">
+      <div className="pt-8 sm:pt-14">
         <ProductStage />
       </div>
 
