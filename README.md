@@ -64,21 +64,34 @@ flowchart TB
 
 The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (mouse clicks on tabs and rows, remappable `[keybindings]`, `Ctrl+/` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
 
-### Quick Install Script (SHA-256 Verified)
+### With `mise`
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/janpuc/pantheon/main/scripts/install.sh | bash
+mise use -g github:janpuc/pantheon
 ```
 
-### With `mise` (`ubi` backend)
+### With Homebrew
 
 ```bash
-mise use -g ubi:janpuc/pantheon
+brew tap janpuc/pantheon https://github.com/janpuc/pantheon
+brew install pantheon
 ```
 
-### Homebrew Formula Template
+The tap formula lives at [Formula/pantheon.rb](Formula/pantheon.rb) and updates automatically on every release with SHA-256 checksums and bash, zsh, and fish completions.
 
-A formula template is included at [packaging/homebrew/pantheon.rb](packaging/homebrew/pantheon.rb) for taps and local installs.
+### With `go install`
+
+```bash
+go install github.com/janpuc/pantheon/cmd/pantheon@latest
+```
+
+### Verified One-Line Installer (`curl | sh`)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/janpuc/pantheon/main/scripts/install.sh | sh
+```
+
+Supports `darwin/arm64`, `darwin/amd64`, `linux/amd64`, and `linux/arm64`, verifies SHA-256 against `checksums.txt`, and installs to `~/.local/bin/pantheon` (override with `PANTHEON_INSTALL_DIR` or `PANTHEON_VERSION`).
 
 ### Shell Completions and Onboarding
 
@@ -111,7 +124,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.1.0 \
+  --version 1.2.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

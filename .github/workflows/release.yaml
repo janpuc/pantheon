@@ -138,12 +138,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build pantheon CLI release binaries
+      - name: Build pantheon CLI release binaries and archives
         run: |
           mkdir -p dist
           TAG="${{ needs.meta.outputs.tag }}"
           PIDS=""
-          for target in "darwin/arm64" "linux/amd64" "linux/arm64"; do
+          for target in "darwin/arm64" "darwin/amd64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             OUT="dist/pantheon_${TAG}_${GOOS}_${GOARCH}"
@@ -154,6 +154,16 @@ jobs:
           done
           for pid in $PIDS; do
             wait "$pid"
+          done
+          for target in "darwin/arm64" "darwin/amd64" "linux/amd64" "linux/arm64"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="$(mktemp -d)"
+            cp "dist/pantheon_${TAG}_${GOOS}_${GOARCH}" "${STAGE}/pantheon"
+            chmod 0755 "${STAGE}/pantheon"
+            cp README.md LICENSE "${STAGE}/"
+            tar -czf "dist/pantheon_${TAG}_${GOOS}_${GOARCH}.tar.gz" -C "${STAGE}" pantheon README.md LICENSE
+            rm -rf "${STAGE}"
           done
           (cd dist && sha256sum pantheon_* > checksums.txt)
       - uses: actions/upload-artifact@v7
@@ -265,7 +275,7 @@ jobs:
           - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.manifests.outputs.pantheon_worker }}\`
           - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.manifests.outputs.pantheon_sub_runner }}\`
           - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ needs.helm-chart.outputs.digest }}\`)
-          - CLI binaries: \`darwin/arm64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums.
+          - CLI binaries and `.tar.gz` archives: \`darwin/arm64\`, \`darwin/amd64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums and SLSA provenance.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -274,3 +284,25 @@ jobs:
           else
             gh release create "$TAG" dist/* --title "$TAG" --notes "$NOTES"
           fi
+
+      - name: Checkout main for Homebrew formula update
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: repo
+
+      - name: Update Homebrew Formula/pantheon.rb on main
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          VERSION="${{ needs.meta.outputs.version }}"
+          sh ./repo/scripts/update-formula.sh "${VERSION}" dist/checksums.txt repo/Formula/pantheon.rb
+          cd repo
+          if git diff --quiet Formula/pantheon.rb; then
+            echo "Formula/pantheon.rb is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/pantheon.rb
+          git commit -m "chore(formula): update Formula/pantheon.rb for ${TAG} [skip ci]"
+          git push origin HEAD:main

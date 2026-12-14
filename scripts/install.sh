@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 REPO="${PANTHEON_REPO:-janpuc/pantheon}"
 INSTALL_DIR="${PANTHEON_INSTALL_DIR:-${HOME}/.local/bin}"
@@ -19,46 +19,55 @@ case "${uname_m}" in
   *) echo "Unsupported architecture: ${uname_m}" >&2; exit 1 ;;
 esac
 
-if [[ "${OS}" == "darwin" && "${ARCH}" != "arm64" ]]; then
-  echo "macOS release binaries are published for darwin/arm64. Build from source for Intel Macs." >&2
-  exit 1
-fi
-
-if [[ "${VERSION}" == "latest" ]]; then
+if [ "${VERSION}" = "latest" ]; then
   VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
-  if [[ -z "${VERSION}" ]]; then
+  if [ -z "${VERSION}" ]; then
     echo "Failed to resolve latest release tag from ${REPO}" >&2
     exit 1
   fi
 fi
 
-ASSET="pantheon_${VERSION}_${OS}_${ARCH}"
+ARCHIVE="pantheon_${VERSION}_${OS}_${ARCH}.tar.gz"
+RAW_BIN="pantheon_${VERSION}_${OS}_${ARCH}"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-echo "Downloading ${ASSET} from ${REPO} (${VERSION})"
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"
 
-EXPECTED="$(awk -v f="${ASSET}" '$2 == f {print $1}' "${TMP_DIR}/checksums.txt")"
-if [[ -z "${EXPECTED}" ]]; then
-  echo "Checksum entry not found for ${ASSET}" >&2
-  exit 1
-fi
-
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
-else
-  ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ASSET}" | awk '{print $1}')"
-fi
-
-if [[ "${EXPECTED}" != "${ACTUAL}" ]]; then
-  echo "Checksum mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
-  exit 1
-fi
+verify_sha() {
+  file_path="$1"
+  asset_name="$2"
+  expected="$(awk -v f="${asset_name}" '$2 == f {print $1}' "${TMP_DIR}/checksums.txt")"
+  if [ -z "${expected}" ]; then
+    echo "Checksum entry not found for ${asset_name}" >&2
+    exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${file_path}" | awk '{print $1}')"
+  else
+    actual="$(shasum -a 256 "${file_path}" | awk '{print $1}')"
+  fi
+  if [ "${expected}" != "${actual}" ]; then
+    echo "Checksum mismatch for ${asset_name}: expected ${expected}, got ${actual}" >&2
+    exit 1
+  fi
+}
 
 mkdir -p "${INSTALL_DIR}"
-install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/pantheon"
+
+if grep -q " ${ARCHIVE}$" "${TMP_DIR}/checksums.txt"; then
+  echo "Downloading ${ARCHIVE} from ${REPO} (${VERSION})"
+  curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+  verify_sha "${TMP_DIR}/${ARCHIVE}" "${ARCHIVE}"
+  tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
+  install -m 0755 "${TMP_DIR}/pantheon" "${INSTALL_DIR}/pantheon"
+else
+  echo "Downloading ${RAW_BIN} from ${REPO} (${VERSION})"
+  curl -fsSL "${BASE_URL}/${RAW_BIN}" -o "${TMP_DIR}/${RAW_BIN}"
+  verify_sha "${TMP_DIR}/${RAW_BIN}" "${RAW_BIN}"
+  install -m 0755 "${TMP_DIR}/${RAW_BIN}" "${INSTALL_DIR}/pantheon"
+fi
+
 echo "Installed pantheon ${VERSION} to ${INSTALL_DIR}/pantheon (SHA-256 verified)."
 echo "Run 'pantheon init' to configure ~/.config/pantheon/config.toml."
