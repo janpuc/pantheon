@@ -276,6 +276,114 @@ func runRace(client *apiClient, args []string) {
 	fmt.Printf("Race Winner: %s (run %s, A=%dms B=%dms, card %s)\n", out.WinnerModel, out.WinnerRunID, out.DurationMsA, out.DurationMsB, out.CardID)
 }
 
+func isInteractiveTTY() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func runFirstTimeOnboarding(cur config.Config) config.Config {
+	fmt.Println("Welcome to Pantheon. No config file found at " + config.DefaultTOMLPath())
+	fmt.Print("Run interactive setup now? [Y/n]: ")
+	reader := bufio.NewReader(os.Stdin)
+	ans, _ := reader.ReadString('\n')
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	if ans == "n" || ans == "no" {
+		return cur
+	}
+	runInit(cur, nil)
+	loaded := config.Load()
+	fmt.Println("Running quick connection check...")
+	var hz struct {
+		Status  string `json:"status"`
+		Version string `json:"version"`
+	}
+	if err := newClient(loaded).doJSON(http.MethodGet, "/healthz", nil, &hz); err != nil {
+		fmt.Printf("  [WARN] Could not reach %s yet (%v). Opening TUI anyway.\n", loaded.ServerURL, err)
+	} else {
+		fmt.Printf("  [  OK] Connected to Pantheon %s at %s\n", hz.Version, loaded.ServerURL)
+	}
+	return loaded
+}
+
+func runProfile(cur config.Config, args []string) {
+	path := config.DefaultTOMLPath()
+	if len(args) == 0 || strings.EqualFold(args[0], "list") {
+		if len(cur.Profiles) == 0 {
+			fmt.Println("No named profiles configured. Add one with: pantheon profile add <name> --url <url>")
+			return
+		}
+		var names []string
+		for k := range cur.Profiles {
+			names = append(names, k)
+		}
+		for i := 0; i < len(names); i++ {
+			for j := i + 1; j < len(names); j++ {
+				if names[j] < names[i] {
+					names[i], names[j] = names[j], names[i]
+				}
+			}
+		}
+		for _, n := range names {
+			p := cur.Profiles[n]
+			mark := " "
+			if n == cur.DefaultProfile {
+				mark = "*"
+			}
+			fmt.Printf("%s %-16s %s (theme=%s, token=%v)\n", mark, n, p.ServerURL, p.Theme, p.Token != "")
+		}
+		return
+	}
+	switch strings.ToLower(args[0]) {
+	case "use":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("usage: pantheon profile use <name>"))
+		}
+		name := strings.TrimSpace(args[1])
+		if _, ok := cur.Profiles[name]; !ok {
+			fatal(fmt.Errorf("profile %q not found", name))
+		}
+		cur.DefaultProfile = name
+		if err := config.SaveTOML(path, cur); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Default profile set to %s in %s\n", name, path)
+	case "add":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("usage: pantheon profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
+		}
+		name := strings.TrimSpace(args[1])
+		fs := flag.NewFlagSet("profile add", flag.ExitOnError)
+		u := fs.String("url", "", "Server URL")
+		tok := fs.String("token", "", "Bearer token")
+		th := fs.String("theme", "dark", "Theme (dark or light)")
+		useNow := fs.Bool("use", false, "Set as default profile")
+		_ = fs.Parse(args[2:])
+		if *u == "" {
+			fatal(fmt.Errorf("--url is required"))
+		}
+		if cur.Profiles == nil {
+			cur.Profiles = make(map[string]config.Profile)
+		}
+		cur.Profiles[name] = config.Profile{
+			ServerURL: strings.TrimRight(strings.TrimSpace(*u), "/"),
+			Token:     strings.TrimSpace(*tok),
+			Theme:     strings.ToLower(strings.TrimSpace(*th)),
+		}
+		if *useNow || cur.DefaultProfile == "" {
+			cur.DefaultProfile = name
+		}
+		if err := config.SaveTOML(path, cur); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Saved profile %s (%s) in %s\n", name, *u, path)
+	default:
+		fatal(fmt.Errorf("usage: pantheon profile [list | use <name> | add <name> --url <url>]"))
+	}
+}
+
 func runConfig(cur config.Config, args []string) {
 	path := config.DefaultTOMLPath()
 	if len(args) == 0 || strings.EqualFold(args[0], "show") {
@@ -323,7 +431,7 @@ func printCompletion(args []string) {
 	if len(args) < 1 {
 		fatal(fmt.Errorf("usage: pantheon completion <bash|zsh|fish>"))
 	}
-	cmds := "init config doctor status tanks subs policy scoreboard inbox decide audit ship spark run steps steer cancel race wake harvest project in fork compare push pull recall completion version help"
+	cmds := "init profile config doctor status tanks subs policy scoreboard inbox decide audit ship spark run steps steer cancel race wake harvest project in fork compare push pull recall completion version help"
 	switch strings.ToLower(args[0]) {
 	case "bash":
 		fmt.Printf(`_pantheon_completions() {

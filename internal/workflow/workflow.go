@@ -1178,14 +1178,29 @@ Important sandbox constraints:
 }
 
 func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" && strings.TrimSpace(in.Idea) != "" && m.Router != nil && (m.LLM != nil || m.Engines != nil) {
+		micro := m.Router.ResolveMicroTask(ctx)
+		microCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		comp, err := m.completeForWorkflow(microCtx, micro.Model, string(router.RoleFast),
+			"Generate a plain 2 to 5 word project title for this idea. Return only the title with no punctuation or quotes.",
+			in.Idea,
+		)
+		cancel()
+		if err == nil {
+			cand := strings.TrimSpace(strings.Split(strings.Trim(comp.Text, "\"'` \n\r"), "\n")[0])
+			if cand != "" && len(cand) <= 64 {
+				title = cand
+			}
+		}
+	}
 	projID := in.ProjectID
 	if projID == "" {
-		projID = slugify(in.Title)
+		projID = slugify(title)
 	}
 	if projID == "" {
 		projID = "spark-" + strings.ToLower(brain.NewID()[:8])
 	}
-	title := in.Title
 	if title == "" {
 		title = projID
 	}

@@ -1,5 +1,5 @@
-<p align="left">
-  <img src="web/public/icon.svg" alt="Pantheon" width="48" height="48" />
+<p align="center">
+  <img src="docs/banner.svg" alt="Pantheon" width="100%" />
 </p>
 
 # Pantheon
@@ -9,7 +9,9 @@
 [![License](https://img.shields.io/github/license/janpuc/pantheon?style=flat&label=License)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/janpuc/pantheon?style=flat&label=Go)](go.mod)
 
-Pantheon is a Kubernetes-native AI operating system built around one idea: one durable control plane that gives every model and subscription CLI identical tools, compiled memory, and hardened execution hands.
+Modern AI workflows scatter across browser tabs, isolated CLI logins, disposable shells, and fragile scripts. Every provider speaks a different dialect, forgets yesterday's decisions, and drops work when a process restarts.
+
+Pantheon is a temple of marble and silicon for your models: **one threshold uniting a Council of APIs and subscriptions behind one carved Brain, one calm Mouth, and one durable set of Hands.** Every engine inherits identical Universal 2-Tool Code Mode tools, compiled long-term memory, and non-root Kubernetes execution sandboxes.
 
 It ships as a single Go control plane (`pantheond`), an interactive Cyber-Roman CLI and TUI (`pantheon`), an embedded 3-view iOS-ready PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart with signed SLSA build provenance attestations.
 
@@ -20,7 +22,7 @@ Pantheon separates foreground voice, compiled long-term memory, and durable back
 - **The Mouth (Foreground Stream and Code Mode):** Low-latency streaming chat (`AG-UI SSE` and `ACP JSON-RPC`) backed by Universal 2-Tool Code Mode (`discover_apis` + `execute_code`) inside an isolated QuickJS-WASM sandbox (`wazero`) with recursive `llm.query`/`llm.map` fan-out, cross-project recall helpers, and SSRF-hardened `web.fetch`/`web.search`.
 - **The Brain (Compiled Durable Memory):** SQLite (default) or PostgreSQL + `pgvector` storing append-only WAL events, typed claims (`retain`, `recall`, `reflect`), hybrid lexical + vector + cross-encoder reranking, multi-repo project manifests with transactional `Split Project`, invisible background auto-compaction, and cache-stable Compiled Context packets under 12,000 tokens.
 - **The Hands (Restate Durable Workflows and Hardened Workers):** `Restate 1.8` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` across restarts. Non-root `k8s-job` workers (`UID 1000`, `readOnlyRootFilesystem`, RWO `PodAffinity` tool cache) auto-sync `AGENTS.md`/`CLAUDE.md`/`SKILL.md`, run multi-language auto-sensors (`go`, `npm`, `pytest`, `cargo`, `make`, static web), enforce a 3-strike loop breaker, and ship verified bundles directly to GitHub Pull Requests after passing a deterministic pre-PR secret scan.
-- **The Council (5 Work Roles and Personal Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with `local/qwen3-1.7b` narrowed to micro-tasks, `deep` for `/deep` and strike-2 escalation, and `review` strictly opt-in for cross-family blocker audits). Every role carries bound effort levels (`fast=low`, `chat/code=medium`, `deep/review=high`) and feeds `/api/v1/scoreboard`.
+- **The Council (5 Work Roles and Personal Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with `local/qwen3-1.7b` narrowed to micro-tasks like Spark title generation, `deep` for `/deep` and strike-2 escalation, and `review` strictly opt-in for cross-family blocker audits). Every role carries bound reasoning effort (`fast=low`, `chat/code/review=high`, `deep=max`) and feeds `/api/v1/scoreboard`.
 
 ```mermaid
 flowchart TB
@@ -73,11 +75,15 @@ mise use -g github:janpuc/pantheon
 ### With Homebrew
 
 ```bash
+# Option A: tap directly from this repository
 brew tap janpuc/pantheon https://github.com/janpuc/pantheon
 brew install pantheon
+
+# Option B: install directly from the latest release formula asset
+brew install --formula https://github.com/janpuc/pantheon/releases/latest/download/pantheon.rb
 ```
 
-The tap formula lives at [Formula/pantheon.rb](Formula/pantheon.rb) and updates automatically on every release with SHA-256 checksums and bash, zsh, and fish completions.
+The formula lives at [Formula/pantheon.rb](Formula/pantheon.rb) and is also attached to every GitHub Release with SHA-256 checksums and bash, zsh, and fish completions.
 
 ### With `go install`
 
@@ -103,9 +109,15 @@ pantheon doctor
 pantheon completion fish > ~/.config/fish/completions/pantheon.fish
 ```
 
-User settings and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Remap live inside the TUI with `/bind <action> <key>` or from the CLI with `pantheon config set keybindings.<action> <key>`:
+User settings, named server profiles (`--profile <name>` or `PANTHEON_PROFILE`), and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Remap live inside the TUI with `/bind <action> <key>` or from the CLI with `pantheon config set keybindings.<action> <key>`:
 
 ```toml
+server_url = "https://pantheon.example.com"
+token = "your-operator-token"
+theme = "dark"
+default_profile = "home"
+
+[profiles.home]
 server_url = "https://pantheon.example.com"
 token = "your-operator-token"
 theme = "dark"
@@ -134,7 +146,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.3.0 \
+  --version 1.4.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -170,6 +182,7 @@ Check live login state and resilient fault-isolated quota probes from the PWA, `
 ```bash
 pantheon                          # Open interactive Cyber-Roman TUI
 pantheon init                     # Interactive XDG config.toml setup
+pantheon profile list             # Manage named server profiles (--profile <name>)
 pantheon config show              # Inspect config.toml and [keybindings]
 pantheon config set keybindings.palette ctrl+p # Remap a TUI shortcut
 pantheon doctor                   # Verify health, auth, Restate, SubCLIs, quotas, push, TTY

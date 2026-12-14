@@ -31,19 +31,23 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
   const [vapid, setVapid] = useState<VAPIDInfo | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
+  const [harvestEnabled, setHarvestEnabled] = useState(false);
+  const [harvestBusy, setHarvestBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
   const [notice, setNotice] = useState("");
 
   async function load() {
     const q = scopeProject ? `?project_id=${encodeURIComponent(scopeProject)}` : "";
-    const [polRes, sbRes, vapidRes] = await Promise.all([
+    const [polRes, sbRes, vapidRes, harvestRes] = await Promise.all([
       apiFetch<{ policies: ModelPolicyView[] }>(`/api/v1/policy${q}`),
       apiFetch<ScoreboardResponse>("/api/v1/scoreboard"),
       apiFetch<VAPIDInfo>("/api/v1/push/vapid-public-key").catch(() => null),
+      apiFetch<{ policy?: { enabled?: boolean } }>("/api/v1/superpowers/harvest").catch(() => null),
     ]);
     setPolicies(polRes.policies || []);
     setScoreboard(sbRes);
     setVapid(vapidRes);
+    setHarvestEnabled(Boolean(harvestRes?.policy?.enabled));
     if ("serviceWorker" in navigator && "PushManager" in window) {
       try {
         const reg = await navigator.serviceWorker.ready;
@@ -104,11 +108,45 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
     setNotice("");
     try {
       await apiFetch("/api/v1/push/test", { method: "POST", body: JSON.stringify({}) });
-      setNotice("Sent test Web Push notification.");
+      setNotice("Sent test notification.");
     } catch (err) {
-      setNotice(`Test push failed: ${String(err)}`);
+      setNotice(`Test notification failed: ${String(err)}`);
     } finally {
       setPushBusy(false);
+    }
+  }
+
+  async function handleToggleHarvest(enabled: boolean) {
+    setHarvestBusy(true);
+    setNotice("");
+    try {
+      await apiFetch("/api/v1/superpowers/harvest", {
+        method: "PUT",
+        body: JSON.stringify({ enabled, min_remaining_pct: 40, window_before_reset_min: 45 }),
+      });
+      setHarvestEnabled(enabled);
+      setNotice(enabled ? "Enabled opt-in spare-quota harvesting." : "Disabled spare-quota harvesting.");
+    } catch (err) {
+      setNotice(`Harvest update failed: ${String(err)}`);
+    } finally {
+      setHarvestBusy(false);
+    }
+  }
+
+  async function handleRunHarvestCheck() {
+    setHarvestBusy(true);
+    setNotice("");
+    try {
+      const res = await apiFetch<{ actions?: Array<{ summary?: string; action?: string }> }>(
+        "/api/v1/superpowers/harvest/run",
+        { method: "POST", body: JSON.stringify({}) }
+      );
+      const count = res.actions?.length || 0;
+      setNotice(count > 0 ? `Harvest ran ${count} maintenance action(s).` : "Harvest check complete: no expiring pools.");
+    } catch (err) {
+      setNotice(`Harvest check failed: ${String(err)}`);
+    } finally {
+      setHarvestBusy(false);
     }
   }
 
@@ -282,20 +320,22 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-medium">
                       <Bell className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
-                      <span>Native Web Push (iOS PWA &amp; Desktop)</span>
+                      <span>Push Notifications</span>
                     </div>
-                    <span className="font-mono text-[10px] text-[var(--cr-muted)]">
-                      {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
-                    </span>
+                    {vapid.subscriptions > 0 && (
+                      <span className="font-mono text-[10px] text-[var(--cr-muted)]">
+                        {vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}
+                      </span>
+                    )}
                   </div>
                   <p className="text-[11px] text-[var(--cr-muted)]">
-                    Direct VAPID alerts for Human Gates and finished worker builds without third-party relays.
+                    Get notified on this device when a build needs your decision.
                   </p>
                   <div className="flex items-center gap-2 pt-0.5">
                     <button
                       disabled={pushBusy}
                       onClick={() => void handleTogglePush()}
-                      className={`px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                      className={`min-h-[40px] px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-50 ${
                         pushSubscribed
                           ? "border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)]"
                           : "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
@@ -307,7 +347,7 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
                       <button
                         disabled={pushBusy}
                         onClick={() => void handleTestPush()}
-                        className="px-3 py-1.5 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] px-3 py-2 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
                       >
                         Test Push
                       </button>
@@ -315,6 +355,32 @@ export function PolicyDrawer({ open, onClose, projects, availableModels, initial
                   </div>
                 </div>
               )}
+
+              <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">Spare-Quota Harvesting</span>
+                  <label className="inline-flex items-center gap-2 font-mono text-[11px] text-[var(--cr-muted)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={harvestEnabled}
+                      disabled={harvestBusy}
+                      onChange={(e) => void handleToggleHarvest(e.target.checked)}
+                    />
+                    {harvestEnabled ? "enabled" : "off (opt-in)"}
+                  </label>
+                </div>
+                <p className="text-[11px] text-[var(--cr-muted)]">
+                  Use expiring subscription quota near reset for background memory compaction without touching chat headroom.
+                </p>
+                <button
+                  type="button"
+                  disabled={harvestBusy}
+                  onClick={() => void handleRunHarvestCheck()}
+                  className="min-h-[36px] px-3 py-1.5 text-xs font-mono border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer disabled:opacity-50"
+                >
+                  Run Harvest Check
+                </button>
+              </div>
             </>
           ) : (
             <div className="space-y-4">

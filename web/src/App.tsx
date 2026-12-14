@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowUp,
   Brain,
+  Check,
   CheckCircle2,
   ChevronRight,
   Code2,
@@ -16,6 +17,7 @@ import {
   Inbox as InboxIcon,
   KeyRound,
   Layers,
+  Menu,
   MessageSquare,
   Moon,
   Paperclip,
@@ -33,6 +35,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { Markdown } from "./Markdown";
 import {
   apiFetch,
   ArtifactBundle,
@@ -197,8 +200,11 @@ export default function App() {
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [comparePrompt, setComparePrompt] = useState("");
-  const [compareModelA, setCompareModelA] = useState("gemini/gemini-4-neon");
-  const [compareModelB, setCompareModelB] = useState("anthropic/claude-sonnet-5-5");
+  const [compareModelA, setCompareModelA] = useState("sub/agy/gemini-4-neon");
+  const [compareModelB, setCompareModelB] = useState("sub/claude/claude-sonnet-5-5");
+  const [compareMode, setCompareMode] = useState<"chat" | "race">("chat");
+  const [raceProjectId, setRaceProjectId] = useState("");
+  const [raceOutcome, setRaceOutcome] = useState<{ winner_model?: string; winner_run_id?: string; card_id?: string; duration_ms_a?: number; duration_ms_b?: number } | null>(null);
   const [compareBusy, setCompareBusy] = useState(false);
   const [compareResult, setCompareResult] = useState<CompareResponse | null>(null);
   const [compareVoted, setCompareVoted] = useState("");
@@ -206,6 +212,15 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState("");
+  const [wakeInput, setWakeInput] = useState("");
+  const [newRepoAlias, setNewRepoAlias] = useState("");
+  const [newRepoUrl, setNewRepoUrl] = useState("");
+  const [newRepoBranch, setNewRepoBranch] = useState("main");
+  const [splitId, setSplitId] = useState("");
+  const [splitName, setSplitName] = useState("");
+  const [projectActionBusy, setProjectActionBusy] = useState(false);
 
   const [selectedProject, setSelectedProject] = useState<ProjectDetail | null>(null);
   const [sparkModalOpen, setSparkModalOpen] = useState(false);
@@ -368,9 +383,15 @@ export default function App() {
         });
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key === "/") {
+        e.preventDefault();
+        setShortcutsOpen((open) => !open);
+        return;
+      }
       if (e.key === "Escape") {
         setCmdOpen(false);
         setShortcutsOpen(false);
+        setMobileMenuOpen(false);
         setSparkModalOpen(false);
         setSelectedProject(null);
         setDrawerRunsOpen(false);
@@ -409,7 +430,12 @@ export default function App() {
       }
       if (e.key === "?") {
         e.preventDefault();
-        setShortcutsOpen((open) => !open);
+        if (view === "stream") {
+          setForkMode(true);
+          setTimeout(() => composerInputRef.current?.focus(), 30);
+        } else {
+          setShortcutsOpen((open) => !open);
+        }
         return;
       }
       if (e.key === "f") {
@@ -662,18 +688,38 @@ export default function App() {
     if (!comparePrompt.trim() || compareBusy) return;
     setCompareBusy(true);
     setCompareResult(null);
+    setRaceOutcome(null);
     setCompareVoted("");
     try {
-      const res = await apiFetch<CompareResponse>("/api/v1/stream/compare", {
-        method: "POST",
-        body: JSON.stringify({
-          project_id: mountedProject,
-          message: comparePrompt.trim(),
-          model_a: compareModelA,
-          model_b: compareModelB,
-        }),
-      });
-      setCompareResult(res);
+      if (compareMode === "race") {
+        const pid = raceProjectId || mountedProject || projects[0]?.id || "spark-race";
+        const res = await apiFetch<{ winner_model?: string; winner_run_id?: string; card_id?: string; duration_ms_a?: number; duration_ms_b?: number }>(
+          "/api/v1/runs/race",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              project_id: pid,
+              prompt: comparePrompt.trim(),
+              model_a: compareModelA,
+              model_b: compareModelB,
+            }),
+          }
+        );
+        setRaceOutcome(res);
+        showToast(`Code Race winner: ${(res.winner_model || "").split("/").pop() || "done"}`);
+        await refreshAll();
+      } else {
+        const res = await apiFetch<CompareResponse>("/api/v1/stream/compare", {
+          method: "POST",
+          body: JSON.stringify({
+            project_id: mountedProject,
+            message: comparePrompt.trim(),
+            model_a: compareModelA,
+            model_b: compareModelB,
+          }),
+        });
+        setCompareResult(res);
+      }
     } finally {
       setCompareBusy(false);
     }
@@ -892,6 +938,92 @@ export default function App() {
   const openProjectDetail = async (id: string) => {
     const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`);
     setSelectedProject(detail);
+    setWakeInput(detail.project.wake_condition || "");
+    setNewRepoAlias("");
+    setNewRepoUrl("");
+    setNewRepoBranch("main");
+    setSplitId("");
+    setSplitName("");
+  };
+
+  const handleSaveWakeCondition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || projectActionBusy) return;
+    setProjectActionBusy(true);
+    try {
+      const pid = selectedProject.project.id;
+      const stage = wakeInput.trim() ? "parked" : selectedProject.project.stage;
+      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/stage`, {
+        method: "POST",
+        body: JSON.stringify({ stage, wake_condition: wakeInput.trim() }),
+      });
+      await openProjectDetail(pid);
+      await refreshAll();
+      showToast(wakeInput.trim() ? `Parked with wake: ${wakeInput.trim()}` : "Cleared wake condition");
+    } finally {
+      setProjectActionBusy(false);
+    }
+  };
+
+  const handleAddProjectRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !newRepoUrl.trim() || projectActionBusy) return;
+    setProjectActionBusy(true);
+    try {
+      const pid = selectedProject.project.id;
+      const existing = selectedProject.project.manifest?.repos || [];
+      const name = newRepoAlias.trim() || newRepoUrl.trim().split("/").pop()?.replace(/\.git$/, "") || `repo-${existing.length + 1}`;
+      const next = [...existing, { name, url: newRepoUrl.trim(), default_branch: newRepoBranch.trim() || "main" }];
+      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/repos`, {
+        method: "PUT",
+        body: JSON.stringify({ repos: next }),
+      });
+      await openProjectDetail(pid);
+      await refreshAll();
+      showToast(`Added repo ${name}`);
+    } finally {
+      setProjectActionBusy(false);
+    }
+  };
+
+  const handleRemoveProjectRepo = async (repoName: string) => {
+    if (!selectedProject || projectActionBusy) return;
+    setProjectActionBusy(true);
+    try {
+      const pid = selectedProject.project.id;
+      const existing = selectedProject.project.manifest?.repos || [];
+      const next = existing.filter((r) => r.name !== repoName);
+      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/repos`, {
+        method: "PUT",
+        body: JSON.stringify({ repos: next }),
+      });
+      await openProjectDetail(pid);
+      await refreshAll();
+      showToast(`Removed repo ${repoName}`);
+    } finally {
+      setProjectActionBusy(false);
+    }
+  };
+
+  const handleSplitProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject || !splitId.trim() || projectActionBusy) return;
+    setProjectActionBusy(true);
+    try {
+      const pid = selectedProject.project.id;
+      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/split`, {
+        method: "POST",
+        body: JSON.stringify({
+          new_id: splitId.trim(),
+          new_name: splitName.trim() || splitId.trim(),
+        }),
+      });
+      await openProjectDetail(splitId.trim());
+      await refreshAll();
+      showToast(`Split into ${splitId.trim()}`);
+    } finally {
+      setProjectActionBusy(false);
+    }
   };
 
   const stageGroups = useMemo(() => {
@@ -1108,8 +1240,7 @@ export default function App() {
               </div>
             )}
             {status?.version && (
-              <div className="flex items-center justify-between font-mono text-[10px]">
-                <span>{status.restate_enabled ? "Durable" : "Local"}</span>
+              <div className="font-mono text-[10px] text-[var(--cr-muted)]">
                 <span>{status.version}</span>
               </div>
             )}
@@ -1182,18 +1313,20 @@ export default function App() {
                 </>
               )}
               <button
-                onClick={() => setPolicyDrawerOpen(true)}
-                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
-                aria-label="Policy and settings"
+                type="button"
+                onClick={() => setSparkModalOpen(true)}
+                className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[#0891b2] dark:text-[#22d3ee] cursor-pointer"
+                aria-label="New Spark"
               >
-                <SlidersHorizontal className="w-4 h-4" />
+                <Plus className="w-5 h-5" />
               </button>
               <button
-                onClick={() => setDrawerRunsOpen(true)}
-                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
-                aria-label="Quotas and workers"
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                aria-label="Controls and settings"
               >
-                <Activity className="w-4 h-4" />
+                <Menu className="w-5 h-5" />
               </button>
               <button
                 onClick={() => setCompareOpen(true)}
@@ -1207,13 +1340,6 @@ export default function App() {
                 title="Refresh"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setDark((d) => !d)}
-                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
-                aria-label="Toggle theme"
-              >
-                {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             </div>
           </div>
@@ -1235,7 +1361,7 @@ export default function App() {
                 <div>
                   <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
                   <p className="text-xs text-[var(--cr-muted)]">
-                    Verified builds, sparks, and human gates.
+                    Builds, sparks, and decisions waiting on you.
                   </p>
                 </div>
                 <button
@@ -1511,11 +1637,10 @@ export default function App() {
                   <div className="py-16 text-center space-y-2">
                     <Terminal className="w-7 h-7 mx-auto text-zinc-400" />
                     <p className="text-sm font-medium">
-                      {mountedProject ? `Mounted /in ${mountedProject}` : "Unified Pantheon Stream"}
+                      {mountedProject ? `Mounted /in ${mountedProject}` : "Pantheon Stream"}
                     </p>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
-                      Shared live with your Rex CLI. Ask across cluster MCP tools, run Code Mode scripts, or press ? for
-                      a disposable side-fork.
+                    <p className="text-xs text-[var(--cr-muted)] max-w-md mx-auto">
+                      Ask a question, drop a file, or press ? for a side-fork.
                     </p>
                   </div>
                 )}
@@ -1574,10 +1699,11 @@ export default function App() {
                             })}
                           </div>
                         )}
-                        <div className="whitespace-pre-wrap">
-                          {m.text}
-                          {m.streaming && <span className="cr-cursor" />}
-                        </div>
+                        {m.role === "assistant" ? (
+                          <Markdown content={m.text} streaming={m.streaming} />
+                        ) : (
+                          <div className="whitespace-pre-wrap">{m.text}</div>
+                        )}
                         {m.role === "assistant" &&
                           (() => {
                             const refs = extractArtifactRefs(m.text);
@@ -1629,6 +1755,25 @@ export default function App() {
                             <span className="text-[#0891b2] dark:text-[#22d3ee]">
                               {m.tokens_per_sec.toFixed(1)} tok/s
                             </span>
+                          )}
+                          {m.role === "assistant" && m.text.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(m.text);
+                                setCopiedMsgId(m.id);
+                                setTimeout(() => setCopiedMsgId(""), 1500);
+                              }}
+                              className="inline-flex items-center gap-1 hover:text-[var(--cr-text)] cursor-pointer"
+                              title="Copy response"
+                            >
+                              {copiedMsgId === m.id ? (
+                                <Check className="w-3 h-3 text-[#059669] dark:text-[#34d399]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedMsgId === m.id ? "Copied" : "Copy"}</span>
+                            </button>
                           )}
                           {metaOpen && (
                             <span className="inline-flex items-center gap-2 text-[var(--cr-muted)]">
@@ -1785,57 +1930,59 @@ export default function App() {
 
           {/* VIEW 3: PROJECTS */}
           {view === "projects" && (
-            <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
+            <div className="cr-view-enter max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
               <div className="flex items-center justify-between">
                 <div>
                   <h1 className="text-lg font-semibold tracking-tight">Projects</h1>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Calm stage board backed by compiled state packets and task dependency graphs.
+                  <p className="text-xs text-[var(--cr-muted)]">
+                    Projects organized by current stage.
                   </p>
                 </div>
                 <button
                   onClick={() => setSparkModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium px-3 py-2 cursor-pointer"
+                  className="cr-press min-h-[40px] inline-flex items-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold px-3.5 py-2 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" /> New Spark
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                 {(
                   [
-                    { title: "Active", items: stageGroups.active, dot: "bg-blue-500" },
-                    { title: "Waiting on You", items: stageGroups.waiting, dot: "bg-amber-500" },
-                    { title: "Autopilot", items: stageGroups.autopilot, dot: "bg-emerald-500" },
+                    { title: "Active", items: stageGroups.active, dot: "bg-[#0891b2] dark:bg-[#22d3ee]" },
+                    { title: "Waiting on You", items: stageGroups.waiting, dot: "bg-[#d97706] dark:bg-[#f59e0b]" },
+                    { title: "Autopilot", items: stageGroups.autopilot, dot: "bg-[#059669] dark:bg-[#34d399]" },
                     { title: "Sparks & Parked", items: stageGroups.parked, dot: "bg-zinc-400" },
                   ] as const
                 ).map((col) => (
                   <section
                     key={col.title}
-                    className="rounded-xs border border-zinc-200/80 dark:border-zinc-800/80 bg-white/60 dark:bg-[#111319] p-3.5 space-y-2.5"
+                    className="border-t border-[var(--cr-border)] pt-3 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between px-1">
+                    <div className="flex items-center justify-between">
                       <span className="flex items-center gap-2 text-xs font-semibold">
-                        <span className={`w-2 h-2 rounded-full ${col.dot}`} />
+                        <span className={`w-2 h-2 ${col.dot}`} />
                         {col.title}
                       </span>
-                      <span className="text-[11px] font-mono text-zinc-400">{col.items.length}</span>
+                      {col.items.length > 0 && (
+                        <span className="text-[11px] font-mono text-[var(--cr-muted)]">{col.items.length}</span>
+                      )}
                     </div>
 
                     {col.items.length === 0 ? (
-                      <p className="text-xs text-zinc-400 px-1 py-4">Empty</p>
+                      <p className="text-xs text-[var(--cr-muted)] py-3">None</p>
                     ) : (
                       col.items.map((p) => (
                         <button
                           key={p.id}
                           onClick={() => void openProjectDetail(p.id)}
-                          className="w-full text-left rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#171a22] p-3 hover:border-zinc-400 dark:hover:border-zinc-600 transition cursor-pointer"
+                          className="cr-press w-full text-left border border-[var(--cr-border)] bg-[var(--cr-surface)] p-3 hover:border-[var(--cr-border-accent)] transition cursor-pointer"
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-sm font-medium truncate">{p.name}</span>
-                            <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--cr-muted)] shrink-0" />
                           </div>
-                          <div className="flex items-center gap-2 mt-1.5 text-[11px] font-mono text-zinc-500">
+                          <div className="flex items-center gap-2 mt-1.5 text-[11px] font-mono text-[var(--cr-muted)]">
                             <span>{p.stage}</span>
                             <span>{p.id}</span>
                           </div>
@@ -1883,6 +2030,88 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Mobile Control Sheet (1-tap access on iPhone to Policy/Push, Quotas, Brain, Compare, Shortcuts, Theme) */}
+      {mobileMenuOpen && (
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full md:max-w-sm border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden"
+          >
+            <div className="flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
+            <div className="px-5 py-3 border-b border-[var(--cr-border)] flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Controls</h3>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--cr-border)] text-sm">
+              {[
+                {
+                  label: "Policy, Scoreboard & Push Alerts",
+                  icon: <SlidersHorizontal className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
+                  run: () => setPolicyDrawerOpen(true),
+                },
+                {
+                  label: "Quotas, Workers & Subscription CLIs",
+                  icon: <Activity className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
+                  run: () => setDrawerRunsOpen(true),
+                },
+                {
+                  label: "Brain Inspector",
+                  icon: <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
+                  run: () => setBrainDrawerOpen(true),
+                },
+                {
+                  label: "Compare & Code Race",
+                  icon: <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />,
+                  run: () => setCompareOpen(true),
+                },
+                {
+                  label: "Keyboard Shortcuts",
+                  icon: <Command className="w-4 h-4 text-[var(--cr-muted)]" />,
+                  run: () => setShortcutsOpen(true),
+                },
+                {
+                  label: dark ? "Switch to Light Theme" : "Switch to Dark Theme",
+                  icon: dark ? <Sun className="w-4 h-4 text-[var(--cr-muted)]" /> : <Moon className="w-4 h-4 text-[var(--cr-muted)]" />,
+                  run: () => setDark((d) => !d),
+                },
+                {
+                  label: "Refresh Data",
+                  icon: <RefreshCw className="w-4 h-4 text-[var(--cr-muted)]" />,
+                  run: () => void refreshAll(),
+                },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    item.run();
+                  }}
+                  className="cr-press w-full min-h-[48px] px-5 py-3 flex items-center justify-between text-left hover:bg-[var(--cr-elevated)] cursor-pointer"
+                >
+                  <span className="flex items-center gap-3 font-medium">
+                    {item.icon}
+                    {item.label}
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-[var(--cr-muted)]" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Command & Model Picker (Bottom Sheet on mobile, centered palette on desktop) */}
       {cmdOpen && (
@@ -1965,7 +2194,8 @@ export default function App() {
                   category: "Global & Overlays",
                   items: [
                     { key: "Cmd / Ctrl + K", desc: "Open Command & Model Picker" },
-                    { key: "?", desc: "Toggle Keyboard Shortcuts" },
+                    { key: "Cmd / Ctrl + /", desc: "Toggle Keyboard Shortcuts anywhere" },
+                    { key: "?", desc: "Toggle Shortcuts on Inbox & Projects (side-fork in Stream)" },
                     { key: "n", desc: "Capture New Spark" },
                     { key: "Esc", desc: "Close active modal or sheet" },
                   ],
@@ -2016,21 +2246,43 @@ export default function App() {
             <div className="md:hidden flex justify-center pt-2 pb-1">
               <div className="w-10 h-1 bg-[var(--cr-border)]" />
             </div>
-            <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
-              <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Explicit A/B Model Compare
-              </h3>
-              <button onClick={() => setCompareOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
+            <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCompareMode("chat")}
+                  className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 cursor-pointer ${
+                    compareMode === "chat"
+                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
+                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
+                  }`}
+                >
+                  <Scale className="w-3.5 h-3.5" /> A/B Compare
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareMode("race")}
+                  className={`inline-flex items-center gap-1.5 text-xs px-3 py-1.5 cursor-pointer ${
+                    compareMode === "race"
+                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer font-semibold"
+                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" /> Code Race (Best-of-2)
+                </button>
+              </div>
+              <button onClick={() => setCompareOpen(false)} className="p-1 text-[var(--cr-muted)] cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleRunCompare} className="p-4 border-b border-zinc-200 dark:border-zinc-800 space-y-3">
+            <form onSubmit={handleRunCompare} className="p-4 border-b border-[var(--cr-border)] space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   value={compareModelA}
                   onChange={(e) => setCompareModelA(e.target.value)}
-                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2"
+                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
                 >
+                  {!distinctModels.includes(compareModelA) && <option value={compareModelA}>Model A: {compareModelA}</option>}
                   {distinctModels.map((m) => (
                     <option key={m} value={m}>
                       Model A: {m}
@@ -2040,8 +2292,9 @@ export default function App() {
                 <select
                   value={compareModelB}
                   onChange={(e) => setCompareModelB(e.target.value)}
-                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2"
+                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
                 >
+                  {!distinctModels.includes(compareModelB) && <option value={compareModelB}>Model B: {compareModelB}</option>}
                   {distinctModels.map((m) => (
                     <option key={m} value={m}>
                       Model B: {m}
@@ -2049,24 +2302,60 @@ export default function App() {
                   ))}
                 </select>
               </div>
+              {compareMode === "race" && projects.length > 0 && (
+                <select
+                  value={raceProjectId || mountedProject || projects[0]?.id || ""}
+                  onChange={(e) => setRaceProjectId(e.target.value)}
+                  className="w-full text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Project: {p.id} ({p.name})
+                    </option>
+                  ))}
+                </select>
+              )}
               <div className="flex gap-2">
                 <input
                   value={comparePrompt}
                   onChange={(e) => setComparePrompt(e.target.value)}
-                  placeholder="Enter prompt to compare both models side by side"
-                  className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
+                  placeholder={
+                    compareMode === "race"
+                      ? "Describe the build brief to race both models in isolated workers"
+                      : "Enter prompt to compare both models side by side"
+                  }
+                  className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
                 />
                 <button
                   type="submit"
                   disabled={compareBusy || !comparePrompt.trim()}
-                  className="px-4 py-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                  className="cr-press px-4 py-2 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold disabled:opacity-40 cursor-pointer shrink-0"
                 >
-                  {compareBusy ? "Running" : "Compare"}
+                  {compareBusy ? "Running" : compareMode === "race" ? "Start Race" : "Compare"}
                 </button>
               </div>
             </form>
             <div className="flex-1 overflow-y-auto p-5">
-              {compareResult ? (
+              {compareMode === "race" ? (
+                raceOutcome ? (
+                  <div className="border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] p-4 space-y-2 text-xs">
+                    <div className="font-semibold text-[#0891b2] dark:text-[#22d3ee]">
+                      Winner: {raceOutcome.winner_model || "completed"}
+                    </div>
+                    <div className="font-mono text-[var(--cr-muted)] space-y-1">
+                      {raceOutcome.winner_run_id && <div>Run: {raceOutcome.winner_run_id}</div>}
+                      {raceOutcome.card_id && <div>Inbox card: {raceOutcome.card_id}</div>}
+                      <div>
+                        Timings: A={raceOutcome.duration_ms_a || 0}ms · B={raceOutcome.duration_ms_b || 0}ms
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-[var(--cr-muted)] text-center py-8">
+                    Runs two isolated worker builds in parallel and promotes the first sensor-passing result to Inbox.
+                  </p>
+                )
+              ) : compareResult ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {(
@@ -2148,14 +2437,14 @@ export default function App() {
               <input
                 value={recallQuery}
                 onChange={(e) => setRecallQuery(e.target.value)}
-                placeholder="Hybrid vector + reranker recall query"
-                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-1.5 text-xs"
+                placeholder="Search saved decisions and notes"
+                className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 cursor-pointer"
+                className="cr-press px-3.5 py-2 text-xs font-semibold bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
               >
-                Recall
+                Search
               </button>
             </form>
 
@@ -2163,14 +2452,14 @@ export default function App() {
               <input
                 value={newClaimText}
                 onChange={(e) => setNewClaimText(e.target.value)}
-                placeholder="Retain a durable decision or constraint"
-                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-1.5 text-xs"
+                placeholder="Save a decision or constraint"
+                className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-xs"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="cr-press px-3.5 py-2 text-xs font-medium border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
               >
-                Retain
+                Save
               </button>
             </form>
 
@@ -2237,37 +2526,37 @@ export default function App() {
               <input
                 value={sparkTitle}
                 onChange={(e) => setSparkTitle(e.target.value)}
-                placeholder="Short project name (e.g. todo-demo)"
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
+                placeholder="Short project name (optional)"
+                className="w-full border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
               />
               <textarea
                 rows={4}
                 required
                 value={sparkIdea}
                 onChange={(e) => setSparkIdea(e.target.value)}
-                placeholder="Describe the idea, constraints, and what verified done looks like"
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
+                placeholder="Describe the idea, constraints, and what done looks like"
+                className="w-full border border-[var(--cr-border)] bg-[var(--cr-bg)] px-3 py-2 text-base sm:text-sm"
               />
-              <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+              <label className="flex items-center gap-2 text-xs text-[var(--cr-muted)]">
                 <input
                   type="checkbox"
                   checked={sparkAutoBuild}
                   onChange={(e) => setSparkAutoBuild(e.target.checked)}
                 />
-                Dispatch isolated worker MVP build immediately
+                Start build immediately
               </label>
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setSparkModalOpen(false)}
-                  className="px-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700"
+                  className="px-3.5 py-2 text-xs border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={busyId === "spark"}
-                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
+                  className="cr-press px-4 py-2 text-xs font-semibold bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
                 >
                   {busyId === "spark" ? "Capturing" : "Create Spark"}
                 </button>
@@ -2304,7 +2593,7 @@ export default function App() {
                     setSelectedProject(null);
                     setView("stream");
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 cursor-pointer"
+                  className="cr-press inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer cursor-pointer"
                 >
                   <Play className="w-3 h-3" /> Open in Stream
                 </button>
@@ -2420,8 +2709,110 @@ export default function App() {
               ))}
             </section>
 
-            <section className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Repositories</h4>
+              {(selectedProject.project.manifest?.repos || []).length === 0 ? (
+                <p className="text-xs text-[var(--cr-muted)]">No extra repositories attached.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {(selectedProject.project.manifest?.repos || []).map((r) => (
+                    <div
+                      key={r.name}
+                      className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 font-mono">
+                        <span className="text-[#0891b2] dark:text-[#22d3ee]">{r.name}</span>
+                        <span className="text-[var(--cr-muted)]"> · {r.default_branch || "main"}</span>
+                        <div className="text-[11px] text-[var(--cr-muted)] truncate">{r.url}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={projectActionBusy}
+                        onClick={() => void handleRemoveProjectRepo(r.name)}
+                        className="p-1 text-[var(--cr-muted)] hover:text-[#dc2626] dark:hover:text-[#ef4444] cursor-pointer"
+                        title="Remove repo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <form onSubmit={handleAddProjectRepo} className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
+                <input
+                  value={newRepoAlias}
+                  onChange={(e) => setNewRepoAlias(e.target.value)}
+                  placeholder="alias"
+                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                />
+                <input
+                  value={newRepoUrl}
+                  onChange={(e) => setNewRepoUrl(e.target.value)}
+                  placeholder="https://github.com/org/repo"
+                  className="sm:col-span-2 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                />
+                <input
+                  value={newRepoBranch}
+                  onChange={(e) => setNewRepoBranch(e.target.value)}
+                  placeholder="branch (main)"
+                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={projectActionBusy || !newRepoUrl.trim()}
+                  className="sm:col-span-2 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                >
+                  Add Repository
+                </button>
+              </form>
+            </section>
+
+            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Watch &amp; Wake</h4>
+              <form onSubmit={handleSaveWakeCondition} className="flex gap-2">
+                <input
+                  value={wakeInput}
+                  onChange={(e) => setWakeInput(e.target.value)}
+                  placeholder="after:24h, inbox_clear, or url:https://..."
+                  className="flex-1 border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={projectActionBusy}
+                  className="border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium cursor-pointer shrink-0"
+                >
+                  {wakeInput.trim() ? "Park & Watch" : "Clear"}
+                </button>
+              </form>
+            </section>
+
+            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">Split Project</h4>
+              <form onSubmit={handleSplitProject} className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                <input
+                  value={splitId}
+                  onChange={(e) => setSplitId(e.target.value)}
+                  placeholder="new-project-id"
+                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs font-mono"
+                />
+                <input
+                  value={splitName}
+                  onChange={(e) => setSplitName(e.target.value)}
+                  placeholder="New Project Name"
+                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1.5 text-base sm:text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={projectActionBusy || !splitId.trim()}
+                  className="border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                >
+                  Split
+                </button>
+              </form>
+            </section>
+
+            <section className="space-y-2 border-t border-[var(--cr-border)] pt-4">
+              <h4 className="text-xs font-semibold text-[var(--cr-muted)]">
                 Active Claims ({selectedProject.claims?.length || 0})
               </h4>
               {(selectedProject.claims || []).map((c) => (
@@ -2481,40 +2872,39 @@ export default function App() {
                 return (
                   <div className="space-y-2.5">
                     {activeQuotas.map((q) => {
+                      const showStatusPill = q.status === "parse_error" || q.stale || q.status === "stale";
                       const badgeTone =
                         q.status === "parse_error"
                           ? "bg-red-500/15 text-red-600 dark:text-red-400"
-                          : q.stale || q.status === "stale"
-                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                          : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
+                          : "bg-amber-500/15 text-amber-600 dark:text-amber-400";
                       const badgeText =
                         q.status === "parse_error"
                           ? q.stale
                             ? "parse_error (stale)"
                             : "parse_error"
-                          : q.stale || q.status === "stale"
-                          ? "stale"
-                          : "ok";
+                          : "stale";
                       return (
                         <div
                           key={q.pool}
-                          className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-2"
+                          className="border border-[var(--cr-border)] p-3 text-xs space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span className="font-semibold truncate">{q.label || q.pool}</span>
                               {q.plan && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 bg-[var(--cr-bg)] border border-[var(--cr-border)] text-[var(--cr-muted)]">
                                   {q.plan}
                                 </span>
                               )}
                             </div>
-                            <span
-                              title={q.error || ""}
-                              className={`font-mono text-[10px] px-2 py-0.5 rounded-full shrink-0 ${badgeTone}`}
-                            >
-                              {badgeText}
-                            </span>
+                            {showStatusPill && (
+                              <span
+                                title={q.error || ""}
+                                className={`font-mono text-[10px] px-2 py-0.5 shrink-0 ${badgeTone}`}
+                              >
+                                {badgeText}
+                              </span>
+                            )}
                           </div>
                           {q.limited_until && (
                             <div className="text-[11px] font-mono text-red-500">
@@ -2586,17 +2976,17 @@ export default function App() {
                   return (
                     <div className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
                       <div className="grid grid-cols-2 gap-2">
-                        <div className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2">
-                          <div className="text-[10px] uppercase text-zinc-400">Included Saved</div>
-                          <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-2">
+                          <div className="text-[10px] text-[var(--cr-muted)]">Included Saved</div>
+                          <div className="font-mono font-semibold text-[#059669] dark:text-[#34d399]">
                             ${saved.toFixed(4)}
                           </div>
-                          <div className="text-[10px] text-zinc-500">$0.00 actual spend</div>
+                          <div className="text-[10px] text-[var(--cr-muted)]">$0.00 actual spend</div>
                         </div>
-                        <div className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2">
-                          <div className="text-[10px] uppercase text-zinc-400">Metered API</div>
+                        <div className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-2">
+                          <div className="text-[10px] text-[var(--cr-muted)]">Usage Cost</div>
                           <div className="font-mono font-semibold">${metered.toFixed(4)}</div>
-                          <div className="text-[10px] text-zinc-500">exact gateway ledger</div>
+                          <div className="text-[10px] text-[var(--cr-muted)]">direct API spend</div>
                         </div>
                       </div>
                       <div className="space-y-1 max-h-32 overflow-y-auto">
@@ -2622,18 +3012,14 @@ export default function App() {
             {status?.subscription_runner?.enabled && (
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <h4 className="text-xs font-semibold text-[var(--cr-muted)] flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5" /> Subscription Runner
                   </h4>
-                  <span
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                      status.subscription_runner.reachable
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                    }`}
-                  >
-                    {status.subscription_runner.reachable ? "online" : "offline"}
-                  </span>
+                  {!status.subscription_runner.reachable && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b]">
+                      offline
+                    </span>
+                  )}
                 </div>
                 <div className="space-y-2">
                   {(status.subscription_runner.clis || []).map((cli) => {
@@ -2782,10 +3168,10 @@ export default function App() {
               {artifactModal.bundle.diff_patch && (
                 <button
                   onClick={() => setArtifactModal({ ...artifactModal, activeTab: "__diff__" })}
-                  className={`px-3 py-1 rounded-md text-xs font-mono transition cursor-pointer ${
+                  className={`px-3 py-1 text-xs font-mono transition cursor-pointer ${
                     artifactModal.activeTab === "__diff__"
-                      ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
-                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+                      ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold"
+                      : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                   }`}
                 >
                   git diff
@@ -2797,10 +3183,10 @@ export default function App() {
                   <button
                     key={fname}
                     onClick={() => setArtifactModal({ ...artifactModal, activeTab: fname })}
-                    className={`px-3 py-1 rounded-md text-xs font-mono transition cursor-pointer ${
+                    className={`px-3 py-1 text-xs font-mono transition cursor-pointer ${
                       artifactModal.activeTab === fname
-                        ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
-                        : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+                        ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold"
+                        : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                     }`}
                   >
                     {fname}

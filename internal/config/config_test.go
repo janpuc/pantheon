@@ -55,3 +55,47 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 		t.Fatalf("expected env override, got %q", over.ServerURL)
 	}
 }
+
+func TestConfigMultiProfileSelectionAndPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	in := Config{
+		ServerURL:      "https://flat.example.com",
+		Token:          "flat-tok",
+		Theme:          "dark",
+		DefaultProfile: "dev",
+		Profiles: map[string]Profile{
+			"dev":  {ServerURL: "https://dev.example.com", Token: "dev-tok", Theme: "light"},
+			"prod": {ServerURL: "https://prod.example.com", Token: "prod-tok", Theme: "dark"},
+		},
+		KeyBindings: DefaultKeyMap(),
+	}
+	if err := SaveTOML(path, in); err != nil {
+		t.Fatalf("SaveTOML: %v", err)
+	}
+
+	t.Setenv("PANTHEON_URL", "")
+	t.Setenv("PANTHEON_TOKEN", "")
+	t.Setenv("PANTHEON_THEME", "")
+	t.Setenv("PANTHEON_PROFILE", "")
+
+	// Default profile resolves dev.
+	c1 := LoadFromDir(dir)
+	if !c1.ConfigExists || c1.ActiveProfile != "dev" || c1.ServerURL != "https://dev.example.com" || c1.Theme != "light" {
+		t.Fatalf("expected default_profile=dev, got %+v", c1)
+	}
+
+	// Explicit --profile override resolves prod.
+	c2 := LoadFromDirWithProfile(dir, "prod")
+	if c2.ActiveProfile != "prod" || c2.ServerURL != "https://prod.example.com" || c2.Token != "prod-tok" {
+		t.Fatalf("expected --profile prod, got %+v", c2)
+	}
+
+	// PANTHEON_PROFILE env var resolves prod when flag is empty.
+	t.Setenv("PANTHEON_PROFILE", "prod")
+	c3 := LoadFromDir(dir)
+	if c3.ActiveProfile != "prod" || c3.ServerURL != "https://prod.example.com" {
+		t.Fatalf("expected PANTHEON_PROFILE=prod, got %+v", c3)
+	}
+}

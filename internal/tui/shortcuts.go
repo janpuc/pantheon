@@ -216,6 +216,20 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// 2b. Footer bar clicks (bottom 2 rows): left half (model + quota gauge) opens Usage, right half opens Shortcuts.
+	if msg.Y >= h-2 {
+		if msg.X < w/2 {
+			m.palette.Open = false
+			m.shortcutsOpen = false
+			m.usageOpen = true
+		} else {
+			m.palette.Open = false
+			m.usageOpen = false
+			m.shortcutsOpen = true
+		}
+		return m, nil
+	}
+
 	topY := m.bodyTopY()
 
 	// 3. View-specific click targets.

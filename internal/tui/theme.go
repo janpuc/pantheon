@@ -13,6 +13,7 @@ import (
 
 // Theme defines a calm, static Cyber-Roman palette with zero runtime OSC 11 terminal queries.
 type Theme struct {
+	Light      bool
 	Accent     lipgloss.Color
 	AccentSoft lipgloss.Color
 	Muted      lipgloss.Color
@@ -45,6 +46,109 @@ type Theme struct {
 	DiffAdd      lipgloss.Style
 	DiffDel      lipgloss.Style
 	DiffHunk     lipgloss.Style
+}
+
+// ThemeByName returns LightTheme when name is "light", otherwise DefaultTheme (dark Cyber-Roman).
+func ThemeByName(name string) Theme {
+	if strings.EqualFold(strings.TrimSpace(name), "light") {
+		return LightTheme()
+	}
+	return DefaultTheme()
+}
+
+// LightTheme constructs the static Modern Cyber-Roman Light palette matching web/src/index.css.
+func LightTheme() Theme {
+	accent := lipgloss.Color("#0891b2")     // Deep Architectural Cyan
+	accentSoft := lipgloss.Color("#ecece8") // Light Elevated Stone
+	muted := lipgloss.Color("#5b6270")      // Slate Muted
+	faint := lipgloss.Color("#d4d6dc")      // 1px Hairline Divider
+	text := lipgloss.Color("#111319")       // Carved Obsidian Ink
+	success := lipgloss.Color("#059669")    // Emerald
+	warning := lipgloss.Color("#d97706")    // Amber
+	danger := lipgloss.Color("#dc2626")     // Destructive Red
+	purple := lipgloss.Color("#0891b2")     // Deep Cyan secondary tag
+	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
+
+	return Theme{
+		Light:      true,
+		Accent:     accent,
+		AccentSoft: accentSoft,
+		Muted:      muted,
+		Faint:      faint,
+		Text:       text,
+		Success:    success,
+		Warning:    warning,
+		Danger:     danger,
+		Purple:     purple,
+		Surface:    surface,
+
+		TabActive: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(text).
+			Background(accentSoft).
+			Padding(0, 1),
+		TabInactive: lipgloss.NewStyle().
+			Foreground(muted).
+			Padding(0, 1),
+		Divider: lipgloss.NewStyle().
+			Foreground(faint),
+		UserBar: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.ThickBorder()).
+			BorderForeground(accent).
+			PaddingLeft(1),
+		UserLabel: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(accent),
+		AsstLabel: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(text),
+		ToolBar: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderForeground(faint).
+			PaddingLeft(1),
+		ToolHeader: lipgloss.NewStyle().
+			Foreground(muted).
+			Bold(true),
+		CodeText: lipgloss.NewStyle().
+			Foreground(accent),
+		MetaText: lipgloss.NewStyle().
+			Foreground(muted),
+		FooterStyle: lipgloss.NewStyle().
+			Foreground(muted).
+			Background(surface).
+			Padding(0, 1),
+		BadgeOK: lipgloss.NewStyle().
+			Foreground(success).
+			Bold(true),
+		BadgeWarn: lipgloss.NewStyle().
+			Foreground(warning).
+			Bold(true),
+		BadgeErr: lipgloss.NewStyle().
+			Foreground(danger).
+			Bold(true),
+		BadgeInfo: lipgloss.NewStyle().
+			Foreground(accent).
+			Bold(true),
+		BadgeSub: lipgloss.NewStyle().
+			Foreground(purple).
+			Bold(true),
+		OverlayFrame: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(faint).
+			Padding(1, 2),
+		SelectedRow: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(text).
+			Background(accentSoft),
+		DiffAdd: lipgloss.NewStyle().
+			Foreground(success),
+		DiffDel: lipgloss.NewStyle().
+			Foreground(danger),
+		DiffHunk: lipgloss.NewStyle().
+			Foreground(accent),
+	}
 }
 
 // DefaultTheme constructs the static Modern Cyber-Roman (1A Obsidian + Cyber Cyan) TUI theme.

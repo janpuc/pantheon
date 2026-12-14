@@ -126,18 +126,39 @@ type chatResp struct {
 }
 
 func main() {
-	cfg := config.Load()
+	rawArgs := os.Args[1:]
+	profileFlag := ""
+	var cliArgs []string
+	for i := 0; i < len(rawArgs); i++ {
+		arg := rawArgs[i]
+		if arg == "--profile" || arg == "-profile" {
+			if i+1 < len(rawArgs) {
+				profileFlag = rawArgs[i+1]
+				i++
+				continue
+			}
+		} else if strings.HasPrefix(arg, "--profile=") {
+			profileFlag = strings.TrimPrefix(arg, "--profile=")
+			continue
+		}
+		cliArgs = append(cliArgs, arg)
+	}
+
+	cfg := config.LoadProfile(profileFlag)
 	client := newClient(cfg)
 
-	if len(os.Args) < 2 {
-		if err := tui.RunWithBindings(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings); err != nil {
+	if len(cliArgs) == 0 {
+		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isInteractiveTTY() {
+			cfg = runFirstTimeOnboarding(cfg)
+		}
+		if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings, cfg.Theme); err != nil {
 			fatal(err)
 		}
 		return
 	}
 
-	sub := os.Args[1]
-	args := os.Args[2:]
+	sub := cliArgs[0]
+	args := cliArgs[1:]
 
 	switch sub {
 	case "version", "--version", "-v":
@@ -148,6 +169,8 @@ func main() {
 		runInit(cfg, args)
 	case "config":
 		runConfig(cfg, args)
+	case "profile":
+		runProfile(cfg, args)
 	case "doctor":
 		runDoctor(cfg, client)
 	case "completion":
@@ -245,7 +268,7 @@ func main() {
 			fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 			return
 		}
-		if err := tui.RunWithBindings(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings); err != nil {
+		if err := tui.RunWithOptions(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings, cfg.Theme); err != nil {
 			fatal(err)
 		}
 
@@ -736,6 +759,7 @@ func printHelp() {
 Usage:
   pantheon                          Open interactive TUI (Stream, Inbox, Projects)
   pantheon init                     Interactive XDG config.toml onboarding
+  pantheon profile list|use|add ... Manage named server profiles (--profile <name>)
   pantheon config show|set ...      Inspect or update config.toml and [keybindings]
   pantheon doctor                   Verify health, auth, Restate, SubCLIs, quotas, push, TTY
   pantheon in <project> [-p "..."]  Mount project directly in Stream

@@ -6,15 +6,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
+// Profile stores connection and theme settings for one named Pantheon server profile.
+type Profile struct {
+	ServerURL string `json:"server_url"`
+	Token     string `json:"token"`
+	Theme     string `json:"theme"`
+}
+
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
 type Config struct {
-	ServerURL   string `json:"server_url"`
-	Token       string `json:"token"`
-	Theme       string `json:"theme"` // dark | light
-	KeyBindings KeyMap `json:"keybindings"`
+	ServerURL      string             `json:"server_url"`
+	Token          string             `json:"token"`
+	Theme          string             `json:"theme"` // dark | light
+	DefaultProfile string             `json:"default_profile,omitempty"`
+	ActiveProfile  string             `json:"active_profile,omitempty"`
+	Profiles       map[string]Profile `json:"profiles,omitempty"`
+	KeyBindings    KeyMap             `json:"keybindings"`
+	ConfigExists   bool               `json:"-"`
 }
 
 // ConfigDir resolves $XDG_CONFIG_HOME/pantheon or ~/.config/pantheon.
@@ -31,20 +43,32 @@ func DefaultTOMLPath() string {
 	return filepath.Join(ConfigDir(), "config.toml")
 }
 
-// Load resolves configuration with precedence: env vars > config.toml > config.json > defaults.
+// Load resolves configuration with precedence: env vars > active profile > config.toml > config.json > defaults.
 func Load() Config {
-	return LoadFromDir(ConfigDir())
+	return LoadProfile("")
+}
+
+// LoadProfile loads configuration from ConfigDir with an optional --profile override.
+func LoadProfile(profileOverride string) Config {
+	return LoadFromDirWithProfile(ConfigDir(), profileOverride)
 }
 
 // LoadFromDir loads config from a specific directory (useful for tests).
 func LoadFromDir(dir string) Config {
+	return LoadFromDirWithProfile(dir, "")
+}
+
+// LoadFromDirWithProfile loads config from dir, resolving an optional profile override or PANTHEON_PROFILE.
+func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	cfg := Config{
 		Theme:       "dark",
+		Profiles:    make(map[string]Profile),
 		KeyBindings: DefaultKeyMap(),
 	}
 
 	// 1. Legacy config.json fallback.
 	if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
+		cfg.ConfigExists = true
 		var jc struct {
 			ServerURL string `json:"server_url"`
 			Token     string `json:"token"`
@@ -65,10 +89,34 @@ func LoadFromDir(dir string) Config {
 
 	// 2. Canonical config.toml overrides config.json.
 	if b, err := os.ReadFile(filepath.Join(dir, "config.toml")); err == nil {
+		cfg.ConfigExists = true
 		parseTOML(string(b), &cfg)
 	}
 
-	// 3. Environment overrides everything.
+	// 3. Apply selected profile (--profile > PANTHEON_PROFILE > default_profile).
+	selected := strings.TrimSpace(profileOverride)
+	if selected == "" {
+		selected = strings.TrimSpace(os.Getenv("PANTHEON_PROFILE"))
+	}
+	if selected == "" {
+		selected = strings.TrimSpace(cfg.DefaultProfile)
+	}
+	if selected != "" {
+		if prof, ok := cfg.Profiles[selected]; ok {
+			cfg.ActiveProfile = selected
+			if prof.ServerURL != "" {
+				cfg.ServerURL = strings.TrimRight(strings.TrimSpace(prof.ServerURL), "/")
+			}
+			if prof.Token != "" {
+				cfg.Token = strings.TrimSpace(prof.Token)
+			}
+			if prof.Theme != "" {
+				cfg.Theme = strings.ToLower(strings.TrimSpace(prof.Theme))
+			}
+		}
+	}
+
+	// 4. Environment overrides everything.
 	if v := strings.TrimSpace(os.Getenv("PANTHEON_URL")); v != "" {
 		cfg.ServerURL = strings.TrimRight(v, "/")
 	}
@@ -85,7 +133,7 @@ func LoadFromDir(dir string) Config {
 	return cfg
 }
 
-// SaveTOML writes clean XDG config.toml with 0600 permissions.
+// SaveTOML writes clean XDG config.toml with 0600 permissions, preserving flat keys, [profiles.*], and [keybindings].
 func SaveTOML(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -95,11 +143,39 @@ func SaveTOML(path string, cfg Config) error {
 	if theme == "" {
 		theme = "dark"
 	}
-	content := fmt.Sprintf(`# Pantheon CLI and TUI configuration
-server_url = %q
-token = %q
-theme = %q
 
+	var b strings.Builder
+	b.WriteString("# Pantheon CLI and TUI configuration\n")
+	fmt.Fprintf(&b, "server_url = %q\n", strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/"))
+	fmt.Fprintf(&b, "token = %q\n", strings.TrimSpace(cfg.Token))
+	fmt.Fprintf(&b, "theme = %q\n", theme)
+	if strings.TrimSpace(cfg.DefaultProfile) != "" {
+		fmt.Fprintf(&b, "default_profile = %q\n", strings.TrimSpace(cfg.DefaultProfile))
+	}
+
+	if len(cfg.Profiles) > 0 {
+		names := make([]string, 0, len(cfg.Profiles))
+		for name := range cfg.Profiles {
+			if strings.TrimSpace(name) != "" {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			p := cfg.Profiles[name]
+			b.WriteString("\n")
+			fmt.Fprintf(&b, "[profiles.%s]\n", name)
+			fmt.Fprintf(&b, "server_url = %q\n", strings.TrimRight(strings.TrimSpace(p.ServerURL), "/"))
+			fmt.Fprintf(&b, "token = %q\n", strings.TrimSpace(p.Token))
+			pTheme := p.Theme
+			if pTheme == "" {
+				pTheme = "dark"
+			}
+			fmt.Fprintf(&b, "theme = %q\n", pTheme)
+		}
+	}
+
+	fmt.Fprintf(&b, `
 [keybindings]
 palette = %q
 help = %q
@@ -118,12 +194,13 @@ iterate = %q
 park = %q
 audit = %q
 cancel_run = %q
-`, strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/"), strings.TrimSpace(cfg.Token), theme,
+`,
 		kb.Palette, kb.Shortcuts, kb.Usage, kb.ToggleOut, kb.ForkMode,
 		kb.ViewStream, kb.ViewInbox, kb.ViewProjects, kb.NextTab, kb.PrevTab,
 		kb.ScrollTop, kb.ScrollBottom,
 		kb.Approve, kb.Iterate, kb.Park, kb.Audit, kb.CancelRun)
-	return os.WriteFile(path, []byte(content), 0o600)
+
+	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
 // SetField updates a dotted config key (such as "theme" or "keybindings.palette") on Config.
@@ -148,14 +225,19 @@ func (c *Config) SetField(key, value string) error {
 			return fmt.Errorf("theme must be dark or light")
 		}
 		c.Theme = t
+	case "default_profile":
+		c.DefaultProfile = v
 	default:
-		return fmt.Errorf("unknown config key %q (use server_url, token, theme, or keybindings.<action>)", key)
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, default_profile, or keybindings.<action>)", key)
 	}
 	return nil
 }
 
 func parseTOML(raw string, cfg *Config) {
 	section := ""
+	if cfg.Profiles == nil {
+		cfg.Profiles = make(map[string]Profile)
+	}
 	sc := bufio.NewScanner(strings.NewReader(raw))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -166,7 +248,7 @@ func parseTOML(raw string, cfg *Config) {
 			line = strings.TrimSpace(line[:idx])
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			section = strings.TrimSpace(line[1 : len(line)-1])
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
@@ -177,8 +259,9 @@ func parseTOML(raw string, cfg *Config) {
 		val := strings.TrimSpace(v)
 		val = strings.Trim(val, `"'`)
 
-		switch section {
-		case "":
+		secLower := strings.ToLower(section)
+		switch {
+		case secLower == "":
 			switch key {
 			case "server_url", "url":
 				if val != "" {
@@ -190,12 +273,33 @@ func parseTOML(raw string, cfg *Config) {
 				if val != "" {
 					cfg.Theme = strings.ToLower(val)
 				}
+			case "default_profile":
+				cfg.DefaultProfile = val
 			}
-		case "keybindings":
+		case secLower == "keybindings":
 			if val == "" {
 				continue
 			}
 			_ = cfg.KeyBindings.Set(key, val)
+		case strings.HasPrefix(secLower, "profiles."):
+			profName := strings.TrimSpace(section[len("profiles."):])
+			if profName == "" {
+				continue
+			}
+			p := cfg.Profiles[profName]
+			switch key {
+			case "server_url", "url":
+				if val != "" {
+					p.ServerURL = strings.TrimRight(val, "/")
+				}
+			case "token":
+				p.Token = val
+			case "theme":
+				if val != "" {
+					p.Theme = strings.ToLower(val)
+				}
+			}
+			cfg.Profiles[profName] = p
 		}
 	}
 }

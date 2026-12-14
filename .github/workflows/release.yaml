@@ -260,6 +260,18 @@ jobs:
           subject-digest: ${{ steps.manifests.outputs.pantheon_sub_runner }}
           push-to-registry: true
 
+      - name: Checkout main for Homebrew formula generation
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: repo
+
+      - name: Render Homebrew pantheon.rb with release checksums
+        run: |
+          VERSION="${{ needs.meta.outputs.version }}"
+          sh ./repo/scripts/update-formula.sh "${VERSION}" dist/checksums.txt dist/pantheon.rb
+          cp dist/pantheon.rb repo/Formula/pantheon.rb
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -275,7 +287,7 @@ jobs:
           - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.manifests.outputs.pantheon_worker }}\`
           - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.manifests.outputs.pantheon_sub_runner }}\`
           - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ needs.helm-chart.outputs.digest }}\`)
-          - CLI binaries and `.tar.gz` archives: \`darwin/arm64\`, \`darwin/amd64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums and SLSA provenance.
+          - CLI binaries, \`.tar.gz\` archives, and \`pantheon.rb\` Homebrew formula: \`darwin/arm64\`, \`darwin/amd64\`, \`linux/amd64\`, \`linux/arm64\` attached below with SHA-256 checksums and SLSA provenance.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -285,17 +297,9 @@ jobs:
             gh release create "$TAG" dist/* --title "$TAG" --notes "$NOTES"
           fi
 
-      - name: Checkout main for Homebrew formula update
-        uses: actions/checkout@v7
-        with:
-          ref: main
-          path: repo
-
       - name: Update Homebrew Formula/pantheon.rb on main
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
-          VERSION="${{ needs.meta.outputs.version }}"
-          sh ./repo/scripts/update-formula.sh "${VERSION}" dist/checksums.txt repo/Formula/pantheon.rb
           cd repo
           if git diff --quiet Formula/pantheon.rb; then
             echo "Formula/pantheon.rb is already up to date."

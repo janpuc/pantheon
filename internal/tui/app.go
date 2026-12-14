@@ -166,7 +166,12 @@ type Model struct {
 
 // NewModel builds the Pantheon TUI model ready for tea.NewProgram or unit testing.
 func NewModel(client *Client, initialProject string) Model {
-	theme := DefaultTheme()
+	return NewModelWithTheme(client, initialProject, "dark")
+}
+
+// NewModelWithTheme builds the Pantheon TUI model using the requested theme ("dark" or "light").
+func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
+	theme := ThemeByName(themeName)
 
 	ta := textarea.New()
 	ta.Placeholder = "Message Pantheon (/model, /usage, /compare, ? side-fork)"
@@ -219,10 +224,15 @@ func Run(baseURL, token, initialProject string) error {
 
 // RunWithBindings starts the Pantheon TUI with user-configured [keybindings] from config.toml.
 func RunWithBindings(baseURL, token, initialProject string, kb config.KeyBindings) error {
+	return RunWithOptions(baseURL, token, initialProject, kb, "dark")
+}
+
+// RunWithOptions starts the Pantheon TUI with user-configured [keybindings] and theme ("dark" or "light").
+func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings, themeName string) error {
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 
-	m := NewModel(NewClient(baseURL, token), initialProject)
+	m := NewModelWithTheme(NewClient(baseURL, token), initialProject, themeName)
 	m.keys = mergeKeyBindings(kb)
 	m.statusReporter = reporter
 	reporter.SetTitle(initialProject)
@@ -751,6 +761,12 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.cmdFetchInbox()
 		}
 		return m, m.cmdFetchProjects()
+	}
+
+	// Bare ? on non-text views (Inbox and Projects) opens Shortcuts overlay cleanly.
+	if key == "?" && (m.activeTab == TabInbox || m.activeTab == TabProjects) && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+		m.shortcutsOpen = true
+		return m, nil
 	}
 
 	switch m.activeTab {
