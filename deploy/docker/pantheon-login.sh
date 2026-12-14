@@ -39,7 +39,7 @@ case "$target" in
     ;;
   agy)
     if command -v agy >/dev/null 2>&1; then
-      exec agy login
+      exec agy login --no-browser
     else
       echo "agy binary is not installed in $HOME_DIR/.local/bin/agy yet."
       echo "Copy the official Linux binary into the persistent PVC path $HOME_DIR/.local/bin/agy and re-run: pantheon-login agy"

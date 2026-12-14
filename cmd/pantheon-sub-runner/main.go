@@ -30,6 +30,10 @@ func main() {
 	listenAddr := envOr("PANTHEON_SUB_RUNNER_ADDR", ":9090")
 	authToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
 	homeDir := envOr("HOME", "/home/pantheon")
+	localBin := filepath.Join(homeDir, ".local", "bin")
+	if curPath := os.Getenv("PATH"); !strings.Contains(curPath, localBin) {
+		_ = os.Setenv("PATH", localBin+string(os.PathListSeparator)+curPath)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -124,21 +128,22 @@ func main() {
 func resolveDefaultACP(model string) (string, []string) {
 	m := strings.ToLower(model)
 	switch {
-	case strings.Contains(m, "claude"):
+	case strings.Contains(m, "claude") && !strings.HasPrefix(m, "sub/agy/"):
 		return "claude", []string{"--acp"}
-	case strings.Contains(m, "gpt"), strings.Contains(m, "codex"):
+	case (strings.Contains(m, "gpt") || strings.Contains(m, "codex")) && !strings.HasPrefix(m, "sub/agy/"):
 		return "codex", []string{"acp"}
 	default:
-		return "agy", []string{"acp"}
+		return "agy", []string{"acp", "--disable-telemetry"}
 	}
 }
 
 func probeCLIs(homeDir string) []engine.SubCLIStatus {
 	specs := []struct {
-		name      string
-		adapter   string
-		authPaths []string
-		loginCmd  string
+		name         string
+		adapter      string
+		authPaths    []string
+		authCheckCmd []string
+		loginCmd     string
 	}{
 		{
 			name:      "pi",
@@ -162,8 +167,9 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 			loginCmd:  "pantheon-login codex",
 		},
 		{
-			name:    "agy",
-			adapter: "acp",
+			name:         "agy",
+			adapter:      "acp",
+			authCheckCmd: []string{"login", "--status"},
 			authPaths: []string{
 				filepath.Join(homeDir, ".config", "antigravity"),
 				filepath.Join(homeDir, ".antigravity"),
@@ -183,17 +189,26 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 			st.Installed = true
 			st.BinaryPath = path
 			st.Version = quickVersion(path)
+			if len(s.authCheckCmd) > 0 {
+				sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := exec.CommandContext(sctx, path, s.authCheckCmd...).Run(); err == nil {
+					st.Authenticated = true
+				}
+				cancel()
+			}
 		}
-		for _, ap := range s.authPaths {
-			if info, err := os.Stat(ap); err == nil {
-				if info.IsDir() {
-					if entries, derr := os.ReadDir(ap); derr == nil && len(entries) > 0 {
+		if !st.Authenticated {
+			for _, ap := range s.authPaths {
+				if info, err := os.Stat(ap); err == nil {
+					if info.IsDir() {
+						if entries, derr := os.ReadDir(ap); derr == nil && len(entries) > 0 {
+							st.Authenticated = true
+							break
+						}
+					} else if info.Size() > 2 {
 						st.Authenticated = true
 						break
 					}
-				} else if info.Size() > 2 {
-					st.Authenticated = true
-					break
 				}
 			}
 		}

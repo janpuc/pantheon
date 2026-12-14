@@ -69,6 +69,7 @@ type parityACPAgent struct {
 	conn       *acp.AgentSideConnection
 	mcpURL     string
 	authHeader string
+	modelSet   string
 }
 
 func (m *parityACPAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
@@ -93,7 +94,10 @@ func (m *parityACPAgent) ListSessions(context.Context, acp.ListSessionsRequest) 
 func (m *parityACPAgent) ResumeSession(context.Context, acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	return acp.ResumeSessionResponse{}, nil
 }
-func (m *parityACPAgent) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+func (m *parityACPAgent) SetSessionConfigOption(_ context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	if params.ValueId != nil && params.ValueId.ConfigId == "model" {
+		m.modelSet = string(params.ValueId.Value)
+	}
 	return acp.SetSessionConfigOptionResponse{}, nil
 }
 func (m *parityACPAgent) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
@@ -151,9 +155,12 @@ func (m *parityACPAgent) Prompt(ctx context.Context, params acp.PromptRequest) (
 	})
 	_ = m.conn.SessionUpdate(ctx, acp.SessionNotification{
 		SessionId: params.SessionId,
-		Update:    acp.UpdateAgentMessageText(fmt.Sprintf("ACP grounded parity: has_llm=%v exec=%s", strings.Contains(dts, "declare const llm:"), execOut)),
+		Update:    acp.UpdateAgentMessageText(fmt.Sprintf("ACP grounded parity: model=%s has_llm=%v exec=%s", m.modelSet, strings.Contains(dts, "declare const llm:"), execOut)),
 	})
-	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+	return acp.PromptResponse{
+		StopReason: acp.StopReasonEndTurn,
+		Usage:      &acp.Usage{InputTokens: 1200, OutputTokens: 45},
+	}, nil
 }
 
 // TestHelperMockACPProcess runs inside a subprocess when GO_WANT_MOCK_ACP=1.
@@ -270,7 +277,7 @@ func TestFullMCPParityDiscoverAndExecute(t *testing.T) {
 	}
 	acpAdapter := NewACPAdapter(acpWrapper)
 	acpRes, err := acpAdapter.RunTurn(ctx, TurnRequest{
-		Model:        "gemini/gemini-4-neon",
+		Model:        "sub/agy/gemini-4-neon",
 		UserPrompt:   "Discover APIs and compute 6*7",
 		MCPServerURL: mcpSrv.URL,
 		MCPToken:     expectedToken,
@@ -278,7 +285,7 @@ func TestFullMCPParityDiscoverAndExecute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ACPAdapter.RunTurn: %v", err)
 	}
-	if len(acpRes.ToolTraces) != 2 || !strings.Contains(acpRes.Text, `"answer":42`) || !strings.Contains(acpRes.Text, "has_llm=true") {
+	if len(acpRes.ToolTraces) != 2 || !strings.Contains(acpRes.Text, `"answer":42`) || !strings.Contains(acpRes.Text, "model=gemini-4-neon") || acpRes.InputTokens != 1200 || acpRes.OutputTokens != 45 {
 		raw, _ := json.Marshal(acpRes)
 		t.Fatalf("unexpected acp parity result: %s", raw)
 	}

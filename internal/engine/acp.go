@@ -186,27 +186,53 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		return nil, fmt.Errorf("acp new session: %w", err)
 	}
 
+	if strings.TrimSpace(req.Model) != "" {
+		_, _, bareModel := ResolveSubModel(req.Model)
+		if bareModel != "" {
+			_, _ = conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+				ValueId: &acp.SetSessionConfigOptionValueId{
+					SessionId: sess.SessionId,
+					ConfigId:  "model",
+					Value:     acp.SessionConfigValueId(bareModel),
+				},
+			})
+		}
+	}
+
 	promptText := req.UserPrompt
 	if strings.TrimSpace(req.CompiledPacket) != "" {
 		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
 	}
 
-	if _, err := conn.Prompt(ctx, acp.PromptRequest{
+	promptResp, err := conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: sess.SessionId,
 		Prompt: []acp.ContentBlock{
 			acp.TextBlock(promptText),
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, fmt.Errorf("acp prompt: %w", err)
+	}
+
+	var inTok, cachedTok, outTok int
+	if promptResp.Usage != nil {
+		inTok = int(promptResp.Usage.InputTokens)
+		outTok = int(promptResp.Usage.OutputTokens)
+		if promptResp.Usage.CachedReadTokens != nil {
+			cachedTok = int(*promptResp.Usage.CachedReadTokens)
+		}
 	}
 
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	return &TurnResult{
-		Engine:     a.Name(),
-		Model:      req.Model,
-		Text:       client.text.String(),
-		ToolTraces: client.traces,
-		Steps:      1,
+		Engine:       a.Name(),
+		Model:        req.Model,
+		Text:         client.text.String(),
+		ToolTraces:   client.traces,
+		InputTokens:  inTok,
+		CachedTokens: cachedTok,
+		OutputTokens: outTok,
+		Steps:        1 + len(client.traces),
 	}, nil
 }

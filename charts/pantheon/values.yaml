@@ -50,7 +50,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v0.5.1
+  image: ghcr.io/janpuc/pantheon-worker:v0.5.2
   toolCachePvc: ""
   toolCache:
     enabled: false
