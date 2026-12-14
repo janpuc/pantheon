@@ -56,6 +56,7 @@ import {
 } from "./api";
 import { formatRouteBadge, NowRunningBar, StepRailModal } from "./StepRail";
 import { PolicyDrawer } from "./PolicyDrawer";
+import { LiveActionRail } from "./ActionRail";
 
 type View = "inbox" | "stream" | "projects";
 
@@ -77,6 +78,7 @@ interface ChatMessage {
   duration_ms?: number;
   tokens_per_sec?: number;
   streaming?: boolean;
+  started_at?: number;
   tool_traces?: ToolTrace[];
   attachments?: ArtifactMeta[];
 }
@@ -178,6 +180,15 @@ export default function App() {
   const [auditingId, setAuditingId] = useState("");
   const [shippingId, setShippingId] = useState("");
   const [shipBanner, setShipBanner] = useState<Record<string, string>>({});
+  const [expandedMeta, setExpandedMeta] = useState<Record<string, boolean>>({});
+  const [toast, setToast] = useState<string>("");
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? "" : cur));
+    }, 2400);
+  }, []);
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
@@ -511,9 +522,11 @@ export default function App() {
         fork: isFork,
         attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
       },
-      { id: replyId, role: "assistant", text: "", model: status?.foreground_model, project_id: mountedProject, fork: isFork, streaming: true },
+      { id: replyId, role: "assistant", text: "", model: status?.foreground_model, project_id: mountedProject, fork: isFork, streaming: true, started_at: Date.now() },
     ]);
     setSending(true);
+    const ac = new AbortController();
+    streamAbortRef.current = ac;
     try {
       const token = getSavedToken();
       const headers: Record<string, string> = {
@@ -523,6 +536,7 @@ export default function App() {
       if (token) headers.Authorization = `Bearer ${token}`;
       const resp = await fetch("/api/v1/stream/chat", {
         method: "POST",
+        signal: ac.signal,
         headers,
         credentials: "same-origin",
         body: JSON.stringify({
@@ -630,6 +644,7 @@ export default function App() {
         )
       );
     } finally {
+      streamAbortRef.current = null;
       setSending(false);
     }
   };
@@ -691,6 +706,9 @@ export default function App() {
       await refreshAll();
       if (retryAfter && lastUser) {
         setComposer(lastUser);
+        showToast("Ready to retry last prompt");
+      } else {
+        showToast("Undid last turn");
       }
     } catch (err) {
       console.error("undo last turn error:", err);
@@ -964,11 +982,11 @@ export default function App() {
   const navItems: Array<{ id: View; label: string; keyHint: string; icon: React.ReactNode; badge?: number }> = [
     { id: "inbox", label: "Inbox", keyHint: "1", icon: <InboxIcon className="w-4 h-4" />, badge: inbox.length },
     { id: "stream", label: "Stream", keyHint: "2", icon: <MessageSquare className="w-4 h-4" /> },
-    { id: "projects", label: "Projects", keyHint: "3", icon: <FolderKanban className="w-4 h-4" />, badge: projects.length },
+    { id: "projects", label: "Projects", keyHint: "3", icon: <FolderKanban className="w-4 h-4" /> },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[#111319] dark:text-[#f4f4f6]">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[#111319] dark:text-[#f4f4f6]">
       {/* Desktop Left Rail */}
       <aside className="hidden md:flex md:w-58 md:flex-col border-r border-[var(--cr-border)] bg-white dark:bg-[#111319] p-3.5 justify-between">
         <div>
@@ -1056,27 +1074,35 @@ export default function App() {
               <span className="flex items-center gap-2.5">
                 <Activity className="w-3.5 h-3.5" /> Quotas & Workers
               </span>
-              <span className="font-mono text-[10px] text-zinc-400">{status?.active_runs || 0}</span>
+              {(status?.active_runs || 0) > 0 && (
+                <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]">
+                  {status?.active_runs}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
-        <div className="space-y-2 pt-3 border-t border-zinc-200/80 dark:border-zinc-800/80">
-          <div className="px-2 text-[11px] text-zinc-500 dark:text-zinc-400 space-y-1">
-            <div className="flex items-center gap-1.5 font-mono truncate">
-              <Cpu className="w-3 h-3 shrink-0" />
-              <span className="truncate">{status?.foreground_model || "loading"}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>{status?.restate_enabled ? "Restate durable" : "Local mode"}</span>
-              <span>{status?.version || "v0.3.0"}</span>
-            </div>
+        <div className="space-y-2 pt-3 border-t border-[var(--cr-border)]">
+          <div className="px-2 text-[11px] text-[var(--cr-muted)] space-y-1">
+            {status?.foreground_model && (
+              <div className="flex items-center gap-1.5 font-mono truncate">
+                <Cpu className="w-3 h-3 shrink-0" />
+                <span className="truncate">{status.foreground_model}</span>
+              </div>
+            )}
+            {status?.version && (
+              <div className="flex items-center justify-between font-mono text-[10px]">
+                <span>{status.restate_enabled ? "Durable" : "Local"}</span>
+                <span>{status.version}</span>
+              </div>
+            )}
           </div>
           <div className="flex items-center justify-between px-2">
-            <span className="text-[10px] font-mono text-zinc-400">Cmd+K palette</span>
+            <span className="text-[10px] font-mono text-[var(--cr-muted)]">Cmd+K</span>
             <button
               onClick={() => setDark((d) => !d)}
-              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+              className="cr-press p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
               aria-label="Toggle theme"
             >
               {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1086,60 +1112,94 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-h-screen md:min-h-0 md:h-screen overflow-hidden">
-        <header className="h-13 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111319]/90  px-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h2 className="text-sm font-semibold capitalize">{view}</h2>
-            {view === "stream" && (
-              <select
-                value={mountedProject}
-                onChange={(e) => setMountedProject(e.target.value)}
-                className="text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-700 bg-[#f7f7f5] dark:bg-zinc-900 px-2 py-1 text-zinc-700 dark:text-zinc-200"
-              >
-                <option value="">global stream</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    /in {p.id}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+      <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden">
+        <header className="cr-safe-top shrink-0 border-b border-[var(--cr-border)] bg-[var(--cr-surface)] px-3 sm:px-4">
+          <div className="h-12 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
+              <h2 className="text-sm font-semibold capitalize">{view}</h2>
+              {view === "stream" && (
+                <select
+                  value={mountedProject}
+                  onChange={(e) => setMountedProject(e.target.value)}
+                  className="text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2 py-1 text-[var(--cr-text)] max-w-36 sm:max-w-48 truncate"
+                >
+                  <option value="">global</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      /in {p.id}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
 
-          <div className="flex items-center gap-2">
-            {distinctModels.length > 0 && (
-              <select
-                value={status?.foreground_model || ""}
-                onChange={(e) => void handleSelectModel(e.target.value)}
-                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-56 truncate"
-                title={status?.status_line}
+            <div className="flex items-center gap-1 sm:gap-2">
+              {distinctModels.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCmdOpen(true);
+                      setTimeout(() => cmdInputRef.current?.focus(), 20);
+                    }}
+                    className="sm:hidden cr-press min-h-[36px] inline-flex items-center gap-1 text-[11px] font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1 text-[var(--cr-text)] max-w-36 truncate"
+                  >
+                    <Cpu className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                    <span className="truncate">{(status?.foreground_model || "").split("/").pop()}</span>
+                  </button>
+                  <select
+                    value={status?.foreground_model || ""}
+                    onChange={(e) => {
+                      void handleSelectModel(e.target.value);
+                      showToast(`Voice: ${e.target.value.split("/").pop()}`);
+                    }}
+                    className="hidden sm:block text-xs font-mono border border-[var(--cr-border)] bg-[var(--cr-bg)] px-2.5 py-1 text-[var(--cr-text)] max-w-56 truncate"
+                    title={status?.status_line}
+                  >
+                    {distinctModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+              <button
+                onClick={() => setPolicyDrawerOpen(true)}
+                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                aria-label="Policy and settings"
               >
-                {distinctModels.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              onClick={() => setCompareOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              <Scale className="w-3.5 h-3.5" /> Compare
-            </button>
-            <button
-              onClick={() => void refreshAll()}
-              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-              title="Refresh"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setDark((d) => !d)}
-              className="md:hidden p-1.5 rounded-md text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-            >
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setDrawerRunsOpen(true)}
+                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                aria-label="Quotas and workers"
+              >
+                <Activity className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setCompareOpen(true)}
+                className="hidden sm:inline-flex cr-press items-center gap-1 text-xs font-medium px-2.5 py-1 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] cursor-pointer"
+              >
+                <Scale className="w-3.5 h-3.5" /> Compare
+              </button>
+              <button
+                onClick={() => void refreshAll()}
+                className="hidden sm:inline-flex cr-press p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
+                title="Refresh"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setDark((d) => !d)}
+                className="md:hidden cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                aria-label="Toggle theme"
+              >
+                {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1151,39 +1211,40 @@ export default function App() {
           onCancel={handleCancelRun}
         />
 
-        <main className="flex-1 overflow-y-auto pb-24 md:pb-6">
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
           {/* VIEW 1: INBOX */}
           {view === "inbox" && (
-            <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+            <div className="cr-view-enter max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h1 className="text-lg font-semibold tracking-tight">Unblock Queue</h1>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Verified build cards, sparks, and human gates. Use j/k to triage.
+                  <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
+                  <p className="text-xs text-[var(--cr-muted)]">
+                    Verified builds, sparks, and human gates.
                   </p>
                 </div>
                 <button
                   onClick={() => setSparkModalOpen(true)}
-                  className="md:hidden inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium px-3 py-1.5"
+                  className="md:hidden cr-press min-h-[40px] inline-flex items-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold px-3.5 py-2"
                 >
                   <Plus className="w-3.5 h-3.5" /> Spark
                 </button>
               </div>
 
               {inbox.length === 0 ? (
-                <div className="rounded-xs border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center">
-                  <CheckCircle2 className="w-8 h-8 mx-auto mb-3 text-emerald-500/80" />
+                <div className="border border-dashed border-[var(--cr-border)] p-12 text-center">
+                  <CheckCircle2 className="w-8 h-8 mx-auto mb-3 text-[#0891b2] dark:text-[#22d3ee]" />
                   <p className="text-sm font-medium">Inbox zero</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                    No blocked decisions. Press n for a new Spark or 2 for Stream.
+                  <p className="text-xs text-[var(--cr-muted)] mt-1">
+                    No waiting decisions. Capture a Spark or open Stream.
                   </p>
                 </div>
               ) : (
                 inbox.map((item, idx) => (
                   <article
                     key={item.id}
+                    style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
                     onClick={() => setInboxCursor(idx)}
-                    className={`rounded-xs border bg-white dark:bg-[#111319] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5 transition ${
+                    className={`cr-card-enter border bg-[var(--cr-surface)] p-4 sm:p-5 space-y-3.5 transition ${
                       idx === inboxCursor
                         ? "border-[#0891b2] dark:border-[#22d3ee]/60 ring-1 ring-cyan-500/20"
                         : "border-zinc-200/80 dark:border-zinc-800/90"
@@ -1444,9 +1505,12 @@ export default function App() {
                 )}
 
                 {messages.map((m, idx) => {
-                  const rlmCalls = countRLMCalls(m.tool_traces);
+                  const metaOpen = Boolean(expandedMeta[m.id]);
+                  const hasMetaDetails = Boolean(
+                    m.input_tokens || m.output_tokens || m.ttft_ms || (m.cost_usd !== undefined && m.cost_usd > 0)
+                  );
                   return (
-                    <div key={m.id} className="flex flex-col items-stretch">
+                    <div key={m.id} className="cr-card-enter flex flex-col items-stretch">
                       <div
                         className={`px-4 py-3 text-sm leading-relaxed border-l-2 ${
                           m.role === "user"
@@ -1455,8 +1519,8 @@ export default function App() {
                         }`}
                       >
                         {m.fork && (
-                          <div className="text-[10px] font-mono uppercase tracking-wider opacity-70 mb-1">
-                            ? disposable side-fork
+                          <div className="text-[10px] font-mono text-[#d97706] dark:text-[#f59e0b] mb-1">
+                            ? side-fork
                           </div>
                         )}
                         {m.attachments && m.attachments.length > 0 && (
@@ -1466,25 +1530,25 @@ export default function App() {
                               return (
                                 <div
                                   key={art.id}
-                                  className="rounded-xs border border-zinc-200/40 dark:border-zinc-700/60 bg-black/5 dark:bg-white/5 p-2 flex items-center gap-2 text-xs"
+                                  className="border border-[var(--cr-border)] bg-[var(--cr-bg)] p-2 flex items-center gap-2 text-xs"
                                 >
                                   {isImg ? (
                                     <img
                                       src={artifactDownloadUrl(art.download_url || art.id, true)}
                                       alt={art.filename}
-                                      className="w-10 h-10 object-cover rounded-lg border border-zinc-300/40"
+                                      className="w-10 h-10 object-cover border border-[var(--cr-border)]"
                                     />
                                   ) : (
                                     <FileText className="w-4 h-4 shrink-0 opacity-75" />
                                   )}
                                   <div className="min-w-0">
                                     <div className="font-mono text-[11px] truncate max-w-44">{art.filename}</div>
-                                    <div className="font-mono text-[10px] opacity-70">{formatFileSize(art.size_bytes)}</div>
+                                    <div className="font-mono text-[10px] text-[var(--cr-muted)]">{formatFileSize(art.size_bytes)}</div>
                                   </div>
                                   <a
                                     href={artifactDownloadUrl(art.download_url || art.id)}
                                     download={art.filename}
-                                    className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+                                    className="cr-press p-2 hover:bg-[var(--cr-elevated)]"
                                     title="Download file"
                                   >
                                     <Download className="w-3.5 h-3.5" />
@@ -1494,19 +1558,22 @@ export default function App() {
                             })}
                           </div>
                         )}
-                        <div className="whitespace-pre-wrap">{m.text}</div>
+                        <div className="whitespace-pre-wrap">
+                          {m.text}
+                          {m.streaming && <span className="cr-cursor" />}
+                        </div>
                         {m.role === "assistant" &&
                           (() => {
                             const refs = extractArtifactRefs(m.text);
                             if (refs.length === 0) return null;
                             return (
-                              <div className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800 flex flex-wrap gap-2">
+                              <div className="mt-2.5 pt-2 border-t border-[var(--cr-border)] flex flex-wrap gap-2">
                                 {refs.map((refId) => (
                                   <a
                                     key={refId}
                                     href={artifactDownloadUrl(refId)}
                                     download
-                                    className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-[#0891b2] dark:border-[#22d3ee]/30 bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee] hover:bg-cyan-500/20 transition"
+                                    className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                     <span>Download {refId.replace("artifact://", "").slice(0, 12)}</span>
@@ -1515,78 +1582,63 @@ export default function App() {
                               </div>
                             );
                           })()}
-                        {m.tool_traces && m.tool_traces.length > 0 && (
-                          <details className="mt-2.5 pt-2 border-t border-zinc-200/60 dark:border-zinc-800">
-                            <summary className="text-[11px] font-mono text-zinc-500 cursor-pointer select-none flex items-center gap-2">
-                              <span>
-                                {m.tool_traces.length} Code Mode call{m.tool_traces.length > 1 ? "s" : ""}
-                              </span>
-                              {rlmCalls > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee] text-[10px]">
-                                  RLM x{rlmCalls}
-                                </span>
-                              )}
-                            </summary>
-                            <div className="mt-2 space-y-2">
-                              {m.tool_traces.map((tr, idx) => {
-                                const srcCode = extractTraceCode(tr);
-                                return (
-                                  <div
-                                    key={idx}
-                                    className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 p-2.5 text-[11px] font-mono space-y-1.5"
-                                  >
-                                    <div className="font-semibold text-zinc-800 dark:text-zinc-200">{tr.name}</div>
-                                    {srcCode && (
-                                      <pre className="text-[10px] text-[#0891b2] dark:text-[#22d3ee] whitespace-pre-wrap overflow-x-auto max-h-36">
-                                        {srcCode}
-                                      </pre>
-                                    )}
-                                    <pre className="text-[10px] text-zinc-500 dark:text-zinc-400 whitespace-pre-wrap overflow-x-auto max-h-28">
-                                      {tr.output.slice(0, 600)}
-                                    </pre>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </details>
+                        {m.role === "assistant" && (
+                          <LiveActionRail
+                            traces={m.tool_traces || []}
+                            streaming={m.streaming}
+                            startedAt={m.started_at}
+                            tokensPerSec={m.tokens_per_sec}
+                            durationMs={m.duration_ms}
+                          />
                         )}
                       </div>
-                      {m.role === "assistant" && (
-                        <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-zinc-400">
+                      {m.role === "assistant" && !m.streaming && (
+                        <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-[var(--cr-muted)]">
                           {(m.work_role || m.model) && (
-                            <span className="text-zinc-500 dark:text-zinc-400">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                hasMetaDetails && setExpandedMeta((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                              }
+                              className={`text-left ${hasMetaDetails ? "hover:text-[var(--cr-text)] cursor-pointer" : ""}`}
+                              title={hasMetaDetails ? "Tap to inspect token and latency details" : undefined}
+                            >
                               {formatRouteBadge(m.work_role || "chat", m.model, m.route_reason)}
-                            </span>
+                            </button>
                           )}
                           {m.quota_warning && (
-                            <span className="text-amber-600 dark:text-amber-400">{m.quota_warning}</span>
+                            <span className="text-[#d97706] dark:text-[#f59e0b]">{m.quota_warning}</span>
                           )}
                           {m.tokens_per_sec !== undefined && m.tokens_per_sec > 0 && (
-                            <span className="text-emerald-600 dark:text-emerald-400">
+                            <span className="text-[#0891b2] dark:text-[#22d3ee]">
                               {m.tokens_per_sec.toFixed(1)} tok/s
                             </span>
                           )}
-                          {m.ttft_ms !== undefined && m.ttft_ms > 0 && (
-                            <span>{(m.ttft_ms / 1000).toFixed(2)}s TTFT</span>
-                          )}
-                          {(m.input_tokens || m.output_tokens) && (
-                            <span>
-                              {(m.input_tokens || 0) + (m.output_tokens || 0)} tok
-                              {m.cached_tokens ? ` (${m.cached_tokens} cached)` : ""}
+                          {metaOpen && (
+                            <span className="inline-flex items-center gap-2 text-[var(--cr-muted)]">
+                              {m.ttft_ms !== undefined && m.ttft_ms > 0 && (
+                                <span>{(m.ttft_ms / 1000).toFixed(2)}s TTFT</span>
+                              )}
+                              {(m.input_tokens || m.output_tokens) ? (
+                                <span>
+                                  {(m.input_tokens || 0) + (m.output_tokens || 0)} tok
+                                  {m.cached_tokens ? ` (${m.cached_tokens} cached)` : ""}
+                                </span>
+                              ) : null}
+                              {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
                             </span>
                           )}
-                          {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
                           {!sending && idx === messages.length - 1 && (
-                            <span className="ml-auto inline-flex items-center gap-2">
+                            <span className="ml-auto inline-flex items-center gap-3">
                               <button
                                 onClick={() => void handleUndoLastTurn(false)}
-                                className="text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                                className="cr-press py-1 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
                               >
                                 Undo
                               </button>
                               <button
                                 onClick={() => void handleUndoLastTurn(true)}
-                                className="text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
+                                className="cr-press py-1 text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                               >
                                 Retry
                               </button>
@@ -1597,11 +1649,10 @@ export default function App() {
                     </div>
                   );
                 })}
-                {sending && <div className="text-xs font-mono text-zinc-400 animate-pulse px-2">Running turn</div>}
                 <div ref={streamEndRef} />
               </div>
 
-              <div className="sticky bottom-20 md:bottom-4 space-y-2">
+              <div className="sticky bottom-2 md:bottom-4 space-y-2">
                 {(pendingAttachments.length > 0 || uploadingFiles) && (
                   <div className="flex flex-wrap items-center gap-2 px-1">
                     {uploadingFiles && (
@@ -1642,7 +1693,7 @@ export default function App() {
                 )}
                 <form
                   onSubmit={handleSendChat}
-                  className="bg-white dark:bg-[#111319] border border-zinc-200/90 dark:border-zinc-800 rounded-xs p-2 shadow-sm flex items-center gap-2"
+                  className="bg-[var(--cr-surface)] border border-[var(--cr-border)] p-1.5 flex items-center gap-1.5"
                 >
                   <input
                     ref={fileInputRef}
@@ -1660,7 +1711,7 @@ export default function App() {
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     title="Attach files (or drag and drop / Cmd+V paste)"
-                    className="p-1.5 rounded-xs text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                    className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] cursor-pointer"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
@@ -1668,10 +1719,10 @@ export default function App() {
                     type="button"
                     onClick={() => setForkMode((f) => !f)}
                     title="Toggle 1-turn disposable side-fork (?)"
-                    className={`px-2.5 py-1.5 rounded-xs text-xs font-mono font-semibold transition cursor-pointer ${
+                    className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${
                       forkMode
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                        : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b] border border-amber-500/35"
+                        : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                     }`}
                   >
                     ?
@@ -1683,20 +1734,34 @@ export default function App() {
                     onPaste={handleComposerPaste}
                     placeholder={
                       forkMode
-                        ? "Ask a disposable side question (does not pollute thread)"
+                        ? "Disposable side-fork question"
                         : mountedProject
-                        ? `Message /in ${mountedProject} (drop or paste files)`
-                        : "Ask Pantheon across cluster MCPs or drop/paste files"
+                        ? `Message /in ${mountedProject}`
+                        : "Message Pantheon"
                     }
-                    className="flex-1 bg-transparent text-sm px-1 py-1.5 focus:outline-none"
+                    className="flex-1 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none"
                   />
-                  <button
-                    type="submit"
-                    disabled={sending || (!composer.trim() && pendingAttachments.length === 0)}
-                    className="p-2 rounded-xs bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
-                  >
-                    <ArrowUp className="w-4 h-4" />
-                  </button>
+                  {sending ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        streamAbortRef.current?.abort();
+                        showToast("Stopped stream");
+                      }}
+                      title="Stop streaming"
+                      className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center border border-red-500/40 bg-red-500/10 text-[#dc2626] dark:text-[#ef4444] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!composer.trim() && pendingAttachments.length === 0}
+                      className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer disabled:opacity-35 cursor-pointer"
+                    >
+                      <ArrowUp className="w-4 h-4" />
+                    </button>
+                  )}
                 </form>
               </div>
             </div>
@@ -1768,33 +1833,54 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Bottom Tab Bar with iPhone safe area */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111319]/95  flex justify-around pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              onClick={() => setView(item.id)}
-              className={`flex flex-col items-center gap-0.5 px-4 py-1 text-[11px] font-medium ${
-                view === item.id ? "text-zinc-950 dark:text-white" : "text-zinc-500 dark:text-zinc-400"
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
+        {/* Mobile Bottom Tab Bar with iPhone safe area & 44px Apple HIG tap targets */}
+        <nav className="md:hidden shrink-0 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] flex justify-around cr-safe-bottom z-20">
+          {navItems.map((item) => {
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setView(item.id)}
+                className={`cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+                  active ? "text-[#0891b2] dark:text-[#22d3ee]" : "text-[var(--cr-muted)]"
+                }`}
+              >
+                {active && <span className="absolute top-0 inset-x-6 h-[2px] bg-[#0891b2] dark:bg-[#22d3ee]" />}
+                <span className="relative">
+                  {item.icon}
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span className="absolute -top-1.5 -right-3 text-[9px] font-mono px-1 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </nav>
+
+        {/* Smooth Toast Notification */}
+        {toast && (
+          <div className="cr-toast fixed bottom-20 md:bottom-6 left-1/2 z-50 border border-[var(--cr-border-accent)] bg-[var(--cr-surface)] px-3.5 py-2 text-xs font-mono text-[#0891b2] dark:text-[#22d3ee] shadow-lg">
+            {toast}
+          </div>
+        )}
       </div>
 
-      {/* Command Palette (Cmd/Ctrl+K) */}
+      {/* Command & Model Picker (Bottom Sheet on mobile, centered palette on desktop) */}
       {cmdOpen && (
         <div
           onClick={() => setCmdOpen(false)}
-          className="fixed inset-0 z-50 bg-black/50  flex items-start justify-center pt-[14vh] p-4"
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-start justify-center md:pt-[14vh] md:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl overflow-hidden"
+            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-h-none md:max-w-lg border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl overflow-hidden flex flex-col"
           >
+            <div className="md:hidden flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="flex items-center gap-2.5 px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <Search className="w-4 h-4 text-zinc-400" />
               <input
@@ -1826,10 +1912,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Explicit A/B Model Compare Modal */}
+      {/* Explicit A/B Model Compare Modal (Bottom Sheet on mobile) */}
       {compareOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50  flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl max-h-[88vh] rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl flex flex-col overflow-hidden">
+        <div
+          onClick={() => setCompareOpen(false)}
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-w-4xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="md:hidden flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
                 <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Explicit A/B Model Compare
@@ -1936,10 +2031,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Brain Inspector Drawer */}
+      {/* Brain Inspector Drawer (Bottom Sheet on mobile) */}
       {brainDrawerOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
-          <div className="w-full max-w-lg bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div
+          onClick={() => setBrainDrawerOpen(false)}
+          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-lg md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
+          >
+            <div className="md:hidden flex justify-center -mt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
                 <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Brain Inspector
@@ -2017,10 +2121,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Spark Modal */}
+      {/* Spark Modal (Bottom Sheet on mobile) */}
       {sparkModalOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40  flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] p-5 shadow-xl space-y-4">
+        <div
+          onClick={() => setSparkModalOpen(false)}
+          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-center justify-center md:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full md:max-w-md border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] p-5 shadow-xl space-y-4"
+          >
+            <div className="md:hidden flex justify-center -mt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Capture Spark
@@ -2073,10 +2186,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Project Inspector Drawer */}
+      {/* Project Inspector Drawer (Bottom Sheet on mobile) */}
       {selectedProject && (
-        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
-          <div className="w-full max-w-lg bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div
+          onClick={() => setSelectedProject(null)}
+          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-lg md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
+          >
+            <div className="md:hidden flex justify-center -mt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold">{selectedProject.project.name}</h3>
@@ -2222,10 +2344,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Quotas, Workers & Subscription CLIs Drawer */}
+      {/* Quotas, Workers & Subscription CLIs Drawer (Bottom Sheet on mobile) */}
       {drawerRunsOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
-          <div className="w-full max-w-md bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div
+          onClick={() => setDrawerRunsOpen(false)}
+          className="cr-backdrop fixed inset-0 z-40 bg-black/55 flex items-end md:items-stretch md:justify-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-md md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] p-5 overflow-y-auto space-y-5"
+          >
+            <div className="md:hidden flex justify-center -mt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Quotas, Workers and CLIs</h3>
               <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
@@ -2524,10 +2655,19 @@ export default function App() {
         />
       )}
 
-      {/* Upgraded Artifact Inspector Modal (Files + Git Diff + Sensors + Download) */}
+      {/* Upgraded Artifact Inspector Modal (Bottom Sheet on mobile) */}
       {artifactModal && (
-        <div className="fixed inset-0 z-50 bg-black/50  flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl max-h-[85vh] rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl flex flex-col overflow-hidden">
+        <div
+          onClick={() => setArtifactModal(null)}
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-w-4xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="md:hidden flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
             <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold flex items-center gap-2">

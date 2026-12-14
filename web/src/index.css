@@ -34,32 +34,71 @@
 }
 
 @layer base {
+  html,
+  body {
+    height: 100%;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
   html {
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     background-color: var(--cr-bg);
     color: var(--cr-text);
   }
-  code, pre, .font-mono {
-    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
     font-variant-numeric: tabular-nums;
+  }
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
   }
 }
 
-/* Restrained 45-degree architectural chamfer for primary action buttons only */
+/* Restrained 45-degree architectural chamfer for primary CTAs only */
 .cr-chamfer {
   clip-path: polygon(0 5px, 5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%);
 }
 
-/* iOS PWA safe-area helpers and crisp mobile bottom-sheet motion */
+/* Native iOS safe-area helpers */
+.cr-safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
 .cr-safe-bottom {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Tactile press feedback */
+.cr-press {
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease, background-color 140ms ease;
+}
+.cr-press:active {
+  transform: scale(0.98);
+}
+
+/* Motivated fluid animations */
+@keyframes cr-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @keyframes cr-sheet-up {
   from {
-    transform: translateY(16px);
-    opacity: 0.92;
+    transform: translateY(20px);
+    opacity: 0.9;
   }
   to {
     transform: translateY(0);
@@ -67,13 +106,114 @@
   }
 }
 
+@keyframes cr-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cr-sweep {
+  0% {
+    background-position: 0% 0%;
+  }
+  100% {
+    background-position: 0% 200%;
+  }
+}
+
+@keyframes cr-caret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0.15;
+  }
+}
+
+@keyframes cr-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.cr-backdrop {
+  animation: cr-backdrop-in 160ms ease-out;
+}
+
 .cr-sheet {
-  animation: cr-sheet-up 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: cr-sheet-up 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cr-view-enter {
+  animation: cr-view-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cr-card-enter {
+  animation: cr-view-in 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.cr-action-sweep {
+  position: relative;
+}
+.cr-action-sweep::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    var(--cr-accent) 45%,
+    rgba(34, 211, 238, 0.2) 100%
+  );
+  background-size: 100% 200%;
+  animation: cr-sweep 1.2s linear infinite;
+}
+
+.cr-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  vertical-align: -0.15em;
+  margin-left: 2px;
+  background-color: var(--cr-accent);
+  animation: cr-caret 0.85s ease-in-out infinite;
+}
+
+.cr-toast {
+  animation: cr-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cr-backdrop,
+  .cr-sheet,
+  .cr-view-enter,
+  .cr-card-enter,
+  .cr-action-sweep::before,
+  .cr-cursor,
+  .cr-toast {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-thumb {
   background: rgba(139, 146, 161, 0.25);

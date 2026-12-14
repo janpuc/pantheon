@@ -1,0 +1,191 @@
+import React, { useEffect, useState } from "react";
+import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers, RefreshCw } from "lucide-react";
+import { ToolTrace } from "./api";
+
+// humanizeAction translates raw Pantheon Code Mode / MCP tool traces into clear human-readable labels.
+export function humanizeAction(tr: ToolTrace, code: string): string {
+  const name = (tr.name || "").toLowerCase();
+  const c = code || "";
+  if (name === "discover_apis" || name.endsWith("__discover_apis")) {
+    try {
+      const parsed = typeof tr.arguments === "string" ? JSON.parse(tr.arguments) : tr.arguments;
+      const q = parsed?.query ? String(parsed.query).trim() : "";
+      return q ? `Discovering tools for "${q}"` : "Discovering available tools";
+    } catch {
+      return "Discovering available tools";
+    }
+  }
+  if (c.includes("pantheon.webSearch") || c.includes("web.search")) return "Searching the web";
+  if (c.includes("pantheon.webFetch") || c.includes("web.fetch")) {
+    const m = c.match(/https?:\/\/([^/"'\s)]+)/);
+    return m ? `Fetching ${m[1]}` : "Fetching web page";
+  }
+  if (c.includes("pantheon.readArtifact")) return "Reading attached file";
+  if (c.includes("pantheon.saveArtifact")) return "Saving output artifact";
+  if (c.includes("pantheon.readSkill")) {
+    const m = c.match(/readSkill\(["']([^"']+)["']\)/);
+    return m ? `Loading skill ${m[1]}` : "Loading workspace skill";
+  }
+  if (c.includes("pantheon.recallAcrossProjects")) return "Recalling across projects";
+  if (c.includes("pantheon.readProjectResume")) return "Reading project resume";
+  if (c.includes("pantheon.proposeClaim")) return "Retaining durable claim";
+  if (c.includes("pantheon.emitCard")) return "Creating Inbox decision card";
+  if (c.includes("mcp.flux") || c.includes(`"flux"`)) return "Querying Flux status";
+  if (c.includes("mcp.kubectl") || c.includes(`"kubectl"`)) return "Inspecting Kubernetes state";
+  if (c.includes("mcp.prometheus") || c.includes(`"prometheus"`)) return "Querying Prometheus metrics";
+  if (c.includes("mcp.victoria") || c.includes(`"victoria-logs"`)) return "Searching cluster logs";
+  if (c.includes("llm.map")) return "Fanning out parallel RLM calls";
+  if (c.includes("llm.query")) return "Running RLM sub-query";
+  if (name === "execute_code" || name.endsWith("__execute_code")) return "Running Code Mode script";
+  return tr.name || "Running action";
+}
+
+function extractCodeFromTrace(tr: ToolTrace): string {
+  try {
+    const raw = typeof tr.arguments === "string" ? JSON.parse(tr.arguments) : tr.arguments;
+    if (raw && typeof raw === "object" && "code" in raw && typeof raw.code === "string") {
+      return raw.code;
+    }
+  } catch {
+    // ignore malformed args
+  }
+  return "";
+}
+
+interface LiveActionRailProps {
+  traces: ToolTrace[];
+  streaming?: boolean;
+  startedAt?: number;
+  tokensPerSec?: number;
+  durationMs?: number;
+}
+
+// LiveActionRail renders a vivid, fluid left-border Action Rail while an agent is acting,
+// then collapses cleanly to a crisp 1-line expandable summary pill once finished.
+export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, durationMs }: LiveActionRailProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [openStep, setOpenStep] = useState<Record<number, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!streaming) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 200);
+    return () => window.clearInterval(id);
+  }, [streaming]);
+
+  const hasTraces = traces && traces.length > 0;
+  if (!streaming && !hasTraces) return null;
+
+  const elapsedSec = streaming && startedAt
+    ? Math.max(0.1, (nowMs - startedAt) / 1000)
+    : durationMs
+    ? durationMs / 1000
+    : 0;
+
+  // Completed turn: collapse cleanly to a crisp 1-line summary pill unless expanded.
+  if (!streaming && hasTraces && !expanded) {
+    const summaryParts = [`${traces.length} action${traces.length === 1 ? "" : "s"}`];
+    if (elapsedSec > 0) summaryParts.push(`${elapsedSec.toFixed(1)}s`);
+    if (tokensPerSec && tokensPerSec > 0) summaryParts.push(`${tokensPerSec.toFixed(1)} tok/s`);
+    return (
+      <div className="mt-2.5 pt-2 border-t border-[var(--cr-border)]">
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="cr-press inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] py-1 cursor-pointer"
+        >
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+          <span>{summaryParts.join(" · ")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2.5 pt-2.5 border-t border-[var(--cr-border)] space-y-2">
+      <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+        <button
+          type="button"
+          onClick={() => !streaming && setExpanded(false)}
+          className="inline-flex items-center gap-1.5 text-[#0891b2] dark:text-[#22d3ee] cursor-pointer"
+        >
+          {streaming ? (
+            <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>
+            {streaming
+              ? hasTraces
+                ? humanizeAction(traces[traces.length - 1], extractCodeFromTrace(traces[traces.length - 1]))
+                : "Thinking"
+              : `${traces.length} action${traces.length === 1 ? "" : "s"}`}
+          </span>
+        </button>
+        <div className="flex items-center gap-2 text-[10px] text-[var(--cr-muted)] tabular-nums">
+          {tokensPerSec && tokensPerSec > 0 ? (
+            <span className="text-[#0891b2] dark:text-[#22d3ee]">{tokensPerSec.toFixed(1)} tok/s</span>
+          ) : null}
+          {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
+        </div>
+      </div>
+
+      {hasTraces && (
+        <ol className="space-y-1.5 pl-2 border-l border-[var(--cr-border)]">
+          {traces.map((tr, i) => {
+            const code = extractCodeFromTrace(tr);
+            const label = humanizeAction(tr, code);
+            const isActive = Boolean(streaming && i === traces.length - 1 && !tr.output);
+            const stepOpen = Boolean(openStep[i]);
+            const isWeb = code.includes("webFetch") || code.includes("webSearch") || code.includes("web.");
+            const isRLM = code.includes("llm.map") || code.includes("llm.query");
+            return (
+              <li
+                key={i}
+                className={`pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--cr-accent-dim)]/50" : ""}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setOpenStep((prev) => ({ ...prev, [i]: !prev[i] }))}
+                  className="w-full flex items-center justify-between gap-2 text-left text-[11px] font-mono cursor-pointer py-0.5"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    {isActive ? (
+                      <RefreshCw className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] animate-spin shrink-0" />
+                    ) : isWeb ? (
+                      <Globe className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                    ) : isRLM ? (
+                      <Layers className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                    ) : tr.output ? (
+                      <CheckCircle2 className="w-3 h-3 text-[#0891b2] dark:text-[#22d3ee] shrink-0" />
+                    ) : (
+                      <Code2 className="w-3 h-3 text-[var(--cr-muted)] shrink-0" />
+                    )}
+                    <span className="truncate text-[var(--cr-text)]">{label}</span>
+                  </span>
+                  <span className="text-[10px] text-[var(--cr-muted)] shrink-0">
+                    {tr.duration_ms ? `${(tr.duration_ms / 1000).toFixed(1)}s` : stepOpen ? "hide" : "inspect"}
+                  </span>
+                </button>
+                {stepOpen && (
+                  <div className="mt-1.5 space-y-1.5">
+                    {code && (
+                      <pre className="text-[10px] font-mono text-[#0891b2] dark:text-[#22d3ee] bg-[var(--cr-bg)] border border-[var(--cr-border)] p-2 whitespace-pre-wrap overflow-x-auto max-h-40">
+                        {code}
+                      </pre>
+                    )}
+                    {tr.output && (
+                      <pre className="text-[10px] font-mono text-[var(--cr-muted)] bg-[var(--cr-bg)] border border-[var(--cr-border)] p-2 whitespace-pre-wrap overflow-x-auto max-h-36">
+                        {tr.output.slice(0, 900)}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}

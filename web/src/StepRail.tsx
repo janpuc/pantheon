@@ -148,12 +148,12 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
   }
 
   return (
-    <div onClick={onClose} className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-stretch sm:justify-end">
+    <div onClick={onClose} className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-stretch md:justify-end">
       <div
         onClick={(e) => e.stopPropagation()}
-        className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] sm:max-h-none sm:max-w-xl sm:h-full bg-[var(--cr-surface)] border-t sm:border-t-0 sm:border-l border-[var(--cr-border)] flex flex-col overflow-hidden"
+        className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] md:max-h-none md:max-w-xl md:h-full bg-[var(--cr-surface)] border-t md:border-t-0 md:border-l border-[var(--cr-border)] flex flex-col overflow-hidden"
       >
-        <div className="sm:hidden flex justify-center pt-2 pb-1">
+        <div className="md:hidden flex justify-center pt-2 pb-1">
           <div className="w-10 h-1 bg-[var(--cr-border)]" />
         </div>
         <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between gap-3">

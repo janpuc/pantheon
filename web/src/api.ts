@@ -328,6 +328,7 @@ export interface ToolTrace {
   name: string;
   arguments?: unknown;
   output: string;
+  duration_ms?: number;
   is_error?: boolean;
 }
 
