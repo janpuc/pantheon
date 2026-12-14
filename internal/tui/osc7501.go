@@ -294,6 +294,33 @@ func (r *StatusReporter) Reset() {
 	}
 }
 
+// FormatOSC52Copy encodes text as a standard OSC 52 clipboard write sequence (\x1b]52;c;<base64>\x1b\\)
+// so copying works natively over SSH and remote terminals like Rex, Ghostty, and iTerm2.
+func FormatOSC52Copy(text string) string {
+	return "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"
+}
+
+// CopyClipboard emits an OSC 52 clipboard sequence directly to the terminal writer.
+func (r *StatusReporter) CopyClipboard(text string) bool {
+	if text == "" {
+		return false
+	}
+	seq := FormatOSC52Copy(text)
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.w != nil {
+			_, err := io.WriteString(r.w, seq)
+			return err == nil
+		}
+	}
+	if stdoutIsTTY() {
+		_, err := io.WriteString(os.Stdout, seq)
+		return err == nil
+	}
+	return false
+}
+
 // FirstLine returns the concise first non-empty line of text for OSC 7501 msg payloads.
 func FirstLine(text string) string {
 	for _, line := range strings.Split(text, "\n") {

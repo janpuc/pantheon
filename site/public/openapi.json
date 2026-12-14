@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.9.3"
+    "version": "v1.10.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2123,6 +2123,70 @@
           }
         },
         "summary": "List recent Stream events",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/stream/promote": {
+      "post": {
+        "operationId": "stream.promote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "answer": {
+                    "description": "Single turn answer (optional if turns array is supplied)",
+                    "type": "string"
+                  },
+                  "model": {
+                    "description": "Optional model ID",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Optional mounted project ID",
+                    "type": "string"
+                  },
+                  "question": {
+                    "description": "Single turn question (optional if turns array is supplied)",
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "Optional work role",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "Session ID (default 'default')",
+                    "type": "string"
+                  },
+                  "turns": {
+                    "description": "Ordered list of {question, answer, model, role} Side-Peek turns to append",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Promote an ephemeral Side-Peek exchange into the main Stream",
         "tags": [
           "stream"
         ]

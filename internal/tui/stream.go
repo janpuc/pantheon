@@ -70,6 +70,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
 	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
 	{Cmd: "/suggest", Hint: "[on|off] toggle inline ghost-text autocomplete"},
+	{Cmd: "/copy", Hint: "copy latest reply to clipboard (OSC 52)"},
 	{Cmd: "/undo", Hint: "undo last turn back into composer"},
 	{Cmd: "/retry", Hint: "undo and resend last turn"},
 	{Cmd: "/brain", Hint: "<query> hybrid recall from Brain"},
@@ -134,6 +135,8 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 	lineCursor := 0
 	sep := "\n\n"
 	sepLines := maxInt(0, strings.Count(sep, "\n")-1) // 1 blank line between blocks for "\n\n"
+	prevAsstModel := ""
+	prevAsstRole := ""
 
 	for idx, it := range items {
 		if idx > 0 {
@@ -168,17 +171,25 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 
 		case "assistant":
 			head := theme.AsstLabel.Render("pantheon")
-			if it.Model != "" || it.WorkRole != "" {
-				wRole := it.WorkRole
-				if wRole == "" {
-					wRole = "chat"
-				}
+			wRole := it.WorkRole
+			if wRole == "" {
+				wRole = "chat"
+			}
+			isNonDefaultRole := wRole != "chat"
+			isFailover := it.RouteReason != "" && !strings.HasPrefix(it.RouteReason, "pinned") && it.RouteReason != "explicit" && it.RouteReason != "project pinned"
+			modelChanged := prevAsstModel != "" && it.Model != "" && it.Model != prevAsstModel
+			roleChanged := prevAsstRole != "" && wRole != prevAsstRole
+			if (it.Model != "" || isNonDefaultRole) && (isNonDefaultRole || isFailover || modelChanged || roleChanged) {
 				badge := fmt.Sprintf("%s · %s", wRole, shortName(it.Model))
-				if it.RouteReason != "" {
+				if isFailover {
 					badge += fmt.Sprintf(" (%s)", it.RouteReason)
 				}
 				head += " " + theme.MetaText.Render(badge)
 			}
+			if it.Model != "" {
+				prevAsstModel = it.Model
+			}
+			prevAsstRole = wRole
 			if it.QuotaWarning != "" {
 				head += " " + theme.BadgeWarn.Render(it.QuotaWarning)
 			}
@@ -336,23 +347,12 @@ func extractTraceSnippet(tr engine.ToolTrace) string {
 func formatTurnMeta(it ChatItem) string {
 	var parts []string
 	if it.TokensPerSec > 0 {
-		parts = append(parts, fmt.Sprintf("%.1f tok/s", it.TokensPerSec))
-	}
-	if it.TTFTMs > 0 {
-		parts = append(parts, fmt.Sprintf("%.2fs TTFT", float64(it.TTFTMs)/1000.0))
+		parts = append(parts, fmt.Sprintf("%.0f tok/s", it.TokensPerSec))
 	}
 	if it.DurationMs > 0 {
-		parts = append(parts, fmt.Sprintf("%.2fs", float64(it.DurationMs)/1000.0))
+		parts = append(parts, fmt.Sprintf("%.1fs", float64(it.DurationMs)/1000.0))
 	}
-	tot := it.InputTokens + it.OutputTokens
-	if tot > 0 {
-		s := fmt.Sprintf("%d tok", tot)
-		if it.CachedTokens > 0 {
-			s += fmt.Sprintf(" (%d cached)", it.CachedTokens)
-		}
-		parts = append(parts, s)
-	}
-	if it.CostUSD > 0 {
+	if it.CostUSD >= 0.0001 {
 		parts = append(parts, fmt.Sprintf("$%.4f", it.CostUSD))
 	}
 	return strings.Join(parts, " · ")

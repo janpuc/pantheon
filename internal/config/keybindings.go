@@ -26,6 +26,7 @@ type KeyMap struct {
 	ScrollBottom string `json:"scroll_bottom"`
 	Undo         string `json:"undo"`
 	Retry        string `json:"retry"`
+	CopyReply    string `json:"copy_reply"`
 }
 
 // KeyBindings is a backward-compatible alias for KeyMap.
@@ -63,6 +64,7 @@ func DefaultKeyMap() KeyMap {
 		ScrollBottom: "end",
 		Undo:         "alt+z",
 		Retry:        "alt+r",
+		CopyReply:    "alt+y",
 	}
 }
 
@@ -131,6 +133,9 @@ func (k KeyMap) Merge() KeyMap {
 	if strings.TrimSpace(k.Retry) == "" {
 		k.Retry = def.Retry
 	}
+	if strings.TrimSpace(k.CopyReply) == "" {
+		k.CopyReply = def.CopyReply
+	}
 	return k
 }
 
@@ -144,6 +149,8 @@ func NormalizeKey(raw string) string {
 		return "alt+z"
 	case "®":
 		return "alt+r"
+	case "¥":
+		return "alt+y"
 	}
 	return s
 }
@@ -260,6 +267,8 @@ func (k *KeyMap) Set(action, key string) error {
 		k.Undo = val
 	case "retry":
 		k.Retry = val
+	case "copy_reply", "copy":
+		k.CopyReply = val
 	default:
 		return fmt.Errorf("unknown keybinding action %q (valid: %s)", action, strings.Join(ValidKeyActions(), ", "))
 	}
@@ -308,6 +317,8 @@ func (k KeyMap) Get(action string) (string, bool) {
 		return m.Undo, true
 	case "retry":
 		return m.Retry, true
+	case "copy_reply", "copy":
+		return m.CopyReply, true
 	default:
 		return "", false
 	}
@@ -328,7 +339,7 @@ func ValidKeyActions() []string {
 	return []string{
 		"palette", "help", "usage", "toggle_tools", "fork_mode",
 		"view_stream", "view_inbox", "view_projects", "next_tab", "prev_tab",
-		"scroll_top", "scroll_bottom", "undo", "retry",
+		"scroll_top", "scroll_bottom", "undo", "retry", "copy_reply",
 		"approve", "iterate", "park", "audit",
 		"cancel_run",
 	}
@@ -353,7 +364,7 @@ func (k KeyMap) AllActions() []KeyBindingSpec {
 		add("Global", "help", "Toggle Keyboard Shortcuts overlay", m.Shortcuts, def.Shortcuts),
 		add("Global", "usage", "Open live Quota & Usage overlay", m.Usage, def.Usage),
 		add("Global", "toggle_tools", "Expand or collapse Code Mode tool blocks", m.ToggleOut, def.ToggleOut),
-		add("Global", "fork_mode", "Toggle disposable ? side-fork mode", m.ForkMode, def.ForkMode),
+		add("Global", "fork_mode", "Open Ephemeral Side-Peek (?)", m.ForkMode, def.ForkMode),
 
 		add("Navigation", "view_stream", "Switch to Stream view", m.ViewStream, def.ViewStream),
 		add("Navigation", "view_inbox", "Switch to Inbox triage view", m.ViewInbox, def.ViewInbox),
@@ -365,6 +376,7 @@ func (k KeyMap) AllActions() []KeyBindingSpec {
 		add("Stream", "scroll_bottom", "Jump Stream to bottom", m.ScrollBottom, def.ScrollBottom),
 		add("Stream", "undo", "Undo last turn into composer", m.Undo, def.Undo),
 		add("Stream", "retry", "Undo and retry last turn", m.Retry, def.Retry),
+		add("Stream", "copy_reply", "Copy latest reply to clipboard (OSC 52)", m.CopyReply, def.CopyReply),
 
 		add("Inbox", "approve", "Approve selected Inbox card", m.Approve, def.Approve),
 		add("Inbox", "iterate", "Request iteration on Inbox card", m.Iterate, def.Iterate),

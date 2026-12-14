@@ -124,6 +124,16 @@ type undoDoneMsg struct {
 	err    error
 }
 
+type peekChunkMsg struct {
+	chunk SSEChunk
+	ch    <-chan SSEChunk
+}
+
+type peekActionMsg struct {
+	note string
+	err  error
+}
+
 // Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
 type Model struct {
 	client *Client
@@ -168,6 +178,8 @@ type Model struct {
 	inbox              InboxState
 	projects           ProjectsState
 	palette            PaletteState
+	peek               PeekState
+	slashIdx           int
 	keys               config.KeyMap
 	configPath         string
 	streamToolLines    []LineRange
@@ -543,7 +555,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case streamChunkMsg:
 		return m.handleStreamChunk(msg)
 
+	case peekChunkMsg:
+		return m.handlePeekChunk(msg)
+
+	case peekActionMsg:
+		if msg.err != nil {
+			m.notice = "error: " + msg.err.Error()
+		} else {
+			m.notice = msg.note
+		}
+		return m, nil
+
 	case tea.MouseMsg:
+		if m.peek.Open {
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
+			} else if msg.Button == tea.MouseButtonWheelDown {
+				m.peek.Scroll += 3
+			}
+			return m, nil
+		}
 		return m.handleMouseMsg(msg)
 
 	case tea.KeyMsg:
@@ -755,13 +786,29 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Global side-fork mode toggle (default Alt+F, remappable via [keybindings].fork_mode).
+	// Global Ephemeral Side-Peek '?' toggle (default Alt+F, remappable via [keybindings].fork_mode).
 	if config.MatchesKey(key, kb.ForkMode) {
-		m.forkMode = !m.forkMode
+		m.palette.Open = false
+		m.usageOpen = false
+		m.shortcutsOpen = false
+		if m.peek.Open {
+			m.peek.Reset()
+		} else {
+			m.peek.Open = true
+			m.peek.Input = ""
+		}
 		return m, nil
 	}
 
+	// Global remote-native OSC 52 copy of latest reply (default Alt+Y, remappable via [keybindings].copy_reply).
+	if config.MatchesKey(key, kb.CopyReply) {
+		return m.copyLatestReply()
+	}
+
 	// Overlays intercept keys first.
+	if m.peek.Open {
+		return m.handlePeekKey(msg)
+	}
 	if m.palette.Open {
 		return m.handlePaletteKey(msg)
 	}
@@ -927,7 +974,8 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		m.refreshViewportContent()
 		return m, nil
 	case "fork":
-		m.forkMode = !m.forkMode
+		m.peek.Open = true
+		m.peek.Input = ""
 		return m, nil
 	case "toggle_autocomplete":
 		m.setAutocomplete(!m.autocompleteEnabled)
@@ -983,8 +1031,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		matches := MatchingSlashCommands(m.composer.Value())
 		if len(matches) > 0 {
-			m.composer.SetValue(matches[0].Cmd + " ")
+			sel := clampSlashIdx(m.slashIdx, len(matches))
+			m.composer.SetValue(matches[sel].Cmd + " ")
 			m.composer.CursorEnd()
+			m.slashIdx = 0
 			m.clearGhost()
 			return m, nil
 		}
@@ -1026,6 +1076,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.syncComposerHeight()
 		return m, m.scheduleGhostDebounce(m.composer.Value(), ghostDebounceType)
 	case "up":
+		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+			sel := clampSlashIdx(m.slashIdx, len(matches))
+			sel = (sel - 1 + len(matches)) % len(matches)
+			m.slashIdx = sel
+			return m, nil
+		}
 		if m.composer.Line() == 0 && len(m.history) > 0 {
 			if m.historyIdx == -1 {
 				m.historyIdx = len(m.history) - 1
@@ -1039,6 +1095,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "down":
+		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+			sel := clampSlashIdx(m.slashIdx, len(matches))
+			sel = (sel + 1) % len(matches)
+			m.slashIdx = sel
+			return m, nil
+		}
 		if m.historyIdx >= 0 && m.composer.Line() >= m.composer.LineCount()-1 {
 			if m.historyIdx < len(m.history)-1 {
 				m.historyIdx++
@@ -1053,11 +1115,32 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "enter":
-		text := strings.TrimSpace(m.composer.Value())
+		rawVal := m.composer.Value()
+		text := strings.TrimSpace(rawVal)
 		if text == "" || m.streaming {
 			return m, nil
 		}
+		// If typing a partial slash command with an active highlight, complete or execute it cleanly.
+		if matches := MatchingSlashCommands(rawVal); len(matches) > 0 && !strings.Contains(text, " ") {
+			sel := clampSlashIdx(m.slashIdx, len(matches))
+			chosen := matches[sel].Cmd
+			if text != chosen {
+				if isZeroArgSlashCmd(chosen) {
+					m.clearGhost()
+					m.slashIdx = 0
+					m.composer.Reset()
+					m.syncComposerHeight()
+					return m.submitComposerText(chosen)
+				}
+				m.composer.SetValue(chosen + " ")
+				m.composer.CursorEnd()
+				m.slashIdx = 0
+				m.clearGhost()
+				return m, nil
+			}
+		}
 		m.clearGhost()
+		m.slashIdx = 0
 		m.composer.Reset()
 		m.syncComposerHeight()
 		m.history = append(m.history, text)
@@ -1071,6 +1154,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.syncComposerHeight()
 	newVal := m.composer.Value()
 	if newVal != prevVal {
+		m.slashIdx = 0
 		ghostCmd := m.onComposerTextChanged(prevVal, newVal)
 		if ghostCmd != nil {
 			return m, tea.Batch(cmd, ghostCmd)
@@ -1274,6 +1358,8 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				m.refreshViewportContent()
 			}
 			return m, nil
+		case "/copy":
+			return m.copyLatestReply()
 		case "/undo":
 			return m.triggerUndoOrRetry(false)
 		case "/retry":
@@ -1394,15 +1480,21 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	fork := m.forkMode
-	display := text
-	if strings.HasPrefix(text, "? ") {
-		fork = true
-		text = strings.TrimSpace(strings.TrimPrefix(text, "? "))
-	}
-	if m.forkMode {
+	// Route '? <question>' or active forkMode directly into the Ephemeral Side-Peek overlay
+	// so main Stream history stays completely untouched.
+	if m.forkMode || strings.HasPrefix(text, "? ") || text == "?" {
 		m.forkMode = false
+		cleanQ := strings.TrimSpace(strings.TrimPrefix(text, "?"))
+		m.peek.Open = true
+		m.peek.Input = ""
+		if cleanQ == "" {
+			return m, nil
+		}
+		return m.askInPeek(cleanQ)
 	}
+
+	fork := false
+	display := text
 
 	attached := append([]brain.Artifact(nil), m.pendingAttachments...)
 	m.pendingAttachments = nil
@@ -1676,9 +1768,21 @@ func (m Model) renderStreamBottomDock(width int) string {
 		dock = append(dock, m.theme.BadgeInfo.Render(fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))))
 	}
 	if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+		sel := clampSlashIdx(m.slashIdx, len(matches))
+		maxVisible := 5
+		start := 0
+		if sel >= maxVisible {
+			start = sel - maxVisible + 1
+		}
+		end := minInt(len(matches), start+maxVisible)
 		var ac []string
-		for _, sc := range matches[:minInt(5, len(matches))] {
-			ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
+		for i := start; i < end; i++ {
+			sc := matches[i]
+			if i == sel {
+				ac = append(ac, m.theme.BadgeInfo.Render("▸ "+sc.Cmd)+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Render(sc.Hint))
+			} else {
+				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
+			}
 		}
 		dock = append(dock, strings.Join(ac, "\n"))
 	}
@@ -1738,6 +1842,9 @@ func (m Model) View() string {
 
 	if m.palette.Open {
 		return RenderPalette(m.theme, &m.palette, w, h)
+	}
+	if m.peek.Open {
+		return RenderPeekOverlay(m.theme, &m.peek, m.spinner.View(), m.project, w, h)
 	}
 	if m.shortcutsOpen {
 		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
@@ -2343,6 +2450,275 @@ func readNextStreamChunk(ch <-chan SSEChunk) tea.Cmd {
 		}
 		return streamChunkMsg{chunk: chunk, ch: ch}
 	}
+}
+
+func readNextPeekChunk(ch <-chan SSEChunk) tea.Cmd {
+	return func() tea.Msg {
+		chunk, ok := <-ch
+		if !ok {
+			return peekChunkMsg{}
+		}
+		return peekChunkMsg{chunk: chunk, ch: ch}
+	}
+}
+
+func (m Model) handlePeekKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "esc":
+		m.peek.Reset()
+		return m, nil
+	case "up":
+		if m.peek.Scroll > 0 {
+			m.peek.Scroll--
+		}
+		return m, nil
+	case "down":
+		m.peek.Scroll++
+		return m, nil
+	case "pgup":
+		m.peek.Scroll = maxInt(0, m.peek.Scroll-6)
+		return m, nil
+	case "pgdown":
+		m.peek.Scroll += 6
+		return m, nil
+	case "ctrl+p":
+		if m.peek.HasCompletedTurn() && !m.peek.Streaming {
+			return m.promotePeekToStream()
+		}
+		return m, nil
+	case "ctrl+s":
+		if m.peek.HasCompletedTurn() && !m.peek.Streaming {
+			return m.savePeekToBrain()
+		}
+		return m, nil
+	case "p":
+		if m.peek.Input == "" && m.peek.HasCompletedTurn() && !m.peek.Streaming {
+			return m.promotePeekToStream()
+		}
+	case "s":
+		if m.peek.Input == "" && m.peek.HasCompletedTurn() && !m.peek.Streaming {
+			return m.savePeekToBrain()
+		}
+	case "backspace":
+		r := []rune(m.peek.Input)
+		if len(r) > 0 {
+			m.peek.Input = string(r[:len(r)-1])
+		}
+		return m, nil
+	case "enter":
+		q := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.peek.Input), "? "))
+		if q == "" || m.peek.Streaming {
+			return m, nil
+		}
+		m.peek.Input = ""
+		return m.askInPeek(q)
+	}
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+		if !isStrayTerminalReply(string(msg.Runes)) {
+			m.peek.Input += msg.String()
+		}
+	}
+	return m, nil
+}
+
+func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
+	cleanQ := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(question), "? "))
+	if cleanQ == "" {
+		return m, nil
+	}
+	promptToSend := cleanQ
+	if len(m.peek.Turns) > 0 {
+		var prior []string
+		for _, t := range m.peek.Turns {
+			if strings.TrimSpace(t.Question) != "" && strings.TrimSpace(t.Answer) != "" {
+				prior = append(prior, "User: "+t.Question+"\nAssistant: "+truncateStr(t.Answer, 600))
+			}
+		}
+		if len(prior) > 0 {
+			promptToSend = "Ephemeral side-question context:\n" + strings.Join(prior, "\n\n") + "\n\nFollow-up question: " + cleanQ
+		}
+	}
+
+	modelName := ""
+	if m.status != nil {
+		modelName = m.status.ForegroundModel
+	}
+	m.peek.Open = true
+	m.peek.Turns = append(m.peek.Turns, PeekTurn{
+		Question:  cleanQ,
+		Model:     modelName,
+		WorkRole:  "chat",
+		Streaming: m.client != nil,
+	})
+	if m.client == nil {
+		return m, nil
+	}
+	if m.peek.Cancel != nil {
+		m.peek.Cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.peek.Cancel = cancel
+	m.peek.Streaming = true
+	ch := m.client.StreamChat(ctx, m.project, promptToSend, modelName, true, nil)
+	return m, readNextPeekChunk(ch)
+}
+
+func (m Model) handlePeekChunk(msg peekChunkMsg) (tea.Model, tea.Cmd) {
+	if !m.peek.Open || len(m.peek.Turns) == 0 {
+		return m, nil
+	}
+	cur := &m.peek.Turns[len(m.peek.Turns)-1]
+	ch := msg.chunk
+	if ch.Event == "" && ch.Err == nil && ch.Final == nil {
+		m.peek.Streaming = false
+		m.peek.Cancel = nil
+		cur.Streaming = false
+		return m, nil
+	}
+	switch ch.Event {
+	case "start":
+		if ch.Model != "" {
+			cur.Model = ch.Model
+		}
+		if ch.WorkRole != "" {
+			cur.WorkRole = ch.WorkRole
+		}
+	case "delta":
+		cur.Answer += ch.Text
+	case "done":
+		m.peek.Streaming = false
+		m.peek.Cancel = nil
+		cur.Streaming = false
+		if ch.Final != nil {
+			if ch.Final.Text != "" {
+				cur.Answer = ch.Final.Text
+			}
+			if ch.Final.Model != "" {
+				cur.Model = ch.Final.Model
+			}
+			if ch.Final.Role != "" {
+				cur.WorkRole = ch.Final.Role
+			}
+		}
+		return m, nil
+	case "error":
+		m.peek.Streaming = false
+		m.peek.Cancel = nil
+		cur.Streaming = false
+		if ch.Err != nil {
+			cur.Answer = "error: " + ch.Err.Error()
+		}
+		return m, nil
+	}
+	if msg.ch != nil {
+		return m, readNextPeekChunk(msg.ch)
+	}
+	return m, nil
+}
+
+func (m Model) promotePeekToStream() (tea.Model, tea.Cmd) {
+	turns := append([]PeekTurn(nil), m.peek.Turns...)
+	m.peek.Reset()
+	for _, t := range turns {
+		if strings.TrimSpace(t.Question) != "" {
+			m.items = append(m.items, ChatItem{
+				Role:      "user",
+				Text:      t.Question,
+				ProjectID: m.project,
+			})
+		}
+		if strings.TrimSpace(t.Answer) != "" {
+			m.items = append(m.items, ChatItem{
+				Role:      "assistant",
+				WorkRole:  t.WorkRole,
+				Model:     t.Model,
+				Text:      t.Answer,
+				ProjectID: m.project,
+			})
+		}
+	}
+	m.autoScroll = true
+	m.refreshViewportContent()
+	m.notice = "promoted to stream"
+	if m.client == nil {
+		return m, nil
+	}
+	client := m.client
+	proj := m.project
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := client.PromotePeek(ctx, proj, turns)
+		return peekActionMsg{note: "promoted to stream", err: err}
+	}
+}
+
+func (m Model) savePeekToBrain() (tea.Model, tea.Cmd) {
+	q, ans := m.peek.LatestAnswer()
+	m.peek.Reset()
+	if strings.TrimSpace(ans) == "" {
+		return m, nil
+	}
+	statement := strings.TrimSpace(ans)
+	if strings.TrimSpace(q) != "" {
+		statement = q + " -> " + statement
+	}
+	m.notice = "saved to brain"
+	if m.client == nil {
+		return m, nil
+	}
+	client := m.client
+	proj := m.project
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := client.RetainClaim(ctx, proj, statement)
+		return peekActionMsg{note: "saved to brain", err: err}
+	}
+}
+
+func (m Model) copyLatestReply() (tea.Model, tea.Cmd) {
+	text := ""
+	if m.peek.Open {
+		_, text = m.peek.LatestAnswer()
+	}
+	if strings.TrimSpace(text) == "" {
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Role == "assistant" && strings.TrimSpace(m.items[i].Text) != "" {
+				text = m.items[i].Text
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		m.notice = "nothing to copy"
+		return m, nil
+	}
+	m.statusReporter.CopyClipboard(text)
+	m.notice = "copied"
+	return m, nil
+}
+
+func clampSlashIdx(idx, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	if idx < 0 {
+		return 0
+	}
+	if idx >= n {
+		return n - 1
+	}
+	return idx
+}
+
+func isZeroArgSlashCmd(cmd string) bool {
+	switch cmd {
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/quit":
+		return true
+	}
+	return false
 }
 
 func tickEvery200ms() tea.Cmd {

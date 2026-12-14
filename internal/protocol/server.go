@@ -363,6 +363,15 @@ func (s *Server) Handler() http.Handler {
 		{Name: "project_id", Type: "string", Description: "Optional mounted project ID for hot context"},
 		{Name: "prefix", Type: "string", Description: "Current composer text before the cursor", Required: true},
 	}}, s.handleSuggestStream)
+	reg(api, apiRouteSpec{OperationID: "stream.promote", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/promote", Summary: "Promote an ephemeral Side-Peek exchange into the main Stream", Body: []apiParamSpec{
+		{Name: "session_id", Type: "string", Description: "Session ID (default 'default')"},
+		{Name: "project_id", Type: "string", Description: "Optional mounted project ID"},
+		{Name: "question", Type: "string", Description: "Single turn question (optional if turns array is supplied)"},
+		{Name: "answer", Type: "string", Description: "Single turn answer (optional if turns array is supplied)"},
+		{Name: "model", Type: "string", Description: "Optional model ID"},
+		{Name: "role", Type: "string", Description: "Optional work role"},
+		{Name: "turns", Type: "array", Description: "Ordered list of {question, answer, model, role} Side-Peek turns to append"},
+	}}, s.handlePromotePeek)
 	reg(api, apiRouteSpec{OperationID: "models.compare", Tag: "models", Method: http.MethodPost, Path: "/api/v1/stream/compare", Summary: "Compare two models side by side", Body: []apiParamSpec{
 		{Name: "message", Type: "string", Description: "Prompt to compare", Required: true},
 		{Name: "model_a", Type: "string", Description: "First model ID", Required: true},

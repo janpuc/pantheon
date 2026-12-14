@@ -276,6 +276,44 @@ func (c *Client) UndoLastTurn(ctx context.Context, projectID string) (bool, erro
 	return out.Undone, nil
 }
 
+// PromotePeek persists ephemeral Side-Peek turns into the main Stream via POST /api/v1/stream/promote.
+func (c *Client) PromotePeek(ctx context.Context, projectID string, turns []PeekTurn) error {
+	type wireTurn struct {
+		Question string `json:"question"`
+		Answer   string `json:"answer"`
+		Model    string `json:"model,omitempty"`
+		Role     string `json:"role,omitempty"`
+	}
+	payload := make([]wireTurn, 0, len(turns))
+	for _, t := range turns {
+		payload = append(payload, wireTurn{
+			Question: t.Question,
+			Answer:   t.Answer,
+			Model:    t.Model,
+			Role:     t.WorkRole,
+		})
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/stream/promote", map[string]any{
+		"session_id": "default",
+		"project_id": projectID,
+		"turns":      payload,
+	}, nil)
+}
+
+// RetainClaim persists a durable Brain claim via POST /api/v1/brain/retain.
+func (c *Client) RetainClaim(ctx context.Context, projectID, statement string) error {
+	scope := "global"
+	if strings.TrimSpace(projectID) != "" {
+		scope = "project:" + strings.TrimSpace(projectID)
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/brain/retain", map[string]any{
+		"scope":      scope,
+		"statement":  strings.TrimSpace(statement),
+		"confidence": 0.9,
+		"source":     "side-peek",
+	}, nil)
+}
+
 func (c *Client) FetchInbox(ctx context.Context) ([]brain.Task, error) {
 	var out struct {
 		Cards []brain.Task `json:"cards"`

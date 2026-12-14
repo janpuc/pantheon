@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1087,5 +1089,114 @@ func TestStreamGhostFooterTipAndAutocompleteTogglePersistence(t *testing.T) {
 	ov := RenderShortcutsOverlay(m.theme, m.keys, cfgPath, 120, 40)
 	if !strings.Contains(ov, "Tab word") || !strings.Contains(ov, "/suggest") {
 		t.Fatalf("expected Shortcuts overlay to list ghost tips and /suggest, got:\n%s", ov)
+	}
+}
+
+func TestSidePeekOverlayPromoteSaveAndDismiss(t *testing.T) {
+	m := NewModel(nil, "todo-demo")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = updated.(Model)
+
+	// 1. Typing '? what port is restate on' + Enter opens Side-Peek without polluting m.items.
+	m.composer.SetValue("? what port is restate on")
+	m.composer.CursorEnd()
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if !m.peek.Open || len(m.items) != 0 {
+		t.Fatalf("expected Side-Peek open with 0 main Stream items, open=%v items=%d", m.peek.Open, len(m.items))
+	}
+	if len(m.peek.Turns) != 1 || m.peek.Turns[0].Question != "what port is restate on" {
+		t.Fatalf("expected leading '? ' stripped in Side-Peek turn, got %+v", m.peek.Turns)
+	}
+	v := m.View()
+	if !strings.Contains(v, "? Side-Peek") || !strings.Contains(v, "what port is restate on") {
+		t.Fatalf("expected Side-Peek overlay rendered, got:\n%s", v)
+	}
+
+	// 2. Esc dismisses Side-Peek with ZERO trace in main Stream.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.peek.Open || len(m.items) != 0 {
+		t.Fatalf("expected Esc to dismiss Side-Peek cleanly with 0 Stream items, open=%v items=%d", m.peek.Open, len(m.items))
+	}
+
+	// 3. Alt+F opens Side-Peek, completed answer + 'p' promotes to Stream.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}, Alt: true})
+	m = updated.(Model)
+	if !m.peek.Open {
+		t.Fatalf("expected Alt+F to open Side-Peek")
+	}
+	m.peek.Turns = []PeekTurn{{Question: "Check ingress port", Answer: "Restate ingress runs on 8080.", Model: "sub/agy/gemini-4-neon", WorkRole: "chat"}}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	m = updated.(Model)
+	if m.peek.Open || len(m.items) != 2 || m.notice != "promoted to stream" {
+		t.Fatalf("expected 'p' to promote turn to Stream and close peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
+	}
+
+	// 4. 's' saves to Brain and closes peek without adding to Stream.
+	m.peek.Open = true
+	m.peek.Turns = []PeekTurn{{Question: "Cache PVC", Answer: "Worker cache uses miroir-fast-local 5Gi."}}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = updated.(Model)
+	if m.peek.Open || len(m.items) != 2 || m.notice != "saved to brain" {
+		t.Fatalf("expected 's' to save to Brain and close peek, open=%v items=%d notice=%q", m.peek.Open, len(m.items), m.notice)
+	}
+}
+
+func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
+	// 1. Quiet assistant headers (no repetitive 'chat · gemini-4-neon (pinned)' spam) + non-default/switch badge shown.
+	items := []ChatItem{
+		{Role: "user", Text: "Hi"},
+		{Role: "assistant", WorkRole: "chat", Model: "sub/agy/gemini-4-neon", RouteReason: "pinned", Text: "Hello", TokensPerSec: 663.2, DurationMs: 4600, InputTokens: 9799, OutputTokens: 120},
+		{Role: "user", Text: "Follow-up"},
+		{Role: "assistant", WorkRole: "chat", Model: "sub/agy/gemini-4-neon", RouteReason: "pinned", Text: "Still here"},
+		{Role: "user", Text: "Deep check"},
+		{Role: "assistant", WorkRole: "deep", Model: "sub/claude/claude-opus-5-5", RouteReason: "explicit", Text: "Deep answer"},
+	}
+	doc := RenderStreamDocument(DefaultTheme(), items, 100, false, "", "", "", "")
+	if strings.Contains(doc, "(pinned)") || strings.Contains(doc, "chat · gemini-4-neon") {
+		t.Fatalf("expected repetitive default chat header spam removed, got:\n%s", doc)
+	}
+	if !strings.Contains(doc, "deep · claude-opus-5-5") {
+		t.Fatalf("expected non-default deep role/model badge shown, got:\n%s", doc)
+	}
+	if !strings.Contains(doc, "663 tok/s · 4.6s") || strings.Contains(doc, "9799 tok") {
+		t.Fatalf("expected compact quiet telemetry '663 tok/s · 4.6s' without raw token noise, got:\n%s", doc)
+	}
+
+	// 2. Slash autocomplete Up/Down keyboard nav + Tab completion + composer stays visible.
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+	m.composer.SetValue("/")
+	m.composer.CursorEnd()
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.slashIdx != 1 {
+		t.Fatalf("expected Down arrow to select slashIdx=1, got %d", m.slashIdx)
+	}
+	v := m.View()
+	if len(strings.Split(v, "\n")) != 30 {
+		t.Fatalf("expected exact height 30 during slash nav")
+	}
+	matches := MatchingSlashCommands("/")
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != matches[1].Cmd+" " {
+		t.Fatalf("expected Tab to complete highlighted slash command %q, got %q", matches[1].Cmd+" ", m.composer.Value())
+	}
+
+	// 3. Remote-native OSC 52 clipboard copy via Alt+Y and /copy.
+	var oscBuf bytes.Buffer
+	m.statusReporter = NewStatusReporter(&oscBuf, true)
+	m.items = []ChatItem{
+		{Role: "user", Text: "Give me the command"},
+		{Role: "assistant", Text: "kubectl -n ai get pods"},
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}, Alt: true})
+	m = updated.(Model)
+	wantOSC := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("kubectl -n ai get pods")) + "\x1b\\"
+	if oscBuf.String() != wantOSC || m.notice != "copied" {
+		t.Fatalf("expected OSC 52 sequence %q and notice='copied', got seq=%q notice=%q", wantOSC, oscBuf.String(), m.notice)
 	}
 }

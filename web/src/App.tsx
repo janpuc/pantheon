@@ -261,6 +261,14 @@ export default function App() {
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [peekOpen, setPeekOpen] = useState(false);
+  const [peekInput, setPeekInput] = useState("");
+  const [peekSending, setPeekSending] = useState(false);
+  const [peekTurns, setPeekTurns] = useState<
+    Array<{ id: string; question: string; answer: string; model?: string; work_role?: string; streaming?: boolean }>
+  >([]);
+  const peekAbortRef = useRef<AbortController | null>(null);
+  const peekInputRef = useRef<HTMLInputElement | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openCardMenuId, setOpenCardMenuId] = useState("");
@@ -446,6 +454,21 @@ export default function App() {
       }
       if (e.altKey && !e.metaKey && !e.ctrlKey && view === "stream") {
         const k = e.key.toLowerCase();
+        if (e.code === "KeyF" || k === "f" || e.key === "ƒ") {
+          e.preventDefault();
+          setPeekOpen((open) => {
+            const next = !open;
+            if (next) setTimeout(() => peekInputRef.current?.focus(), 30);
+            else {
+              peekAbortRef.current?.abort();
+              setPeekTurns([]);
+              setPeekInput("");
+              setPeekSending(false);
+            }
+            return next;
+          });
+          return;
+        }
         if (e.code === "KeyZ" || k === "z" || e.key === "Ω") {
           e.preventDefault();
           void undoRetryRef.current(false);
@@ -458,6 +481,14 @@ export default function App() {
         }
       }
       if (e.key === "Escape") {
+        if (peekOpen) {
+          peekAbortRef.current?.abort();
+          setPeekOpen(false);
+          setPeekTurns([]);
+          setPeekInput("");
+          setPeekSending(false);
+          return;
+        }
         setCmdOpen(false);
         setShortcutsOpen(false);
         setMobileMenuOpen(false);
@@ -501,8 +532,8 @@ export default function App() {
       if (e.key === "?") {
         e.preventDefault();
         if (view === "stream") {
-          setForkMode(true);
-          setTimeout(() => composerInputRef.current?.focus(), 30);
+          setPeekOpen(true);
+          setTimeout(() => peekInputRef.current?.focus(), 30);
         } else {
           setShortcutsOpen((open) => !open);
         }
@@ -511,8 +542,8 @@ export default function App() {
       if (e.key === "f") {
         e.preventDefault();
         setView("stream");
-        setForkMode(true);
-        setTimeout(() => composerInputRef.current?.focus(), 30);
+        setPeekOpen(true);
+        setTimeout(() => peekInputRef.current?.focus(), 30);
         return;
       }
       if (e.key === "n") {
@@ -526,7 +557,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [view, inbox.length]);
+  }, [view, inbox.length, peekOpen]);
 
   const openArtifactInspector = async (artifactId: string, preferredTab?: string) => {
     const rawId = artifactId.replace(/^artifact:\/\//, "");
@@ -849,6 +880,186 @@ export default function App() {
     }
   };
 
+  const closePeek = useCallback(() => {
+    peekAbortRef.current?.abort();
+    peekAbortRef.current = null;
+    setPeekOpen(false);
+    setPeekTurns([]);
+    setPeekInput("");
+    setPeekSending(false);
+  }, []);
+
+  const askInPeek = useCallback(
+    async (rawQuestion: string) => {
+      const cleanQ = rawQuestion.replace(/^\?\s*/, "").trim();
+      if (!cleanQ || peekSending) return;
+      setPeekOpen(true);
+      setPeekInput("");
+      const turnId = `peek-${Date.now()}`;
+      const priorSummary = peekTurns
+        .filter((t) => t.question.trim() && t.answer.trim())
+        .map((t) => `User: ${t.question}\nAssistant: ${t.answer.slice(0, 600)}`)
+        .join("\n\n");
+      const messageToSend = priorSummary
+        ? `Ephemeral side-question context:\n${priorSummary}\n\nFollow-up question: ${cleanQ}`
+        : cleanQ;
+
+      setPeekTurns((prev) => [
+        ...prev,
+        { id: turnId, question: cleanQ, answer: "", model: status?.foreground_model, work_role: "chat", streaming: true },
+      ]);
+      setPeekSending(true);
+      const ac = new AbortController();
+      peekAbortRef.current = ac;
+      try {
+        const token = getSavedToken();
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const resp = await fetch("/api/v1/stream/chat", {
+          method: "POST",
+          signal: ac.signal,
+          headers,
+          credentials: "same-origin",
+          body: JSON.stringify({
+            project_id: mountedProject,
+            message: messageToSend,
+            fork: true,
+            stream: true,
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        let curEvent = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+              continue;
+            }
+            if (!line.startsWith("data:")) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr) continue;
+            try {
+              const p = JSON.parse(payloadStr) as Record<string, unknown>;
+              if (curEvent === "start") {
+                setPeekTurns((prev) =>
+                  prev.map((t) =>
+                    t.id === turnId
+                      ? {
+                          ...t,
+                          model: String(p.model || t.model || ""),
+                          work_role: String(p.role || t.work_role || "chat"),
+                        }
+                      : t
+                  )
+                );
+              } else if (curEvent === "delta") {
+                const chunk = String(p.text || "");
+                setPeekTurns((prev) =>
+                  prev.map((t) => (t.id === turnId ? { ...t, answer: t.answer + chunk } : t))
+                );
+              } else if (curEvent === "done") {
+                setPeekTurns((prev) =>
+                  prev.map((t) =>
+                    t.id === turnId
+                      ? {
+                          ...t,
+                          answer: String(p.text || t.answer),
+                          model: String(p.model || t.model || ""),
+                          work_role: String(p.role || t.work_role || "chat"),
+                          streaming: false,
+                        }
+                      : t
+                  )
+                );
+              } else if (curEvent === "error") {
+                setPeekTurns((prev) =>
+                  prev.map((t) =>
+                    t.id === turnId
+                      ? { ...t, answer: `Error: ${String(p.error || "unknown error")}`, streaming: false }
+                      : t
+                  )
+                );
+              }
+            } catch {
+              // ignore malformed chunk
+            }
+          }
+        }
+      } catch (err) {
+        if (!ac.signal.aborted) {
+          setPeekTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId
+                ? { ...t, answer: `Error: ${err instanceof Error ? err.message : String(err)}`, streaming: false }
+                : t
+            )
+          );
+        }
+      } finally {
+        if (peekAbortRef.current === ac) peekAbortRef.current = null;
+        setPeekSending(false);
+        setPeekTurns((prev) => prev.map((t) => (t.id === turnId ? { ...t, streaming: false } : t)));
+      }
+    },
+    [mountedProject, peekSending, peekTurns, status?.foreground_model]
+  );
+
+  const handlePromotePeek = async () => {
+    const completed = peekTurns.filter((t) => t.question.trim() || t.answer.trim());
+    if (completed.length === 0 || peekSending) return;
+    try {
+      await apiFetch("/api/v1/stream/promote", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: "default",
+          project_id: mountedProject,
+          turns: completed.map((t) => ({
+            question: t.question,
+            answer: t.answer,
+            model: t.model,
+            role: t.work_role,
+          })),
+        }),
+      });
+      closePeek();
+      await refreshAll();
+      showToast("Promoted to Stream");
+    } catch (err) {
+      showToast(`Promote failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleSavePeekToBrain = async () => {
+    const latest = [...peekTurns].reverse().find((t) => t.answer.trim());
+    if (!latest || peekSending) return;
+    try {
+      const scope = mountedProject ? `project:${mountedProject}` : "global";
+      const statement = latest.question ? `${latest.question} -> ${latest.answer.trim()}` : latest.answer.trim();
+      await apiFetch("/api/v1/brain/retain", {
+        method: "POST",
+        body: JSON.stringify({ scope, statement, confidence: 0.9, source: "side-peek" }),
+      });
+      closePeek();
+      showToast("Saved to Brain");
+    } catch (err) {
+      showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const sendStreamPrompt = async (promptOverride?: string) => {
     const text = (promptOverride !== undefined ? promptOverride : composer).trim();
     const attachmentsToSend = promptOverride !== undefined ? [] : pendingAttachments;
@@ -860,8 +1071,19 @@ export default function App() {
     }
     dismissGhost();
     const effectiveText = text || "Please inspect the attached file(s).";
-    const isFork = forkMode || effectiveText.startsWith("? ");
-    const cleanText = effectiveText.startsWith("? ") ? effectiveText.slice(2).trim() : effectiveText;
+    if (attachmentsToSend.length === 0 && (forkMode || effectiveText.startsWith("? ") || effectiveText === "?")) {
+      setForkMode(false);
+      const q = effectiveText.replace(/^\?\s*/, "").trim();
+      if (q) {
+        await askInPeek(q);
+      } else {
+        setPeekOpen(true);
+        setTimeout(() => peekInputRef.current?.focus(), 30);
+      }
+      return;
+    }
+    const isFork = false;
+    const cleanText = effectiveText;
     const replyId = `rep-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
@@ -2113,6 +2335,21 @@ export default function App() {
                   const hasMetaDetails = Boolean(
                     m.input_tokens || m.output_tokens || m.ttft_ms || (m.cost_usd !== undefined && m.cost_usd > 0)
                   );
+                  const prevAsst =
+                    m.role === "assistant"
+                      ? [...messages.slice(0, idx)].reverse().find((x) => x.role === "assistant")
+                      : undefined;
+                  const wRole = m.work_role || "chat";
+                  const isNonDefaultRole = wRole !== "chat";
+                  const isFailover = Boolean(
+                    m.route_reason &&
+                      !m.route_reason.startsWith("pinned") &&
+                      m.route_reason !== "explicit" &&
+                      m.route_reason !== "project pinned"
+                  );
+                  const modelChanged = Boolean(prevAsst?.model && m.model && m.model !== prevAsst.model);
+                  const roleChanged = Boolean(prevAsst && (prevAsst.work_role || "chat") !== wRole);
+                  const showRouteBadge = isNonDefaultRole || isFailover || modelChanged || roleChanged;
                   return (
                     <div key={m.id} className="cr-card-enter flex flex-col items-stretch">
                       <div
@@ -2199,7 +2436,7 @@ export default function App() {
                       </div>
                       {m.role === "assistant" && !m.streaming && (
                         <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-[var(--cr-muted)]">
-                          {(m.work_role || m.model) && (
+                          {showRouteBadge && (m.work_role || m.model) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -2208,17 +2445,29 @@ export default function App() {
                               className={`text-left ${hasMetaDetails ? "hover:text-[var(--cr-text)] cursor-pointer" : ""}`}
                               title={hasMetaDetails ? "Tap to inspect token and latency details" : undefined}
                             >
-                              {formatRouteBadge(m.work_role || "chat", m.model, m.route_reason)}
+                              {formatRouteBadge(wRole, m.model, m.route_reason)}
                             </button>
                           )}
                           {m.quota_warning && (
                             <span className="text-[#d97706] dark:text-[#f59e0b]">{m.quota_warning}</span>
                           )}
-                          {m.tokens_per_sec !== undefined && m.tokens_per_sec > 0 && (
-                            <span className="text-[#0891b2] dark:text-[#22d3ee]">
-                              {m.tokens_per_sec.toFixed(1)} tok/s
-                            </span>
-                          )}
+                          {(m.tokens_per_sec || m.duration_ms) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                hasMetaDetails && setExpandedMeta((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                              }
+                              className={`text-left ${hasMetaDetails ? "hover:text-[var(--cr-text)] cursor-pointer" : ""}`}
+                              title={hasMetaDetails ? "Tap to inspect token and latency details" : undefined}
+                            >
+                              {[
+                                m.tokens_per_sec && m.tokens_per_sec > 0 ? `${Math.round(m.tokens_per_sec)} tok/s` : "",
+                                m.duration_ms && m.duration_ms > 0 ? `${(m.duration_ms / 1000).toFixed(1)}s` : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </button>
+                          ) : null}
                           {m.role === "assistant" && m.text.trim() && (
                             <button
                               type="button"
@@ -2343,10 +2592,13 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setForkMode((f) => !f)}
-                    title="Quick question (not saved to thread)"
+                    onClick={() => {
+                      setPeekOpen(true);
+                      setTimeout(() => peekInputRef.current?.focus(), 30);
+                    }}
+                    title="Open Ephemeral Side-Peek (? or Alt+F)"
                     className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${
-                      forkMode
+                      peekOpen
                         ? "bg-amber-500/15 text-[#d97706] dark:text-[#f59e0b] border border-amber-500/35"
                         : "text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]"
                     }`}
@@ -2524,6 +2776,116 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Ephemeral Side-Peek '?' Overlay (never pollutes main Stream) */}
+      {peekOpen && (
+        <div
+          onClick={closePeek}
+          className="cr-backdrop fixed inset-0 z-50 bg-black/55 flex items-end md:items-center justify-center md:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="cr-sheet cr-safe-bottom w-full max-h-[82dvh] md:max-w-2xl border-t md:border border-[var(--cr-border)] bg-[var(--cr-surface)] shadow-2xl flex flex-col overflow-hidden"
+          >
+            <div className="md:hidden flex justify-center pt-2 pb-1">
+              <div className="w-10 h-1 bg-[var(--cr-border)]" />
+            </div>
+            <div className="px-4 py-3 border-b border-[var(--cr-border)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono text-xs font-semibold text-[#d97706] dark:text-[#f59e0b]">? Side-Peek</span>
+                <span className="text-[11px] text-[var(--cr-muted)] truncate">
+                  {mountedProject ? `/in ${mountedProject} · ephemeral` : "ephemeral · not saved to Stream"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={closePeek}
+                title="Dismiss (Esc)"
+                className="p-1.5 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 text-sm">
+              {peekTurns.length === 0 ? (
+                <p className="text-xs text-[var(--cr-muted)] py-6 text-center">
+                  Ask a quick side question without polluting your main Stream. Dismiss with Esc, promote to Stream, or save to Brain.
+                </p>
+              ) : (
+                peekTurns.map((t) => (
+                  <div key={t.id} className="space-y-2">
+                    <div className="text-xs font-medium text-[var(--cr-text)] flex items-start gap-2">
+                      <span className="font-mono text-[#d97706] dark:text-[#f59e0b] shrink-0">?</span>
+                      <span className="whitespace-pre-wrap">{t.question}</span>
+                    </div>
+                    <div className="pl-4 border-l border-[var(--cr-border)] text-sm leading-relaxed text-[var(--cr-text)]">
+                      {t.streaming && !t.answer ? (
+                        <span className="text-xs font-mono text-[var(--cr-muted)]">Thinking</span>
+                      ) : (
+                        <Markdown content={t.answer} streaming={t.streaming} />
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {peekTurns.some((t) => t.answer.trim() && !t.streaming) && (
+              <div className="px-4 py-2 border-t border-[var(--cr-border)] bg-[var(--cr-bg)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handlePromotePeek()}
+                    disabled={peekSending}
+                    className="cr-press px-3 py-1.5 rounded-md border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee] font-medium cursor-pointer disabled:opacity-40"
+                  >
+                    Promote to Stream
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePeekToBrain()}
+                    disabled={peekSending}
+                    className="cr-press px-3 py-1.5 rounded-md border border-[var(--cr-border)] bg-[var(--cr-surface)] text-[var(--cr-text)] hover:border-[var(--cr-border-accent)] cursor-pointer disabled:opacity-40"
+                  >
+                    Save to Brain
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={closePeek}
+                  className="text-[var(--cr-muted)] hover:text-[var(--cr-text)] font-mono text-[11px] cursor-pointer"
+                >
+                  Esc dismiss
+                </button>
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void askInPeek(peekInput);
+              }}
+              className="p-2.5 border-t border-[var(--cr-border)] bg-[var(--cr-surface)] flex items-center gap-2"
+            >
+              <input
+                ref={peekInputRef}
+                value={peekInput}
+                onChange={(e) => setPeekInput(e.target.value)}
+                placeholder={peekTurns.length > 0 ? "Ask a follow-up" : "Ask a quick side question"}
+                className="flex-1 bg-transparent text-[16px] sm:text-sm px-2 py-1.5 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!peekInput.trim() || peekSending}
+                className="cr-press min-w-[36px] min-h-[36px] inline-flex items-center justify-center bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer disabled:opacity-35 cursor-pointer"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Control Sheet (1-tap access on iPhone to Policy/Push, Quotas, Brain, Compare, Shortcuts, Theme) */}
       {mobileMenuOpen && (

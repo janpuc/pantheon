@@ -1457,7 +1457,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		{`DELETE FROM task_edges WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?) OR depends_on_task_id IN (SELECT id FROM tasks WHERE project_id = ?)`, []any{id, id}},
 		{`DELETE FROM tasks WHERE project_id = ?`, []any{id}},
 		{`DELETE FROM claims WHERE scope = ?`, []any{scope}},
-		{`DELETE FROM compiled_contexts WHERE scope = ?`, []any{scope}},
+		{`DELETE FROM compiled_contexts WHERE scope = ? OR scope = 'global'`, []any{scope}},
 	}
 	for _, st := range stmts {
 		if _, err := tx.ExecContext(ctx, s.rebind(st.q), st.args...); err != nil {
