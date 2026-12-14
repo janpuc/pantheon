@@ -25,6 +25,7 @@ import {
   Scale,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Terminal,
@@ -44,6 +45,8 @@ import {
   Project,
   ProjectDetail,
   RunItem,
+  RunSteer,
+  RunStep,
   setSavedToken,
   StatusResponse,
   StreamEventRecord,
@@ -51,6 +54,8 @@ import {
   ToolTrace,
   uploadArtifact,
 } from "./api";
+import { formatRouteBadge, NowRunningBar, StepRailModal } from "./StepRail";
+import { PolicyDrawer } from "./PolicyDrawer";
 
 type View = "inbox" | "stream" | "projects";
 
@@ -58,7 +63,10 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  work_role?: string;
   model?: string;
+  route_reason?: string;
+  quota_warning?: string;
   project_id?: string;
   fork?: boolean;
   input_tokens?: number;
@@ -162,6 +170,12 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
 
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
+  const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
+  const [inspectedRun, setInspectedRun] = useState<RunItem | null>(null);
+  const [inspectedSteps, setInspectedSteps] = useState<RunStep[]>([]);
+  const [inspectedSteers, setInspectedSteers] = useState<RunSteer[]>([]);
+  const [liveActiveSteps, setLiveActiveSteps] = useState<Record<string, RunStep>>({});
+  const [auditingId, setAuditingId] = useState("");
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
@@ -226,6 +240,9 @@ export default function App() {
         ),
       ]);
       setStatus(st);
+      if (st.active_run_steps) {
+        setLiveActiveSteps((prev) => ({ ...prev, ...st.active_run_steps }));
+      }
       setInbox(inb.cards || []);
       setProjects(projs.projects || []);
       const mapped: ChatMessage[] = (evs.events || [])
@@ -234,7 +251,10 @@ export default function App() {
           id: e.id,
           role: e.kind === "user_msg" ? "user" : "assistant",
           text: e.payload?.text || "",
+          work_role: e.payload?.role,
           model: e.payload?.model,
+          route_reason: e.payload?.route_reason,
+          quota_warning: e.payload?.quota_warning,
           project_id: e.project_id,
           input_tokens: e.payload?.input_tokens,
           cached_tokens: e.payload?.cached_tokens,
@@ -284,15 +304,39 @@ export default function App() {
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
     const onRefresh = () => void refreshAll();
+    const onStepEvent = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as { data?: RunStep };
+        const st = parsed?.data;
+        if (!st || !st.run_id) return;
+        setLiveActiveSteps((prev) => ({ ...prev, [st.run_id]: st }));
+        setInspectedSteps((prev) => {
+          if (inspectedRun && inspectedRun.id !== st.run_id) return prev;
+          const idx = prev.findIndex((x) => x.id === st.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = st;
+            return next;
+          }
+          return [...prev, st].sort((a, b) => a.seq - b.seq);
+        });
+      } catch {
+        // ignore malformed step event
+      }
+    };
     es.addEventListener("INBOX_UPDATED", onRefresh);
     es.addEventListener("RUN_FINISHED", onRefresh);
     es.addEventListener("RUN_STARTED", onRefresh);
     es.addEventListener("STATE_DELTA", onRefresh);
+    es.addEventListener("RUN_STEP_STARTED", onStepEvent);
+    es.addEventListener("RUN_STEP_PROGRESS", onStepEvent);
+    es.addEventListener("RUN_STEP_DONE", onStepEvent);
+    es.addEventListener("RUN_STEER_QUEUED", onRefresh);
     return () => {
       es.close();
       setSseConnected(false);
     };
-  }, [auth?.authenticated, refreshAll]);
+  }, [auth?.authenticated, refreshAll, inspectedRun]);
 
   useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -315,6 +359,8 @@ export default function App() {
         setSparkModalOpen(false);
         setSelectedProject(null);
         setDrawerRunsOpen(false);
+        setPolicyDrawerOpen(false);
+        setInspectedRun(null);
         setBrainDrawerOpen(false);
         setCompareOpen(false);
         setArtifactModal(null);
@@ -509,7 +555,21 @@ export default function App() {
           if (!payloadStr) continue;
           try {
             const p = JSON.parse(payloadStr) as Record<string, unknown>;
-            if (curEvent === "delta") {
+            if (curEvent === "start") {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === replyId
+                    ? {
+                        ...m,
+                        work_role: String(p.role || m.work_role || ""),
+                        model: String(p.model || m.model || ""),
+                        route_reason: String(p.route_reason || m.route_reason || ""),
+                        quota_warning: String(p.quota_warning || m.quota_warning || ""),
+                      }
+                    : m
+                )
+              );
+            } else if (curEvent === "delta") {
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === replyId
@@ -529,7 +589,10 @@ export default function App() {
                     ? {
                         ...m,
                         text: String(p.text || m.text),
+                        work_role: String(p.role || m.work_role || ""),
                         model: String(p.model || m.model || ""),
+                        route_reason: String(p.route_reason || m.route_reason || ""),
+                        quota_warning: String(p.quota_warning || m.quota_warning || ""),
                         input_tokens: p.input_tokens as number | undefined,
                         cached_tokens: p.cached_tokens as number | undefined,
                         output_tokens: p.output_tokens as number | undefined,
@@ -606,7 +669,65 @@ export default function App() {
         notes: compareResult.prompt.slice(0, 140),
       }),
     });
+    if (winner === "champion" || winner === "challenger") {
+      const winModel = winner === "champion" ? compareResult.a.model : compareResult.b.model;
+      await apiFetch("/api/v1/compare/vote", {
+        method: "POST",
+        body: JSON.stringify({ role: "chat", model: winModel }),
+      });
+    }
     setCompareVoted(winner);
+  };
+
+  const handleAuditCard = async (taskId: string) => {
+    setAuditingId(taskId);
+    try {
+      await apiFetch(`/api/v1/inbox/${encodeURIComponent(taskId)}/audit`, { method: "POST", body: JSON.stringify({}) });
+      await refreshAll();
+    } finally {
+      setAuditingId("");
+    }
+  };
+
+  const openStepRail = async (run: RunItem) => {
+    setInspectedRun(run);
+    setInspectedSteps([]);
+    setInspectedSteers([]);
+    try {
+      const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(
+        `/api/v1/runs/${encodeURIComponent(run.id)}/steps`
+      );
+      setInspectedSteps(res.steps || []);
+      setInspectedSteers(res.steers || []);
+    } catch (err) {
+      console.error("load run steps error:", err);
+    }
+  };
+
+  const handleSteerRun = async (runId: string, message: string) => {
+    await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    });
+    if (inspectedRun && inspectedRun.id === runId) {
+      const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(
+        `/api/v1/runs/${encodeURIComponent(runId)}/steps`
+      );
+      setInspectedSteps(res.steps || []);
+      setInspectedSteers(res.steers || []);
+    }
+    await refreshAll();
+  };
+
+  const handleCancelRun = async (runId: string) => {
+    await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "cancelled from PWA" }),
+    });
+    if (inspectedRun && inspectedRun.id === runId) {
+      setInspectedRun({ ...inspectedRun, status: "cancelled" });
+    }
+    await refreshAll();
   };
 
   const handleBrainRecall = async (e: React.FormEvent) => {
@@ -736,6 +857,7 @@ export default function App() {
       { label: "Capture New Spark (n)", group: "Actions", run: () => setSparkModalOpen(true) },
       { label: "Compare Two Models Side by Side", group: "Actions", run: () => setCompareOpen(true) },
       { label: "Open Brain Inspector", group: "Actions", run: () => setBrainDrawerOpen(true) },
+      { label: "Open 5-Role Policy & Scoreboard", group: "Actions", run: () => setPolicyDrawerOpen(true) },
       { label: "Open Quotas, Workers and Subscription CLIs", group: "Actions", run: () => setDrawerRunsOpen(true) },
       { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
       { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
@@ -883,6 +1005,12 @@ export default function App() {
               <Scale className="w-3.5 h-3.5" /> Compare Models
             </button>
             <button
+              onClick={() => setPolicyDrawerOpen(true)}
+              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" /> Policy & Scoreboard
+            </button>
+            <button
               onClick={() => setDrawerRunsOpen(true)}
               className="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40 cursor-pointer"
             >
@@ -976,6 +1104,14 @@ export default function App() {
           </div>
         </header>
 
+        <NowRunningBar
+          runs={status?.recent_runs || []}
+          activeSteps={liveActiveSteps}
+          onInspect={(run) => void openStepRail(run)}
+          onSteer={handleSteerRun}
+          onCancel={handleCancelRun}
+        />
+
         <main className="flex-1 overflow-y-auto pb-24 md:pb-6">
           {/* VIEW 1: INBOX */}
           {view === "inbox" && (
@@ -1016,13 +1152,18 @@ export default function App() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
                             {item.project_id}
                           </span>
                           <span className="text-[11px] uppercase tracking-wider text-zinc-400">
                             {item.kind.replace("_", " ")}
                           </span>
+                          {(item.card?.role || item.card?.model) && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                              {formatRouteBadge(item.card.role, item.card.model, item.card.route_reason)}
+                            </span>
+                          )}
                         </div>
                         <h3 className="text-sm font-semibold">{item.title}</h3>
                       </div>
@@ -1082,6 +1223,33 @@ export default function App() {
                       </div>
                     )}
 
+                    {item.card?.audit && (
+                      <div
+                        className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                          item.card.audit.clean
+                            ? "border-emerald-500/30 bg-emerald-500/5"
+                            : "border-amber-500/35 bg-amber-500/8"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                          <span className={item.card.audit.clean ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-amber-600 dark:text-amber-400 font-semibold"}>
+                            {item.card.audit.clean ? "AUDIT CLEAN (0 blockers)" : `AUDIT BLOCKERS (${item.card.audit.blockers?.length || 0})`}
+                          </span>
+                          <span className="text-zinc-500">
+                            {formatRouteBadge(item.card.audit.role, item.card.audit.model, item.card.audit.route_reason)}
+                          </span>
+                        </div>
+                        <p className="text-zinc-700 dark:text-zinc-300">{item.card.audit.summary}</p>
+                        {item.card.audit.blockers && item.card.audit.blockers.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-amber-700 dark:text-amber-300">
+                            {item.card.audit.blockers.map((b, bi) => (
+                              <li key={bi}>{b}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
                     {item.card?.options && item.card.options.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {item.card.options.map((opt) => (
@@ -1100,6 +1268,40 @@ export default function App() {
                             {opt.label}
                           </button>
                         ))}
+                        <button
+                          disabled={auditingId === item.id}
+                          onClick={() => void handleAuditCard(item.id)}
+                          title="Opt-in cross-family blocker audit (never blocks Approve & Ship)"
+                          className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {auditingId === item.id ? "Auditing" : item.card.audit ? "Re-run Audit" : "Run Audit"}
+                        </button>
+                        {item.card.run_id && (
+                          <button
+                            onClick={() => {
+                              const found = (status?.recent_runs || []).find((r) => r.id === item.card?.run_id);
+                              void openStepRail(
+                                found || {
+                                  id: item.card!.run_id!,
+                                  project_id: item.project_id,
+                                  engine: "api",
+                                  role: item.card?.role,
+                                  model: item.card?.model || "",
+                                  route_reason: item.card?.route_reason,
+                                  worker_driver: "k8s-job",
+                                  status: "succeeded",
+                                  steps: 0,
+                                  started_at: item.created_at,
+                                }
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                          >
+                            <Activity className="w-3.5 h-3.5" />
+                            Step Rail
+                          </button>
+                        )}
                         {item.card.artifact_id && (
                           <button
                             onClick={() => void openArtifactInspector(item.card!.artifact_id!)}
@@ -1269,7 +1471,14 @@ export default function App() {
                       </div>
                       {m.role === "assistant" && (
                         <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-zinc-400">
-                          {m.model && <span>{m.model}</span>}
+                          {(m.work_role || m.model) && (
+                            <span className="text-zinc-500 dark:text-zinc-400">
+                              {formatRouteBadge(m.work_role || "chat", m.model, m.route_reason)}
+                            </span>
+                          )}
+                          {m.quota_warning && (
+                            <span className="text-amber-600 dark:text-amber-400">{m.quota_warning}</span>
+                          )}
                           {m.tokens_per_sec !== undefined && m.tokens_per_sec > 0 && (
                             <span className="text-emerald-600 dark:text-emerald-400">
                               {m.tokens_per_sec.toFixed(1)} tok/s
@@ -1813,6 +2022,66 @@ export default function App() {
               </div>
             </div>
 
+            {selectedProject.project.resume && (
+              <section className="rounded-xl border border-blue-500/25 bg-blue-500/5 p-3.5 space-y-2 text-xs">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                  Where we left off
+                </h4>
+                <ul className="space-y-1.5 text-zinc-700 dark:text-zinc-300">
+                  <li>
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Current state: </span>
+                    {selectedProject.project.resume.current_state}
+                  </li>
+                  <li>
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Last verified: </span>
+                    {selectedProject.project.resume.last_verified_artifact ? (
+                      <button
+                        onClick={() => void openArtifactInspector(selectedProject.project.resume!.last_verified_artifact!)}
+                        className="font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        {selectedProject.project.resume.last_verified_artifact}
+                      </button>
+                    ) : (
+                      <span className="text-zinc-500">none yet</span>
+                    )}
+                  </li>
+                  <li>
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">Next action: </span>
+                    {selectedProject.project.resume.next_suggested_action}
+                  </li>
+                </ul>
+              </section>
+            )}
+
+            {selectedProject.runs && selectedProject.runs.length > 0 && (
+              <section className="space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" /> Runs ({selectedProject.runs.length})
+                </h4>
+                {selectedProject.runs.slice(0, 6).map((r) => (
+                  <div
+                    key={r.id}
+                    className="rounded-lg border border-zinc-200/80 dark:border-zinc-800 p-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-[11px] truncate">
+                        {formatRouteBadge(r.role || "code", r.model, r.route_reason)}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500">
+                        {r.status} · steps={r.steps}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void openStepRail(r)}
+                      className="text-[11px] font-mono text-blue-600 dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      Step Rail
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
+
             {selectedProject.compiled_context && (
               <section className="space-y-1.5">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
@@ -2109,22 +2378,52 @@ export default function App() {
                     </span>
                   </div>
                   <div className="font-mono text-[11px] text-zinc-500">
-                    {run.worker_driver} / {run.model} / steps={run.steps}
+                    {run.worker_driver} / {formatRouteBadge(run.role || "code", run.model, run.route_reason)} / steps={run.steps}
                   </div>
                   {run.verdict?.summary && <p className="text-zinc-600 dark:text-zinc-300">{run.verdict.summary}</p>}
-                  {run.verdict?.artifact_id && (
+                  <div className="flex items-center gap-3">
                     <button
-                      onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
+                      onClick={() => void openStepRail(run)}
                       className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
                     >
-                      Inspect {run.verdict.artifact_id}
+                      Open Step Rail
                     </button>
-                  )}
+                    {run.verdict?.artifact_id && (
+                      <button
+                        onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
+                        className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                      >
+                        Inspect {run.verdict.artifact_id}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </section>
           </div>
         </div>
+      )}
+
+      {/* Policy & Personal Scoreboard Drawer */}
+      <PolicyDrawer
+        open={policyDrawerOpen}
+        onClose={() => setPolicyDrawerOpen(false)}
+        projects={projects}
+        availableModels={distinctModels}
+        initialProject={mountedProject}
+        onChanged={() => void refreshAll()}
+      />
+
+      {/* Live Vertical Step Rail Modal */}
+      {inspectedRun && (
+        <StepRailModal
+          run={inspectedRun}
+          steps={inspectedSteps}
+          steers={inspectedSteers}
+          onClose={() => setInspectedRun(null)}
+          onSteer={handleSteerRun}
+          onCancel={handleCancelRun}
+        />
       )}
 
       {/* Upgraded Artifact Inspector Modal (Files + Git Diff + Sensors + Download) */}

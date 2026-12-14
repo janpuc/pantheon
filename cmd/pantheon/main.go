@@ -367,27 +367,31 @@ func main() {
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		wait := fs.Bool("wait", false, "Wait until the durable worker run finishes")
 		model := fs.String("model", "", "Optional model override")
+		role := fs.String("role", "", "Optional work role (code or deep)")
+		review := fs.Bool("review", false, "Opt in to a cross-family blocker audit after verification")
 		repo := fs.String("repo", "", "Optional Git repository URL to clone inside the worker")
 		branch := fs.String("branch", "", "Optional Git branch name")
 		_ = fs.Parse(args)
 		rest := fs.Args()
 		if len(rest) < 2 {
-			fatal(fmt.Errorf("usage: pantheon run [--wait] [--model m] [--repo url] [--branch b] <project> \"<brief>\""))
+			fatal(fmt.Errorf("usage: pantheon run [--wait] [--role code|deep] [--review] [--model m] [--repo url] [--branch b] <project> \"<brief>\""))
 		}
 		project := rest[0]
 		brief := strings.Join(rest[1:], " ")
 		var run brain.Run
 		if err := client.doJSON(http.MethodPost, "/api/v1/runs", map[string]any{
-			"project_id": project,
-			"brief":      brief,
-			"model":      *model,
-			"repo_url":   *repo,
-			"branch":     *branch,
+			"project_id":    project,
+			"brief":         brief,
+			"role":          *role,
+			"model":         *model,
+			"request_audit": *review,
+			"repo_url":      *repo,
+			"branch":        *branch,
 		}, &run); err != nil {
 			fatal(err)
 		}
-		fmt.Printf("Run started: %s (project=%s, driver=%s, model=%s, restate=%s)\n",
-			run.ID, run.ProjectID, run.WorkerDriver, run.Model, run.RestateInvocationID)
+		fmt.Printf("Run started: %s (project=%s, driver=%s, %s · %s [%s], restate=%s)\n",
+			run.ID, run.ProjectID, run.WorkerDriver, run.Role, run.Model, run.RouteReason, run.RestateInvocationID)
 		if *wait {
 			for {
 				time.Sleep(2 * time.Second)
@@ -441,6 +445,158 @@ func main() {
 			fatal(err)
 		}
 		fmt.Printf("Run %s -> %v\n", args[0], res["status"])
+
+	case "steer":
+		if len(args) < 2 {
+			fatal(fmt.Errorf("usage: pantheon steer <run-id> \"<message>\""))
+		}
+		runID := args[0]
+		msg := strings.Join(args[1:], " ")
+		var out struct {
+			Steer brain.RunSteer `json:"steer"`
+		}
+		if err := client.doJSON(http.MethodPost, "/api/v1/runs/"+runID+"/steer", map[string]any{"message": msg}, &out); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Steer queued on run %s (%s): %s\n", runID, out.Steer.ID, out.Steer.Message)
+
+	case "steps":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon steps <run-id>"))
+		}
+		var out struct {
+			Steps  []brain.RunStep  `json:"steps"`
+			Steers []brain.RunSteer `json:"steers"`
+		}
+		if err := client.doJSON(http.MethodGet, "/api/v1/runs/"+args[0]+"/steps", nil, &out); err != nil {
+			fatal(err)
+		}
+		if len(out.Steps) == 0 {
+			fmt.Println("No steps recorded yet.")
+			return
+		}
+		for _, st := range out.Steps {
+			route := ""
+			if st.Model != "" {
+				route = fmt.Sprintf(" [%s · %s]", st.Role, st.Model)
+				if st.RouteReason != "" {
+					route = fmt.Sprintf(" [%s · %s (%s)]", st.Role, st.Model, st.RouteReason)
+				}
+			}
+			fmt.Printf("  #%-2d %-8s %-8s %6dms %s%s\n", st.Seq, st.Status, st.Phase, st.ElapsedMs, st.StepName, route)
+			if st.Summary != "" {
+				fmt.Printf("      %s\n", st.Summary)
+			}
+		}
+
+	case "audit":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon audit <inbox-task-id>"))
+		}
+		var out struct {
+			Audit brain.AuditReport `json:"audit"`
+		}
+		if err := client.doJSON(http.MethodPost, "/api/v1/inbox/"+args[0]+"/audit", map[string]any{}, &out); err != nil {
+			fatal(err)
+		}
+		verdict := "CLEAN"
+		if !out.Audit.Clean {
+			verdict = fmt.Sprintf("BLOCKERS (%d)", len(out.Audit.Blockers))
+		}
+		fmt.Printf("Audit [%s] via %s · %s (%s)\n%s\n", verdict, out.Audit.Role, out.Audit.Model, out.Audit.RouteReason, out.Audit.Summary)
+		for _, b := range out.Audit.Blockers {
+			fmt.Printf("  - %s\n", b)
+		}
+
+	case "policy":
+		if len(args) > 0 && args[0] == "set" {
+			fs := flag.NewFlagSet("policy set", flag.ExitOnError)
+			project := fs.String("project", "", "Optional project ID for a per-project override")
+			fallbacks := fs.String("fallbacks", "", "Optional comma-separated fallback models")
+			enabled := fs.Bool("enabled", true, "Enable or disable (applies to review role)")
+			_ = fs.Parse(args[1:])
+			rest := fs.Args()
+			if len(rest) < 2 {
+				fatal(fmt.Errorf("usage: pantheon policy set [--project <id>] [--fallbacks a,b] [--enabled=true|false] <role> <primary-model>"))
+			}
+			var fb []string
+			for _, item := range strings.Split(*fallbacks, ",") {
+				if s := strings.TrimSpace(item); s != "" {
+					fb = append(fb, s)
+				}
+			}
+			scope := "global"
+			if *project != "" {
+				scope = "project:" + *project
+			}
+			var out map[string]any
+			if err := client.doJSON(http.MethodPut, "/api/v1/policy", map[string]any{
+				"scope":         scope,
+				"role":          rest[0],
+				"primary_model": rest[1],
+				"fallbacks":     fb,
+				"enabled":       *enabled,
+			}, &out); err != nil {
+				fatal(err)
+			}
+			fmt.Printf("Saved policy %s/%s -> %s\n", scope, rest[0], rest[1])
+			return
+		}
+		fs := flag.NewFlagSet("policy", flag.ExitOnError)
+		project := fs.String("project", "", "Optional project ID to inspect effective project policy")
+		_ = fs.Parse(args)
+		path := "/api/v1/policy"
+		if *project != "" {
+			path += "?project_id=" + *project
+		}
+		var out struct {
+			Scope    string `json:"scope"`
+			Policies []struct {
+				Role         string   `json:"role"`
+				PrimaryModel string   `json:"primary_model"`
+				Fallbacks    []string `json:"fallbacks"`
+				Enabled      bool     `json:"enabled"`
+				IsOverride   bool     `json:"is_override"`
+			} `json:"policies"`
+		}
+		if err := client.doJSON(http.MethodGet, path, nil, &out); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Model Policy (%s)\n", out.Scope)
+		for _, p := range out.Policies {
+			state := "on"
+			if !p.Enabled {
+				state = "opt-in/off"
+			}
+			ov := ""
+			if p.IsOverride {
+				ov = " [override]"
+			}
+			fmt.Printf("  %-7s %-10s primary=%-36s fallbacks=%d%s\n", p.Role, state, p.PrimaryModel, len(p.Fallbacks), ov)
+		}
+
+	case "scoreboard":
+		var out struct {
+			Rows   []brain.ScoreboardRow `json:"rows"`
+			Totals struct {
+				ActualSpendUSD float64 `json:"actual_spend_usd"`
+				ListValueUSD   float64 `json:"list_value_usd"`
+				SavingsUSD     float64 `json:"savings_usd"`
+			} `json:"totals"`
+		}
+		if err := client.doJSON(http.MethodGet, "/api/v1/scoreboard", nil, &out); err != nil {
+			fatal(err)
+		}
+		if len(out.Rows) == 0 {
+			fmt.Println("No scoreboard data yet.")
+			return
+		}
+		fmt.Printf("%-7s %-34s %5s %6s %5s %7s %7s %4s %9s %9s\n", "ROLE", "MODEL", "RUNS", "PASS%", "STEPS", "TOK/S", "TTFTms", "WINS", "SPEND", "SAVED")
+		for _, r := range out.Rows {
+			fmt.Printf("%-7s %-34s %5d %5.0f%% %5.1f %7.1f %7.0f %4d $%8.4f $%8.4f\n",
+				r.Role, r.Model, r.Runs, r.PassRate, r.AvgSteps, r.AvgTokPerSec, r.AvgTTFTMs, r.CompareWins, r.ActualSpendUSD, r.SavingsUSD)
+		}
+		fmt.Printf("\nTotals: actual=$%.4f | list=$%.4f | saved=$%.4f\n", out.Totals.ActualSpendUSD, out.Totals.ListValueUSD, out.Totals.SavingsUSD)
 
 	case "compare":
 		if len(args) < 3 {

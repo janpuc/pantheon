@@ -27,17 +27,20 @@ import (
 
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	RunID       string             `json:"run_id"`
-	ProjectID   string             `json:"project_id"`
-	TaskID      string             `json:"task_id,omitempty"`
-	Title       string             `json:"title,omitempty"`
-	Brief       string             `json:"brief"`
-	Model       string             `json:"model,omitempty"`
-	RepoURL     string             `json:"repo_url,omitempty"`
-	Branch      string             `json:"branch,omitempty"`
-	Attachments []string           `json:"attachments,omitempty"`
-	Sensors     []brain.SensorSpec `json:"sensors,omitempty"`
-	Budget      brain.RunBudget    `json:"budget,omitempty"`
+	RunID        string             `json:"run_id"`
+	ProjectID    string             `json:"project_id"`
+	TaskID       string             `json:"task_id,omitempty"`
+	Title        string             `json:"title,omitempty"`
+	Brief        string             `json:"brief"`
+	Role         string             `json:"role,omitempty"`
+	Model        string             `json:"model,omitempty"`
+	RouteReason  string             `json:"route_reason,omitempty"`
+	RequestAudit bool               `json:"request_audit,omitempty"`
+	RepoURL      string             `json:"repo_url,omitempty"`
+	Branch       string             `json:"branch,omitempty"`
+	Attachments  []string           `json:"attachments,omitempty"`
+	Sensors      []brain.SensorSpec `json:"sensors,omitempty"`
+	Budget       brain.RunBudget    `json:"budget,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -88,6 +91,7 @@ type Manager struct {
 	Brain          *brain.Engine
 	Router         *router.Router
 	LLM            *engine.APIAdapter
+	Engines        *engine.Registry
 	Runtime        runtime.WorkerRuntime
 	RestateIngress string // e.g. http://pantheon-restate:8080
 	RestateAdmin   string // e.g. http://pantheon-restate:9070
@@ -331,12 +335,22 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if in.Budget.MaxSteps <= 0 {
 		in.Budget = brain.DefaultRunBudget()
 	}
-	if in.Model == "" {
-		if t, err := m.Router.SelectForRole(ctx, router.RoleBuilder, in.ProjectID, ""); err == nil {
-			in.Model = t.LogicalModel
-		} else {
-			in.Model = m.Router.ForegroundModel()
-		}
+	if in.Role == "" {
+		in.Role = string(router.RoleCode)
+	}
+	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
+	in.Role = string(dec.Role)
+	in.Model = dec.Model
+	if in.RouteReason == "" {
+		in.RouteReason = dec.Reason
+	}
+	runEngine := "api"
+	tankID := ""
+	if dec.Tank != nil {
+		runEngine = dec.Tank.EngineAdapter
+		tankID = dec.Tank.ID
+	} else if subAdapter, _, _ := engine.ResolveSubModel(in.Model); subAdapter != "" {
+		runEngine = subAdapter
 	}
 
 	driver := "inline"
@@ -359,8 +373,11 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		ID:           in.RunID,
 		TaskID:       in.TaskID,
 		ProjectID:    in.ProjectID,
-		Engine:       "api",
+		Engine:       runEngine,
+		TankID:       tankID,
+		Role:         in.Role,
 		Model:        in.Model,
+		RouteReason:  in.RouteReason,
 		WorkerDriver: driver,
 		Status:       "queued",
 		Budget:       in.Budget,
@@ -412,14 +429,21 @@ func (m *Manager) TransitionProjectStage(ctx context.Context, projectID string, 
 
 // CompileProjectContext invokes ProjectObject.CompileContext via Restate when enabled.
 func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (*brain.CompiledContext, error) {
+	var cc *brain.CompiledContext
+	var err error
 	if m.ingressClient != nil {
-		cc, err := ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
-		if err == nil {
-			return cc, nil
+		cc, err = ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
+		if err != nil {
+			m.Logger.Warn("restate CompileContext fallback", "err", err)
+			cc, err = m.Brain.Reflect(ctx, projectID)
 		}
-		m.Logger.Warn("restate CompileContext fallback", "err", err)
+	} else {
+		cc, err = m.Brain.Reflect(ctx, projectID)
 	}
-	return m.Brain.Reflect(ctx, projectID)
+	if err == nil && cc != nil {
+		m.RefreshProjectResume(ctx, projectID, fmt.Sprintf("Brain compiled context packet v%d (%d tokens).", cc.Version, cc.TokenCount), "", "")
+	}
+	return cc, err
 }
 
 // SubmitSpark invokes MomentumScheduler.ProcessSpark via Restate when enabled.
@@ -495,6 +519,11 @@ type generatedBundle struct {
 	InputTokens  int                `json:"input_tokens,omitempty"`
 	CachedTokens int                `json:"cached_tokens,omitempty"`
 	OutputTokens int                `json:"output_tokens,omitempty"`
+	TokensPerSec float64            `json:"tokens_per_sec,omitempty"`
+	TTFTMs       int64              `json:"ttft_ms,omitempty"`
+	Role         string             `json:"role,omitempty"`
+	Model        string             `json:"model,omitempty"`
+	RouteReason  string             `json:"route_reason,omitempty"`
 }
 
 type runUsage struct {
@@ -502,6 +531,9 @@ type runUsage struct {
 	CachedTokens int
 	OutputTokens int
 	CostUSD      float64
+	ListValueUSD float64
+	TokensPerSec float64
+	TTFTMs       int64
 }
 
 func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
@@ -512,9 +544,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return fn(ctx)
 	}
 
+	stepSeq := 0
+	nextSeq := func() int {
+		stepSeq++
+		return stepSeq
+	}
+
 	// Step 1: Provision isolated worker sandbox.
+	sandboxSeq := nextSeq()
 	handleBytes, err := runStep("create_sandbox", func(sctx context.Context) ([]byte, error) {
+		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, sandboxSeq, "create_sandbox", "sandbox", in.Role, in.Model, in.RouteReason, "Provisioning isolated worker sandbox")
 		if m.Runtime == nil {
+			m.finishVisibleStep(sctx, st, false, "Worker runtime is not configured", nil, "", "worker runtime is not configured", 0)
 			return nil, fmt.Errorf("worker runtime is not configured")
 		}
 		h, err := m.Runtime.Create(sctx, runtime.SandboxSpec{
@@ -525,8 +566,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			MaxWallSec: int64(in.Budget.MaxWallSec),
 		})
 		if err != nil {
+			m.finishVisibleStep(sctx, st, false, "Failed to provision sandbox", nil, "", err.Error(), 0)
 			return nil, err
 		}
+		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s)", h.Driver), nil, "", "", 0)
 		return json.Marshal(h)
 	})
 	if err != nil {
@@ -555,12 +598,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if branch == "" {
 			branch = "main"
 		}
+		cloneSeq := nextSeq()
 		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "plan", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
 			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git -c safe.directory='*' clone --depth 1 --branch %q %q /workspace 2>&1 || git -c safe.directory='*' clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
 			if res, cerr := m.Runtime.Exec(sctx, handle, cloneCmd, runtime.ExecOpts{WorkDir: "/tmp", Timeout: 90 * time.Second}); cerr != nil {
+				m.finishVisibleStep(sctx, st, false, "Git clone failed", nil, res.Stdout, res.Stderr, 0)
 				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
 			}
 			outRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second})
+			m.finishVisibleStep(sctx, st, true, "Cloned repo and extracted code-intel outline", nil, outRes.Stdout, outRes.Stderr, 0)
 			return []byte(outRes.Stdout), nil
 		})
 		repoOutline = string(outlineBytes)
@@ -619,17 +666,84 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		totalIn      int
 		totalCached  int
 		totalOut     int
+		lastTokSec   float64
+		lastTTFTMs   int64
+		activeRole   = in.Role
+		activeModel  = in.Model
+		activeReason = in.RouteReason
+		steerHistory []string
 	)
+	if activeRole == "" {
+		activeRole = string(router.RoleCode)
+	}
 
 	for iter := 1; iter <= maxIter; iter++ {
 		stepsUsed = iter
 
+		// Consume any live mid-run operator steering messages before code generation/retry.
+		steerSeq := nextSeq()
+		steerBytes, _ := runStep(fmt.Sprintf("consume_steers_%d", iter), func(sctx context.Context) ([]byte, error) {
+			pending, err := m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, fmt.Sprintf("generate_code_%d", iter))
+			if err != nil || len(pending) == 0 {
+				return nil, nil
+			}
+			var msgs []string
+			for _, p := range pending {
+				msgs = append(msgs, p.Message)
+			}
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, steerSeq, fmt.Sprintf("apply_steer_%d", iter), "steering", activeRole, activeModel, activeReason, fmt.Sprintf("Applying %d operator steering note(s)", len(msgs)))
+			m.finishVisibleStep(sctx, st, true, "Injected operator steering: "+strings.Join(msgs, " | "), nil, strings.Join(msgs, "\n"), "", 0)
+			return json.Marshal(msgs)
+		})
+		if len(steerBytes) > 0 {
+			var newMsgs []string
+			if json.Unmarshal(steerBytes, &newMsgs) == nil && len(newMsgs) > 0 {
+				steerHistory = append(steerHistory, newMsgs...)
+			}
+		}
+
+		// Automatic Loop-Breaker strike-2 escalation: switch to RoleDeep on retry >= 2.
+		iterRole := activeRole
+		iterModel := activeModel
+		iterReason := activeReason
+		if iter >= 2 && lastError != "" && iterRole != string(router.RoleDeep) {
+			escBytes, _ := runStep(fmt.Sprintf("escalate_deep_%d", iter), func(sctx context.Context) ([]byte, error) {
+				dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
+				return json.Marshal(map[string]string{
+					"role":   string(dec.Role),
+					"model":  dec.Model,
+					"reason": "strike-2 escalation (" + dec.Reason + ")",
+				})
+			})
+			var esc map[string]string
+			if json.Unmarshal(escBytes, &esc) == nil && esc["model"] != "" {
+				iterRole = esc["role"]
+				iterModel = esc["model"]
+				iterReason = esc["reason"]
+				activeRole = iterRole
+				activeModel = iterModel
+				activeReason = iterReason
+			}
+		}
+
 		// Step 2.N: Generate or refine project files via LLM.
+		codeSeq := nextSeq()
 		bundleBytes, berr := runStep(fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) ([]byte, error) {
-			b, err := m.generateProjectFiles(sctx, in, repoOutline, lastError)
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, fmt.Sprintf("generate_code_%d", iter), "code", iterRole, iterModel, iterReason, fmt.Sprintf("Generating code (attempt %d)", iter))
+			runCopy := in
+			runCopy.Role = iterRole
+			runCopy.Model = iterModel
+			runCopy.RouteReason = iterReason
+			b, err := m.generateProjectFiles(sctx, runCopy, repoOutline, lastError, steerHistory)
 			if err != nil {
+				m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
 				return nil, err
 			}
+			b.Role = iterRole
+			b.Model = iterModel
+			b.RouteReason = iterReason
+			files := mapKeys(b.Files)
+			m.finishVisibleStep(sctx, st, true, b.Summary, files, "", "", b.TokensPerSec)
 			return json.Marshal(b)
 		})
 		if berr != nil {
@@ -644,12 +758,21 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		totalIn += lastBundle.InputTokens
 		totalCached += lastBundle.CachedTokens
 		totalOut += lastBundle.OutputTokens
+		if lastBundle.TokensPerSec > 0 {
+			lastTokSec = lastBundle.TokensPerSec
+		}
+		if lastBundle.TTFTMs > 0 {
+			lastTTFTMs = lastBundle.TTFTMs
+		}
 		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
 			sensors = lastBundle.Sensors
 		}
 
 		// Step 3.N: Materialize files inside sandbox and execute deterministic verification sensors.
+		verifySeq := nextSeq()
 		sensorBytes, serr := runStep(fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) ([]byte, error) {
+			files := mapKeys(lastBundle.Files)
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", iterRole, iterModel, iterReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(sensors)))
 			writeFiles := func(h runtime.SandboxHandle) error {
 				for relPath, content := range lastBundle.Files {
 					clean := filepath.Clean(relPath)
@@ -677,14 +800,17 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}); cerr == nil {
 					handle = recreated
 					if err2 := writeFiles(handle); err2 != nil {
+						m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err2.Error(), 0)
 						return nil, err2
 					}
 				} else {
+					m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err.Error(), 0)
 					return nil, err
 				}
 			}
 			// Run go mod tidy if go.mod exists and go.sum is absent.
 			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
+				m.progressVisibleStep(sctx, st, "Running go mod tidy and verification sensors", files, "", "")
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
 			}
 			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, sensors)
@@ -695,6 +821,24 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				dStat = strings.TrimSpace(stRes.Stdout)
 				ptRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' diff | head -c 32768"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
 				dPatch = ptRes.Stdout
+			}
+			var outParts []string
+			for _, v := range verdicts {
+				statusLabel := "PASS"
+				if !v.Passed {
+					statusLabel = fmt.Sprintf("FAIL (exit %d)", v.ExitCode)
+				}
+				outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", statusLabel, v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
+			}
+			tail := strings.Join(outParts, "\n")
+			summary := fmt.Sprintf("All %d verification sensor(s) passed", len(verdicts))
+			if !ok {
+				summary = "Verification sensor(s) failed"
+			}
+			if ok {
+				m.finishVisibleStep(sctx, st, true, summary, files, tail, "", 0)
+			} else {
+				m.finishVisibleStep(sctx, st, false, summary, files, "", tail, 0)
 			}
 			return json.Marshal(struct {
 				OK        bool                  `json:"ok"`
@@ -739,7 +883,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	}
 
 	// Step 4: Collect any output files written to /workspace/.pantheon/outputs/, persist verified bundle, emit card, then destroy sandbox.
+	finSeq := nextSeq()
 	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
+		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finalize", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
 		var outputArtifacts []brain.Artifact
 		outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
 		if listRes, lerr := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir)}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second}); lerr == nil {
@@ -804,13 +950,24 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			LoopBroken:      loopBroken,
 			Error:           lastError,
 		}
+		inFinal := in
+		inFinal.Role = activeRole
+		inFinal.Model = activeModel
+		inFinal.RouteReason = activeReason
 		usage := runUsage{
 			InputTokens:  totalIn,
 			CachedTokens: totalCached,
 			OutputTokens: totalOut,
-			CostUSD:      router.EstimateCostUSD(in.Model, totalIn, totalCached, totalOut),
+			CostUSD:      router.EstimateCostUSD(activeModel, totalIn, totalCached, totalOut),
+			ListValueUSD: router.EstimateListCostUSD(activeModel, totalIn, totalCached, totalOut),
+			TokensPerSec: lastTokSec,
+			TTFTMs:       lastTTFTMs,
 		}
-		m.finalizeRun(sctx, in, stepsUsed, diffStat, usage, verdict)
+		cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, usage, verdict)
+		if in.RequestAudit && cardID != "" {
+			_, _, _ = m.AuditInboxCard(sctx, cardID)
+		}
+		m.finishVisibleStep(sctx, st, allPassed, summary, verdict.FilesCreated, "", lastError, lastTokSec)
 		return json.Marshal(verdict)
 	})
 
@@ -823,13 +980,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	return &finalVerdict, nil
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, usage runUsage, verdict *brain.RunVerdict) {
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, usage runUsage, verdict *brain.RunVerdict) string {
 	now := time.Now().UTC()
 	status := "succeeded"
 	if !verdict.Success {
 		status = "failed"
 	}
 	if run, err := m.Brain.Store.GetRun(ctx, in.RunID); err == nil {
+		run.Role = in.Role
+		run.Model = in.Model
+		run.RouteReason = in.RouteReason
 		run.Status = status
 		run.Steps = steps
 		run.InputTokens = usage.InputTokens
@@ -842,6 +1002,26 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	}
 	if in.Model != "" && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
 		_ = m.Brain.Store.RecordTankUsage(ctx, in.Model, usage.InputTokens, usage.CachedTokens, usage.OutputTokens, usage.CostUSD)
+	}
+	if in.Model != "" {
+		role := in.Role
+		if role == "" {
+			role = string(router.RoleCode)
+		}
+		listUSD := usage.ListValueUSD
+		if listUSD == 0 && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
+			listUSD = router.EstimateListCostUSD(in.Model, usage.InputTokens, usage.CachedTokens, usage.OutputTokens)
+		}
+		_ = m.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
+			Role:           role,
+			Model:          in.Model,
+			Passed:         verdict.Success,
+			Steps:          steps,
+			TokPerSec:      usage.TokensPerSec,
+			TTFTMs:         usage.TTFTMs,
+			ActualSpendUSD: usage.CostUSD,
+			ListValueUSD:   listUSD,
+		})
 	}
 
 	// Emit Artifact Card or Blocker Card to Inbox.
@@ -882,6 +1062,9 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			ArtifactID:  verdict.ArtifactID,
 			Artifacts:   verdict.OutputArtifacts,
 			DiffSummary: diffSummary,
+			Role:        in.Role,
+			Model:       in.Model,
+			RouteReason: in.RouteReason,
 			Sensors:     verdict.Sensors,
 			Options:     options,
 		},
@@ -895,24 +1078,36 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			Statement:  fmt.Sprintf("Run %s passed all %d verification sensors and produced artifact %s.", in.RunID, len(verdict.Sensors), verdict.ArtifactID),
 			Confidence: 0.95,
 		})
+		m.RefreshProjectResume(ctx, in.ProjectID,
+			fmt.Sprintf("Build verified (%d/%d sensors passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model),
+			verdict.ArtifactID,
+			"Approve & Ship the open Inbox card or run an optional cross-family Audit.",
+		)
+	} else {
+		m.RefreshProjectResume(ctx, in.ProjectID,
+			fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary),
+			verdict.ArtifactID,
+			"Inspect the Step Rail logs and retry or steer the next build.",
+		)
 	}
 	m.emit("RUN_FINISHED", map[string]any{
-		"run_id":      in.RunID,
-		"project_id":  in.ProjectID,
-		"success":     verdict.Success,
-		"artifact_id": verdict.ArtifactID,
-		"card_id":     cardTask.ID,
+		"run_id":       in.RunID,
+		"project_id":   in.ProjectID,
+		"role":         in.Role,
+		"model":        in.Model,
+		"route_reason": in.RouteReason,
+		"success":      verdict.Success,
+		"artifact_id":  verdict.ArtifactID,
+		"card_id":      cardTask.ID,
 	})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
 	if m.Notifier != nil {
 		_ = m.Notifier.Notify(context.Background(), title, verdict.Summary, m.PublicURL)
 	}
+	return cardTask.ID
 }
 
-func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string) (*generatedBundle, error) {
-	if m.LLM == nil {
-		return nil, fmt.Errorf("LLM adapter not configured")
-	}
+func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
 	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
 Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
 {
@@ -932,15 +1127,21 @@ Important sandbox constraints:
 	if repoOutline != "" {
 		userPrompt += fmt.Sprintf("\nExisting repository outline from code-intel:\n%s\n", repoOutline)
 	}
+	if len(steers) > 0 {
+		userPrompt += "\nHigh-priority live operator steering instructions (must be followed):\n"
+		for i, s := range steers {
+			userPrompt += fmt.Sprintf("%d. %s\n", i+1, s)
+		}
+	}
 	if previousError != "" {
 		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}
 
-	raw, usage, err := m.LLM.CompleteWithUsage(ctx, in.Model, sysPrompt, userPrompt)
+	comp, err := m.completeForWorkflow(ctx, in.Model, sysPrompt, userPrompt)
 	if err != nil {
 		return nil, err
 	}
-	cleaned := extractJSONObject(raw)
+	cleaned := extractJSONObject(comp.Text)
 	var bundle generatedBundle
 	if err := json.Unmarshal([]byte(cleaned), &bundle); err != nil {
 		return nil, fmt.Errorf("parse generated file bundle JSON: %w", err)
@@ -948,9 +1149,11 @@ Important sandbox constraints:
 	if len(bundle.Files) == 0 {
 		return nil, fmt.Errorf("model returned zero files in bundle")
 	}
-	bundle.InputTokens = usage.InputTokens
-	bundle.CachedTokens = usage.CachedTokens
-	bundle.OutputTokens = usage.OutputTokens
+	bundle.InputTokens = comp.InputTokens
+	bundle.CachedTokens = comp.CachedTokens
+	bundle.OutputTokens = comp.OutputTokens
+	bundle.TokensPerSec = comp.TokensPerSec
+	bundle.TTFTMs = comp.TTFTMs
 	return &bundle, nil
 }
 
@@ -972,18 +1175,41 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 		Stage: brain.StageSpark,
 	})
 
+	sparkRunID := "spark-" + brain.NewID()
+	dec := m.Router.ResolveRole(ctx, router.RoleFast, projID, "", "")
+	st := m.beginVisibleStep(ctx, sparkRunID, projID, 1, "spark_spike", "spark", string(dec.Role), dec.Model, dec.Reason, "Drafting 4-bullet technical spark spike")
+
 	spikeSummary := fmt.Sprintf("Spark captured: %s", in.Idea)
-	if m.LLM != nil {
-		model := m.Router.ForegroundModel()
-		if t, err := m.Router.SelectForRole(ctx, router.RoleBulkCompiler, projID, ""); err == nil {
-			model = t.LogicalModel
-		}
-		if out, err := m.LLM.Complete(ctx, model,
+	if m.LLM != nil || m.Engines != nil {
+		comp, err := m.completeForWorkflow(ctx, dec.Model,
 			"Write a crisp 4-bullet technical spike (scope, existing OSS check, MVP architecture, verification sensor) in plain prose without em dashes or semicolons.",
 			fmt.Sprintf("Project: %s\nIdea: %s", title, in.Idea),
-		); err == nil && strings.TrimSpace(out) != "" {
-			spikeSummary = strings.TrimSpace(out)
+		)
+		if err == nil && strings.TrimSpace(comp.Text) != "" {
+			spikeSummary = strings.TrimSpace(comp.Text)
+			costUSD := router.EstimateCostUSD(dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+			listUSD := router.EstimateListCostUSD(dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+			_ = m.Brain.Store.RecordTankUsage(ctx, dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens, costUSD)
+			_ = m.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
+				Role:           string(router.RoleFast),
+				Model:          dec.Model,
+				Passed:         true,
+				Steps:          1,
+				TokPerSec:      comp.TokensPerSec,
+				TTFTMs:         comp.TTFTMs,
+				ActualSpendUSD: costUSD,
+				ListValueUSD:   listUSD,
+			})
+			m.finishVisibleStep(ctx, st, true, "Spark spike drafted", nil, spikeSummary, "", comp.TokensPerSec)
+		} else {
+			errText := ""
+			if err != nil {
+				errText = err.Error()
+			}
+			m.finishVisibleStep(ctx, st, true, "Spark captured without LLM spike", nil, "", errText, 0)
 		}
+	} else {
+		m.finishVisibleStep(ctx, st, true, "Spark captured", nil, "", "", 0)
 	}
 
 	task := &brain.Task{
@@ -994,8 +1220,11 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 		Status:    brain.TaskStatusWaitingHuman,
 		Priority:  20,
 		Card: &brain.InboxCard{
-			Summary: in.Idea,
-			Body:    spikeSummary,
+			Summary:     in.Idea,
+			Body:        spikeSummary,
+			Role:        string(dec.Role),
+			Model:       dec.Model,
+			RouteReason: dec.Reason,
 			Options: []brain.CardOption{
 				{Key: "build", Label: "Build MVP", Style: "primary"},
 				{Key: "park", Label: "Park", Style: "secondary"},
@@ -1006,6 +1235,11 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 	if err := m.Brain.Store.CreateTask(ctx, task); err != nil {
 		return nil, err
 	}
+	m.RefreshProjectResume(ctx, projID,
+		fmt.Sprintf("Spark captured: %s", in.Idea),
+		"",
+		"Review the Spark card in Inbox and click Build MVP or Park.",
+	)
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": projID, "kind": "spark"})
 	return task, nil
 }

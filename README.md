@@ -46,6 +46,8 @@ flowchart TB
 - **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
 - **Durable Hands (Restate + Hardened Workers):** `Restate` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` (`ProcessSpark` and periodic 7-day `DecayCheck`) across control-plane restarts. Workers run as non-root (`UID 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp) `k8s-job` pods with a deterministic 3-strike loop breaker, automatic stale-run reconciliation, `POST /api/v1/runs/{id}/cancel`, and RWO `PodAffinity` co-location for shared `worker.toolCache` PVCs.
 - **Seamless File I/O Across TUI, PWA, Code Mode, and Workers:** Drop files onto the terminal (auto-uploaded via `POST /api/v1/artifacts` up to 50 MiB), drag/drop or `Cmd+V` paste screenshots and files in the PWA, or run `pantheon push` and `pantheon pull`. Agents inspect attachments with `pantheon.readArtifact(id)` and return downloadable outputs via `pantheon.saveArtifact(filename, content)` (or `/workspace/.pantheon/outputs/` in workers), rendered as `Cmd+Click` OSC 8 terminal links in the TUI and 1-click downloadable File Cards in the PWA (`/api/v1/artifacts/<id>/download`).
+- **5-Role Model Policy and Personal Scoreboard:** Configure 5 explicit Work Roles globally or per project (`chat` strictly pinned and never silently swapped on quota, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first for Sparks and RLM `llm.map`, `deep` for `/deep` and automatic Loop-Breaker strike-2 escalation, and `review` strictly opt-in and OFF by default for cross-family blocker audits that never block Approve & Ship). Every message and run displays a transparent `role · model (reason)` badge, and `/api/v1/scoreboard` tracks pass rate, average steps, `tok/s`, TTFT, Compare wins, and spend vs savings per `(role, model)`.
+- **Zero-Black-Box Step Rail, Live Mid-Run Steering, and 30-Second Resume Header:** Every background run emits live structured AG-UI SSE step events (`RUN_STEP_STARTED`, `RUN_STEP_PROGRESS`, `RUN_STEP_DONE`) rendered on a vertical Step Rail in both PWA and TUI alongside a 1-line `Now Running` bar (hidden at 0 active runs). Send live mid-run steering via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input to guide the next workflow iteration before code generation or retry, and jump back into any project with its auto-updated 3-bullet `Where we left off` Resume Header.
 - **Git Workspace Mode and Code Intelligence:** Pass `repo_url` and `branch` on a run to shallow-clone inside the worker, run `code-intel outline`, apply edits, verify sensors (`go test`, linters, custom commands), and store `git diff --stat` plus a unified patch rendered in the PWA Artifact Inspector.
 
 ## Quickstart with Helm
@@ -54,7 +56,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.8.3 \
+  --version 0.9.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -100,12 +102,17 @@ export PANTHEON_URL="https://pantheon.example.com"
 export PANTHEON_TOKEN="your-operator-token"
 
 pantheon status
+pantheon policy
+pantheon scoreboard
 pantheon tanks refresh
 pantheon push --project demo ./report.csv
 pantheon pull artifact://<id>
 pantheon subs
 pantheon spark --title todo-demo "Build a Go and SQLite todo app with unit tests"
 pantheon run --project demo --repo https://github.com/org/repo.git --branch main --wait "Add unit test"
+pantheon steps <run-id>
+pantheon steer <run-id> "Keep dependencies minimal and add table-driven tests"
+pantheon audit <inbox-task-id>
 pantheon cancel <run-id>
 pantheon project rm <project-id>
 pantheon inbox

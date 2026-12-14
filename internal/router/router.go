@@ -291,6 +291,10 @@ func (r *Router) SelectForRole(ctx context.Context, role Role, scope string, avo
 	return nil, fmt.Errorf("no enabled tanks available for role %q", role)
 }
 
+func nowUTC() time.Time {
+	return time.Now().UTC()
+}
+
 // StatusLine builds a compact human-readable model and tank headroom summary.
 func (r *Router) StatusLine(ctx context.Context) string {
 	tanks, err := r.store.ListTanks(ctx)

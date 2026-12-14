@@ -304,6 +304,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 
 	s.ensureArtifactColumns(ctx)
+	if err := s.ensureV09Schema(ctx); err != nil {
+		return err
+	}
 
 	if s.driver == DriverPostgres {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)
@@ -335,41 +338,54 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	if err != nil {
 		return err
 	}
+	resumeJSON := ""
+	if p.Resume != nil {
+		if b, rerr := json.Marshal(p.Resume); rerr == nil {
+			resumeJSON = string(b)
+		}
+	}
 	_, err = s.exec(ctx, `
-		INSERT INTO projects (id, name, stage, repo_url, default_branch, manifest_json, wake_condition, last_touched_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO projects (id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			stage = excluded.stage,
 			repo_url = excluded.repo_url,
 			default_branch = excluded.default_branch,
 			manifest_json = excluded.manifest_json,
+			resume_json = CASE WHEN excluded.resume_json != '' THEN excluded.resume_json ELSE projects.resume_json END,
 			wake_condition = excluded.wake_condition,
 			last_touched_at = excluded.last_touched_at,
 			updated_at = excluded.updated_at
-	`, p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, string(manifestBytes), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt)
+	`, p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, string(manifestBytes), resumeJSON, p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
 	row := s.queryRow(ctx, `
-		SELECT id, name, stage, repo_url, default_branch, manifest_json, wake_condition, last_touched_at, created_at, updated_at
+		SELECT id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at
 		FROM projects WHERE id = ?`, id)
 	var p Project
-	var stage, manifestJSON string
-	if err := row.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	var stage, manifestJSON, resumeJSON string
+	if err := row.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}
 	p.Stage = ProjectStage(stage)
 	if manifestJSON != "" {
 		_ = json.Unmarshal([]byte(manifestJSON), &p.Manifest)
 	}
+	if resumeJSON != "" {
+		var r ProjectResume
+		if err := json.Unmarshal([]byte(resumeJSON), &r); err == nil {
+			p.Resume = &r
+		}
+	}
 	return &p, nil
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	rows, err := s.query(ctx, `
-		SELECT id, name, stage, repo_url, default_branch, manifest_json, wake_condition, last_touched_at, created_at, updated_at
+		SELECT id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at
 		FROM projects ORDER BY last_touched_at DESC`)
 	if err != nil {
 		return nil, err
@@ -378,13 +394,19 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	var out []Project
 	for rows.Next() {
 		var p Project
-		var stage, manifestJSON string
-		if err := rows.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		var stage, manifestJSON, resumeJSON string
+		if err := rows.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		p.Stage = ProjectStage(stage)
 		if manifestJSON != "" {
 			_ = json.Unmarshal([]byte(manifestJSON), &p.Manifest)
+		}
+		if resumeJSON != "" {
+			var r ProjectResume
+			if err := json.Unmarshal([]byte(resumeJSON), &r); err == nil {
+				p.Resume = &r
+			}
 		}
 		out = append(out, p)
 	}
@@ -909,10 +931,13 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 		verdictJSON = string(b)
 	}
 	_, err := s.exec(ctx, `
-		INSERT INTO runs (id, task_id, project_id, restate_invocation_id, engine, tank_id, model, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO runs (id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			restate_invocation_id = excluded.restate_invocation_id,
+			role = CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
+			model = CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
+			route_reason = CASE WHEN excluded.route_reason != '' THEN excluded.route_reason ELSE runs.route_reason END,
 			status = excluded.status,
 			steps = excluded.steps,
 			input_tokens = excluded.input_tokens,
@@ -921,13 +946,13 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 			cost_usd = excluded.cost_usd,
 			verdict_json = excluded.verdict_json,
 			finished_at = excluded.finished_at
-	`, r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Model, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, string(budgetJSON), verdictJSON, r.StartedAt, r.FinishedAt)
+	`, r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, string(budgetJSON), verdictJSON, r.StartedAt, r.FinishedAt)
 	return err
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	row := s.queryRow(ctx, `
-		SELECT id, task_id, project_id, restate_invocation_id, engine, tank_id, model, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at
+		SELECT id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at
 		FROM runs WHERE id = ?`, id)
 	return scanRun(row)
 }
@@ -936,7 +961,7 @@ func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Ru
 	if limit <= 0 {
 		limit = 30
 	}
-	q := `SELECT id, task_id, project_id, restate_invocation_id, engine, tank_id, model, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at FROM runs WHERE 1=1`
+	q := `SELECT id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at FROM runs WHERE 1=1`
 	var args []any
 	if projectID != "" {
 		q += ` AND project_id = ?`
@@ -963,7 +988,7 @@ func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Ru
 func scanRun(r rowScanner) (*Run, error) {
 	var run Run
 	var budgetJSON, verdictJSON string
-	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Model, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt); err != nil {
+	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt); err != nil {
 		return nil, err
 	}
 	if budgetJSON != "" {
@@ -1411,6 +1436,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		q    string
 		args []any
 	}{
+		{`DELETE FROM run_steps WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?) OR project_id = ?`, []any{id, id}},
+		{`DELETE FROM run_steers WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?)`, []any{id}},
+		{`DELETE FROM model_policies WHERE scope = ?`, []any{scope}},
 		{`DELETE FROM artifacts WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?)`, []any{id}},
 		{`DELETE FROM evaluations WHERE project_id = ?`, []any{id}},
 		{`DELETE FROM events WHERE project_id = ?`, []any{id}},

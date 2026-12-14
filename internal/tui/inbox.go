@@ -29,7 +29,7 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int) string {
 
 	var lines []string
 	head := theme.AsstLabel.Render(fmt.Sprintf("Unblock Queue (%d)", len(st.Cards)))
-	keys := theme.MetaText.Render("j/k select · a approve · i iterate · p park · Enter inspect artifact · r reload")
+	keys := theme.MetaText.Render("j/k select · a approve · i iterate · p park · u audit · Enter inspect · r reload")
 	lines = append(lines, head+"   "+keys)
 	if st.StatusNote != "" {
 		lines = append(lines, theme.BadgeInfo.Render(st.StatusNote))
@@ -103,6 +103,25 @@ func renderInboxCardDetail(theme Theme, st *InboxState, card brain.Task, width, 
 		}
 		if card.Card.DiffSummary != "" {
 			parts = append(parts, "", theme.MetaText.Render(card.Card.DiffSummary))
+		}
+		if card.Card.Role != "" || card.Card.Model != "" {
+			rBadge := fmt.Sprintf("%s · %s", card.Card.Role, shortName(card.Card.Model))
+			if card.Card.RouteReason != "" {
+				rBadge += fmt.Sprintf(" (%s)", card.Card.RouteReason)
+			}
+			parts = append(parts, theme.MetaText.Render("Route: "+rBadge))
+		}
+		if card.Card.Audit != nil {
+			a := card.Card.Audit
+			auditTag := theme.BadgeOK.Render("AUDIT CLEAN (0 blockers)")
+			if !a.Clean {
+				auditTag = theme.BadgeWarn.Render(fmt.Sprintf("AUDIT BLOCKERS (%d)", len(a.Blockers)))
+			}
+			parts = append(parts, "", auditTag+"  "+theme.MetaText.Render(fmt.Sprintf("%s · %s (%s)", a.Role, shortName(a.Model), a.RouteReason)))
+			parts = append(parts, a.Summary)
+			for _, bl := range a.Blockers {
+				parts = append(parts, "  - "+bl)
+			}
 		}
 		if card.Card.ArtifactID != "" && st.PreviewBundles != nil {
 			if b, ok := st.PreviewBundles[card.Card.ArtifactID]; ok && b != nil && b.DiffPatch != "" {

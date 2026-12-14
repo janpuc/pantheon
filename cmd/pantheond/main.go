@@ -37,17 +37,16 @@ type roleLLMCaller struct {
 func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (string, error) {
 	var rt router.Role
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "bulk", "bulk-compiler":
-		rt = router.RoleBulkCompiler
-	case "smart", "builder":
-		rt = router.RoleBuilder
+	case "deep":
+		rt = router.RoleDeep
+	case "smart", "builder", "code":
+		rt = router.RoleCode
 	default:
-		rt = router.RoleLocalInstant
+		// RLM llm.map and fast queries default to RoleFast (cloud flash first, local fallback).
+		rt = router.RoleFast
 	}
-	model := r.router.ForegroundModel()
-	if tank, err := r.router.SelectForRole(ctx, rt, "", ""); err == nil {
-		model = tank.LogicalModel
-	}
+	dec := r.router.ResolveRole(ctx, rt, "", "", "")
+	model := dec.Model
 	userMsg := prompt
 	if strings.TrimSpace(text) != "" {
 		userMsg = prompt + "\n\nInput:\n" + text
@@ -183,6 +182,7 @@ func main() {
 		Brain:          brainEngine,
 		Router:         tankRouter,
 		LLM:            apiAdapter,
+		Engines:        engines,
 		Runtime:        workerRT,
 		RestateIngress: restateIngress,
 		RestateAdmin:   restateAdmin,

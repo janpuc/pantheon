@@ -53,6 +53,14 @@ type ProjectManifest struct {
 	WorkerImage   string       `json:"worker_image,omitempty"`
 }
 
+// ProjectResume captures the 3-bullet "Where we left off" header for fast project re-entry.
+type ProjectResume struct {
+	CurrentState         string    `json:"current_state"`
+	LastVerifiedArtifact string    `json:"last_verified_artifact,omitempty"`
+	NextSuggestedAction  string    `json:"next_suggested_action"`
+	UpdatedAt            time.Time `json:"updated_at"`
+}
+
 // Project represents a tracked engineering or personal scope.
 type Project struct {
 	ID            string          `json:"id"`
@@ -61,6 +69,7 @@ type Project struct {
 	RepoURL       string          `json:"repo_url,omitempty"`
 	DefaultBranch string          `json:"default_branch"`
 	Manifest      ProjectManifest `json:"manifest"`
+	Resume        *ProjectResume  `json:"resume,omitempty"`
 	WakeCondition string          `json:"wake_condition,omitempty"`
 	LastTouchedAt time.Time       `json:"last_touched_at"`
 	CreatedAt     time.Time       `json:"created_at"`
@@ -108,6 +117,18 @@ type SensorVerdict struct {
 	Output     string `json:"output,omitempty"`
 }
 
+// AuditReport holds the result of an explicit, opt-in cross-family audit on an Inbox card.
+type AuditReport struct {
+	Model       string    `json:"model"`
+	Role        string    `json:"role"`
+	RouteReason string    `json:"route_reason,omitempty"`
+	Summary     string    `json:"summary"`
+	Blockers    []string  `json:"blockers,omitempty"`
+	Clean       bool      `json:"clean"`
+	DurationMs  int64     `json:"duration_ms,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 // InboxCard is stored in task.card_json for Inbox UI and CLI rendering.
 type InboxCard struct {
 	Summary       string          `json:"summary"`
@@ -116,6 +137,10 @@ type InboxCard struct {
 	ArtifactID    string          `json:"artifact_id,omitempty"`
 	Artifacts     []Artifact      `json:"artifacts,omitempty"`
 	DiffSummary   string          `json:"diff_summary,omitempty"`
+	Role          string          `json:"role,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	RouteReason   string          `json:"route_reason,omitempty"`
+	Audit         *AuditReport    `json:"audit,omitempty"`
 	Sensors       []SensorVerdict `json:"sensors,omitempty"`
 	Options       []CardOption    `json:"options,omitempty"`
 	ChosenOption  string          `json:"chosen_option,omitempty"`
@@ -266,7 +291,9 @@ type Run struct {
 	RestateInvocationID string      `json:"restate_invocation_id,omitempty"`
 	Engine              string      `json:"engine"`
 	TankID              string      `json:"tank_id,omitempty"`
+	Role                string      `json:"role,omitempty"`
 	Model               string      `json:"model"`
+	RouteReason         string      `json:"route_reason,omitempty"`
 	WorkerDriver        string      `json:"worker_driver"`
 	Status              string      `json:"status"`
 	Steps               int         `json:"steps"`
@@ -278,6 +305,67 @@ type Run struct {
 	Verdict             *RunVerdict `json:"verdict,omitempty"`
 	StartedAt           time.Time   `json:"started_at"`
 	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
+}
+
+// ModelPolicy stores a global or project-scoped work-role routing policy.
+type ModelPolicy struct {
+	Scope        string    `json:"scope"` // "global" or "project:<id>"
+	Role         string    `json:"role"`  // chat, code, fast, deep, review
+	PrimaryModel string    `json:"primary_model"`
+	Fallbacks    []string  `json:"fallbacks,omitempty"`
+	Enabled      bool      `json:"enabled"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// ScoreboardRow aggregates personal execution and quality metrics per (role, model).
+type ScoreboardRow struct {
+	Role           string    `json:"role"`
+	Model          string    `json:"model"`
+	Runs           int64     `json:"runs"`
+	Passes         int64     `json:"passes"`
+	PassRate       float64   `json:"pass_rate"`
+	TotalSteps     int64     `json:"total_steps"`
+	AvgSteps       float64   `json:"avg_steps"`
+	SpeedSamples   int64     `json:"speed_samples"`
+	AvgTokPerSec   float64   `json:"avg_tok_per_sec"`
+	AvgTTFTMs      float64   `json:"avg_ttft_ms"`
+	CompareWins    int64     `json:"compare_wins"`
+	ActualSpendUSD float64   `json:"actual_spend_usd"`
+	ListValueUSD   float64   `json:"list_value_usd"`
+	SavingsUSD     float64   `json:"savings_usd"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// RunStep represents one live visible step on a background run's vertical Step Rail.
+type RunStep struct {
+	ID           string     `json:"id"`
+	RunID        string     `json:"run_id"`
+	ProjectID    string     `json:"project_id"`
+	Seq          int        `json:"seq"`
+	StepName     string     `json:"step_name"`
+	Phase        string     `json:"phase"`  // sandbox, plan, code, verify, audit, steering, finalize, spark
+	Status       string     `json:"status"` // running, done, failed
+	Role         string     `json:"role,omitempty"`
+	Model        string     `json:"model,omitempty"`
+	RouteReason  string     `json:"route_reason,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
+	FilesTouched []string   `json:"files_touched,omitempty"`
+	StdoutTail   string     `json:"stdout_tail,omitempty"`
+	StderrTail   string     `json:"stderr_tail,omitempty"`
+	TokensPerSec float64    `json:"tokens_per_sec,omitempty"`
+	ElapsedMs    int64      `json:"elapsed_ms,omitempty"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+// RunSteer stores an operator mid-run steering note injected before the next workflow iteration.
+type RunSteer struct {
+	ID          string     `json:"id"`
+	RunID       string     `json:"run_id"`
+	Message     string     `json:"message"`
+	CreatedAt   time.Time  `json:"created_at"`
+	AppliedAt   *time.Time `json:"applied_at,omitempty"`
+	AppliedStep string     `json:"applied_step,omitempty"`
 }
 
 // Artifact stores uploaded files, overflow outputs, patches, and build bundles outside prompt context.

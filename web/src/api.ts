@@ -86,6 +86,17 @@ export interface ArtifactMeta {
   created_at?: string;
 }
 
+export interface AuditReport {
+  model: string;
+  role: string;
+  route_reason?: string;
+  summary: string;
+  blockers?: string[];
+  clean: boolean;
+  duration_ms?: number;
+  created_at: string;
+}
+
 export interface InboxCard {
   summary: string;
   body?: string;
@@ -93,6 +104,10 @@ export interface InboxCard {
   artifact_id?: string;
   artifacts?: ArtifactMeta[];
   diff_summary?: string;
+  role?: string;
+  model?: string;
+  route_reason?: string;
+  audit?: AuditReport;
   sensors?: SensorVerdict[];
   options?: CardOption[];
   chosen_option?: string;
@@ -110,12 +125,20 @@ export interface TaskItem {
   created_at: string;
 }
 
+export interface ProjectResume {
+  current_state: string;
+  last_verified_artifact?: string;
+  next_suggested_action: string;
+  updated_at?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   stage: "spark" | "shaping" | "building" | "shipping" | "maintaining" | "parked" | "archived";
   repo_url?: string;
   default_branch: string;
+  resume?: ProjectResume;
   wake_condition?: string;
   last_touched_at: string;
 }
@@ -124,7 +147,9 @@ export interface RunItem {
   id: string;
   project_id: string;
   engine: string;
+  role?: string;
   model: string;
+  route_reason?: string;
   worker_driver: string;
   status: string;
   steps: number;
@@ -136,6 +161,71 @@ export interface RunItem {
     artifact_id?: string;
     files_created?: string[];
     sensors?: SensorVerdict[];
+  };
+}
+
+export interface RunStep {
+  id: string;
+  run_id: string;
+  project_id?: string;
+  seq: number;
+  step_name: string;
+  phase: string;
+  status: "running" | "done" | "failed";
+  role?: string;
+  model?: string;
+  route_reason?: string;
+  summary?: string;
+  files_touched?: string[];
+  stdout_tail?: string;
+  stderr_tail?: string;
+  tokens_per_sec?: number;
+  elapsed_ms?: number;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface RunSteer {
+  id: string;
+  run_id: string;
+  message: string;
+  created_at: string;
+  applied_at?: string;
+  applied_step?: string;
+}
+
+export interface ModelPolicyView {
+  scope: string;
+  role: "chat" | "code" | "fast" | "deep" | "review";
+  primary_model: string;
+  fallbacks: string[];
+  enabled: boolean;
+  is_override: boolean;
+  description: string;
+}
+
+export interface ScoreboardRow {
+  role: string;
+  model: string;
+  runs: number;
+  passes: number;
+  pass_rate: number;
+  avg_steps: number;
+  avg_tok_per_sec: number;
+  avg_ttft_ms: number;
+  compare_wins: number;
+  actual_spend_usd: number;
+  list_value_usd: number;
+  savings_usd: number;
+  updated_at: string;
+}
+
+export interface ScoreboardResponse {
+  rows: ScoreboardRow[];
+  totals: {
+    actual_spend_usd: number;
+    list_value_usd: number;
+    savings_usd: number;
   };
 }
 
@@ -205,10 +295,12 @@ export interface StatusResponse {
   tanks: Tank[];
   quotas?: PlanQuota[];
   usage?: TankUsageLedger[];
+  policies?: ModelPolicyView[];
   mcp_servers: string[];
   project_count: number;
   inbox_open_count: number;
   active_runs: number;
+  active_run_steps?: Record<string, RunStep>;
   recent_runs: RunItem[];
   subscription_runner?: SubRunnerStatus;
 }
@@ -227,7 +319,10 @@ export interface StreamEventRecord {
   kind: string;
   payload: {
     text?: string;
+    role?: string;
     model?: string;
+    route_reason?: string;
+    quota_warning?: string;
     engine?: string;
     input_tokens?: number;
     cached_tokens?: number;
@@ -249,6 +344,7 @@ export interface ProjectDetail {
   runs: RunItem[];
   recipes: Array<{ id: string; name: string; description: string; typescript_sig: string }>;
   compiled_context?: { version: number; packet_markdown: string; token_count: number; compiled_at: string };
+  policies?: ModelPolicyView[];
 }
 
 const TOKEN_KEY = "pantheon_bearer_token";

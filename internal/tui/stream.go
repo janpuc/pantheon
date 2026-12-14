@@ -16,8 +16,11 @@ import (
 type ChatItem struct {
 	ID           string
 	Role         string // user | assistant | system | error | compare
+	WorkRole     string // chat | deep | code | fast | review
 	Text         string
 	Model        string
+	RouteReason  string
+	QuotaWarning string
 	Engine       string
 	ProjectID    string
 	Fork         bool
@@ -47,6 +50,11 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/inbox", Hint: "switch to Inbox triage view"},
 	{Cmd: "/projects", Hint: "switch to Projects and Brain view"},
 	{Cmd: "/run", Hint: "<project> <brief> dispatch durable worker run"},
+	{Cmd: "/steer", Hint: "[run-id] <msg> steer an active run live"},
+	{Cmd: "/steps", Hint: "[run-id] inspect vertical Step Rail"},
+	{Cmd: "/deep", Hint: "<prompt> run explicit deep-role reasoning"},
+	{Cmd: "/policy", Hint: "inspect 5-role model policy"},
+	{Cmd: "/scoreboard", Hint: "show personal model scoreboard"},
 	{Cmd: "/compare", Hint: "<model-a> <model-b> <prompt> side-by-side A/B"},
 	{Cmd: "/spark", Hint: "<idea> capture a new Spark"},
 	{Cmd: "/attach", Hint: "<local-path> upload and attach a file"},
@@ -121,8 +129,19 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 
 		case "assistant":
 			head := theme.AsstLabel.Render("pantheon")
-			if it.Model != "" {
-				head += " " + theme.MetaText.Render(it.Model)
+			if it.Model != "" || it.WorkRole != "" {
+				wRole := it.WorkRole
+				if wRole == "" {
+					wRole = "chat"
+				}
+				badge := fmt.Sprintf("%s · %s", wRole, shortName(it.Model))
+				if it.RouteReason != "" {
+					badge += fmt.Sprintf(" (%s)", it.RouteReason)
+				}
+				head += " " + theme.MetaText.Render(badge)
+			}
+			if it.QuotaWarning != "" {
+				head += " " + theme.BadgeWarn.Render(it.QuotaWarning)
 			}
 			if it.Streaming {
 				head += " " + theme.BadgeInfo.Render(spinnerView+" "+liveStats)

@@ -57,8 +57,14 @@ type projectsMsg struct {
 }
 
 type projectDetailMsg struct {
-	detail *ProjectDetail
-	err    error
+	detail   *ProjectDetail
+	stepRail []brain.RunStep
+	err      error
+}
+
+type systemDumpMsg struct {
+	text string
+	err  error
 }
 
 type quotasRefreshedMsg struct {
@@ -306,7 +312,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case projectDetailMsg:
 		if msg.err == nil {
 			m.projects.Detail = msg.detail
+			m.projects.StepRail = msg.stepRail
 		}
+		return m, nil
+
+	case systemDumpMsg:
+		if msg.err != nil {
+			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
+		} else if msg.text != "" {
+			m.items = append(m.items, ChatItem{Role: "system", Text: msg.text})
+		}
+		m.refreshViewportContent()
 		return m, nil
 
 	case quotasRefreshedMsg:
@@ -395,8 +411,17 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 
 	switch ch.Event {
 	case "start":
+		if ch.WorkRole != "" {
+			cur.WorkRole = ch.WorkRole
+		}
 		if ch.Model != "" {
 			cur.Model = ch.Model
+		}
+		if ch.RouteReason != "" {
+			cur.RouteReason = ch.RouteReason
+		}
+		if ch.QuotaWarning != "" {
+			cur.QuotaWarning = ch.QuotaWarning
 		}
 		if ch.Engine != "" {
 			cur.Engine = ch.Engine
@@ -432,7 +457,10 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			if ch.Final.Text != "" {
 				cur.Text = ch.Final.Text
 			}
+			cur.WorkRole = ch.Final.Role
 			cur.Model = ch.Final.Model
+			cur.RouteReason = ch.Final.RouteReason
+			cur.QuotaWarning = ch.Final.QuotaWarning
 			cur.Engine = ch.Final.Engine
 			cur.InputTokens = ch.Final.InputTokens
 			cur.CachedTokens = ch.Final.CachedTokens
@@ -853,6 +881,29 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m, m.cmdStartRun(parts[0], parts[1])
+		case "/steer":
+			runID, steerMsg := parseSteerArgs(rest, m.status)
+			if runID == "" || steerMsg == "" {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /steer <run-id> <message> (or /steer <message> when 1 run is active)"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			return m, m.cmdSteerRun(runID, steerMsg)
+		case "/steps":
+			target := strings.TrimSpace(rest)
+			if target == "" && m.status != nil && len(m.status.RecentRuns) > 0 {
+				target = m.status.RecentRuns[0].ID
+			}
+			if target == "" {
+				m.items = append(m.items, ChatItem{Role: "system", Text: "Usage: /steps <run-id>"})
+				m.refreshViewportContent()
+				return m, nil
+			}
+			return m, m.cmdShowSteps(target)
+		case "/policy":
+			return m, m.cmdShowPolicy(m.project)
+		case "/scoreboard":
+			return m, m.cmdShowScoreboard()
 		case "/compare":
 			parts := strings.SplitN(rest, " ", 3)
 			if len(parts) < 3 {
@@ -967,6 +1018,11 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p":
 		if len(m.inbox.Cards) > 0 {
 			return m, m.cmdDecideInbox(m.inbox.Cards[m.inbox.Cursor].ID, "park")
+		}
+	case "u":
+		if len(m.inbox.Cards) > 0 {
+			m.inbox.StatusNote = "Running opt-in cross-family blocker audit..."
+			return m, m.cmdAuditInbox(m.inbox.Cards[m.inbox.Cursor].ID)
 		}
 	case "enter":
 		if len(m.inbox.Cards) > 0 {
@@ -1103,6 +1159,9 @@ func (m Model) View() string {
 	}
 
 	topBar := m.renderTopBar(w)
+	if nowBar := m.renderNowRunningBar(w); nowBar != "" {
+		topBar = topBar + "\n" + nowBar
+	}
 	footer := m.renderPiFooter(w)
 
 	switch m.activeTab {
@@ -1184,6 +1243,44 @@ func (m Model) renderTopBar(width int) string {
 	right := m.theme.MetaText.Render(rightText)
 	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
 	return left + strings.Repeat(" ", pad) + right + "\n" + m.theme.Rule(maxInt(20, width-1))
+}
+
+// renderNowRunningBar returns a compact 1-line bar ONLY when background runs are active (empty at 0 active runs).
+func (m Model) renderNowRunningBar(width int) string {
+	if m.status == nil || m.status.ActiveRuns <= 0 {
+		return ""
+	}
+	var active *brain.Run
+	for i := range m.status.RecentRuns {
+		r := &m.status.RecentRuns[i]
+		if r.Status == "running" || r.Status == "queued" {
+			active = r
+			break
+		}
+	}
+	if active == nil {
+		return ""
+	}
+	phase := active.Status
+	elapsed := time.Since(active.StartedAt).Round(time.Second)
+	model := shortName(active.Model)
+	if st, ok := m.status.ActiveRunSteps[active.ID]; ok {
+		if st.Phase != "" {
+			phase = st.Phase
+		}
+		if st.Model != "" {
+			model = shortName(st.Model)
+		}
+	}
+	left := m.theme.BadgeInfo.Render("● NOW RUNNING") + " " +
+		m.theme.AsstLabel.Render(active.ProjectID) + " " +
+		m.theme.MetaText.Render(fmt.Sprintf("[%s · %s · %s]", phase, model, elapsed))
+	right := m.theme.MetaText.Render(fmt.Sprintf("/steps %s · /steer <msg>", truncateStr(active.ID, 10)))
+	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
+	if lipgloss.Width(left)+lipgloss.Width(right)+2 > width {
+		return left
+	}
+	return left + strings.Repeat(" ", pad) + right
 }
 
 func (m Model) renderPiFooter(width int) string {
@@ -1418,8 +1515,153 @@ func (m Model) cmdFetchProjectDetail(projectID string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		d, err := m.client.FetchProjectDetail(ctx, projectID)
-		return projectDetailMsg{detail: d, err: err}
+		var steps []brain.RunStep
+		if err == nil && d != nil && len(d.Runs) > 0 {
+			steps, _, _ = m.client.FetchRunSteps(ctx, d.Runs[0].ID)
+		}
+		return projectDetailMsg{detail: d, stepRail: steps, err: err}
 	}
+}
+
+func (m Model) cmdAuditInbox(taskID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		rep, err := m.client.AuditInbox(ctx, taskID)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		status := "CLEAN"
+		if !rep.Clean {
+			status = fmt.Sprintf("%d blocker(s)", len(rep.Blockers))
+		}
+		return actionNoteMsg{note: fmt.Sprintf("audit %s (%s): %s", status, shortName(rep.Model), truncateStr(rep.Summary, 60))}
+	}
+}
+
+func (m Model) cmdSteerRun(runID, message string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		st, err := m.client.SteerRun(ctx, runID, message)
+		if err != nil {
+			return actionNoteMsg{err: err}
+		}
+		return actionNoteMsg{note: fmt.Sprintf("steered %s: %s", truncateStr(runID, 10), truncateStr(st.Message, 50))}
+	}
+}
+
+func (m Model) cmdShowSteps(runID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		steps, steers, err := m.client.FetchRunSteps(ctx, runID)
+		if err != nil {
+			return systemDumpMsg{err: err}
+		}
+		var lines []string
+		lines = append(lines, fmt.Sprintf("Step Rail for run %s (%d steps):", runID, len(steps)))
+		for _, st := range steps {
+			mark := "●"
+			if st.Status == "done" {
+				mark = "✓"
+			} else if st.Status == "failed" {
+				mark = "✗"
+			}
+			line := fmt.Sprintf("  %s [%s] %s (%dms)", mark, st.Phase, st.StepName, st.ElapsedMs)
+			if st.Model != "" {
+				line += fmt.Sprintf(" · %s · %s", st.Role, shortName(st.Model))
+				if st.RouteReason != "" {
+					line += fmt.Sprintf(" (%s)", st.RouteReason)
+				}
+			}
+			lines = append(lines, line)
+			if st.Summary != "" {
+				lines = append(lines, "      "+st.Summary)
+			}
+		}
+		for _, sr := range steers {
+			state := "queued"
+			if sr.AppliedAt != nil {
+				state = "applied"
+			}
+			lines = append(lines, fmt.Sprintf("  [steer:%s] %s", state, sr.Message))
+		}
+		return systemDumpMsg{text: strings.Join(lines, "\n")}
+	}
+}
+
+func (m Model) cmdShowPolicy(projectID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		pols, err := m.client.FetchPolicies(ctx, projectID)
+		if err != nil {
+			return systemDumpMsg{err: err}
+		}
+		var lines []string
+		scope := "global"
+		if projectID != "" {
+			scope = "project:" + projectID
+		}
+		lines = append(lines, fmt.Sprintf("5-Role Model Policy (%s):", scope))
+		for _, p := range pols {
+			st := "on"
+			if !p.Enabled {
+				st = "opt-in/off"
+			}
+			lines = append(lines, fmt.Sprintf("  %-6s [%-10s] %s", p.Role, st, p.PrimaryModel))
+		}
+		return systemDumpMsg{text: strings.Join(lines, "\n")}
+	}
+}
+
+func (m Model) cmdShowScoreboard() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rows, err := m.client.FetchScoreboard(ctx)
+		if err != nil {
+			return systemDumpMsg{err: err}
+		}
+		if len(rows) == 0 {
+			return systemDumpMsg{text: "Scoreboard is empty."}
+		}
+		var lines []string
+		lines = append(lines, "Personal Scoreboard (role · model):")
+		for _, r := range rows {
+			lines = append(lines, fmt.Sprintf("  %-6s %-26s runs=%-3d pass=%3.0f%% tok/s=%5.1f wins=%d spend=$%.4f saved=$%.4f",
+				r.Role, shortName(r.Model), r.Runs, r.PassRate, r.AvgTokPerSec, r.CompareWins, r.ActualSpendUSD, r.SavingsUSD))
+		}
+		return systemDumpMsg{text: strings.Join(lines, "\n")}
+	}
+}
+
+func parseSteerArgs(rest string, st *StatusPayload) (string, string) {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return "", ""
+	}
+	parts := strings.SplitN(rest, " ", 2)
+	// If first token matches an active run ID (or looks like a ULID), use it directly.
+	if st != nil {
+		var activeIDs []string
+		for _, r := range st.RecentRuns {
+			if r.Status == "running" || r.Status == "queued" {
+				activeIDs = append(activeIDs, r.ID)
+				if r.ID == parts[0] && len(parts) == 2 {
+					return parts[0], strings.TrimSpace(parts[1])
+				}
+			}
+		}
+		if len(activeIDs) == 1 {
+			return activeIDs[0], rest
+		}
+	}
+	if len(parts) == 2 {
+		return parts[0], strings.TrimSpace(parts[1])
+	}
+	return "", ""
 }
 
 func (m Model) cmdSelectModel(model string) tea.Cmd {
@@ -1562,8 +1804,11 @@ func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 		out = append(out, ChatItem{
 			ID:           ev.ID,
 			Role:         role,
+			WorkRole:     ev.Payload.Role,
 			Text:         ev.Payload.Text,
 			Model:        ev.Payload.Model,
+			RouteReason:  ev.Payload.RouteReason,
+			QuotaWarning: ev.Payload.QuotaWarning,
 			Engine:       ev.Payload.Engine,
 			ProjectID:    ev.ProjectID,
 			InputTokens:  ev.Payload.InputTokens,

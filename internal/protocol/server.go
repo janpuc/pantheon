@@ -266,16 +266,25 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	api.HandleFunc("POST /api/v1/inbox/{id}/decide", s.handleDecideInbox)
+	api.HandleFunc("POST /api/v1/inbox/{id}/audit", s.handleAuditInbox)
 
 	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
 	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
 	api.HandleFunc("POST /api/v1/stream/compare", s.handleCompareModels)
+	api.HandleFunc("POST /api/v1/compare/vote", s.handleCompareVote)
 	api.HandleFunc("GET /api/v1/agui/stream", s.handleAGUIStream)
 
 	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
 	api.HandleFunc("POST /api/v1/runs", s.handleStartRun)
 	api.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
+	api.HandleFunc("GET /api/v1/runs/{id}/steps", s.handleGetRunSteps)
+	api.HandleFunc("POST /api/v1/runs/{id}/steer", s.handleSteerRun)
 	api.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
+
+	api.HandleFunc("GET /api/v1/policy", s.handleGetPolicy)
+	api.HandleFunc("PUT /api/v1/policy", s.handleSavePolicy)
+	api.HandleFunc("DELETE /api/v1/policy", s.handleDeletePolicy)
+	api.HandleFunc("GET /api/v1/scoreboard", s.handleGetScoreboard)
 
 	api.HandleFunc("POST /api/v1/codemode/discover", s.handleDiscoverAPIs)
 	api.HandleFunc("POST /api/v1/codemode/execute", s.handleExecuteCode)
@@ -395,6 +404,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	subRunner := engine.FetchSubRunnerStatus(ctx, s.SubRunnerURL, s.SubRunnerToken)
 	enrichedTanks, quotas := s.enrichTanksWithQuotas(tanks)
 	usageLedger := s.enrichedTankUsage(ctx)
+	policies, _ := s.Router.EffectivePolicies(ctx, "")
+	activeSteps := s.activeRunStepMap(ctx, runs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":             s.Version,
 		"database_driver":     s.Brain.Store.Driver(),
@@ -404,10 +415,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"tanks":               enrichedTanks,
 		"quotas":              quotas,
 		"usage":               usageLedger,
+		"policies":            policies,
 		"mcp_servers":         mcpServers,
 		"project_count":       len(projects),
 		"inbox_open_count":    len(inbox),
 		"active_runs":         activeRuns,
+		"active_run_steps":    activeSteps,
 		"recent_runs":         runs,
 		"subscription_runner": subRunner,
 	})
@@ -458,6 +471,8 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	runs, _ := s.Brain.Store.ListRuns(r.Context(), id, 15)
 	recipes, _ := s.Brain.Store.ListRecipes(r.Context(), true)
 	compiled, _ := s.Brain.Store.GetCompiledContext(r.Context(), "project:"+id)
+	policies, _ := s.Router.EffectivePolicies(r.Context(), id)
+	proj.Resume = s.buildFallbackProjectResume(r.Context(), proj, runs, tasks)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project":          proj,
@@ -466,6 +481,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		"runs":             runs,
 		"recipes":          recipes,
 		"compiled_context": compiled,
+		"policies":         policies,
 	})
 }
 
@@ -603,6 +619,7 @@ type chatRequest struct {
 	SessionID   string   `json:"session_id"`
 	ProjectID   string   `json:"project_id"`
 	Message     string   `json:"message"`
+	Role        string   `json:"role"`        // chat (default, strictly pinned), deep (/deep)
 	Model       string   `json:"model"`
 	Engine      string   `json:"engine"`
 	Fork        bool     `json:"fork"`        // ? disposable 1-turn side-fork
@@ -627,6 +644,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(strings.TrimSpace(req.Message), "? ") {
 		req.Fork = true
 		req.Message = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Message), "?"))
+	}
+	// Handle /deep prefix as explicit RoleDeep reasoning turn.
+	if strings.HasPrefix(strings.TrimSpace(req.Message), "/deep ") {
+		req.Role = string(router.RoleDeep)
+		req.Message = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(req.Message), "/deep"))
 	}
 
 	wantsSSE := req.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
@@ -673,14 +695,16 @@ func (s *Server) runMouthTurn(ctx context.Context, req chatRequest) (*engine.Tur
 }
 
 func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, emit func(event string, payload any)) (*engine.TurnResult, error) {
-	model := req.Model
-	if model == "" {
-		model = s.Router.ForegroundModel()
+	workRole := router.RoleChat
+	if strings.TrimSpace(req.Role) != "" {
+		workRole = router.NormalizeRole(router.Role(req.Role))
 	}
+	dec := s.Router.ResolveRole(ctx, workRole, req.ProjectID, req.Model, "")
+	model := dec.Model
 	engineName := req.Engine
 	if engineName == "" {
-		if tank, err := s.Router.SelectTank(ctx, model); err == nil {
-			engineName = tank.EngineAdapter
+		if dec.Tank != nil && dec.Tank.EngineAdapter != "" {
+			engineName = dec.Tank.EngineAdapter
 		} else if subAdapter, _, _ := engine.ResolveSubModel(model); subAdapter != "" {
 			engineName = subAdapter
 		} else {
@@ -773,12 +797,15 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	var streamedChars int
 	if emit != nil {
 		emit("start", map[string]any{
-			"turn_id":    turnID,
-			"message_id": msgID,
-			"model":      model,
-			"engine":     adapter.Name(),
-			"project_id": req.ProjectID,
-			"fork":       req.Fork,
+			"turn_id":       turnID,
+			"message_id":    msgID,
+			"role":          string(dec.Role),
+			"model":         model,
+			"route_reason":  dec.Reason,
+			"quota_warning": dec.QuotaWarning,
+			"engine":        adapter.Name(),
+			"project_id":    req.ProjectID,
+			"fork":          req.Fork,
 		})
 	}
 
@@ -876,13 +903,30 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		s.Metrics.LLMTokens.WithLabelValues(model, "output").Add(float64(res.OutputTokens))
 	}
 	costUSD := router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
+	listUSD := router.EstimateListCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
 	res.CostUSD = costUSD
+	res.Role = string(dec.Role)
+	res.RouteReason = dec.Reason
+	res.QuotaWarning = dec.QuotaWarning
 	_ = s.Brain.Store.RecordTankUsage(ctx, model, res.InputTokens, res.CachedTokens, res.OutputTokens, costUSD)
+	_ = s.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
+		Role:           string(dec.Role),
+		Model:          model,
+		Passed:         true,
+		Steps:          max(1, res.Steps),
+		TokPerSec:      res.TokensPerSec,
+		TTFTMs:         res.TTFTMs,
+		ActualSpendUSD: costUSD,
+		ListValueUSD:   listUSD,
+	})
 
 	if !req.Fork {
 		ap, _ := json.Marshal(map[string]any{
 			"text":           router.RedactSecrets(res.Text),
+			"role":           string(dec.Role),
 			"model":          model,
+			"route_reason":   dec.Reason,
+			"quota_warning":  dec.QuotaWarning,
 			"engine":         res.Engine,
 			"input_tokens":   res.InputTokens,
 			"cached_tokens":  res.CachedTokens,
@@ -990,7 +1034,23 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, run)
+	steps, _ := s.Brain.Store.ListRunSteps(r.Context(), run.ID)
+	steers, _ := s.Brain.Store.ListRunSteers(r.Context(), run.ID)
+	if steps == nil {
+		steps = []brain.RunStep{}
+	}
+	if steers == nil {
+		steers = []brain.RunSteer{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		*brain.Run
+		RunSteps  []brain.RunStep  `json:"run_steps"`
+		RunSteers []brain.RunSteer `json:"run_steers"`
+	}{
+		Run:       run,
+		RunSteps:  steps,
+		RunSteers: steers,
+	})
 }
 
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
@@ -1473,6 +1533,7 @@ func (s *Server) handleSelectModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Router.SetForegroundModel(req.Model)
+	_, _ = s.Router.SavePolicy(r.Context(), "global", router.RoleChat, req.Model, nil, true)
 	s.Broker.Publish("STATE_DELTA", map[string]any{
 		"foreground_model": s.Router.ForegroundModel(),
 		"status_line":      s.Router.StatusLine(r.Context()),

@@ -86,10 +86,13 @@ type ToolTrace struct {
 	IsError    bool            `json:"is_error,omitempty"`
 }
 
-// TurnResult holds the final output, token accounting, timing, and tool traces of a turn.
+// TurnResult holds the final output, token accounting, timing, routing badge, and tool traces of a turn.
 type TurnResult struct {
 	Engine       string      `json:"engine"`
+	Role         string      `json:"role,omitempty"`
 	Model        string      `json:"model"`
+	RouteReason  string      `json:"route_reason,omitempty"`
+	QuotaWarning string      `json:"quota_warning,omitempty"`
 	Text         string      `json:"text"`
 	ToolTraces   []ToolTrace `json:"tool_traces,omitempty"`
 	Steps        int         `json:"steps"`

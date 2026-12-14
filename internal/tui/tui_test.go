@@ -366,3 +366,75 @@ func TestTUIOSC11GuardArrowHistoryAndCleanComposer(t *testing.T) {
 		t.Fatalf("expected default orange glamour inline code to be replaced, got %q", rendered)
 	}
 }
+
+func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
+	m := NewModel(NewClient("http://127.0.0.1:1", ""), "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+	m = updated.(Model)
+
+	// 1. At 0 active runs, Now Running bar MUST be completely hidden.
+	m.status = &StatusPayload{ActiveRuns: 0}
+	if bar := m.renderNowRunningBar(110); bar != "" {
+		t.Fatalf("expected Now Running bar to be hidden at 0 active runs, got %q", bar)
+	}
+
+	// 2. When 1 run is active, Now Running bar renders live phase + model + steer/steps hints.
+	m.status = &StatusPayload{
+		ActiveRuns: 1,
+		RecentRuns: []brain.Run{
+			{ID: "01M9RUNACTIVE123", ProjectID: "demo-app", Status: "running", Role: "code", Model: "sub/codex/gpt-6.3-astra", StartedAt: time.Now().Add(-15 * time.Second)},
+		},
+		ActiveRunSteps: map[string]brain.RunStep{
+			"01M9RUNACTIVE123": {RunID: "01M9RUNACTIVE123", Phase: "verify", StepName: "write_and_verify_1", Model: "sub/codex/gpt-6.3-astra"},
+		},
+	}
+	bar := m.renderNowRunningBar(110)
+	if !strings.Contains(bar, "NOW RUNNING") || !strings.Contains(bar, "demo-app") || !strings.Contains(bar, "verify") {
+		t.Fatalf("expected active Now Running bar with phase/project, got %q", bar)
+	}
+
+	// 3. parseSteerArgs handles both single-active-run shorthand and explicit run ID.
+	id1, msg1 := parseSteerArgs("use chi router instead", m.status)
+	if id1 != "01M9RUNACTIVE123" || msg1 != "use chi router instead" {
+		t.Fatalf("unexpected shorthand steer parse: id=%q msg=%q", id1, msg1)
+	}
+	id2, msg2 := parseSteerArgs("01M9RUNACTIVE123 keep tests fast", m.status)
+	if id2 != "01M9RUNACTIVE123" || msg2 != "keep tests fast" {
+		t.Fatalf("unexpected explicit steer parse: id=%q msg=%q", id2, msg2)
+	}
+
+	// 4. Projects view renders 3-bullet "Where we left off" Resume Header and vertical Step Rail.
+	projSt := &ProjectsState{
+		Projects: []brain.Project{
+			{
+				ID:            "demo-app",
+				Name:          "Demo App",
+				Stage:         brain.StageShipping,
+				DefaultBranch: "main",
+				Resume: &brain.ProjectResume{
+					CurrentState:         "Build verified (2/2 sensors passed).",
+					LastVerifiedArtifact: "artifact://01M9DEMOART",
+					NextSuggestedAction:  "Approve & Ship the Inbox card.",
+				},
+			},
+		},
+		StepRail: []brain.RunStep{
+			{Seq: 1, Phase: "sandbox", StepName: "create_sandbox", Status: "done", ElapsedMs: 320},
+			{Seq: 2, Phase: "code", StepName: "generate_code_1", Status: "done", Model: "sub/codex/gpt-6.3-astra", ElapsedMs: 1400},
+		},
+	}
+	projView := RenderProjectsView(DefaultTheme(), projSt, m.status.RecentRuns, 110, 34)
+	for _, want := range []string{"Where we left off", "Build verified", "artifact://01M9DEMOART", "Step Rail", "generate_code_1"} {
+		if !strings.Contains(projView, want) {
+			t.Fatalf("expected Projects view to contain %q, got:\n%s", want, projView)
+		}
+	}
+
+	// 5. Stream document renders transparent "role · model (reason)" badge.
+	doc := RenderStreamDocument(DefaultTheme(), []ChatItem{
+		{Role: "assistant", WorkRole: "code", Model: "sub/codex/gpt-6.3-astra", RouteReason: "agy at 91%", Text: "Done."},
+	}, 90, false, "", "", "", "")
+	if !strings.Contains(doc, "code · gpt-6.3-astra (agy at 91%)") {
+		t.Fatalf("expected transparent route badge in Stream, got:\n%s", doc)
+	}
+}

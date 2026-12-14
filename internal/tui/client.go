@@ -62,21 +62,33 @@ type TankUsageLedger struct {
 	SavedUSD     float64 `json:"saved_usd"`
 }
 
+// PolicyView mirrors GET /api/v1/policy entries.
+type PolicyView struct {
+	Scope        string   `json:"scope"`
+	Role         string   `json:"role"`
+	PrimaryModel string   `json:"primary_model"`
+	Fallbacks    []string `json:"fallbacks"`
+	Enabled      bool     `json:"enabled"`
+	IsOverride   bool     `json:"is_override"`
+}
+
 // StatusPayload holds GET /api/v1/status.
 type StatusPayload struct {
-	Version            string            `json:"version"`
-	DatabaseDriver     string            `json:"database_driver"`
-	RestateEnabled     bool              `json:"restate_enabled"`
-	ForegroundModel    string            `json:"foreground_model"`
-	StatusLine         string            `json:"status_line"`
-	Tanks              []EnrichedTank    `json:"tanks"`
-	Quotas             []usage.PlanQuota `json:"quotas"`
-	Usage              []TankUsageLedger `json:"usage"`
-	MCPServers         []string          `json:"mcp_servers"`
-	ProjectCount       int               `json:"project_count"`
-	InboxOpenCount     int               `json:"inbox_open_count"`
-	ActiveRuns         int               `json:"active_runs"`
-	RecentRuns         []brain.Run       `json:"recent_runs"`
+	Version            string                    `json:"version"`
+	DatabaseDriver     string                    `json:"database_driver"`
+	RestateEnabled     bool                      `json:"restate_enabled"`
+	ForegroundModel    string                    `json:"foreground_model"`
+	StatusLine         string                    `json:"status_line"`
+	Tanks              []EnrichedTank            `json:"tanks"`
+	Quotas             []usage.PlanQuota         `json:"quotas"`
+	Usage              []TankUsageLedger         `json:"usage"`
+	Policies           []PolicyView              `json:"policies"`
+	MCPServers         []string                  `json:"mcp_servers"`
+	ProjectCount       int                       `json:"project_count"`
+	InboxOpenCount     int                       `json:"inbox_open_count"`
+	ActiveRuns         int                       `json:"active_runs"`
+	ActiveRunSteps     map[string]brain.RunStep  `json:"active_run_steps"`
+	RecentRuns         []brain.Run               `json:"recent_runs"`
 	SubscriptionRunner struct {
 		Enabled   bool `json:"enabled"`
 		Reachable bool `json:"reachable"`
@@ -97,7 +109,10 @@ type StreamEventPayload struct {
 	Kind      string `json:"kind"`
 	Payload   struct {
 		Text         string             `json:"text"`
+		Role         string             `json:"role"`
 		Model        string             `json:"model"`
+		RouteReason  string             `json:"route_reason"`
+		QuotaWarning string             `json:"quota_warning"`
 		Engine       string             `json:"engine"`
 		InputTokens  int                `json:"input_tokens"`
 		CachedTokens int                `json:"cached_tokens"`
@@ -156,7 +171,10 @@ type CompareResult struct {
 type SSEChunk struct {
 	Event        string
 	Text         string
+	WorkRole     string
 	Model        string
+	RouteReason  string
+	QuotaWarning string
 	Engine       string
 	TTFTMs       int64
 	ElapsedMs    int64
@@ -244,6 +262,61 @@ func (c *Client) DecideInbox(ctx context.Context, taskID, choice, notes string) 
 		"choice": choice,
 		"notes":  notes,
 	}, nil)
+}
+
+func (c *Client) AuditInbox(ctx context.Context, taskID string) (*brain.AuditReport, error) {
+	var out struct {
+		Audit brain.AuditReport `json:"audit"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/inbox/"+url.PathEscape(taskID)+"/audit", map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Audit, nil
+}
+
+func (c *Client) FetchRunSteps(ctx context.Context, runID string) ([]brain.RunStep, []brain.RunSteer, error) {
+	var out struct {
+		Steps  []brain.RunStep  `json:"steps"`
+		Steers []brain.RunSteer `json:"steers"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID)+"/steps", nil, &out); err != nil {
+		return nil, nil, err
+	}
+	return out.Steps, out.Steers, nil
+}
+
+func (c *Client) SteerRun(ctx context.Context, runID, message string) (*brain.RunSteer, error) {
+	var out struct {
+		Steer brain.RunSteer `json:"steer"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"message": message}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Steer, nil
+}
+
+func (c *Client) FetchPolicies(ctx context.Context, projectID string) ([]PolicyView, error) {
+	path := "/api/v1/policy"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	var out struct {
+		Policies []PolicyView `json:"policies"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Policies, nil
+}
+
+func (c *Client) FetchScoreboard(ctx context.Context) ([]brain.ScoreboardRow, error) {
+	var out struct {
+		Rows []brain.ScoreboardRow `json:"rows"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/scoreboard", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Rows, nil
 }
 
 func (c *Client) FetchArtifact(ctx context.Context, artifactID string) (*ArtifactBundle, error) {
@@ -521,11 +594,14 @@ func (c *Client) StreamChat(ctx context.Context, projectID, message, model strin
 			switch curEvent {
 			case "start":
 				var p struct {
-					Model  string `json:"model"`
-					Engine string `json:"engine"`
+					Role         string `json:"role"`
+					Model        string `json:"model"`
+					RouteReason  string `json:"route_reason"`
+					QuotaWarning string `json:"quota_warning"`
+					Engine       string `json:"engine"`
 				}
 				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "start", Model: p.Model, Engine: p.Engine}
+				ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine}
 			case "delta":
 				var p struct {
 					Text         string  `json:"text"`
