@@ -4,14 +4,40 @@ description: Kubernetes-native AI operating system with Universal Code Mode, RLM
 type: application
 version: 1.11.0
 appVersion: "v1.11.0"
-home: https://github.com/janpuc/pantheon
+home: https://pantheon.is
+icon: https://raw.githubusercontent.com/janpuc/pantheon/main/web/public/icon.svg
 sources:
   - https://github.com/janpuc/pantheon
 keywords:
   - ai
+  - ai-agents
+  - coding-agent
   - kubernetes
+  - helm
   - mcp
   - restate
-  - agents
+  - llm
+  - self-hosted
+  - home-ops
+  - tui
+  - pwa
 maintainers:
   - name: janpuc
+    url: https://github.com/janpuc
+annotations:
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Homepage
+      url: https://pantheon.is
+    - name: Source
+      url: https://github.com/janpuc/pantheon
+    - name: API Docs
+      url: https://github.com/janpuc/pantheon/blob/main/docs/api.md
+  artifacthub.io/images: |
+    - name: pantheon
+      image: ghcr.io/janpuc/pantheon:v1.11.0
+    - name: pantheon-worker
+      image: ghcr.io/janpuc/pantheon-worker:v1.11.0
+    - name: pantheon-sub-runner
+      image: ghcr.io/janpuc/pantheon-sub-runner:v1.11.0
