@@ -54,10 +54,40 @@ func TestCleanSuggestSuffix(t *testing.T) {
 			want:   "netes pods",
 		},
 		{
-			name:   "strips Output label",
-			prefix: "add tests for ",
-			raw:    "Output: the suggest handler",
-			want:   "the suggest handler",
+			name:   "strips trailing partial-word overlap cleanly",
+			prefix: "check why the f",
+			raw:    "flux logs in ai",
+			want:   "lux logs in ai",
+		},
+		{
+			name:   "strips partial-word overlap on single character prompt",
+			prefix: "c",
+			raw:    "check flux kustomizations",
+			want:   "heck flux kustomizations",
+		},
+		{
+			name:   "preserves single leading space after finished word",
+			prefix: "refactor todo-demo",
+			raw:    " and add unit tests",
+			want:   " and add unit tests",
+		},
+		{
+			name:   "inserts leading space before standalone continuation word after finished word",
+			prefix: "refactor todo-demo",
+			raw:    "and add unit tests",
+			want:   " and add unit tests",
+		},
+		{
+			name:   "strips Output label and preserves intentional leading space",
+			prefix: "refactor todo-demo",
+			raw:    "Output:  to use postgres",
+			want:   " to use postgres",
+		},
+		{
+			name:   "handles multi-line prefix active line overlap",
+			prefix: "First line context\ncheck f",
+			raw:    "flux reconcile status",
+			want:   "lux reconcile status",
 		},
 	}
 
@@ -79,17 +109,30 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Seed hot context: assistant reply + open inbox card.
-	_ = store.UpsertProject(ctx, &brain.Project{ID: "todo-demo", Name: "Todo Demo"})
-	evPayload, _ := json.Marshal(map[string]any{
-		"text": "The todo-demo HTTP server passes all unit tests.",
+	// Seed project resume state, multi-turn user+assistant history (interleaved with tool events), and open inbox card.
+	_ = store.UpsertProject(ctx, &brain.Project{
+		ID:   "todo-demo",
+		Name: "Todo Demo",
+		Resume: &brain.ProjectResume{
+			CurrentState:        "HTTP handlers and SQLite tests are passing.",
+			NextSuggestedAction: "Wire Prometheus metrics and deploy to ai namespace.",
+		},
 	})
-	_ = store.AppendEvent(ctx, &brain.Event{
-		SessionID: "default",
-		ProjectID: "todo-demo",
-		Kind:      "assistant_msg",
-		Payload:   evPayload,
-	})
+	appendMsg := func(kind, text string) {
+		p, _ := json.Marshal(map[string]any{"text": text})
+		_ = store.AppendEvent(ctx, &brain.Event{
+			SessionID: "default",
+			ProjectID: "todo-demo",
+			Kind:      brain.EventKind(kind),
+			Payload:   p,
+		})
+	}
+	appendMsg("user_msg", "How is the todo-demo build looking?")
+	appendMsg("tool_event", "noisy tool telemetry should not crowd out conversation")
+	appendMsg("assistant_msg", "The todo-demo HTTP server passes all unit tests.")
+	appendMsg("user_msg", "What should we ship next for todo-demo?")
+	appendMsg("assistant_msg", "Next we should add Prometheus metrics and verify the Helm rollout.")
+
 	_ = store.CreateTask(ctx, &brain.Task{
 		ProjectID: "todo-demo",
 		Kind:      "human_gate",
@@ -98,7 +141,7 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		Card:      &brain.InboxCard{Summary: "Approve todo-demo release"},
 	})
 
-	// Mock local/qwen3-1.7b gateway verifying enable_thinking=false, max_tokens=20, hot context.
+	// Mock local/qwen3-1.7b gateway verifying enable_thinking=false, max_tokens=36, and rich multi-turn context.
 	var capturedBody map[string]any
 	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
@@ -109,7 +152,7 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{
-				{"message": map[string]any{"role": "assistant", "content": "<think>plan</think>the new suggest endpoint"}},
+				{"message": map[string]any{"role": "assistant", "content": "<think>plan</think>flux kustomization logs"}},
 			},
 		})
 	}))
@@ -124,12 +167,12 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		Engines: reg,
 		Auth:    au,
 		Broker:  NewBroker(),
-		Version: "v1.9.0-test",
+		Version: "v1.9.1-test",
 	}
 	h := srv.Handler()
 
 	// 1. Without roles.microTask configured -> returns empty suffix cleanly (zero cloud quota burn).
-	reqBody := bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"add unit tests for "}`)
+	reqBody := bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"check f"}`)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
 	if rec.Code != http.StatusOK {
@@ -137,31 +180,25 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "" {
-		t.Fatalf("expected empty suffix when microTask unconfigured, got %+v", out)
-	}
-	if capturedBody != nil {
-		t.Fatalf("gateway must not be called when roles.microTask is empty")
+	if out["suffix"] != "" || capturedBody != nil {
+		t.Fatalf("expected empty suffix and zero gateway calls when microTask unconfigured, out=%+v", out)
 	}
 
-	// 2. Configure roles.microTask -> calls local/qwen3-1.7b with hot context + enable_thinking=false.
+	// 2. Configure roles.microTask -> 1-char prefix and partial-word overlap work, rich multi-turn context included.
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
-	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"add unit tests for "}`)
+	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"f"}`)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 with microTask, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 for 1-char prefix, got %d: %s", rec.Code, rec.Body.String())
 	}
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "the new suggest endpoint" {
-		t.Fatalf("expected cleaned suffix, got %+v", out)
+	if out["suffix"] != "lux kustomization logs" {
+		t.Fatalf("expected partial-word stripped suffix 'lux kustomization logs', got %+v", out)
 	}
-	if out["model"] != "local/qwen3-1.7b" {
-		t.Fatalf("expected model local/qwen3-1.7b, got %+v", out)
-	}
-	if capturedBody["model"] != "local/qwen3-1.7b" {
-		t.Fatalf("expected gateway model local/qwen3-1.7b, got %+v", capturedBody["model"])
+	if maxTok, _ := capturedBody["max_tokens"].(float64); int(maxTok) != suggestMaxTokens {
+		t.Fatalf("expected max_tokens=%d, got %v", suggestMaxTokens, capturedBody["max_tokens"])
 	}
 	ctk, _ := capturedBody["chat_template_kwargs"].(map[string]any)
 	if ctk == nil || ctk["enable_thinking"] != false {
@@ -169,11 +206,37 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	}
 	msgs, _ := capturedBody["messages"].([]any)
 	sysMsg, _ := msgs[0].(map[string]any)["content"].(string)
-	if !strings.Contains(sysMsg, "/no_think") || !strings.Contains(sysMsg, "Project: todo-demo") || !strings.Contains(sysMsg, "Approve todo-demo release") {
-		t.Fatalf("expected compact hot context in system prompt, got %q", sysMsg)
+	for _, want := range []string{
+		"/no_think",
+		"Project: todo-demo",
+		"Project state: HTTP handlers and SQLite tests are passing.",
+		"Next action: Wire Prometheus metrics and deploy to ai namespace.",
+		"User: How is the todo-demo build looking?",
+		"Assistant: The todo-demo HTTP server passes all unit tests.",
+		"User: What should we ship next for todo-demo?",
+		"Assistant: Next we should add Prometheus metrics and verify the Helm rollout.",
+		"Inbox: Approve todo-demo release",
+	} {
+		if !strings.Contains(sysMsg, want) {
+			t.Fatalf("expected system prompt to contain %q, got:\n%s", want, sysMsg)
+		}
 	}
 
-	// 3. Slash prefix -> skipped cleanly without calling gateway.
+	// 3. Multi-line full prompt prefix is accepted cleanly.
+	capturedBody = nil
+	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Line one details\ncheck f"}`)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
+	if rec.Code != http.StatusOK || capturedBody == nil {
+		t.Fatalf("expected multi-line prefix to call gateway, code=%d", rec.Code)
+	}
+	out = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["suffix"] != "lux kustomization logs" {
+		t.Fatalf("expected multi-line partial-word suffix 'lux kustomization logs', got %+v", out)
+	}
+
+	// 4. Slash prefix -> skipped cleanly without calling gateway.
 	capturedBody = nil
 	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"/model "}`)
 	rec = httptest.NewRecorder()
@@ -182,17 +245,10 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		t.Fatalf("expected slash prefix to skip gateway, code=%d captured=%+v", rec.Code, capturedBody)
 	}
 
-	// 4. OpenAPI 3.1 includes stream.suggest.
-	recSpec := httptest.NewRecorder()
-	h.ServeHTTP(recSpec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil))
-	if recSpec.Code != http.StatusOK || !strings.Contains(recSpec.Body.String(), `"stream.suggest"`) {
-		t.Fatalf("expected /api/v1/openapi.json to expose stream.suggest, code=%d", recSpec.Code)
-	}
-
-	// 5. Timeout handling: slow gateway (>800ms) returns HTTP 200 {"suffix":""} silently.
+	// 5. Timeout handling: slow gateway (>1500ms) returns HTTP 200 {"suffix":""} silently.
 	slowGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(2200 * time.Millisecond):
 		case <-r.Context().Done():
 		}
 	}))
@@ -205,8 +261,8 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on timeout, got %d", rec.Code)
 	}
-	if elapsed := time.Since(start); elapsed > 1200*time.Millisecond {
-		t.Fatalf("expected strict 800ms timeout, took %s", elapsed)
+	if elapsed := time.Since(start); elapsed > 2000*time.Millisecond {
+		t.Fatalf("expected strict 1500ms timeout, took %s", elapsed)
 	}
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)

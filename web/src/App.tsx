@@ -665,7 +665,7 @@ export default function App() {
   }, []);
 
   const scheduleGhostFetch = useCallback(
-    (prefix: string) => {
+    (prefix: string, delayMs = 160) => {
       if (ghostTimerRef.current !== null) {
         window.clearTimeout(ghostTimerRef.current);
         ghostTimerRef.current = null;
@@ -675,9 +675,10 @@ export default function App() {
         ghostAbortRef.current = null;
       }
       const trimmed = prefix.trim();
-      if (sending || trimmed.length < 2 || prefix.includes("\n") || trimmed.startsWith("/")) {
+      if (sending || trimmed.length < 1 || trimmed.startsWith("/")) {
         return;
       }
+      const payloadPrefix = prefix.length > 2000 ? prefix.slice(-2000) : prefix;
       ghostSeqRef.current += 1;
       const seq = ghostSeqRef.current;
       const project = mountedProject;
@@ -695,7 +696,7 @@ export default function App() {
             signal: ac.signal,
             headers,
             credentials: "same-origin",
-            body: JSON.stringify({ project_id: project, prefix }),
+            body: JSON.stringify({ project_id: project, prefix: payloadPrefix }),
           });
           if (!resp.ok || seq !== ghostSeqRef.current) return;
           const data = (await resp.json()) as { suffix?: string };
@@ -710,7 +711,7 @@ export default function App() {
             ghostAbortRef.current = null;
           }
         }
-      }, 180);
+      }, delayMs);
     },
     [mountedProject, sending]
   );
@@ -735,7 +736,7 @@ export default function App() {
     }
     ghostSeqRef.current += 1;
 
-    if (!nextVal || nextVal.includes("\n")) {
+    if (!nextVal) {
       setGhostSuffix("");
       return;
     }
@@ -747,7 +748,7 @@ export default function App() {
         const remaining = ghostSuffix.slice(added.length);
         setGhostSuffix(remaining);
         if (!remaining) {
-          scheduleGhostFetch(nextVal);
+          scheduleGhostFetch(nextVal, 80);
         }
         return;
       }
@@ -765,7 +766,7 @@ export default function App() {
     }
 
     setGhostSuffix("");
-    scheduleGhostFetch(nextVal);
+    scheduleGhostFetch(nextVal, 160);
   };
 
   const acceptFullGhost = () => {
@@ -781,6 +782,7 @@ export default function App() {
         el.setSelectionRange(nextVal.length, nextVal.length);
       }
     });
+    scheduleGhostFetch(nextVal, 80);
   };
 
   const acceptNextGhostWord = () => {
@@ -799,7 +801,7 @@ export default function App() {
       }
     });
     if (!rest) {
-      scheduleGhostFetch(nextVal);
+      scheduleGhostFetch(nextVal, 80);
     }
   };
 

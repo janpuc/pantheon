@@ -42,7 +42,7 @@ export function localGhostMatch(
     const h = history[i];
     if (!h || h.includes("\n") || h.length <= prefix.length) continue;
     if (h.toLowerCase().startsWith(lower)) {
-      return h.slice(prefix.length, prefix.length + 80);
+      return h.slice(prefix.length, prefix.length + 120);
     }
   }
   return "";

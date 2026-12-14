@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
@@ -942,5 +943,85 @@ func TestStreamUndoAndRetryShortcutsAndSlashCommands(t *testing.T) {
 	ov := RenderShortcutsOverlay(m.theme, m.keys, "~/.config/pantheon/config.toml", 120, 40)
 	if !strings.Contains(ov, "Alt+U") || !strings.Contains(ov, "Alt+T") || !strings.Contains(ov, "Undo last turn") {
 		t.Fatalf("expected Shortcuts overlay to render dynamic undo/retry bindings, got:\n%s", ov)
+	}
+}
+
+func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
+	client := NewClient("http://127.0.0.1:0", "tok")
+	m := NewModel(client, "todo-demo")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+
+	// 1. Composer uses steady static cursor and ghost cursor cell uses reverse video on clipped[0].
+	if m.composer.Cursor.Mode() != cursor.CursorStatic {
+		t.Fatalf("expected static composer cursor to prevent blink-out flicker, got %v", m.composer.Cursor.Mode())
+	}
+	if !ghostCursorStyle.GetReverse() {
+		t.Fatalf("expected ghost cursor cell style to enable Reverse video")
+	}
+
+	// 2. Single-character input schedules a Tier-1 suggest debounce cmd.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatalf("expected 1-char input 'f' to schedule Tier-1 suggest debounce cmd")
+	}
+
+	// 3. Rendered composer displays cursor cell on first rune of ghost text + muted remainder.
+	m.composer.SetValue("check ")
+	m.composer.CursorEnd()
+	m.ghostSuffix = "flux logs"
+	line := renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, 120)
+	wantTail := renderGhostCursorCell('f') + m.theme.MetaText.Render("lux logs")
+	if !strings.Contains(line, wantTail) {
+		t.Fatalf("expected cursor cell on first rune 'f' + muted 'lux logs', got %q", line)
+	}
+
+	// 4. Shift+Tab accepts full ghost and immediately schedules follow-up chaining suggest cmd.
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.composer.Value() != "check flux logs" || m.ghostSuffix != "" {
+		t.Fatalf("expected Shift+Tab to accept full ghost, val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	if cmd == nil {
+		t.Fatalf("expected Shift+Tab to schedule follow-up suggest cmd for continuous chaining")
+	}
+
+	// 5. Right Arrow at end of input accepts full ghost and schedules follow-up chaining suggest cmd.
+	m.ghostSuffix = " in namespace ai"
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = updated.(Model)
+	if m.composer.Value() != "check flux logs in namespace ai" || m.ghostSuffix != "" {
+		t.Fatalf("expected Right Arrow to accept full ghost, val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	if cmd == nil {
+		t.Fatalf("expected Right Arrow to schedule follow-up suggest cmd for continuous chaining")
+	}
+
+	// 6. Exhausting last word via Tab also schedules follow-up chaining suggest cmd.
+	m.ghostSuffix = " now"
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "check flux logs in namespace ai now" || m.ghostSuffix != "" {
+		t.Fatalf("expected Tab on final word to accept it, val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	if cmd == nil {
+		t.Fatalf("expected exhausting final word via Tab to schedule follow-up suggest cmd")
+	}
+
+	// 7. Multi-line prompt supports cursor-at-end detection and renders ghost text on the active last line.
+	m.composer.SetValue("First line context\ncheck ")
+	m.composer.CursorEnd()
+	m.syncComposerHeight()
+	if !composerCursorAtEnd(m.composer) {
+		t.Fatalf("expected composerCursorAtEnd=true on multi-line prompt at end")
+	}
+	multiRendered := renderComposerWithGhost(m.composer, m.theme, "flux pods", 120)
+	multiLines := strings.Split(multiRendered, "\n")
+	if len(multiLines) != 2 {
+		t.Fatalf("expected 2 rendered lines for multi-line composer with ghost, got %d: %q", len(multiLines), multiRendered)
+	}
+	if !strings.Contains(multiLines[1], renderGhostCursorCell('f')+m.theme.MetaText.Render("lux pods")) {
+		t.Fatalf("expected ghost cursor + muted suffix on active last line, got %q", multiLines[1])
 	}
 }

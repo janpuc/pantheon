@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -212,6 +213,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	ta.BlurredStyle.Base = lipgloss.NewStyle()
 	ta.BlurredStyle.CursorLine = lipgloss.NewStyle()
 	ta.BlurredStyle.Prompt = lipgloss.NewStyle().Foreground(theme.Muted)
+	ta.Cursor.SetMode(cursor.CursorStatic)
 	ta.Focus()
 
 	sp := spinner.New()
@@ -318,7 +320,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.cancelGhostRequest()
-		ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
 		m.ghostCancel = cancel
 		return m, m.cmdFetchGhost(ctx, msg.seq, m.project, msg.prefix)
 
@@ -986,7 +988,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.syncComposerHeight()
 				m.ghostSuffix = rest
 				if rest == "" {
-					return m, m.scheduleGhostDebounce(nextVal)
+					return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
 				}
 				return m, nil
 			}
@@ -998,7 +1000,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			m.clearGhost()
-			return m, nil
+			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
 		}
 	case "right":
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
@@ -1007,13 +1009,13 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			m.clearGhost()
-			return m, nil
+			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
 		}
 	case "shift+enter", "alt+enter", "ctrl+j":
 		m.clearGhost()
 		m.composer.InsertString("\n")
 		m.syncComposerHeight()
-		return m, nil
+		return m, m.scheduleGhostDebounce(m.composer.Value(), ghostDebounceType)
 	case "up":
 		if m.composer.Line() == 0 && len(m.history) > 0 {
 			if m.historyIdx == -1 {
@@ -2343,25 +2345,33 @@ func (m *Model) clearGhost() {
 	m.ghostSeq++
 }
 
-func (m *Model) scheduleGhostDebounce(prefix string) tea.Cmd {
+const (
+	ghostDebounceType  = 160 * time.Millisecond
+	ghostDebounceChain = 80 * time.Millisecond
+)
+
+func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {
 	trimmed := strings.TrimSpace(prefix)
-	if m.client == nil || m.streaming || len(trimmed) < 2 || strings.Contains(prefix, "\n") || strings.HasPrefix(trimmed, "/") {
+	if m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") {
 		return nil
+	}
+	if delay <= 0 {
+		delay = ghostDebounceType
 	}
 	m.ghostSeq++
 	seq := m.ghostSeq
-	return tea.Tick(180*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(delay, func(time.Time) tea.Msg {
 		return ghostDebounceMsg{seq: seq, prefix: prefix}
 	})
 }
 
 // onComposerTextChanged runs Tier-0 0ms ghost slicing + local history/project match
-// and schedules the Tier-1 180ms server suggest debounce.
+// and schedules the Tier-1 server suggest debounce (supports single-char and multi-line prompts).
 func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 	m.cancelGhostRequest()
 	m.ghostSeq++
 
-	if newVal == "" || strings.Contains(newVal, "\n") || !composerCursorAtEnd(m.composer) {
+	if newVal == "" || !composerCursorAtEnd(m.composer) {
 		m.ghostSuffix = ""
 		return nil
 	}
@@ -2374,7 +2384,7 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 			if m.ghostSuffix != "" {
 				return nil
 			}
-			return m.scheduleGhostDebounce(newVal)
+			return m.scheduleGhostDebounce(newVal, ghostDebounceChain)
 		}
 	}
 
@@ -2386,7 +2396,7 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 
 	// Non-matching character dismisses silently in 0ms.
 	m.ghostSuffix = ""
-	return m.scheduleGhostDebounce(newVal)
+	return m.scheduleGhostDebounce(newVal, ghostDebounceType)
 }
 
 func (m Model) cmdFetchGhost(ctx context.Context, seq int, projectID, prefix string) tea.Cmd {
