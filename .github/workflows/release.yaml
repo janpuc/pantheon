@@ -235,26 +235,26 @@ jobs:
           done
 
       - name: Attest CLI binaries provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "dist/pantheon_*"
 
       - name: Attest control plane image provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/pantheon
           subject-digest: ${{ steps.manifests.outputs.pantheon }}
           push-to-registry: true
 
       - name: Attest worker image provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/pantheon-worker
           subject-digest: ${{ steps.manifests.outputs.pantheon_worker }}
           push-to-registry: true
 
       - name: Attest subscription runner image provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner
           subject-digest: ${{ steps.manifests.outputs.pantheon_sub_runner }}
