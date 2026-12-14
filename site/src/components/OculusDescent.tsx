@@ -117,7 +117,7 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
   return (
     <div
       onMouseMove={handleSheenMove}
-      className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+      className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden"
     >
       {active && <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />}
       <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex flex-wrap items-center justify-between gap-2">
@@ -355,7 +355,7 @@ interface SovereigntyVisualProps {
 const SovereigntyVisual: React.FC<SovereigntyVisualProps> = ({ active, perimeterSealed }) => (
   <div
     onMouseMove={handleSheenMove}
-    className="basalt-sheen relative w-full bg-[var(--stone-1)] basalt-rim p-5 sm:p-7"
+    className="basalt-sheen relative w-full bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim p-5 sm:p-7"
   >
     {active && <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />}
     <svg
@@ -667,14 +667,14 @@ export const OculusDescent: React.FC = () => {
   return (
     <section
       aria-label="Pantheon architecture descent"
-      className="relative w-full border-t border-[var(--hairline)] bg-[var(--stone-0)]"
+      className="relative w-full border-t border-[var(--hairline)] bg-transparent"
     >
       {/* DESKTOP ARCHITECTURAL DIAL: ONE PINNED 100svh IN-PLACE TRANSFORMING CHAMBER */}
       {!reducedMotion && (
         <div ref={desktopTrackRef} className="relative hidden lg:block h-[460vh]">
           <div
             ref={desktopChamberRef}
-            className="sticky top-0 h-[100svh] w-full flex items-center overflow-hidden bg-[var(--stone-0)]"
+            className="sticky top-0 h-[100svh] w-full flex items-center overflow-hidden bg-[#07080b]/42"
           >
             {/* Atmospheric Top-Down Oculus Spotlight Behind Right Monolith */}
             <div aria-hidden="true" className="oculus-dial-spotlight pointer-events-none absolute inset-0" />
@@ -803,9 +803,9 @@ export const OculusDescent: React.FC = () => {
       )}
 
       {/* MOBILE (< lg) & REDUCED-MOTION NATIVE VERTICAL FLOW */}
-      <div ref={mobileRootRef} className={reducedMotion ? "block" : "lg:hidden"}>
+      <div ref={mobileRootRef} className={reducedMotion ? "block bg-[#07080b]/42" : "lg:hidden bg-[#07080b]/42"}>
         {!reducedMotion && (
-          <div className="sticky top-16 z-20 bg-[#07080b]/92 backdrop-blur-md border-b border-[var(--hairline)]">
+          <div className="sticky top-16 z-20 bg-[#07080b]/88 backdrop-blur-md border-b border-[var(--hairline)]">
             <div className="mx-auto max-w-6xl px-4 py-2.5 flex items-baseline justify-between gap-3">
               <div className="min-w-0 truncate font-display text-sm font-semibold tracking-[-0.015em]">
                 <span className="text-[var(--ink-secondary)] mr-1.5">Pantheon is</span>

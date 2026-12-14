@@ -167,7 +167,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]">
+      <footer className="relative z-20 border-t border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-9 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-xs">
           <div className="flex items-center gap-2.5">
             <img src="/icon.svg" alt="" className="w-5 h-5" />

@@ -80,7 +80,7 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
       </div>
 
       {/* Framed Product Stage */}
-      <div className={`${embedded ? "w-full" : "mx-auto max-w-5xl"} rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden`}>
+      <div className={`${embedded ? "w-full" : "mx-auto max-w-5xl"} rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden`}>
         {surface === "stream" && (
           <div className="flex flex-col">
             {/* Stream Window Top Bar */}

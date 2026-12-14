@@ -50,10 +50,11 @@ html {
   animation: pantheonRise 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.oculus-dome-img {
-  transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(var(--dome-scale, 1))
-    translate3d(0, var(--dome-shift, 0%), 0);
-  will-change: transform;
+.oculus-camera-img {
+  transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(var(--cam-scale, 1))
+    translate3d(0, var(--cam-shift, 0%), 0);
+  opacity: var(--cam-opacity, 0.8);
+  will-change: transform, opacity;
 }
 
 .oculus-volumetric-beam {
@@ -63,7 +64,7 @@ html {
     rgba(34, 211, 238, 0.04) 48%,
     transparent 78%
   );
-  opacity: var(--beam-opacity, 0.35);
+  opacity: var(--beam-opacity, 0.36);
   will-change: opacity;
 }
 
@@ -281,21 +282,21 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .animate-rise,
   .oculus-phrase-item,
-  .oculus-stage-card {
+  .oculus-stage-card,
+  .oculus-dial-panel {
     animation: none !important;
     transition: none !important;
   }
-  .oculus-dome-img,
+  .oculus-camera-img {
+    transform: none !important;
+    opacity: 0.45 !important;
+  }
   .oculus-stratum,
   .oculus-step-node,
   .oculus-climax-reveal,
   .oculus-stage-dim {
     transform: none !important;
     opacity: 1 !important;
-  }
-  .oculus-climax-dome {
-    transform: none !important;
-    opacity: 0.45 !important;
   }
   .oculus-descent-thread,
   .oculus-descent-bar,
