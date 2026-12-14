@@ -106,6 +106,23 @@ type ctrlCResetMsg struct {
 	seq int
 }
 
+type ghostDebounceMsg struct {
+	seq    int
+	prefix string
+}
+
+type ghostResultMsg struct {
+	seq    int
+	prefix string
+	suffix string
+}
+
+type undoDoneMsg struct {
+	prompt string
+	retry  bool
+	err    error
+}
+
 // Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
 type Model struct {
 	client *Client
@@ -128,9 +145,12 @@ type Model struct {
 	autoScroll    bool
 	toolsExpanded bool
 
-	// Prompt history
-	history    []string
-	historyIdx int
+	// Prompt history & inline ghost-text autocomplete
+	history     []string
+	historyIdx  int
+	ghostSuffix string
+	ghostSeq    int
+	ghostCancel context.CancelFunc
 
 	// Active SSE stream state
 	streaming      bool
@@ -290,6 +310,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case ghostDebounceMsg:
+		if msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming || m.client == nil {
+			return m, nil
+		}
+		if m.composer.Value() != msg.prefix || !composerCursorAtEnd(m.composer) {
+			return m, nil
+		}
+		m.cancelGhostRequest()
+		ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+		m.ghostCancel = cancel
+		return m, m.cmdFetchGhost(ctx, msg.seq, m.project, msg.prefix)
+
+	case ghostResultMsg:
+		if msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
+			return m, nil
+		}
+		if m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
+			m.ghostSuffix = msg.suffix
+		}
+		return m, nil
+
+	case undoDoneMsg:
+		if msg.err != nil {
+			m.notice = "undo failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.popLastTurnLocally()
+		m.clearGhost()
+		m.refreshViewportContent()
+		if msg.retry && strings.TrimSpace(msg.prompt) != "" {
+			m.notice = "retrying last turn"
+			return m.submitComposerText(msg.prompt)
+		}
+		if strings.TrimSpace(msg.prompt) != "" {
+			m.composer.SetValue(msg.prompt)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+		}
+		m.notice = "undid last turn"
+		return m, nil
+
 	case statusMsg:
 		if msg.err != nil {
 			m.notice = "offline: " + msg.err.Error()
@@ -325,6 +386,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case eventsMsg:
 		if msg.err == nil && !m.streaming {
 			m.items = mapEventsToChatItems(msg.events)
+			if len(m.history) == 0 {
+				for _, it := range m.items {
+					if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
+						m.history = append(m.history, it.Text)
+					}
+				}
+			}
 			if len(m.items) > 0 {
 				last := m.items[len(m.items)-1]
 				if last.TokensPerSec > 0 {
@@ -621,6 +689,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.activeTab == TabStream && strings.TrimSpace(m.composer.Value()) != "" {
 			m.composer.Reset()
+			m.clearGhost()
 			m.exitArmed = true
 			m.exitSeq++
 			m.exitHint = "Cleared input. Press Ctrl+C again to exit"
@@ -722,6 +791,10 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil {
 			m.inbox.Inspecting = nil
+			return m, nil
+		}
+		if m.activeTab == TabStream && m.ghostSuffix != "" {
+			m.clearGhost()
 			return m, nil
 		}
 		return m, nil
@@ -881,6 +954,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.autoScroll = true
 		return m, nil
 	}
+	if config.MatchesKey(key, kb.Undo) {
+		return m.triggerUndoOrRetry(false)
+	}
+	if config.MatchesKey(key, kb.Retry) {
+		return m.triggerUndoOrRetry(true)
+	}
 	switch key {
 	case "pgup":
 		m.viewport.HalfViewUp()
@@ -895,9 +974,43 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(matches) > 0 {
 			m.composer.SetValue(matches[0].Cmd + " ")
 			m.composer.CursorEnd()
+			m.clearGhost()
+			return m, nil
+		}
+		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
+			accepted, rest := nextWordFromSuffix(m.ghostSuffix)
+			if accepted != "" {
+				nextVal := m.composer.Value() + accepted
+				m.composer.SetValue(nextVal)
+				m.composer.CursorEnd()
+				m.syncComposerHeight()
+				m.ghostSuffix = rest
+				if rest == "" {
+					return m, m.scheduleGhostDebounce(nextVal)
+				}
+				return m, nil
+			}
+		}
+	case "shift+tab":
+		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
+			nextVal := m.composer.Value() + m.ghostSuffix
+			m.composer.SetValue(nextVal)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+			m.clearGhost()
+			return m, nil
+		}
+	case "right":
+		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
+			nextVal := m.composer.Value() + m.ghostSuffix
+			m.composer.SetValue(nextVal)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+			m.clearGhost()
 			return m, nil
 		}
 	case "shift+enter", "alt+enter", "ctrl+j":
+		m.clearGhost()
 		m.composer.InsertString("\n")
 		m.syncComposerHeight()
 		return m, nil
@@ -908,6 +1021,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.historyIdx > 0 {
 				m.historyIdx--
 			}
+			m.clearGhost()
 			m.composer.SetValue(m.history[m.historyIdx])
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
@@ -922,6 +1036,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.historyIdx = -1
 				m.composer.SetValue("")
 			}
+			m.clearGhost()
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			return m, nil
@@ -931,6 +1046,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" || m.streaming {
 			return m, nil
 		}
+		m.clearGhost()
 		m.composer.Reset()
 		m.syncComposerHeight()
 		m.history = append(m.history, text)
@@ -938,9 +1054,19 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.submitComposerText(text)
 	}
 
+	prevVal := m.composer.Value()
 	var cmd tea.Cmd
 	m.composer, cmd = m.composer.Update(msg)
 	m.syncComposerHeight()
+	newVal := m.composer.Value()
+	if newVal != prevVal {
+		ghostCmd := m.onComposerTextChanged(prevVal, newVal)
+		if ghostCmd != nil {
+			return m, tea.Batch(cmd, ghostCmd)
+		}
+	} else if !composerCursorAtEnd(m.composer) && m.ghostSuffix != "" {
+		m.clearGhost()
+	}
 	return m, cmd
 }
 
@@ -1124,6 +1250,10 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "/bind":
 			return m.handleBindCommand(rest)
+		case "/undo":
+			return m.triggerUndoOrRetry(false)
+		case "/retry":
+			return m.triggerUndoOrRetry(true)
 		case "/inbox":
 			m.activeTab = TabInbox
 			return m, m.cmdFetchInbox()
@@ -1546,7 +1676,7 @@ func (m Model) renderStreamBottomDock(width int) string {
 		dock = append(dock, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
 	}
 	dock = append(dock, m.theme.Rule(maxInt(20, width-1)))
-	dock = append(dock, m.composer.View())
+	dock = append(dock, renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))
 	return strings.Join(dock, "\n")
 }
 
@@ -2198,6 +2328,138 @@ func resetCtrlCAfter2s(seq int) tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg {
 		return ctrlCResetMsg{seq: seq}
 	})
+}
+
+func (m *Model) cancelGhostRequest() {
+	if m.ghostCancel != nil {
+		m.ghostCancel()
+		m.ghostCancel = nil
+	}
+}
+
+func (m *Model) clearGhost() {
+	m.cancelGhostRequest()
+	m.ghostSuffix = ""
+	m.ghostSeq++
+}
+
+func (m *Model) scheduleGhostDebounce(prefix string) tea.Cmd {
+	trimmed := strings.TrimSpace(prefix)
+	if m.client == nil || m.streaming || len(trimmed) < 2 || strings.Contains(prefix, "\n") || strings.HasPrefix(trimmed, "/") {
+		return nil
+	}
+	m.ghostSeq++
+	seq := m.ghostSeq
+	return tea.Tick(180*time.Millisecond, func(time.Time) tea.Msg {
+		return ghostDebounceMsg{seq: seq, prefix: prefix}
+	})
+}
+
+// onComposerTextChanged runs Tier-0 0ms ghost slicing + local history/project match
+// and schedules the Tier-1 180ms server suggest debounce.
+func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
+	m.cancelGhostRequest()
+	m.ghostSeq++
+
+	if newVal == "" || strings.Contains(newVal, "\n") || !composerCursorAtEnd(m.composer) {
+		m.ghostSuffix = ""
+		return nil
+	}
+
+	// Tier 0a: 0ms Fish-shell prefix slice if typed chars match the active ghost suggestion.
+	if m.ghostSuffix != "" && strings.HasPrefix(newVal, prevVal) {
+		added := newVal[len(prevVal):]
+		if added != "" && strings.HasPrefix(m.ghostSuffix, added) {
+			m.ghostSuffix = m.ghostSuffix[len(added):]
+			if m.ghostSuffix != "" {
+				return nil
+			}
+			return m.scheduleGhostDebounce(newVal)
+		}
+	}
+
+	// Tier 0b: Instant local history / project prefix match before server debounce fires.
+	if local := localGhostMatch(newVal, m.history, m.projects.Projects); local != "" {
+		m.ghostSuffix = local
+		return nil
+	}
+
+	// Non-matching character dismisses silently in 0ms.
+	m.ghostSuffix = ""
+	return m.scheduleGhostDebounce(newVal)
+}
+
+func (m Model) cmdFetchGhost(ctx context.Context, seq int, projectID, prefix string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		if client == nil {
+			return ghostResultMsg{seq: seq, prefix: prefix}
+		}
+		suffix, err := client.SuggestStream(ctx, projectID, prefix)
+		if err != nil {
+			return ghostResultMsg{seq: seq, prefix: prefix}
+		}
+		return ghostResultMsg{seq: seq, prefix: prefix, suffix: suffix}
+	}
+}
+
+func (m Model) lastUserPrompt() string {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].Role == "user" && strings.TrimSpace(m.items[i].Text) != "" {
+			return m.items[i].Text
+		}
+	}
+	return ""
+}
+
+func (m *Model) popLastTurnLocally() {
+	if len(m.items) == 0 {
+		return
+	}
+	// Drop trailing assistant turn if present, then the preceding user turn.
+	if m.items[len(m.items)-1].Role == "assistant" {
+		m.items = m.items[:len(m.items)-1]
+	}
+	if len(m.items) > 0 && m.items[len(m.items)-1].Role == "user" {
+		m.items = m.items[:len(m.items)-1]
+	}
+}
+
+func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
+	if m.streaming {
+		m.notice = "wait for stream to finish before undoing"
+		return m, nil
+	}
+	prompt := m.lastUserPrompt()
+	if prompt == "" {
+		m.notice = "nothing to undo"
+		return m, nil
+	}
+	if m.client == nil {
+		// Offline/unit-test path: update local state cleanly.
+		m.popLastTurnLocally()
+		m.clearGhost()
+		m.refreshViewportContent()
+		if retry {
+			m.notice = "retrying last turn"
+			m.items = append(m.items, ChatItem{Role: "user", Text: prompt, ProjectID: m.project})
+			m.refreshViewportContent()
+			return m, nil
+		}
+		m.composer.SetValue(prompt)
+		m.composer.CursorEnd()
+		m.syncComposerHeight()
+		m.notice = "undid last turn"
+		return m, nil
+	}
+	proj := m.project
+	client := m.client
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := client.UndoLastTurn(ctx, proj)
+		return undoDoneMsg{prompt: prompt, retry: retry, err: err}
+	}
 }
 
 func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {

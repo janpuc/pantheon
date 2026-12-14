@@ -37,6 +37,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Markdown } from "./Markdown";
+import { localGhostMatch, nextWordFromSuffix } from "./suggest";
 import {
   apiFetch,
   ArtifactBundle,
@@ -215,6 +216,7 @@ export default function App() {
   const [mountedProject, setMountedProject] = useState<string>("");
   const [forkMode, setForkMode] = useState(false);
   const [composer, setComposer] = useState("");
+  const [ghostSuffix, setGhostSuffix] = useState("");
   const [sending, setSending] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -288,6 +290,11 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const gPressedRef = useRef<number>(0);
+  const ghostAbortRef = useRef<AbortController | null>(null);
+  const ghostTimerRef = useRef<number | null>(null);
+  const ghostSeqRef = useRef<number>(0);
+  const prevComposerRef = useRef<string>("");
+  const undoRetryRef = useRef<(retryAfter?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -432,6 +439,19 @@ export default function App() {
         e.preventDefault();
         setShortcutsOpen((open) => !open);
         return;
+      }
+      if (e.altKey && !e.metaKey && !e.ctrlKey && view === "stream") {
+        const k = e.key.toLowerCase();
+        if (e.code === "KeyZ" || k === "z" || e.key === "Ω") {
+          e.preventDefault();
+          void undoRetryRef.current(false);
+          return;
+        }
+        if (e.code === "KeyR" || k === "r" || e.key === "®") {
+          e.preventDefault();
+          void undoRetryRef.current(true);
+          return;
+        }
       }
       if (e.key === "Escape") {
         setCmdOpen(false);
@@ -631,13 +651,196 @@ export default function App() {
     }
   };
 
-  const handleSendChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = composer.trim();
-    if ((!text && pendingAttachments.length === 0) || sending) return;
-    const attachmentsToSend = pendingAttachments;
-    setComposer("");
-    setPendingAttachments([]);
+  const dismissGhost = useCallback(() => {
+    if (ghostTimerRef.current !== null) {
+      window.clearTimeout(ghostTimerRef.current);
+      ghostTimerRef.current = null;
+    }
+    if (ghostAbortRef.current) {
+      ghostAbortRef.current.abort();
+      ghostAbortRef.current = null;
+    }
+    ghostSeqRef.current += 1;
+    setGhostSuffix("");
+  }, []);
+
+  const scheduleGhostFetch = useCallback(
+    (prefix: string) => {
+      if (ghostTimerRef.current !== null) {
+        window.clearTimeout(ghostTimerRef.current);
+        ghostTimerRef.current = null;
+      }
+      if (ghostAbortRef.current) {
+        ghostAbortRef.current.abort();
+        ghostAbortRef.current = null;
+      }
+      const trimmed = prefix.trim();
+      if (sending || trimmed.length < 2 || prefix.includes("\n") || trimmed.startsWith("/")) {
+        return;
+      }
+      ghostSeqRef.current += 1;
+      const seq = ghostSeqRef.current;
+      const project = mountedProject;
+      ghostTimerRef.current = window.setTimeout(async () => {
+        ghostTimerRef.current = null;
+        if (seq !== ghostSeqRef.current) return;
+        const ac = new AbortController();
+        ghostAbortRef.current = ac;
+        try {
+          const token = getSavedToken();
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const resp = await fetch("/api/v1/stream/suggest", {
+            method: "POST",
+            signal: ac.signal,
+            headers,
+            credentials: "same-origin",
+            body: JSON.stringify({ project_id: project, prefix }),
+          });
+          if (!resp.ok || seq !== ghostSeqRef.current) return;
+          const data = (await resp.json()) as { suffix?: string };
+          if (seq !== ghostSeqRef.current) return;
+          if ((composerInputRef.current?.value ?? "") === prefix && data.suffix) {
+            setGhostSuffix(data.suffix);
+          }
+        } catch {
+          // Silently drop timeout/abort/network errors.
+        } finally {
+          if (ghostAbortRef.current === ac) {
+            ghostAbortRef.current = null;
+          }
+        }
+      }, 180);
+    },
+    [mountedProject, sending]
+  );
+
+  const composerHistory = useMemo(
+    () => messages.filter((m) => m.role === "user" && m.text.trim()).map((m) => m.text),
+    [messages]
+  );
+
+  const handleComposerChange = (nextVal: string) => {
+    const prevVal = prevComposerRef.current;
+    prevComposerRef.current = nextVal;
+    setComposer(nextVal);
+
+    if (ghostTimerRef.current !== null) {
+      window.clearTimeout(ghostTimerRef.current);
+      ghostTimerRef.current = null;
+    }
+    if (ghostAbortRef.current) {
+      ghostAbortRef.current.abort();
+      ghostAbortRef.current = null;
+    }
+    ghostSeqRef.current += 1;
+
+    if (!nextVal || nextVal.includes("\n")) {
+      setGhostSuffix("");
+      return;
+    }
+
+    // Tier 0a: 0ms Fish-shell local slice when typed text matches active ghost suffix.
+    if (ghostSuffix && nextVal.startsWith(prevVal)) {
+      const added = nextVal.slice(prevVal.length);
+      if (added && ghostSuffix.startsWith(added)) {
+        const remaining = ghostSuffix.slice(added.length);
+        setGhostSuffix(remaining);
+        if (!remaining) {
+          scheduleGhostFetch(nextVal);
+        }
+        return;
+      }
+    }
+
+    // Tier 0b: Instant local history / project prefix match.
+    const local = localGhostMatch(
+      nextVal,
+      composerHistory,
+      projects.map((p) => p.id)
+    );
+    if (local) {
+      setGhostSuffix(local);
+      return;
+    }
+
+    setGhostSuffix("");
+    scheduleGhostFetch(nextVal);
+  };
+
+  const acceptFullGhost = () => {
+    if (!ghostSuffix) return;
+    const nextVal = composer + ghostSuffix;
+    prevComposerRef.current = nextVal;
+    setComposer(nextVal);
+    dismissGhost();
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextVal.length, nextVal.length);
+      }
+    });
+  };
+
+  const acceptNextGhostWord = () => {
+    if (!ghostSuffix) return;
+    const { accepted, rest } = nextWordFromSuffix(ghostSuffix);
+    if (!accepted) return;
+    const nextVal = composer + accepted;
+    prevComposerRef.current = nextVal;
+    setComposer(nextVal);
+    setGhostSuffix(rest);
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextVal.length, nextVal.length);
+      }
+    });
+    if (!rest) {
+      scheduleGhostFetch(nextVal);
+    }
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!ghostSuffix) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissGhost();
+      return;
+    }
+    if (e.key === "Tab" && !e.shiftKey) {
+      if (composer.trim().startsWith("/")) return;
+      e.preventDefault();
+      acceptNextGhostWord();
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      acceptFullGhost();
+      return;
+    }
+    if (e.key === "ArrowRight") {
+      const el = e.currentTarget;
+      if (el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
+        e.preventDefault();
+        acceptFullGhost();
+      }
+    }
+  };
+
+  const sendStreamPrompt = async (promptOverride?: string) => {
+    const text = (promptOverride !== undefined ? promptOverride : composer).trim();
+    const attachmentsToSend = promptOverride !== undefined ? [] : pendingAttachments;
+    if ((!text && attachmentsToSend.length === 0) || sending) return;
+    if (promptOverride === undefined) {
+      prevComposerRef.current = "";
+      setComposer("");
+      setPendingAttachments([]);
+    }
+    dismissGhost();
     const effectiveText = text || "Please inspect the attached file(s).";
     const isFork = forkMode || effectiveText.startsWith("? ");
     const cleanText = effectiveText.startsWith("? ") ? effectiveText.slice(2).trim() : effectiveText;
@@ -779,6 +982,11 @@ export default function App() {
     }
   };
 
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendStreamPrompt();
+  };
+
   const handleRunCompare = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!comparePrompt.trim() || compareBusy) return;
@@ -847,16 +1055,30 @@ export default function App() {
   };
 
   const handleUndoLastTurn = async (retryAfter = false) => {
+    if (sending) return;
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text || "";
+    if (!lastUser && messages.length === 0) return;
     try {
       await apiFetch("/api/v1/stream/undo", {
         method: "POST",
         body: JSON.stringify({ session_id: "default", project_id: mountedProject }),
       });
       await refreshAll();
+      dismissGhost();
       if (retryAfter && lastUser) {
+        showToast("Retrying last turn");
+        await sendStreamPrompt(lastUser);
+      } else if (lastUser) {
+        prevComposerRef.current = lastUser;
         setComposer(lastUser);
-        showToast("Ready to retry last prompt");
+        showToast("Undid last turn");
+        setTimeout(() => {
+          const el = composerInputRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(lastUser.length, lastUser.length);
+          }
+        }, 30);
       } else {
         showToast("Undid last turn");
       }
@@ -864,6 +1086,7 @@ export default function App() {
       console.error("undo last turn error:", err);
     }
   };
+  undoRetryRef.current = handleUndoLastTurn;
 
   const handleAuditCard = async (taskId: string) => {
     setAuditingId(taskId);
@@ -1994,12 +2217,14 @@ export default function App() {
                             <span className="ml-auto inline-flex items-center gap-3">
                               <button
                                 onClick={() => void handleUndoLastTurn(false)}
+                                title="Undo last turn (Alt+Z)"
                                 className="cr-press py-1 text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
                               >
                                 Undo
                               </button>
                               <button
                                 onClick={() => void handleUndoLastTurn(true)}
+                                title="Retry last turn (Alt+R)"
                                 className="cr-press py-1 text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                               >
                                 Retry
@@ -2089,20 +2314,44 @@ export default function App() {
                   >
                     ?
                   </button>
-                  <input
-                    ref={composerInputRef}
-                    value={composer}
-                    onChange={(e) => setComposer(e.target.value)}
-                    onPaste={handleComposerPaste}
-                    placeholder={
-                      forkMode
-                        ? "Quick question (not saved to thread)"
-                        : mountedProject
-                        ? `Message /in ${mountedProject}`
-                        : "Message Pantheon"
-                    }
-                    className="flex-1 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none"
-                  />
+                  <div className="relative flex-1 min-w-0 flex items-center">
+                    {ghostSuffix && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 flex items-center px-1.5 py-2 text-[16px] sm:text-sm whitespace-pre overflow-hidden select-none"
+                      >
+                        <span className="invisible">{composer}</span>
+                        <span className="text-[var(--cr-muted)] opacity-55 truncate">{ghostSuffix}</span>
+                      </div>
+                    )}
+                    <input
+                      ref={composerInputRef}
+                      value={composer}
+                      onChange={(e) => handleComposerChange(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      onPaste={handleComposerPaste}
+                      placeholder={
+                        forkMode
+                          ? "Quick question (not saved to thread)"
+                          : mountedProject
+                          ? `Message /in ${mountedProject}`
+                          : "Message Pantheon"
+                      }
+                      className="relative z-10 w-full bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none"
+                    />
+                  </div>
+                  {ghostSuffix && !sending && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={acceptFullGhost}
+                      title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)"
+                      aria-label="Accept suggestion"
+                      className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center rounded-sm border border-[var(--cr-border)] bg-[var(--cr-elevated)] text-[11px] font-mono text-[var(--cr-muted)] hover:text-[#0891b2] dark:hover:text-[#22d3ee] cursor-pointer"
+                    >
+                      →
+                    </button>
+                  )}
                   {sending ? (
                     <button
                       type="button"
@@ -2405,6 +2654,10 @@ export default function App() {
                   category: "Stream & Inbox",
                   items: [
                     { key: "/", desc: "Focus Stream composer" },
+                    { key: "Tab", desc: "Accept next suggested word in composer" },
+                    { key: "Right / Shift+Tab", desc: "Accept full inline suggestion" },
+                    { key: "Alt + Z", desc: "Undo last turn back into composer" },
+                    { key: "Alt + R", desc: "Undo and retry last turn" },
                     { key: "f", desc: "Start a quick question (?) in Stream" },
                     { key: "j / k", desc: "Move selection in Inbox" },
                   ],

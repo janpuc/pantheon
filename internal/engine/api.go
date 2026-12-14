@@ -73,6 +73,65 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 	return resp.Choices[0].Message.Content, usage, nil
 }
 
+// CompleteSuggest performs a low-latency, non-thinking completion call for inline ghost-text autocomplete.
+func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, userPrompt string, maxTokens int, temperature float64) (string, error) {
+	if a.BaseURL == "" {
+		return "", fmt.Errorf("LLM gateway base URL is not configured")
+	}
+	if maxTokens <= 0 {
+		maxTokens = 20
+	}
+	msgs := []Message{}
+	if strings.TrimSpace(systemPrompt) != "" {
+		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
+	}
+	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
+
+	payload := map[string]any{
+		"model":       model,
+		"messages":    msgs,
+		"max_tokens":  maxTokens,
+		"temperature": temperature,
+		"chat_template_kwargs": map[string]any{
+			"enable_thinking": false,
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	endpoint := a.BaseURL + "/chat/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	}
+	resp, err := a.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("suggest request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("suggest gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out chatCompletionResp
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("decode suggest response: %w", err)
+	}
+	if len(out.Choices) == 0 {
+		return "", nil
+	}
+	return out.Choices[0].Message.Content, nil
+}
+
 // RunTurn runs the cache-stable 2-tool agent loop against the OpenAI-compatible gateway.
 func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	if a.BaseURL == "" {

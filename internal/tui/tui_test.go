@@ -802,3 +802,145 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 		t.Fatalf("expected clicking turn 4 collapsed tool line (Y=%d) to expand tools; toolZones=%+v", rowsCollapsed[1], m.streamToolLines)
 	}
 }
+
+func TestStreamGhostTextTier0AndAcceptanceKeys(t *testing.T) {
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+	m.history = []string{"check why flux kustomization failed"}
+	m.projects.Projects = []brain.Project{{ID: "todo-demo", Name: "Todo Demo"}}
+
+	// 1. Tier-0 local history match triggers immediately on typing "check".
+	for _, r := range "check" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	if m.ghostSuffix != " why flux kustomization failed" {
+		t.Fatalf("expected Tier-0 local history ghost suffix, got %q", m.ghostSuffix)
+	}
+	// Rendered view shows inline ghost text and keeps exact height 30.
+	v := m.View()
+	if gotH := len(strings.Split(v, "\n")); gotH != 30 {
+		t.Fatalf("expected exact height 30 with ghost text, got %d", gotH)
+	}
+	if !strings.Contains(v, "why flux") {
+		t.Fatalf("expected muted ghost text rendered inline in composer, got:\n%s", v)
+	}
+
+	// 2. Typing matching characters slices ghost text locally in 0ms with zero flicker.
+	for _, r := range " wh" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	if m.composer.Value() != "check wh" || m.ghostSuffix != "y flux kustomization failed" {
+		t.Fatalf("expected 0ms ghost slicing, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+
+	// 3. Tab accepts NEXT WORD only.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "check why" || m.ghostSuffix != " flux kustomization failed" {
+		t.Fatalf("expected Tab to accept next word, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "check why flux" || m.ghostSuffix != " kustomization failed" {
+		t.Fatalf("expected second Tab to accept ' flux', composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+
+	// 4. Right Arrow at end of input accepts FULL suggestion.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = updated.(Model)
+	if m.composer.Value() != "check why flux kustomization failed" || m.ghostSuffix != "" {
+		t.Fatalf("expected Right Arrow to accept full ghost suggestion, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+
+	// 5. Shift+Tab accepts FULL suggestion as well.
+	m.composer.SetValue("deploy ")
+	m.composer.CursorEnd()
+	m.ghostSuffix = "pantheon to namespace ai"
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.composer.Value() != "deploy pantheon to namespace ai" || m.ghostSuffix != "" {
+		t.Fatalf("expected Shift+Tab to accept full ghost suggestion, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+
+	// 6. Esc dismisses ghost text silently in 0ms.
+	m.composer.SetValue("restart ")
+	m.composer.CursorEnd()
+	m.ghostSuffix = "restate pod"
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.ghostSuffix != "" || m.composer.Value() != "restart " {
+		t.Fatalf("expected Esc to dismiss ghost text only, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	}
+
+	// 7. Non-matching character dismisses ghost text silently in 0ms.
+	m.ghostSuffix = "restate pod"
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = updated.(Model)
+	if m.ghostSuffix != "" {
+		t.Fatalf("expected non-matching char to dismiss ghost text, got %q", m.ghostSuffix)
+	}
+
+	// 8. When typing '/', Tab still completes slash commands first.
+	m.composer.SetValue("/mod")
+	m.composer.CursorEnd()
+	m.ghostSuffix = "ignored"
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.composer.Value() != "/model " {
+		t.Fatalf("expected Tab to complete slash command first, got %q", m.composer.Value())
+	}
+
+	// 9. Tier-0 /in <project> match works immediately.
+	m.composer.Reset()
+	for _, r := range "/in tod" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	if m.ghostSuffix != "o-demo" {
+		t.Fatalf("expected Tier-0 /in project match 'o-demo', got %q", m.ghostSuffix)
+	}
+}
+
+func TestStreamUndoAndRetryShortcutsAndSlashCommands(t *testing.T) {
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m = updated.(Model)
+	m.items = []ChatItem{
+		{Role: "user", Text: "Explain the Flux sync status"},
+		{Role: "assistant", Text: "All kustomizations are ready."},
+	}
+	m.refreshViewportContent()
+
+	// Alt+Z undoes the last turn and restores the prompt into composer.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}, Alt: true})
+	m = updated.(Model)
+	if len(m.items) != 0 {
+		t.Fatalf("expected Alt+Z to remove last turn, got %d items", len(m.items))
+	}
+	if m.composer.Value() != "Explain the Flux sync status" {
+		t.Fatalf("expected Alt+Z to restore prompt into composer, got %q", m.composer.Value())
+	}
+
+	// Alt+R retries the last turn.
+	m.items = []ChatItem{
+		{Role: "user", Text: "Check pods in ai"},
+		{Role: "assistant", Text: "3 pods running."},
+	}
+	m.composer.Reset()
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}, Alt: true})
+	m = updated.(Model)
+	if m.notice != "retrying last turn" || len(m.items) != 1 || m.items[0].Text != "Check pods in ai" {
+		t.Fatalf("expected Alt+R to retry last turn, notice=%q items=%+v", m.notice, m.items)
+	}
+
+	// Shortcuts overlay dynamically displays remapped undo/retry bindings.
+	_ = m.keys.Set("undo", "alt+u")
+	_ = m.keys.Set("retry", "alt+t")
+	ov := RenderShortcutsOverlay(m.theme, m.keys, "~/.config/pantheon/config.toml", 120, 40)
+	if !strings.Contains(ov, "Alt+U") || !strings.Contains(ov, "Alt+T") || !strings.Contains(ov, "Undo last turn") {
+		t.Fatalf("expected Shortcuts overlay to render dynamic undo/retry bindings, got:\n%s", ov)
+	}
+}

@@ -460,7 +460,7 @@ func RenderShortcutsOverlay(theme Theme, kb config.KeyMap, configPath string, wi
 	}
 
 	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Also: Enter send · Shift+Enter newline · Esc cancel/close · Ctrl+C (x2) exit · Mouse clicks + wheel"))
+	b.WriteString(theme.MetaText.Render("Also: Tab word · Right/Shift+Tab accept ghost · Enter send · Shift+Enter newline · Esc dismiss/cancel · Ctrl+C (x2) exit"))
 	b.WriteString("\n")
 	b.WriteString(theme.MetaText.Render("Press Esc, q, click anywhere, or " + displayKey(kb.Merge().Shortcuts) + " to close"))
 

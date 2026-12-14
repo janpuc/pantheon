@@ -359,6 +359,10 @@ func (s *Server) Handler() http.Handler {
 		{Name: "session_id", Type: "string", Description: "Session ID"},
 		{Name: "project_id", Type: "string", Description: "Optional project ID"},
 	}}, s.handleUndoLastTurn)
+	reg(api, apiRouteSpec{OperationID: "stream.suggest", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/suggest", Summary: "Suggest inline ghost-text completion for the Stream composer", Body: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Optional mounted project ID for hot context"},
+		{Name: "prefix", Type: "string", Description: "Current composer text before the cursor", Required: true},
+	}}, s.handleSuggestStream)
 	reg(api, apiRouteSpec{OperationID: "models.compare", Tag: "models", Method: http.MethodPost, Path: "/api/v1/stream/compare", Summary: "Compare two models side by side", Body: []apiParamSpec{
 		{Name: "message", Type: "string", Description: "Prompt to compare", Required: true},
 		{Name: "model_a", Type: "string", Description: "First model ID", Required: true},

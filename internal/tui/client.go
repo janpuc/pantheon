@@ -247,6 +247,35 @@ func (c *Client) FetchEvents(ctx context.Context, projectID string) ([]StreamEve
 	return out.Events, nil
 }
 
+// SuggestStream fetches an inline ghost-text suffix from POST /api/v1/stream/suggest.
+func (c *Client) SuggestStream(ctx context.Context, projectID, prefix string) (string, error) {
+	var out struct {
+		Suffix string `json:"suffix"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/suggest", map[string]any{
+		"project_id": projectID,
+		"prefix":     prefix,
+	}, &out); err != nil {
+		return "", err
+	}
+	return out.Suffix, nil
+}
+
+// UndoLastTurn calls POST /api/v1/stream/undo for the active Stream scope.
+func (c *Client) UndoLastTurn(ctx context.Context, projectID string) (bool, error) {
+	var out struct {
+		Undone  bool `json:"undone"`
+		Removed int  `json:"removed"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/stream/undo", map[string]any{
+		"session_id": "default",
+		"project_id": projectID,
+	}, &out); err != nil {
+		return false, err
+	}
+	return out.Undone, nil
+}
+
 func (c *Client) FetchInbox(ctx context.Context) ([]brain.Task, error) {
 	var out struct {
 		Cards []brain.Task `json:"cards"`

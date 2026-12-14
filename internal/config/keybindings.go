@@ -24,6 +24,8 @@ type KeyMap struct {
 	CancelRun    string `json:"cancel_run"`
 	ScrollTop    string `json:"scroll_top"`
 	ScrollBottom string `json:"scroll_bottom"`
+	Undo         string `json:"undo"`
+	Retry        string `json:"retry"`
 }
 
 // KeyBindings is a backward-compatible alias for KeyMap.
@@ -59,6 +61,8 @@ func DefaultKeyMap() KeyMap {
 		CancelRun:    "c",
 		ScrollTop:    "home",
 		ScrollBottom: "end",
+		Undo:         "alt+z",
+		Retry:        "alt+r",
 	}
 }
 
@@ -121,14 +125,25 @@ func (k KeyMap) Merge() KeyMap {
 	if strings.TrimSpace(k.ScrollBottom) == "" {
 		k.ScrollBottom = def.ScrollBottom
 	}
+	if strings.TrimSpace(k.Undo) == "" {
+		k.Undo = def.Undo
+	}
+	if strings.TrimSpace(k.Retry) == "" {
+		k.Retry = def.Retry
+	}
 	return k
 }
 
 // NormalizeKey canonicalizes user keybinding notation for Bubble Tea KeyMsg matching.
 func NormalizeKey(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "ctrl+_" || s == "\x1f" {
+	switch s {
+	case "ctrl+_", "\x1f":
 		return "ctrl+/"
+	case "ω", "Ω":
+		return "alt+z"
+	case "®":
+		return "alt+r"
 	}
 	return s
 }
@@ -241,6 +256,10 @@ func (k *KeyMap) Set(action, key string) error {
 		k.ScrollTop = val
 	case "scroll_bottom":
 		k.ScrollBottom = val
+	case "undo":
+		k.Undo = val
+	case "retry":
+		k.Retry = val
 	default:
 		return fmt.Errorf("unknown keybinding action %q (valid: %s)", action, strings.Join(ValidKeyActions(), ", "))
 	}
@@ -285,6 +304,10 @@ func (k KeyMap) Get(action string) (string, bool) {
 		return m.ScrollTop, true
 	case "scroll_bottom":
 		return m.ScrollBottom, true
+	case "undo":
+		return m.Undo, true
+	case "retry":
+		return m.Retry, true
 	default:
 		return "", false
 	}
@@ -305,7 +328,7 @@ func ValidKeyActions() []string {
 	return []string{
 		"palette", "help", "usage", "toggle_tools", "fork_mode",
 		"view_stream", "view_inbox", "view_projects", "next_tab", "prev_tab",
-		"scroll_top", "scroll_bottom",
+		"scroll_top", "scroll_bottom", "undo", "retry",
 		"approve", "iterate", "park", "audit",
 		"cancel_run",
 	}
@@ -340,6 +363,8 @@ func (k KeyMap) AllActions() []KeyBindingSpec {
 
 		add("Stream", "scroll_top", "Scroll Stream to top", m.ScrollTop, def.ScrollTop),
 		add("Stream", "scroll_bottom", "Jump Stream to bottom", m.ScrollBottom, def.ScrollBottom),
+		add("Stream", "undo", "Undo last turn into composer", m.Undo, def.Undo),
+		add("Stream", "retry", "Undo and retry last turn", m.Retry, def.Retry),
 
 		add("Inbox", "approve", "Approve selected Inbox card", m.Approve, def.Approve),
 		add("Inbox", "iterate", "Request iteration on Inbox card", m.Iterate, def.Iterate),

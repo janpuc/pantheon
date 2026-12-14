@@ -189,6 +189,8 @@ next_tab = %q
 prev_tab = %q
 scroll_top = %q
 scroll_bottom = %q
+undo = %q
+retry = %q
 approve = %q
 iterate = %q
 park = %q
@@ -197,7 +199,7 @@ cancel_run = %q
 `,
 		kb.Palette, kb.Shortcuts, kb.Usage, kb.ToggleOut, kb.ForkMode,
 		kb.ViewStream, kb.ViewInbox, kb.ViewProjects, kb.NextTab, kb.PrevTab,
-		kb.ScrollTop, kb.ScrollBottom,
+		kb.ScrollTop, kb.ScrollBottom, kb.Undo, kb.Retry,
 		kb.Approve, kb.Iterate, kb.Park, kb.Audit, kb.CancelRun)
 
 	return os.WriteFile(path, []byte(b.String()), 0o600)
