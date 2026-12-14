@@ -47,21 +47,46 @@ const CHAPTERS: DescentChapter[] = [
   },
 ];
 
-const COUNCIL_CONDUITS = [
-  { role: "chat", policy: "strictly pinned", target: "claude-sonnet", tag: "protected", fillPct: 64, stagger: 0.0 },
-  { role: "code", policy: "failover at 90%", target: "codex -> claude", tag: "auto-route", fillPct: 92, stagger: 0.12, threshold: true },
-  { role: "fast", policy: "flash cloud", target: "parallel llm.map", tag: "low latency", fillPct: 48, stagger: 0.24 },
-  { role: "deep", policy: "max effort", target: "strike-2 escalation", tag: "loop-breaker", fillPct: 76, stagger: 0.36 },
-  { role: "microTask", policy: "local model", target: "ghost text · $0.00", tag: "zero burn", fillPct: 34, stagger: 0.48 },
+const BRAIN_STRATA = [
+  {
+    id: "rules",
+    title: "Hashed Repo Rules",
+    meta: "AGENTS.md & SKILL.md",
+    detail: "SHA-256 synced on git change · lazy skill loading",
+    payload: "sha256:9f4a8c12 · 2 skills indexed (release-checklist, k8s-triage)",
+    y: "14px",
+  },
+  {
+    id: "memory",
+    title: "Hybrid Memory",
+    meta: "pgvector + full-text rerank",
+    detail: "Decisions, constraints, and cross-project recall",
+    payload: "0.94 semantic + bm25 match · in-memory fallback when REDIS_URL unset",
+    y: "28px",
+  },
+  {
+    id: "journal",
+    title: "Durable Journal",
+    meta: "Restate step #4 · 0 MiB suspended",
+    detail: "Deterministic replay across pod restarts and upgrades",
+    payload: "step 4/5 checkpointed · 0 B RAM · awakeable gate armed",
+    y: "42px",
+  },
 ];
 
 const STEP_RAIL_NODES = [
-  { title: "Plan", detail: "Scope payments-api · 2 target files · AGENTS.md synced", time: "2.1s", at: 0.05 },
-  { title: "Write in k8s-job", detail: "Non-root uid=1000 · mise toolchain cached", time: "18.4s", at: 0.24 },
-  { title: "Run checks", detail: "5/5 passed · go vet · go test -race", time: "6.3s", at: 0.44 },
-  { title: "Secret scan", detail: "0 findings · clean unified diff verified", time: "0.2s", at: 0.64 },
-  { title: "Ready in Inbox", detail: "Human Gate suspended · 0 B worker RAM", time: "waiting", at: 0.82 },
+  { title: "Plan", detail: "Scope payments-api · 2 target files · AGENTS.md synced", time: "2.1s", at: 0.08 },
+  { title: "Write in k8s-job", detail: "Non-root uid=1000 · mise toolchain cached", time: "18.4s", at: 0.28 },
+  { title: "Run checks", detail: "5/5 passed · go vet · go test -race", time: "6.3s", at: 0.48 },
+  { title: "Secret scan", detail: "0 findings · clean unified diff verified", time: "0.2s", at: 0.68 },
+  { title: "Ready in Inbox", detail: "Human Gate suspended · 0 B worker RAM", time: "waiting", at: 0.84, gate: true },
 ];
+
+function handleSheenMove(e: React.MouseEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty("--my", `${e.clientY - rect.top}px`);
+}
 
 export const OculusDescent: React.FC = () => {
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
@@ -70,9 +95,19 @@ export const OculusDescent: React.FC = () => {
   });
   const [activeChapter, setActiveChapter] = useState<number>(0);
 
+  // Interactive chapter states (discrete thresholds only, zero per-pixel React churn)
+  const [scrollFailover, setScrollFailover] = useState<boolean>(false);
+  const [failoverOverride, setFailoverOverride] = useState<boolean | null>(null);
+  const [openStratum, setOpenStratum] = useState<string>("rules");
+  const [handsLitCount, setHandsLitCount] = useState<number>(() => (reducedMotion ? STEP_RAIL_NODES.length : 0));
+  const [perimeterSealed, setPerimeterSealed] = useState<boolean>(() => reducedMotion);
+
   const rootRef = useRef<HTMLElement | null>(null);
   const stageRefs = useRef<Array<HTMLDivElement | null>>([]);
   const activeRef = useRef<number>(0);
+  const scrollFailoverRef = useRef<boolean>(false);
+  const handsLitRef = useRef<number>(handsLitCount);
+  const sealedRef = useRef<boolean>(perimeterSealed);
   const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -95,6 +130,9 @@ export const OculusDescent: React.FC = () => {
           root.style.setProperty(`--ch-${i}`, "1");
         }
       }
+      setHandsLitCount(STEP_RAIL_NODES.length);
+      setPerimeterSealed(true);
+      setScrollFailover(true);
       return;
     }
 
@@ -112,16 +150,39 @@ export const OculusDescent: React.FC = () => {
       let closestIdx = activeRef.current;
       let closestDist = Number.POSITIVE_INFINITY;
       const focusY = vh * 0.44;
+      const startY = vh * 0.94;
+      const endY = vh * 0.12;
+      const denom = Math.max(1, startY - endY);
 
       for (let i = 0; i < CHAPTERS.length; i++) {
         const el = stageRefs.current[i];
         if (!el) continue;
         const r = el.getBoundingClientRect();
-        // Progress reaches 1.0 as the stage centers in the viewport.
-        const startY = vh * 0.88;
-        const endY = vh * 0.22;
-        const chP = Math.max(0, Math.min(1, (startY - r.top) / Math.max(1, startY - endY)));
+        const chP = Math.max(0, Math.min(1, (startY - r.top) / denom));
         container.style.setProperty(`--ch-${i}`, chP.toFixed(4));
+
+        if (i === 0) {
+          const nextFailover = chP >= 0.72;
+          if (nextFailover !== scrollFailoverRef.current) {
+            scrollFailoverRef.current = nextFailover;
+            setScrollFailover(nextFailover);
+          }
+        } else if (i === 2) {
+          let lit = 0;
+          for (const node of STEP_RAIL_NODES) {
+            if (chP >= node.at) lit++;
+          }
+          if (lit !== handsLitRef.current) {
+            handsLitRef.current = lit;
+            setHandsLitCount(lit);
+          }
+        } else if (i === 4) {
+          const nextSealed = chP >= 0.85;
+          if (nextSealed !== sealedRef.current) {
+            sealedRef.current = nextSealed;
+            setPerimeterSealed(nextSealed);
+          }
+        }
 
         const mid = r.top + r.height * 0.42;
         const dist = Math.abs(mid - focusY);
@@ -163,6 +224,27 @@ export const OculusDescent: React.FC = () => {
   }, []);
 
   const current = CHAPTERS[activeChapter] || CHAPTERS[0];
+  const failoverActive = failoverOverride !== null ? failoverOverride : scrollFailover;
+
+  const councilConduits = [
+    { role: "chat", policy: "strictly pinned", target: "claude-sonnet", tag: "protected", fillPct: 64, stagger: 0.0, amber: false, threshold: false },
+    {
+      role: "code",
+      policy: failoverActive ? "92% used · rerouted" : "64% used · healthy",
+      target: failoverActive ? "codex -> claude" : "codex",
+      tag: failoverActive ? "failover" : "primary",
+      fillPct: failoverActive ? 93 : 64,
+      stagger: 0.12,
+      amber: failoverActive,
+      threshold: true,
+    },
+    { role: "fast", policy: "flash cloud", target: "parallel llm.map", tag: "low latency", fillPct: 48, stagger: 0.24, amber: false, threshold: false },
+    { role: "deep", policy: "max effort", target: "strike-2 escalation", tag: "loop-breaker", fillPct: 76, stagger: 0.36, amber: false, threshold: false },
+    { role: "microTask", policy: "local model", target: "ghost text · $0.00", tag: "zero burn", fillPct: 34, stagger: 0.48, amber: false, threshold: false },
+  ];
+
+  const stageClass = (idx: number) =>
+    `oculus-stage-card ${activeChapter === idx ? "oculus-stage-spot" : "oculus-stage-dim"}`;
 
   return (
     <section
@@ -201,7 +283,7 @@ export const OculusDescent: React.FC = () => {
                 {current.layer}
               </div>
 
-              <h2 className="font-display font-semibold text-4xl xl:text-[2.85rem] tracking-[-0.03em] leading-[1.08]">
+              <h2 className="font-display font-semibold text-4xl xl:text-[2.95rem] tracking-[-0.03em] leading-[1.08]">
                 <span className="block text-[var(--ink-secondary)]">Pantheon is</span>
                 <span className="oculus-phrase-stage-left mt-1.5 min-h-[2.3em] w-full">
                   {CHAPTERS.map((ch, idx) => {
@@ -228,8 +310,8 @@ export const OculusDescent: React.FC = () => {
                 {current.description}
               </p>
 
-              {/* Quiet Vertical Chapter Index */}
-              <nav aria-label="Architecture chapters" className="mt-8 pt-6 border-t border-[var(--hairline)] space-y-1.5">
+              {/* Quiet Single-Line Architectural Chapter Ticks */}
+              <nav aria-label="Architecture chapters" className="mt-10 pt-6 border-t border-[var(--hairline)] space-y-1">
                 {CHAPTERS.map((ch, idx) => {
                   const active = idx === activeChapter;
                   return (
@@ -237,14 +319,13 @@ export const OculusDescent: React.FC = () => {
                       key={ch.id}
                       type="button"
                       onClick={() => jumpToChapter(idx)}
-                      className={`w-full flex items-center justify-between gap-3 py-1.5 px-2.5 text-left rounded-[2px] border-l-2 transition-colors duration-120 cursor-pointer ${
+                      className={`w-full flex items-center py-1.5 pl-3 pr-2 text-left rounded-[2px] border-l-2 transition-colors duration-120 cursor-pointer ${
                         active
-                          ? "border-l-[var(--oculus)] bg-[var(--stone-1)] text-[var(--ink-primary)]"
-                          : "border-l-transparent text-[var(--ink-muted)] hover:text-[var(--ink-secondary)] hover:bg-[var(--stone-1)]/60"
+                          ? "border-l-[var(--oculus)] text-[var(--ink-primary)] font-medium"
+                          : "border-l-transparent text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
                       }`}
                     >
                       <span className="font-mono text-xs">{ch.layer}</span>
-                      <span className="text-xs truncate">{ch.predicate}</span>
                     </button>
                   );
                 })}
@@ -252,15 +333,15 @@ export const OculusDescent: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Column: 5 Scroll-Reactive Architectural Stages */}
-          <div className="lg:col-span-7 space-y-16 lg:space-y-24">
+          {/* Right Column: 5 Scroll-Reactive Interactive Stages */}
+          <div className="lg:col-span-7 space-y-16 lg:space-y-28">
             {/* CHAPTER 1: THE COUNCIL */}
             <div
               id="chapter-council"
               ref={(el) => {
                 stageRefs.current[0] = el;
               }}
-              className="lg:min-h-[72vh] flex flex-col justify-center"
+              className={`lg:min-h-[76vh] flex flex-col justify-center ${stageClass(0)}`}
             >
               <div className="lg:hidden mb-5 space-y-2">
                 <div className="font-mono text-xs text-[var(--oculus)]">{CHAPTERS[0].layer}</div>
@@ -270,33 +351,59 @@ export const OculusDescent: React.FC = () => {
                 <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{CHAPTERS[0].description}</p>
               </div>
 
-              <div className="w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
-                <div className="px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
+              <div
+                onMouseMove={handleSheenMove}
+                className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+              >
+                {activeChapter === 0 && (
+                  <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />
+                )}
+                <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-2 font-mono text-xs text-[var(--ink-primary)]">
                     <Cpu className="w-3.5 h-3.5 text-[var(--oculus)]" />
                     <span>5-Role Routing Matrix</span>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">Declarative policy</span>
+                  <button
+                    type="button"
+                    onClick={() => setFailoverOverride((prev) => !(prev !== null ? prev : scrollFailover))}
+                    className={`rounded-[2px] border px-2.5 py-1 font-mono text-[11px] transition-colors duration-120 cursor-pointer ${
+                      failoverActive
+                        ? "border-[var(--amber)]/55 bg-[var(--amber)]/12 text-[var(--amber)]"
+                        : "border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--oculus)]/60"
+                    }`}
+                  >
+                    {failoverActive ? "Reset pool load (64%)" : "Simulate 90% failover"}
+                  </button>
                 </div>
 
-                <div className="p-4 sm:p-6 space-y-4">
-                  {COUNCIL_CONDUITS.map((c) => (
+                <div className="relative z-10 p-4 sm:p-6 space-y-4">
+                  {councilConduits.map((c) => (
                     <div key={c.role} className="space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="w-20 text-[var(--ink-primary)] font-semibold shrink-0">{c.role}</span>
-                          <span className="text-[var(--ink-secondary)] truncate">{c.target}</span>
+                          <span className={c.amber ? "text-[var(--amber)] truncate" : "text-[var(--ink-secondary)] truncate"}>
+                            {c.target}
+                          </span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="text-[11px] text-[var(--ink-muted)]">{c.policy}</span>
-                          <span className="rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-0)] px-1.5 py-0.5 text-[10px] text-[var(--oculus)]">
+                          <span
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+                              c.amber
+                                ? "border-[var(--amber)]/45 bg-[var(--amber)]/12 text-[var(--amber)]"
+                                : "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--oculus)]"
+                            }`}
+                          >
                             {c.tag}
                           </span>
                         </div>
                       </div>
                       <div className="relative h-2 bg-[var(--stone-0)] border border-[var(--hairline)] overflow-hidden">
                         <div
-                          className="oculus-conduit-fill h-full bg-[var(--oculus)]/85"
+                          className={`oculus-conduit-fill h-full transition-all duration-300 ${
+                            c.amber ? "bg-[var(--amber)]" : "bg-[var(--oculus)]/85"
+                          }`}
                           style={
                             {
                               width: `${c.fillPct}%`,
@@ -316,9 +423,11 @@ export const OculusDescent: React.FC = () => {
                   ))}
                 </div>
 
-                <div className="px-4 sm:px-5 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-0)] flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--ink-muted)]">
-                  <span>chat stays pinned at all times</span>
-                  <span className="text-[var(--amber)]">90% hairline triggers code failover</span>
+                <div className="relative z-10 px-4 sm:px-5 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-0)] flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                  <span className="text-[var(--ink-muted)]">chat stays pinned at all times</span>
+                  <span className={failoverActive ? "text-[var(--amber)]" : "text-[var(--oculus)]"}>
+                    {failoverActive ? "Failover active · chat pinned" : "All pools within headroom"}
+                  </span>
                 </div>
               </div>
             </div>
@@ -329,7 +438,7 @@ export const OculusDescent: React.FC = () => {
               ref={(el) => {
                 stageRefs.current[1] = el;
               }}
-              className="lg:min-h-[72vh] flex flex-col justify-center"
+              className={`lg:min-h-[76vh] flex flex-col justify-center ${stageClass(1)}`}
             >
               <div className="lg:hidden mb-5 space-y-2">
                 <div className="font-mono text-xs text-[var(--oculus)]">{CHAPTERS[1].layer}</div>
@@ -339,50 +448,51 @@ export const OculusDescent: React.FC = () => {
                 <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{CHAPTERS[1].description}</p>
               </div>
 
-              <div className="w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
-                <div className="px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
+              <div
+                onMouseMove={handleSheenMove}
+                className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+              >
+                {activeChapter === 1 && (
+                  <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />
+                )}
+                <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-2 font-mono text-xs text-[var(--ink-primary)]">
                     <Database className="w-3.5 h-3.5 text-[var(--oculus)]" />
                     <span>Basalt Memory Strata</span>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">project:payments-api</span>
+                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">Click stratum to inspect</span>
                 </div>
 
-                <div className="p-4 sm:p-6 space-y-3">
-                  {[
-                    {
-                      title: "Hashed Repo Rules",
-                      meta: "AGENTS.md & SKILL.md",
-                      detail: "SHA-256 synced on git change · lazy skill loading",
-                      y: "14px",
-                    },
-                    {
-                      title: "Hybrid Memory",
-                      meta: "pgvector + full-text rerank",
-                      detail: "Decisions, constraints, and cross-project recall",
-                      y: "26px",
-                    },
-                    {
-                      title: "Durable Journal",
-                      meta: "Restate step #4 · 0 MiB suspended",
-                      detail: "Deterministic replay across pod restarts and upgrades",
-                      y: "38px",
-                    },
-                  ].map((st) => (
-                    <div
-                      key={st.title}
-                      className="oculus-stratum rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 sm:p-4"
-                      style={{ "--stratum-y": st.y } as React.CSSProperties}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                          {st.title}
-                        </span>
-                        <span className="font-mono text-[11px] text-[var(--oculus)]">{st.meta}</span>
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--ink-secondary)]">{st.detail}</p>
-                    </div>
-                  ))}
+                <div className="relative z-10 p-4 sm:p-6 space-y-2.5">
+                  {BRAIN_STRATA.map((st) => {
+                    const selected = openStratum === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setOpenStratum((cur) => (cur === st.id ? "" : st.id))}
+                        className={`oculus-stratum w-full text-left rounded-none border p-3.5 sm:p-4 transition-colors duration-120 cursor-pointer ${
+                          selected
+                            ? "border-[var(--oculus)]/55 bg-[var(--stone-0)]"
+                            : "border-[var(--hairline-strong)] bg-[var(--stone-0)] hover:border-[var(--oculus)]/35"
+                        }`}
+                        style={{ "--stratum-y": st.y } as React.CSSProperties}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                            {st.title}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--oculus)]">{st.meta}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--ink-secondary)]">{st.detail}</p>
+                        {selected && (
+                          <div className="mt-2.5 pt-2 border-t border-[var(--hairline)] font-mono text-[11px] text-[var(--ink-primary)]/90">
+                            {st.payload}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
 
                   {/* Vertical Cyan Hairline Connectors */}
                   <div aria-hidden="true" className="grid grid-cols-3 px-10">
@@ -419,7 +529,7 @@ export const OculusDescent: React.FC = () => {
               ref={(el) => {
                 stageRefs.current[2] = el;
               }}
-              className="lg:min-h-[72vh] flex flex-col justify-center"
+              className={`lg:min-h-[76vh] flex flex-col justify-center ${stageClass(2)}`}
             >
               <div className="lg:hidden mb-5 space-y-2">
                 <div className="font-mono text-xs text-[var(--oculus)]">{CHAPTERS[2].layer}</div>
@@ -429,8 +539,14 @@ export const OculusDescent: React.FC = () => {
                 <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{CHAPTERS[2].description}</p>
               </div>
 
-              <div className="w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
-                <div className="px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
+              <div
+                onMouseMove={handleSheenMove}
+                className="basalt-sheen w-full rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim overflow-hidden"
+              >
+                {activeChapter === 2 && (
+                  <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />
+                )}
+                <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-[var(--hairline)] bg-[var(--stone-2)]/70 flex items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-2 font-mono text-xs text-[var(--ink-primary)]">
                     <Wrench className="w-3.5 h-3.5 text-[var(--oculus)]" />
                     <span>Durable Step Rail</span>
@@ -438,7 +554,7 @@ export const OculusDescent: React.FC = () => {
                   <span className="font-mono text-[11px] text-[var(--ink-muted)]">k8s-job · non-root</span>
                 </div>
 
-                <div className="p-5 sm:p-6">
+                <div className="relative z-10 p-5 sm:p-6">
                   <div className="relative pl-7 space-y-5">
                     {/* Vertical Self-Drawing Oculus Spine */}
                     <div
@@ -448,31 +564,53 @@ export const OculusDescent: React.FC = () => {
                       <div className="oculus-step-spine absolute inset-0 bg-[var(--oculus)]" />
                     </div>
 
-                    {STEP_RAIL_NODES.map((node) => (
-                      <div
-                        key={node.title}
-                        className="oculus-step-node relative flex items-start justify-between gap-3 border-b border-[var(--hairline)] last:border-b-0 pb-4 last:pb-0"
-                        style={{ "--step-at": String(node.at) } as React.CSSProperties}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="absolute -left-[25px] top-1 w-3 h-3 border border-[var(--oculus)] bg-[var(--stone-0)] flex items-center justify-center"
+                    {STEP_RAIL_NODES.map((node, idx) => {
+                      const ignited = idx < handsLitCount;
+                      const isGate = Boolean(node.gate);
+                      const boxStyle = ignited
+                        ? isGate
+                          ? "border-[var(--amber)] bg-[var(--amber)]/15"
+                          : "border-[var(--oculus)] bg-[var(--oculus-dim)]"
+                        : "border-white/15 bg-[var(--stone-0)]";
+                      const iconColor = ignited
+                        ? isGate
+                          ? "text-[var(--amber)]"
+                          : "text-[var(--oculus)]"
+                        : "text-white/25";
+                      return (
+                        <div
+                          key={node.title}
+                          className="oculus-step-node relative flex items-start justify-between gap-3 border-b border-[var(--hairline)] last:border-b-0 pb-4 last:pb-0"
+                          style={{ "--step-at": String(node.at) } as React.CSSProperties}
                         >
-                          <Check className="w-2 h-2 text-[var(--oculus)]" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                            {node.title}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute -left-[25px] top-1 w-3 h-3 border flex items-center justify-center transition-colors duration-200 ${boxStyle}`}
+                          >
+                            <Check className={`w-2 h-2 transition-colors duration-200 ${iconColor}`} />
+                          </span>
+                          <div className="min-w-0">
+                            <div
+                              className={`font-display text-sm font-semibold transition-colors duration-200 ${
+                                ignited && isGate ? "text-[var(--amber)]" : "text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              {node.title}
+                            </div>
+                            <div className="font-mono text-xs text-[var(--ink-secondary)] mt-0.5">
+                              {node.detail}
+                            </div>
                           </div>
-                          <div className="font-mono text-xs text-[var(--ink-secondary)] mt-0.5">
-                            {node.detail}
-                          </div>
+                          <span
+                            className={`font-mono text-[11px] shrink-0 transition-colors duration-200 ${
+                              ignited && isGate ? "text-[var(--amber)]" : "text-[var(--ink-muted)]"
+                            }`}
+                          >
+                            {node.time}
+                          </span>
                         </div>
-                        <span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">
-                          {node.time}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -484,7 +622,7 @@ export const OculusDescent: React.FC = () => {
               ref={(el) => {
                 stageRefs.current[3] = el;
               }}
-              className="lg:min-h-[72vh] flex flex-col justify-center"
+              className={`lg:min-h-[76vh] flex flex-col justify-center ${stageClass(3)}`}
             >
               <div className="lg:hidden mb-5 space-y-2">
                 <div className="font-mono text-xs text-[var(--oculus)]">{CHAPTERS[3].layer}</div>
@@ -503,7 +641,7 @@ export const OculusDescent: React.FC = () => {
               ref={(el) => {
                 stageRefs.current[4] = el;
               }}
-              className="lg:min-h-[72vh] flex flex-col justify-center"
+              className={`lg:min-h-[76vh] flex flex-col justify-center ${stageClass(4)}`}
             >
               <div className="lg:hidden mb-5 space-y-2">
                 <div className="font-mono text-xs text-[var(--oculus)]">{CHAPTERS[4].layer}</div>
@@ -513,7 +651,13 @@ export const OculusDescent: React.FC = () => {
                 <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{CHAPTERS[4].description}</p>
               </div>
 
-              <div className="relative w-full bg-[var(--stone-1)] basalt-rim p-5 sm:p-7">
+              <div
+                onMouseMove={handleSheenMove}
+                className="basalt-sheen relative w-full bg-[var(--stone-1)] basalt-rim p-5 sm:p-7"
+              >
+                {activeChapter === 4 && (
+                  <div aria-hidden="true" className="oculus-stage-wash pointer-events-none absolute inset-0" />
+                )}
                 {/* Scroll-Drawn SVG Cluster Perimeter */}
                 <svg
                   aria-hidden="true"
@@ -551,7 +695,13 @@ export const OculusDescent: React.FC = () => {
                       <Lock className="w-3.5 h-3.5 text-[var(--oculus)]" />
                       <span>Your Kubernetes Cluster</span>
                     </div>
-                    <span className="font-mono text-[11px] text-[var(--ink-muted)]">Private boundary</span>
+                    <span
+                      className={`font-mono text-[11px] transition-colors duration-200 ${
+                        perimeterSealed ? "text-[var(--oculus)]" : "text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {perimeterSealed ? "Boundary sealed" : "Private boundary"}
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 border border-[var(--hairline)] divide-y sm:divide-y-0 sm:divide-x divide-[var(--hairline)] bg-[var(--stone-0)]">

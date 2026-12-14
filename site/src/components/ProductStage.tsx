@@ -19,12 +19,49 @@ export interface ProductStageProps {
   embedded?: boolean;
 }
 
+const DEMO_PREFIX = "Check why the flux";
+const DEMO_GHOST = " deployment paused in staging.";
+
 export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) => {
   const [surface, setSurface] = useState<StageSurface>("stream");
   const [streamToolsOpen, setStreamToolsOpen] = useState(false);
   const [tuiToolsOpen, setTuiToolsOpen] = useState(false);
   const [inboxApproved, setInboxApproved] = useState(false);
   const [inboxDiffOpen, setInboxDiffOpen] = useState(false);
+  const [demoTyped, setDemoTyped] = useState(DEMO_PREFIX);
+  const [demoGhost, setDemoGhost] = useState(DEMO_GHOST);
+
+  const acceptNextGhostWord = () => {
+    if (!demoGhost) return;
+    const match = demoGhost.match(/^(\s*\S+)/);
+    if (!match) return;
+    setDemoTyped((t) => t + match[1]);
+    setDemoGhost((g) => g.slice(match[1].length));
+  };
+
+  const acceptAllGhost = () => {
+    if (!demoGhost) return;
+    setDemoTyped((t) => t + demoGhost);
+    setDemoGhost("");
+  };
+
+  const resetDemoGhost = () => {
+    setDemoTyped(DEMO_PREFIX);
+    setDemoGhost(DEMO_GHOST);
+  };
+
+  const handleDemoComposerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Tab" && demoGhost) {
+      e.preventDefault();
+      acceptNextGhostWord();
+    } else if (e.key === "ArrowRight" && demoGhost) {
+      e.preventDefault();
+      acceptAllGhost();
+    } else if (e.key === "Escape" && demoGhost) {
+      e.preventDefault();
+      setDemoGhost("");
+    }
+  };
 
   const stageBody = (
     <>
@@ -123,34 +160,78 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
               </div>
             </div>
 
-            {/* Live Composer Preview with Ghost-Text Autocomplete */}
+            {/* Interactive Composer Preview with Live Ghost-Text Autocomplete */}
             <div className="px-5 sm:px-7 pb-5 pt-3.5 border-t border-[var(--hairline)] bg-[var(--stone-1)]">
-              <div className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-4 py-3 flex items-center justify-between gap-3">
+              <div
+                tabIndex={0}
+                role="textbox"
+                aria-label="Interactive ghost-text preview"
+                onKeyDown={handleDemoComposerKeyDown}
+                className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-4 py-3 flex items-center justify-between gap-3 focus:outline-none focus:border-[var(--oculus)] transition-colors"
+              >
                 <div className="font-sans text-sm truncate">
-                  <span className="text-[var(--ink-primary)]">Check why the flux</span>
+                  <span className="text-[var(--ink-primary)]">{demoTyped}</span>
                   <span
                     aria-hidden="true"
                     className="inline-block w-[1.5px] h-[1.05em] bg-[#22d3ee] align-[-0.14em] mx-[1px]"
                   />
-                  <span className="text-[var(--ink-muted)]">deployment paused in staging.</span>
+                  {demoGhost && (
+                    <button
+                      type="button"
+                      onClick={acceptAllGhost}
+                      className="text-[var(--ink-muted)] hover:text-[var(--ink-secondary)] transition-colors cursor-pointer text-left"
+                      title="Click or press Right Arrow to accept"
+                    >
+                      {demoGhost}
+                    </button>
+                  )}
                 </div>
-                <Kbd>→</Kbd>
+                {demoGhost ? (
+                  <button
+                    type="button"
+                    onClick={acceptAllGhost}
+                    aria-label="Accept inline suggestion"
+                    className="shrink-0 cursor-pointer"
+                  >
+                    <Kbd>→</Kbd>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={resetDemoGhost}
+                    className="shrink-0 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
               <div className="mt-2.5 flex items-center justify-end gap-2 text-[11px] font-mono text-[var(--ink-muted)]">
-                <span className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={demoGhost ? acceptNextGhostWord : resetDemoGhost}
+                  className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                >
                   <Kbd>Tab</Kbd>
                   <span>word</span>
-                </span>
+                </button>
                 <span>·</span>
-                <span className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={demoGhost ? acceptAllGhost : resetDemoGhost}
+                  className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                >
                   <Kbd>→</Kbd>
                   <span>accept</span>
-                </span>
+                </button>
                 <span>·</span>
-                <span className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => (demoGhost ? setDemoGhost("") : resetDemoGhost())}
+                  className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                >
                   <Kbd>Esc</Kbd>
                   <span>dismiss</span>
-                </span>
+                </button>
               </div>
             </div>
           </div>

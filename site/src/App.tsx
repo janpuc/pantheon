@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, Moon, Sun } from "lucide-react";
 import { LandingPage } from "./components/LandingPage";
 import { DocsPage } from "./components/DocsPage";
@@ -28,12 +28,36 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  const headerRef = useRef<HTMLElement | null>(null);
+  const progressRafRef = useRef<number | null>(null);
+
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 12);
-    onScroll();
+    const updateScroll = () => {
+      progressRafRef.current = null;
+      const y = window.scrollY;
+      setScrolled(y > 12);
+      if (headerRef.current) {
+        const docH = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        const pageP = Math.max(0, Math.min(1, y / docH));
+        headerRef.current.style.setProperty("--page-p", pageP.toFixed(4));
+      }
+    };
+    const onScroll = () => {
+      if (progressRafRef.current !== null) return;
+      progressRafRef.current = window.requestAnimationFrame(updateScroll);
+    };
+    updateScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
+    window.addEventListener("resize", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (progressRafRef.current !== null) {
+        window.cancelAnimationFrame(progressRafRef.current);
+        progressRafRef.current = null;
+      }
+    };
+  }, [path]);
 
   const navigate = useCallback(
     (target: string) => {
@@ -71,7 +95,7 @@ export const App: React.FC = () => {
       }`}
     >
       {/* Top Navigation */}
-      <header className={headerClass}>
+      <header ref={headerRef} className={headerClass}>
         <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <button
             type="button"
@@ -127,6 +151,11 @@ export const App: React.FC = () => {
             )}
           </nav>
         </div>
+        {isLanding && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-px overflow-hidden">
+            <div className="oculus-global-progress h-full w-full bg-[var(--oculus)]/65" />
+          </div>
+        )}
       </header>
 
       {/* Main Content */}

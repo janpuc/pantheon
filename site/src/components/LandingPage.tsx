@@ -28,6 +28,12 @@ const INSTALL_TABS: Array<{ id: InstallId; label: string; command: string }> = [
   },
 ];
 
+function handleSheenMove(e: React.MouseEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty("--my", `${e.clientY - rect.top}px`);
+}
+
 const InstallBar: React.FC<{ className?: string }> = ({ className = "" }) => {
   const [installTab, setInstallTab] = useState<InstallId>("curl");
   const [copied, setCopied] = useState(false);
@@ -46,7 +52,8 @@ const InstallBar: React.FC<{ className?: string }> = ({ className = "" }) => {
 
   return (
     <div
-      className={`w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 basalt-rim overflow-hidden text-left ${className}`}
+      onMouseMove={handleSheenMove}
+      className={`basalt-sheen w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 basalt-rim overflow-hidden text-left ${className}`}
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-2.5 sm:px-3 py-1.5 sm:py-2">
         <div className="overflow-x-auto">
@@ -92,6 +99,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
   const heroRef = useRef<HTMLElement | null>(null);
   const climaxRef = useRef<HTMLElement | null>(null);
   const rafRef = useRef<number | null>(null);
+  const parallaxRef = useRef<{ tx: number; ty: number; cx: number; cy: number; raf: number | null }>({
+    tx: 0,
+    ty: 0,
+    cx: 0,
+    cy: 0,
+    raf: null,
+  });
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -100,7 +114,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         heroRef.current.style.setProperty("--dome-scale", "1");
         heroRef.current.style.setProperty("--dome-shift", "0%");
         heroRef.current.style.setProperty("--hero-p", "1");
-        heroRef.current.style.setProperty("--beam-opacity", "1");
+        heroRef.current.style.setProperty("--beam-opacity", "0.55");
+        heroRef.current.style.setProperty("--cue-fade", "0");
+        heroRef.current.style.setProperty("--px", "0px");
+        heroRef.current.style.setProperty("--py", "0px");
       }
       if (climaxRef.current) {
         climaxRef.current.style.setProperty("--climax-p", "1");
@@ -115,16 +132,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
       if (heroRef.current) {
         const rect = heroRef.current.getBoundingClientRect();
         const heroP = Math.max(0, Math.min(1, -rect.top / Math.max(1, rect.height * 0.85)));
+        const cueFade = Math.max(0, Math.min(1, window.scrollY / 40));
         heroRef.current.style.setProperty("--hero-p", Math.max(0.28, heroP).toFixed(4));
         heroRef.current.style.setProperty("--dome-scale", (1 + heroP * 0.12).toFixed(4));
         heroRef.current.style.setProperty("--dome-shift", `${(heroP * -2.2).toFixed(3)}%`);
-        heroRef.current.style.setProperty("--beam-opacity", (0.4 + heroP * 0.6).toFixed(4));
+        heroRef.current.style.setProperty("--beam-opacity", (0.34 + heroP * 0.66).toFixed(4));
+        heroRef.current.style.setProperty("--cue-fade", cueFade.toFixed(4));
       }
 
       if (climaxRef.current) {
         const rect = climaxRef.current.getBoundingClientRect();
-        const startY = vh * 0.92;
-        const endY = vh * 0.34;
+        const startY = vh * 0.94;
+        const endY = vh * 0.24;
         const climaxP = Math.max(0, Math.min(1, (startY - rect.top) / Math.max(1, startY - endY)));
         climaxRef.current.style.setProperty("--climax-p", climaxP.toFixed(4));
       }
@@ -138,12 +157,54 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
     update();
     window.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("resize", schedule, { passive: true });
+
+    // Subtle pointer-fine desktop micro-parallax on the basalt dome (+-6px damped via rAF)
+    const isPointerFine = window.matchMedia("(pointer: fine)").matches;
+    const pState = parallaxRef.current;
+
+    const tickParallax = () => {
+      pState.raf = null;
+      pState.cx += (pState.tx - pState.cx) * 0.12;
+      pState.cy += (pState.ty - pState.cy) * 0.12;
+      if (heroRef.current) {
+        heroRef.current.style.setProperty("--px", `${pState.cx.toFixed(2)}px`);
+        heroRef.current.style.setProperty("--py", `${pState.cy.toFixed(2)}px`);
+      }
+      if (Math.abs(pState.tx - pState.cx) > 0.04 || Math.abs(pState.ty - pState.cy) > 0.04) {
+        pState.raf = window.requestAnimationFrame(tickParallax);
+      }
+    };
+
+    const onPointerMove = (e: MouseEvent) => {
+      if (!heroRef.current) return;
+      const rect = heroRef.current.getBoundingClientRect();
+      if (rect.bottom < 0) return;
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      pState.tx = -nx * 6;
+      pState.ty = -ny * 6;
+      if (pState.raf === null) {
+        pState.raf = window.requestAnimationFrame(tickParallax);
+      }
+    };
+
+    if (isPointerFine) {
+      window.addEventListener("mousemove", onPointerMove, { passive: true });
+    }
+
     return () => {
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
+      if (isPointerFine) {
+        window.removeEventListener("mousemove", onPointerMove);
+      }
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
+      }
+      if (pState.raf !== null) {
+        window.cancelAnimationFrame(pState.raf);
+        pState.raf = null;
       }
     };
   }, []);
@@ -163,23 +224,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b]/85 via-[#07080b]/38 to-[#07080b]"
+          className="oculus-volumetric-beam pointer-events-none absolute inset-0"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b]/85 via-[#07080b]/36 to-[#07080b]"
         />
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
           style={{
             background:
-              "radial-gradient(ellipse 75% 60% at 50% 42%, rgba(7, 8, 11, 0.14) 0%, rgba(7, 8, 11, 0.72) 72%, rgba(7, 8, 11, 0.96) 100%)",
+              "radial-gradient(ellipse 75% 60% at 50% 42%, rgba(7, 8, 11, 0.12) 0%, rgba(7, 8, 11, 0.72) 72%, rgba(7, 8, 11, 0.96) 100%)",
           }}
         />
 
         <div className="relative z-10 mx-auto w-full max-w-5xl px-4 sm:px-6 pt-24 sm:pt-32 pb-8 flex-1 flex flex-col items-center justify-center text-center">
           <div className="animate-rise w-full flex flex-col items-center">
             <h1 className="font-display font-semibold text-[2.25rem] sm:text-6xl lg:text-[4.5rem] tracking-[-0.03em] leading-[1.06]">
-              <span className="block text-[var(--ink-primary)]">Pantheon is</span>
-              <span className="block mt-1.5 text-[var(--ink-primary)]">
-                the mind, the voice, and the hands.
+              <span className="block text-[#f2f4f8]">Pantheon is</span>
+              <span className="block mt-1.5">
+                <span className="text-[#9ba3b4]">the </span>
+                <span className="text-[#f2f4f8]">mind</span>
+                <span className="text-[#9ba3b4]">, the </span>
+                <span className="text-[#f2f4f8]">voice</span>
+                <span className="text-[#9ba3b4]">, and the </span>
+                <span className="text-[#f2f4f8]">hands</span>
+                <span className="text-[#9ba3b4]">.</span>
               </span>
             </h1>
 
@@ -221,10 +292,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* Vertical 1px Oculus Light Thread dropping directly into Act II */}
-        <div aria-hidden="true" className="relative z-10 flex justify-center pointer-events-none">
-          <div className="relative w-px h-14 sm:h-20 bg-white/[0.09] overflow-hidden">
-            <div className="oculus-thread-fill absolute inset-0 bg-[var(--oculus)]" />
+        {/* Vertical 1px Oculus Light Thread + Whisper-Quiet Scroll Cue */}
+        <div aria-hidden="true" className="relative z-10 flex flex-col items-center pointer-events-none">
+          <div className="relative flex items-start justify-center">
+            <div className="relative w-px h-14 sm:h-20 bg-white/[0.09] overflow-hidden">
+              <div className="oculus-thread-fill absolute inset-0 bg-[var(--oculus)]" />
+            </div>
+            <span className="oculus-scroll-cue absolute left-4 top-0 whitespace-nowrap font-mono text-[10px] tracking-[0.04em] text-[var(--ink-muted)]">
+              Scroll to descend
+            </span>
           </div>
         </div>
       </section>
@@ -232,39 +308,49 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
       {/* ACT II: THE FIVE SCROLL-DRIVEN ARCHITECTURE CHAPTERS */}
       <OculusDescent />
 
-      {/* ACT III: THE PERSONAL CLIMAX (CLOSING SANCTUARY) */}
+      {/* ACT III: MONUMENTAL CLOSING SANCTUARY */}
       <section
         ref={climaxRef}
-        className="relative w-full overflow-hidden border-t border-[var(--hairline)] bg-[var(--stone-0)]"
+        className="relative w-full min-h-[88svh] overflow-hidden border-t border-[var(--hairline)] bg-[var(--stone-0)] flex flex-col justify-between"
       >
         <img
           src="/hero-backdrop.jpg"
           alt=""
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-25 select-none pointer-events-none"
+          className="oculus-climax-dome absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b] via-[#07080b]/70 to-[#07080b]"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#07080b] via-[#07080b]/62 to-[#07080b]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse 72% 58% at 50% 44%, rgba(7, 8, 11, 0.14) 0%, rgba(7, 8, 11, 0.72) 72%, rgba(7, 8, 11, 0.96) 100%)",
+          }}
         />
 
-        {/* Incoming Vertical Oculus Thread terminating in the sanctuary */}
+        {/* Incoming Vertical Oculus Thread */}
         <div aria-hidden="true" className="relative z-10 flex justify-center pointer-events-none">
-          <div className="w-px h-16 sm:h-24 bg-gradient-to-b from-[var(--oculus)] to-transparent" />
+          <div className="relative w-px h-20 sm:h-28 bg-white/[0.08] overflow-hidden">
+            <div className="oculus-climax-thread absolute inset-0 bg-gradient-to-b from-[var(--oculus)] to-[var(--oculus)]/20" />
+          </div>
         </div>
 
-        <div className="relative z-10 mx-auto max-w-4xl px-4 sm:px-6 pt-6 pb-20 sm:pb-28 text-center">
+        <div className="relative z-10 mx-auto w-full max-w-4xl px-4 sm:px-6 pt-6 pb-20 sm:pb-28 flex-1 flex flex-col items-center justify-center text-center">
           <div className="oculus-climax-reveal">
-            <h2 className="font-display font-semibold text-4xl sm:text-6xl lg:text-[4.5rem] tracking-[-0.03em] leading-[1.06]">
-              <span className="block text-[var(--ink-primary)]">Pantheon is</span>
-              <span className="block mt-1 text-[var(--oculus)]">for you.</span>
+            <h2 className="font-display font-semibold text-4xl sm:text-6xl lg:text-[4.75rem] leading-[1.06]">
+              <span className="block text-[#f2f4f8]">Pantheon is</span>
+              <span className="block mt-1.5 text-[var(--oculus)]">for you.</span>
             </h2>
             <p className="mt-5 max-w-xl mx-auto text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
               Start locally in two minutes with SQLite, or install the OCI Helm chart on your Kubernetes cluster.
             </p>
           </div>
 
-          <InstallBar className="mt-9" />
+          <InstallBar className="mt-9 sm:mt-10" />
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Button
