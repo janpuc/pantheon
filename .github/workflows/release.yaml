@@ -66,41 +66,20 @@ jobs:
       - name: Lint Helm chart
         run: helm lint charts/pantheon
 
-  build-server:
-    needs: [meta, test-web, test-go, test-helm]
-    runs-on: ubuntu-24.04
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push pantheon server multi-arch image (native cross-compile)
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/docker/Dockerfile.server
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ needs.meta.outputs.tag }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/pantheon:${{ needs.meta.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/pantheon:latest
-          cache-from: type=gha,scope=pantheon-server
-          cache-to: type=gha,mode=max,scope=pantheon-server
-
   build-native-images:
     needs: [meta, test-web, test-go, test-helm]
     strategy:
       fail-fast: false
       matrix:
         include:
+          - name: pantheon
+            dockerfile: deploy/docker/Dockerfile.server
+            arch: amd64
+            runner: ubuntu-24.04
+          - name: pantheon
+            dockerfile: deploy/docker/Dockerfile.server
+            arch: arm64
+            runner: ubuntu-24.04-arm
           - name: pantheon-worker
             dockerfile: deploy/docker/Dockerfile.worker
             arch: amd64
@@ -137,7 +116,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.meta.outputs.tag }}
           cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.name }}-${{ matrix.arch }}
       - name: Export image digest
         run: |
           mkdir -p /tmp/digests
@@ -161,13 +140,18 @@ jobs:
         run: |
           mkdir -p dist
           TAG="${{ needs.meta.outputs.tag }}"
+          PIDS=""
           for target in "darwin/arm64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             OUT="dist/pantheon_${TAG}_${GOOS}_${GOARCH}"
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+            (CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
               go build -trimpath -ldflags="-s -w -X main.version=${TAG}" \
-              -o "$OUT" ./cmd/pantheon
+              -o "$OUT" ./cmd/pantheon) &
+            PIDS="$PIDS $!"
+          done
+          for pid in $PIDS; do
+            wait "$pid"
           done
           (cd dist && sha256sum pantheon_* > checksums.txt)
       - uses: actions/upload-artifact@v7
@@ -199,7 +183,7 @@ jobs:
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: [meta, build-server, build-native-images, cli-binaries, helm-chart]
+    needs: [meta, build-native-images, cli-binaries, helm-chart]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -225,7 +209,7 @@ jobs:
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           OWNER="${{ github.repository_owner }}"
-          for img in pantheon-worker pantheon-sub-runner; do
+          for img in pantheon pantheon-worker pantheon-sub-runner; do
             D_AMD64=$(cat "/tmp/digests/${img}-amd64.digest")
             D_ARM64=$(cat "/tmp/digests/${img}-arm64.digest")
             docker buildx imagetools create \
@@ -241,6 +225,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           VERSION="${{ needs.meta.outputs.version }}"
@@ -248,7 +233,7 @@ jobs:
           Release ${TAG} of Pantheon.
 
           ## Artifacts
-          - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ needs.build-server.outputs.digest }}\`
+          - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.manifests.outputs.pantheon }}\`
           - Worker image: \`ghcr.io/${{ github.repository_owner }}/pantheon-worker:${TAG}@${{ steps.manifests.outputs.pantheon_worker }}\`
           - Subscription runner image: \`ghcr.io/${{ github.repository_owner }}/pantheon-sub-runner:${TAG}@${{ steps.manifests.outputs.pantheon_sub_runner }}\`
           - OCI Helm chart: \`oci://ghcr.io/${{ github.repository_owner }}/charts/pantheon:${VERSION}\` (\`${{ needs.helm-chart.outputs.digest }}\`)
