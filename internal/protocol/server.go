@@ -255,7 +255,7 @@ func (s *Server) Handler() http.Handler {
 		s.Broker = NewBroker()
 	}
 	s.upgrader = websocket.Upgrader{
-		CheckOrigin: func(*http.Request) bool { return true },
+		CheckOrigin: checkSameOriginWS,
 	}
 
 	mux := http.NewServeMux()
@@ -572,7 +572,22 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	return s.instrument(mux)
+	return s.securityHeaders(s.instrument(mux))
+}
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if strings.HasPrefix(r.URL.Path, "/preview/") {
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) instrument(next http.Handler) http.Handler {

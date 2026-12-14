@@ -85,10 +85,11 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 		}
 		tier := "metered"
 		window := "unlimited"
+		lowerM := strings.ToLower(m)
 		switch {
-		case strings.HasPrefix(m, "local/"):
+		case strings.HasPrefix(lowerM, "local/"), strings.HasPrefix(lowerM, "ollama/"):
 			tier = "local"
-		case strings.HasPrefix(m, "alibaba/"), strings.HasPrefix(m, "minimax/"), strings.HasPrefix(m, "opencode-go/"):
+		case strings.HasPrefix(lowerM, "alibaba/"), strings.HasPrefix(lowerM, "minimax/"), strings.HasPrefix(lowerM, "opencode-go/"):
 			tier = "flat"
 			window = "monthly"
 		}
@@ -148,7 +149,7 @@ func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, 
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
 func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") || strings.HasPrefix(m, "opencode-go/") {
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "ollama/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") || strings.HasPrefix(m, "opencode-go/") {
 		return 0
 	}
 	return EstimateListCostUSD(model, inputTok, cachedTok, outputTok)
@@ -157,7 +158,7 @@ func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 // EstimateListCostUSD estimates equivalent public API list-price USD value regardless of subscription or flat tier.
 func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") {
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "ollama/") {
 		return 0
 	}
 	inRate, outRate := 2.0, 8.0 // USD per 1M tokens default

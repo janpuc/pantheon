@@ -66,3 +66,40 @@ func TestTankPoolingAndGuard(t *testing.T) {
 		t.Fatalf("secret was not redacted: %s", redacted)
 	}
 }
+
+func TestOllamaLocalTierAndZeroCostParity(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "ollama.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	r := New(store, "")
+	if err := r.SeedDefaultTanks(ctx, "http://localhost:11434/v1", []string{"ollama/qwen3:8b", "local/qwen3-1.7b"}); err != nil {
+		t.Fatalf("SeedDefaultTanks: %v", err)
+	}
+	tanks, err := store.ListTanks(ctx)
+	if err != nil {
+		t.Fatalf("ListTanks: %v", err)
+	}
+	var foundOllama bool
+	for _, tk := range tanks {
+		if tk.LogicalModel == "ollama/qwen3:8b" {
+			foundOllama = true
+			if tk.CostTier != "local" {
+				t.Fatalf("expected ollama model cost tier 'local', got %q", tk.CostTier)
+			}
+		}
+	}
+	if !foundOllama {
+		t.Fatalf("expected ollama/qwen3:8b tank to be seeded")
+	}
+	if c := EstimateCostUSD("ollama/qwen3:8b", 100000, 0, 50000); c != 0 {
+		t.Fatalf("expected $0 EstimateCostUSD for ollama/, got %f", c)
+	}
+	if c := EstimateListCostUSD("ollama/qwen3:8b", 100000, 0, 50000); c != 0 {
+		t.Fatalf("expected $0 EstimateListCostUSD for ollama/, got %f", c)
+	}
+}

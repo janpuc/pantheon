@@ -259,7 +259,7 @@ func (b *wsLocalBridge) serve(reg *LocalBridgeRegistry) {
 	}
 }
 
-func checkLocalBridgeOrigin(r *http.Request) bool {
+func checkSameOriginWS(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
@@ -274,7 +274,7 @@ func checkLocalBridgeOrigin(r *http.Request) bool {
 var localBridgeUpgrader = websocket.Upgrader{
 	ReadBufferSize:  8192,
 	WriteBufferSize: 8192,
-	CheckOrigin:     checkLocalBridgeOrigin,
+	CheckOrigin:     checkSameOriginWS,
 }
 
 func (s *Server) localBridges() *LocalBridgeRegistry {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -49,6 +50,7 @@ func FromContext(ctx context.Context) (*Identity, bool) {
 type Authenticator struct {
 	cfg        Config
 	sessionKey []byte
+	oidcMu     sync.Mutex
 	provider   *oidc.Provider
 	verifier   *oidc.IDTokenVerifier
 	oauth2Cfg  *oauth2.Config
@@ -84,13 +86,24 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 	return a, nil
 }
 
+func isHTTPS(r *http.Request) bool {
+	return r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+}
+
 func (a *Authenticator) initOIDC(ctx context.Context) error {
-	if a.provider != nil {
-		return nil
+	_, _, err := a.ensureOIDC(ctx)
+	return err
+}
+
+func (a *Authenticator) ensureOIDC(ctx context.Context) (*oauth2.Config, *oidc.IDTokenVerifier, error) {
+	a.oidcMu.Lock()
+	defer a.oidcMu.Unlock()
+	if a.provider != nil && a.oauth2Cfg != nil && a.verifier != nil {
+		return a.oauth2Cfg, a.verifier, nil
 	}
 	provider, err := oidc.NewProvider(ctx, a.cfg.IssuerURL)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	a.provider = provider
 	a.verifier = provider.Verifier(&oidc.Config{ClientID: a.cfg.ClientID})
@@ -101,7 +114,7 @@ func (a *Authenticator) initOIDC(ctx context.Context) error {
 		Endpoint:     provider.Endpoint(),
 		Scopes:       []string{oidc.ScopeOpenID, "profile", "email"},
 	}
-	return nil
+	return a.oauth2Cfg, a.verifier, nil
 }
 
 // Mode returns the active auth mode.
@@ -159,14 +172,19 @@ func (a *Authenticator) HandleAuthInfo(w http.ResponseWriter, r *http.Request) {
 	var id *Identity
 	if a.cfg.Mode == "none" {
 		id = &Identity{Subject: "local", Name: "Operator", Method: "anonymous"}
-	} else if c, err := r.Cookie(sessionCookieName); err == nil {
-		if parsed, ok := a.verifySessionCookie(c.Value); ok {
-			id = parsed
+	} else {
+		if c, err := r.Cookie(sessionCookieName); err == nil {
+			if parsed, ok := a.verifySessionCookie(c.Value); ok {
+				id = parsed
+			}
 		}
-	} else if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-		tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-		if a.cfg.BearerToken != "" && hmac.Equal([]byte(tok), []byte(a.cfg.BearerToken)) {
-			id = &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
+		if id == nil {
+			if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+				tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+				if a.cfg.BearerToken != "" && hmac.Equal([]byte(tok), []byte(a.cfg.BearerToken)) {
+					id = &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
+				}
+			}
 		}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -183,21 +201,27 @@ func (a *Authenticator) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "OIDC is not enabled", http.StatusBadRequest)
 		return
 	}
-	if err := a.initOIDC(r.Context()); err != nil {
+	oauthCfg, _, err := a.ensureOIDC(r.Context())
+	if err != nil {
 		http.Error(w, fmt.Sprintf("OIDC discovery failed: %v", err), http.StatusServiceUnavailable)
 		return
 	}
-	state := randomToken(24)
+	state, err := randomToken(24)
+	if err != nil {
+		http.Error(w, "failed to generate OIDC state", http.StatusInternalServerError)
+		return
+	}
 	verifier := oauth2.GenerateVerifier()
 	http.SetCookie(w, &http.Cookie{
 		Name:     "pantheon_oidc_state",
 		Value:    state + "|" + verifier,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   600,
 	})
-	url := a.oauth2Cfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
+	url := oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
 	http.Redirect(w, r, url, http.StatusFound)
 }
 
@@ -207,7 +231,8 @@ func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "OIDC is not enabled", http.StatusBadRequest)
 		return
 	}
-	if err := a.initOIDC(r.Context()); err != nil {
+	oauthCfg, verifier, err := a.ensureOIDC(r.Context())
+	if err != nil {
 		http.Error(w, fmt.Sprintf("OIDC discovery failed: %v", err), http.StatusServiceUnavailable)
 		return
 	}
@@ -216,13 +241,28 @@ func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "missing OIDC state cookie", http.StatusBadRequest)
 		return
 	}
+	// Immediately clear the one-time OIDC state cookie so it cannot linger.
+	http.SetCookie(w, &http.Cookie{
+		Name:     "pantheon_oidc_state",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	queryState := strings.TrimSpace(r.URL.Query().Get("state"))
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	parts := strings.SplitN(stateCookie.Value, "|", 2)
-	if len(parts) != 2 || parts[0] != r.URL.Query().Get("state") {
+	if len(parts) != 2 || parts[0] == "" || queryState == "" || !hmac.Equal([]byte(parts[0]), []byte(queryState)) {
 		http.Error(w, "invalid OIDC state", http.StatusBadRequest)
 		return
 	}
-	code := r.URL.Query().Get("code")
-	token, err := a.oauth2Cfg.Exchange(r.Context(), code, oauth2.VerifierOption(parts[1]))
+	if code == "" {
+		http.Error(w, "missing OIDC authorization code", http.StatusBadRequest)
+		return
+	}
+	token, err := oauthCfg.Exchange(r.Context(), code, oauth2.VerifierOption(parts[1]))
 	if err != nil {
 		http.Error(w, fmt.Sprintf("OIDC token exchange failed: %v", err), http.StatusUnauthorized)
 		return
@@ -232,7 +272,7 @@ func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "missing id_token", http.StatusUnauthorized)
 		return
 	}
-	idToken, err := a.verifier.Verify(r.Context(), rawID)
+	idToken, err := verifier.Verify(r.Context(), rawID)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("invalid id_token: %v", err), http.StatusUnauthorized)
 		return
@@ -254,7 +294,7 @@ func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Reques
 		Value:    signed,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure:   isHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   7 * 24 * 3600,
 	})
@@ -268,6 +308,8 @@ func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
 	w.WriteHeader(http.StatusNoContent)
@@ -315,8 +357,10 @@ func (a *Authenticator) verifySessionCookie(val string) (*Identity, bool) {
 	return &sp.Identity, true
 }
 
-func randomToken(n int) string {
+func randomToken(n int) (string, error) {
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
