@@ -210,9 +210,9 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
   );
 
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8 sm:py-12">
-      {/* Mobile Chapter Picker */}
-      <div className="md:hidden mb-4 flex items-center justify-between rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim px-4 py-3">
+    <div className="mx-auto max-w-[90rem] px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+      {/* Mobile / Tablet Chapter Picker */}
+      <div className="lg:hidden mb-4 flex items-center justify-between rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] basalt-rim px-4 py-3">
         <div className="min-w-0">
           <div className="text-[11px] text-[var(--ink-muted)]">{current.group}</div>
           <div className="text-sm font-medium text-[var(--ink-primary)] truncate">{current.title}</div>
@@ -228,19 +228,19 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
       </div>
 
       {mobileNavOpen && (
-        <div className="md:hidden mb-6 rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] p-4">
+        <div className="lg:hidden mb-6 rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)] p-4">
           {renderSidebarContent()}
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-12 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] xl:grid-cols-[230px_minmax(0,1fr)_210px] gap-10 xl:gap-14 items-start">
         {/* Left Navigation Sidebar */}
-        <aside className="hidden md:block md:col-span-3 xl:col-span-3 sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
+        <aside className="hidden lg:block sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
           {renderSidebarContent()}
         </aside>
 
         {/* Center Documentation Prose */}
-        <article className="md:col-span-9 xl:col-span-6 min-w-0 max-w-3xl">
+        <article className="w-full max-w-4xl min-w-0 mx-auto xl:mx-0">
           <div className="mb-3 text-xs font-mono text-[var(--ink-muted)]">{current.group}</div>
           <div className="pantheon-prose">
             <ReactMarkdown
@@ -335,7 +335,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ slug, onNavigate }) => {
         </article>
 
         {/* Right-Rail Table of Contents */}
-        <aside className="hidden xl:block xl:col-span-3 sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pl-4 border-l border-[var(--hairline)]">
+        <aside className="hidden xl:block sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pl-4 border-l border-[var(--hairline)]">
           {headings.length > 0 && (
             <div className="space-y-2.5">
               <div className="text-xs font-medium text-[var(--ink-muted)]">On this page</div>

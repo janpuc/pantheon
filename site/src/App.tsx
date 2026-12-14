@@ -96,7 +96,11 @@ export const App: React.FC = () => {
     >
       {/* Top Navigation */}
       <header ref={headerRef} className={headerClass}>
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div
+          className={`mx-auto ${
+            isDocs ? "max-w-[90rem] px-4 sm:px-6 lg:px-8" : "max-w-6xl px-4 sm:px-6"
+          } h-16 flex items-center justify-between gap-4`}
+        >
           <button
             type="button"
             onClick={() => navigate("/")}
@@ -168,7 +172,11 @@ export const App: React.FC = () => {
 
       {/* Footer */}
       <footer className="relative z-20 border-t border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-9 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-xs">
+        <div
+          className={`mx-auto ${
+            isDocs ? "max-w-[90rem] px-4 sm:px-6 lg:px-8" : "max-w-6xl px-4 sm:px-6"
+          } py-9 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-xs`}
+        >
           <div className="flex items-center gap-2.5">
             <img src="/icon.svg" alt="" className="w-5 h-5" />
             <span className="font-mono text-[var(--ink-primary)]">pantheon.is</span>

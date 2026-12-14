@@ -243,8 +243,12 @@ html {
 
 .oculus-step-node {
   opacity: clamp(0.28, calc((var(--ch-2, 0) - var(--step-at, 0)) * 4 + 0.28), 1);
+  will-change: opacity;
+}
+
+.oculus-step-content {
   transform: translate3d(calc((1 - clamp(0, calc((var(--ch-2, 0) - var(--step-at, 0)) * 3.5), 1)) * 6px), 0, 0);
-  will-change: transform, opacity;
+  will-change: transform;
 }
 
 .oculus-perimeter-stroke {
@@ -321,6 +325,7 @@ html {
   }
   .oculus-stratum,
   .oculus-step-node,
+  .oculus-step-content,
   .oculus-climax-reveal,
   .oculus-stage-dim,
   .oculus-tension-lift,

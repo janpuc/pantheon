@@ -54,7 +54,7 @@ const BRAIN_STRATA = [
     meta: "AGENTS.md & SKILL.md",
     detail: "SHA-256 synced on git change · lazy skill loading",
     payload: "sha256:9f4a8c12 · 2 skills indexed (release-checklist, k8s-triage)",
-    y: "14px",
+    y: "-20px",
   },
   {
     id: "memory",
@@ -62,7 +62,7 @@ const BRAIN_STRATA = [
     meta: "pgvector + full-text rerank",
     detail: "Decisions, constraints, and cross-project recall",
     payload: "0.94 semantic + bm25 match · in-memory fallback when REDIS_URL unset",
-    y: "28px",
+    y: "-10px",
   },
   {
     id: "journal",
@@ -70,7 +70,7 @@ const BRAIN_STRATA = [
     meta: "Restate step #4 · 0 MiB suspended",
     detail: "Deterministic replay across pod restarts and upgrades",
     payload: "step 4/5 checkpointed · 0 B RAM · awakeable gate armed",
-    y: "42px",
+    y: "0px",
   },
 ];
 
@@ -237,36 +237,38 @@ const BrainVisual: React.FC<BrainVisualProps> = ({ active, openStratum, onToggle
       <span className="font-mono text-[11px] text-[var(--ink-muted)]">Click stratum to inspect</span>
     </div>
 
-    <div className="relative z-10 p-4 sm:p-5 space-y-2.5">
-      {BRAIN_STRATA.map((st) => {
-        const selected = openStratum === st.id;
-        return (
-          <button
-            key={st.id}
-            type="button"
-            onClick={() => onToggleStratum(st.id)}
-            className={`oculus-stratum w-full text-left rounded-none border p-3.5 transition-colors duration-120 cursor-pointer ${
-              selected
-                ? "border-[var(--oculus)]/55 bg-[var(--stone-0)]"
-                : "border-[var(--hairline-strong)] bg-[var(--stone-0)] hover:border-[var(--oculus)]/35"
-            }`}
-            style={{ "--stratum-y": st.y } as React.CSSProperties}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">{st.title}</span>
-              <span className="font-mono text-[11px] text-[var(--oculus)]">{st.meta}</span>
-            </div>
-            <p className="mt-1 text-xs text-[var(--ink-secondary)]">{st.detail}</p>
-            {selected && (
-              <div className="mt-2 pt-2 border-t border-[var(--hairline)] font-mono text-[11px] text-[var(--ink-primary)]/90">
-                {st.payload}
+    <div className="relative z-10 p-4 sm:p-5">
+      <div className="relative z-10 space-y-2.5">
+        {BRAIN_STRATA.map((st) => {
+          const selected = openStratum === st.id;
+          return (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => onToggleStratum(st.id)}
+              className={`oculus-stratum w-full text-left rounded-none border p-3.5 transition-colors duration-120 cursor-pointer ${
+                selected
+                  ? "border-[var(--oculus)]/55 bg-[var(--stone-0)]"
+                  : "border-[var(--hairline-strong)] bg-[var(--stone-0)] hover:border-[var(--oculus)]/35"
+              }`}
+              style={{ "--stratum-y": st.y } as React.CSSProperties}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-display text-sm font-semibold text-[var(--ink-primary)]">{st.title}</span>
+                <span className="font-mono text-[11px] text-[var(--oculus)]">{st.meta}</span>
               </div>
-            )}
-          </button>
-        );
-      })}
+              <p className="mt-1 text-xs text-[var(--ink-secondary)]">{st.detail}</p>
+              {selected && (
+                <div className="mt-2 pt-2 border-t border-[var(--hairline)] font-mono text-[11px] text-[var(--ink-primary)]/90">
+                  {st.payload}
+                </div>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-      <div aria-hidden="true" className="grid grid-cols-3 px-10">
+      <div aria-hidden="true" className="relative z-0 grid grid-cols-3 px-10 py-1">
         {[0, 1, 2].map((col) => (
           <div key={col} className="flex justify-center">
             <div className="w-px h-5 bg-white/[0.08] overflow-hidden relative">
@@ -276,7 +278,7 @@ const BrainVisual: React.FC<BrainVisualProps> = ({ active, openStratum, onToggle
         ))}
       </div>
 
-      <div className="rounded-none border border-[var(--oculus)]/55 bg-[var(--oculus-dim)] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="relative z-10 rounded-none border border-[var(--oculus)]/55 bg-[var(--oculus-dim)] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <div className="font-display text-sm font-semibold text-[var(--ink-primary)]">
             Compiled Project Context
@@ -311,10 +313,10 @@ const HandsVisual: React.FC<HandsVisualProps> = ({ active, handsLitCount }) => (
     </div>
 
     <div className="relative z-10 p-5 sm:p-6">
-      <div className="relative pl-7 space-y-4 sm:space-y-5">
+      <div className="relative pl-8 space-y-4 sm:space-y-5">
         <div
           aria-hidden="true"
-          className="absolute left-[7px] top-2 bottom-2 w-px bg-white/[0.1] overflow-hidden"
+          className="absolute left-[7.5px] top-3 bottom-3 w-px z-0 bg-white/[0.1] overflow-hidden"
         >
           <div className="oculus-step-spine absolute inset-0 bg-[var(--oculus)]" />
         </div>
@@ -324,9 +326,9 @@ const HandsVisual: React.FC<HandsVisualProps> = ({ active, handsLitCount }) => (
           const isGate = Boolean(node.gate);
           const boxStyle = ignited
             ? isGate
-              ? "border-[var(--amber)] bg-[var(--amber)]/15"
-              : "border-[var(--oculus)] bg-[var(--oculus-dim)]"
-            : "border-white/15 bg-[var(--stone-0)]";
+              ? "border-[var(--amber)] bg-[#22190c]"
+              : "border-[var(--oculus)] bg-[#0c1e26]"
+            : "border-white/20 bg-[#0d0f15]";
           const iconColor = ignited
             ? isGate
               ? "text-[var(--amber)]"
@@ -335,16 +337,16 @@ const HandsVisual: React.FC<HandsVisualProps> = ({ active, handsLitCount }) => (
           return (
             <div
               key={node.title}
-              className="oculus-step-node relative flex items-start justify-between gap-3 border-b border-[var(--hairline)] last:border-b-0 pb-3.5 sm:pb-4 last:pb-0"
+              className="oculus-step-node relative z-10 flex items-start justify-between gap-3 border-b border-[var(--hairline)] last:border-b-0 pb-3.5 sm:pb-4 last:pb-0"
               style={{ "--step-at": String(node.at) } as React.CSSProperties}
             >
               <span
                 aria-hidden="true"
-                className={`absolute -left-[25px] top-1 w-3 h-3 border flex items-center justify-center transition-colors duration-200 ${boxStyle}`}
+                className={`absolute -left-8 top-0.5 z-10 w-4 h-4 border flex items-center justify-center transition-colors duration-200 ${boxStyle}`}
               >
-                <Check className={`w-2 h-2 transition-colors duration-200 ${iconColor}`} />
+                <Check className={`w-2.5 h-2.5 transition-colors duration-200 ${iconColor}`} />
               </span>
-              <div className="min-w-0">
+              <div className="oculus-step-content min-w-0">
                 <div
                   className={`font-display text-sm font-semibold transition-colors duration-200 ${
                     ignited && isGate ? "text-[var(--amber)]" : "text-[var(--ink-primary)]"
@@ -663,7 +665,7 @@ export const OculusDescent: React.FC = () => {
     const vh = Math.max(1, window.innerHeight);
     const trackTop = track.getBoundingClientRect().top + window.scrollY;
     const scrollable = Math.max(1, track.offsetHeight - vh);
-    const targetY = trackTop + (idx * 0.2 + 0.095) * scrollable;
+    const targetY = trackTop + (idx * 0.2 + 0.154) * scrollable;
     window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
   }, []);
 
