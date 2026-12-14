@@ -130,7 +130,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 	var toolZones []LineRange
 	lineCursor := 0
 	sep := "\n\n"
-	sepLines := strings.Count(sep, "\n") // 2 newlines between blocks
+	sepLines := maxInt(0, strings.Count(sep, "\n")-1) // 1 blank line between blocks for "\n\n"
 
 	for idx, it := range items {
 		if idx > 0 {
@@ -259,7 +259,7 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	}
 	toggleKey := displayKey(kb.Merge().ToggleOut)
 	if !expanded {
-		return theme.MetaText.Render(fmt.Sprintf("  ▸ %s · %s to inspect", summary, toggleKey))
+		return theme.MetaText.Render(fmt.Sprintf("  ▸ %s · click or %s", summary, toggleKey))
 	}
 
 	var lines []string

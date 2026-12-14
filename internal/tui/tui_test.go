@@ -702,8 +702,8 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 	if strings.Contains(collapsed, "\n") {
 		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
 	}
-	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "to inspect") {
-		t.Fatalf("expected collapsed summary with inspect hint, got %q", collapsed)
+	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "click or ") {
+		t.Fatalf("expected collapsed summary with click hint, got %q", collapsed)
 	}
 	if strings.Contains(collapsed, "const s1") || strings.Contains(collapsed, "execute_code") {
 		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
@@ -740,5 +740,65 @@ func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
 	}
 	if !strings.Contains(v, "pantheon · global") || !strings.Contains(v, "gemini-4-neon") {
 		t.Fatalf("expected 2-line footer to remain visible, got:\n%s", v)
+	}
+}
+
+func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = updated.(Model)
+
+	threeTraces := []engine.ToolTrace{
+		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const a = 1;"}`), DurationMs: 5},
+		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const b = 2;"}`), DurationMs: 6},
+		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const c = 3;"}`), DurationMs: 7},
+	}
+	m.items = []ChatItem{
+		{Role: "user", Text: "First question"},
+		{Role: "assistant", Model: "sub/agy/gemini-4-neon", Text: "First answer", ToolTraces: threeTraces},
+		{Role: "user", Text: "Second question"},
+		{Role: "assistant", Model: "sub/agy/gemini-4-neon", Text: "Second answer", ToolTraces: threeTraces},
+	}
+	m.refreshViewportContent()
+
+	findActionRows := func(rendered string) []int {
+		var rows []int
+		for i, line := range strings.Split(rendered, "\n") {
+			if strings.Contains(line, "▸ 3 actions") || strings.Contains(line, "▾ 3 actions") {
+				rows = append(rows, i)
+			}
+		}
+		return rows
+	}
+
+	rows := findActionRows(m.View())
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 collapsed '▸ 3 actions' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
+	}
+
+	// Click exact rendered line of turn 2 (idx=1) -> expands tools.
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rows[0], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.toolsExpanded {
+		t.Fatalf("expected clicking turn 2 tool line (Y=%d) to expand tools; toolZones=%+v", rows[0], m.streamToolLines)
+	}
+
+	// Click exact rendered line of turn 4 (idx=3) while expanded -> collapses tools back.
+	rowsExpanded := findActionRows(m.View())
+	if len(rowsExpanded) != 2 {
+		t.Fatalf("expected 2 expanded '▾ 3 actions' rows, got %v", rowsExpanded)
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsExpanded[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.toolsExpanded {
+		t.Fatalf("expected clicking turn 4 tool line (Y=%d) to collapse tools; toolZones=%+v", rowsExpanded[1], m.streamToolLines)
+	}
+
+	// Click exact rendered line of turn 4 (idx=3) while collapsed -> expands tools again.
+	rowsCollapsed := findActionRows(m.View())
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsCollapsed[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.toolsExpanded {
+		t.Fatalf("expected clicking turn 4 collapsed tool line (Y=%d) to expand tools; toolZones=%+v", rowsCollapsed[1], m.streamToolLines)
 	}
 }
