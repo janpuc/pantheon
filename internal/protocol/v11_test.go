@@ -114,4 +114,33 @@ func TestV11PreviewWakeAndHarvestEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"removed":2`) {
 		t.Fatalf("POST stream/undo status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 5. Self-describing GET /api/v1/endpoints catalog.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/endpoints", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/endpoints status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var epResp struct {
+		Endpoints []EndpointInfo `json:"endpoints"`
+		Count     int            `json:"count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &epResp); err != nil {
+		t.Fatalf("decode endpoints: %v", err)
+	}
+	if epResp.Count < 40 || len(epResp.Endpoints) != epResp.Count {
+		t.Fatalf("expected >=40 registered endpoints, got count=%d len=%d", epResp.Count, len(epResp.Endpoints))
+	}
+	seenStatus := false
+	for _, ep := range epResp.Endpoints {
+		if ep.Method == "" || ep.Path == "" || ep.Summary == "" {
+			t.Fatalf("endpoint missing method/path/summary: %+v", ep)
+		}
+		if ep.Method == http.MethodGet && ep.Path == "/api/v1/status" {
+			seenStatus = true
+		}
+	}
+	if !seenStatus {
+		t.Fatal("expected GET /api/v1/status in endpoint catalog")
+	}
 }

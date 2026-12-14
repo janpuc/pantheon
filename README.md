@@ -71,12 +71,12 @@ flowchart TB
 ## Capabilities
 
 - **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
-- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `POST /api/v1/inbox/{id}/ship`, `pantheon ship <task-id>`, or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
+- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `pantheon api POST inbox/<task-id>/ship` or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
 - **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
 - **Watch & Wake Conditions:** Park any project with a wake condition (`after:24h`, `inbox_clear`, or a URL check). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
 - **Opt-In Spare-Quota Harvesting:** Disabled by default. When enabled, Pantheon checks expiring quota windows near reset (never touching pinned `chat` headroom) to run low-priority memory compaction and maintenance tasks.
 - **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab from Inbox or Step Rail.
-- **Race Two Models:** Trigger `POST /api/v1/runs/race` or `pantheon race --project <id> "<brief>"` to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
+- **Race Two Models:** Trigger `pantheon api runs/race -f project_id=<id> -f brief="<brief>"` or open Compare in the PWA to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
 
 ## Install the CLI and TUI
 
@@ -122,7 +122,7 @@ pantheon init
 pantheon doctor
 
 # Generate shell completions (bash, zsh, or fish)
-pantheon completion fish > ~/.config/fish/completions/pantheon.fish
+pantheon config completion fish > ~/.config/fish/completions/pantheon.fish
 ```
 
 User settings, named server profiles (`--profile <name>` or `PANTHEON_PROFILE`), and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`). Remap live inside the TUI with `/bind <action> <key>` or from the CLI with `pantheon config set keybindings.<action> <key>`:
@@ -162,7 +162,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.5.2 \
+  --version 1.6.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -191,38 +191,28 @@ kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login claude
 kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login codex
 ```
 
-Check live login state and resilient fault-isolated quota probes from the PWA, `GET /api/v1/auth/subscriptions`, `pantheon subs`, or `pantheon doctor`.
+Check live login state and resilient fault-isolated quota probes from the PWA, `pantheon api auth/subscriptions`, or `pantheon doctor`.
 
 ## CLI Command Reference
 
 ```bash
-pantheon                          # Open interactive Cyber-Roman TUI
+pantheon                          # Open interactive TUI
+pantheon in <project> [-p "..."]  # Open a project in TUI (or run one prompt)
+pantheon spark [--build] "<idea>" # Capture a spark from the terminal
+pantheon push [--project p] <f>   # Upload a local file as an artifact
+pantheon pull <id> [dest]         # Download an artifact to local disk
+pantheon api [METHOD] <path>      # Call any Pantheon API endpoint (--list to browse)
 pantheon init                     # Interactive XDG config.toml setup
-pantheon profile list             # Manage named server profiles (--profile <name>)
-pantheon config show              # Inspect config.toml and [keybindings]
-pantheon config set keybindings.palette ctrl+p # Remap a TUI shortcut
-pantheon doctor                   # Verify health, auth, Restate, SubCLIs, quotas, push, TTY
-pantheon status                   # Show server health, voice, quotas, and spend savings
-pantheon policy                   # Inspect 5-role model policy
-pantheon scoreboard               # Show pass rate, steps, tok/s, TTFT, wins, savings
-pantheon tanks refresh            # Trigger on-demand quota probe refresh
-pantheon spark --title demo "Build a Go todo service with tests"
-pantheon run --project demo --repo https://github.com/org/repo.git --wait "Add tests"
-pantheon race --project demo "Build a clean CLI parser"
-pantheon steps <run-id>           # Inspect vertical Step Rail
-pantheon steer <run-id> "Keep dependencies minimal"
-pantheon audit <inbox-task-id>    # Opt-in cross-family blocker audit
-pantheon ship <inbox-task-id>     # Pre-PR secret scan and open GitHub PR
-pantheon wake                     # Evaluate Watch & Wake conditions
-pantheon harvest                  # Inspect or enable opt-in Spare-Quota Harvesting
-pantheon push --project demo ./report.csv
-pantheon pull artifact://<id>
-pantheon inbox
-pantheon decide 1 approve
-pantheon in demo
-pantheon fork "What is the current cluster status?"
-pantheon compare gemini/gemini-3.5-flash-lite local/qwen3-1.7b "Summarize Go concurrency"
-pantheon recall "shared worker tool cache"
+pantheon config <show|set|reset-keybindings|profile|completion>
+pantheon doctor                   # Verify local config, server, auth, quotas, and push
+```
+
+Every server endpoint is accessible through `pantheon api` (see [docs/api.md](docs/api.md)):
+
+```bash
+pantheon api --list
+pantheon api status
+pantheon api runs -f project_id=demo -f brief="Add health endpoint"
 ```
 
 ## End-to-End Smoke Test
@@ -239,6 +229,7 @@ Every tagged GitHub Release signs SLSA build provenance attestations (`actions/a
 
 ## Documentation
 
+- [HTTP API Reference](docs/api.md)
 - [Architecture](docs/architecture.md)
 - [Quickstart and Configuration](docs/quickstart.md)
 - [Contributing](CONTRIBUTING.md)

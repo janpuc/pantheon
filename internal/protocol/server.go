@@ -161,19 +161,26 @@ func (m *Metrics) ObserveQuota(pool string, ok bool, windows []usage.QuotaWindow
 	}
 }
 
+// EndpointInfo describes one registered HTTP API endpoint returned by GET /api/v1/endpoints.
+type EndpointInfo struct {
+	Method  string `json:"method"`
+	Path    string `json:"path"`
+	Summary string `json:"summary"`
+}
+
 // Server serves the Pantheon HTTP API, AG-UI SSE stream, ACP JSON-RPC, internal MCP server, and embedded PWA.
 type Server struct {
-	Brain       *brain.Engine
-	Router      *router.Router
-	CodeMode    *codemode.Engine
-	Engines     *engine.Registry
-	Workflows   *workflow.Manager
-	Auth        *auth.Authenticator
-	Broker      *Broker
-	Metrics     *Metrics
-	Usage       *usage.Manager
-	WebPush     *notify.WebPushNotifier
-	PublicURL   string
+	Brain          *brain.Engine
+	Router         *router.Router
+	CodeMode       *codemode.Engine
+	Engines        *engine.Registry
+	Workflows      *workflow.Manager
+	Auth           *auth.Authenticator
+	Broker         *Broker
+	Metrics        *Metrics
+	Usage          *usage.Manager
+	WebPush        *notify.WebPushNotifier
+	PublicURL      string
 	WebFS          fs.FS
 	InternalMCP    string
 	InternalMCPTok string
@@ -182,7 +189,8 @@ type Server struct {
 	Version        string
 	Logger         *slog.Logger
 
-	upgrader websocket.Upgrader
+	upgrader  websocket.Upgrader
+	endpoints []EndpointInfo
 
 	speedMu    sync.RWMutex
 	modelSpeed map[string]modelSpeedStat
@@ -239,15 +247,20 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	mux := http.NewServeMux()
+	var catalog []EndpointInfo
+	reg := func(target *http.ServeMux, method, path, summary string, fn http.HandlerFunc) {
+		target.HandleFunc(method+" "+path, fn)
+		catalog = append(catalog, EndpointInfo{Method: method, Path: path, Summary: summary})
+	}
 
 	// Unauthenticated health, metrics, and auth endpoints.
-	mux.HandleFunc("GET /healthz", s.handleHealthz)
-	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	reg(mux, http.MethodGet, "/healthz", "Server health and version check", s.handleHealthz)
+	reg(mux, http.MethodGet, "/readyz", "Server readiness check", s.handleReadyz)
 	mux.Handle("GET /metrics", promhttp.Handler())
-	mux.HandleFunc("GET /api/v1/auth/me", s.Auth.HandleAuthInfo)
+	reg(mux, http.MethodGet, "/api/v1/auth/me", "Current authentication state and mode", s.Auth.HandleAuthInfo)
 	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.Auth.HandleOIDCLogin)
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.Auth.HandleOIDCCallback)
-	mux.HandleFunc("POST /api/v1/auth/logout", s.Auth.HandleLogout)
+	reg(mux, http.MethodPost, "/api/v1/auth/logout", "Clear current browser session", s.Auth.HandleLogout)
 
 	// Internal pantheon-codemode StreamableHTTP MCP server (mounted at both /mcp and /mcp/codemode).
 	mcpHandler := mcpserver.HTTPHandler(s.CodeMode)
@@ -261,78 +274,83 @@ func (s *Server) Handler() http.Handler {
 
 	// Authenticated API mux.
 	api := http.NewServeMux()
-	api.HandleFunc("GET /api/v1/status", s.handleStatus)
-	api.HandleFunc("GET /api/v1/auth/subscriptions", s.handleSubscriptions)
-	api.HandleFunc("GET /api/v1/projects", s.handleListProjects)
-	api.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
-	api.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
-	api.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
-	api.HandleFunc("POST /api/v1/projects/{id}/stage", s.handleTransitionStage)
-	api.HandleFunc("POST /api/v1/projects/{id}/compile", s.handleCompileProject)
-	api.HandleFunc("PUT /api/v1/projects/{id}/repos", s.handleUpdateProjectRepos)
-	api.HandleFunc("POST /api/v1/projects/{id}/split", s.handleSplitProject)
+	reg(api, http.MethodGet, "/api/v1/endpoints", "List all registered Pantheon HTTP API endpoints", s.handleListEndpoints)
+	reg(api, http.MethodGet, "/api/v1/status", "Control plane status, voice, quotas, runs, and counts", s.handleStatus)
+	reg(api, http.MethodGet, "/api/v1/auth/subscriptions", "Subscription CLI runner reachability and login status", s.handleSubscriptions)
 
-	api.HandleFunc("POST /api/v1/sparks", s.handleCreateSpark)
+	reg(api, http.MethodGet, "/api/v1/projects", "List all projects", s.handleListProjects)
+	reg(api, http.MethodPost, "/api/v1/projects", "Create or update a project", s.handleCreateProject)
+	reg(api, http.MethodGet, "/api/v1/projects/{id}", "Get project details, runs, tasks, and context", s.handleGetProject)
+	reg(api, http.MethodDelete, "/api/v1/projects/{id}", "Delete a project and its tasks, runs, and claims", s.handleDeleteProject)
+	reg(api, http.MethodPost, "/api/v1/projects/{id}/stage", "Transition project lifecycle stage or wake condition", s.handleTransitionStage)
+	reg(api, http.MethodPost, "/api/v1/projects/{id}/compile", "Compile project memory context", s.handleCompileProject)
+	reg(api, http.MethodPut, "/api/v1/projects/{id}/repos", "Update linked Git repositories for a project", s.handleUpdateProjectRepos)
+	reg(api, http.MethodPost, "/api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject)
 
-	api.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
-	api.HandleFunc("POST /api/v1/inbox/{id}/decide", s.handleDecideInbox)
-	api.HandleFunc("POST /api/v1/inbox/{id}/audit", s.handleAuditInbox)
-	api.HandleFunc("POST /api/v1/inbox/{id}/ship", s.handleShipInbox)
+	reg(api, http.MethodPost, "/api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark)
 
-	api.HandleFunc("GET /api/v1/push/vapid-public-key", s.handleGetVAPIDPublicKey)
-	api.HandleFunc("POST /api/v1/push/subscribe", s.handlePushSubscribe)
-	api.HandleFunc("DELETE /api/v1/push/subscribe", s.handlePushUnsubscribe)
-	api.HandleFunc("POST /api/v1/push/test", s.handlePushTest)
+	reg(api, http.MethodGet, "/api/v1/inbox", "List open Inbox decision cards", s.handleListInbox)
+	reg(api, http.MethodPost, "/api/v1/inbox/{id}/decide", "Resolve an Inbox card (approve, iterate, or park)", s.handleDecideInbox)
+	reg(api, http.MethodPost, "/api/v1/inbox/{id}/audit", "Run opt-in cross-family blocker audit on a card", s.handleAuditInbox)
+	reg(api, http.MethodPost, "/api/v1/inbox/{id}/ship", "Scan for secrets and open a GitHub pull request", s.handleShipInbox)
 
-	api.HandleFunc("GET /api/v1/stream/events", s.handleListEvents)
-	api.HandleFunc("POST /api/v1/stream/chat", s.handleChat)
-	api.HandleFunc("POST /api/v1/stream/undo", s.handleUndoLastTurn)
-	api.HandleFunc("POST /api/v1/stream/compare", s.handleCompareModels)
-	api.HandleFunc("POST /api/v1/compare/vote", s.handleCompareVote)
-	api.HandleFunc("GET /api/v1/agui/stream", s.handleAGUIStream)
+	reg(api, http.MethodGet, "/api/v1/push/vapid-public-key", "Get Web Push public key and subscription count", s.handleGetVAPIDPublicKey)
+	reg(api, http.MethodPost, "/api/v1/push/subscribe", "Register a browser Web Push subscription", s.handlePushSubscribe)
+	reg(api, http.MethodDelete, "/api/v1/push/subscribe", "Remove a browser Web Push subscription", s.handlePushUnsubscribe)
+	reg(api, http.MethodPost, "/api/v1/push/test", "Send a test push notification to registered devices", s.handlePushTest)
 
-	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
-	api.HandleFunc("POST /api/v1/runs", s.handleStartRun)
-	api.HandleFunc("POST /api/v1/runs/race", s.handleStartRace)
-	api.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
-	api.HandleFunc("GET /api/v1/runs/{id}/steps", s.handleGetRunSteps)
-	api.HandleFunc("POST /api/v1/runs/{id}/steer", s.handleSteerRun)
-	api.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
+	reg(api, http.MethodGet, "/api/v1/stream/events", "List recent Stream events", s.handleListEvents)
+	reg(api, http.MethodPost, "/api/v1/stream/chat", "Send a Stream prompt or quick question (supports SSE)", s.handleChat)
+	reg(api, http.MethodPost, "/api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn)
+	reg(api, http.MethodPost, "/api/v1/stream/compare", "Compare two models side by side", s.handleCompareModels)
+	reg(api, http.MethodPost, "/api/v1/compare/vote", "Record a winner vote for an A/B model comparison", s.handleCompareVote)
+	reg(api, http.MethodGet, "/api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream)
 
-	api.HandleFunc("GET /api/v1/policy", s.handleGetPolicy)
-	api.HandleFunc("PUT /api/v1/policy", s.handleSavePolicy)
-	api.HandleFunc("DELETE /api/v1/policy", s.handleDeletePolicy)
-	api.HandleFunc("GET /api/v1/scoreboard", s.handleGetScoreboard)
+	reg(api, http.MethodGet, "/api/v1/runs", "List worker runs", s.handleListRuns)
+	reg(api, http.MethodPost, "/api/v1/runs", "Start a durable worker run", s.handleStartRun)
+	reg(api, http.MethodPost, "/api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace)
+	reg(api, http.MethodGet, "/api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun)
+	reg(api, http.MethodGet, "/api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps)
+	reg(api, http.MethodPost, "/api/v1/runs/{id}/steer", "Inject a mid-run steering note into an active run", s.handleSteerRun)
+	reg(api, http.MethodPost, "/api/v1/runs/{id}/cancel", "Cancel an active worker run", s.handleCancelRun)
 
-	api.HandleFunc("POST /api/v1/codemode/discover", s.handleDiscoverAPIs)
-	api.HandleFunc("POST /api/v1/codemode/execute", s.handleExecuteCode)
+	reg(api, http.MethodGet, "/api/v1/policy", "Get 5-role model routing policy", s.handleGetPolicy)
+	reg(api, http.MethodPut, "/api/v1/policy", "Save a global or per-project model role override", s.handleSavePolicy)
+	reg(api, http.MethodDelete, "/api/v1/policy", "Delete a model role override", s.handleDeletePolicy)
+	reg(api, http.MethodGet, "/api/v1/scoreboard", "Get personal model scoreboard and savings", s.handleGetScoreboard)
 
-	api.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
-	api.HandleFunc("POST /api/v1/artifacts", s.handleUploadArtifact)
-	api.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
-	api.HandleFunc("GET /api/v1/artifacts/{id}/download", s.handleDownloadArtifact)
-	api.HandleFunc("GET /api/v1/tanks", s.handleListTanks)
-	api.HandleFunc("POST /api/v1/tanks/select", s.handleSelectModel)
-	api.HandleFunc("POST /api/v1/tanks/refresh", s.handleRefreshTanks)
+	reg(api, http.MethodPost, "/api/v1/codemode/discover", "Discover available sandbox APIs and tools", s.handleDiscoverAPIs)
+	reg(api, http.MethodPost, "/api/v1/codemode/execute", "Execute a sandboxed script directly", s.handleExecuteCode)
 
-	api.HandleFunc("GET /api/v1/evaluations", s.handleListEvaluations)
-	api.HandleFunc("POST /api/v1/evaluations", s.handleCreateEvaluation)
+	reg(api, http.MethodGet, "/api/v1/artifacts", "List stored artifacts", s.handleListArtifacts)
+	reg(api, http.MethodPost, "/api/v1/artifacts", "Upload a local file as an artifact", s.handleUploadArtifact)
+	reg(api, http.MethodGet, "/api/v1/artifacts/{id}", "Inspect artifact metadata or verified bundle", s.handleGetArtifact)
+	reg(api, http.MethodGet, "/api/v1/artifacts/{id}/download", "Download raw artifact file content", s.handleDownloadArtifact)
 
-	api.HandleFunc("GET /api/v1/brain/claims", s.handleListClaims)
-	api.HandleFunc("POST /api/v1/brain/retain", s.handleRetainClaim)
-	api.HandleFunc("POST /api/v1/brain/recall", s.handleRecallClaims)
-	api.HandleFunc("POST /api/v1/brain/claims/{id}/status", s.handleUpdateClaimStatus)
-	api.HandleFunc("POST /api/v1/brain/reflect", s.handleReflectBrain)
-	api.HandleFunc("POST /api/v1/brain/compact", s.handleBrainCompact)
-	api.HandleFunc("POST /api/v1/momentum/decay-check", s.handleDecayCheck)
-	api.HandleFunc("POST /api/v1/superpowers/wake-check", s.handleWakeCheck)
-	api.HandleFunc("GET /api/v1/superpowers/harvest", s.handleGetHarvestPolicy)
-	api.HandleFunc("PUT /api/v1/superpowers/harvest", s.handleSaveHarvestPolicy)
-	api.HandleFunc("POST /api/v1/superpowers/harvest/run", s.handleRunHarvest)
+	reg(api, http.MethodGet, "/api/v1/tanks", "List configured models, quota pools, and spend", s.handleListTanks)
+	reg(api, http.MethodPost, "/api/v1/tanks/select", "Select foreground chat model", s.handleSelectModel)
+	reg(api, http.MethodPost, "/api/v1/tanks/refresh", "Trigger on-demand refresh of all quota probes", s.handleRefreshTanks)
 
-	api.HandleFunc("POST /api/v1/acp", s.handleACPHTTP)
-	api.HandleFunc("GET /api/v1/acp/ws", s.handleACPWS)
+	reg(api, http.MethodGet, "/api/v1/evaluations", "List recorded model evaluations", s.handleListEvaluations)
+	reg(api, http.MethodPost, "/api/v1/evaluations", "Record a model evaluation", s.handleCreateEvaluation)
 
+	reg(api, http.MethodGet, "/api/v1/brain/claims", "List stored memory claims", s.handleListClaims)
+	reg(api, http.MethodPost, "/api/v1/brain/retain", "Store a new durable memory claim", s.handleRetainClaim)
+	reg(api, http.MethodPost, "/api/v1/brain/recall", "Hybrid lexical and semantic memory recall", s.handleRecallClaims)
+	reg(api, http.MethodPost, "/api/v1/brain/claims/{id}/status", "Update or supersede a memory claim", s.handleUpdateClaimStatus)
+	reg(api, http.MethodPost, "/api/v1/brain/reflect", "Refresh project memory context", s.handleReflectBrain)
+	reg(api, http.MethodPost, "/api/v1/brain/compact", "Compact older stream history into memory claims", s.handleBrainCompact)
+
+	reg(api, http.MethodPost, "/api/v1/momentum/decay-check", "Evaluate project inactivity decay rules", s.handleDecayCheck)
+	reg(api, http.MethodPost, "/api/v1/superpowers/wake-check", "Evaluate wake conditions on parked projects", s.handleWakeCheck)
+	reg(api, http.MethodGet, "/api/v1/superpowers/harvest", "Get opt-in spare-quota harvest policy", s.handleGetHarvestPolicy)
+	reg(api, http.MethodPut, "/api/v1/superpowers/harvest", "Update opt-in spare-quota harvest policy", s.handleSaveHarvestPolicy)
+	reg(api, http.MethodPost, "/api/v1/superpowers/harvest/run", "Run spare-quota maintenance tasks", s.handleRunHarvest)
+
+	reg(api, http.MethodPost, "/api/v1/acp", "JSON-RPC Agent Client Protocol over HTTP", s.handleACPHTTP)
+	reg(api, http.MethodGet, "/api/v1/acp/ws", "JSON-RPC Agent Client Protocol over WebSocket", s.handleACPWS)
+
+	s.endpoints = catalog
 	mux.Handle("/api/v1/", s.Auth.Middleware(api))
 
 	// Embedded PWA SPA fallback.
@@ -391,6 +409,15 @@ func (sr *statusRecorder) Flush() {
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.Version})
+}
+
+func (s *Server) handleListEndpoints(w http.ResponseWriter, _ *http.Request) {
+	out := make([]EndpointInfo, len(s.endpoints))
+	copy(out, s.endpoints)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"endpoints": out,
+		"count":     len(out),
+	})
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {

@@ -16,7 +16,7 @@ import (
 func runInit(cur config.Config, args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	urlFlag := fs.String("url", "", "Pantheon server URL")
-	tokenFlag := fs.String("token", "", "Bearer API token")
+	tokenFlag := fs.String("token", "", "API token")
 	themeFlag := fs.String("theme", "", "Theme (dark or light)")
 	_ = fs.Parse(args)
 
@@ -48,7 +48,7 @@ func runInit(cur config.Config, args []string) {
 		if cfg.Token != "" {
 			masked = "keep existing"
 		}
-		entered := prompt("Bearer token (leave blank to keep/skip)", masked)
+		entered := prompt("API token (leave blank to keep/skip)", masked)
 		if entered != "" && entered != "keep existing" {
 			cfg.Token = entered
 		}
@@ -146,136 +146,6 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	}
 }
 
-func runShip(client *apiClient, args []string) {
-	fs := flag.NewFlagSet("ship", flag.ExitOnError)
-	repo := fs.String("repo", "", "Override GitHub repository URL")
-	base := fs.String("base", "", "Base branch (default main)")
-	branch := fs.String("branch", "", "Head branch name")
-	draft := fs.Bool("draft", false, "Open pull request as draft")
-	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fatal(fmt.Errorf("usage: pantheon ship [--repo url] [--base main] [--draft] <inbox-task-id>"))
-	}
-	taskID := fs.Arg(0)
-	var out struct {
-		Ship struct {
-			PRNumber int    `json:"pr_number"`
-			PRURL    string `json:"pr_url"`
-			Branch   string `json:"branch"`
-			DryRun   bool   `json:"dry_run"`
-			Message  string `json:"message"`
-		} `json:"ship"`
-	}
-	if err := client.doJSON(http.MethodPost, "/api/v1/inbox/"+taskID+"/ship", map[string]any{
-		"repo_url":    *repo,
-		"base_branch": *base,
-		"branch_name": *branch,
-		"draft":       *draft,
-	}, &out); err != nil {
-		fatal(err)
-	}
-	if out.Ship.PRURL != "" {
-		fmt.Printf("Opened PR #%d (%s): %s\n", out.Ship.PRNumber, out.Ship.Branch, out.Ship.PRURL)
-	} else {
-		fmt.Println(out.Ship.Message)
-	}
-}
-
-func runWake(client *apiClient) {
-	var out struct {
-		WokenProjects []string `json:"woken_projects"`
-		Count         int      `json:"count"`
-	}
-	if err := client.doJSON(http.MethodPost, "/api/v1/superpowers/wake-check", nil, &out); err != nil {
-		fatal(err)
-	}
-	if out.Count == 0 {
-		fmt.Println("No parked projects satisfied wake conditions.")
-		return
-	}
-	fmt.Printf("Woke %d project(s): %s\n", out.Count, strings.Join(out.WokenProjects, ", "))
-}
-
-func runHarvest(client *apiClient, args []string) {
-	if len(args) > 0 && args[0] == "enable" {
-		var out map[string]any
-		if err := client.doJSON(http.MethodPut, "/api/v1/superpowers/harvest", map[string]any{"enabled": true}, &out); err != nil {
-			fatal(err)
-		}
-		fmt.Println("Enabled opt-in Spare-Quota Harvesting.")
-		return
-	}
-	if len(args) > 0 && args[0] == "disable" {
-		var out map[string]any
-		if err := client.doJSON(http.MethodPut, "/api/v1/superpowers/harvest", map[string]any{"enabled": false}, &out); err != nil {
-			fatal(err)
-		}
-		fmt.Println("Disabled Spare-Quota Harvesting.")
-		return
-	}
-	if len(args) > 0 && args[0] == "run" {
-		var out struct {
-			Actions []struct {
-				Pool   string `json:"pool"`
-				Action string `json:"action"`
-			} `json:"actions"`
-		}
-		if err := client.doJSON(http.MethodPost, "/api/v1/superpowers/harvest/run?force=true", nil, &out); err != nil {
-			fatal(err)
-		}
-		if len(out.Actions) == 0 {
-			fmt.Println("No expiring spare-quota pools matched harvest thresholds.")
-			return
-		}
-		for _, a := range out.Actions {
-			fmt.Printf("[%s] %s\n", a.Pool, a.Action)
-		}
-		return
-	}
-	var out struct {
-		Policy struct {
-			Enabled              bool    `json:"enabled"`
-			MinRemainingPct      float64 `json:"min_remaining_pct"`
-			WindowBeforeResetMin int     `json:"window_before_reset_min"`
-			MaxUsedCeilingPct    float64 `json:"max_used_ceiling_pct"`
-		} `json:"policy"`
-	}
-	if err := client.doJSON(http.MethodGet, "/api/v1/superpowers/harvest", nil, &out); err != nil {
-		fatal(err)
-	}
-	fmt.Printf("Spare-Quota Harvest: enabled=%v min_remaining=%.0f%% window=%dm ceiling=%.0f%%\n",
-		out.Policy.Enabled, out.Policy.MinRemainingPct, out.Policy.WindowBeforeResetMin, out.Policy.MaxUsedCeilingPct)
-}
-
-func runRace(client *apiClient, args []string) {
-	fs := flag.NewFlagSet("race", flag.ExitOnError)
-	project := fs.String("project", "", "Project ID")
-	modelA := fs.String("model-a", "", "First model")
-	modelB := fs.String("model-b", "", "Second model")
-	title := fs.String("title", "Best-of-2 Race", "Race title")
-	_ = fs.Parse(args)
-	if *project == "" || fs.NArg() < 1 {
-		fatal(fmt.Errorf("usage: pantheon race --project <id> [--model-a m1 --model-b m2] \"<brief>\""))
-	}
-	var out struct {
-		WinnerModel string `json:"winner_model"`
-		WinnerRunID string `json:"winner_run_id"`
-		DurationMsA int64  `json:"duration_ms_a"`
-		DurationMsB int64  `json:"duration_ms_b"`
-		CardID      string `json:"card_id"`
-	}
-	if err := client.doJSON(http.MethodPost, "/api/v1/runs/race", map[string]any{
-		"project_id": *project,
-		"title":      *title,
-		"brief":      strings.Join(fs.Args(), " "),
-		"model_a":    *modelA,
-		"model_b":    *modelB,
-	}, &out); err != nil {
-		fatal(err)
-	}
-	fmt.Printf("Race Winner: %s (run %s, A=%dms B=%dms, card %s)\n", out.WinnerModel, out.WinnerRunID, out.DurationMsA, out.DurationMsB, out.CardID)
-}
-
 func isInteractiveTTY() bool {
 	fi, err := os.Stdin.Stat()
 	if err != nil {
@@ -295,7 +165,7 @@ func runFirstTimeOnboarding(cur config.Config) config.Config {
 	}
 	runInit(cur, nil)
 	loaded := config.Load()
-	fmt.Println("Running quick connection check...")
+	fmt.Println("Running quick connection check")
 	var hz struct {
 		Status  string `json:"status"`
 		Version string `json:"version"`
@@ -312,7 +182,7 @@ func runProfile(cur config.Config, args []string) {
 	path := config.DefaultTOMLPath()
 	if len(args) == 0 || strings.EqualFold(args[0], "list") {
 		if len(cur.Profiles) == 0 {
-			fmt.Println("No named profiles configured. Add one with: pantheon profile add <name> --url <url>")
+			fmt.Println("No named profiles configured. Add one with: pantheon config profile add <name> --url <url>")
 			return
 		}
 		var names []string
@@ -339,7 +209,7 @@ func runProfile(cur config.Config, args []string) {
 	switch strings.ToLower(args[0]) {
 	case "use":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("usage: pantheon profile use <name>"))
+			fatal(fmt.Errorf("usage: pantheon config profile use <name>"))
 		}
 		name := strings.TrimSpace(args[1])
 		if _, ok := cur.Profiles[name]; !ok {
@@ -352,12 +222,12 @@ func runProfile(cur config.Config, args []string) {
 		fmt.Printf("Default profile set to %s in %s\n", name, path)
 	case "add":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("usage: pantheon profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
+			fatal(fmt.Errorf("usage: pantheon config profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
 		}
 		name := strings.TrimSpace(args[1])
 		fs := flag.NewFlagSet("profile add", flag.ExitOnError)
 		u := fs.String("url", "", "Server URL")
-		tok := fs.String("token", "", "Bearer token")
+		tok := fs.String("token", "", "API token")
 		th := fs.String("theme", "dark", "Theme (dark or light)")
 		useNow := fs.Bool("use", false, "Set as default profile")
 		_ = fs.Parse(args[2:])
@@ -380,7 +250,7 @@ func runProfile(cur config.Config, args []string) {
 		}
 		fmt.Printf("Saved profile %s (%s) in %s\n", name, *u, path)
 	default:
-		fatal(fmt.Errorf("usage: pantheon profile [list | use <name> | add <name> --url <url>]"))
+		fatal(fmt.Errorf("usage: pantheon config profile [list | use <name> | add <name> --url <url>]"))
 	}
 }
 
@@ -406,7 +276,6 @@ func runConfig(cur config.Config, args []string) {
 		if len(args) < 3 {
 			fatal(fmt.Errorf("usage: pantheon config set <key|keybindings.action> <value>"))
 		}
-		// Reload from disk without env overrides where possible so token/url stay clean.
 		cfg := cur
 		if err := cfg.SetField(args[1], args[2]); err != nil {
 			fatal(err)
@@ -422,22 +291,28 @@ func runConfig(cur config.Config, args []string) {
 			fatal(err)
 		}
 		fmt.Printf("Reset all [keybindings] to defaults in %s\n", path)
+	case "profile":
+		runProfile(cur, args[1:])
+	case "completion":
+		printCompletion(args[1:])
 	default:
-		fatal(fmt.Errorf("usage: pantheon config [show | set <key> <value> | reset-keybindings]"))
+		fatal(fmt.Errorf("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>"))
 	}
 }
 
 func printCompletion(args []string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon completion <bash|zsh|fish>"))
+		fatal(fmt.Errorf("usage: pantheon config completion <bash|zsh|fish>"))
 	}
-	cmds := "init profile config doctor status tanks subs policy scoreboard inbox decide audit ship spark run steps steer cancel race wake harvest project in fork compare push pull recall completion version help"
+	cmds := "in spark push pull api init config doctor"
 	switch strings.ToLower(args[0]) {
 	case "bash":
 		fmt.Printf(`_pantheon_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
   if [[ ${COMP_CWORD} -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "%s" -- "${cur}") )
+  elif [[ ${COMP_CWORD} -eq 2 && "${COMP_WORDS[1]}" == "config" ]]; then
+    COMPREPLY=( $(compgen -W "show set reset-keybindings profile completion" -- "${cur}") )
   fi
 }
 complete -F _pantheon_completions pantheon
@@ -446,15 +321,27 @@ complete -F _pantheon_completions pantheon
 		fmt.Printf(`#compdef pantheon
 _pantheon() {
   local -a commands
-  commands=(%s)
+  commands=(
+    'in:Open a project in TUI or run one prompt'
+    'spark:Capture a spark from the terminal'
+    'push:Upload a local file as an artifact'
+    'pull:Download an artifact to local disk'
+    'api:Call any Pantheon API endpoint (--list to browse)'
+    'init:Interactive XDG config.toml setup'
+    'config:Manage local config, profiles, keybindings, and completions'
+    'doctor:Verify local config, server, auth, quotas, and push'
+  )
   _describe 'command' commands
 }
 compdef _pantheon pantheon
-`, cmds)
+`)
 	case "fish":
 		fmt.Println("# Fish completions for pantheon")
 		for _, c := range strings.Fields(cmds) {
 			fmt.Printf("complete -c pantheon -f -n '__fish_use_subcommand' -a '%s'\n", c)
+		}
+		for _, sub := range []string{"show", "set", "reset-keybindings", "profile", "completion"} {
+			fmt.Printf("complete -c pantheon -f -n '__fish_seen_subcommand_from config' -a '%s'\n", sub)
 		}
 	default:
 		fatal(fmt.Errorf("unsupported shell %q (supported: bash, zsh, fish)", args[0]))
