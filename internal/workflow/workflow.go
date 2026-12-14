@@ -521,7 +521,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			branch = "main"
 		}
 		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
-			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git clone --depth 1 --branch %q %q /workspace 2>&1 || git clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
+			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git -c safe.directory='*' clone --depth 1 --branch %q %q /workspace 2>&1 || git -c safe.directory='*' clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
 			if res, cerr := m.Runtime.Exec(sctx, handle, cloneCmd, runtime.ExecOpts{WorkDir: "/tmp", Timeout: 90 * time.Second}); cerr != nil {
 				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
 			}
@@ -621,9 +621,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, sensors)
 			var dStat, dPatch string
 			if in.RepoURL != "" {
-				stRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git status -s && git diff --stat"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+				_, _ = m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' add -N . 2>/dev/null || true"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+				stRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' diff --stat; git -c safe.directory='*' status -s"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
 				dStat = strings.TrimSpace(stRes.Stdout)
-				ptRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git add -N . 2>/dev/null || true; git diff | head -c 32768"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
+				ptRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' diff | head -c 32768"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
 				dPatch = ptRes.Stdout
 			}
 			return json.Marshal(struct {
