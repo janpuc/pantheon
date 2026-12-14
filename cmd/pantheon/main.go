@@ -357,6 +357,26 @@ func main() {
 			}
 		}
 
+	case "rm":
+		if len(args) < 1 {
+			fatal(fmt.Errorf("usage: pantheon rm <project-id>"))
+		}
+		var res map[string]any
+		if err := client.doJSON(http.MethodDelete, "/api/v1/projects/"+args[0], nil, &res); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Deleted project %s\n", args[0])
+
+	case "project":
+		if len(args) < 2 || (args[0] != "rm" && args[0] != "delete") {
+			fatal(fmt.Errorf("usage: pantheon project rm <project-id>"))
+		}
+		var res map[string]any
+		if err := client.doJSON(http.MethodDelete, "/api/v1/projects/"+args[1], nil, &res); err != nil {
+			fatal(err)
+		}
+		fmt.Printf("Deleted project %s\n", args[1])
+
 	case "cancel":
 		if len(args) < 1 {
 			fatal(fmt.Errorf("usage: pantheon cancel <run-id> [reason]"))

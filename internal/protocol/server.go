@@ -167,6 +167,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	api.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
 	api.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
+	api.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 	api.HandleFunc("POST /api/v1/projects/{id}/stage", s.handleTransitionStage)
 	api.HandleFunc("POST /api/v1/projects/{id}/compile", s.handleCompileProject)
 
@@ -367,6 +368,16 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		"recipes":          recipes,
 		"compiled_context": compiled,
 	})
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.Brain.Store.DeleteProject(r.Context(), id); err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "deleted": true})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
 func (s *Server) handleTransitionStage(w http.ResponseWriter, r *http.Request) {

@@ -48,7 +48,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.4.0 \
+  --version 0.4.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -98,12 +98,23 @@ pantheon subs
 pantheon spark --title todo-demo "Build a Go and SQLite todo app with unit tests"
 pantheon run --project demo --repo https://github.com/org/repo.git --branch main --wait "Add unit test"
 pantheon cancel <run-id>
+pantheon project rm <project-id>
 pantheon inbox
 pantheon decide 1 approve
 pantheon in todo-demo
 pantheon fork "What is the current cluster status?"
 pantheon compare gemini/gemini-3.5-flash-lite local/qwen3-1.7b "Summarize Go concurrency"
 pantheon recall "shared worker tool cache"
+```
+
+## End-to-End Smoke Test
+
+Verify a live Pantheon deployment (health, favicon, tanks, subscriptions, Brain retain/recall/reflect, A/B compare, live worker build, and automatic project cleanup):
+
+```bash
+export PANTHEON_URL="https://pantheon.example.com"
+export PANTHEON_TOKEN="your-operator-token"
+./scripts/smoke-test.sh
 ```
 
 ## Tested Environment

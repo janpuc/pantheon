@@ -1448,6 +1448,25 @@ export default function App() {
                 >
                   <Play className="w-3 h-3" /> Open in Stream
                 </button>
+                <button
+                  onClick={async () => {
+                    const pid = selectedProject.project.id;
+                    if (!window.confirm(`Delete project "${pid}" and all its tasks, runs, artifacts, and project claims?`)) {
+                      return;
+                    }
+                    try {
+                      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}`, { method: "DELETE" });
+                      if (mountedProject === pid) setMountedProject("");
+                      setSelectedProject(null);
+                      await refreshAll();
+                    } catch (e) {
+                      window.alert(String(e));
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-red-300 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                >
+                  Delete
+                </button>
                 <button onClick={() => setSelectedProject(null)} className="p-1 text-zinc-400">
                   <X className="w-4 h-4" />
                 </button>

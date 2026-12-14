@@ -1264,3 +1264,65 @@ func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (i
 	}
 	return res.RowsAffected()
 }
+
+// DeleteProject removes a project and all associated tasks, runs, events, artifacts, evaluations,
+// compiled context packets, and project-scoped claims inside a single transaction.
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("project id is required")
+	}
+	scope := "project:" + id
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete project tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var artifactPaths []string
+	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT storage_path FROM artifacts WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?)`), id)
+	if err == nil {
+		for rows.Next() {
+			var p string
+			if scanErr := rows.Scan(&p); scanErr == nil && p != "" {
+				artifactPaths = append(artifactPaths, p)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`DELETE FROM artifacts WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?)`, []any{id}},
+		{`DELETE FROM evaluations WHERE project_id = ?`, []any{id}},
+		{`DELETE FROM events WHERE project_id = ?`, []any{id}},
+		{`DELETE FROM runs WHERE project_id = ?`, []any{id}},
+		{`DELETE FROM task_edges WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?) OR depends_on_task_id IN (SELECT id FROM tasks WHERE project_id = ?)`, []any{id, id}},
+		{`DELETE FROM tasks WHERE project_id = ?`, []any{id}},
+		{`DELETE FROM claims WHERE scope = ?`, []any{scope}},
+		{`DELETE FROM compiled_contexts WHERE scope = ?`, []any{scope}},
+	}
+	for _, st := range stmts {
+		if _, err := tx.ExecContext(ctx, s.rebind(st.q), st.args...); err != nil {
+			return fmt.Errorf("delete project children: %w", err)
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM projects WHERE id = ?`), id)
+	if err != nil {
+		return fmt.Errorf("delete project %s: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete project tx: %w", err)
+	}
+	for _, p := range artifactPaths {
+		_ = os.Remove(p)
+	}
+	return nil
+}
