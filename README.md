@@ -40,7 +40,7 @@ flowchart TB
 
 ## Core Pillars
 
-- **3-View PWA and Pi-Inspired Go TUI (`Inbox`, `Stream`, `Projects`):** Triage verified Artifact Cards and Sparks in `Inbox`, stream live tokens with `tok/s` and TTFT metrics in `Stream` (with `/in <project>` context mounting, disposable `?` side-forks, collapsible `Ctrl+O` Code Mode tool blocks, and inline A/B Compare), inspect lifecycle stages and Brain packets in `Projects`, or drive everything from the `Ctrl+K` fuzzy Command & Model Picker, `/usage` quota overlay, mobile PWA, and single static `pantheon` CLI/TUI binary.
+- **3-View PWA and Pi-Inspired Go TUI (`Inbox`, `Stream`, `Projects`):** Triage verified Artifact Cards and Sparks in `Inbox`, stream live tokens with `tok/s` and TTFT metrics in `Stream` (with `/in <project>` context mounting, disposable `?` side-forks, collapsible `Ctrl+O` Code Mode tool blocks, and inline A/B Compare), inspect lifecycle stages and Brain packets in `Projects`, or drive everything from the `Ctrl+K` fuzzy Command & Model Picker, `/usage` quota overlay, mobile PWA, and single static `pantheon` CLI/TUI binary with native OSC 7501 Program Status Protocol reporting (`PANTHEON_PROGRAM_STATUS=1|0`).
 - **Universal 2-Tool Code Mode and RLM:** Every model and CLI engine sees exactly two tools (`discover_apis`, `execute_code`) backed by an embedded QuickJS-WASM isolate on `wazero`. Scripts call upstream `mcp.<server>.<tool>(args)`, fan out sub-calls with `llm.query` and `llm.map`, spill outputs above 4 KiB into `artifact://` URIs via `artifacts.read/write`, and reuse saved `recipes.*`.
 - **Ban-Proof Subscription Parity and Resilient Quota Probes:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`), `claude-cli` (`claude -p --strict-mcp-config`), `codex-cli` (`codex exec --sandbox read-only`), and `acp` (`coder/acp-go-sdk`) share identical tools and permissions. Modular, fault-isolated quota probes (`agy`, `codex`, `claude`, `minimax`, `opencode-go`) run without paid prompts on a configurable interval plus `POST /api/v1/tanks/refresh`, retaining last good readings marked `stale` on schema drift (`parse_error`), exporting Prometheus gauges (`pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`), triggering optional Pushover alerts with 85% / 75% hysteresis, and falling back reactively on live 429 rate-limit errors.
 - **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
@@ -56,7 +56,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.9.0 \
+  --version 0.9.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

@@ -146,6 +146,10 @@ type Model struct {
 	exitSeq            int
 	exitHint           string
 	notice             string
+	statusReporter     *StatusReporter
+	lastOutcome        ProgramState
+	lastOutcomeMsg     string
+	hadActiveRun       bool
 }
 
 // NewModel builds the Pantheon TUI model ready for tea.NewProgram or unit testing.
@@ -194,9 +198,15 @@ func NewModel(client *Client, initialProject string) Model {
 	}
 }
 
-// Run starts the interactive Pantheon TUI with alt-screen and mouse wheel support.
+// Run starts the interactive Pantheon TUI with alt-screen, mouse wheel, and OSC 7501 status reporting.
 func Run(baseURL, token, initialProject string) error {
+	reporter := NewDefaultStatusReporter()
+	defer reporter.Reset()
+
 	m := NewModel(NewClient(baseURL, token), initialProject)
+	m.statusReporter = reporter
+	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
+
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
@@ -248,11 +258,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		if msg.err != nil {
 			m.notice = "offline: " + msg.err.Error()
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine("offline: " + msg.err.Error())
 		} else {
+			wasRunning := m.hadActiveRun
 			m.status = msg.status
 			m.notice = ""
 			m.palette.Items = BuildPaletteItems(msg.status)
+			if msg.status != nil && msg.status.ActiveRuns > 0 {
+				m.hadActiveRun = true
+				m.lastOutcome = ""
+				m.lastOutcomeMsg = ""
+			} else if wasRunning && msg.status != nil && msg.status.ActiveRuns == 0 {
+				m.hadActiveRun = false
+				m.lastOutcome = ProgramStateDone
+				m.lastOutcomeMsg = "worker run finished"
+				if len(msg.status.RecentRuns) > 0 {
+					r := msg.status.RecentRuns[0]
+					if r.Status == "failed" || r.Status == "timed_out" {
+						m.lastOutcome = ProgramStateError
+						m.lastOutcomeMsg = FirstLine(r.ProjectID + " run " + r.Status)
+					} else {
+						m.lastOutcomeMsg = FirstLine(r.ProjectID + " run succeeded")
+					}
+				}
+			}
 		}
+		m.syncProgramStatus()
 		return m, nil
 
 	case eventsMsg:
@@ -272,6 +304,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case inboxMsg:
 		if msg.err == nil {
 			m.inbox.Cards = msg.cards
+			m.syncProgramStatus()
 			if len(msg.cards) > 0 && msg.cards[0].Card != nil && msg.cards[0].Card.ArtifactID != "" {
 				aid := msg.cards[0].Card.ArtifactID
 				if _, seen := m.inbox.PreviewBundles[aid]; !seen {
@@ -339,24 +372,39 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streaming = false
 		if msg.err != nil {
 			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine(msg.err.Error())
 		} else if msg.res != nil {
 			m.items = append(m.items, ChatItem{Role: "compare", Compare: msg.res})
+			m.lastOutcome = ProgramStateDone
+			m.lastOutcomeMsg = "model compare complete"
 		}
+		m.syncProgramStatus()
 		m.refreshViewportContent()
 		return m, m.cmdFetchStatus()
 
 	case actionNoteMsg:
 		if msg.err != nil {
 			m.notice = "error: " + msg.err.Error()
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine(msg.err.Error())
 		} else {
 			m.notice = msg.note
+			if m.lastOutcome == ProgramStateError {
+				m.lastOutcome = ""
+				m.lastOutcomeMsg = ""
+			}
 		}
+		m.syncProgramStatus()
 		return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchProjects())
 
 	case filesUploadedMsg:
 		m.uploadingFiles = 0
 		if msg.err != nil {
 			m.notice = "upload error: " + msg.err.Error()
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.syncProgramStatus()
 			return m, nil
 		}
 		m.pendingAttachments = append(m.pendingAttachments, msg.artifacts...)
@@ -365,6 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.notice = fmt.Sprintf("attached %d files", len(msg.artifacts))
 		}
+		m.syncProgramStatus()
 		return m, nil
 
 	case streamChunkMsg:
@@ -477,6 +526,12 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 				m.lastTTFTMs = cur.TTFTMs
 			}
 		}
+		m.lastOutcome = ProgramStateDone
+		m.lastOutcomeMsg = FirstLine(cur.Text)
+		if m.lastOutcomeMsg == "" && cur.Model != "" {
+			m.lastOutcomeMsg = "replied via " + shortName(cur.Model)
+		}
+		m.syncProgramStatus()
 		m.refreshViewportContent()
 		return m, m.cmdFetchStatus()
 	case "error":
@@ -485,11 +540,15 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		cur.Streaming = false
 		if ch.Err != nil {
 			m.items = append(m.items, ChatItem{Role: "error", Text: ch.Err.Error()})
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine(ch.Err.Error())
 		}
+		m.syncProgramStatus()
 		m.refreshViewportContent()
 		return m, m.cmdFetchStatus()
 	}
 
+	m.syncProgramStatus()
 	m.refreshViewportContent()
 	if msg.ch != nil {
 		return m, readNextStreamChunk(msg.ch)
@@ -793,10 +852,94 @@ func (m *Model) syncComposerHeight() {
 }
 
 func isStrayTerminalReply(s string) bool {
-	if strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") {
+	if strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") || strings.Contains(s, "]7501;") {
 		return true
 	}
 	return false
+}
+
+// computeProgramStatus maps the live TUI state to an OSC 7501 ProgramStatus report.
+func (m Model) computeProgramStatus() ProgramStatus {
+	// 1. Active foreground stream, upload, or background worker run -> working.
+	if m.streaming {
+		msg := "streaming reply"
+		if len(m.items) > 0 {
+			last := m.items[len(m.items)-1]
+			if len(last.ToolTraces) > 0 && last.ToolTraces[len(last.ToolTraces)-1].Output == "" {
+				msg = "running " + last.ToolTraces[len(last.ToolTraces)-1].Name
+			} else if last.Model != "" {
+				msg = "streaming " + shortName(last.Model)
+			}
+		}
+		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: msg}
+	}
+	if m.uploadingFiles > 0 {
+		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: "uploading attachments"}
+	}
+	if m.status != nil && m.status.ActiveRuns > 0 {
+		msg := fmt.Sprintf("%d active run(s)", m.status.ActiveRuns)
+		for i := range m.status.RecentRuns {
+			r := &m.status.RecentRuns[i]
+			if r.Status == "running" || r.Status == "queued" {
+				phase := r.Status
+				model := shortName(r.Model)
+				if st, ok := m.status.ActiveRunSteps[r.ID]; ok {
+					if st.Phase != "" {
+						phase = st.Phase
+					}
+					if st.Model != "" {
+						model = shortName(st.Model)
+					}
+				}
+				msg = fmt.Sprintf("%s: %s (%s)", r.ProjectID, phase, model)
+				break
+			}
+		}
+		return ProgramStatus{State: ProgramStateWorking, App: defaultProgramStatusApp, Message: msg}
+	}
+
+	// 2. Last turn or run failed -> error.
+	if m.lastOutcome == ProgramStateError {
+		return ProgramStatus{State: ProgramStateError, App: defaultProgramStatusApp, Message: m.lastOutcomeMsg}
+	}
+
+	// 3. Waiting Inbox Human Gate card -> blocked (kind=question) for Rex Ctrl+Cmd+N jump.
+	if len(m.inbox.Cards) > 0 {
+		top := m.inbox.Cards[0]
+		title := FirstLine(top.Title)
+		if title == "" {
+			title = top.ProjectID + " waiting in Inbox"
+		}
+		return ProgramStatus{
+			State:   ProgramStateBlocked,
+			App:     defaultProgramStatusApp,
+			Kind:    BlockedKindQuestion,
+			Message: title,
+		}
+	}
+	if m.status != nil && m.status.InboxOpenCount > 0 {
+		return ProgramStatus{
+			State:   ProgramStateBlocked,
+			App:     defaultProgramStatusApp,
+			Kind:    BlockedKindQuestion,
+			Message: fmt.Sprintf("%d waiting in Inbox", m.status.InboxOpenCount),
+		}
+	}
+
+	// 4. Clean completion of a stream turn or worker run -> done.
+	if m.lastOutcome == ProgramStateDone {
+		return ProgramStatus{State: ProgramStateDone, App: defaultProgramStatusApp, Message: m.lastOutcomeMsg}
+	}
+
+	// 5. Idle / clear.
+	return ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp}
+}
+
+func (m *Model) syncProgramStatus() {
+	if m.statusReporter == nil {
+		return
+	}
+	m.statusReporter.Report(m.computeProgramStatus())
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
@@ -960,12 +1103,15 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.streaming = true
+	m.lastOutcome = ""
+	m.lastOutcomeMsg = ""
 	m.streamCancel = cancel
 	m.streamStart = time.Now()
 	m.streamTTFTMs = 0
 	m.streamTokSec = 0
 	m.streamApproxTk = 0
 	m.autoScroll = true
+	m.syncProgramStatus()
 	m.refreshViewportContent()
 
 	ch := m.client.StreamChat(ctx, m.project, text, modelName, fork, attachIDs)
