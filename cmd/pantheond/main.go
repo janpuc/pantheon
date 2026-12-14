@@ -348,6 +348,31 @@ func main() {
 		}
 	}()
 
+	// Periodic Watch & Wake + opt-in Spare-Quota Harvesting loop (every 10 minutes).
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				if woken, err := wfManager.EvaluateWakeConditions(wctx, cmEngine.Web); err == nil && len(woken) > 0 {
+					logger.Info("watch and wake triggered projects", "projects", woken)
+				}
+				var quotaList []usage.PlanQuota
+				for _, q := range usageMgr.Snapshot() {
+					quotaList = append(quotaList, q)
+				}
+				if actions, err := wfManager.RunSpareQuotaHarvest(wctx, quotaList, false); err == nil && len(actions) > 0 {
+					logger.Info("spare-quota harvest executed", "count", len(actions))
+				}
+				cancel()
+			}
+		}
+	}()
+
 	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
 	go func() {
 		ticker := time.NewTicker(6 * time.Hour)

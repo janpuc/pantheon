@@ -148,11 +148,14 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
   }
 
   return (
-    <div onClick={onClose} className="fixed inset-0 z-50 bg-black/55 flex justify-end">
+    <div onClick={onClose} className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-stretch sm:justify-end">
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl bg-[var(--cr-surface)] h-full border-l border-[var(--cr-border)] flex flex-col overflow-hidden"
+        className="cr-sheet cr-safe-bottom w-full max-h-[88dvh] sm:max-h-none sm:max-w-xl sm:h-full bg-[var(--cr-surface)] border-t sm:border-t-0 sm:border-l border-[var(--cr-border)] flex flex-col overflow-hidden"
       >
+        <div className="sm:hidden flex justify-center pt-2 pb-1">
+          <div className="w-10 h-1 bg-[var(--cr-border)]" />
+        </div>
         <div className="px-5 py-3.5 border-b border-[var(--cr-border)] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -175,6 +178,16 @@ export function StepRailModal({ run, steps, steers, onClose, onSteer, onCancel }
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {run.status === "succeeded" && (
+              <a
+                href={`/preview/${encodeURIComponent(run.id)}/`}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs font-mono px-2.5 py-1 border border-[var(--cr-border-accent)] text-[#0891b2] dark:text-[#22d3ee] hover:bg-[var(--cr-accent-dim)]"
+              >
+                Preview
+              </a>
+            )}
             {isActive && (
               <button
                 onClick={() => void onCancel(run.id)}

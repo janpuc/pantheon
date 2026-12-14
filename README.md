@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="web/public/icon.svg" alt="Pantheon" width="44" height="44" />
+  <img src="web/public/icon.svg" alt="Pantheon" width="48" height="48" />
 </p>
 
 # Pantheon
@@ -9,50 +9,101 @@
 [![License](https://img.shields.io/github/license/janpuc/pantheon?style=flat&label=License)](LICENSE)
 [![Go](https://img.shields.io/github/go-mod/go-version/janpuc/pantheon?style=flat&label=Go)](go.mod)
 
-Pantheon is a Kubernetes-native AI operating system shipped as a single Go control plane (`pantheond`), a fast CLI (`pantheon`), an embedded 3-view PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart.
+Pantheon is a Kubernetes-native AI operating system built around one idea: one durable control plane that gives every model and subscription CLI identical tools, compiled memory, and hardened execution hands.
 
-## Architecture
+It ships as a single Go control plane (`pantheond`), an interactive Cyber-Roman CLI and TUI (`pantheon`), an embedded 3-view iOS-ready PWA (`Inbox`, `Stream`, `Projects`), an optional isolated subscription CLI runner (`pantheon-sub-runner`), a Go code-intelligence CLI (`code-intel`), and an OCI Helm chart with signed SLSA build provenance attestations.
 
-Pantheon separates foreground conversational speed, compiled durable memory, and isolated background execution so chat stays responsive while multi-step software builds survive pod restarts.
+## The Pantheon Architecture
+
+Pantheon separates foreground voice, compiled long-term memory, and durable background execution into three distinct organs guided by a 5-role Council:
+
+- **The Mouth (Foreground Stream and Code Mode):** Low-latency streaming chat (`AG-UI SSE` and `ACP JSON-RPC`) backed by Universal 2-Tool Code Mode (`discover_apis` + `execute_code`) inside an isolated QuickJS-WASM sandbox (`wazero`) with recursive `llm.query`/`llm.map` fan-out, cross-project recall helpers, and SSRF-hardened `web.fetch`/`web.search`.
+- **The Brain (Compiled Durable Memory):** SQLite (default) or PostgreSQL + `pgvector` storing append-only WAL events, typed claims (`retain`, `recall`, `reflect`), hybrid lexical + vector + cross-encoder reranking, multi-repo project manifests with transactional `Split Project`, invisible background auto-compaction, and cache-stable Compiled Context packets under 12,000 tokens.
+- **The Hands (Restate Durable Workflows and Hardened Workers):** `Restate 1.8` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` across restarts. Non-root `k8s-job` workers (`UID 1000`, `readOnlyRootFilesystem`, RWO `PodAffinity` tool cache) auto-sync `AGENTS.md`/`CLAUDE.md`/`SKILL.md`, run multi-language auto-sensors (`go`, `npm`, `pytest`, `cargo`, `make`, static web), enforce a 3-strike loop breaker, and ship verified bundles directly to GitHub Pull Requests after passing a deterministic pre-PR secret scan.
+- **The Council (5 Work Roles and Personal Scoreboard):** Configure 5 roles globally or per project (`chat` strictly pinned and never silently swapped, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first with `local/qwen3-1.7b` narrowed to micro-tasks, `deep` for `/deep` and strike-2 escalation, and `review` strictly opt-in for cross-family blocker audits). Every role carries bound effort levels (`fast=low`, `chat/code=medium`, `deep/review=high`) and feeds `/api/v1/scoreboard`.
 
 ```mermaid
 flowchart TB
-    User["Operator (iPhone PWA / Browser / pantheon CLI)"] -->|"HTTPS + OIDC or Bearer"| ControlPlane["pantheond (Go Control Plane)"]
+    User["Operator (iOS PWA / Browser / pantheon TUI)"] -->|"HTTPS + OIDC or Bearer"| ControlPlane["pantheond (Go Control Plane)"]
 
-    subgraph Mouth["Foreground Stream and APIs"]
-        ControlPlane -->|"AG-UI SSE / ACP JSON-RPC"| Stream["Stream, /in project, ? side-fork, A/B Compare"]
-        ControlPlane -->|"StreamableHTTP /mcp and /mcp/codemode"| CodeMode["QuickJS-WASM Code Mode + RLM (wazero)"]
+    subgraph Mouth["The Mouth (Stream, Code Mode, Preview)"]
+        ControlPlane -->|"AG-UI SSE / ACP"| Stream["Stream, /in project, ? side-fork, A/B Compare"]
+        ControlPlane -->|"StreamableHTTP /mcp"| CodeMode["QuickJS-WASM Code Mode + RLM + SSRF-Safe Web"]
+        ControlPlane -->|"Sandboxed CSP"| Preview["Live /preview/<run>/ Static Bundle Proxy"]
     end
 
-    subgraph Engines["Execution Engines (Zero OAuth Proxying)"]
-        ControlPlane -->|"OpenAI API"| Gateway["LLM + MCP Gateway (agentgateway)"]
-        ControlPlane -->|"Bearer HTTP"| SubRunner["pantheon-sub-runner (Optional PVC: pi, claude, codex)"]
+    subgraph Council["The Council (5 Roles, Zero OAuth Proxying)"]
+        ControlPlane -->|"OpenAI API"| Gateway["LLM + MCP Gateway"]
+        ControlPlane -->|"Bearer HTTP"| SubRunner["pantheon-sub-runner (Optional PVC: agy, pi, claude, codex)"]
         SubRunner -->|"pantheon-codemode MCP"| CodeMode
     end
 
-    subgraph Brain["Compiled Brain"]
-        ControlPlane --> DB["SQLite (default) or PostgreSQL + pgvector"]
-        ControlPlane --> Embed["Embedding + Cross-Encoder Reranker"]
+    subgraph Brain["The Brain (Compiled Memory)"]
+        ControlPlane --> DB["SQLite or PostgreSQL + pgvector"]
+        ControlPlane --> Compact["Hybrid Recall + Auto-Compactor + Multi-Repo Split"]
     end
 
-    subgraph Hands["Durable Hands"]
+    subgraph Hands["The Hands (Restate + Hardened Workers)"]
         ControlPlane <-->|"HTTP/2 h2c"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
-        ControlPlane -->|"Pod exec + RWO Tool Cache Affinity"| Workers["Hardened Non-Root k8s-job Workers (go, mise, code-intel, gopls)"]
-        ControlPlane -.->|"Optional mTLS SDK"| OpenShell["OpenShell 0.1.12 (Optional)"]
+        ControlPlane -->|"Pod exec + Auto-Sensors"| Workers["Non-Root k8s-job Workers (AGENTS.md sync, mise cache)"]
+        ControlPlane -->|"Pre-PR Secret Scan"| GitShip["GitHub Pull Request Shipper"]
     end
 ```
 
-## Core Pillars
+## Pantheon-Native Superpowers
 
-- **3-View PWA and Pi-Inspired Go TUI (`Inbox`, `Stream`, `Projects`):** Triage verified Artifact Cards and Sparks in `Inbox`, stream live tokens with `tok/s` and TTFT metrics in `Stream` (with `/in <project>` context mounting, disposable `?` side-forks, collapsible `Ctrl+O` Code Mode tool blocks, and inline A/B Compare), inspect lifecycle stages and Brain packets in `Projects`, or drive everything from the `Ctrl+K` fuzzy Command & Model Picker, `/usage` quota overlay, mobile PWA, and single static `pantheon` CLI/TUI binary with native OSC 7501 Program Status Protocol reporting (`PANTHEON_PROGRAM_STATUS=1|0`).
-- **Universal 2-Tool Code Mode and RLM:** Every model and CLI engine sees exactly two tools (`discover_apis`, `execute_code`) backed by an embedded QuickJS-WASM isolate on `wazero`. Scripts call upstream `mcp.<server>.<tool>(args)`, fan out sub-calls with `llm.query` and `llm.map`, spill outputs above 4 KiB into `artifact://` URIs via `artifacts.read/write`, and reuse saved `recipes.*`.
-- **Ban-Proof Subscription Parity and Resilient Quota Probes:** Instead of scraping or proxying consumer OAuth tokens, Pantheon exposes `pantheon-codemode` over StreamableHTTP MCP (`/mcp` and `/mcp/codemode`) so `api`, `pi-rpc` (`pi --mode rpc --no-builtin-tools --no-session`), `claude-cli` (`claude -p --strict-mcp-config`), `codex-cli` (`codex exec --sandbox read-only`), and `acp` (`coder/acp-go-sdk`) share identical tools and permissions. Modular, fault-isolated quota probes (`agy`, `codex`, `claude`, `minimax`, `opencode-go`) run without paid prompts on a configurable interval plus `POST /api/v1/tanks/refresh`, retaining last good readings marked `stale` on schema drift (`parse_error`), exporting Prometheus gauges (`pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`), triggering optional Pushover alerts with 85% / 75% hysteresis, and falling back reactively on live 429 rate-limit errors.
-- **Compiled Brain (SQLite or PostgreSQL + pgvector):** Append-only WAL events, typed `claims` (`retain`, `recall`, `reflect`) with hybrid lexical + vector + cross-encoder reranking, a Beads-style `tasks` dependency graph, per-model `tank_usage` token and cost accounting, a Brain Inspector drawer, and a sleep-time compiler producing cache-stable Context Packets under 12,000 tokens.
-- **Durable Hands (Restate + Hardened Workers):** `Restate` journals `ProjectObject`, `RunWorkflow`, `HumanGateWorkflow`, and `MomentumScheduler` (`ProcessSpark` and periodic 7-day `DecayCheck`) across control-plane restarts. Workers run as non-root (`UID 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `RuntimeDefault` seccomp) `k8s-job` pods with a deterministic 3-strike loop breaker, automatic stale-run reconciliation, `POST /api/v1/runs/{id}/cancel`, and RWO `PodAffinity` co-location for shared `worker.toolCache` PVCs.
-- **Seamless File I/O Across TUI, PWA, Code Mode, and Workers:** Drop files onto the terminal (auto-uploaded via `POST /api/v1/artifacts` up to 50 MiB), drag/drop or `Cmd+V` paste screenshots and files in the PWA, or run `pantheon push` and `pantheon pull`. Agents inspect attachments with `pantheon.readArtifact(id)` and return downloadable outputs via `pantheon.saveArtifact(filename, content)` (or `/workspace/.pantheon/outputs/` in workers), rendered as `Cmd+Click` OSC 8 terminal links in the TUI and 1-click downloadable File Cards in the PWA (`/api/v1/artifacts/<id>/download`).
-- **5-Role Model Policy and Personal Scoreboard:** Configure 5 explicit Work Roles globally or per project (`chat` strictly pinned and never silently swapped on quota, `code` quota-aware failover across included subscriptions at >=90% used, `fast` cloud-flash-first for Sparks and RLM `llm.map`, `deep` for `/deep` and automatic Loop-Breaker strike-2 escalation, and `review` strictly opt-in and OFF by default for cross-family blocker audits that never block Approve & Ship). Every message and run displays a transparent `role · model (reason)` badge, and `/api/v1/scoreboard` tracks pass rate, average steps, `tok/s`, TTFT, Compare wins, and spend vs savings per `(role, model)`.
-- **Zero-Black-Box Step Rail, Live Mid-Run Steering, and 30-Second Resume Header:** Every background run emits live structured AG-UI SSE step events (`RUN_STEP_STARTED`, `RUN_STEP_PROGRESS`, `RUN_STEP_DONE`) rendered on a vertical Step Rail in both PWA and TUI alongside a 1-line `Now Running` bar (hidden at 0 active runs). Send live mid-run steering via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input to guide the next workflow iteration before code generation or retry, and jump back into any project with its auto-updated 3-bullet `Where we left off` Resume Header.
-- **Git Workspace Mode and Code Intelligence:** Pass `repo_url` and `branch` on a run to shallow-clone inside the worker, run `code-intel outline`, apply edits, verify sensors (`go test`, linters, custom commands), and store `git diff --stat` plus a unified patch rendered in the PWA Artifact Inspector.
+- **Zero-Black-Box Step Rail and Mid-Run Steering:** Live `RUN_STEP_STARTED`, `RUN_STEP_PROGRESS`, and `RUN_STEP_DONE` events render on a vertical Step Rail in both PWA and TUI alongside a 1-line `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
+- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `POST /api/v1/inbox/{id}/ship`, `pantheon ship <task-id>`, or click `Ship PR` in Inbox to scan every file for keys/tokens, commit onto a branch via the GitHub Git Data API, and open a Pull Request with sensor and audit summaries.
+- **Native iOS Web Push (VAPID RFC 8291/8292):** Pure-Go Web Push with auto-generated persistent P-256 VAPID keys, `/sw.js`, and a one-tap `Enable Push` toggle in the PWA drawer so iOS Home Screen installs and desktop browsers receive Human Gate and build alerts directly without third-party relays.
+- **Watch & Wake Conditions:** Park any project with a `wake_condition` (`after:24h`, `inbox_clear`, or `url:https://example.com/ready`). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
+- **Opt-In Spare-Quota Harvesting:** Disabled by default (`GET/PUT /api/v1/superpowers/harvest`). When enabled, Pantheon checks expiring 5h/weekly pools near reset (never touching pinned `chat` headroom) to run low-priority Brain compaction and maintenance tasks.
+- **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab at `/preview/<run-id>/` from Inbox or Step Rail.
+- **Opt-In Best-of-2 Races:** Trigger `POST /api/v1/runs/race` or `pantheon race --project <id> "<brief>"` to run two distinct models in parallel and promote the first sensor-passing build while recording Scoreboard wins.
+
+## Install the CLI and TUI
+
+The single static `pantheon` binary includes the full Cyber-Roman Bubble Tea TUI (mouse clicks on tabs and rows, remappable `[keybindings]`, `Ctrl+/` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+
+### Quick Install Script (SHA-256 Verified)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/janpuc/pantheon/main/scripts/install.sh | bash
+```
+
+### With `mise` (`ubi` backend)
+
+```bash
+mise use -g ubi:janpuc/pantheon
+```
+
+### Homebrew Formula Template
+
+A formula template is included at [packaging/homebrew/pantheon.rb](packaging/homebrew/pantheon.rb) for taps and local installs.
+
+### Shell Completions and Onboarding
+
+```bash
+pantheon init
+pantheon doctor
+
+# Generate shell completions (bash, zsh, or fish)
+pantheon completion fish > ~/.config/fish/completions/pantheon.fish
+```
+
+User settings and remappable TUI shortcuts live at `~/.config/pantheon/config.toml` (respecting `$XDG_CONFIG_HOME`):
+
+```toml
+server_url = "https://pantheon.example.com"
+token = "your-operator-token"
+theme = "dark"
+
+[keybindings]
+palette = "ctrl+k"
+usage = "ctrl+u"
+shortcuts = "ctrl+_"
+toggle_tools = "ctrl+o"
+fork_mode = "alt+f"
+```
 
 ## Quickstart with Helm
 
@@ -60,7 +111,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.10.0 \
+  --version 1.1.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -74,14 +125,14 @@ helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 
 ### Production Values Highlights
 
-- **PostgreSQL + pgvector:** Set `database.driver=postgres` and `database.dsnSecretRef` pointing to a Secret with a Postgres URI, plus `brain.embedUrl` and `brain.rerankUrl` for vector recall and reranking.
-- **Shared Worker Tool Cache (`worker.toolCache.enabled=true`):** Provisions a persistent PVC mounted at `/opt/tool-cache` (`GOMODCACHE`, `GOCACHE`, `MISE_DATA_DIR`). Worker pods automatically attach `PodAffinity` so concurrent workers co-locate onto the node holding the RWO cache PVC with zero `Multi-Attach` errors.
-- **Multi-Model Catalog and A/B Compare:** List your gateway models under `gateway.models` to seed `/api/v1/tanks` with cost tiers (`local`, `flat`, `metered`), persisted `tank_usage`, and side-by-side `Compare` evaluations without silent model swapping.
+- **PostgreSQL + pgvector:** Set `database.driver=postgres` and `database.dsnSecretRef`, plus `brain.embedUrl` and `brain.rerankUrl` for hybrid vector recall and reranking.
+- **GitHub PR Shipping:** Set `git.tokenSecretRef` pointing to a Secret holding a scoped GitHub token so `Ship PR` opens Pull Requests directly from verified Inbox bundles.
+- **Shared Worker Tool Cache (`worker.toolCache.enabled=true`):** Provisions a persistent PVC mounted at `/opt/tool-cache` (`GOMODCACHE`, `GOCACHE`, `MISE_DATA_DIR`) with automatic `PodAffinity` co-location for zero `Multi-Attach` failures.
 - **OIDC Authentication:** Set `auth.mode=oidc` with `auth.oidc.issuerUrl`, `auth.oidc.redirectUrl`, and `auth.oidc.credentialsSecretRef` for browser/PWA login alongside Bearer API tokens for the CLI.
 
 ## Optional Subscription CLI Runner
 
-Enable `subscriptionRunner.enabled=true` and list `sub/*` models under `subscriptionRunner.models` to deploy an isolated Debian glibc `pantheon-sub-runner` Deployment backed by a persistent `1Gi` auth PVC carrying official `pi`, `claude`, and `codex` CLIs (disabled by default in the public chart). Selecting any `sub/*` model in Stream, Compare, or CLI dispatches automatically through `pi-rpc`, `claude-cli`, or `codex-cli` with `cost_tier: included` and full `pantheon-codemode` MCP access:
+Enable `subscriptionRunner.enabled=true` and list `sub/*` models under `subscriptionRunner.models` to deploy an isolated Debian glibc `pantheon-sub-runner` Deployment backed by a persistent `1Gi` auth PVC carrying official `pi`, `claude`, and `codex` CLIs (plus optional `agy` on the persistent PVC). All subscription engines connect back to `pantheon-codemode` over StreamableHTTP MCP with zero OAuth token proxying:
 
 ```bash
 kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login pi
@@ -89,39 +140,32 @@ kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login claude
 kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login codex
 ```
 
-Check live login state from the PWA Subscriptions drawer, `GET /api/v1/auth/subscriptions`, or `pantheon subs`.
+Check live login state and resilient fault-isolated quota probes from the PWA, `GET /api/v1/auth/subscriptions`, `pantheon subs`, or `pantheon doctor`.
 
-## Optional OpenShell Worker Driver
-
-Pantheon includes an `openshell` worker driver (`worker.driver=openshell`, `worker.openshell.address`, `worker.openshell.tlsSecretName`) built on `github.com/ai-openshell/sdk-go`.
-
-**Kernel Compatibility Note:** Live evaluation of OpenShell `0.1.12` on hardened Talos Linux confirmed that `openshell-sandbox` runs a same-UID task-memory probe requiring `process_vm_readv` and `/proc/<tid>/mem`, which fails under default `RuntimeDefault` seccomp and hardened `ptrace_scope` settings (`process_vm_readv failed: EPERM`, `/proc/<tid>/mem failed: EACCES`). Use the default hardened `worker.driver=k8s-job` driver on Talos clusters.
-
-## CLI Usage
-
-Download the `pantheon` binary for `darwin/arm64`, `linux/amd64`, or `linux/arm64` from GitHub Releases and verify against `checksums.txt`:
+## CLI Command Reference
 
 ```bash
-export PANTHEON_URL="https://pantheon.example.com"
-export PANTHEON_TOKEN="your-operator-token"
-
-pantheon status
-pantheon policy
-pantheon scoreboard
-pantheon tanks refresh
+pantheon                          # Open interactive Cyber-Roman TUI
+pantheon init                     # Interactive XDG config.toml setup
+pantheon doctor                   # Verify health, auth, Restate, SubCLIs, quotas, push, TTY
+pantheon status                   # Show server health, voice, quotas, and spend savings
+pantheon policy                   # Inspect 5-role model policy
+pantheon scoreboard               # Show pass rate, steps, tok/s, TTFT, wins, savings
+pantheon tanks refresh            # Trigger on-demand quota probe refresh
+pantheon spark --title demo "Build a Go todo service with tests"
+pantheon run --project demo --repo https://github.com/org/repo.git --wait "Add tests"
+pantheon race --project demo "Build a clean CLI parser"
+pantheon steps <run-id>           # Inspect vertical Step Rail
+pantheon steer <run-id> "Keep dependencies minimal"
+pantheon audit <inbox-task-id>    # Opt-in cross-family blocker audit
+pantheon ship <inbox-task-id>     # Pre-PR secret scan and open GitHub PR
+pantheon wake                     # Evaluate Watch & Wake conditions
+pantheon harvest                  # Inspect or enable opt-in Spare-Quota Harvesting
 pantheon push --project demo ./report.csv
 pantheon pull artifact://<id>
-pantheon subs
-pantheon spark --title todo-demo "Build a Go and SQLite todo app with unit tests"
-pantheon run --project demo --repo https://github.com/org/repo.git --branch main --wait "Add unit test"
-pantheon steps <run-id>
-pantheon steer <run-id> "Keep dependencies minimal and add table-driven tests"
-pantheon audit <inbox-task-id>
-pantheon cancel <run-id>
-pantheon project rm <project-id>
 pantheon inbox
 pantheon decide 1 approve
-pantheon in todo-demo
+pantheon in demo
 pantheon fork "What is the current cluster status?"
 pantheon compare gemini/gemini-3.5-flash-lite local/qwen3-1.7b "Summarize Go concurrency"
 pantheon recall "shared worker tool cache"
@@ -129,17 +173,15 @@ pantheon recall "shared worker tool cache"
 
 ## End-to-End Smoke Test
 
-Verify a live Pantheon deployment (health, favicon, tanks, subscriptions, Brain retain/recall/reflect, A/B compare, live worker build, and automatic project cleanup):
-
 ```bash
 export PANTHEON_URL="https://pantheon.example.com"
 export PANTHEON_TOKEN="your-operator-token"
 ./scripts/smoke-test.sh
 ```
 
-## Tested Environment
+## Build Provenance Attestations
 
-Verified end to end on Kubernetes `1.37` (Talos Linux `amd64`), PostgreSQL `18` with `pgvector`, Restate `1.8.1`, Envoy Gateway, Pocket-ID OIDC, Prometheus `ServiceMonitor`, and `agentgateway` with 12 configured models and 6 MCP routes.
+Every tagged GitHub Release signs SLSA build provenance attestations (`actions/attest-build-provenance`) for all published CLI binaries and multi-arch GHCR container images. Verify any binary or image with `gh attestation verify`.
 
 ## Documentation
 

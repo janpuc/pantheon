@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -138,7 +139,9 @@ type Model struct {
 	inbox              InboxState
 	projects           ProjectsState
 	palette            PaletteState
+	keys               config.KeyBindings
 	usageOpen          bool
+	shortcutsOpen      bool
 	refreshingQ        bool
 	uploadingFiles     int
 	pendingAttachments []brain.Artifact
@@ -190,6 +193,7 @@ func NewModel(client *Client, initialProject string) Model {
 		viewport:   vp,
 		composer:   ta,
 		spinner:    sp,
+		keys:       config.DefaultKeyBindings(),
 		autoScroll: true,
 		historyIdx: -1,
 		inbox: InboxState{
@@ -198,12 +202,18 @@ func NewModel(client *Client, initialProject string) Model {
 	}
 }
 
-// Run starts the interactive Pantheon TUI with alt-screen, mouse wheel, and OSC 7501 status reporting.
+// Run starts the interactive Pantheon TUI with alt-screen, mouse clicks/wheel, and OSC 7501 status reporting.
 func Run(baseURL, token, initialProject string) error {
+	return RunWithBindings(baseURL, token, initialProject, config.DefaultKeyBindings())
+}
+
+// RunWithBindings starts the Pantheon TUI with user-configured [keybindings] from config.toml.
+func RunWithBindings(baseURL, token, initialProject string, kb config.KeyBindings) error {
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 
 	m := NewModel(NewClient(baseURL, token), initialProject)
+	m.keys = mergeKeyBindings(kb)
 	m.statusReporter = reporter
 	reporter.SetTitle(initialProject)
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
@@ -211,6 +221,32 @@ func Run(baseURL, token, initialProject string) error {
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
+}
+
+func mergeKeyBindings(kb config.KeyBindings) config.KeyBindings {
+	def := config.DefaultKeyBindings()
+	if kb.Palette == "" {
+		kb.Palette = def.Palette
+	}
+	if kb.Usage == "" {
+		kb.Usage = def.Usage
+	}
+	if kb.Shortcuts == "" {
+		kb.Shortcuts = def.Shortcuts
+	}
+	if kb.NextTab == "" {
+		kb.NextTab = def.NextTab
+	}
+	if kb.PrevTab == "" {
+		kb.PrevTab = def.PrevTab
+	}
+	if kb.ToggleOut == "" {
+		kb.ToggleOut = def.ToggleOut
+	}
+	if kb.ForkMode == "" {
+		kb.ForkMode = def.ForkMode
+	}
+	return kb
 }
 
 func (m Model) Init() tea.Cmd {
@@ -421,13 +457,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleStreamChunk(msg)
 
 	case tea.MouseMsg:
-		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen {
-			var cmd tea.Cmd
-			m.viewport, cmd = m.viewport.Update(msg)
-			m.autoScroll = m.viewport.AtBottom()
-			return m, cmd
-		}
-		return m, nil
+		return m.handleMouseMsg(msg)
 
 	case tea.KeyMsg:
 		return m.handleKeyMsg(msg)
@@ -599,9 +629,10 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.exitHint = ""
 	}
 
-	// Global Ctrl+K Command & Model Picker.
-	if key == "ctrl+k" {
+	// Global Command & Model Picker (default Ctrl+K, remappable via [keybindings].palette).
+	if key == m.keys.Palette {
 		m.usageOpen = false
+		m.shortcutsOpen = false
 		m.palette.Open = !m.palette.Open
 		if m.palette.Open {
 			m.palette.Query = ""
@@ -611,16 +642,45 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Global Ctrl+O toggle tool block details.
-	if key == "ctrl+o" {
+	// Global Quota & Usage overlay (default Ctrl+U, remappable via [keybindings].usage).
+	if key == m.keys.Usage {
+		m.palette.Open = false
+		m.shortcutsOpen = false
+		m.usageOpen = !m.usageOpen
+		return m, nil
+	}
+
+	// Global Shortcuts overlay (default Ctrl+/ which terminals send as ctrl+_ or ctrl+/, remappable via [keybindings].shortcuts).
+	if key == m.keys.Shortcuts || (m.keys.Shortcuts == "ctrl+_" && key == "ctrl+/") {
+		m.palette.Open = false
+		m.usageOpen = false
+		m.shortcutsOpen = !m.shortcutsOpen
+		return m, nil
+	}
+
+	// Global toggle tool block details (default Ctrl+O, remappable via [keybindings].toggle_tools).
+	if key == m.keys.ToggleOut {
 		m.toolsExpanded = !m.toolsExpanded
 		m.refreshViewportContent()
+		return m, nil
+	}
+
+	// Global side-fork mode toggle (default Alt+F, remappable via [keybindings].fork_mode).
+	if key == m.keys.ForkMode {
+		m.forkMode = !m.forkMode
 		return m, nil
 	}
 
 	// Overlays intercept keys first.
 	if m.palette.Open {
 		return m.handlePaletteKey(msg)
+	}
+	if m.shortcutsOpen {
+		switch key {
+		case "esc", "q":
+			m.shortcutsOpen = false
+		}
+		return m, nil
 	}
 	if m.usageOpen {
 		switch key {
@@ -1208,7 +1268,7 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "u":
 		if len(m.inbox.Cards) > 0 {
-			m.inbox.StatusNote = "Running opt-in cross-family blocker audit..."
+			m.inbox.StatusNote = "Running opt-in cross-family blocker audit"
 			return m, m.cmdAuditInbox(m.inbox.Cards[m.inbox.Cursor].ID)
 		}
 	case "enter":
@@ -1335,6 +1395,9 @@ func (m Model) View() string {
 	if m.palette.Open {
 		return RenderPalette(m.theme, &m.palette, w, h)
 	}
+	if m.shortcutsOpen {
+		return RenderShortcutsOverlay(m.theme, m.keys, w, h)
+	}
 	if m.usageOpen {
 		var quotas []usage.PlanQuota
 		var ledger []TankUsageLedger
@@ -1378,7 +1441,7 @@ func (m Model) View() string {
 			middle = append(middle, strings.Join(ac, "\n"))
 		}
 		if m.uploadingFiles > 0 {
-			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)...", m.spinner.View(), m.uploadingFiles)))
+			middle = append(middle, m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
 		}
 		if len(m.pendingAttachments) > 0 {
 			baseURL := ""
@@ -1423,7 +1486,7 @@ func (m Model) renderTopBar(width int) string {
 		}
 	}
 	left := strings.Join(pills, " ")
-	rightText := "Ctrl+K picker · /usage"
+	rightText := fmt.Sprintf("%s picker · %s keys", displayKey(m.keys.Palette), displayKey(m.keys.Shortcuts))
 	if m.notice != "" {
 		rightText = m.notice
 	}

@@ -254,6 +254,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
 	mux.Handle("/mcp/codemode", s.Auth.Middleware(mcpHandler))
 
+	// Live sandboxed web artifact previews at /preview/{runID}/...
+	previewMux := http.NewServeMux()
+	previewMux.HandleFunc("GET /preview/{runID}/{path...}", s.handlePreviewRun)
+	mux.Handle("/preview/", s.Auth.Middleware(previewMux))
+
 	// Authenticated API mux.
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/status", s.handleStatus)
@@ -287,6 +292,7 @@ func (s *Server) Handler() http.Handler {
 
 	api.HandleFunc("GET /api/v1/runs", s.handleListRuns)
 	api.HandleFunc("POST /api/v1/runs", s.handleStartRun)
+	api.HandleFunc("POST /api/v1/runs/race", s.handleStartRace)
 	api.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
 	api.HandleFunc("GET /api/v1/runs/{id}/steps", s.handleGetRunSteps)
 	api.HandleFunc("POST /api/v1/runs/{id}/steer", s.handleSteerRun)
@@ -318,6 +324,10 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/v1/brain/reflect", s.handleReflectBrain)
 	api.HandleFunc("POST /api/v1/brain/compact", s.handleBrainCompact)
 	api.HandleFunc("POST /api/v1/momentum/decay-check", s.handleDecayCheck)
+	api.HandleFunc("POST /api/v1/superpowers/wake-check", s.handleWakeCheck)
+	api.HandleFunc("GET /api/v1/superpowers/harvest", s.handleGetHarvestPolicy)
+	api.HandleFunc("PUT /api/v1/superpowers/harvest", s.handleSaveHarvestPolicy)
+	api.HandleFunc("POST /api/v1/superpowers/harvest/run", s.handleRunHarvest)
 
 	api.HandleFunc("POST /api/v1/acp", s.handleACPHTTP)
 	api.HandleFunc("GET /api/v1/acp/ws", s.handleACPWS)

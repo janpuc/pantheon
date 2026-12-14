@@ -9,46 +9,17 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
 var version = "v0.1.0"
-
-type cliConfig struct {
-	ServerURL string `json:"server_url"`
-	Token     string `json:"token"`
-}
-
-func loadConfig() cliConfig {
-	cfg := cliConfig{
-		ServerURL: strings.TrimRight(os.Getenv("PANTHEON_URL"), "/"),
-		Token:     os.Getenv("PANTHEON_TOKEN"),
-	}
-	home, _ := os.UserHomeDir()
-	path := filepath.Join(home, ".config", "pantheon", "config.json")
-	if b, err := os.ReadFile(path); err == nil {
-		var fc cliConfig
-		if json.Unmarshal(b, &fc) == nil {
-			if cfg.ServerURL == "" {
-				cfg.ServerURL = strings.TrimRight(fc.ServerURL, "/")
-			}
-			if cfg.Token == "" {
-				cfg.Token = fc.Token
-			}
-		}
-	}
-	if cfg.ServerURL == "" {
-		cfg.ServerURL = "http://127.0.0.1:8080"
-	}
-	return cfg
-}
 
 type apiClient struct {
 	baseURL string
@@ -56,7 +27,7 @@ type apiClient struct {
 	http    *http.Client
 }
 
-func newClient(cfg cliConfig) *apiClient {
+func newClient(cfg config.Config) *apiClient {
 	return &apiClient{
 		baseURL: strings.TrimRight(cfg.ServerURL, "/"),
 		token:   cfg.Token,
@@ -144,11 +115,11 @@ type chatResp struct {
 }
 
 func main() {
-	cfg := loadConfig()
+	cfg := config.Load()
 	client := newClient(cfg)
 
 	if len(os.Args) < 2 {
-		if err := tui.Run(cfg.ServerURL, cfg.Token, ""); err != nil {
+		if err := tui.RunWithBindings(cfg.ServerURL, cfg.Token, "", cfg.KeyBindings); err != nil {
 			fatal(err)
 		}
 		return
@@ -162,6 +133,20 @@ func main() {
 		fmt.Printf("pantheon %s\n", version)
 	case "help", "--help", "-h":
 		printHelp()
+	case "init":
+		runInit(cfg, args)
+	case "doctor":
+		runDoctor(cfg, client)
+	case "completion":
+		printCompletion(args)
+	case "ship":
+		runShip(client, args)
+	case "wake":
+		runWake(client)
+	case "harvest":
+		runHarvest(client, args)
+	case "race":
+		runRace(client, args)
 	case "status":
 		var st statusResp
 		if err := client.doJSON(http.MethodGet, "/api/v1/status", nil, &st); err != nil {
@@ -247,7 +232,7 @@ func main() {
 			fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 			return
 		}
-		if err := tui.Run(cfg.ServerURL, cfg.Token, project); err != nil {
+		if err := tui.RunWithBindings(cfg.ServerURL, cfg.Token, project, cfg.KeyBindings); err != nil {
 			fatal(err)
 		}
 
@@ -733,24 +718,37 @@ func main() {
 }
 
 func printHelp() {
-	fmt.Print(`Pantheon CLI (Rex-native client)
+	fmt.Print(`Pantheon CLI (Cyber-Roman terminal client)
 
 Usage:
-  pantheon                          Open live interactive Stream TUI
+  pantheon                          Open interactive TUI (Stream, Inbox, Projects)
+  pantheon init                     Interactive XDG config.toml onboarding
+  pantheon doctor                   Verify health, auth, Restate, SubCLIs, quotas, push, TTY
   pantheon in <project> [-p "..."]  Mount project directly in Stream
   pantheon spark [--build] "<idea>" Capture a spark and run background spike
   pantheon inbox                    List numbered Unblock Queue and Artifact Cards
   pantheon decide <id|#> <choice>   Resolve an Inbox decision card
+  pantheon audit <task-id>          Run opt-in cross-family blocker audit
+  pantheon ship <task-id>           Pre-PR secret scan and open GitHub PR
   pantheon run [--wait] <p> "<txt>" Dispatch a durable isolated worker run
+  pantheon race --project p "<txt>" Run opt-in Best-of-2 dual-model race
+  pantheon steps <run-id>           Show live Step Rail for a run
+  pantheon steer <run-id> "<msg>"   Send mid-run steering to an active run
+  pantheon wake                     Evaluate Watch & Wake conditions on parked projects
+  pantheon harvest [enable|disable|run] Manage opt-in Spare-Quota Harvesting
   pantheon fork "<question>"        Run a 1-turn disposable ? side-fork
   pantheon status                   Show server health, voice, tanks, quotas, and MCP routes
   pantheon tanks [refresh]          Show live quota pools or trigger an on-demand quota refresh
+  pantheon policy                   Show 5-role model policy
+  pantheon scoreboard               Show personal model scoreboard and savings
   pantheon push [--project p] <f>   Upload a local file as a downloadable Pantheon artifact
   pantheon pull <artifact-id> [dst] Download a Pantheon artifact to local disk
+  pantheon completion bash|zsh|fish Generate shell completion script
 
-Environment:
-  PANTHEON_URL    Base URL (default http://127.0.0.1:8080)
-  PANTHEON_TOKEN  Bearer auth token
+Config & Environment:
+  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, [keybindings])
+  PANTHEON_URL                      Base URL override (default http://127.0.0.1:8080)
+  PANTHEON_TOKEN                    Bearer auth token override
 `)
 }
 

@@ -1332,6 +1332,17 @@ export default function App() {
                             {shippingId === item.id ? "Shipping" : "Ship PR"}
                           </button>
                         )}
+                        {item.card.run_id && item.card.artifact_id && (
+                          <a
+                            href={`/preview/${encodeURIComponent(item.card.run_id)}/`}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open sandboxed live web preview if bundle contains index.html"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)] transition"
+                          >
+                            Preview
+                          </a>
+                        )}
                         {item.card.run_id && (
                           <button
                             onClick={() => {
