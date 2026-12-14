@@ -275,13 +275,13 @@ func printHelp() {
 Usage:
   pantheon                          Open interactive TUI
   pantheon in <project> [-p "..."]  Open a project in TUI (or run one prompt)
-  pantheon spark [--build] "<idea>" Capture a spark from the terminal
-  pantheon push [--project p] <f>   Upload a local file as an artifact
-  pantheon pull <id> [dest]         Download an artifact to local disk
-  pantheon api [METHOD] <path>      Call any Pantheon API endpoint (--list to browse)
+  pantheon spark [--build] "<idea>" Capture a spark
+  pantheon push [--project p] <f>   Upload a local file
+  pantheon pull <id> [dest]         Download an artifact
+  pantheon api [resource action]    Call any API operation dynamically from OpenAPI 3.1
   pantheon init                     Interactive XDG config.toml setup
-  pantheon config <subcommand>      Manage config, profiles, keybindings, and completions
-  pantheon doctor                   Verify local config, server, auth, quotas, and push
+  pantheon config <subcommand>      Local config, profiles, keybindings, and completions
+  pantheon doctor                   Verify server, auth, quotas, and push
 
 Global Flags:
   --profile <name>                  Select a named server profile from config.toml

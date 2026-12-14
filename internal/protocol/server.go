@@ -189,8 +189,9 @@ type Server struct {
 	Version        string
 	Logger         *slog.Logger
 
-	upgrader  websocket.Upgrader
-	endpoints []EndpointInfo
+	upgrader   websocket.Upgrader
+	endpoints  []EndpointInfo
+	routeSpecs []apiRouteSpec
 
 	speedMu    sync.RWMutex
 	modelSpeed map[string]modelSpeedStat
@@ -248,19 +249,22 @@ func (s *Server) Handler() http.Handler {
 
 	mux := http.NewServeMux()
 	var catalog []EndpointInfo
-	reg := func(target *http.ServeMux, method, path, summary string, fn http.HandlerFunc) {
-		target.HandleFunc(method+" "+path, fn)
-		catalog = append(catalog, EndpointInfo{Method: method, Path: path, Summary: summary})
+	var specs []apiRouteSpec
+	reg := func(target *http.ServeMux, spec apiRouteSpec, fn http.HandlerFunc) {
+		target.HandleFunc(spec.Method+" "+spec.Path, fn)
+		catalog = append(catalog, EndpointInfo{Method: spec.Method, Path: spec.Path, Summary: spec.Summary})
+		specs = append(specs, spec)
 	}
 
-	// Unauthenticated health, metrics, and auth endpoints.
-	reg(mux, http.MethodGet, "/healthz", "Server health and version check", s.handleHealthz)
-	reg(mux, http.MethodGet, "/readyz", "Server readiness check", s.handleReadyz)
+	// Unauthenticated health, metrics, interactive API docs shell, and auth endpoints.
+	mux.HandleFunc("GET /api/docs", s.handleAPIDocsHTML)
+	reg(mux, apiRouteSpec{OperationID: "system.health", Tag: "system", Method: http.MethodGet, Path: "/healthz", Summary: "Server health and version check"}, s.handleHealthz)
+	reg(mux, apiRouteSpec{OperationID: "system.ready", Tag: "system", Method: http.MethodGet, Path: "/readyz", Summary: "Server readiness check"}, s.handleReadyz)
 	mux.Handle("GET /metrics", promhttp.Handler())
-	reg(mux, http.MethodGet, "/api/v1/auth/me", "Current authentication state and mode", s.Auth.HandleAuthInfo)
+	reg(mux, apiRouteSpec{OperationID: "auth.me", Tag: "auth", Method: http.MethodGet, Path: "/api/v1/auth/me", Summary: "Current authentication state and mode"}, s.Auth.HandleAuthInfo)
 	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.Auth.HandleOIDCLogin)
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.Auth.HandleOIDCCallback)
-	reg(mux, http.MethodPost, "/api/v1/auth/logout", "Clear current browser session", s.Auth.HandleLogout)
+	reg(mux, apiRouteSpec{OperationID: "auth.logout", Tag: "auth", Method: http.MethodPost, Path: "/api/v1/auth/logout", Summary: "Clear current browser session"}, s.Auth.HandleLogout)
 
 	// Internal pantheon-codemode StreamableHTTP MCP server (mounted at both /mcp and /mcp/codemode).
 	mcpHandler := mcpserver.HTTPHandler(s.CodeMode)
@@ -274,83 +278,216 @@ func (s *Server) Handler() http.Handler {
 
 	// Authenticated API mux.
 	api := http.NewServeMux()
-	reg(api, http.MethodGet, "/api/v1/endpoints", "List all registered Pantheon HTTP API endpoints", s.handleListEndpoints)
-	reg(api, http.MethodGet, "/api/v1/status", "Control plane status, voice, quotas, runs, and counts", s.handleStatus)
-	reg(api, http.MethodGet, "/api/v1/auth/subscriptions", "Subscription CLI runner reachability and login status", s.handleSubscriptions)
+	reg(api, apiRouteSpec{OperationID: "system.openapi", Tag: "system", Method: http.MethodGet, Path: "/api/v1/openapi.json", Summary: "OpenAPI 3.1.0 JSON specification"}, s.handleOpenAPISpec)
+	reg(api, apiRouteSpec{OperationID: "system.endpoints", Tag: "system", Method: http.MethodGet, Path: "/api/v1/endpoints", Summary: "List all registered HTTP API endpoints"}, s.handleListEndpoints)
+	reg(api, apiRouteSpec{OperationID: "status.get", Tag: "status", Method: http.MethodGet, Path: "/api/v1/status", Summary: "Control plane status, voice, quotas, runs, and counts"}, s.handleStatus)
+	reg(api, apiRouteSpec{OperationID: "auth.subscriptions", Tag: "auth", Method: http.MethodGet, Path: "/api/v1/auth/subscriptions", Summary: "Subscription CLI runner reachability and login status"}, s.handleSubscriptions)
 
-	reg(api, http.MethodGet, "/api/v1/projects", "List all projects", s.handleListProjects)
-	reg(api, http.MethodPost, "/api/v1/projects", "Create or update a project", s.handleCreateProject)
-	reg(api, http.MethodGet, "/api/v1/projects/{id}", "Get project details, runs, tasks, and context", s.handleGetProject)
-	reg(api, http.MethodDelete, "/api/v1/projects/{id}", "Delete a project and its tasks, runs, and claims", s.handleDeleteProject)
-	reg(api, http.MethodPost, "/api/v1/projects/{id}/stage", "Transition project lifecycle stage or wake condition", s.handleTransitionStage)
-	reg(api, http.MethodPost, "/api/v1/projects/{id}/compile", "Compile project memory context", s.handleCompileProject)
-	reg(api, http.MethodPut, "/api/v1/projects/{id}/repos", "Update linked Git repositories for a project", s.handleUpdateProjectRepos)
-	reg(api, http.MethodPost, "/api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject)
+	reg(api, apiRouteSpec{OperationID: "projects.list", Tag: "projects", Method: http.MethodGet, Path: "/api/v1/projects", Summary: "List all projects"}, s.handleListProjects)
+	reg(api, apiRouteSpec{OperationID: "projects.create", Tag: "projects", Method: http.MethodPost, Path: "/api/v1/projects", Summary: "Create or update a project", Body: []apiParamSpec{
+		{Name: "id", Type: "string", Description: "Unique project slug", Required: true},
+		{Name: "name", Type: "string", Description: "Display name"},
+		{Name: "stage", Type: "string", Description: "Lifecycle stage (spark, shaping, building, shipping, maintaining, parked)"},
+		{Name: "repo_url", Type: "string", Description: "Primary Git repository URL"},
+		{Name: "default_branch", Type: "string", Description: "Default Git branch"},
+		{Name: "wake_condition", Type: "string", Description: "Optional wake condition when parked"},
+	}}, s.handleCreateProject)
+	reg(api, apiRouteSpec{OperationID: "projects.get", Tag: "projects", Method: http.MethodGet, Path: "/api/v1/projects/{id}", Summary: "Get project details, runs, tasks, and context"}, s.handleGetProject)
+	reg(api, apiRouteSpec{OperationID: "projects.delete", Tag: "projects", Method: http.MethodDelete, Path: "/api/v1/projects/{id}", Summary: "Delete a project and its tasks, runs, and claims"}, s.handleDeleteProject)
+	reg(api, apiRouteSpec{OperationID: "projects.stage", Tag: "projects", Method: http.MethodPost, Path: "/api/v1/projects/{id}/stage", Summary: "Transition project lifecycle stage or wake condition", Body: []apiParamSpec{
+		{Name: "stage", Type: "string", Description: "Target lifecycle stage", Required: true},
+		{Name: "wake_condition", Type: "string", Description: "Optional wake trigger (after:24h, inbox_clear, url:...)"},
+	}}, s.handleTransitionStage)
+	reg(api, apiRouteSpec{OperationID: "projects.compile", Tag: "projects", Method: http.MethodPost, Path: "/api/v1/projects/{id}/compile", Summary: "Compile project memory context"}, s.handleCompileProject)
+	reg(api, apiRouteSpec{OperationID: "projects.repos", Tag: "projects", Method: http.MethodPut, Path: "/api/v1/projects/{id}/repos", Summary: "Update linked Git repositories for a project", Body: []apiParamSpec{
+		{Name: "repos", Type: "array", Description: "Array of repository objects ({name, url, default_branch, role})", Required: true},
+	}}, s.handleUpdateProjectRepos)
+	reg(api, apiRouteSpec{OperationID: "projects.split", Tag: "projects", Method: http.MethodPost, Path: "/api/v1/projects/{id}/split", Summary: "Split a project into two projects transactionally", Body: []apiParamSpec{
+		{Name: "new_project_id", Type: "string", Description: "New project slug", Required: true},
+		{Name: "new_name", Type: "string", Description: "Display name for new project"},
+		{Name: "repo_urls", Type: "array", Description: "Repo URLs to move to the new project"},
+		{Name: "task_ids", Type: "array", Description: "Task IDs to move"},
+		{Name: "claim_ids", Type: "array", Description: "Memory claim IDs to move"},
+	}}, s.handleSplitProject)
 
-	reg(api, http.MethodPost, "/api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark)
+	reg(api, apiRouteSpec{OperationID: "sparks.create", Tag: "sparks", Method: http.MethodPost, Path: "/api/v1/sparks", Summary: "Capture a spark and optionally start a build", Body: []apiParamSpec{
+		{Name: "idea", Type: "string", Description: "Idea description and constraints", Required: true},
+		{Name: "title", Type: "string", Description: "Optional short project title"},
+		{Name: "auto_build", Type: "boolean", Description: "Immediately dispatch a worker build run"},
+	}}, s.handleCreateSpark)
 
-	reg(api, http.MethodGet, "/api/v1/inbox", "List open Inbox decision cards", s.handleListInbox)
-	reg(api, http.MethodPost, "/api/v1/inbox/{id}/decide", "Resolve an Inbox card (approve, iterate, or park)", s.handleDecideInbox)
-	reg(api, http.MethodPost, "/api/v1/inbox/{id}/audit", "Run opt-in cross-family blocker audit on a card", s.handleAuditInbox)
-	reg(api, http.MethodPost, "/api/v1/inbox/{id}/ship", "Scan for secrets and open a GitHub pull request", s.handleShipInbox)
+	reg(api, apiRouteSpec{OperationID: "inbox.list", Tag: "inbox", Method: http.MethodGet, Path: "/api/v1/inbox", Summary: "List open Inbox decision cards"}, s.handleListInbox)
+	reg(api, apiRouteSpec{OperationID: "inbox.decide", Tag: "inbox", Method: http.MethodPost, Path: "/api/v1/inbox/{id}/decide", Summary: "Resolve an Inbox card (approve, iterate, or park)", Body: []apiParamSpec{
+		{Name: "choice", Type: "string", Description: "Decision choice (approve, iterate, park, retry)", Required: true},
+		{Name: "notes", Type: "string", Description: "Optional feedback or iteration instructions"},
+		{Name: "ship_pr", Type: "boolean", Description: "Also open a GitHub pull request on approval"},
+		{Name: "repo_url", Type: "string", Description: "Optional repository URL override"},
+		{Name: "base_branch", Type: "string", Description: "Target base branch"},
+		{Name: "branch_name", Type: "string", Description: "Head branch name"},
+		{Name: "draft", Type: "boolean", Description: "Open pull request as draft"},
+	}}, s.handleDecideInbox)
+	reg(api, apiRouteSpec{OperationID: "inbox.audit", Tag: "inbox", Method: http.MethodPost, Path: "/api/v1/inbox/{id}/audit", Summary: "Run opt-in cross-family blocker audit on a card"}, s.handleAuditInbox)
+	reg(api, apiRouteSpec{OperationID: "inbox.ship", Tag: "inbox", Method: http.MethodPost, Path: "/api/v1/inbox/{id}/ship", Summary: "Scan for secrets and open a GitHub pull request", Body: []apiParamSpec{
+		{Name: "repo_url", Type: "string", Description: "Override GitHub repository URL"},
+		{Name: "base_branch", Type: "string", Description: "Base branch (default main)"},
+		{Name: "branch_name", Type: "string", Description: "Head branch name"},
+		{Name: "title", Type: "string", Description: "Pull request title"},
+		{Name: "draft", Type: "boolean", Description: "Open pull request as draft"},
+	}}, s.handleShipInbox)
 
-	reg(api, http.MethodGet, "/api/v1/push/vapid-public-key", "Get Web Push public key and subscription count", s.handleGetVAPIDPublicKey)
-	reg(api, http.MethodPost, "/api/v1/push/subscribe", "Register a browser Web Push subscription", s.handlePushSubscribe)
-	reg(api, http.MethodDelete, "/api/v1/push/subscribe", "Remove a browser Web Push subscription", s.handlePushUnsubscribe)
-	reg(api, http.MethodPost, "/api/v1/push/test", "Send a test push notification to registered devices", s.handlePushTest)
+	reg(api, apiRouteSpec{OperationID: "push.key", Tag: "push", Method: http.MethodGet, Path: "/api/v1/push/vapid-public-key", Summary: "Get Web Push public key and subscription count"}, s.handleGetVAPIDPublicKey)
+	reg(api, apiRouteSpec{OperationID: "push.subscribe", Tag: "push", Method: http.MethodPost, Path: "/api/v1/push/subscribe", Summary: "Register a browser Web Push subscription", Body: []apiParamSpec{
+		{Name: "endpoint", Type: "string", Description: "Push endpoint URL", Required: true},
+	}}, s.handlePushSubscribe)
+	reg(api, apiRouteSpec{OperationID: "push.unsubscribe", Tag: "push", Method: http.MethodDelete, Path: "/api/v1/push/subscribe", Summary: "Remove a browser Web Push subscription", Query: []apiParamSpec{
+		{Name: "endpoint", Type: "string", Description: "Push endpoint URL to remove", Required: true},
+	}}, s.handlePushUnsubscribe)
+	reg(api, apiRouteSpec{OperationID: "push.test", Tag: "push", Method: http.MethodPost, Path: "/api/v1/push/test", Summary: "Send a test push notification to registered devices"}, s.handlePushTest)
 
-	reg(api, http.MethodGet, "/api/v1/stream/events", "List recent Stream events", s.handleListEvents)
-	reg(api, http.MethodPost, "/api/v1/stream/chat", "Send a Stream prompt or quick question (supports SSE)", s.handleChat)
-	reg(api, http.MethodPost, "/api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn)
-	reg(api, http.MethodPost, "/api/v1/stream/compare", "Compare two models side by side", s.handleCompareModels)
-	reg(api, http.MethodPost, "/api/v1/compare/vote", "Record a winner vote for an A/B model comparison", s.handleCompareVote)
-	reg(api, http.MethodGet, "/api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream)
+	reg(api, apiRouteSpec{OperationID: "stream.events", Tag: "stream", Method: http.MethodGet, Path: "/api/v1/stream/events", Summary: "List recent Stream events", Query: []apiParamSpec{
+		{Name: "session_id", Type: "string", Description: "Session ID (default 'default')"},
+		{Name: "project_id", Type: "string", Description: "Optional project ID filter"},
+		{Name: "limit", Type: "integer", Description: "Maximum events to return"},
+	}}, s.handleListEvents)
+	reg(api, apiRouteSpec{OperationID: "stream.chat", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/chat", Summary: "Send a Stream prompt or quick question", Body: []apiParamSpec{
+		{Name: "message", Type: "string", Description: "Prompt text", Required: true},
+		{Name: "project_id", Type: "string", Description: "Optional project context"},
+		{Name: "model", Type: "string", Description: "Optional explicit model override"},
+		{Name: "fork", Type: "boolean", Description: "Run as quick question without saving to thread"},
+	}}, s.handleChat)
+	reg(api, apiRouteSpec{OperationID: "stream.undo", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/undo", Summary: "Undo the last Stream turn", Body: []apiParamSpec{
+		{Name: "session_id", Type: "string", Description: "Session ID"},
+		{Name: "project_id", Type: "string", Description: "Optional project ID"},
+	}}, s.handleUndoLastTurn)
+	reg(api, apiRouteSpec{OperationID: "models.compare", Tag: "models", Method: http.MethodPost, Path: "/api/v1/stream/compare", Summary: "Compare two models side by side", Body: []apiParamSpec{
+		{Name: "message", Type: "string", Description: "Prompt to compare", Required: true},
+		{Name: "model_a", Type: "string", Description: "First model ID", Required: true},
+		{Name: "model_b", Type: "string", Description: "Second model ID", Required: true},
+		{Name: "project_id", Type: "string", Description: "Optional project context"},
+	}}, s.handleCompareModels)
+	reg(api, apiRouteSpec{OperationID: "models.vote", Tag: "models", Method: http.MethodPost, Path: "/api/v1/compare/vote", Summary: "Record a winner vote for an A/B model comparison", Body: []apiParamSpec{
+		{Name: "model", Type: "string", Description: "Winning model ID", Required: true},
+		{Name: "role", Type: "string", Description: "Work role (chat, code, fast, deep, review)"},
+	}}, s.handleCompareVote)
+	reg(api, apiRouteSpec{OperationID: "stream.agui", Tag: "stream", Method: http.MethodGet, Path: "/api/v1/agui/stream", Summary: "Subscribe to live server-sent events"}, s.handleAGUIStream)
 
-	reg(api, http.MethodGet, "/api/v1/runs", "List worker runs", s.handleListRuns)
-	reg(api, http.MethodPost, "/api/v1/runs", "Start a durable worker run", s.handleStartRun)
-	reg(api, http.MethodPost, "/api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace)
-	reg(api, http.MethodGet, "/api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun)
-	reg(api, http.MethodGet, "/api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps)
-	reg(api, http.MethodPost, "/api/v1/runs/{id}/steer", "Inject a mid-run steering note into an active run", s.handleSteerRun)
-	reg(api, http.MethodPost, "/api/v1/runs/{id}/cancel", "Cancel an active worker run", s.handleCancelRun)
+	reg(api, apiRouteSpec{OperationID: "runs.list", Tag: "runs", Method: http.MethodGet, Path: "/api/v1/runs", Summary: "List worker runs", Query: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Optional project ID filter"},
+		{Name: "limit", Type: "integer", Description: "Maximum runs to return"},
+	}}, s.handleListRuns)
+	reg(api, apiRouteSpec{OperationID: "runs.start", Tag: "runs", Method: http.MethodPost, Path: "/api/v1/runs", Summary: "Start a durable worker run", Body: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Target project slug", Required: true},
+		{Name: "brief", Type: "string", Description: "Build brief and acceptance criteria", Required: true},
+		{Name: "role", Type: "string", Description: "Work role (code or deep)"},
+		{Name: "model", Type: "string", Description: "Optional explicit model override"},
+		{Name: "request_audit", Type: "boolean", Description: "Run opt-in cross-family blocker audit after checks"},
+		{Name: "repo_url", Type: "string", Description: "Optional Git repository URL to clone"},
+		{Name: "branch", Type: "string", Description: "Optional Git branch name"},
+	}}, s.handleStartRun)
+	reg(api, apiRouteSpec{OperationID: "runs.race", Tag: "runs", Method: http.MethodPost, Path: "/api/v1/runs/race", Summary: "Race two models in parallel worker runs", Body: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Target project slug", Required: true},
+		{Name: "brief", Type: "string", Description: "Build brief", Required: true},
+		{Name: "title", Type: "string", Description: "Optional race title"},
+		{Name: "model_a", Type: "string", Description: "First model ID"},
+		{Name: "model_b", Type: "string", Description: "Second model ID"},
+		{Name: "repo_url", Type: "string", Description: "Optional Git repository URL"},
+		{Name: "branch", Type: "string", Description: "Optional Git branch"},
+	}}, s.handleStartRace)
+	reg(api, apiRouteSpec{OperationID: "runs.get", Tag: "runs", Method: http.MethodGet, Path: "/api/v1/runs/{id}", Summary: "Get worker run status and verdict"}, s.handleGetRun)
+	reg(api, apiRouteSpec{OperationID: "runs.steps", Tag: "runs", Method: http.MethodGet, Path: "/api/v1/runs/{id}/steps", Summary: "Get live Step Rail and steering notes for a run"}, s.handleGetRunSteps)
+	reg(api, apiRouteSpec{OperationID: "runs.steer", Tag: "runs", Method: http.MethodPost, Path: "/api/v1/runs/{id}/steer", Summary: "Inject a mid-run steering note into an active run", Body: []apiParamSpec{
+		{Name: "message", Type: "string", Description: "Steering instruction for the active worker", Required: true},
+	}}, s.handleSteerRun)
+	reg(api, apiRouteSpec{OperationID: "runs.cancel", Tag: "runs", Method: http.MethodPost, Path: "/api/v1/runs/{id}/cancel", Summary: "Cancel an active worker run"}, s.handleCancelRun)
 
-	reg(api, http.MethodGet, "/api/v1/policy", "Get 5-role model routing policy", s.handleGetPolicy)
-	reg(api, http.MethodPut, "/api/v1/policy", "Save a global or per-project model role override", s.handleSavePolicy)
-	reg(api, http.MethodDelete, "/api/v1/policy", "Delete a model role override", s.handleDeletePolicy)
-	reg(api, http.MethodGet, "/api/v1/scoreboard", "Get personal model scoreboard and savings", s.handleGetScoreboard)
+	reg(api, apiRouteSpec{OperationID: "models.policy", Tag: "models", Method: http.MethodGet, Path: "/api/v1/policy", Summary: "Get 5-role model routing policy", Query: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Optional project ID to resolve overrides for"},
+	}}, s.handleGetPolicy)
+	reg(api, apiRouteSpec{OperationID: "models.policy-set", Tag: "models", Method: http.MethodPut, Path: "/api/v1/policy", Summary: "Save a global or per-project model role override", Body: []apiParamSpec{
+		{Name: "role", Type: "string", Description: "Work role (chat, code, fast, deep, review)", Required: true},
+		{Name: "primary_model", Type: "string", Description: "Primary model ID", Required: true},
+		{Name: "scope", Type: "string", Description: "Policy scope (global or project:<id>)"},
+		{Name: "project_id", Type: "string", Description: "Project slug shortcut for scope"},
+		{Name: "fallbacks", Type: "array", Description: "Ordered fallback model IDs"},
+		{Name: "enabled", Type: "boolean", Description: "Whether this role policy is enabled"},
+	}}, s.handleSavePolicy)
+	reg(api, apiRouteSpec{OperationID: "models.policy-delete", Tag: "models", Method: http.MethodDelete, Path: "/api/v1/policy", Summary: "Delete a model role override", Query: []apiParamSpec{
+		{Name: "scope", Type: "string", Description: "Policy scope (global or project:<id>)"},
+		{Name: "project_id", Type: "string", Description: "Project slug shortcut for scope"},
+		{Name: "role", Type: "string", Description: "Work role to reset", Required: true},
+	}}, s.handleDeletePolicy)
+	reg(api, apiRouteSpec{OperationID: "models.scoreboard", Tag: "models", Method: http.MethodGet, Path: "/api/v1/scoreboard", Summary: "Get personal model scoreboard and savings"}, s.handleGetScoreboard)
 
-	reg(api, http.MethodPost, "/api/v1/codemode/discover", "Discover available sandbox APIs and tools", s.handleDiscoverAPIs)
-	reg(api, http.MethodPost, "/api/v1/codemode/execute", "Execute a sandboxed script directly", s.handleExecuteCode)
+	reg(api, apiRouteSpec{OperationID: "sandbox.discover", Tag: "sandbox", Method: http.MethodPost, Path: "/api/v1/codemode/discover", Summary: "Discover available sandbox APIs and tools", Body: []apiParamSpec{
+		{Name: "query", Type: "string", Description: "Optional keyword filter"},
+	}}, s.handleDiscoverAPIs)
+	reg(api, apiRouteSpec{OperationID: "sandbox.execute", Tag: "sandbox", Method: http.MethodPost, Path: "/api/v1/codemode/execute", Summary: "Execute a sandboxed script directly", Body: []apiParamSpec{
+		{Name: "code", Type: "string", Description: "JavaScript code to run in the isolated sandbox", Required: true},
+	}}, s.handleExecuteCode)
 
-	reg(api, http.MethodGet, "/api/v1/artifacts", "List stored artifacts", s.handleListArtifacts)
-	reg(api, http.MethodPost, "/api/v1/artifacts", "Upload a local file as an artifact", s.handleUploadArtifact)
-	reg(api, http.MethodGet, "/api/v1/artifacts/{id}", "Inspect artifact metadata or verified bundle", s.handleGetArtifact)
-	reg(api, http.MethodGet, "/api/v1/artifacts/{id}/download", "Download raw artifact file content", s.handleDownloadArtifact)
+	reg(api, apiRouteSpec{OperationID: "artifacts.list", Tag: "artifacts", Method: http.MethodGet, Path: "/api/v1/artifacts", Summary: "List stored artifacts", Query: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Optional project ID filter"},
+		{Name: "limit", Type: "integer", Description: "Maximum artifacts to return"},
+	}}, s.handleListArtifacts)
+	reg(api, apiRouteSpec{OperationID: "artifacts.upload", Tag: "artifacts", Method: http.MethodPost, Path: "/api/v1/artifacts", Summary: "Upload a local file as an artifact"}, s.handleUploadArtifact)
+	reg(api, apiRouteSpec{OperationID: "artifacts.get", Tag: "artifacts", Method: http.MethodGet, Path: "/api/v1/artifacts/{id}", Summary: "Inspect artifact metadata or verified bundle"}, s.handleGetArtifact)
+	reg(api, apiRouteSpec{OperationID: "artifacts.download", Tag: "artifacts", Method: http.MethodGet, Path: "/api/v1/artifacts/{id}/download", Summary: "Download raw artifact file content"}, s.handleDownloadArtifact)
 
-	reg(api, http.MethodGet, "/api/v1/tanks", "List configured models, quota pools, and spend", s.handleListTanks)
-	reg(api, http.MethodPost, "/api/v1/tanks/select", "Select foreground chat model", s.handleSelectModel)
-	reg(api, http.MethodPost, "/api/v1/tanks/refresh", "Trigger on-demand refresh of all quota probes", s.handleRefreshTanks)
+	reg(api, apiRouteSpec{OperationID: "models.quotas", Tag: "models", Method: http.MethodGet, Path: "/api/v1/tanks", Summary: "List configured models, quota pools, and spend"}, s.handleListTanks)
+	reg(api, apiRouteSpec{OperationID: "models.select", Tag: "models", Method: http.MethodPost, Path: "/api/v1/tanks/select", Summary: "Select foreground chat model", Body: []apiParamSpec{
+		{Name: "model", Type: "string", Description: "Logical model ID", Required: true},
+	}}, s.handleSelectModel)
+	reg(api, apiRouteSpec{OperationID: "models.refresh", Tag: "models", Method: http.MethodPost, Path: "/api/v1/tanks/refresh", Summary: "Trigger on-demand refresh of all quota probes"}, s.handleRefreshTanks)
 
-	reg(api, http.MethodGet, "/api/v1/evaluations", "List recorded model evaluations", s.handleListEvaluations)
-	reg(api, http.MethodPost, "/api/v1/evaluations", "Record a model evaluation", s.handleCreateEvaluation)
+	reg(api, apiRouteSpec{OperationID: "models.evaluations", Tag: "models", Method: http.MethodGet, Path: "/api/v1/evaluations", Summary: "List recorded model evaluations"}, s.handleListEvaluations)
+	reg(api, apiRouteSpec{OperationID: "models.evaluate", Tag: "models", Method: http.MethodPost, Path: "/api/v1/evaluations", Summary: "Record a model evaluation"}, s.handleCreateEvaluation)
 
-	reg(api, http.MethodGet, "/api/v1/brain/claims", "List stored memory claims", s.handleListClaims)
-	reg(api, http.MethodPost, "/api/v1/brain/retain", "Store a new durable memory claim", s.handleRetainClaim)
-	reg(api, http.MethodPost, "/api/v1/brain/recall", "Hybrid lexical and semantic memory recall", s.handleRecallClaims)
-	reg(api, http.MethodPost, "/api/v1/brain/claims/{id}/status", "Update or supersede a memory claim", s.handleUpdateClaimStatus)
-	reg(api, http.MethodPost, "/api/v1/brain/reflect", "Refresh project memory context", s.handleReflectBrain)
-	reg(api, http.MethodPost, "/api/v1/brain/compact", "Compact older stream history into memory claims", s.handleBrainCompact)
+	reg(api, apiRouteSpec{OperationID: "brain.claims", Tag: "brain", Method: http.MethodGet, Path: "/api/v1/brain/claims", Summary: "List stored memory claims", Query: []apiParamSpec{
+		{Name: "scope", Type: "string", Description: "Optional scope filter (global or project:<id>)"},
+		{Name: "limit", Type: "integer", Description: "Maximum claims to return"},
+	}}, s.handleListClaims)
+	reg(api, apiRouteSpec{OperationID: "brain.retain", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/retain", Summary: "Store a new durable memory claim", Body: []apiParamSpec{
+		{Name: "statement", Type: "string", Description: "Claim statement to retain", Required: true},
+		{Name: "scope", Type: "string", Description: "Scope (global or project:<id>)"},
+		{Name: "layer", Type: "string", Description: "Memory layer (fact, decision, constraint, preference)"},
+		{Name: "confidence", Type: "number", Description: "Confidence score from 0 to 1"},
+	}}, s.handleRetainClaim)
+	reg(api, apiRouteSpec{OperationID: "brain.recall", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/recall", Summary: "Hybrid lexical and semantic memory recall", Body: []apiParamSpec{
+		{Name: "query", Type: "string", Description: "Search query", Required: true},
+		{Name: "scope", Type: "string", Description: "Optional scope filter"},
+		{Name: "limit", Type: "integer", Description: "Maximum results"},
+	}}, s.handleRecallClaims)
+	reg(api, apiRouteSpec{OperationID: "brain.claim-status", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/claims/{id}/status", Summary: "Update or supersede a memory claim", Body: []apiParamSpec{
+		{Name: "status", Type: "string", Description: "New claim status (active, superseded, archived)", Required: true},
+	}}, s.handleUpdateClaimStatus)
+	reg(api, apiRouteSpec{OperationID: "brain.reflect", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/reflect", Summary: "Refresh project memory context", Body: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Project slug"},
+		{Name: "scope", Type: "string", Description: "Optional scope"},
+	}}, s.handleReflectBrain)
+	reg(api, apiRouteSpec{OperationID: "brain.compact", Tag: "brain", Method: http.MethodPost, Path: "/api/v1/brain/compact", Summary: "Compact older stream history into memory claims", Body: []apiParamSpec{
+		{Name: "project_id", Type: "string", Description: "Project slug"},
+		{Name: "session_id", Type: "string", Description: "Session ID"},
+	}}, s.handleBrainCompact)
 
-	reg(api, http.MethodPost, "/api/v1/momentum/decay-check", "Evaluate project inactivity decay rules", s.handleDecayCheck)
-	reg(api, http.MethodPost, "/api/v1/superpowers/wake-check", "Evaluate wake conditions on parked projects", s.handleWakeCheck)
-	reg(api, http.MethodGet, "/api/v1/superpowers/harvest", "Get opt-in spare-quota harvest policy", s.handleGetHarvestPolicy)
-	reg(api, http.MethodPut, "/api/v1/superpowers/harvest", "Update opt-in spare-quota harvest policy", s.handleSaveHarvestPolicy)
-	reg(api, http.MethodPost, "/api/v1/superpowers/harvest/run", "Run spare-quota maintenance tasks", s.handleRunHarvest)
+	reg(api, apiRouteSpec{OperationID: "wake.decay", Tag: "wake", Method: http.MethodPost, Path: "/api/v1/momentum/decay-check", Summary: "Evaluate project inactivity decay rules"}, s.handleDecayCheck)
+	reg(api, apiRouteSpec{OperationID: "wake.check", Tag: "wake", Method: http.MethodPost, Path: "/api/v1/superpowers/wake-check", Summary: "Evaluate wake conditions on parked projects"}, s.handleWakeCheck)
+	reg(api, apiRouteSpec{OperationID: "harvest.get", Tag: "harvest", Method: http.MethodGet, Path: "/api/v1/superpowers/harvest", Summary: "Get opt-in spare-quota harvest policy"}, s.handleGetHarvestPolicy)
+	reg(api, apiRouteSpec{OperationID: "harvest.set", Tag: "harvest", Method: http.MethodPut, Path: "/api/v1/superpowers/harvest", Summary: "Update opt-in spare-quota harvest policy", Body: []apiParamSpec{
+		{Name: "enabled", Type: "boolean", Description: "Enable or disable spare-quota harvesting"},
+		{Name: "min_remaining_pct", Type: "number", Description: "Minimum remaining quota percentage"},
+		{Name: "window_before_reset_min", Type: "integer", Description: "Minutes before reset window"},
+		{Name: "max_used_ceiling_pct", Type: "number", Description: "Maximum used ceiling percentage"},
+		{Name: "max_runs_per_pass", Type: "integer", Description: "Max maintenance tasks per pass"},
+	}}, s.handleSaveHarvestPolicy)
+	reg(api, apiRouteSpec{OperationID: "harvest.run", Tag: "harvest", Method: http.MethodPost, Path: "/api/v1/superpowers/harvest/run", Summary: "Run spare-quota maintenance tasks", Query: []apiParamSpec{
+		{Name: "force", Type: "boolean", Description: "Force run even outside reset window"},
+	}}, s.handleRunHarvest)
 
-	reg(api, http.MethodPost, "/api/v1/acp", "JSON-RPC Agent Client Protocol over HTTP", s.handleACPHTTP)
-	reg(api, http.MethodGet, "/api/v1/acp/ws", "JSON-RPC Agent Client Protocol over WebSocket", s.handleACPWS)
+	reg(api, apiRouteSpec{OperationID: "acp.call", Tag: "acp", Method: http.MethodPost, Path: "/api/v1/acp", Summary: "JSON-RPC Agent Client Protocol over HTTP"}, s.handleACPHTTP)
+	reg(api, apiRouteSpec{OperationID: "acp.ws", Tag: "acp", Method: http.MethodGet, Path: "/api/v1/acp/ws", Summary: "JSON-RPC Agent Client Protocol over WebSocket"}, s.handleACPWS)
 
 	s.endpoints = catalog
+	s.routeSpecs = specs
 	mux.Handle("/api/v1/", s.Auth.Middleware(api))
 
 	// Embedded PWA SPA fallback.

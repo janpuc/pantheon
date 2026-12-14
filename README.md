@@ -71,12 +71,12 @@ flowchart TB
 ## Capabilities
 
 - **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
-- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `pantheon api POST inbox/<task-id>/ship` or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
+- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `pantheon api inbox ship <id> --draft` or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
 - **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
 - **Watch & Wake Conditions:** Park any project with a wake condition (`after:24h`, `inbox_clear`, or a URL check). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
 - **Opt-In Spare-Quota Harvesting:** Disabled by default. When enabled, Pantheon checks expiring quota windows near reset (never touching pinned `chat` headroom) to run low-priority memory compaction and maintenance tasks.
 - **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab from Inbox or Step Rail.
-- **Race Two Models:** Trigger `pantheon api runs/race -f project_id=<id> -f brief="<brief>"` or open Compare in the PWA to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
+- **Race Two Models:** Trigger `pantheon api runs race --project-id <id> --brief "<brief>"` or open Compare in the PWA to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
 
 ## Install the CLI and TUI
 
@@ -162,7 +162,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.6.0 \
+  --version 1.7.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -191,28 +191,29 @@ kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login claude
 kubectl -n ai exec -it deploy/pantheon-sub-runner -- pantheon-login codex
 ```
 
-Check live login state and resilient fault-isolated quota probes from the PWA, `pantheon api auth/subscriptions`, or `pantheon doctor`.
+Check live login state and resilient fault-isolated quota probes from the PWA, `pantheon api auth subscriptions`, or `pantheon doctor`.
 
 ## CLI Command Reference
 
 ```bash
 pantheon                          # Open interactive TUI
 pantheon in <project> [-p "..."]  # Open a project in TUI (or run one prompt)
-pantheon spark [--build] "<idea>" # Capture a spark from the terminal
-pantheon push [--project p] <f>   # Upload a local file as an artifact
-pantheon pull <id> [dest]         # Download an artifact to local disk
-pantheon api [METHOD] <path>      # Call any Pantheon API endpoint (--list to browse)
+pantheon spark [--build] "<idea>" # Capture a spark
+pantheon push [--project p] <f>   # Upload a local file
+pantheon pull <id> [dest]         # Download an artifact
+pantheon api [resource action]    # Call any API operation dynamically from OpenAPI 3.1
 pantheon init                     # Interactive XDG config.toml setup
 pantheon config <show|set|reset-keybindings|profile|completion>
-pantheon doctor                   # Verify local config, server, auth, quotas, and push
+pantheon doctor                   # Verify server, auth, quotas, and push
 ```
 
-Every server endpoint is accessible through `pantheon api` (see [docs/api.md](docs/api.md)):
+Every server operation is dynamically driven by `/api/v1/openapi.json` (browse interactively at `/api/docs` or read [docs/api.md](docs/api.md)):
 
 ```bash
-pantheon api --list
-pantheon api status
-pantheon api runs -f project_id=demo -f brief="Add health endpoint"
+pantheon api
+pantheon api runs steer <id> --message "Keep it minimal"
+pantheon api inbox ship <id> --draft
+pantheon api harvest set --enabled true
 ```
 
 ## End-to-End Smoke Test

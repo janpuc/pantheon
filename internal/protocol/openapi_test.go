@@ -1,0 +1,107 @@
+package protocol
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/janpuc/pantheon/internal/auth"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/router"
+)
+
+func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
+	ctx := context.Background()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	b := brain.NewEngine(store, "", "")
+	authN, _ := auth.New(ctx, auth.Config{Mode: "none"})
+	srv := &Server{
+		Brain:    b,
+		Router:   router.New(store, "sub/agy/gemini-4-neon"),
+		CodeMode: codemode.NewEngine(b, nil, nil),
+		Auth:     authN,
+		Version:  "v1.7.0-test",
+	}
+	h := srv.Handler()
+
+	// 1. GET /api/v1/openapi.json returns valid OpenAPI 3.1.0 with operations and typed schemas.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/openapi.json status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var doc struct {
+		OpenAPI string `json:"openapi"`
+		Info    struct {
+			Title   string `json:"title"`
+			Version string `json:"version"`
+		} `json:"info"`
+		Paths map[string]map[string]struct {
+			OperationID string   `json:"operationId"`
+			Summary     string   `json:"summary"`
+			Tags        []string `json:"tags"`
+			Parameters  []struct {
+				Name     string `json:"name"`
+				In       string `json:"in"`
+				Required bool   `json:"required"`
+			} `json:"parameters"`
+			RequestBody *struct {
+				Content map[string]struct {
+					Schema struct {
+						Properties map[string]struct {
+							Type string `json:"type"`
+						} `json:"properties"`
+					} `json:"schema"`
+				} `json:"content"`
+			} `json:"requestBody"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode openapi: %v", err)
+	}
+	if doc.OpenAPI != "3.1.0" || doc.Info.Version != "v1.7.0-test" {
+		t.Fatalf("unexpected OpenAPI header: %+v", doc.Info)
+	}
+
+	// Verify key operations, path params, and typed body schemas.
+	steerOp := doc.Paths["/api/v1/runs/{id}/steer"]["post"]
+	if steerOp.OperationID != "runs.steer" || len(steerOp.Parameters) != 1 || steerOp.Parameters[0].Name != "id" {
+		t.Fatalf("unexpected runs.steer operation: %+v", steerOp)
+	}
+	if steerOp.RequestBody == nil || steerOp.RequestBody.Content["application/json"].Schema.Properties["message"].Type != "string" {
+		t.Fatalf("expected string message property on runs.steer")
+	}
+
+	shipOp := doc.Paths["/api/v1/inbox/{id}/ship"]["post"]
+	if shipOp.OperationID != "inbox.ship" || shipOp.RequestBody == nil || shipOp.RequestBody.Content["application/json"].Schema.Properties["draft"].Type != "boolean" {
+		t.Fatalf("expected boolean draft property on inbox.ship: %+v", shipOp)
+	}
+
+	harvestOp := doc.Paths["/api/v1/superpowers/harvest"]["put"]
+	if harvestOp.OperationID != "harvest.set" || harvestOp.RequestBody == nil || harvestOp.RequestBody.Content["application/json"].Schema.Properties["enabled"].Type != "boolean" {
+		t.Fatalf("expected boolean enabled property on harvest.set: %+v", harvestOp)
+	}
+
+	// 2. GET /api/docs serves zero-CDN Obsidian/Cyan HTML docs referencing /api/v1/openapi.json.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/docs", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET /api/docs status=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "/api/v1/openapi.json") || !strings.Contains(body, "#0a0b0e") || !strings.Contains(body, "#22d3ee") {
+		t.Fatalf("expected Pantheon Obsidian/Cyan docs HTML")
+	}
+	if strings.Contains(body, "cdn.") || strings.Contains(body, "unpkg.com") || strings.Contains(body, "jsdelivr") {
+		t.Fatalf("docs HTML must not rely on external CDNs")
+	}
+}
