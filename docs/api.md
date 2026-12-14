@@ -47,7 +47,7 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 | `sparks` | `create` | Capture a spark and optionally dispatch a build |
 | `models` | `policy`, `policy-set`, `policy-delete`, `scoreboard`, `quotas`, `select`, `refresh`, `compare`, `vote`, `evaluations`, `evaluate` | Configure 5-role routing, inspect quotas and scoreboard, and compare models |
 | `brain` | `claims`, `retain`, `recall`, `claim-status`, `reflect`, `compact` | Hybrid memory recall, claim curation, reflection, and compaction |
-| `stream` | `events`, `chat`, `undo`, `agui` | Foreground stream turns, undo, and live SSE events |
+| `stream` | `events`, `chat`, `undo`, `suggest`, `agui` | Foreground stream turns, undo, ghost-text suggest, and live SSE events |
 | `artifacts` | `list`, `upload`, `get`, `download` | Upload, inspect, and download files and verified bundles |
 | `wake` | `check`, `decay` | Evaluate Watch & Wake conditions and inactivity decay |
 | `harvest` | `get`, `set`, `run` | Inspect, configure, and run opt-in spare-quota maintenance |

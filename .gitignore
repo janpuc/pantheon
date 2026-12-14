@@ -6,8 +6,11 @@
 !web/dist/
 *.tgz
 
-# Node dependencies
+# Node dependencies and site build output
 web/node_modules/
+site/node_modules/
+site/dist/
+site/.wrangler/
 
 # Local SQLite and runtime data
 *.db

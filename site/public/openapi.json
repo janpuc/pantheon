@@ -1,0 +1,2526 @@
+{
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Self-hosted Kubernetes AI operating system HTTP API.",
+    "title": "Pantheon API",
+    "version": "v1.9.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/acp": {
+      "post": {
+        "operationId": "acp.call",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "JSON-RPC Agent Client Protocol over HTTP",
+        "tags": [
+          "acp"
+        ]
+      }
+    },
+    "/api/v1/acp/ws": {
+      "get": {
+        "operationId": "acp.ws",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "JSON-RPC Agent Client Protocol over WebSocket",
+        "tags": [
+          "acp"
+        ]
+      }
+    },
+    "/api/v1/agui/stream": {
+      "get": {
+        "operationId": "stream.agui",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Subscribe to live server-sent events",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/artifacts": {
+      "get": {
+        "operationId": "artifacts.list",
+        "parameters": [
+          {
+            "description": "Optional project ID filter",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum artifacts to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List stored artifacts",
+        "tags": [
+          "artifacts"
+        ]
+      },
+      "post": {
+        "operationId": "artifacts.upload",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Upload a local file as an artifact",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{id}": {
+      "get": {
+        "operationId": "artifacts.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Inspect artifact metadata or verified bundle",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{id}/download": {
+      "get": {
+        "operationId": "artifacts.download",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Download raw artifact file content",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "auth.logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Clear current browser session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "operationId": "auth.me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Current authentication state and mode",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/subscriptions": {
+      "get": {
+        "operationId": "auth.subscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Subscription CLI runner reachability and login status",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/brain/claims": {
+      "get": {
+        "operationId": "brain.claims",
+        "parameters": [
+          {
+            "description": "Optional scope filter (global or project:\u003cid\u003e)",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum claims to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List stored memory claims",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/claims/{id}/status": {
+      "post": {
+        "operationId": "brain.claim-status",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "status": {
+                    "description": "New claim status (active, superseded, archived)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Update or supersede a memory claim",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/compact": {
+      "post": {
+        "operationId": "brain.compact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "project_id": {
+                    "description": "Project slug",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "Session ID",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Compact older stream history into memory claims",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/recall": {
+      "post": {
+        "operationId": "brain.recall",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "limit": {
+                    "description": "Maximum results",
+                    "type": "integer"
+                  },
+                  "query": {
+                    "description": "Search query",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "Optional scope filter",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Hybrid lexical and semantic memory recall",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/reflect": {
+      "post": {
+        "operationId": "brain.reflect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "project_id": {
+                    "description": "Project slug",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "Optional scope",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Refresh project memory context",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/brain/retain": {
+      "post": {
+        "operationId": "brain.retain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confidence": {
+                    "description": "Confidence score from 0 to 1",
+                    "type": "number"
+                  },
+                  "layer": {
+                    "description": "Memory layer (fact, decision, constraint, preference)",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "Scope (global or project:\u003cid\u003e)",
+                    "type": "string"
+                  },
+                  "statement": {
+                    "description": "Claim statement to retain",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "statement"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Store a new durable memory claim",
+        "tags": [
+          "brain"
+        ]
+      }
+    },
+    "/api/v1/codemode/discover": {
+      "post": {
+        "operationId": "sandbox.discover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "query": {
+                    "description": "Optional keyword filter",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Discover available sandbox APIs and tools",
+        "tags": [
+          "sandbox"
+        ]
+      }
+    },
+    "/api/v1/codemode/execute": {
+      "post": {
+        "operationId": "sandbox.execute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "code": {
+                    "description": "JavaScript code to run in the isolated sandbox",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Execute a sandboxed script directly",
+        "tags": [
+          "sandbox"
+        ]
+      }
+    },
+    "/api/v1/compare/vote": {
+      "post": {
+        "operationId": "models.vote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "model": {
+                    "description": "Winning model ID",
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "Work role (chat, code, fast, deep, review)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Record a winner vote for an A/B model comparison",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/endpoints": {
+      "get": {
+        "operationId": "system.endpoints",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List all registered HTTP API endpoints",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/evaluations": {
+      "get": {
+        "operationId": "models.evaluations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List recorded model evaluations",
+        "tags": [
+          "models"
+        ]
+      },
+      "post": {
+        "operationId": "models.evaluate",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Record a model evaluation",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/inbox": {
+      "get": {
+        "operationId": "inbox.list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List open Inbox decision cards",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/inbox/{id}/audit": {
+      "post": {
+        "operationId": "inbox.audit",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Run opt-in cross-family blocker audit on a card",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/inbox/{id}/decide": {
+      "post": {
+        "operationId": "inbox.decide",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "base_branch": {
+                    "description": "Target base branch",
+                    "type": "string"
+                  },
+                  "branch_name": {
+                    "description": "Head branch name",
+                    "type": "string"
+                  },
+                  "choice": {
+                    "description": "Decision choice (approve, iterate, park, retry)",
+                    "type": "string"
+                  },
+                  "draft": {
+                    "description": "Open pull request as draft",
+                    "type": "boolean"
+                  },
+                  "notes": {
+                    "description": "Optional feedback or iteration instructions",
+                    "type": "string"
+                  },
+                  "repo_url": {
+                    "description": "Optional repository URL override",
+                    "type": "string"
+                  },
+                  "ship_pr": {
+                    "description": "Also open a GitHub pull request on approval",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "choice"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Resolve an Inbox card (approve, iterate, or park)",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/inbox/{id}/ship": {
+      "post": {
+        "operationId": "inbox.ship",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "base_branch": {
+                    "description": "Base branch (default main)",
+                    "type": "string"
+                  },
+                  "branch_name": {
+                    "description": "Head branch name",
+                    "type": "string"
+                  },
+                  "draft": {
+                    "description": "Open pull request as draft",
+                    "type": "boolean"
+                  },
+                  "repo_url": {
+                    "description": "Override GitHub repository URL",
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "Pull request title",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Scan for secrets and open a GitHub pull request",
+        "tags": [
+          "inbox"
+        ]
+      }
+    },
+    "/api/v1/momentum/decay-check": {
+      "post": {
+        "operationId": "wake.decay",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Evaluate project inactivity decay rules",
+        "tags": [
+          "wake"
+        ]
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "system.openapi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "OpenAPI 3.1.0 JSON specification",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/policy": {
+      "delete": {
+        "operationId": "models.policy-delete",
+        "parameters": [
+          {
+            "description": "Policy scope (global or project:\u003cid\u003e)",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project slug shortcut for scope",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Work role to reset",
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Delete a model role override",
+        "tags": [
+          "models"
+        ]
+      },
+      "get": {
+        "operationId": "models.policy",
+        "parameters": [
+          {
+            "description": "Optional project ID to resolve overrides for",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get 5-role model routing policy",
+        "tags": [
+          "models"
+        ]
+      },
+      "put": {
+        "operationId": "models.policy-set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "description": "Whether this role policy is enabled",
+                    "type": "boolean"
+                  },
+                  "fallbacks": {
+                    "description": "Ordered fallback model IDs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "primary_model": {
+                    "description": "Primary model ID",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Project slug shortcut for scope",
+                    "type": "string"
+                  },
+                  "role": {
+                    "description": "Work role (chat, code, fast, deep, review)",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "Policy scope (global or project:\u003cid\u003e)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "role",
+                  "primary_model"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Save a global or per-project model role override",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/projects": {
+      "get": {
+        "operationId": "projects.list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List all projects",
+        "tags": [
+          "projects"
+        ]
+      },
+      "post": {
+        "operationId": "projects.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "default_branch": {
+                    "description": "Default Git branch",
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "Unique project slug",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name",
+                    "type": "string"
+                  },
+                  "repo_url": {
+                    "description": "Primary Git repository URL",
+                    "type": "string"
+                  },
+                  "stage": {
+                    "description": "Lifecycle stage (spark, shaping, building, shipping, maintaining, parked)",
+                    "type": "string"
+                  },
+                  "wake_condition": {
+                    "description": "Optional wake condition when parked",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Create or update a project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}": {
+      "delete": {
+        "operationId": "projects.delete",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Delete a project and its tasks, runs, and claims",
+        "tags": [
+          "projects"
+        ]
+      },
+      "get": {
+        "operationId": "projects.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get project details, runs, tasks, and context",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/compile": {
+      "post": {
+        "operationId": "projects.compile",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Compile project memory context",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/repos": {
+      "put": {
+        "operationId": "projects.repos",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "repos": {
+                    "description": "Array of repository objects ({name, url, default_branch, role})",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "repos"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Update linked Git repositories for a project",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/split": {
+      "post": {
+        "operationId": "projects.split",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "claim_ids": {
+                    "description": "Memory claim IDs to move",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "new_name": {
+                    "description": "Display name for new project",
+                    "type": "string"
+                  },
+                  "new_project_id": {
+                    "description": "New project slug",
+                    "type": "string"
+                  },
+                  "repo_urls": {
+                    "description": "Repo URLs to move to the new project",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "task_ids": {
+                    "description": "Task IDs to move",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "new_project_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Split a project into two projects transactionally",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/stage": {
+      "post": {
+        "operationId": "projects.stage",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "stage": {
+                    "description": "Target lifecycle stage",
+                    "type": "string"
+                  },
+                  "wake_condition": {
+                    "description": "Optional wake trigger (after:24h, inbox_clear, url:...)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "stage"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Transition project lifecycle stage or wake condition",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/push/subscribe": {
+      "delete": {
+        "operationId": "push.unsubscribe",
+        "parameters": [
+          {
+            "description": "Push endpoint URL to remove",
+            "in": "query",
+            "name": "endpoint",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Remove a browser Web Push subscription",
+        "tags": [
+          "push"
+        ]
+      },
+      "post": {
+        "operationId": "push.subscribe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "endpoint": {
+                    "description": "Push endpoint URL",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "endpoint"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Register a browser Web Push subscription",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/api/v1/push/test": {
+      "post": {
+        "operationId": "push.test",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Send a test push notification to registered devices",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/api/v1/push/vapid-public-key": {
+      "get": {
+        "operationId": "push.key",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get Web Push public key and subscription count",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/api/v1/runs": {
+      "get": {
+        "operationId": "runs.list",
+        "parameters": [
+          {
+            "description": "Optional project ID filter",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum runs to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List worker runs",
+        "tags": [
+          "runs"
+        ]
+      },
+      "post": {
+        "operationId": "runs.start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "branch": {
+                    "description": "Optional Git branch name",
+                    "type": "string"
+                  },
+                  "brief": {
+                    "description": "Build brief and acceptance criteria",
+                    "type": "string"
+                  },
+                  "model": {
+                    "description": "Optional explicit model override",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Target project slug",
+                    "type": "string"
+                  },
+                  "repo_url": {
+                    "description": "Optional Git repository URL to clone",
+                    "type": "string"
+                  },
+                  "request_audit": {
+                    "description": "Run opt-in cross-family blocker audit after checks",
+                    "type": "boolean"
+                  },
+                  "role": {
+                    "description": "Work role (code or deep)",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "brief"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Start a durable worker run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/race": {
+      "post": {
+        "operationId": "runs.race",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "branch": {
+                    "description": "Optional Git branch",
+                    "type": "string"
+                  },
+                  "brief": {
+                    "description": "Build brief",
+                    "type": "string"
+                  },
+                  "model_a": {
+                    "description": "First model ID",
+                    "type": "string"
+                  },
+                  "model_b": {
+                    "description": "Second model ID",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Target project slug",
+                    "type": "string"
+                  },
+                  "repo_url": {
+                    "description": "Optional Git repository URL",
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "Optional race title",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "brief"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Race two models in parallel worker runs",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{id}": {
+      "get": {
+        "operationId": "runs.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get worker run status and verdict",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{id}/cancel": {
+      "post": {
+        "operationId": "runs.cancel",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Cancel an active worker run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{id}/steer": {
+      "post": {
+        "operationId": "runs.steer",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "message": {
+                    "description": "Steering instruction for the active worker",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Inject a mid-run steering note into an active run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{id}/steps": {
+      "get": {
+        "operationId": "runs.steps",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get live Step Rail and steering notes for a run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/scoreboard": {
+      "get": {
+        "operationId": "models.scoreboard",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get personal model scoreboard and savings",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/sparks": {
+      "post": {
+        "operationId": "sparks.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "auto_build": {
+                    "description": "Immediately dispatch a worker build run",
+                    "type": "boolean"
+                  },
+                  "idea": {
+                    "description": "Idea description and constraints",
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "Optional short project title",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "idea"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Capture a spark and optionally start a build",
+        "tags": [
+          "sparks"
+        ]
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "operationId": "status.get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Control plane status, voice, quotas, runs, and counts",
+        "tags": [
+          "status"
+        ]
+      }
+    },
+    "/api/v1/stream/chat": {
+      "post": {
+        "operationId": "stream.chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "fork": {
+                    "description": "Run as quick question without saving to thread",
+                    "type": "boolean"
+                  },
+                  "message": {
+                    "description": "Prompt text",
+                    "type": "string"
+                  },
+                  "model": {
+                    "description": "Optional explicit model override",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Optional project context",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Send a Stream prompt or quick question",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/stream/compare": {
+      "post": {
+        "operationId": "models.compare",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "message": {
+                    "description": "Prompt to compare",
+                    "type": "string"
+                  },
+                  "model_a": {
+                    "description": "First model ID",
+                    "type": "string"
+                  },
+                  "model_b": {
+                    "description": "Second model ID",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Optional project context",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message",
+                  "model_a",
+                  "model_b"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Compare two models side by side",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/stream/events": {
+      "get": {
+        "operationId": "stream.events",
+        "parameters": [
+          {
+            "description": "Session ID (default 'default')",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional project ID filter",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum events to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List recent Stream events",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/stream/suggest": {
+      "post": {
+        "operationId": "stream.suggest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "prefix": {
+                    "description": "Current composer text before the cursor",
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "description": "Optional mounted project ID for hot context",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prefix"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Suggest inline ghost-text completion for the Stream composer",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/stream/undo": {
+      "post": {
+        "operationId": "stream.undo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "project_id": {
+                    "description": "Optional project ID",
+                    "type": "string"
+                  },
+                  "session_id": {
+                    "description": "Session ID",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Undo the last Stream turn",
+        "tags": [
+          "stream"
+        ]
+      }
+    },
+    "/api/v1/superpowers/harvest": {
+      "get": {
+        "operationId": "harvest.get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get opt-in spare-quota harvest policy",
+        "tags": [
+          "harvest"
+        ]
+      },
+      "put": {
+        "operationId": "harvest.set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "description": "Enable or disable spare-quota harvesting",
+                    "type": "boolean"
+                  },
+                  "max_runs_per_pass": {
+                    "description": "Max maintenance tasks per pass",
+                    "type": "integer"
+                  },
+                  "max_used_ceiling_pct": {
+                    "description": "Maximum used ceiling percentage",
+                    "type": "number"
+                  },
+                  "min_remaining_pct": {
+                    "description": "Minimum remaining quota percentage",
+                    "type": "number"
+                  },
+                  "window_before_reset_min": {
+                    "description": "Minutes before reset window",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Update opt-in spare-quota harvest policy",
+        "tags": [
+          "harvest"
+        ]
+      }
+    },
+    "/api/v1/superpowers/harvest/run": {
+      "post": {
+        "operationId": "harvest.run",
+        "parameters": [
+          {
+            "description": "Force run even outside reset window",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Run spare-quota maintenance tasks",
+        "tags": [
+          "harvest"
+        ]
+      }
+    },
+    "/api/v1/superpowers/wake-check": {
+      "post": {
+        "operationId": "wake.check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Evaluate wake conditions on parked projects",
+        "tags": [
+          "wake"
+        ]
+      }
+    },
+    "/api/v1/tanks": {
+      "get": {
+        "operationId": "models.quotas",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List configured models, quota pools, and spend",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/tanks/refresh": {
+      "post": {
+        "operationId": "models.refresh",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Trigger on-demand refresh of all quota probes",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/v1/tanks/select": {
+      "post": {
+        "operationId": "models.select",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "model": {
+                    "description": "Logical model ID",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Select foreground chat model",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "system.health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Server health and version check",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "system.ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Server readiness check",
+        "tags": [
+          "system"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "name": "acp"
+    },
+    {
+      "name": "artifacts"
+    },
+    {
+      "name": "auth"
+    },
+    {
+      "name": "brain"
+    },
+    {
+      "name": "harvest"
+    },
+    {
+      "name": "inbox"
+    },
+    {
+      "name": "models"
+    },
+    {
+      "name": "projects"
+    },
+    {
+      "name": "push"
+    },
+    {
+      "name": "runs"
+    },
+    {
+      "name": "sandbox"
+    },
+    {
+      "name": "sparks"
+    },
+    {
+      "name": "status"
+    },
+    {
+      "name": "stream"
+    },
+    {
+      "name": "system"
+    },
+    {
+      "name": "wake"
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+name: Site (pantheon.is)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "site/**"
+      - "docs/**"
+      - "scripts/install.sh"
+      - "scripts/sync-site-assets.sh"
+      - "internal/protocol/server.go"
+      - "internal/protocol/openapi.go"
+      - "cmd/pantheond/main.go"
+      - "charts/pantheon/Chart.yaml"
+      - ".github/workflows/site.yaml"
+  pull_request:
+    paths:
+      - "site/**"
+      - "docs/**"
+      - "scripts/install.sh"
+      - "scripts/sync-site-assets.sh"
+      - "internal/protocol/server.go"
+      - "internal/protocol/openapi.go"
+      - "cmd/pantheond/main.go"
+      - ".github/workflows/site.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pantheon-site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Sync OpenAPI 3.1 spec, installer, and brand assets
+        run: ./scripts/sync-site-assets.sh
+
+      - name: Build and validate site
+        working-directory: site
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          test -s dist/index.html
+          test -s dist/docs/index.html
+          test -s dist/api/index.html
+          test -s dist/openapi.json
+          test -s dist/install.sh
+          test -s dist/_headers
+
+      - name: Deploy to Cloudflare Workers (pantheon.is)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not configured. Skipping Cloudflare Workers deploy."
+            exit 0
+          fi
+          npx --yes wrangler@4 deploy

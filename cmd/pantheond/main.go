@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -56,6 +57,20 @@ func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (s
 }
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "--dump-openapi" || arg == "-dump-openapi" {
+			srv := &protocol.Server{Version: version}
+			_ = srv.Handler()
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(srv.BuildOpenAPISpec()); err != nil {
+				fmt.Fprintf(os.Stderr, "dump openapi: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
