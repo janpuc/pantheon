@@ -205,6 +205,7 @@ func Run(baseURL, token, initialProject string) error {
 
 	m := NewModel(NewClient(baseURL, token), initialProject)
 	m.statusReporter = reporter
+	reporter.SetTitle(initialProject)
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
 
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
@@ -939,7 +940,45 @@ func (m *Model) syncProgramStatus() {
 	if m.statusReporter == nil {
 		return
 	}
-	m.statusReporter.Report(m.computeProgramStatus())
+	m.statusReporter.SetTitle(m.project)
+	st := m.computeProgramStatus()
+	m.statusReporter.Report(st)
+
+	// Emit OSC 9;4 progress bar when worker builds or streams are active, clear when idle/done.
+	if m.status != nil && m.status.ActiveRuns > 0 {
+		pct := 25
+		for i := range m.status.RecentRuns {
+			r := &m.status.RecentRuns[i]
+			if r.Status == "running" || r.Status == "queued" {
+				if step, ok := m.status.ActiveRunSteps[r.ID]; ok {
+					switch step.Phase {
+					case "sandbox":
+						pct = 15
+					case "plan":
+						pct = 30
+					case "steering":
+						pct = 40
+					case "code":
+						pct = 55
+					case "verify":
+						pct = 80
+					case "audit":
+						pct = 90
+					case "finalize":
+						pct = 95
+					}
+				}
+				break
+			}
+		}
+		m.statusReporter.SetProgress(ProgressNormal, pct)
+	} else if m.streaming || m.uploadingFiles > 0 {
+		m.statusReporter.SetProgress(ProgressIndeterminate, 0)
+	} else if st.State == ProgramStateError {
+		m.statusReporter.SetProgress(ProgressError, 100)
+	} else {
+		m.statusReporter.SetProgress(ProgressClear, 0)
+	}
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
@@ -961,6 +1000,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			return m, m.cmdFetchProjects()
 		case "/out":
 			m.project = ""
+			m.syncProgramStatus()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Returned to global stream."})
 			m.refreshViewportContent()
 			return m, m.cmdFetchEvents()
@@ -971,6 +1011,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.project = rest
+			m.syncProgramStatus()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
 			m.refreshViewportContent()
 			return m, m.cmdFetchEvents()

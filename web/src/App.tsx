@@ -150,7 +150,7 @@ export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem("pantheon_theme");
     if (saved) return saved === "dark";
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    return true;
   });
 
   const [view, setView] = useState<View>("inbox");
@@ -879,20 +879,20 @@ export default function App() {
 
   if (auth && !auth.authenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-stone-50 dark:bg-[#0d0f12]">
-        <div className="w-full max-w-sm rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#13161b] p-7 shadow-sm">
+      <div className="min-h-screen flex items-center justify-center p-6 bg-[#f7f7f5] dark:bg-[#0a0b0e]">
+        <div className="w-full max-w-sm border border-[var(--cr-border)] bg-white dark:bg-[#111319] p-7">
           <div className="flex items-center gap-3 mb-6">
-            <img src="/icon.svg" alt="Pantheon" className="w-9 h-9 rounded-lg" />
+            <img src="/icon.svg" alt="Pantheon" className="w-9 h-9" />
             <div>
               <h1 className="text-base font-semibold tracking-tight">Pantheon</h1>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">Kubernetes AI operating system</p>
+              <p className="text-xs text-[var(--cr-muted)]">Sign in to continue</p>
             </div>
           </div>
 
           {auth.mode === "oidc" && (
             <a
               href={auth.login_url}
-              className="w-full mb-4 flex items-center justify-center gap-2 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-sm font-medium py-2.5 px-4 hover:opacity-90 transition"
+              className="w-full mb-4 flex items-center justify-center gap-2 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition"
             >
               <ShieldCheck className="w-4 h-4" />
               Continue with SSO
@@ -908,7 +908,7 @@ export default function App() {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Paste token"
-              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-cyan-500/35"
             />
             {authError && <p className="text-xs text-red-500">{authError}</p>}
             <button
@@ -930,25 +930,26 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-stone-50 dark:bg-[#0d0f12] text-zinc-900 dark:text-zinc-100">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[#111319] dark:text-[#f4f4f6]">
       {/* Desktop Left Rail */}
-      <aside className="hidden md:flex md:w-58 md:flex-col border-r border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318] p-3.5 justify-between">
+      <aside className="hidden md:flex md:w-58 md:flex-col border-r border-[var(--cr-border)] bg-white dark:bg-[#111319] p-3.5 justify-between">
         <div>
-          <div className="flex items-center justify-between px-2 py-1.5 mb-3">
+          <div className="flex items-center justify-between px-2 py-1.5 mb-3 border-b border-[var(--cr-border)] pb-3">
             <div className="flex items-center gap-2.5">
-              <img src="/icon.svg" alt="Pantheon" className="w-6 h-6 rounded-md" />
+              <img src="/icon.svg" alt="Pantheon" className="w-6 h-6" />
               <span className="text-sm font-semibold tracking-tight">Pantheon</span>
             </div>
-            <span
-              title={sseConnected ? "AG-UI SSE live" : "Reconnecting"}
-              className={`w-2 h-2 rounded-full ${sseConnected ? "bg-emerald-500" : "bg-amber-400"}`}
-            />
+            {!sseConnected && (
+              <span className="text-[10px] font-mono text-[#d97706] dark:text-[#f59e0b]">
+                Reconnecting
+              </span>
+            )}
           </div>
 
           <div className="flex gap-1.5 mb-4">
             <button
               onClick={() => setSparkModalOpen(true)}
-              className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-xs font-medium py-2 px-3 hover:opacity-90 transition cursor-pointer"
+              className="flex-1 flex items-center justify-center gap-1.5 bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] cr-chamfer text-xs font-semibold py-2 px-3 hover:opacity-90 transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               Spark
@@ -959,21 +960,21 @@ export default function App() {
                 setTimeout(() => cmdInputRef.current?.focus(), 20);
               }}
               title="Command Palette (Cmd/Ctrl+K)"
-              className="px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+              className="px-2.5 border border-[var(--cr-border)] text-[var(--cr-muted)] hover:text-[var(--cr-text)] hover:bg-[var(--cr-elevated)] transition cursor-pointer"
             >
               <Command className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <nav className="space-y-1">
+          <nav className="space-y-0.5">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 onClick={() => setView(item.id)}
-                className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition cursor-pointer ${
+                className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition cursor-pointer ${
                   view === item.id
-                    ? "bg-zinc-100 dark:bg-zinc-800/90 text-zinc-950 dark:text-white"
-                    : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40"
+                    ? "border-[#0891b2] dark:border-[#22d3ee] bg-[#f0f0ed] dark:bg-[#171a22] text-[#111319] dark:text-[#f4f4f6]"
+                    : "border-transparent text-[var(--cr-muted)] hover:bg-[var(--cr-elevated)]/60 hover:text-[var(--cr-text)]"
                 }`}
               >
                 <span className="flex items-center gap-2.5">
@@ -981,11 +982,11 @@ export default function App() {
                   {item.label}
                 </span>
                 {item.badge !== undefined && item.badge > 0 ? (
-                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-700/70 text-zinc-700 dark:text-zinc-200">
+                  <span className="text-[11px] font-mono px-1.5 py-0.5 border border-[var(--cr-border-accent)] bg-[var(--cr-accent-dim)] text-[#0891b2] dark:text-[#22d3ee]">
                     {item.badge}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-mono text-zinc-400">{item.keyHint}</span>
+                  <span className="text-[10px] font-mono text-[var(--cr-muted)]">{item.keyHint}</span>
                 )}
               </button>
             ))}
@@ -1048,14 +1049,14 @@ export default function App() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-h-screen md:min-h-0 md:h-screen overflow-hidden">
-        <header className="h-13 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111318]/90 backdrop-blur px-4 flex items-center justify-between gap-3">
+        <header className="h-13 shrink-0 border-b border-zinc-200/80 dark:border-zinc-800/80 bg-white/80 dark:bg-[#111319]/90  px-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-sm font-semibold capitalize">{view}</h2>
             {view === "stream" && (
               <select
                 value={mountedProject}
                 onChange={(e) => setMountedProject(e.target.value)}
-                className="text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-900 px-2 py-1 text-zinc-700 dark:text-zinc-200"
+                className="text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-700 bg-[#f7f7f5] dark:bg-zinc-900 px-2 py-1 text-zinc-700 dark:text-zinc-200"
               >
                 <option value="">global stream</option>
                 {projects.map((p) => (
@@ -1072,7 +1073,7 @@ export default function App() {
               <select
                 value={status?.foreground_model || ""}
                 onChange={(e) => void handleSelectModel(e.target.value)}
-                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-56 truncate"
+                className="hidden sm:block text-xs font-mono rounded-md border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-zinc-900/90 px-2.5 py-1 text-zinc-700 dark:text-zinc-300 max-w-56 truncate"
                 title={status?.status_line}
               >
                 {distinctModels.map((m) => (
@@ -1132,7 +1133,7 @@ export default function App() {
               </div>
 
               {inbox.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center">
+                <div className="rounded-xs border border-dashed border-zinc-300 dark:border-zinc-800 p-12 text-center">
                   <CheckCircle2 className="w-8 h-8 mx-auto mb-3 text-emerald-500/80" />
                   <p className="text-sm font-medium">Inbox zero</p>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
@@ -1144,16 +1145,16 @@ export default function App() {
                   <article
                     key={item.id}
                     onClick={() => setInboxCursor(idx)}
-                    className={`rounded-xl border bg-white dark:bg-[#13161b] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5 transition ${
+                    className={`rounded-xs border bg-white dark:bg-[#111319] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] space-y-3.5 transition ${
                       idx === inboxCursor
-                        ? "border-blue-500/60 ring-1 ring-blue-500/20"
+                        ? "border-[#0891b2] dark:border-[#22d3ee]/60 ring-1 ring-cyan-500/20"
                         : "border-zinc-200/80 dark:border-zinc-800/90"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
                             {item.project_id}
                           </span>
                           <span className="text-[11px] uppercase tracking-wider text-zinc-400">
@@ -1177,13 +1178,13 @@ export default function App() {
                     )}
 
                     {item.card?.diff_summary && (
-                      <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 bg-stone-50 dark:bg-[#0d0f12] rounded-lg px-3 py-1.5 border border-zinc-200/60 dark:border-zinc-800">
+                      <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400 bg-[#f7f7f5] dark:bg-[#0a0b0e] rounded-lg px-3 py-1.5 border border-zinc-200/60 dark:border-zinc-800">
                         {item.card.diff_summary}
                       </div>
                     )}
 
                     {item.card?.body && (
-                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-48 overflow-y-auto">
+                      <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 p-3 text-zinc-700 dark:text-zinc-300 max-h-48 overflow-y-auto">
                         {item.card.body}
                       </pre>
                     )}
@@ -1213,9 +1214,9 @@ export default function App() {
                             key={art.id}
                             href={artifactDownloadUrl(art.download_url || art.id)}
                             download={art.filename}
-                            className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-stone-50 dark:bg-[#0d0f12] hover:border-blue-500/60 transition"
+                            className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-[#f7f7f5] dark:bg-[#0a0b0e] hover:border-[#0891b2] dark:border-[#22d3ee]/60 transition"
                           >
-                            <Download className="w-3.5 h-3.5 text-blue-500" />
+                            <Download className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
                             <span>{art.filename}</span>
                             <span className="text-zinc-400">({formatFileSize(art.size_bytes)})</span>
                           </a>
@@ -1257,12 +1258,12 @@ export default function App() {
                             key={opt.key}
                             disabled={busyId === item.id}
                             onClick={() => void handleDecide(item.id, opt.key)}
-                            className={`text-xs font-medium px-3.5 py-1.5 rounded-lg transition cursor-pointer disabled:opacity-50 ${
+                            className={`text-xs font-medium px-3.5 py-1.5 transition cursor-pointer disabled:opacity-50 ${
                               opt.style === "primary"
-                                ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:opacity-90"
+                                ? "bg-[#0891b2] dark:bg-[#22d3ee] text-white dark:text-[#061318] font-semibold cr-chamfer hover:opacity-90"
                                 : opt.style === "danger"
-                                ? "border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10"
-                                : "border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                ? "border border-red-500/35 text-[#dc2626] dark:text-[#ef4444] hover:bg-red-500/10"
+                                : "border border-[var(--cr-border)] hover:bg-[var(--cr-elevated)]"
                             }`}
                           >
                             {opt.label}
@@ -1305,7 +1306,7 @@ export default function App() {
                         {item.card.artifact_id && (
                           <button
                             onClick={() => void openArtifactInspector(item.card!.artifact_id!)}
-                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition cursor-pointer ml-auto"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-[#0891b2] dark:border-[#22d3ee]/30 text-[#0891b2] dark:text-[#22d3ee] hover:bg-cyan-500/10 transition cursor-pointer ml-auto"
                           >
                             <Code2 className="w-3.5 h-3.5" />
                             Inspect Files & Diff
@@ -1339,9 +1340,9 @@ export default function App() {
               }}
             >
               {dragOverStream && (
-                <div className="fixed inset-0 z-50 bg-blue-600/15 backdrop-blur-xs border-2 border-dashed border-blue-500 flex items-center justify-center pointer-events-none">
-                  <div className="rounded-2xl bg-white dark:bg-[#13161b] px-6 py-4 shadow-xl border border-blue-500/40 text-center space-y-1">
-                    <Paperclip className="w-6 h-6 mx-auto text-blue-500" />
+                <div className="fixed inset-0 z-50 bg-cyan-500/12  border-2 border-dashed border-[#0891b2] dark:border-[#22d3ee] flex items-center justify-center pointer-events-none">
+                  <div className="rounded-xs bg-white dark:bg-[#111319] px-6 py-4 shadow-xl border border-[#0891b2] dark:border-[#22d3ee]/40 text-center space-y-1">
+                    <Paperclip className="w-6 h-6 mx-auto text-[#0891b2] dark:text-[#22d3ee]" />
                     <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
                     <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
                   </div>
@@ -1364,12 +1365,12 @@ export default function App() {
                 {messages.map((m) => {
                   const rlmCalls = countRLMCalls(m.tool_traces);
                   return (
-                    <div key={m.id} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+                    <div key={m.id} className="flex flex-col items-stretch">
                       <div
-                        className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        className={`px-4 py-3 text-sm leading-relaxed border-l-2 ${
                           m.role === "user"
-                            ? "bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950"
-                            : "bg-white dark:bg-[#13161b] border border-zinc-200/80 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
+                            ? "border-l-[#111319]/30 dark:border-l-[#f4f4f6]/30 bg-[#f0f0ed]/60 dark:bg-[#111319] text-[#111319] dark:text-[#f4f4f6]"
+                            : "border-l-[#0891b2] dark:border-l-[#22d3ee] bg-white dark:bg-[#111319]/60 border-y border-r border-[var(--cr-border)] text-[#111319] dark:text-[#e4e6eb]"
                         }`}
                       >
                         {m.fork && (
@@ -1384,7 +1385,7 @@ export default function App() {
                               return (
                                 <div
                                   key={art.id}
-                                  className="rounded-xl border border-zinc-200/40 dark:border-zinc-700/60 bg-black/5 dark:bg-white/5 p-2 flex items-center gap-2 text-xs"
+                                  className="rounded-xs border border-zinc-200/40 dark:border-zinc-700/60 bg-black/5 dark:bg-white/5 p-2 flex items-center gap-2 text-xs"
                                 >
                                   {isImg ? (
                                     <img
@@ -1424,7 +1425,7 @@ export default function App() {
                                     key={refId}
                                     href={artifactDownloadUrl(refId)}
                                     download
-                                    className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 transition"
+                                    className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg border border-[#0891b2] dark:border-[#22d3ee]/30 bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee] hover:bg-cyan-500/20 transition"
                                   >
                                     <Download className="w-3.5 h-3.5" />
                                     <span>Download {refId.replace("artifact://", "").slice(0, 12)}</span>
@@ -1440,7 +1441,7 @@ export default function App() {
                                 {m.tool_traces.length} Code Mode call{m.tool_traces.length > 1 ? "s" : ""}
                               </span>
                               {rlmCalls > 0 && (
-                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-400 text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee] text-[10px]">
                                   RLM x{rlmCalls}
                                 </span>
                               )}
@@ -1451,11 +1452,11 @@ export default function App() {
                                 return (
                                   <div
                                     key={idx}
-                                    className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 p-2.5 text-[11px] font-mono space-y-1.5"
+                                    className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 p-2.5 text-[11px] font-mono space-y-1.5"
                                   >
                                     <div className="font-semibold text-zinc-800 dark:text-zinc-200">{tr.name}</div>
                                     {srcCode && (
-                                      <pre className="text-[10px] text-blue-700 dark:text-blue-300 whitespace-pre-wrap overflow-x-auto max-h-36">
+                                      <pre className="text-[10px] text-[#0891b2] dark:text-[#22d3ee] whitespace-pre-wrap overflow-x-auto max-h-36">
                                         {srcCode}
                                       </pre>
                                     )}
@@ -1507,7 +1508,7 @@ export default function App() {
                 {(pendingAttachments.length > 0 || uploadingFiles) && (
                   <div className="flex flex-wrap items-center gap-2 px-1">
                     {uploadingFiles && (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-xs bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee] border border-[#0891b2] dark:border-[#22d3ee]/20">
                         <RefreshCw className="w-3 h-3 animate-spin" /> Uploading
                       </span>
                     )}
@@ -1516,7 +1517,7 @@ export default function App() {
                       return (
                         <div
                           key={art.id}
-                          className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-xl bg-white dark:bg-[#13161b] border border-zinc-200 dark:border-zinc-800 shadow-xs"
+                          className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-xs bg-white dark:bg-[#111319] border border-zinc-200 dark:border-zinc-800 shadow-xs"
                         >
                           {isImg ? (
                             <img
@@ -1525,7 +1526,7 @@ export default function App() {
                               className="w-5 h-5 object-cover rounded"
                             />
                           ) : (
-                            <FileText className="w-3.5 h-3.5 text-blue-500" />
+                            <FileText className="w-3.5 h-3.5 text-[#0891b2] dark:text-[#22d3ee]" />
                           )}
                           <span className="truncate max-w-40">{art.filename}</span>
                           <span className="text-[10px] text-zinc-400">{formatFileSize(art.size_bytes)}</span>
@@ -1544,7 +1545,7 @@ export default function App() {
                 )}
                 <form
                   onSubmit={handleSendChat}
-                  className="bg-white dark:bg-[#13161b] border border-zinc-200/90 dark:border-zinc-800 rounded-2xl p-2 shadow-sm flex items-center gap-2"
+                  className="bg-white dark:bg-[#111319] border border-zinc-200/90 dark:border-zinc-800 rounded-xs p-2 shadow-sm flex items-center gap-2"
                 >
                   <input
                     ref={fileInputRef}
@@ -1562,7 +1563,7 @@ export default function App() {
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     title="Attach files (or drag and drop / Cmd+V paste)"
-                    className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                    className="p-1.5 rounded-xs text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
@@ -1570,7 +1571,7 @@ export default function App() {
                     type="button"
                     onClick={() => setForkMode((f) => !f)}
                     title="Toggle 1-turn disposable side-fork (?)"
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-xs text-xs font-mono font-semibold transition cursor-pointer ${
                       forkMode
                         ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
                         : "text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -1595,7 +1596,7 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={sending || (!composer.trim() && pendingAttachments.length === 0)}
-                    className="p-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
+                    className="p-2 rounded-xs bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 disabled:opacity-40 cursor-pointer"
                   >
                     <ArrowUp className="w-4 h-4" />
                   </button>
@@ -1633,7 +1634,7 @@ export default function App() {
                 ).map((col) => (
                   <section
                     key={col.title}
-                    className="rounded-xl border border-zinc-200/80 dark:border-zinc-800/80 bg-white/60 dark:bg-[#111318] p-3.5 space-y-2.5"
+                    className="rounded-xs border border-zinc-200/80 dark:border-zinc-800/80 bg-white/60 dark:bg-[#111319] p-3.5 space-y-2.5"
                   >
                     <div className="flex items-center justify-between px-1">
                       <span className="flex items-center gap-2 text-xs font-semibold">
@@ -1650,7 +1651,7 @@ export default function App() {
                         <button
                           key={p.id}
                           onClick={() => void openProjectDetail(p.id)}
-                          className="w-full text-left rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#151921] p-3 hover:border-zinc-400 dark:hover:border-zinc-600 transition cursor-pointer"
+                          className="w-full text-left rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-[#171a22] p-3 hover:border-zinc-400 dark:hover:border-zinc-600 transition cursor-pointer"
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-sm font-medium truncate">{p.name}</span>
@@ -1671,7 +1672,7 @@ export default function App() {
         </main>
 
         {/* Mobile Bottom Tab Bar with iPhone safe area */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111318]/95 backdrop-blur flex justify-around pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
+        <nav className="md:hidden fixed bottom-0 inset-x-0 border-t border-zinc-200/80 dark:border-zinc-800 bg-white/95 dark:bg-[#111319]/95  flex justify-around pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] z-20">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -1691,11 +1692,11 @@ export default function App() {
       {cmdOpen && (
         <div
           onClick={() => setCmdOpen(false)}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-start justify-center pt-[14vh] p-4"
+          className="fixed inset-0 z-50 bg-black/50  flex items-start justify-center pt-[14vh] p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl overflow-hidden"
+            className="w-full max-w-lg rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl overflow-hidden"
           >
             <div className="flex items-center gap-2.5 px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <Search className="w-4 h-4 text-zinc-400" />
@@ -1730,11 +1731,11 @@ export default function App() {
 
       {/* Explicit A/B Model Compare Modal */}
       {compareOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/50  flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[88vh] rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Scale className="w-4 h-4 text-blue-500" /> Explicit A/B Model Compare
+                <Scale className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Explicit A/B Model Compare
               </h3>
               <button onClick={() => setCompareOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
                 <X className="w-4 h-4" />
@@ -1745,7 +1746,7 @@ export default function App() {
                 <select
                   value={compareModelA}
                   onChange={(e) => setCompareModelA(e.target.value)}
-                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2"
+                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2"
                 >
                   {distinctModels.map((m) => (
                     <option key={m} value={m}>
@@ -1756,7 +1757,7 @@ export default function App() {
                 <select
                   value={compareModelB}
                   onChange={(e) => setCompareModelB(e.target.value)}
-                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2"
+                  className="text-xs font-mono rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2"
                 >
                   {distinctModels.map((m) => (
                     <option key={m} value={m}>
@@ -1770,7 +1771,7 @@ export default function App() {
                   value={comparePrompt}
                   onChange={(e) => setComparePrompt(e.target.value)}
                   placeholder="Enter prompt to compare both models side by side"
-                  className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+                  className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
                 />
                 <button
                   type="submit"
@@ -1791,7 +1792,7 @@ export default function App() {
                         { label: "B", side: compareResult.b },
                       ] as const
                     ).map(({ label, side }) => (
-                      <div key={label} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2">
+                      <div key={label} className="rounded-xs border border-zinc-200 dark:border-zinc-800 p-4 space-y-2">
                         <div className="flex items-center justify-between text-xs font-mono">
                           <span className="font-semibold">
                             [{label}] {side.model}
@@ -1840,11 +1841,11 @@ export default function App() {
 
       {/* Brain Inspector Drawer */}
       {brainDrawerOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-lg bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
+          <div className="w-full max-w-lg bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Brain className="w-4 h-4 text-blue-500" /> Brain Inspector
+                <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Brain Inspector
               </h3>
               <button onClick={() => setBrainDrawerOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
                 <X className="w-4 h-4" />
@@ -1856,7 +1857,7 @@ export default function App() {
                 value={recallQuery}
                 onChange={(e) => setRecallQuery(e.target.value)}
                 placeholder="Hybrid vector + reranker recall query"
-                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-1.5 text-xs"
+                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-1.5 text-xs"
               />
               <button
                 type="submit"
@@ -1871,7 +1872,7 @@ export default function App() {
                 value={newClaimText}
                 onChange={(e) => setNewClaimText(e.target.value)}
                 placeholder="Retain a durable decision or constraint"
-                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-1.5 text-xs"
+                className="flex-1 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-1.5 text-xs"
               />
               <button
                 type="submit"
@@ -1888,7 +1889,7 @@ export default function App() {
                 </h4>
                 <button
                   onClick={() => void apiFetch("/api/v1/brain/reflect", { method: "POST", body: JSON.stringify({ project_id: mountedProject }) })}
-                  className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                  className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                 >
                   Compile Context
                 </button>
@@ -1896,10 +1897,10 @@ export default function App() {
               {claims.map((c) => (
                 <div
                   key={c.id}
-                  className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                  className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] text-blue-500">
+                    <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">
                       {c.scope} / {c.layer}
                       {c.score ? ` / score=${c.score.toFixed(3)}` : ""}
                     </span>
@@ -1921,11 +1922,11 @@ export default function App() {
 
       {/* Spark Modal */}
       {sparkModalOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] p-5 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-40 bg-black/40  flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-blue-500" /> Capture Spark
+                <Sparkles className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> Capture Spark
               </h3>
               <button onClick={() => setSparkModalOpen(false)} className="p-1 text-zinc-400 hover:text-zinc-700">
                 <X className="w-4 h-4" />
@@ -1936,7 +1937,7 @@ export default function App() {
                 value={sparkTitle}
                 onChange={(e) => setSparkTitle(e.target.value)}
                 placeholder="Short project name (e.g. todo-demo)"
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
               />
               <textarea
                 rows={4}
@@ -1944,7 +1945,7 @@ export default function App() {
                 value={sparkIdea}
                 onChange={(e) => setSparkIdea(e.target.value)}
                 placeholder="Describe the idea, constraints, and what verified done looks like"
-                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-stone-50 dark:bg-[#0d0f12] px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-zinc-200 dark:border-zinc-800 bg-[#f7f7f5] dark:bg-[#0a0b0e] px-3 py-2 text-sm"
               />
               <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
                 <input
@@ -1977,8 +1978,8 @@ export default function App() {
 
       {/* Project Inspector Drawer */}
       {selectedProject && (
-        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-lg bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
+          <div className="w-full max-w-lg bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold">{selectedProject.project.name}</h3>
@@ -2023,8 +2024,8 @@ export default function App() {
             </div>
 
             {selectedProject.project.resume && (
-              <section className="rounded-xl border border-blue-500/25 bg-blue-500/5 p-3.5 space-y-2 text-xs">
-                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+              <section className="rounded-xs border border-[#0891b2] dark:border-[#22d3ee]/25 bg-cyan-500/8 p-3.5 space-y-2 text-xs">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#0891b2] dark:text-[#22d3ee]">
                   Where we left off
                 </h4>
                 <ul className="space-y-1.5 text-zinc-700 dark:text-zinc-300">
@@ -2037,7 +2038,7 @@ export default function App() {
                     {selectedProject.project.resume.last_verified_artifact ? (
                       <button
                         onClick={() => void openArtifactInspector(selectedProject.project.resume!.last_verified_artifact!)}
-                        className="font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        className="font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
                         {selectedProject.project.resume.last_verified_artifact}
                       </button>
@@ -2073,7 +2074,7 @@ export default function App() {
                     </div>
                     <button
                       onClick={() => void openStepRail(r)}
-                      className="text-[11px] font-mono text-blue-600 dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                      className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline shrink-0 cursor-pointer"
                     >
                       Step Rail
                     </button>
@@ -2088,7 +2089,7 @@ export default function App() {
                   <Layers className="w-3.5 h-3.5" /> Compiled Context Packet (v{selectedProject.compiled_context.version},{" "}
                   {selectedProject.compiled_context.token_count} tok)
                 </h4>
-                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-3 max-h-48 overflow-y-auto">
+                <pre className="text-xs font-mono whitespace-pre-wrap rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-3 max-h-48 overflow-y-auto">
                   {selectedProject.compiled_context.packet_markdown}
                 </pre>
               </section>
@@ -2114,8 +2115,8 @@ export default function App() {
                 Active Claims ({selectedProject.claims?.length || 0})
               </h4>
               {(selectedProject.claims || []).map((c) => (
-                <div key={c.id} className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2.5 text-xs space-y-0.5">
-                  <span className="font-mono text-[10px] text-blue-500">{c.layer}</span>
+                <div key={c.id} className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2.5 text-xs space-y-0.5">
+                  <span className="font-mono text-[10px] text-[#0891b2] dark:text-[#22d3ee]">{c.layer}</span>
                   <p className="text-zinc-700 dark:text-zinc-300">{c.statement}</p>
                 </div>
               ))}
@@ -2126,8 +2127,8 @@ export default function App() {
 
       {/* Quotas, Workers & Subscription CLIs Drawer */}
       {drawerRunsOpen && (
-        <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-md bg-white dark:bg-[#13161b] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
+        <div className="fixed inset-0 z-40 bg-black/40  flex justify-end">
+          <div className="w-full max-w-md bg-white dark:bg-[#111319] h-full border-l border-zinc-200 dark:border-zinc-800 p-5 overflow-y-auto space-y-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Quotas, Workers and CLIs</h3>
               <button onClick={() => setDrawerRunsOpen(false)} className="p-1 text-zinc-400 cursor-pointer">
@@ -2178,7 +2179,7 @@ export default function App() {
                       return (
                         <div
                           key={q.pool}
-                          className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-2"
+                          className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-1.5 min-w-0">
@@ -2216,7 +2217,7 @@ export default function App() {
                                       <span className="flex items-center gap-1.5">
                                         <span>{w.label}</span>
                                         {w.model_scope && (
-                                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/10 text-[#0891b2] dark:text-[#22d3ee]">
                                             {w.model_scope}
                                           </span>
                                         )}
@@ -2264,16 +2265,16 @@ export default function App() {
                   const metered = ledger.reduce((acc, u) => acc + (u.cost_usd || 0), 0);
                   const saved = ledger.reduce((acc, u) => acc + (u.saved_usd || 0), 0);
                   return (
-                    <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
+                    <div className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
                       <div className="grid grid-cols-2 gap-2">
-                        <div className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2">
+                        <div className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2">
                           <div className="text-[10px] uppercase text-zinc-400">Included Saved</div>
                           <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                             ${saved.toFixed(4)}
                           </div>
                           <div className="text-[10px] text-zinc-500">$0.00 actual spend</div>
                         </div>
-                        <div className="rounded-lg bg-stone-50 dark:bg-[#0d0f12] p-2">
+                        <div className="rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] p-2">
                           <div className="text-[10px] uppercase text-zinc-400">Metered API</div>
                           <div className="font-mono font-semibold">${metered.toFixed(4)}</div>
                           <div className="text-[10px] text-zinc-500">exact gateway ledger</div>
@@ -2321,7 +2322,7 @@ export default function App() {
                     return (
                       <div
                         key={cli.name}
-                        className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
+                        className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3 text-xs space-y-1.5"
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-mono font-semibold">
@@ -2343,7 +2344,7 @@ export default function App() {
                         {!cli.authenticated && (
                           <button
                             onClick={() => void copyCommand(execCmd)}
-                            className="w-full flex items-center justify-between gap-2 rounded-lg bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200/70 dark:border-zinc-800 px-2.5 py-1.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 cursor-pointer"
+                            className="w-full flex items-center justify-between gap-2 rounded-lg bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200/70 dark:border-zinc-800 px-2.5 py-1.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 cursor-pointer"
                           >
                             <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
                             <Copy className="w-3 h-3 shrink-0" />
@@ -2361,7 +2362,7 @@ export default function App() {
               {(status?.recent_runs || []).map((run: RunItem) => (
                 <div
                   key={run.id}
-                  className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
+                  className="rounded-xs border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5 text-xs"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono font-semibold">{run.project_id}</span>
@@ -2370,7 +2371,7 @@ export default function App() {
                         run.status === "succeeded"
                           ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                           : run.status === "running"
-                          ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+                          ? "bg-cyan-500/12 text-[#0891b2] dark:text-[#22d3ee]"
                           : "bg-red-500/15 text-red-600 dark:text-red-400"
                       }`}
                     >
@@ -2384,14 +2385,14 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => void openStepRail(run)}
-                      className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                      className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                     >
                       Open Step Rail
                     </button>
                     {run.verdict?.artifact_id && (
                       <button
                         onClick={() => void openArtifactInspector(run.verdict!.artifact_id!)}
-                        className="text-[11px] font-mono text-blue-500 hover:underline cursor-pointer"
+                        className="text-[11px] font-mono text-[#0891b2] dark:text-[#22d3ee] hover:underline cursor-pointer"
                       >
                         Inspect {run.verdict.artifact_id}
                       </button>
@@ -2428,12 +2429,12 @@ export default function App() {
 
       {/* Upgraded Artifact Inspector Modal (Files + Git Diff + Sensors + Download) */}
       {artifactModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl max-h-[85vh] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#13161b] shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/50  flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[85vh] rounded-xs border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-[#111319] shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <Code2 className="w-4 h-4 text-blue-500" /> {artifactModal.bundle.project_id || "Artifact"}
+                  <Code2 className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" /> {artifactModal.bundle.project_id || "Artifact"}
                 </h3>
                 <p className="text-[11px] font-mono text-zinc-500">{artifactModal.id}</p>
               </div>
@@ -2449,7 +2450,7 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div className="px-5 py-2 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-stone-50/70 dark:bg-[#0f1116]">
+            <div className="px-5 py-2 border-b border-zinc-200/80 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto bg-[#f7f7f5]/70 dark:bg-[#0f1116]">
               {artifactModal.bundle.diff_patch && (
                 <button
                   onClick={() => setArtifactModal({ ...artifactModal, activeTab: "__diff__" })}
@@ -2480,7 +2481,7 @@ export default function App() {
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {artifactModal.activeTab === "__diff__" && artifactModal.bundle.diff_patch && (
-                <pre className="text-xs font-mono leading-relaxed rounded-xl bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
+                <pre className="text-xs font-mono leading-relaxed rounded-xs bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
                   {artifactModal.bundle.diff_patch.split("\n").map((line, i) => (
                     <div
                       key={i}
@@ -2490,7 +2491,7 @@ export default function App() {
                           : line.startsWith("-") && !line.startsWith("---")
                           ? "text-red-600 dark:text-red-400"
                           : line.startsWith("@@")
-                          ? "text-blue-500"
+                          ? "text-[#0891b2] dark:text-[#22d3ee]"
                           : ""
                       }
                     >
@@ -2500,7 +2501,7 @@ export default function App() {
                 </pre>
               )}
               {artifactModal.activeTab !== "__diff__" && artifactModal.bundle.files?.[artifactModal.activeTab] && (
-                <pre className="text-xs font-mono leading-relaxed rounded-xl bg-stone-50 dark:bg-[#0d0f12] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
+                <pre className="text-xs font-mono leading-relaxed rounded-xs bg-[#f7f7f5] dark:bg-[#0a0b0e] border border-zinc-200 dark:border-zinc-800 p-4 overflow-x-auto">
                   {artifactModal.bundle.files[artifactModal.activeTab]}
                 </pre>
               )}
@@ -2508,7 +2509,7 @@ export default function App() {
                 <div className="space-y-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Verification Sensors</h4>
                   {artifactModal.bundle.sensors.map((s) => (
-                    <details key={s.name} open className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
+                    <details key={s.name} open className="rounded-xs border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
                       <summary className="flex items-center justify-between text-xs font-mono cursor-pointer select-none">
                         <span className="font-semibold">{s.name}</span>
                         <span className={s.passed ? "text-emerald-500" : "text-red-500"}>

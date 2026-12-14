@@ -47,18 +47,19 @@ type Theme struct {
 	DiffHunk     lipgloss.Style
 }
 
-// DefaultTheme constructs the static Cyber-Roman Pantheon TUI theme (never emits OSC 11 queries).
+// DefaultTheme constructs the static Modern Cyber-Roman (1A Obsidian + Cyber Cyan) TUI theme.
+// Never calls lipgloss.HasDarkBackground() or AdaptiveColor at runtime (zero OSC 11 queries).
 func DefaultTheme() Theme {
 	accent := lipgloss.Color("#22d3ee")     // Cyber Cyan
-	accentSoft := lipgloss.Color("#1c2430") // Subtle Basalt highlight
-	muted := lipgloss.Color("#94a3b8")      // Slate Stone
-	faint := lipgloss.Color("#334155")      // Hairline Divider
-	text := lipgloss.Color("#f1f5f9")       // Alabaster
+	accentSoft := lipgloss.Color("#171a22") // Elevated Basalt
+	muted := lipgloss.Color("#8b92a1")      // Muted Slate
+	faint := lipgloss.Color("#2a2f3a")      // 1px Hairline Divider
+	text := lipgloss.Color("#f4f4f6")       // Carved Alabaster
 	success := lipgloss.Color("#34d399")    // Emerald
-	warning := lipgloss.Color("#fbbf24")    // Amber
-	danger := lipgloss.Color("#f87171")     // Coral Red
-	purple := lipgloss.Color("#c084fc")     // Imperial Violet
-	surface := lipgloss.Color("#141923")    // Basalt Footer Surface
+	warning := lipgloss.Color("#f59e0b")    // Amber (Waiting/Attention)
+	danger := lipgloss.Color("#ef4444")     // Destructive Red
+	purple := lipgloss.Color("#22d3ee")     // Cyber Cyan secondary tag
+	surface := lipgloss.Color("#111319")    // Basalt Surface
 
 	return Theme{
 		Accent:     accent,
@@ -150,36 +151,36 @@ func uintPtr(u uint) *uint    { return &u }
 func cyberRomanGlamourStyle() ansi.StyleConfig {
 	cfg := styles.DarkStyleConfig
 	cfg.Document.Margin = uintPtr(0)
-	cfg.Document.Color = strPtr("#e2e8f0")
+	cfg.Document.Color = strPtr("#f4f4f6")
 
-	cfg.Heading.Color = strPtr("#f8fafc")
+	cfg.Heading.Color = strPtr("#f4f4f6")
 	cfg.Heading.Bold = boolPtr(true)
 	cfg.H1.Prefix = ""
 	cfg.H1.Suffix = ""
 	cfg.H1.BackgroundColor = nil
-	cfg.H1.Color = strPtr("#f8fafc")
+	cfg.H1.Color = strPtr("#f4f4f6")
 	cfg.H2.Prefix = ""
-	cfg.H2.Color = strPtr("#f1f5f9")
+	cfg.H2.Color = strPtr("#f4f4f6")
 	cfg.H3.Prefix = ""
-	cfg.H3.Color = strPtr("#e2e8f0")
+	cfg.H3.Color = strPtr("#d9dde5")
 
 	cfg.Code.Prefix = ""
 	cfg.Code.Suffix = ""
 	cfg.Code.Color = strPtr("#22d3ee")
-	cfg.Code.BackgroundColor = strPtr("#1c222d")
+	cfg.Code.BackgroundColor = strPtr("#171a22")
 
 	cfg.CodeBlock.Margin = uintPtr(1)
-	cfg.CodeBlock.Color = strPtr("#cbd5e1")
+	cfg.CodeBlock.Color = strPtr("#d9dde5")
 	if cfg.CodeBlock.Chroma != nil {
 		cp := *cfg.CodeBlock.Chroma
-		cp.Background.BackgroundColor = strPtr("#141923")
-		cp.Text.Color = strPtr("#e2e8f0")
+		cp.Background.BackgroundColor = strPtr("#111319")
+		cp.Text.Color = strPtr("#f4f4f6")
 		cfg.CodeBlock.Chroma = &cp
 	}
 
-	cfg.Link.Color = strPtr("#38bdf8")
+	cfg.Link.Color = strPtr("#22d3ee")
 	cfg.LinkText.Color = strPtr("#22d3ee")
-	cfg.Strong.Color = strPtr("#f8fafc")
+	cfg.Strong.Color = strPtr("#f4f4f6")
 	cfg.BlockQuote.IndentToken = strPtr("│ ")
 	return cfg
 }

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/base64"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -163,15 +164,48 @@ func stdoutIsTTY() bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
-// StatusReporter deduplicates and emits OSC 7501 escape sequences to a terminal writer.
-type StatusReporter struct {
-	mu      sync.Mutex
-	w       io.Writer
-	enabled bool
-	lastSeq string
+// FormatTerminalTitle builds an OSC 0 (icon + window title) sequence:
+// "pantheon" or "pantheon · <project>".
+func FormatTerminalTitle(project string) string {
+	title := defaultProgramStatusApp
+	if clean := sanitizeProgramStatusMessage(project); clean != "" {
+		title = defaultProgramStatusApp + " · " + truncateStr(clean, 64)
+	}
+	return "\x1b]0;" + title + "\x1b\\"
 }
 
-// NewStatusReporter creates a reporter targeting w. When enabled is false, Report and Reset are no-ops.
+// ProgressState defines OSC 9;4 progress bar states (0=clear, 1=normal, 2=error, 3=indeterminate).
+type ProgressState int
+
+const (
+	ProgressClear         ProgressState = 0
+	ProgressNormal        ProgressState = 1
+	ProgressError         ProgressState = 2
+	ProgressIndeterminate ProgressState = 3
+)
+
+// FormatProgressBar builds an OSC 9;4 progress bar sequence (\x1b]9;4;<state>;<pct>\x1b\\).
+func FormatProgressBar(state ProgressState, pct int) string {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return fmt.Sprintf("\x1b]9;4;%d;%d\x1b\\", int(state), pct)
+}
+
+// StatusReporter deduplicates and emits OSC 7501, OSC 0 title, and OSC 9;4 progress sequences.
+type StatusReporter struct {
+	mu           sync.Mutex
+	w            io.Writer
+	enabled      bool
+	lastSeq      string
+	lastTitle    string
+	lastProgress string
+}
+
+// NewStatusReporter creates a reporter targeting w. When enabled is false, all writes are no-ops.
 func NewStatusReporter(w io.Writer, enabled bool) *StatusReporter {
 	return &StatusReporter{
 		w:       w,
@@ -203,7 +237,45 @@ func (r *StatusReporter) Report(st ProgramStatus) {
 	}
 }
 
-// Reset unconditionally emits state=idle (when enabled) so the terminal never retains a stale badge on exit.
+// SetTitle emits an OSC 0 terminal title ("pantheon" or "pantheon · <project>") when changed.
+func (r *StatusReporter) SetTitle(project string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.enabled || r.w == nil {
+		return
+	}
+	seq := FormatTerminalTitle(project)
+	if seq == r.lastTitle {
+		return
+	}
+	if _, err := io.WriteString(r.w, seq); err == nil {
+		r.lastTitle = seq
+	}
+}
+
+// SetProgress emits an OSC 9;4 progress bar sequence when changed.
+func (r *StatusReporter) SetProgress(state ProgressState, pct int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.enabled || r.w == nil {
+		return
+	}
+	seq := FormatProgressBar(state, pct)
+	if seq == r.lastProgress {
+		return
+	}
+	if _, err := io.WriteString(r.w, seq); err == nil {
+		r.lastProgress = seq
+	}
+}
+
+// Reset unconditionally emits OSC 7501 state=idle and clears OSC 9;4 progress on exit.
 func (r *StatusReporter) Reset() {
 	if r == nil {
 		return
@@ -214,8 +286,10 @@ func (r *StatusReporter) Reset() {
 		return
 	}
 	seq := FormatProgramStatus(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
-	if _, err := io.WriteString(r.w, seq); err == nil {
+	progClear := FormatProgressBar(ProgressClear, 0)
+	if _, err := io.WriteString(r.w, seq+progClear); err == nil {
 		r.lastSeq = seq
+		r.lastProgress = progClear
 	}
 }
 

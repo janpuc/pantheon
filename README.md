@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="web/public/icon.svg" alt="Pantheon" width="44" height="44" />
+</p>
+
 # Pantheon
 
 [![CI](https://img.shields.io/github/actions/workflow/status/janpuc/pantheon/ci.yaml?branch=main&style=flat&label=CI)](https://github.com/janpuc/pantheon/actions/workflows/ci.yaml)
@@ -56,7 +60,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 0.9.1 \
+  --version 0.10.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

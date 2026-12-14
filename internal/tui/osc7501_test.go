@@ -177,14 +177,34 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		t.Fatalf("expected error report on stream error, got %q", buf.String())
 	}
 
-	// 5. Reset unconditionally emits state=idle on TUI exit.
+	// 5. Reset unconditionally emits state=idle and clears OSC 9;4 progress on TUI exit.
 	buf.Reset()
 	rep.Reset()
-	if buf.String() != "\x1b]7501;state=idle:app=pantheon\x1b\\" {
-		t.Fatalf("expected idle reset on exit, got %q", buf.String())
+	if buf.String() != "\x1b]7501;state=idle:app=pantheon\x1b\\\x1b]9;4;0;0\x1b\\" {
+		t.Fatalf("expected idle + progress clear on exit, got %q", buf.String())
 	}
 
-	// 6. Disabled reporter emits nothing.
+	// 6. OSC 0 title and OSC 9;4 worker build progress emit cleanly.
+	buf.Reset()
+	m.project = "todo-demo"
+	m.lastOutcome = ""
+	m.status = &StatusPayload{
+		ActiveRuns: 1,
+		RecentRuns: []brain.Run{{ID: "r1", ProjectID: "todo-demo", Status: "running", Model: "sub/codex/gpt-6.3-astra"}},
+		ActiveRunSteps: map[string]brain.RunStep{
+			"r1": {RunID: "r1", Phase: "verify", Model: "sub/codex/gpt-6.3-astra"},
+		},
+	}
+	m.syncProgramStatus()
+	out := buf.String()
+	if !strings.Contains(out, "\x1b]0;pantheon · todo-demo\x1b\\") {
+		t.Fatalf("expected OSC 0 title with project, got %q", out)
+	}
+	if !strings.Contains(out, "\x1b]9;4;1;80\x1b\\") {
+		t.Fatalf("expected OSC 9;4;1;80 progress bar for verify phase, got %q", out)
+	}
+
+	// 7. Disabled reporter emits nothing.
 	var disabledBuf bytes.Buffer
 	disabled := NewStatusReporter(&disabledBuf, false)
 	disabled.Report(ProgramStatus{State: ProgramStateWorking, Message: "hidden"})
