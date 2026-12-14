@@ -195,33 +195,49 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 				Delta string `json:"delta"`
 			} `json:"assistantMessageEvent"`
 			Message *struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"toolCallId"`
-				ToolName   string `json:"toolName"`
-				IsError    bool   `json:"isError"`
-				Content    []struct {
-					Type      string          `json:"type"`
-					Text      string          `json:"text"`
-					ID        string          `json:"id"`
-					Name      string          `json:"name"`
-					Arguments json.RawMessage `json:"arguments"`
-				} `json:"content"`
-				Usage *struct {
+				Role       string          `json:"role"`
+				ToolCallID string          `json:"toolCallId"`
+				ToolName   string          `json:"toolName"`
+				IsError    bool            `json:"isError"`
+				Content    json.RawMessage `json:"content"`
+				Usage      *struct {
 					Input     int `json:"input"`
 					Output    int `json:"output"`
 					CacheRead int `json:"cacheRead"`
 				} `json:"usage"`
 			} `json:"message"`
 			Messages []struct {
-				Role    string `json:"role"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
 			} `json:"messages"`
 		}
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 			continue
+		}
+		type contentBlock struct {
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		parseBlocks := func(rawContent json.RawMessage) []contentBlock {
+			trimmed := bytes.TrimSpace(rawContent)
+			if len(trimmed) == 0 {
+				return nil
+			}
+			if trimmed[0] == '[' {
+				var blocks []contentBlock
+				_ = json.Unmarshal(trimmed, &blocks)
+				return blocks
+			}
+			if trimmed[0] == '"' {
+				var s string
+				if err := json.Unmarshal(trimmed, &s); err == nil && s != "" {
+					return []contentBlock{{Type: "text", Text: s}}
+				}
+			}
+			return nil
 		}
 		tcID := ev.ToolCallID
 		if tcID == "" {
@@ -309,7 +325,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		case "message_end":
 			if ev.Message != nil && ev.Message.Role == "toolResult" {
 				var outParts []string
-				for _, c := range ev.Message.Content {
+				for _, c := range parseBlocks(ev.Message.Content) {
 					if c.Text != "" {
 						outParts = append(outParts, c.Text)
 					}
@@ -332,7 +348,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 					cachedTokens += ev.Message.Usage.CacheRead
 					outputTokens += ev.Message.Usage.Output
 				}
-				for _, c := range ev.Message.Content {
+				for _, c := range parseBlocks(ev.Message.Content) {
 					if c.Type == "toolCall" && c.ID != "" && len(c.Arguments) > 0 {
 						toolArgsByID[c.ID] = c.Arguments
 						// Backfill already recorded trace if message_end arrived before turn_end.
@@ -346,11 +362,11 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			}
 		case "error":
 			return nil, fmt.Errorf("pi-rpc error: %s", ev.Error)
-		case "agent_end":
+		case "agent_end", "agent_settled":
 			if text.Len() == 0 {
 				for i := len(ev.Messages) - 1; i >= 0; i-- {
 					if ev.Messages[i].Role == "assistant" {
-						for _, c := range ev.Messages[i].Content {
+						for _, c := range parseBlocks(ev.Messages[i].Content) {
 							if c.Type == "text" && c.Text != "" {
 								text.WriteString(c.Text)
 							}

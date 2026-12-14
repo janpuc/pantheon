@@ -53,7 +53,8 @@ echo '{"type":"turn_end","message":{"role":"assistant","content":[{"type":"toolC
 echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Answer: "}}'
 echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"42"}}'
 echo '{"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"Answer: 42"}],"usage":{"input":910,"output":24,"cacheRead":200}}}'
-echo '{"type":"agent_end","messages":[]}'
+echo '{"type":"agent_end","messages":[{"role":"system","content":""},{"role":"assistant","content":[{"type":"text","text":"Answer: 42"}]}]}'
+sleep 5
 `
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatalf("write script: %v", err)
