@@ -101,7 +101,7 @@ const InstallBar: React.FC<{ className?: string }> = ({ className = "" }) => {
       onMouseMove={handleSheenMove}
       className={`basalt-sheen w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden text-left ${className}`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-2.5 sm:px-3 py-1.5 sm:py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-2 sm:px-3 py-1.5 sm:py-2">
         <div className="overflow-x-auto">
           <SegmentedTabs
             value={installTab}
@@ -127,7 +127,7 @@ const InstallBar: React.FC<{ className?: string }> = ({ className = "" }) => {
           )}
         </Button>
       </div>
-      <div className="px-3.5 sm:px-4 py-2.5 sm:py-3.5 bg-[var(--stone-0)]/85 overflow-x-auto">
+      <div className="px-3 sm:px-4 py-2 sm:py-3.5 bg-[var(--stone-0)]/85 overflow-x-auto">
         <code className="font-mono text-xs sm:text-sm text-[var(--ink-primary)] whitespace-nowrap">
           <span className="text-[var(--oculus)] select-none mr-2.5">$</span>
           {activeInstall.command}
@@ -265,7 +265,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
   }, []);
 
   return (
-    <div className="relative text-[var(--ink-primary)]">
+    <div className="relative overflow-x-clip text-[var(--ink-primary)]">
       {/* SINGLE CONTINUOUS FIXED CAMERA BACKDROP ACROSS ALL THREE ACTS */}
       <div
         ref={cameraRef}
@@ -293,11 +293,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
         {/* ACT I: THE THRESHOLD (Immediately Actionable Frame 1) */}
         <section
           ref={heroRef}
-          className="relative w-full min-h-[92svh] overflow-hidden flex flex-col justify-between bg-transparent"
+          className="relative w-full min-h-[100svh] sm:min-h-[92svh] overflow-hidden flex flex-col justify-between bg-transparent"
         >
-          <div className="relative z-10 mx-auto w-full max-w-5xl px-4 sm:px-6 pt-24 sm:pt-32 pb-8 flex-1 flex flex-col items-center justify-center text-center">
+          <div className="relative z-10 mx-auto w-full max-w-5xl px-4 sm:px-6 pt-20 sm:pt-32 pb-4 sm:pb-8 flex-1 flex flex-col items-center justify-center text-center">
             <div className="animate-rise w-full flex flex-col items-center">
-              <h1 className="font-display font-semibold text-[2.25rem] sm:text-6xl lg:text-[4.5rem] tracking-[-0.03em] leading-[1.06]">
+              <h1 className="font-display font-semibold text-[2.1rem] sm:text-6xl lg:text-[4.5rem] tracking-[-0.03em] leading-[1.08] sm:leading-[1.06]">
                 <span className="block text-[#f2f4f8]">Pantheon is</span>
                 <span className="block mt-1.5">
                   <span className="text-[#9ba3b4]">the </span>
@@ -310,48 +310,49 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 </span>
               </h1>
 
-              <p className="mt-5 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
+              <p className="mt-4 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
                 A self-hosted Kubernetes workspace that routes across your models, remembers your projects, and finishes real engineering work while you sleep.
               </p>
 
               {/* Primary CTA Strip */}
-              <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+              <div className="mt-5 sm:mt-8 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
                 <Button
                   variant="primary"
                   size="md"
                   onClick={() => onNavigate("/docs")}
-                  className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
+                  className="h-9 sm:h-11 px-3.5 sm:px-5 text-xs sm:text-sm"
                 >
                   <span>Get Started</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </Button>
                 <Button
                   variant="secondary"
                   size="md"
                   onClick={() => onNavigate("/api")}
-                  className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
+                  className="h-9 sm:h-11 px-3.5 sm:px-5 text-xs sm:text-sm"
                 >
-                  API Reference
+                  <span className="sm:hidden">API</span>
+                  <span className="hidden sm:inline">API Reference</span>
                 </Button>
                 <a
                   href="https://github.com/janpuc/pantheon"
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 h-10 sm:h-11 rounded-[2px] px-3.5 sm:px-4 text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
+                  className="inline-flex items-center gap-1.5 h-9 sm:h-11 rounded-[2px] px-2.5 sm:px-4 text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
                 >
                   <span>GitHub</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               </div>
 
-              <InstallBar className="mt-7 sm:mt-10" />
+              <InstallBar className="mt-5 sm:mt-10" />
             </div>
           </div>
 
           {/* Vertical 1px Oculus Light Thread + Whisper-Quiet Scroll Cue */}
           <div aria-hidden="true" className="relative z-10 flex flex-col items-center pointer-events-none">
             <div className="relative flex items-start justify-center">
-              <div className="relative w-px h-14 sm:h-20 bg-white/[0.09] overflow-hidden">
+              <div className="relative w-px h-10 sm:h-20 bg-white/[0.09] overflow-hidden">
                 <div className="oculus-thread-fill absolute inset-0 bg-[var(--oculus)]" />
               </div>
               <span className="oculus-scroll-cue absolute left-4 top-0 whitespace-nowrap font-mono text-[10px] tracking-[0.04em] text-[var(--ink-muted)]">
@@ -366,35 +367,36 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
 
         {/* ACT III: MONUMENTAL CLOSING SANCTUARY */}
         <section
+          id="act-for-you"
           ref={climaxRef}
-          className="relative w-full min-h-[88svh] overflow-hidden border-t border-[var(--hairline)] bg-gradient-to-b from-[#07080b]/55 via-transparent to-[#07080b]/78 flex flex-col justify-between"
+          className="relative w-full min-h-[82svh] sm:min-h-[88svh] overflow-hidden border-t border-[var(--hairline)] bg-gradient-to-b from-[#07080b]/55 via-transparent to-[#07080b]/78 flex flex-col justify-between scroll-mt-16"
         >
           {/* Incoming Vertical Oculus Thread */}
           <div aria-hidden="true" className="relative z-10 flex justify-center pointer-events-none">
-            <div className="relative w-px h-20 sm:h-28 bg-white/[0.08] overflow-hidden">
+            <div className="relative w-px h-14 sm:h-28 bg-white/[0.08] overflow-hidden">
               <div className="oculus-climax-thread absolute inset-0 bg-gradient-to-b from-[var(--oculus)] to-[var(--oculus)]/20" />
             </div>
           </div>
 
-          <div className="relative z-10 mx-auto w-full max-w-4xl px-4 sm:px-6 pt-6 pb-20 sm:pb-28 flex-1 flex flex-col items-center justify-center text-center">
+          <div className="relative z-10 mx-auto w-full max-w-4xl px-4 sm:px-6 pt-6 pb-16 sm:pb-28 flex-1 flex flex-col items-center justify-center text-center">
             <div className="oculus-climax-reveal">
-              <h2 className="font-display font-semibold text-4xl sm:text-6xl lg:text-[4.75rem] leading-[1.06]">
+              <h2 className="font-display font-semibold text-[2.6rem] sm:text-6xl lg:text-[4.5rem] leading-[1.06]">
                 <span className="block text-[#f2f4f8]">Pantheon is</span>
                 <span className="block mt-1.5 text-[var(--oculus)]">for you.</span>
               </h2>
-              <p className="mt-5 max-w-xl mx-auto text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
+              <p className="mt-4 sm:mt-5 max-w-xl mx-auto text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
                 Start locally in two minutes with SQLite, or install the OCI Helm chart on your Kubernetes cluster.
               </p>
             </div>
 
-            <InstallBar className="mt-9 sm:mt-10" />
+            <InstallBar className="mt-7 sm:mt-10" />
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
               <Button
                 variant="primary"
                 size="md"
                 onClick={() => onNavigate("/docs")}
-                className="h-11 px-5 text-sm"
+                className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
               >
                 <span>Read the Docs</span>
                 <ArrowRight className="w-4 h-4" />
@@ -403,15 +405,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                 variant="secondary"
                 size="md"
                 onClick={() => onNavigate("/api")}
-                className="h-11 px-5 text-sm"
+                className="h-10 sm:h-11 px-4 sm:px-5 text-xs sm:text-sm"
               >
-                API Reference
+                <span className="sm:hidden">API</span>
+                <span className="hidden sm:inline">API Reference</span>
               </Button>
               <a
                 href="https://github.com/janpuc/pantheon"
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 h-11 rounded-[2px] px-4 text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
+                className="inline-flex items-center gap-1.5 h-10 sm:h-11 rounded-[2px] px-3 sm:px-4 text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120"
               >
                 <span>GitHub</span>
                 <ExternalLink className="w-3.5 h-3.5" />

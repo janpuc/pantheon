@@ -84,17 +84,17 @@ export const ProductStage: React.FC<ProductStageProps> = ({ embedded = false }) 
         {surface === "stream" && (
           <div className="flex flex-col">
             {/* Stream Window Top Bar */}
-            <div className={`${embedded ? "h-10 px-4" : "h-12 px-4 sm:px-6"} border-b border-[var(--hairline)] bg-[var(--stone-2)]/75 flex items-center justify-between gap-3`}>
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`${embedded ? "h-10 px-3 sm:px-4" : "h-12 px-3 sm:px-6"} border-b border-[var(--hairline)] bg-[var(--stone-2)]/75 flex items-center justify-between gap-2 sm:gap-3`}>
+              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                 <img src="/icon.svg" alt="" className="w-4 h-4 shrink-0" />
-                <span className="font-display text-xs font-semibold text-[var(--ink-primary)]">Stream</span>
-                <span className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-primary)]">
+                <span className="hidden sm:inline font-display text-xs font-semibold text-[var(--ink-primary)] shrink-0">Stream</span>
+                <span className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2 sm:px-2.5 py-0.5 sm:py-1 font-mono text-[10px] sm:text-[11px] text-[var(--ink-primary)] min-w-0 truncate">
                   /in payments-api
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-secondary)]">
-                  <Cpu className="w-3 h-3 text-[var(--oculus)]" />
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2 sm:px-2.5 py-0.5 sm:py-1 font-mono text-[10px] sm:text-[11px] text-[var(--ink-secondary)]">
+                  <Cpu className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                   <span>claude-sonnet</span>
                 </span>
               </div>
@@ -169,7 +169,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
                 onKeyDown={handleDemoComposerKeyDown}
                 className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-4 py-3 flex items-center justify-between gap-3 focus:outline-none focus:border-[var(--oculus)] transition-colors"
               >
-                <div className="font-sans text-sm truncate">
+                <div className="font-sans text-sm whitespace-normal break-words leading-snug min-w-0">
                   <span className="text-[var(--ink-primary)]">{demoTyped}</span>
                   <span
                     aria-hidden="true"
@@ -275,8 +275,8 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
               </p>
 
               {/* Compact Horizontal Step Rail */}
-              <div className="rounded-none border border-[var(--hairline)] bg-[var(--stone-0)] px-4 py-3">
-                <div className="grid grid-cols-4 gap-2 text-xs font-mono">
+              <div className="rounded-none border border-[var(--hairline)] bg-[var(--stone-0)] px-3.5 sm:px-4 py-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-2 text-xs font-mono">
                   {[
                     { name: "Plan", time: "2.4s" },
                     { name: "Code", time: "19.8s" },
@@ -349,7 +349,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
             <div className={`${embedded ? "p-4 sm:p-5 space-y-4 max-h-[58svh] overflow-y-auto" : "p-5 sm:p-6 space-y-5"}`}>
               {/* Top Tabs */}
               <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5 text-xs">
-                <div className="flex items-center gap-5">
+                <div className="flex items-center gap-3 sm:gap-5">
                   <span className="text-[#a6adc8]">
                     Inbox <span className="text-[#f9e2af]">(2)</span>
                   </span>
@@ -395,7 +395,7 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
 
               {/* TUI Composer with Ghost Cursor */}
               <div className="pt-2 space-y-1">
-                <div className="border-t border-[#313244] pt-3">
+                <div className="border-t border-[#313244] pt-3 whitespace-normal break-words leading-relaxed">
                   <span className="text-[#22d3ee] mr-2">›</span>
                   <span className="text-[#cdd6f4]">Check why the flux</span>
                   <span
@@ -409,15 +409,15 @@ return { status: ks.condition, errorRate: errs.value, sample: logs[0].msg }`}
 
               {/* Transparent 2-Line Footer */}
               <div className="border-t border-[#313244] pt-2.5 space-y-0.5 text-[11px]">
-                <div className="flex items-center justify-between text-[#a6adc8]">
-                  <span>pantheon · payments-api</span>
-                  <span>2 inbox · 0 active</span>
+                <div className="flex items-center justify-between gap-2 text-[#a6adc8]">
+                  <span className="truncate">pantheon · payments-api</span>
+                  <span className="shrink-0">2 inbox · 0 active</span>
                 </div>
-                <div className="flex items-center justify-between text-[#6c7086]">
-                  <span>
+                <div className="flex items-center justify-between gap-2 text-[#6c7086]">
+                  <span className="truncate">
                     <span className="text-[#22d3ee]">claude-sonnet</span> [included] week 63% · 5d9h
                   </span>
-                  <span>↑↓ history · ? peek</span>
+                  <span className="hidden sm:inline shrink-0">↑↓ history · ? peek</span>
                 </div>
               </div>
             </div>

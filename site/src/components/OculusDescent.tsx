@@ -142,7 +142,28 @@ const CouncilVisual: React.FC<CouncilVisualProps> = ({ active, failoverActive, o
       <div className="relative z-10 p-4 sm:p-6 space-y-4">
         {conduits.map((c) => (
           <div key={c.role} className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            {/* Mobile (< sm): 2 intentional rows so role/tag and target/policy never collide */}
+            <div className="sm:hidden space-y-0.5 font-mono text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[var(--ink-primary)] font-semibold">{c.role}</span>
+                <span
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] shrink-0 ${
+                    c.amber
+                      ? "border-[var(--amber)]/45 bg-[var(--amber)]/12 text-[var(--amber)]"
+                      : "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--oculus)]"
+                  }`}
+                >
+                  {c.tag}
+                </span>
+              </div>
+              <div className="text-[11px] truncate">
+                <span className={c.amber ? "text-[var(--amber)]" : "text-[var(--ink-secondary)]"}>{c.target}</span>
+                <span className="text-[var(--ink-muted)]"> · {c.policy}</span>
+              </div>
+            </div>
+
+            {/* Desktop (>= sm): single architectural row */}
+            <div className="hidden sm:flex items-center justify-between gap-2 text-xs font-mono">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-20 text-[var(--ink-primary)] font-semibold shrink-0">{c.role}</span>
                 <span className={c.amber ? "text-[var(--amber)] truncate" : "text-[var(--ink-secondary)] truncate"}>
@@ -657,6 +678,20 @@ export const OculusDescent: React.FC = () => {
     window.scrollTo({ top: Math.max(0, trackTop + track.offsetHeight), behavior: "smooth" });
   }, [jumpToDesktopChapter]);
 
+  const jumpToMobileNext = useCallback((idx: number) => {
+    if (idx < CHAPTERS.length - 1) {
+      const nextEl = mobileStageRefs.current[idx + 1];
+      if (nextEl) {
+        nextEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      return;
+    }
+    const act3 = document.getElementById("act-for-you");
+    if (act3) {
+      act3.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
   const current = CHAPTERS[activeChapter] || CHAPTERS[0];
   const nextDest = NEXT_DESTINATIONS[activeChapter] || "For you";
   const isFinalChapter = activeChapter === CHAPTERS.length - 1;
@@ -890,11 +925,13 @@ export const OculusDescent: React.FC = () => {
       {/* MOBILE (< lg) & REDUCED-MOTION NATIVE VERTICAL FLOW */}
       <div ref={mobileRootRef} className={reducedMotion ? "block bg-[#07080b]/42" : "lg:hidden bg-[#07080b]/42"}>
         {!reducedMotion && (
-          <div className="sticky top-16 z-20 bg-[#07080b]/88 backdrop-blur-md border-b border-[var(--hairline)]">
-            <div className="mx-auto max-w-6xl px-4 py-2.5 flex items-baseline justify-between gap-3">
-              <div className="min-w-0 truncate font-display text-sm font-semibold tracking-[-0.015em]">
-                <span className="text-[var(--ink-secondary)] mr-1.5">Pantheon is</span>
-                <span className="text-[var(--ink-primary)]">{current.predicate}</span>
+          <div className="sticky top-16 z-20 bg-[#07080b]/92 backdrop-blur-md border-b border-[var(--hairline)]">
+            <div className="mx-auto max-w-6xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-mono text-[10px] leading-none text-[var(--ink-muted)]">Pantheon is</div>
+                <div className="mt-1 truncate font-display text-sm font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                  {current.predicate}
+                </div>
               </div>
               <span className="font-mono text-[11px] text-[var(--oculus)] shrink-0">{current.layer}</span>
             </div>
@@ -913,26 +950,68 @@ export const OculusDescent: React.FC = () => {
           </div>
         )}
 
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 py-12 space-y-16">
-          {CHAPTERS.map((ch, idx) => (
-            <div
-              key={ch.id}
-              id={`chapter-${ch.id}`}
-              ref={(el) => {
-                mobileStageRefs.current[idx] = el;
-              }}
-              className="space-y-5"
-            >
-              <div className="space-y-2">
-                <div className="font-mono text-xs text-[var(--oculus)]">{ch.layer}</div>
-                <h3 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
-                  Pantheon is {ch.predicate}
-                </h3>
-                <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{ch.description}</p>
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 py-10 space-y-14">
+          {CHAPTERS.map((ch, idx) => {
+            const isMobileActive = reducedMotion || idx === activeChapter;
+            const isLast = idx === CHAPTERS.length - 1;
+            return (
+              <div
+                key={ch.id}
+                id={`chapter-${ch.id}`}
+                ref={(el) => {
+                  mobileStageRefs.current[idx] = el;
+                }}
+                style={{ "--m-ch": `var(--ch-${idx}, 1)` } as React.CSSProperties}
+                className="oculus-mobile-chapter scroll-mt-32 space-y-4"
+              >
+                {!reducedMotion && (
+                  <div
+                    aria-hidden="true"
+                    className={`h-px w-full transition-opacity duration-300 ${
+                      isMobileActive ? "opacity-100" : "opacity-20"
+                    }`}
+                    style={{
+                      background:
+                        "linear-gradient(90deg, rgba(34,211,238,0.65) 0%, rgba(34,211,238,0.12) 48%, transparent 100%)",
+                    }}
+                  />
+                )}
+
+                {reducedMotion ? (
+                  <div className="space-y-2">
+                    <div className="font-mono text-xs text-[var(--oculus)]">{ch.layer}</div>
+                    <h3 className="font-display text-2xl sm:text-3xl font-semibold tracking-[-0.02em] text-[var(--ink-primary)]">
+                      Pantheon is {ch.predicate}
+                    </h3>
+                    <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{ch.description}</p>
+                  </div>
+                ) : (
+                  <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{ch.description}</p>
+                )}
+
+                {renderChapterVisual(idx, isMobileActive)}
+
+                {!reducedMotion && (
+                  <button
+                    type="button"
+                    onClick={() => jumpToMobileNext(idx)}
+                    aria-label={`Scroll to next section: ${NEXT_DESTINATIONS[idx]}`}
+                    className="w-full min-h-[44px] flex items-center justify-between border-t border-[var(--hairline)] pt-2 font-mono text-xs cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)]"
+                  >
+                    <span className={isLast ? "text-[var(--oculus)]" : "text-[var(--ink-muted)]"}>
+                      Next · {NEXT_DESTINATIONS[idx]}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={isLast ? "text-[var(--oculus)]" : "text-[var(--ink-secondary)]"}
+                    >
+                      ↓
+                    </span>
+                  </button>
+                )}
               </div>
-              {renderChapterVisual(idx, true)}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </section>

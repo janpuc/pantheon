@@ -152,7 +152,7 @@ export const App: React.FC = () => {
           </nav>
         </div>
         {isLanding && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-px overflow-hidden">
+          <div aria-hidden="true" className="hidden lg:block pointer-events-none absolute inset-x-0 bottom-0 h-px overflow-hidden">
             <div className="oculus-global-progress h-full w-full bg-[var(--oculus)]/65" />
           </div>
         )}

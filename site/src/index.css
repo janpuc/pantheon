@@ -154,6 +154,12 @@ html {
   will-change: transform;
 }
 
+.oculus-mobile-chapter {
+  transform: translate3d(0, calc((1 - var(--m-ch, 1)) * 16px), 0);
+  opacity: clamp(0.45, calc(0.45 + var(--m-ch, 1) * 0.55), 1);
+  will-change: transform, opacity;
+}
+
 .oculus-dial-spotlight {
   background: radial-gradient(
     ellipse 52% 58% at 68% 42%,
@@ -317,7 +323,8 @@ html {
   .oculus-step-node,
   .oculus-climax-reveal,
   .oculus-stage-dim,
-  .oculus-tension-lift {
+  .oculus-tension-lift,
+  .oculus-mobile-chapter {
     transform: none !important;
     opacity: 1 !important;
   }
