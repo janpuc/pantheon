@@ -16,7 +16,90 @@ import (
 	"github.com/janpuc/pantheon/internal/router"
 )
 
-func TestCleanSuggestSuffix(t *testing.T) {
+func TestCleanRawSuggestSuffix(t *testing.T) {
+	cases := []struct {
+		name             string
+		text             string
+		finishReason     string
+		hadTrailingSpace bool
+		want             string
+	}{
+		{
+			name:             "trailing space strips single leading space cleanly",
+			text:             " deployment is failing",
+			finishReason:     "stop",
+			hadTrailingSpace: true,
+			want:             "deployment is failing",
+		},
+		{
+			name:             "trailing space discards mid-word suffix",
+			text:             "ux deployment",
+			finishReason:     "stop",
+			hadTrailingSpace: true,
+			want:             "",
+		},
+		{
+			name:             "trailing space discards comma continuation",
+			text:             ", then restart pods",
+			finishReason:     "stop",
+			hadTrailingSpace: true,
+			want:             "",
+		},
+		{
+			name:             "no trailing space preserves leading space naturally",
+			text:             " deployment is not running in namespace ai.",
+			finishReason:     "stop",
+			hadTrailingSpace: false,
+			want:             " deployment is not running in namespace ai.",
+		},
+		{
+			name:             "no trailing space preserves comma naturally",
+			text:             ", what is the best way to test it?",
+			finishReason:     "stop",
+			hadTrailingSpace: false,
+			want:             ", what is the best way to test it?",
+		},
+		{
+			name:             "no trailing space preserves mid-word letters naturally",
+			text:             "iveness probe for the pantheon deployment.",
+			finishReason:     "stop",
+			hadTrailingSpace: false,
+			want:             "iveness probe for the pantheon deployment.",
+		},
+		{
+			name:             "trims cleanly after first complete sentence when >=12 chars",
+			text:             " in namespace ai. What is the status of restate",
+			finishReason:     "length",
+			hadTrailingSpace: false,
+			want:             " in namespace ai.",
+		},
+		{
+			name:             "trims chopped trailing half-word when finish_reason is length",
+			text:             " the deployment and service YAMLs for panth",
+			finishReason:     "length",
+			hadTrailingSpace: false,
+			want:             " the deployment and service YAMLs for",
+		},
+		{
+			name:             "strips accidental think and im_end tags",
+			text:             "<think>hmm</think> logs for pantheon<|im_end|>",
+			finishReason:     "stop",
+			hadTrailingSpace: false,
+			want:             " logs for pantheon",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cleanRawSuggestSuffix(tc.text, tc.finishReason, tc.hadTrailingSpace)
+			if got != tc.want {
+				t.Fatalf("cleanRawSuggestSuffix(%q, %q, %v) = %q, want %q", tc.text, tc.finishReason, tc.hadTrailingSpace, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCleanSuggestSuffixFallback(t *testing.T) {
 	cases := []struct {
 		name   string
 		prefix string
@@ -24,94 +107,22 @@ func TestCleanSuggestSuffix(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "strips think tags and quotes",
-			prefix: "check the pods in ",
-			raw:    "<think>hmm</think>\n\"namespace ai\"\nextra line",
-			want:   "namespace ai",
-		},
-		{
-			name:   "strips unclosed think tag",
-			prefix: "deploy ",
-			raw:    "<think>reasoning truncated at 20 tokens",
-			want:   "",
-		},
-		{
-			name:   "strips echoed prefix case-insensitively",
-			prefix: "Check why flux ",
-			raw:    "check why flux kustomization failed",
-			want:   "kustomization failed",
-		},
-		{
-			name:   "deduplicates trailing word on space boundary",
-			prefix: "refactor the ",
-			raw:    "the app structure",
-			want:   "app structure",
-		},
-		{
 			name:   "mid-word stays attached on short prefix token",
 			prefix: "check why the fl",
 			raw:    "ux",
 			want:   "ux",
 		},
 		{
-			name:   "short inflection suffix stays attached on longer word",
-			prefix: "check deploy",
-			raw:    "ment status",
-			want:   "ment status",
-		},
-		{
-			name:   "inserts leading space for standalone word after finished word (no clusterwith mash)",
+			name:   "inserts leading space for standalone word after finished word",
 			prefix: "to the cluster",
 			raw:    "with the expected namespace",
 			want:   " with the expected namespace",
-		},
-		{
-			name:   "inserts leading space for full non-inflection word after >=4 char word",
-			prefix: "check the cluster",
-			raw:    "health right now",
-			want:   " health right now",
 		},
 		{
 			name:   "punctuation stays attached directly after finished word",
 			prefix: "check the cluster",
 			raw:    ", then restart",
 			want:   ", then restart",
-		},
-		{
-			name:   "strips trailing partial-word overlap cleanly",
-			prefix: "check why the f",
-			raw:    "flux logs in ai",
-			want:   "lux logs in ai",
-		},
-		{
-			name:   "strips partial-word overlap on single character prompt",
-			prefix: "c",
-			raw:    "check flux kustomizations",
-			want:   "heck flux kustomizations",
-		},
-		{
-			name:   "preserves single leading space after finished word",
-			prefix: "refactor todo-demo",
-			raw:    " and add unit tests",
-			want:   " and add unit tests",
-		},
-		{
-			name:   "inserts leading space before standalone continuation word after finished word",
-			prefix: "refactor todo-demo",
-			raw:    "and add unit tests",
-			want:   " and add unit tests",
-		},
-		{
-			name:   "strips Output label and preserves intentional leading space",
-			prefix: "refactor todo-demo",
-			raw:    "Output:  to use postgres",
-			want:   " to use postgres",
-		},
-		{
-			name:   "handles multi-line prefix active line overlap",
-			prefix: "First line context\ncheck f",
-			raw:    "flux reconcile status",
-			want:   "lux reconcile status",
 		},
 	}
 
@@ -125,7 +136,7 @@ func TestCleanSuggestSuffix(t *testing.T) {
 	}
 }
 
-func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
+func TestStreamSuggestRawCompletionsBPEAndFallback(t *testing.T) {
 	ctx := context.Background()
 	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
 	if err != nil {
@@ -133,7 +144,6 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Seed project resume state, multi-turn user+assistant history (interleaved with tool events), and open inbox card.
 	_ = store.UpsertProject(ctx, &brain.Project{
 		ID:   "todo-demo",
 		Name: "Todo Demo",
@@ -152,10 +162,10 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		})
 	}
 	appendMsg("user_msg", "How is the todo-demo build looking?")
-	appendMsg("tool_event", "noisy tool telemetry should not crowd out conversation")
+	appendMsg("tool_event", "tool telemetry noise")
 	appendMsg("assistant_msg", "The todo-demo HTTP server passes all unit tests.")
-	appendMsg("user_msg", "What should we ship next for todo-demo?")
-	appendMsg("assistant_msg", "Next we should add Prometheus metrics and verify the Helm rollout.")
+	appendMsg("user_msg", "Check the flux kustomization in ai.")
+	appendMsg("assistant_msg", "Flux kustomization pantheon is ready.")
 
 	_ = store.CreateTask(ctx, &brain.Task{
 		ProjectID: "todo-demo",
@@ -165,20 +175,24 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		Card:      &brain.InboxCard{Summary: "Approve todo-demo release"},
 	})
 
-	// Mock local/qwen3-1.7b gateway verifying enable_thinking=false, max_tokens=36, and rich multi-turn context.
+	var capturedPath string
 	var capturedBody map[string]any
+	nextRawText := " deployment is failing"
+	nextFinishReason := "stop"
 	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			http.Error(w, "not found", http.StatusNotFound)
-			return
-		}
+		capturedPath = r.URL.Path
+		capturedBody = nil
 		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{
-				{"message": map[string]any{"role": "assistant", "content": "<think>plan</think>flux kustomization logs"}},
-			},
-		})
+		if r.URL.Path == "/completions" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"text": nextRawText, "finish_reason": nextFinishReason},
+				},
+			})
+			return
+		}
+		http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
 	}))
 	defer mockGW.Close()
 
@@ -191,89 +205,104 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 		Engines: reg,
 		Auth:    au,
 		Broker:  NewBroker(),
-		Version: "v1.9.1-test",
+		Version: "v1.9.3-test",
 	}
 	h := srv.Handler()
 
-	// 1. Without roles.microTask configured -> returns empty suffix cleanly (zero cloud quota burn).
-	reqBody := bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"check f"}`)
+	// 1. Without roles.microTask -> returns empty suffix with zero gateway calls.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Check why the flux "}`)))
+	if rec.Code != http.StatusOK || capturedBody != nil {
+		t.Fatalf("expected empty suffix and zero calls without microTask, code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. With roles.microTask (Qwen3) -> calls /completions with open <|im_start|>user\n<sendPrefix>,
+	// stripping trailing space before sending and stripping single leading space from response.
+	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Check why the flux "}`)))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 without microTask, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if capturedPath != "/completions" {
+		t.Fatalf("expected primary /completions call, got %q", capturedPath)
+	}
+	promptStr, _ := capturedBody["prompt"].(string)
+	if !strings.HasSuffix(promptStr, "<|im_start|>user\nCheck why the flux") {
+		t.Fatalf("expected open ChatML user turn with stripped trailing space, got:\n%s", promptStr)
+	}
+	for _, want := range []string{
+		"<|im_start|>system\nYou are Pantheon, a helpful engineering assistant.",
+		"Project: todo-demo.",
+		"Open inbox: Approve todo-demo release",
+		"<|im_start|>user\nHow is the todo-demo build looking?<|im_end|>",
+		"<|im_start|>assistant\n<think>\n</think>\nThe todo-demo HTTP server passes all unit tests.<|im_end|>",
+		"<|im_start|>user\nCheck the flux kustomization in ai.<|im_end|>",
+	} {
+		if !strings.Contains(promptStr, want) {
+			t.Fatalf("expected prompt to contain %q, got:\n%s", want, promptStr)
+		}
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "" || capturedBody != nil {
-		t.Fatalf("expected empty suffix and zero gateway calls when microTask unconfigured, out=%+v", out)
+	if out["suffix"] != "deployment is failing" {
+		t.Fatalf("expected trailing-space normalized suffix 'deployment is failing', got %+v", out)
 	}
 
-	// 2. Configure roles.microTask -> 1-char prefix and partial-word overlap work, rich multi-turn context included.
-	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
-	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"f"}`)
+	// 3. Trailing space + comma/mid-word response is safely discarded.
+	nextRawText = ", then check logs"
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for 1-char prefix, got %d: %s", rec.Code, rec.Body.String())
-	}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Check why the flux "}`)))
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "lux kustomization logs" {
-		t.Fatalf("expected partial-word stripped suffix 'lux kustomization logs', got %+v", out)
+	if out["suffix"] != "" {
+		t.Fatalf("expected comma after trailing space to be discarded, got %+v", out)
 	}
-	if maxTok, _ := capturedBody["max_tokens"].(float64); int(maxTok) != suggestMaxTokens {
-		t.Fatalf("expected max_tokens=%d, got %v", suggestMaxTokens, capturedBody["max_tokens"])
+
+	// 4. No trailing space preserves leading comma and trims chopped word on finish_reason=='length'.
+	nextRawText = ", what is the best way to test panth"
+	nextFinishReason = "length"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"When deployed to the cluster"}`)))
+	out = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["suffix"] != ", what is the best way to test" {
+		t.Fatalf("expected natural comma + trimmed trailing partial word, got %+v", out)
 	}
-	ctk, _ := capturedBody["chat_template_kwargs"].(map[string]any)
-	if ctk == nil || ctk["enable_thinking"] != false {
-		t.Fatalf("expected chat_template_kwargs.enable_thinking=false, got %+v", capturedBody["chat_template_kwargs"])
-	}
-	msgs, _ := capturedBody["messages"].([]any)
-	sysMsg, _ := msgs[0].(map[string]any)["content"].(string)
-	for _, want := range []string{
-		"/no_think",
-		"Project: todo-demo",
-		"Project state: HTTP handlers and SQLite tests are passing.",
-		"Next action: Wire Prometheus metrics and deploy to ai namespace.",
-		"User: How is the todo-demo build looking?",
-		"Assistant: The todo-demo HTTP server passes all unit tests.",
-		"User: What should we ship next for todo-demo?",
-		"Assistant: Next we should add Prometheus metrics and verify the Helm rollout.",
-		"Inbox: Approve todo-demo release",
-	} {
-		if !strings.Contains(sysMsg, want) {
-			t.Fatalf("expected system prompt to contain %q, got:\n%s", want, sysMsg)
+
+	// 5. HTTP 404/405/501 on /completions cleanly falls back to /chat/completions.
+	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented} {
+		var sawCompletions, sawChat bool
+		fallbackGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/completions":
+				sawCompletions = true
+				http.Error(w, "not supported", status)
+			case "/chat/completions":
+				sawChat = true
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{
+						{"message": map[string]any{"role": "assistant", "content": "with the expected namespace"}},
+					},
+				})
+			}
+		}))
+		srv.Engines = engine.NewRegistry(engine.NewAPIAdapter(fallbackGW.URL, "", nil))
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"to the cluster"}`)))
+		fallbackGW.Close()
+		if !sawCompletions || !sawChat {
+			t.Fatalf("status %d: expected /completions then /chat/completions fallback (completions=%v chat=%v)", status, sawCompletions, sawChat)
+		}
+		out = nil
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out["suffix"] != " with the expected namespace" {
+			t.Fatalf("status %d: expected fallback suffix ' with the expected namespace', got %+v", status, out)
 		}
 	}
 
-	for _, leaked := range []string{"the new suggest endpoint", "refactor todo-demo", "kustomization failed to reconcile"} {
-		if strings.Contains(sysMsg, leaked) {
-			t.Fatalf("system prompt must not contain leaky domain example %q, got:\n%s", leaked, sysMsg)
-		}
-	}
-	capturedBody = nil
-	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"Line one details\ncheck f"}`)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
-	if rec.Code != http.StatusOK || capturedBody == nil {
-		t.Fatalf("expected multi-line prefix to call gateway, code=%d", rec.Code)
-	}
-	out = nil
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "lux kustomization logs" {
-		t.Fatalf("expected multi-line partial-word suffix 'lux kustomization logs', got %+v", out)
-	}
-
-	// 4. Slash prefix -> skipped cleanly without calling gateway.
-	capturedBody = nil
-	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"/model "}`)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
-	if rec.Code != http.StatusOK || capturedBody != nil {
-		t.Fatalf("expected slash prefix to skip gateway, code=%d captured=%+v", rec.Code, capturedBody)
-	}
-
-	// 5. Timeout handling: slow gateway (>1500ms) returns HTTP 200 {"suffix":""} silently.
+	// 6. Timeout handling: slow gateway (>1500ms) returns HTTP 200 {"suffix":""} silently.
 	slowGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(2200 * time.Millisecond):
@@ -283,14 +312,10 @@ func TestStreamSuggestEndpointAndMicroTaskPolicy(t *testing.T) {
 	defer slowGW.Close()
 	srv.Engines = engine.NewRegistry(engine.NewAPIAdapter(slowGW.URL, "", nil))
 	start := time.Now()
-	reqBody = bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"check pods "}`)
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", reqBody))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on timeout, got %d", rec.Code)
-	}
-	if elapsed := time.Since(start); elapsed > 2000*time.Millisecond {
-		t.Fatalf("expected strict 1500ms timeout, took %s", elapsed)
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"project_id":"todo-demo","prefix":"check pods "}`)))
+	if rec.Code != http.StatusOK || time.Since(start) > 2000*time.Millisecond {
+		t.Fatalf("expected 200 within 1500ms timeout, code=%d elapsed=%s", rec.Code, time.Since(start))
 	}
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)

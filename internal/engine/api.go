@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +72,80 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 		OutputTokens: resp.Usage.CompletionTokens,
 	}
 	return resp.Choices[0].Message.Content, usage, nil
+}
+
+// ErrCompletionsUnsupported indicates the upstream gateway does not expose /v1/completions (404/405/501).
+var ErrCompletionsUnsupported = errors.New("completions endpoint unsupported")
+
+// RawCompletionResult holds the text and finish reason from POST /v1/completions.
+type RawCompletionResult struct {
+	Text         string
+	FinishReason string
+}
+
+// CompleteRaw calls POST <BaseURL>/completions for token-continuous inline prompt completion.
+// Returns ErrCompletionsUnsupported on HTTP 404, 405, or 501 so callers can fall back cleanly.
+func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxTokens int, temperature float64, stop []string) (RawCompletionResult, error) {
+	if a.BaseURL == "" {
+		return RawCompletionResult{}, fmt.Errorf("LLM gateway base URL is not configured")
+	}
+	if maxTokens <= 0 {
+		maxTokens = 24
+	}
+	payload := map[string]any{
+		"model":       model,
+		"prompt":      prompt,
+		"max_tokens":  maxTokens,
+		"temperature": temperature,
+	}
+	if len(stop) > 0 {
+		payload["stop"] = stop
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return RawCompletionResult{}, err
+	}
+	endpoint := a.BaseURL + "/completions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return RawCompletionResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.APIKey)
+	}
+	resp, err := a.HTTPClient.Do(req)
+	if err != nil {
+		return RawCompletionResult{}, fmt.Errorf("raw completion request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return RawCompletionResult{}, ErrCompletionsUnsupported
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return RawCompletionResult{}, err
+	}
+	if resp.StatusCode >= 300 {
+		return RawCompletionResult{}, fmt.Errorf("completions gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out struct {
+		Choices []struct {
+			Text         string `json:"text"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return RawCompletionResult{}, fmt.Errorf("decode completions response: %w", err)
+	}
+	if len(out.Choices) == 0 {
+		return RawCompletionResult{}, nil
+	}
+	return RawCompletionResult{
+		Text:         out.Choices[0].Text,
+		FinishReason: out.Choices[0].FinishReason,
+	}, nil
 }
 
 // CompleteSuggest performs a low-latency, non-thinking completion call for inline ghost-text autocomplete.
