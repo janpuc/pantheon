@@ -1,14 +1,16 @@
 # Configuration Schema
 
-Pantheon separates cluster configuration (Helm values rendered to `/etc/pantheon/config.yaml`) from user client configuration (`~/.config/pantheon/config.toml`).
+Pantheon separates cluster configuration (validated Helm values rendered to `/etc/pantheon/config.yaml`) from user client configuration (`~/.config/pantheon/config.toml`).
 
 ## Helm Chart Values (`charts/pantheon/values.yaml`)
+
+Helm validates all values automatically against `charts/pantheon/values.schema.json` (JSON Schema draft-07) during `helm lint`, `helm template`, and `helm upgrade`.
 
 Deploy Pantheon from the OCI chart registry:
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --namespace ai \
+  --namespace pantheon \
   --create-namespace \
   -f values.yaml
 ```
@@ -23,39 +25,50 @@ helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | `restate.enabled` | `true` | Embedded Restate server for durable workflows and human gates |
 | `worker.driver` | `k8s-job` | Worker isolation backend (`k8s-job`, `openshell`, or `local`) |
 | `worker.toolCache.enabled` | `false` | Optional shared PVC for `mise` tool caches across runs |
-| `gateway.llmUrl` | `""` | OpenAI-compatible gateway URL (for example `agentgateway`) |
+| `gateway.llmUrl` | `""` | OpenAI-compatible gateway URL |
 | `gateway.mcpBaseUrl` | `""` | Upstream MCP gateway URL for sandboxed Code Mode calls |
 | `gateway.mcpRoutes` | `[]` | Exposed MCP server route names discoverable by agents |
+| `brain.embedUrl` | `""` | Optional OpenAI-compatible embeddings endpoint for semantic recall |
+| `brain.embedModel` | `""` | Embedding model identifier sent to `brain.embedUrl` (env: `PANTHEON_EMBED_MODEL`) |
+| `brain.rerankUrl` | `""` | Optional reranker endpoint for hybrid Brain recall |
+| `brain.rerankModel` | `""` | Reranker model identifier sent to `brain.rerankUrl` (env: `PANTHEON_RERANK_MODEL`) |
 | `auth.mode` | `token` | Control plane auth (`token`, `oidc`, or `none` for local dev) |
 | `notifications.publicUrl` | `""` | Public HTTPS origin for Web Push payloads and links |
 | `httpRoute.enabled` | `false` | Gateway API `HTTPRoute` integration |
 | `serviceMonitor.enabled` | `false` | Prometheus `ServiceMonitor` scraping `/metrics` |
 
-## Declarative 5-Role Routing (`roles`)
+When `brain.embedUrl` or `brain.embedModel` is empty, Brain recall falls back cleanly to lexical search without calling an embedding endpoint.
 
-The chart renders `values.roles` into a ConfigMap mounted at `/etc/pantheon/config.yaml` (`PANTHEON_CONFIG`) with a `checksum/config` rollout annotation so GitOps changes apply cleanly on every deploy.
+## Declarative Server Config (`/etc/pantheon/config.yaml`)
+
+The chart renders `values.roles` and `values.brain` into a ConfigMap mounted at `/etc/pantheon/config.yaml` (`PANTHEON_CONFIG`) with a `checksum/config` rollout annotation so GitOps changes apply cleanly on every deploy.
 
 ```yaml
 roles:
   chat:
-    primary: sub/agy/gemini-4-neon
+    primary: openai/gpt-4o
     fallbacks: []
   code:
-    primary: sub/agy/gemini-4-neon
+    primary: anthropic/claude-sonnet
     fallbacks:
-      - sub/codex/gpt-6.3-astra
-      - sub/claude/claude-sonnet-5-5
+      - openai/gpt-4o
   fast:
-    primary: sub/google-ai-ultra/gemini-3.5-flash-lite
+    primary: openai/gpt-4o-mini
     fallbacks: []
   deep:
-    primary: sub/claude/claude-opus-5-5
+    primary: anthropic/claude-opus
     fallbacks: []
   review:
     enabled: false
-    primary: sub/claude/claude-sonnet-5-5
+    primary: openai/gpt-4o
     fallbacks: []
-  microTask: local/qwen3-1.7b
+  microTask: local/small-model
+
+brain:
+  embedUrl: http://embeddings.ai.svc.cluster.local:8080/v1
+  embedModel: my-embedding-model
+  rerankUrl: http://reranker.ai.svc.cluster.local:8080/v1
+  rerankModel: my-reranker-model
 ```
 
 Role semantics:
@@ -66,6 +79,8 @@ Role semantics:
 - `deep`: Explicit `/deep` turns or automatic Loop-Breaker strike-2 escalation.
 - `review`: Strictly opt-in cross-family blocker audit (off by default).
 - `microTask`: Optional low-latency local model used by inline ghost-text autocomplete (`POST /api/v1/stream/suggest`) with zero cloud quota burn.
+
+Environment variable overrides for `brain`: `PANTHEON_EMBED_URL`, `PANTHEON_EMBED_MODEL`, `PANTHEON_RERANK_URL`, and `PANTHEON_RERANK_MODEL`.
 
 ## Client XDG Configuration (`~/.config/pantheon/config.toml`)
 

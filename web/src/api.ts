@@ -308,6 +308,7 @@ export interface CompareResponse {
 
 export interface StatusResponse {
   version: string;
+  namespace?: string;
   database_driver: string;
   restate_enabled: boolean;
   foreground_model: string;

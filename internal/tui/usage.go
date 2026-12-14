@@ -82,9 +82,6 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 				row := fmt.Sprintf("  %-18s %s  %5.1f%% left%s", truncateStr(winName, 18), bar, w.RemainingPct, reset)
 				lines = append(lines, row)
 			}
-			if q.Pool == "google" {
-				lines = append(lines, theme.MetaText.Render("  note: pi sub/google-ai-ultra/* shares a lower subset than agy"))
-			}
 			lines = append(lines, "")
 		}
 	}

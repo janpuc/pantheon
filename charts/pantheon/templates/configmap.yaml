@@ -8,3 +8,5 @@ data:
   config.yaml: |
     roles:
       {{- toYaml .Values.roles | nindent 6 }}
+    brain:
+      {{- toYaml .Values.brain | nindent 6 }}

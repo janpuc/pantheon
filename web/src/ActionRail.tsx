@@ -33,7 +33,7 @@ export function humanizeAction(tr: ToolTrace, code: string): string {
   if (c.includes("mcp.flux") || c.includes(`"flux"`)) return "Querying Flux status";
   if (c.includes("mcp.kubectl") || c.includes(`"kubectl"`)) return "Inspecting Kubernetes state";
   if (c.includes("mcp.prometheus") || c.includes(`"prometheus"`)) return "Querying Prometheus metrics";
-  if (c.includes("mcp.victoria") || c.includes(`"victoria-logs"`)) return "Searching cluster logs";
+  if (c.includes("mcp.logs") || c.includes("_logs") || c.includes("-logs")) return "Searching logs";
   if (c.includes("llm.map")) return "Running parallel analysis";
   if (c.includes("llm.query")) return "Running sub-query";
   if (name === "execute_code" || name.endsWith("__execute_code")) return "Running script";

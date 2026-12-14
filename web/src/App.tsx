@@ -358,8 +358,8 @@ export default function App() {
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [comparePrompt, setComparePrompt] = useState("");
-  const [compareModelA, setCompareModelA] = useState("sub/agy/gemini-4-neon");
-  const [compareModelB, setCompareModelB] = useState("sub/claude/claude-sonnet-5-5");
+  const [compareModelA, setCompareModelA] = useState("");
+  const [compareModelB, setCompareModelB] = useState("");
   const [compareMode, setCompareMode] = useState<"chat" | "race">("chat");
   const [raceProjectId, setRaceProjectId] = useState("");
   const [raceOutcome, setRaceOutcome] = useState<{ winner_model?: string; winner_run_id?: string; card_id?: string; duration_ms_a?: number; duration_ms_b?: number } | null>(null);
@@ -1725,6 +1725,14 @@ export default function App() {
     }
     return Array.from(set);
   }, [status]);
+
+  useEffect(() => {
+    if (distinctModels.length === 0) return;
+    setCompareModelA((cur) => (cur && distinctModels.includes(cur) ? cur : distinctModels[0]));
+    setCompareModelB((cur) =>
+      cur && distinctModels.includes(cur) ? cur : distinctModels[1] || distinctModels[0]
+    );
+  }, [distinctModels]);
 
   const groupedModelOptions = useMemo(
     () => buildGroupedModelOptions(distinctModels, status?.tanks),
@@ -4255,7 +4263,8 @@ export default function App() {
             </div>
             <div className="divide-y divide-[var(--cr-border)] rounded-lg border border-[var(--cr-border)] bg-[var(--cr-bg)]">
               {(status.subscription_runner.clis || []).map((cli) => {
-                const execCmd = `kubectl -n ai exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
+                const ns = status.namespace || "pantheon";
+                const execCmd = `kubectl -n ${ns} exec -it deploy/pantheon-sub-runner -- ${cli.login_command}`;
                 return (
                   <div key={cli.name} className="p-3 text-xs space-y-1.5">
                     <div className="flex items-center justify-between gap-2">

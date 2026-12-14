@@ -213,7 +213,7 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 				if it.Streaming {
 					parts = append(parts, LinkifyArtifacts(it.Text, baseURL)+"▍")
 				} else {
-					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, minInt(docW-4, 96))), baseURL))
+					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, docW-4)), baseURL))
 				}
 			} else if it.Streaming {
 				parts = append(parts, theme.MetaText.Render(spinnerView+" waiting for first token"))

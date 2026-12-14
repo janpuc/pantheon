@@ -22,7 +22,9 @@ func sha256Hex(b []byte) string {
 type Engine struct {
 	Store        *Store
 	EmbedURL     string
+	EmbedModel   string
 	RerankURL    string
+	RerankModel  string
 	HTTPClient   *http.Client
 	MaxPacketTok int
 }
@@ -63,7 +65,7 @@ func (e *Engine) Retain(ctx context.Context, c *Claim) error {
 			}
 		}
 	}
-	if len(c.Embedding) == 0 && e.EmbedURL != "" {
+	if len(c.Embedding) == 0 && e.EmbedURL != "" && e.EmbedModel != "" {
 		if vec, err := e.embed(ctx, c.Statement); err == nil {
 			c.Embedding = vec
 		}
@@ -77,7 +79,7 @@ func (e *Engine) Recall(ctx context.Context, scope, query string, limit int) ([]
 		limit = 10
 	}
 	var qVec []float32
-	if e.EmbedURL != "" && strings.TrimSpace(query) != "" {
+	if e.EmbedURL != "" && e.EmbedModel != "" && strings.TrimSpace(query) != "" {
 		if vec, err := e.embed(ctx, query); err == nil {
 			qVec = vec
 		}
@@ -86,7 +88,7 @@ func (e *Engine) Recall(ctx context.Context, scope, query string, limit int) ([]
 	if err != nil {
 		return nil, err
 	}
-	if e.RerankURL != "" && len(candidates) > 1 && strings.TrimSpace(query) != "" {
+	if e.RerankURL != "" && e.RerankModel != "" && len(candidates) > 1 && strings.TrimSpace(query) != "" {
 		if reranked, err := e.rerank(ctx, query, candidates); err == nil {
 			candidates = reranked
 		}
@@ -228,8 +230,11 @@ func EstimateTokens(text string) int {
 }
 
 func (e *Engine) embed(ctx context.Context, text string) ([]float32, error) {
+	if strings.TrimSpace(e.EmbedModel) == "" {
+		return nil, fmt.Errorf("embed model not configured")
+	}
 	body, _ := json.Marshal(map[string]any{
-		"model": "bge-embedding-m3",
+		"model": e.EmbedModel,
 		"input": text,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.EmbedURL+"/embeddings", bytes.NewReader(body))
@@ -260,12 +265,15 @@ func (e *Engine) embed(ctx context.Context, text string) ([]float32, error) {
 }
 
 func (e *Engine) rerank(ctx context.Context, query string, claims []Claim) ([]Claim, error) {
+	if strings.TrimSpace(e.RerankModel) == "" {
+		return nil, fmt.Errorf("rerank model not configured")
+	}
 	docs := make([]string, len(claims))
 	for i, c := range claims {
 		docs[i] = c.Statement
 	}
 	body, _ := json.Marshal(map[string]any{
-		"model":     "bge-reranker-v2-m3",
+		"model":     e.RerankModel,
 		"query":     query,
 		"documents": docs,
 	})

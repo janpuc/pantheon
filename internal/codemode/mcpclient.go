@@ -97,7 +97,7 @@ func (g *GatewayMCPClient) resolveServer(name string) (string, string, error) {
 	if path, ok := g.routes[name]; ok {
 		return name, path, nil
 	}
-	// Accept underscore alias for hyphenated server names (e.g. victoria_logs -> victoria-logs).
+	// Accept underscore alias for hyphenated server names (e.g. my_server -> my-server).
 	alt := strings.ReplaceAll(name, "_", "-")
 	if path, ok := g.routes[alt]; ok {
 		return alt, path, nil

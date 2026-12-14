@@ -372,7 +372,13 @@ type chatCompletionResp struct {
 	} `json:"usage"`
 }
 
-func codeModeToolsSchema() []map[string]any {
+func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
+	nsDesc := "Optional MCP server names configured on the gateway"
+	if a != nil && a.CodeMode != nil && a.CodeMode.MCP != nil {
+		if servers := a.CodeMode.MCP.Servers(); len(servers) > 0 {
+			nsDesc = fmt.Sprintf("Optional MCP server names configured on the gateway (%s)", strings.Join(servers, ", "))
+		}
+	}
 	return []map[string]any{
 		{
 			"type": "function",
@@ -389,7 +395,7 @@ func codeModeToolsSchema() []map[string]any {
 						"namespaces": map[string]any{
 							"type":        "array",
 							"items":       map[string]any{"type": "string"},
-							"description": "Optional MCP server names such as flux, kubectl, prometheus, victoria-logs, kubesearch",
+							"description": nsDesc,
 						},
 					},
 					"required": []string{"query"},
@@ -426,7 +432,7 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 		"messages": msgs,
 	}
 	if includeTools {
-		payload["tools"] = codeModeToolsSchema()
+		payload["tools"] = a.codeModeToolsSchema()
 		payload["tool_choice"] = "auto"
 	}
 	body, err := json.Marshal(payload)
@@ -472,7 +478,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		"stream_options": map[string]any{"include_usage": true},
 	}
 	if includeTools {
-		payload["tools"] = codeModeToolsSchema()
+		payload["tools"] = a.codeModeToolsSchema()
 		payload["tool_choice"] = "auto"
 	}
 	body, err := json.Marshal(payload)

@@ -1825,7 +1825,7 @@ func (m Model) renderStreamBottomDock(width int) string {
 		dock = append(dock, m.theme.BadgeWarn.Render("  ? quick question (not saved to thread)"))
 	}
 	if mounted := strings.TrimSpace(m.project); mounted != "" {
-		dock = append(dock, m.theme.BadgeInfo.Render("  in "+mounted)+m.theme.MetaText.Render("  (/out to return to global)"))
+		dock = append(dock, m.theme.BadgeInfo.Render("  in "+mounted)+m.theme.MetaText.Render(" · /out for global"))
 	}
 	dock = append(dock, m.theme.Rule(maxInt(20, width-1)))
 	dock = append(dock, renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width))

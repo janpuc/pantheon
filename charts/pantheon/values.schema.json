@@ -1,0 +1,304 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Pantheon Helm Chart Values",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "secretKeyRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "key": { "type": "string" }
+      }
+    },
+    "roleSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "primary": { "type": "string" },
+        "fallbacks": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "pvcSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "storageClass": { "type": "string" },
+        "size": { "type": "string" }
+      }
+    },
+    "resourcesSpec": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "requests": { "type": "object" },
+        "limits": { "type": "object" }
+      }
+    },
+    "imageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string" },
+        "tag": { "type": "string" },
+        "pullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        }
+      }
+    }
+  },
+  "properties": {
+    "image": { "$ref": "#/definitions/imageSpec" },
+    "replicaCount": { "type": "integer", "minimum": 1 },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+        },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "restatePort": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "type": "string",
+          "enum": ["sqlite", "postgres"]
+        },
+        "sqlitePath": { "type": "string" },
+        "dsnSecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
+    "persistence": { "$ref": "#/definitions/pvcSpec" },
+    "restate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "externalIngressUrl": { "type": "string" },
+        "externalAdminUrl": { "type": "string" },
+        "image": { "$ref": "#/definitions/imageSpec" },
+        "persistence": { "$ref": "#/definitions/pvcSpec" },
+        "resources": { "$ref": "#/definitions/resourcesSpec" }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "type": "string",
+          "enum": ["k8s-job", "openshell", "local"]
+        },
+        "image": { "type": "string" },
+        "toolCachePvc": { "type": "string" },
+        "toolCache": { "$ref": "#/definitions/pvcSpec" },
+        "maxConcurrentRuns": { "type": "integer", "minimum": 1 },
+        "openshell": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": { "type": "string" },
+            "tlsSecretName": { "type": "string" },
+            "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" }
+          }
+        }
+      }
+    },
+    "subscriptionRunner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "models": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "image": { "$ref": "#/definitions/imageSpec" },
+        "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" },
+        "persistence": { "$ref": "#/definitions/pvcSpec" },
+        "resources": { "$ref": "#/definitions/resourcesSpec" }
+      }
+    },
+    "notifications": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publicUrl": { "type": "string" },
+        "webPush": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "subject": { "type": "string" }
+          }
+        },
+        "pushover": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" },
+            "userSecretRef": { "$ref": "#/definitions/secretKeyRef" }
+          }
+        }
+      }
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
+    "quotaProbes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "refreshMinutes": { "type": "integer", "minimum": 1 },
+        "minimaxApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" },
+        "opencodeApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
+    "quotas": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "refreshMinutes": { "type": "integer", "minimum": 1 },
+        "minimaxApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" },
+        "opencodeApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "llmUrl": { "type": "string" },
+        "mcpBaseUrl": { "type": "string" },
+        "mcpRoutes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "defaultModel": { "type": "string" },
+        "models": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "apiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat": { "$ref": "#/definitions/roleSpec" },
+        "code": { "$ref": "#/definitions/roleSpec" },
+        "fast": { "$ref": "#/definitions/roleSpec" },
+        "deep": { "$ref": "#/definitions/roleSpec" },
+        "review": { "$ref": "#/definitions/roleSpec" },
+        "microTask": { "type": "string" }
+      }
+    },
+    "brain": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "embedUrl": { "type": "string" },
+        "embedModel": { "type": "string" },
+        "rerankUrl": { "type": "string" },
+        "rerankModel": { "type": "string" }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["none", "token", "oidc"]
+        },
+        "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" },
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "issuerUrl": { "type": "string" },
+            "redirectUrl": { "type": "string" },
+            "credentialsSecretRef": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "clientIdKey": { "type": "string" },
+                "clientSecretKey": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "annotations": { "type": "object" },
+        "hosts": { "type": "array" },
+        "tls": { "type": "array" }
+      }
+    },
+    "httpRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "annotations": { "type": "object" },
+        "parentRefs": { "type": "array" },
+        "hostnames": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "interval": { "type": "string" }
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "resources": { "$ref": "#/definitions/resourcesSpec" }
+  }
+}

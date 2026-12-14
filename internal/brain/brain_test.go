@@ -3,6 +3,8 @@ package brain
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 )
@@ -119,5 +121,56 @@ func TestRetainDeduplicatesActiveClaims(t *testing.T) {
 	active, err := store.ListClaims(ctx, "project:demo", true)
 	if err != nil || len(active) != 1 {
 		t.Fatalf("expected 1 active claim after dedup, got %d (err=%v)", len(active), err)
+	}
+}
+
+func TestBrainUsesConfiguredEmbedAndRerankModels(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := OpenStore(ctx, DriverSQLite, filepath.Join(tmp, "models.db"), filepath.Join(tmp, "artifacts"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	var seenEmbedModel, seenRerankModel string
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		model, _ := payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/embeddings":
+			seenEmbedModel = model
+			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2,0.3]}]}`))
+		case "/rerank":
+			seenRerankModel = model
+			_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.99},{"index":1,"relevance_score":0.5}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Without EmbedModel/RerankModel configured, zero HTTP calls are made (clean lexical fallback).
+	eng := NewEngine(store, srv.URL, srv.URL)
+	if err := eng.Retain(ctx, &Claim{Scope: "global", Layer: LayerDecision, Statement: "Lexical fallback works."}); err != nil {
+		t.Fatalf("Retain without model: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected 0 HTTP calls when EmbedModel/RerankModel unset, got %d", calls)
+	}
+
+	// 2. With EmbedModel and RerankModel configured, exact configured models are sent.
+	eng.EmbedModel = "custom-embed-v2"
+	eng.RerankModel = "custom-rerank-v2"
+	if err := eng.Retain(ctx, &Claim{Scope: "global", Layer: LayerDecision, Statement: "Semantic recall uses custom embed model."}); err != nil {
+		t.Fatalf("Retain with model: %v", err)
+	}
+	if _, err := eng.Recall(ctx, "global", "semantic recall", 5); err != nil {
+		t.Fatalf("Recall with models: %v", err)
+	}
+	if seenEmbedModel != "custom-embed-v2" || seenRerankModel != "custom-rerank-v2" {
+		t.Fatalf("expected custom embed/rerank models, got embed=%q rerank=%q", seenEmbedModel, seenRerankModel)
 	}
 }

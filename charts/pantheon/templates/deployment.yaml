@@ -99,9 +99,17 @@ spec:
             - name: PANTHEON_EMBED_URL
               value: {{ .Values.brain.embedUrl | quote }}
             {{- end }}
+            {{- if .Values.brain.embedModel }}
+            - name: PANTHEON_EMBED_MODEL
+              value: {{ .Values.brain.embedModel | quote }}
+            {{- end }}
             {{- if .Values.brain.rerankUrl }}
             - name: PANTHEON_RERANK_URL
               value: {{ .Values.brain.rerankUrl | quote }}
+            {{- end }}
+            {{- if .Values.brain.rerankModel }}
+            - name: PANTHEON_RERANK_MODEL
+              value: {{ .Values.brain.rerankModel | quote }}
             {{- end }}
             {{- if .Values.restate.enabled }}
             - name: PANTHEON_RESTATE_INGRESS_URL

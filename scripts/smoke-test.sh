@@ -6,13 +6,13 @@ set -euo pipefail
 #   PANTHEON_URL    Base URL of your Pantheon instance (e.g. https://pantheon.example.com)
 #   PANTHEON_TOKEN  Bearer API token
 # Optional environment variables:
-#   PANTHEON_MODEL_A  Primary model for compare/run (default: gemini/gemini-3.5-flash-lite)
-#   PANTHEON_MODEL_B  Secondary model for compare (default: local/qwen3-1.7b)
+#   PANTHEON_MODEL_A  Primary model for compare/run (auto-discovered from /api/v1/status if unset)
+#   PANTHEON_MODEL_B  Secondary model for compare (auto-discovered from /api/v1/status if unset)
 
 PANTHEON_URL="${PANTHEON_URL:?set PANTHEON_URL}"
 PANTHEON_TOKEN="${PANTHEON_TOKEN:?set PANTHEON_TOKEN}"
-MODEL_A="${PANTHEON_MODEL_A:-gemini/gemini-3.5-flash-lite}"
-MODEL_B="${PANTHEON_MODEL_B:-local/qwen3-1.7b}"
+MODEL_A="${PANTHEON_MODEL_A:-}"
+MODEL_B="${PANTHEON_MODEL_B:-}"
 BASE="${PANTHEON_URL%/}"
 PROJECT_ID="smoke-$(date +%s)"
 
@@ -37,9 +37,20 @@ if [[ "${FAV_CT}" == text/html* ]]; then
   exit 1
 fi
 
-echo "2. Checking /api/v1/tanks and /api/v1/auth/subscriptions..."
+echo "2. Checking /api/v1/status, /api/v1/tanks, and /api/v1/auth/subscriptions..."
+STATUS_JSON=$(auth_curl "${BASE}/api/v1/status")
+if [[ -z "${MODEL_A}" ]]; then
+  MODEL_A=$(echo "${STATUS_JSON}" | jq -r '.foreground_model // (.tanks[] | select(.enabled) | .logical_model) // empty' | head -n 1)
+fi
+if [[ -z "${MODEL_B}" ]]; then
+  MODEL_B=$(echo "${STATUS_JSON}" | jq -r --arg a "${MODEL_A}" '[.tanks[] | select(.enabled) | .logical_model | select(. != $a)][0] // $a')
+fi
+if [[ -z "${MODEL_A}" ]]; then
+  echo "ERROR: no enabled models found in /api/v1/status (set PANTHEON_MODEL_A)"
+  exit 1
+fi
 TANK_COUNT=$(auth_curl "${BASE}/api/v1/tanks" | jq '.tanks | length')
-echo "   tanks configured: ${TANK_COUNT}"
+echo "   tanks configured: ${TANK_COUNT} (model_a=${MODEL_A}, model_b=${MODEL_B})"
 [[ "${TANK_COUNT}" -ge 1 ]]
 SUBS=$(auth_curl "${BASE}/api/v1/auth/subscriptions" | jq -c '{enabled, reachable}')
 echo "   subscriptions: ${SUBS}"

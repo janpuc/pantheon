@@ -186,6 +186,7 @@ type Server struct {
 	InternalMCPTok string
 	SubRunnerURL   string
 	SubRunnerToken string
+	Namespace      string
 	Version        string
 	Logger         *slog.Logger
 
@@ -606,8 +607,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	usageLedger := s.enrichedTankUsage(ctx)
 	policies, _ := s.Router.EffectivePolicies(ctx, "")
 	activeSteps := s.activeRunStepMap(ctx, runs)
+	ns := strings.TrimSpace(s.Namespace)
+	if ns == "" {
+		ns = "pantheon"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":             s.Version,
+		"namespace":           ns,
 		"database_driver":     s.Brain.Store.Driver(),
 		"restate_enabled":     s.Workflows.RestateEnabled(),
 		"foreground_model":    s.Router.ForegroundModel(),

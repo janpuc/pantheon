@@ -22,6 +22,7 @@ import (
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/janpuc/pantheon/web"
@@ -82,8 +83,7 @@ func main() {
 	dbDriver := brain.Driver(envOr("PANTHEON_DB_DRIVER", "sqlite"))
 	dbDSN := envOr("PANTHEON_DB_DSN", "/data/pantheon.db")
 	artifactDir := envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts")
-	embedURL := os.Getenv("PANTHEON_EMBED_URL")
-	rerankURL := os.Getenv("PANTHEON_RERANK_URL")
+	podNamespace := envOr("POD_NAMESPACE", "pantheon")
 
 	llmURL := envOr("PANTHEON_LLM_URL", "")
 	mcpBaseURL := envOr("PANTHEON_MCP_BASE_URL", "")
@@ -92,6 +92,16 @@ func main() {
 	foregroundModel := os.Getenv("PANTHEON_DEFAULT_MODEL")
 	configPath := os.Getenv("PANTHEON_CONFIG")
 	rolesJSON := os.Getenv("PANTHEON_ROLES_JSON")
+
+	srvCfg, cfgErr := serverconfig.Load(configPath)
+	if cfgErr != nil {
+		logger.Warn("failed to load PANTHEON_CONFIG", "path", configPath, "err", cfgErr)
+		srvCfg = serverconfig.ApplyEnv(serverconfig.Config{}, os.Getenv)
+	}
+	embedURL := srvCfg.Brain.EmbedURL
+	embedModel := srvCfg.Brain.EmbedModel
+	rerankURL := srvCfg.Brain.RerankURL
+	rerankModel := srvCfg.Brain.RerankModel
 
 	restateIngress := os.Getenv("PANTHEON_RESTATE_INGRESS_URL")
 	restateAdmin := os.Getenv("PANTHEON_RESTATE_ADMIN_URL")
@@ -112,15 +122,12 @@ func main() {
 	defer store.Close()
 
 	brainEngine := brain.NewEngine(store, embedURL, rerankURL)
+	brainEngine.EmbedModel = embedModel
+	brainEngine.RerankModel = rerankModel
 	tankRouter := router.New(store, foregroundModel)
-	if configPath != "" {
-		rc, err := router.LoadRolesConfig(configPath)
-		if err != nil {
-			logger.Warn("failed to load PANTHEON_CONFIG roles", "path", configPath, "err", err)
-		} else {
-			tankRouter.SetRolesConfig(rc)
-			logger.Info("loaded declarative roles config", "path", configPath, "chat", rc.Chat.Primary, "code", rc.Code.Primary, "fast", rc.Fast.Primary, "deep", rc.Deep.Primary, "micro_task", rc.MicroTask)
-		}
+	if configPath != "" && cfgErr == nil {
+		tankRouter.SetRolesConfig(srvCfg.Roles)
+		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "embed_model", embedModel, "rerank_model", rerankModel)
 	} else if rolesJSON != "" {
 		rc, err := router.LoadRolesConfigJSON(rolesJSON)
 		if err != nil {
@@ -287,6 +294,7 @@ func main() {
 		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
 		SubRunnerURL:   subRunnerURL,
 		SubRunnerToken: subRunnerToken,
+		Namespace:      podNamespace,
 		Version:        version,
 		Logger:         logger,
 	}

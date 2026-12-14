@@ -1191,11 +1191,11 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 	m.statusReporter = NewStatusReporter(&oscBuf, true)
 	m.items = []ChatItem{
 		{Role: "user", Text: "Give me the command"},
-		{Role: "assistant", Text: "kubectl -n ai get pods"},
+		{Role: "assistant", Text: "kubectl -n pantheon get pods"},
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}, Alt: true})
 	m = updated.(Model)
-	wantOSC := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("kubectl -n ai get pods")) + "\x1b\\"
+	wantOSC := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("kubectl -n pantheon get pods")) + "\x1b\\"
 	if oscBuf.String() != wantOSC || m.notice != "copied" {
 		t.Fatalf("expected OSC 52 sequence %q and notice='copied', got seq=%q notice=%q", wantOSC, oscBuf.String(), m.notice)
 	}
@@ -1212,7 +1212,7 @@ func TestMountedProjectOrientationAndPaletteSwitch(t *testing.T) {
 
 	// 1. Global stream should NOT show mounted project tag above composer.
 	vGlobal := m.View()
-	if strings.Contains(vGlobal, "(/out to return to global)") {
+	if strings.Contains(vGlobal, "/out for global") {
 		t.Fatalf("did not expect mounted project banner in global stream: %s", vGlobal)
 	}
 	if len(strings.Split(vGlobal, "\n")) != 30 {
@@ -1246,7 +1246,7 @@ func TestMountedProjectOrientationAndPaletteSwitch(t *testing.T) {
 		t.Fatalf("expected palette mount_project to set m.project='todo-demo', got %q", m.project)
 	}
 	vMounted := m.View()
-	if !strings.Contains(vMounted, "in todo-demo") || !strings.Contains(vMounted, "(/out to return to global)") {
+	if !strings.Contains(vMounted, "in todo-demo") || !strings.Contains(vMounted, "/out for global") {
 		t.Fatalf("expected mounted project tag above composer, got: %s", vMounted)
 	}
 	if len(strings.Split(vMounted, "\n")) != 30 {
@@ -1266,4 +1266,50 @@ func TestMountedProjectOrientationAndPaletteSwitch(t *testing.T) {
 	if m.project != "" {
 		t.Fatalf("expected leave_project to return to global stream, got m.project=%q", m.project)
 	}
+}
+
+func TestStreamMarkdownUsesFullTerminalWidth(t *testing.T) {
+	theme := DefaultTheme()
+	// 125-char plain sentence should NOT wrap at 96 columns when terminal width is 170.
+	longLine := "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango."
+	rendered := RenderStreamDocument(
+		theme,
+		[]ChatItem{{Role: "assistant", Text: longLine}},
+		170,
+		false,
+		"",
+		"",
+		"",
+		"",
+	)
+	plain := stripOSCAndCSI(rendered)
+	foundFull := false
+	for _, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, "Alpha bravo") && strings.Contains(ln, "sierra tango.") {
+			foundFull = true
+			break
+		}
+	}
+	if !foundFull {
+		t.Fatalf("expected 125-char sentence to stay on one line at width 170, got:\n%s", plain)
+	}
+}
+
+func stripOSCAndCSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			i += 2
+			for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
