@@ -4,7 +4,7 @@ package localai
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/apple
-#cgo LDFLAGS: -L${SRCDIR}/apple -lpantheon_apple_ai -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Vision -framework ImageIO -framework Foundation -framework CoreGraphics -lobjc
+#cgo LDFLAGS: -L${SRCDIR}/apple -lpantheon_apple_ai -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework AppKit -framework Vision -framework ImageIO -framework Foundation -framework CoreGraphics -lobjc
 #include <stdlib.h>
 #include "apple_bridge.h"
 
@@ -98,6 +98,17 @@ func ocrImageAppleNative(imagePath string) (string, error) {
 		return "", fmt.Errorf("apple vision ocr failed")
 	}
 	return strings.TrimSpace(C.GoString(&buf[0])), nil
+}
+
+func performAppleHaptic(pattern int) bool {
+	if pattern < 0 || pattern > 2 {
+		return false
+	}
+	return C.pantheon_apple_haptic(C.int(pattern)) != 0
+}
+
+func hapticsNativeSupported() bool {
+	return true
 }
 
 type appleProvider struct {

@@ -18,3 +18,11 @@ func newAppleProvider(_ ProviderStatus, _ RemoteClient) Provider {
 func ocrImageAppleNative(_ string) (string, error) {
 	return "", nil
 }
+
+func performAppleHaptic(_ int) bool {
+	return false
+}
+
+func hapticsNativeSupported() bool {
+	return false
+}

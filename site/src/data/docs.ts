@@ -66,7 +66,7 @@ export const DOC_PAGES: DocPage[] = [
     slug: "configuration",
     group: "Core Architecture",
     title: "Configuration Schema",
-    summary: "Helm values, JSON Schema validation, XDG config.toml, keybindings, and env vars.",
+    summary: "Helm values, JSON Schema validation, XDG config.toml, haptics, keybindings, and env vars.",
     content: configurationMd,
   },
   {
@@ -94,7 +94,7 @@ export const DOC_PAGES: DocPage[] = [
     slug: "cli-tui",
     group: "Interfaces",
     title: "CLI and Terminal TUI",
-    summary: "Install channels, pantheon api, Local Intelligence Layer (ANE and remote), and terminal protocols.",
+    summary: "Install channels, pantheon api, Local Intelligence Layer, Force Touch haptics, and terminal protocols.",
     content: cliTuiMd,
   },
   {

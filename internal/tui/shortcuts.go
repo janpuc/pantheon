@@ -167,28 +167,53 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		h = 24
 	}
 
+	// Hover motion over interactive targets triggers calibrated Force Touch hover haptics.
+	if msg.Action == tea.MouseActionMotion {
+		m.haptics.TriggerHover(m.hoverTargetAt(msg.X, msg.Y, w, h))
+		return m, nil
+	}
+
 	// Wheel scrolling inside Side-Peek, Stream, or Artifact Inspector.
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		dir := 1
+		if msg.Button == tea.MouseButtonWheelUp {
+			dir = -1
+		}
 		if m.peek.Open {
-			if msg.Button == tea.MouseButtonWheelUp {
+			wasTop := m.peek.Scroll == 0
+			if dir < 0 {
 				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
 			} else {
 				m.peek.Scroll += 3
 			}
+			atEdge := dir < 0 && wasTop
+			crossed := dir < 0 && !wasTop && m.peek.Scroll == 0
+			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
 			return m, nil
 		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
-			if msg.Button == tea.MouseButtonWheelUp {
+			wasTop := m.inbox.InspectScroll == 0
+			if dir < 0 {
 				m.inbox.InspectScroll = maxInt(0, m.inbox.InspectScroll-3)
 			} else {
 				m.inbox.InspectScroll += 3
 			}
+			atEdge := dir < 0 && wasTop
+			crossed := dir < 0 && !wasTop && m.inbox.InspectScroll == 0
+			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
 			return m, nil
 		}
 		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+			wasTop := m.viewport.AtTop()
+			wasBottom := m.viewport.AtBottom()
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)
-			m.autoScroll = m.viewport.AtBottom()
+			nowTop := m.viewport.AtTop()
+			nowBottom := m.viewport.AtBottom()
+			m.autoScroll = nowBottom
+			atEdge := (dir < 0 && wasTop) || (dir > 0 && wasBottom)
+			crossed := (dir < 0 && !wasTop && nowTop) || (dir > 0 && !wasBottom && nowBottom)
+			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
 			return m, cmd
 		}
 		return m, nil
@@ -219,6 +244,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		_, _, zones := m.topBarLayout(w)
 		for _, z := range zones {
 			if z.Contains(msg.X, msg.Y) {
+				m.haptics.TriggerClick()
 				switch z.ID {
 				case "tab:stream":
 					m.activeTab = TabStream
@@ -259,6 +285,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	// 2b. Footer bar clicks (bottom 2 rows): left half (model + quota gauge) opens Usage, right half opens Shortcuts.
 	if msg.Y >= h-2 {
+		m.haptics.TriggerClick()
 		if msg.X < w/2 {
 			m.palette.Open = false
 			m.shortcutsOpen = false
@@ -297,6 +324,7 @@ func (m Model) handlePaletteClick(x, y, w, h int) (tea.Model, tea.Cmd) {
 	idx := startIdx + rowY
 	if rowY >= 0 && idx >= startIdx && idx < endIdx && idx < len(filtered) {
 		m.palette.Cursor = idx
+		m.haptics.TriggerClick()
 		return m.executePaletteSelection()
 	}
 	return m, nil
@@ -332,6 +360,7 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 				default:
 					m.toggleItemExpanded(rng.ItemIdx)
 				}
+				m.haptics.TriggerClick()
 				m.refreshViewportContent()
 				return m, nil
 			}
@@ -341,6 +370,7 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 
 	// Click on "Jump to bottom" line when scrolled up.
 	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height && y == vpEndY {
+		m.haptics.TriggerClick()
 		m.viewport.GotoBottom()
 		m.autoScroll = true
 		return m, nil
@@ -354,6 +384,7 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 			removed := m.pendingAttachments[idx]
 			m.pendingAttachments = append(m.pendingAttachments[:idx], m.pendingAttachments[idx+1:]...)
 			m.notice = fmt.Sprintf("removed %s", removed.Filename)
+			m.haptics.TriggerClick()
 			m.resizeLayout()
 			return m, nil
 		}

@@ -1,0 +1,380 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/localai"
+)
+
+// HapticsEngine manages calibrated macOS Force Touch tactile feedback with per-event patterns,
+// hover target deduplication, scroll-step cadence, boundary/edge detection, and cooldown gating.
+type HapticsEngine struct {
+	mu              sync.Mutex
+	cfg             config.HapticsConfig
+	nowFn           func() time.Time
+	performFn       func(pattern int) bool
+	lastHoverTarget string
+	lastHoverAt     time.Time
+	lastScrollAt    time.Time
+	lastEdgeAt      time.Time
+	scrollSteps     int
+	lastScrollDir   int
+}
+
+// NewHapticsEngine constructs a HapticsEngine initialized with merged defaults from cfg.
+func NewHapticsEngine(cfg config.HapticsConfig) *HapticsEngine {
+	return &HapticsEngine{
+		cfg:       cfg.Merge(),
+		nowFn:     time.Now,
+		performFn: localai.PerformHaptic,
+	}
+}
+
+// Config returns the active merged HapticsConfig.
+func (h *HapticsEngine) Config() config.HapticsConfig {
+	if h == nil {
+		return config.DefaultHapticsConfig()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cfg.Merge()
+}
+
+// SetConfig replaces the live HapticsConfig and resets cadence state.
+func (h *HapticsEngine) SetConfig(cfg config.HapticsConfig) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cfg = cfg.Merge()
+	h.scrollSteps = 0
+	h.lastScrollDir = 0
+}
+
+func (h *HapticsEngine) now() time.Time {
+	if h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
+}
+
+func (h *HapticsEngine) emitLocked(patternName string) bool {
+	if !h.cfg.IsEnabled() {
+		return false
+	}
+	code := config.HapticPatternCode(patternName)
+	if code < 0 {
+		return false
+	}
+	if h.performFn == nil {
+		return false
+	}
+	return h.performFn(code)
+}
+
+// TriggerHover fires a hover pulse only when transitioning onto a new non-empty interactive target
+// and the configured hover_cooldown_ms has elapsed. Passing "" clears the active hover target.
+func (h *HapticsEngine) TriggerHover(targetID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if targetID == "" {
+		h.lastHoverTarget = ""
+		return false
+	}
+	if targetID == h.lastHoverTarget {
+		return false
+	}
+	h.lastHoverTarget = targetID
+	now := h.now()
+	cd := time.Duration(h.cfg.EffectiveHoverCooldownMs()) * time.Millisecond
+	if !h.lastHoverAt.IsZero() && now.Sub(h.lastHoverAt) < cd {
+		return false
+	}
+	if h.emitLocked(h.cfg.Hover) {
+		h.lastHoverAt = now
+		return true
+	}
+	return false
+}
+
+// TriggerClick fires the configured click haptic pattern.
+func (h *HapticsEngine) TriggerClick() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emitLocked(h.cfg.Click)
+}
+
+// TriggerScrollWheel handles wheel tick cadence (scroll_every_steps + scroll_cooldown_ms),
+// arrival at top/bottom boundary (scroll_boundary), and pushing against an edge (scroll_edge + edge_cooldown_ms).
+// dir is -1 for wheel up and +1 for wheel down.
+func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary bool) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+
+	if atEdge {
+		h.scrollSteps = 0
+		cd := time.Duration(h.cfg.EffectiveEdgeCooldownMs()) * time.Millisecond
+		if !h.lastEdgeAt.IsZero() && now.Sub(h.lastEdgeAt) < cd {
+			return false
+		}
+		if h.emitLocked(h.cfg.ScrollEdge) {
+			h.lastEdgeAt = now
+			return true
+		}
+		return false
+	}
+
+	if crossedBoundary {
+		h.scrollSteps = 0
+		cd := time.Duration(h.cfg.EffectiveScrollCooldownMs()) * time.Millisecond
+		if !h.lastScrollAt.IsZero() && now.Sub(h.lastScrollAt) < cd {
+			return false
+		}
+		if h.emitLocked(h.cfg.ScrollBoundary) {
+			h.lastScrollAt = now
+			return true
+		}
+		return false
+	}
+
+	if dir != 0 && dir != h.lastScrollDir {
+		h.scrollSteps = 0
+		h.lastScrollDir = dir
+	}
+	h.scrollSteps++
+	every := h.cfg.EffectiveScrollEverySteps()
+	if h.scrollSteps%every != 0 {
+		return false
+	}
+	cd := time.Duration(h.cfg.EffectiveScrollCooldownMs()) * time.Millisecond
+	if !h.lastScrollAt.IsZero() && now.Sub(h.lastScrollAt) < cd {
+		return false
+	}
+	if h.emitLocked(h.cfg.ScrollWheel) {
+		h.lastScrollAt = now
+		return true
+	}
+	return false
+}
+
+// TriggerTabAccept fires when Tab accepts ghost text, a next-step chip, or a completion.
+func (h *HapticsEngine) TriggerTabAccept() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emitLocked(h.cfg.TabAccept)
+}
+
+// TriggerModeSwitch fires when changing composer prefix modes (? / ! / normal).
+func (h *HapticsEngine) TriggerModeSwitch() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emitLocked(h.cfg.ModeSwitch)
+}
+
+// TriggerAlert fires on errors, secret-guard warnings, or approval prompts.
+func (h *HapticsEngine) TriggerAlert() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emitLocked(h.cfg.Alert)
+}
+
+// PreviewPattern immediately emits a single pulse for patternName (used by /haptics live tuning).
+func (h *HapticsEngine) PreviewPattern(patternName string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emitLocked(patternName)
+}
+
+func (m Model) hoverTargetAt(x, y, w, h int) string {
+	if m.shortcutsOpen || m.usageOpen || m.peek.Open {
+		return ""
+	}
+	if m.palette.Open {
+		boxW, boxH, startX, startY, startIdx, endIdx := paletteLayout(&m.palette, w, h)
+		if x >= startX && x < startX+boxW && y >= startY && y < startY+boxH {
+			rowY := y - (startY + 5)
+			filtered := m.palette.Filtered()
+			idx := startIdx + rowY
+			if rowY >= 0 && idx >= startIdx && idx < endIdx && idx < len(filtered) {
+				return fmt.Sprintf("palette:%d", idx)
+			}
+		}
+		return ""
+	}
+
+	if y == 0 {
+		_, _, zones := m.topBarLayout(w)
+		for _, z := range zones {
+			if z.Contains(x, y) {
+				return z.ID
+			}
+		}
+		return ""
+	}
+
+	if y >= h-2 {
+		if x < w/2 {
+			return "footer:usage"
+		}
+		return "footer:keys"
+	}
+
+	topY := m.bodyTopY()
+	if m.activeTab == TabStream {
+		footerH := lipgloss.Height(m.renderPiFooter(w))
+		bodyH := maxInt(1, h-topY-footerH)
+		dockStr, attachStart := m.streamBottomDockLayout(w)
+		dockLines := lipgloss.Height(dockStr)
+		vpHeight := maxInt(3, bodyH-dockLines)
+		vpEndY := topY + vpHeight
+
+		if y >= topY && y < vpEndY {
+			docLine := m.viewport.YOffset + (y - topY)
+			for _, rng := range m.streamToolLines {
+				if docLine >= rng.Start && docLine < rng.End {
+					return fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx)
+				}
+			}
+			return ""
+		}
+		if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height && y == vpEndY {
+			return "stream:jump-bottom"
+		}
+		if attachStart >= 0 && len(m.pendingAttachments) > 0 {
+			attachY := vpEndY + attachStart
+			if y >= attachY && y < attachY+len(m.pendingAttachments) {
+				return fmt.Sprintf("stream:attach:%d", y-attachY)
+			}
+		}
+		return ""
+	}
+
+	return ""
+}
+
+func (m Model) handleHapticsCommand(rest string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(rest)
+	path := m.configPath
+	if path == "" {
+		path = config.DefaultTOMLPath()
+	}
+	hp := m.haptics.Config()
+
+	if len(fields) == 0 {
+		supported := "macOS Force Touch ready"
+		if !localai.HapticsSupported() {
+			supported = "inactive on this platform (macOS Apple Silicon native build required)"
+		}
+		lines := []string{
+			fmt.Sprintf("Haptics: enabled=%v (%s)", hp.IsEnabled(), supported),
+			fmt.Sprintf("  hover=%s  click=%s  alert=%s", hp.Hover, hp.Click, hp.Alert),
+			fmt.Sprintf("  scroll_wheel=%s  scroll_boundary=%s  scroll_edge=%s", hp.ScrollWheel, hp.ScrollBoundary, hp.ScrollEdge),
+			fmt.Sprintf("  tab_accept=%s  mode_switch=%s", hp.TabAccept, hp.ModeSwitch),
+			fmt.Sprintf("  scroll_every_steps=%d  hover_cooldown_ms=%d  scroll_cooldown_ms=%d  edge_cooldown_ms=%d",
+				hp.EffectiveScrollEverySteps(), hp.EffectiveHoverCooldownMs(), hp.EffectiveScrollCooldownMs(), hp.EffectiveEdgeCooldownMs()),
+			"Usage: /haptics [on|off|reset|<key> <value>]  (patterns: off, light, medium, strong)",
+		}
+		m.items = append(m.items, ChatItem{Role: "system", Text: strings.Join(lines, "\n")})
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	first := strings.ToLower(strings.TrimSpace(fields[0]))
+	cfg := config.LoadFromDir(filepath.Dir(path))
+	cfg.Haptics = hp
+
+	switch first {
+	case "on", "enable", "true":
+		_ = cfg.Haptics.SetField("enabled", "true")
+		m.haptics.SetConfig(cfg.Haptics)
+		saveNote := saveHapticsConfig(path, cfg)
+		m.haptics.PreviewPattern(cfg.Haptics.Merge().Click)
+		m.notice = "haptics enabled"
+		m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Haptics enabled (%s)", saveNote)})
+		m.refreshViewportContent()
+		return m, nil
+	case "off", "disable", "false":
+		_ = cfg.Haptics.SetField("enabled", "false")
+		m.haptics.SetConfig(cfg.Haptics)
+		saveNote := saveHapticsConfig(path, cfg)
+		m.notice = "haptics disabled"
+		m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Haptics disabled (%s)", saveNote)})
+		m.refreshViewportContent()
+		return m, nil
+	case "reset", "defaults":
+		cfg.Haptics = config.DefaultHapticsConfig()
+		m.haptics.SetConfig(cfg.Haptics)
+		saveNote := saveHapticsConfig(path, cfg)
+		m.haptics.PreviewPattern(cfg.Haptics.Click)
+		m.notice = "haptics reset to defaults"
+		m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Reset [haptics] to calibrated defaults (%s)", saveNote)})
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	if len(fields) < 2 {
+		m.items = append(m.items, ChatItem{
+			Role: "system",
+			Text: "Usage: /haptics [on|off|reset|<key> <value>]\nKeys: " + strings.Join(config.ValidHapticsKeys(), ", "),
+		})
+		m.refreshViewportContent()
+		return m, nil
+	}
+
+	key, val := first, strings.TrimSpace(fields[1])
+	if err := cfg.Haptics.SetField(key, val); err != nil {
+		m.items = append(m.items, ChatItem{Role: "error", Text: err.Error()})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	cfg.Haptics = cfg.Haptics.Merge()
+	m.haptics.SetConfig(cfg.Haptics)
+	saveNote := saveHapticsConfig(path, cfg)
+	if p, ok := config.ParseHapticPattern(val, "light"); ok && p != "off" {
+		m.haptics.PreviewPattern(p)
+	}
+	m.notice = fmt.Sprintf("haptics.%s = %s", key, val)
+	m.items = append(m.items, ChatItem{
+		Role: "system",
+		Text: fmt.Sprintf("Updated haptics.%s = %s (%s)", key, val, saveNote),
+	})
+	m.refreshViewportContent()
+	return m, nil
+}
+
+func saveHapticsConfig(path string, cfg config.Config) string {
+	if err := config.SaveTOML(path, cfg); err != nil {
+		return "save error: " + err.Error()
+	}
+	return "saved"
+}

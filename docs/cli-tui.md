@@ -170,6 +170,24 @@ Five micro-features work automatically in Stream:
 
 Configure `[intelligence]` in `~/.config/pantheon/config.toml`, override with `PANTHEON_INTELLIGENCE_PROVIDER`, inspect status in `pantheon doctor`, or toggle live inside the TUI with `/intelligence` and `/suggest`.
 
+### Force Touch Haptics and Live `/haptics` Tuning
+
+On macOS Apple Silicon (`darwin/arm64`), Pantheon provides native in-process Force Touch tactile feedback across hover targets, clicks, wheel scroll cadence, scroll boundaries, scroll edges, and alerts. All triggers load calibrated defaults from `[haptics]` in `~/.config/pantheon/config.toml` (`off`, `light`, `medium`, or `strong` per event, plus step cadence and millisecond cooldowns) and stay completely silent on unsupported platforms.
+
+Inspect or tune every key live without leaving the TUI:
+
+```text
+/haptics
+/haptics off
+/haptics on
+/haptics scroll_wheel off
+/haptics scroll_edge strong
+/haptics scroll_every_steps 2
+/haptics reset
+```
+
+Every `/haptics` edit applies immediately (with a live preview pulse when enabling a pattern on macOS) and persists directly to `~/.config/pantheon/config.toml`.
+
 ### Clipboard, Links, File Drop, and Terminal Status Protocols
 
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.

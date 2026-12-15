@@ -3,6 +3,10 @@ import Foundation
 import ImageIO
 import Vision
 
+#if canImport(AppKit)
+import AppKit
+#endif
+
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -614,4 +618,27 @@ public func pantheon_apple_ocr_image(_ imagePath: UnsafePointer<CChar>?, _ outBu
     let joined = lines.joined(separator: "\n")
     writeCString(joined, to: outBuf, cap: outCap)
     return 0
+}
+
+@_cdecl("pantheon_apple_haptic")
+public func pantheon_apple_haptic(_ pattern: Int32) -> Int32 {
+    #if canImport(AppKit)
+    let fb: NSHapticFeedbackManager.FeedbackPattern
+    switch pattern {
+    case 0:
+        fb = .alignment
+    case 1:
+        fb = .levelChange
+    case 2:
+        fb = .generic
+    default:
+        return 0
+    }
+    autoreleasepool {
+        NSHapticFeedbackManager.defaultPerformer.perform(fb, performanceTime: .now)
+    }
+    return 1
+    #else
+    return 0
+    #endif
 }

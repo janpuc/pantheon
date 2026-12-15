@@ -197,6 +197,25 @@ command_triage = true     # 1-line root cause on failed ! command headers
 semantic_tab_title = true # Live 2-5 word OSC 0 terminal tab titles
 screenshot_ocr = true     # Pre-upload Vision/tesseract OCR and secret guard
 
+[haptics]
+enabled = true
+
+# Per-event physical pattern: "off" | "light" (.alignment) | "medium" (.levelChange) | "strong" (.generic)
+hover = "light"
+click = "medium"
+scroll_wheel = "light"
+scroll_boundary = "light"
+scroll_edge = "medium"
+tab_accept = "off"
+mode_switch = "off"
+alert = "medium"
+
+# Cadence and cooldown tuning
+scroll_every_steps = 3
+hover_cooldown_ms = 45
+scroll_cooldown_ms = 55
+edge_cooldown_ms = 160
+
 [keybindings]
 palette = "ctrl+k"
 help = "ctrl+/"
@@ -236,6 +255,11 @@ pantheon config set keybindings.help "ctrl+h"
 # Override local intelligence provider or individual features
 pantheon config set intelligence.provider apple
 pantheon config set intelligence.command_risk true
+
+# Tune individual Force Touch haptic patterns or cadence
+pantheon config set haptics.scroll_wheel off
+pantheon config set haptics.scroll_edge strong
+pantheon config set haptics.scroll_every_steps 2
 ```
 
 ### Local Intelligence Provider Selection (`[intelligence]`)
@@ -248,6 +272,15 @@ Pantheon runs client-side micro-tasks (ghost autocomplete, next-step chips, shel
 - `off`: disables model-backed micro-tasks while retaining 0ms deterministic risk classification and secret scanning.
 
 Set `PANTHEON_INTELLIGENCE_PROVIDER=auto|apple|remote|off` to override `config.toml` per shell session, or inspect and toggle live inside the TUI with `/intelligence`.
+
+### Force Touch Haptics (`[haptics]`)
+
+On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-process and fires native Force Touch trackpad feedback via `NSHapticFeedbackManager` with zero external daemons and zero overhead on Linux or Windows. Every trigger loads calibrated defaults automatically when omitted from `~/.config/pantheon/config.toml` and can be customized step by step:
+
+- Physical patterns: `"off"` (disabled), `"light"` (`.alignment`), `"medium"` (`.levelChange`), and `"strong"` (`.generic`). Legacy boolean values (`true` and `false`) are also accepted cleanly.
+- Per-event triggers: `hover`, `click`, `scroll_wheel`, `scroll_boundary`, `scroll_edge`, `tab_accept`, `mode_switch`, and `alert`.
+- Cadence and cooldowns: `scroll_every_steps` (default `3`), `hover_cooldown_ms` (default `45`), `scroll_cooldown_ms` (default `55`), and `edge_cooldown_ms` (default `160`).
+- Override globally per shell session with `PANTHEON_HAPTICS=false` (or `true`), inspect effective values with `pantheon config show`, or tune live inside the TUI using `/haptics`.
 
 ---
 

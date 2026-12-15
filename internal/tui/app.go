@@ -240,6 +240,7 @@ type Model struct {
 	intelCfg           config.IntelligenceConfig
 	localAI            localai.Provider
 	appleRecoveryArmed bool
+	haptics            *HapticsEngine
 	nextStepSeq        int
 	cmdRiskSeq     int
 	cmdRiskPreview *localai.CommandRisk
@@ -329,6 +330,7 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		localAutoAllow:      config.DefaultLocalAutoAllowCommands(),
 		uploadedFileCache:   make(map[string]brain.Artifact),
 		intelCfg:            config.DefaultIntelligenceConfig(),
+		haptics:             NewHapticsEngine(config.DefaultHapticsConfig()),
 		inbox: InboxState{
 			PreviewBundles: make(map[string]*ArtifactBundle),
 		},
@@ -360,6 +362,7 @@ type RunOptions struct {
 	Theme          string
 	Autocomplete   bool
 	Intelligence   config.IntelligenceConfig
+	Haptics        config.HapticsConfig
 }
 
 // RunWithOptions starts the Pantheon TUI with user-configured [keybindings], theme ("dark" or "light"),
@@ -392,6 +395,7 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 		intelCfg = config.DefaultIntelligenceConfig()
 	}
 	m.initLocalAI(intelCfg)
+	m.haptics = NewHapticsEngine(opts.Haptics)
 	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
 	if len(opts.ProjectDirs) > 0 {
 		for k, v := range opts.ProjectDirs {
@@ -431,7 +435,7 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 		}
 	}()
 
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion())
 	_, err := p.Run()
 	return err
 }
@@ -517,11 +521,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				ErrCode:      "safety_guard",
 				ErrRetryable: false,
 			})
+			m.haptics.TriggerAlert()
 			m.refreshViewportContent()
 		}
 		var cmds []tea.Cmd
 		if ev.Approval != nil {
 			m.pendingApproval = ev.Approval
+			m.haptics.TriggerAlert()
 			if rc := m.startApprovalRiskCheck(ev.Approval); rc != nil {
 				cmds = append(cmds, rc)
 			}
@@ -697,6 +703,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.uploadingFiles = 0
 			m.pendingSecret = msg.flagged
 			m.notice = fmt.Sprintf("possible secret in %s", msg.flagged.Filename)
+			m.haptics.TriggerAlert()
 			m.resizeLayout()
 			m.syncProgramStatus()
 			return m, nil
@@ -1722,6 +1729,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
 			m.applyAtSelection(start, end, matches)
+			m.haptics.TriggerTabAccept()
 			return m, nil
 		}
 		matches := MatchingSlashCommands(m.composer.Value())
@@ -1731,6 +1739,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.composer.CursorEnd()
 			m.slashIdx = 0
 			m.clearGhost()
+			m.haptics.TriggerTabAccept()
 			return m, nil
 		}
 		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
@@ -1739,11 +1748,13 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			m.clearGhost()
+			m.haptics.TriggerTabAccept()
 			return m, nil
 		}
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
 			accepted, rest := nextWordFromSuffix(m.ghostSuffix)
 			if accepted != "" {
+				m.haptics.TriggerTabAccept()
 				nextVal := m.composer.Value() + accepted
 				m.composer.SetValue(nextVal)
 				m.composer.CursorEnd()
@@ -2208,6 +2219,8 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "/intelligence":
 			return m.handleIntelligenceCommand(rest)
+		case "/haptics":
+			return m.handleHapticsCommand(rest)
 		case "/copy":
 			return m.copyLatestReply()
 		case "/undo":
@@ -4096,6 +4109,7 @@ func (m *Model) setComposerMode(mode ComposerMode) {
 			m.cmdRiskPreview = nil
 			m.cmdRiskCmd = ""
 		}
+		m.haptics.TriggerModeSwitch()
 	}
 	m.composerMode = mode
 	marker, col := composerModePromptAndColor(mode, m.theme)

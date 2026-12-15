@@ -122,6 +122,7 @@ type Config struct {
 	ProjectDirs    map[string]string  `json:"project_dirs,omitempty"`
 	Local          LocalConfig        `json:"local,omitempty"`
 	Intelligence   IntelligenceConfig `json:"intelligence,omitempty"`
+	Haptics        HapticsConfig      `json:"haptics,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
 	ConfigExists   bool               `json:"-"`
 }
@@ -170,6 +171,7 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 		Theme:       "dark",
 		Profiles:    make(map[string]Profile),
 		ProjectDirs: make(map[string]string),
+		Haptics:     DefaultHapticsConfig(),
 		KeyBindings: DefaultKeyMap(),
 	}
 
@@ -236,9 +238,15 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	if v := strings.TrimSpace(os.Getenv("PANTHEON_INTELLIGENCE_PROVIDER")); v != "" {
 		cfg.Intelligence.Provider = strings.ToLower(v)
 	}
+	if v := strings.TrimSpace(os.Getenv("PANTHEON_HAPTICS")); v != "" {
+		if bv, ok := parseConfigBool(v); ok {
+			cfg.Haptics.Enabled = boolPtr(bv)
+		}
+	}
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = "http://127.0.0.1:8080"
 	}
+	cfg.Haptics = cfg.Haptics.Merge()
 	cfg.KeyBindings = cfg.KeyBindings.Merge()
 	return cfg
 }
@@ -344,6 +352,42 @@ screenshot_ocr = %t
 		cfg.Intelligence.ScreenshotOCREnabled(),
 	)
 
+	hp := cfg.Haptics.Merge()
+	fmt.Fprintf(&b, `
+[haptics]
+enabled = %t
+
+# Per-event physical pattern: "off" | "light" (.alignment) | "medium" (.levelChange) | "strong" (.generic)
+hover = %q
+click = %q
+scroll_wheel = %q
+scroll_boundary = %q
+scroll_edge = %q
+tab_accept = %q
+mode_switch = %q
+alert = %q
+
+# Cadence and cooldown tuning
+scroll_every_steps = %d
+hover_cooldown_ms = %d
+scroll_cooldown_ms = %d
+edge_cooldown_ms = %d
+`,
+		hp.IsEnabled(),
+		hp.Hover,
+		hp.Click,
+		hp.ScrollWheel,
+		hp.ScrollBoundary,
+		hp.ScrollEdge,
+		hp.TabAccept,
+		hp.ModeSwitch,
+		hp.Alert,
+		hp.EffectiveScrollEverySteps(),
+		hp.EffectiveHoverCooldownMs(),
+		hp.EffectiveScrollCooldownMs(),
+		hp.EffectiveEdgeCooldownMs(),
+	)
+
 	fmt.Fprintf(&b, `
 [keybindings]
 palette = %q
@@ -415,6 +459,10 @@ func (c *Config) SetField(key, value string) error {
 			return fmt.Errorf("unknown local setting %q (use local.guard_mode or local.shell)", sub)
 		}
 	}
+	if strings.HasPrefix(k, "haptics.") {
+		sub := strings.TrimPrefix(k, "haptics.")
+		return c.Haptics.SetField(sub, v)
+	}
 	if strings.HasPrefix(k, "intelligence.") {
 		sub := strings.TrimPrefix(k, "intelligence.")
 		if sub == "provider" {
@@ -472,7 +520,7 @@ func (c *Config) SetField(key, value string) error {
 	case "default_profile":
 		c.DefaultProfile = v
 	default:
-		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, intelligence.<key>, or keybindings.<action>)", key)
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, intelligence.<key>, haptics.<key>, or keybindings.<action>)", key)
 	}
 	return nil
 }
@@ -569,6 +617,11 @@ func parseTOML(raw string, cfg *Config) {
 					cfg.Local.AutoAllowCommands = parsed
 				}
 			}
+		case secLower == "haptics":
+			if val == "" {
+				continue
+			}
+			_ = cfg.Haptics.SetField(key, val)
 		case secLower == "intelligence":
 			switch key {
 			case "provider":

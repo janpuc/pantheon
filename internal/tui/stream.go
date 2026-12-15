@@ -91,6 +91,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
 	{Cmd: "/suggest", Hint: "[on|off] toggle inline ghost-text autocomplete"},
 	{Cmd: "/intelligence", Hint: "[provider|feature] inspect or configure local intelligence"},
+	{Cmd: "/haptics", Hint: "[on|off|reset|<key> <val>] inspect or tune Force Touch haptics"},
 	{Cmd: "/copy", Hint: "copy latest reply to clipboard (OSC 52)"},
 	{Cmd: "/undo", Hint: "undo last turn back into composer"},
 	{Cmd: "/retry", Hint: "undo and resend last turn"},

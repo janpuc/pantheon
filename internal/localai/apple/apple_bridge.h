@@ -44,6 +44,11 @@ int pantheon_apple_tab_title(const char *req_json, char *out_buf, int out_cap);
 // Returns 0 on success (recognized UTF-8 text written to out_buf), non-zero on failure.
 int pantheon_apple_ocr_image(const char *image_path, char *out_buf, int out_cap);
 
+// Triggers a native macOS Force Touch trackpad haptic pulse via NSHapticFeedbackManager.
+// pattern: 0 = alignment (light), 1 = levelChange (medium), 2 = generic (strong).
+// Returns 1 if dispatched, 0 if disabled or unavailable.
+int pantheon_apple_haptic(int pattern);
+
 #ifdef __cplusplus
 }
 #endif

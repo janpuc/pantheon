@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -174,5 +175,75 @@ func TestConfigLocalAutoAllowCommandsRoundTrip(t *testing.T) {
 	got := loaded.Local.EffectiveAutoAllow()
 	if len(got) != 3 || got[0] != "git status" || got[2] != "go test" {
 		t.Fatalf("unexpected reloaded auto_allow_commands: %v", got)
+	}
+}
+
+func TestHapticsConfigDefaultsParseMergeSaveAndBooleans(t *testing.T) {
+	// 1. Default values loaded automatically when [haptics] is omitted.
+	dir := t.TempDir()
+	loadedEmpty := LoadFromDir(dir)
+	hp := loadedEmpty.Haptics.Merge()
+	if !hp.IsEnabled() || hp.Hover != "light" || hp.Click != "medium" ||
+		hp.ScrollWheel != "light" || hp.ScrollBoundary != "light" || hp.ScrollEdge != "medium" ||
+		hp.TabAccept != "off" || hp.ModeSwitch != "off" || hp.Alert != "medium" {
+		t.Fatalf("unexpected default [haptics] patterns: %+v", hp)
+	}
+	if hp.EffectiveScrollEverySteps() != 3 || hp.EffectiveHoverCooldownMs() != 45 ||
+		hp.EffectiveScrollCooldownMs() != 55 || hp.EffectiveEdgeCooldownMs() != 160 {
+		t.Fatalf("unexpected default [haptics] cadence/cooldowns: %+v", hp)
+	}
+
+	// 2. Pattern code mapping.
+	if HapticPatternCode("light") != 0 || HapticPatternCode("medium") != 1 ||
+		HapticPatternCode("strong") != 2 || HapticPatternCode("off") != -1 {
+		t.Fatalf("unexpected HapticPatternCode mappings")
+	}
+
+	// 3. Partial [haptics] TOML with backward-compatible booleans merges cleanly with defaults.
+	rawTOML := `
+server_url = "https://pantheon.example"
+theme = "dark"
+
+[haptics]
+enabled = true
+hover = false
+tab_accept = true
+scroll_edge = "strong"
+scroll_every_steps = 2
+hover_cooldown_ms = 60
+`
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte(rawTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadFromDir(dir)
+	got := loaded.Haptics
+	if !got.IsEnabled() || got.Hover != "off" || got.TabAccept != "light" || got.ScrollEdge != "strong" {
+		t.Fatalf("unexpected parsed [haptics] overrides: %+v", got)
+	}
+	if got.Click != "medium" || got.ScrollWheel != "light" || got.Alert != "medium" {
+		t.Fatalf("expected omitted keys to inherit calibrated defaults, got: %+v", got)
+	}
+	if got.EffectiveScrollEverySteps() != 2 || got.EffectiveHoverCooldownMs() != 60 || got.EffectiveScrollCooldownMs() != 55 {
+		t.Fatalf("unexpected cadence/cooldown merge: %+v", got)
+	}
+
+	// 4. Dotted SetField + SaveTOML roundtrip.
+	if err := loaded.SetField("haptics.mode_switch", "medium"); err != nil {
+		t.Fatalf("SetField haptics.mode_switch: %v", err)
+	}
+	if err := loaded.SetField("haptics.edge_cooldown_ms", "200"); err != nil {
+		t.Fatalf("SetField haptics.edge_cooldown_ms: %v", err)
+	}
+	if err := loaded.SetField("haptics.scroll_every_steps", "0"); err == nil {
+		t.Fatalf("expected validation error for scroll_every_steps=0")
+	}
+	if err := SaveTOML(path, loaded); err != nil {
+		t.Fatalf("SaveTOML: %v", err)
+	}
+	reloaded := LoadFromDir(dir)
+	if reloaded.Haptics.ModeSwitch != "medium" || reloaded.Haptics.EffectiveEdgeCooldownMs() != 200 ||
+		reloaded.Haptics.Hover != "off" || reloaded.Haptics.ScrollEdge != "strong" {
+		t.Fatalf("unexpected reloaded [haptics] after SaveTOML: %+v", reloaded.Haptics)
 	}
 }

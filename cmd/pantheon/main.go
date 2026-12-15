@@ -164,6 +164,7 @@ func main() {
 			Theme:          cfg.Theme,
 			Autocomplete:   cfg.AutocompleteEnabled(),
 			Intelligence:   cfg.Intelligence,
+			Haptics:        cfg.Haptics,
 		}); err != nil {
 			fatal(err)
 		}
@@ -296,6 +297,7 @@ func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) 
 		Theme:          cfg.Theme,
 		Autocomplete:   cfg.AutocompleteEnabled(),
 		Intelligence:   cfg.Intelligence,
+		Haptics:        cfg.Haptics,
 	}); err != nil {
 		fatal(err)
 	}
