@@ -77,6 +77,30 @@ spec:
               value: {{ .Values.worker.driver | quote }}
             - name: PANTHEON_WORKER_IMAGE
               value: {{ .Values.worker.image | quote }}
+            - name: PANTHEON_WORKER_LANDLOCK
+              value: {{ ternary "true" "false" .Values.worker.landlock | quote }}
+            {{- if .Values.worker.imageVolumes }}
+            - name: PANTHEON_WORKER_IMAGE_VOLUMES
+              value: {{ .Values.worker.imageVolumes | toJson | quote }}
+            {{- end }}
+            {{- if .Values.sandboxWarmPool.enabled }}
+            - name: PANTHEON_SANDBOX_WARMPOOL
+              value: {{ default (printf "%s-workers" (include "pantheon.fullname" .)) .Values.sandboxWarmPool.name | quote }}
+            - name: PANTHEON_SANDBOX_TEMPLATE
+              value: {{ default (printf "%s-worker-tpl" (include "pantheon.fullname" .)) .Values.sandboxWarmPool.templateName | quote }}
+            {{- end }}
+            {{- if .Values.buildkit.enabled }}
+            - name: PANTHEON_BUILDKIT_HOST
+              value: "tcp://{{ include "pantheon.fullname" . }}-buildkit:{{ .Values.buildkit.port }}"
+            {{- end }}
+            {{- if .Values.tetragon.endpoint }}
+            - name: PANTHEON_TETRAGON_ENDPOINT
+              value: {{ .Values.tetragon.endpoint | quote }}
+            {{- end }}
+            {{- if .Values.tetragon.logPath }}
+            - name: PANTHEON_TETRAGON_LOG
+              value: {{ .Values.tetragon.logPath | quote }}
+            {{- end }}
             {{- if .Values.worker.toolCachePvc }}
             - name: PANTHEON_WORKER_TOOL_CACHE_PVC
               value: {{ .Values.worker.toolCachePvc | quote }}

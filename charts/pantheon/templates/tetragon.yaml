@@ -1,0 +1,45 @@
+{{- if .Values.tetragon.tracingPolicy.enabled }}
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: {{ include "pantheon.fullname" . }}-worker-audit
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tetragon
+spec:
+  podSelector:
+    matchLabels:
+      pantheon.dev/sandbox: "true"
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+      selectors:
+        - matchActions:
+            - action: Post
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values:
+                - "/workspace"
+                - "/etc"
+                - "/var/run/secrets"
+          matchActions:
+            - action: Post
+    - call: "tcp_connect"
+      syscall: false
+      args:
+        - index: 0
+          type: "sock"
+      selectors:
+        - matchActions:
+            - action: Post
+{{- end }}

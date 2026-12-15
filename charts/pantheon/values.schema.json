@@ -130,12 +130,69 @@
       "properties": {
         "driver": {
           "type": "string",
-          "enum": ["k8s-job", "local"]
+          "enum": ["k8s-job", "agent-sandbox", "local"]
         },
         "image": { "type": "string" },
         "toolCachePvc": { "type": "string" },
         "toolCache": { "$ref": "#/definitions/pvcSpec" },
-        "maxConcurrentRuns": { "type": "integer", "minimum": 1 }
+        "maxConcurrentRuns": { "type": "integer", "minimum": 1 },
+        "imageVolumes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reference"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "reference": { "type": "string", "minLength": 1 },
+              "pullPolicy": {
+                "type": "string",
+                "enum": ["Always", "IfNotPresent", "Never"]
+              }
+            }
+          }
+        },
+        "landlock": { "type": "boolean" }
+      }
+    },
+    "sandboxWarmPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "name": { "type": "string" },
+        "templateName": { "type": "string" },
+        "replicas": { "type": "integer", "minimum": 0 },
+        "readinessGracePeriodSeconds": { "type": "integer", "minimum": 0 },
+        "resources": { "$ref": "#/definitions/resourcesSpec" }
+      }
+    },
+    "buildkit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": { "$ref": "#/definitions/imageSpec" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "cacheSizeLimit": { "type": "string" },
+        "persistence": { "$ref": "#/definitions/pvcSpec" },
+        "resources": { "$ref": "#/definitions/resourcesSpec" }
+      }
+    },
+    "tetragon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "endpoint": { "type": "string" },
+        "logPath": { "type": "string" },
+        "tracingPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        }
       }
     },
     "subscriptionRunner": {

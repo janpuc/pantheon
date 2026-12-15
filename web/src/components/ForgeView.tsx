@@ -9,6 +9,7 @@ import {
   MessageSquare,
   RotateCcw,
   Search,
+  Shield,
   ShieldAlert,
   Trash2,
   X,
@@ -18,7 +19,10 @@ import {
   artifactDownloadUrl,
   ForgeChange,
   ForgeChangeStatus,
+  ForgeXRayEvent,
+  ForgeXRayKind,
   landForgeChange,
+  listForgeXRay,
   Project,
   resolveForgeChange,
   RunItem,
@@ -45,6 +49,8 @@ export interface ForgeViewProps {
 
 type StatusFilter = "" | "active" | ForgeChangeStatus;
 type DiffMode = "ast" | "raw";
+type InspectorMode = "ast" | "raw" | "xray";
+type ForgingMode = "steps" | "xray";
 
 const ACTIVE_STATUSES = new Set<ForgeChangeStatus>(["forging", "gate", "ready", "conflict"]);
 
@@ -138,6 +144,134 @@ function DiffLines({ content }: { content: string }) {
   );
 }
 
+function formatXRayTimestamp(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function XRayKindPill({ kind }: { kind: ForgeXRayKind }) {
+  if (kind === "blocked") {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] font-mono text-[10px] font-semibold uppercase tracking-wider shrink-0">
+        <ShieldAlert className="w-3 h-3 shrink-0" />
+        <span>Blocked</span>
+      </span>
+    );
+  }
+  if (kind === "net") {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+        Net
+      </span>
+    );
+  }
+  if (kind === "exec") {
+    return (
+      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+        Exec
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-secondary)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+      File
+    </span>
+  );
+}
+
+function XRayTelemetryPanel({
+  events,
+  loading,
+  error,
+}: {
+  events: ForgeXRayEvent[];
+  loading: boolean;
+  error: string;
+}) {
+  if (loading && events.length === 0) {
+    return (
+      <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
+        <OculusBeam variant="hairline" tone="oculus" thickness={2} />
+        <div className="font-mono text-xs text-[var(--ink-muted)]">Loading kernel X-Ray telemetry</div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 font-mono text-xs text-[var(--crimson)]">
+        {error}
+      </div>
+    );
+  }
+  if (events.length === 0) {
+    return (
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center font-mono text-xs text-[var(--ink-muted)]">
+        No kernel X-Ray events recorded for this change
+      </div>
+    );
+  }
+  const blockedCount = events.filter((ev) => ev.kind === "blocked").length;
+  return (
+    <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] font-mono text-[11px]">
+        <span className="text-[var(--ink-secondary)] tabular-nums">
+          {events.length} {events.length === 1 ? "event" : "events"}
+        </span>
+        {blockedCount > 0 && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] text-[10px] font-semibold uppercase tracking-wider tabular-nums">
+            <ShieldAlert className="w-3 h-3 shrink-0" />
+            <span>{blockedCount} blocked</span>
+          </span>
+        )}
+      </div>
+      <div className="min-w-[560px] divide-y divide-[var(--hairline)] font-mono text-xs">
+        <div className="grid grid-cols-[72px_92px_76px_minmax(110px,1fr)_minmax(140px,1.4fr)_minmax(120px,1.4fr)] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+          <span>Time</span>
+          <span>Kind</span>
+          <span>Source</span>
+          <span>Binary</span>
+          <span>Target</span>
+          <span>Detail</span>
+        </div>
+        {events.map((ev) => (
+          <div
+            key={ev.id}
+            className={`grid grid-cols-[72px_92px_76px_minmax(110px,1fr)_minmax(140px,1.4fr)_minmax(120px,1.4fr)] gap-2 items-center px-3 py-2 ${
+              ev.kind === "blocked" ? "bg-[var(--crimson)]/8" : "hover:bg-[var(--stone-1)]/60"
+            }`}
+          >
+            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+              {formatXRayTimestamp(ev.created_at)}
+            </span>
+            <div>
+              <XRayKindPill kind={ev.kind} />
+            </div>
+            <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[10px] text-[var(--ink-muted)] truncate">
+              {ev.source || "kernel"}
+            </span>
+            <span className="text-[var(--ink-primary)] font-medium truncate" title={ev.binary || ""}>
+              {ev.binary || ""}
+            </span>
+            <span className="text-[var(--ink-secondary)] truncate" title={ev.target || ""}>
+              {ev.target || ""}
+            </span>
+            <span
+              className={`truncate ${ev.kind === "blocked" ? "text-[var(--crimson)]" : "text-[var(--ink-muted)]"}`}
+              title={ev.detail || ""}
+            >
+              {ev.detail || ""}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ForgeView({
   changes,
   projects,
@@ -154,7 +288,11 @@ export function ForgeView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
   const [selectedId, setSelectedId] = useState("");
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [diffMode, setDiffMode] = useState<DiffMode>("ast");
+  const [inspectorMode, setInspectorMode] = useState<InspectorMode>("ast");
+  const [forgingMode, setForgingMode] = useState<ForgingMode>("steps");
+  const [xrayEvents, setXRayEvents] = useState<ForgeXRayEvent[]>([]);
+  const [xrayLoading, setXRayLoading] = useState(false);
+  const [xrayError, setXRayError] = useState("");
   const [busyAction, setBusyAction] = useState("");
   const [confirmAbandonId, setConfirmAbandonId] = useState("");
   const [resolveNotes, setResolveNotes] = useState("");
@@ -237,10 +375,40 @@ export function ForgeView({
 
   useEffect(() => {
     if (!selectedChange) return;
-    setDiffMode(selectedChange.diff_ast ? "ast" : "raw");
+    setInspectorMode((prev) => (prev === "xray" ? "xray" : selectedChange.diff_ast ? "ast" : "raw"));
     setConfirmAbandonId("");
     setResolveNotes("");
   }, [selectedChange?.id, selectedChange?.diff_ast]);
+
+  useEffect(() => {
+    setXRayEvents([]);
+    setXRayError("");
+  }, [selectedChange?.id]);
+
+  const xrayActive = Boolean(
+    selectedChange &&
+      (selectedChange.status === "forging" ? forgingMode === "xray" : inspectorMode === "xray")
+  );
+
+  useEffect(() => {
+    if (!xrayActive || !selectedChange) return;
+    let cancelled = false;
+    setXRayLoading(true);
+    setXRayError("");
+    void listForgeXRay(selectedChange.id)
+      .then((list) => {
+        if (!cancelled) setXRayEvents(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setXRayError(err instanceof Error ? err.message : "Failed to load kernel X-Ray events");
+      })
+      .finally(() => {
+        if (!cancelled) setXRayLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [xrayActive, selectedChange]);
 
   const loadSymbols = useCallback(async (spaceId: string, q: string) => {
     if (!spaceId) {
@@ -367,8 +535,10 @@ export function ForgeView({
   const hasFilters = Boolean(spaceFilter || statusFilter);
   const activeStep = selectedChange?.run_id ? activeSteps[selectedChange.run_id] : undefined;
   const activeRun = selectedChange?.run_id ? runs.find((r) => r.id === selectedChange.run_id) : undefined;
+  const activeDiffMode: DiffMode =
+    inspectorMode === "raw" ? "raw" : inspectorMode === "ast" ? "ast" : selectedChange?.diff_ast ? "ast" : "raw";
   const activeDiffText = selectedChange
-    ? diffMode === "ast"
+    ? activeDiffMode === "ast"
       ? selectedChange.diff_ast || selectedChange.diff_text || ""
       : selectedChange.diff_text || selectedChange.diff_ast || ""
     : "";
@@ -587,52 +757,78 @@ export function ForgeView({
                   </div>
                 </div>
 
-                <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4">
-                  <OculusBeam variant="shaft" tone="oculus" label="Forging live change" className="py-5" />
-                  <div className="mt-2 pt-3 border-t border-[var(--hairline)] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                      <span className="flex items-center gap-2">
-                        <ChevronPulse tone="oculus" />
-                        <OculusBeamText tone="oculus">
-                          {activeStep
-                            ? `${activeStep.phase || "step"} / ${activeStep.step_name}`
-                            : activeRun?.status
-                              ? `Run ${activeRun.status}`
-                              : "Worker active"}
-                        </OculusBeamText>
-                      </span>
-                      <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        {activeStep
-                          ? formatElapsed(activeStep.elapsed_ms, activeStep.started_at)
-                          : formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
-                      </span>
-                    </div>
-                    {activeStep?.summary && (
-                      <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{activeStep.summary}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {forgingMode === "xray" ? (
+                      <Shield className="w-4 h-4 text-[var(--oculus)]" />
+                    ) : (
+                      <Activity className="w-4 h-4 text-[var(--oculus)]" />
                     )}
-                    {(activeStep?.role || activeStep?.model || activeRun?.model) && (
-                      <div className="text-[11px] font-mono text-[var(--ink-muted)]">
-                        {formatRouteBadge(
-                          activeStep?.role || activeRun?.role,
-                          activeStep?.model || activeRun?.model,
-                          activeStep?.route_reason || activeRun?.route_reason
-                        )}
-                      </div>
-                    )}
-                    {activeStep?.files_touched && activeStep.files_touched.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {activeStep.files_touched.map((f) => (
-                          <span
-                            key={f}
-                            className="px-2 py-0.5 text-[10px] font-mono border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
-                          >
-                            {f}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <span className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      {forgingMode === "xray" ? "Kernel X-Ray" : "Live steps"}
+                    </span>
                   </div>
+                  <SegmentedTabs<ForgingMode>
+                    value={forgingMode}
+                    onChange={setForgingMode}
+                    ariaLabel="Forging inspector mode"
+                    options={[
+                      { value: "steps", label: "Steps" },
+                      { value: "xray", label: "X-Ray" },
+                    ]}
+                  />
                 </div>
+
+                {forgingMode === "xray" ? (
+                  <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
+                ) : (
+                  <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4">
+                    <OculusBeam variant="shaft" tone="oculus" label="Forging live change" className="py-5" />
+                    <div className="mt-2 pt-3 border-t border-[var(--hairline)] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                        <span className="flex items-center gap-2">
+                          <ChevronPulse tone="oculus" />
+                          <OculusBeamText tone="oculus">
+                            {activeStep
+                              ? `${activeStep.phase || "step"} / ${activeStep.step_name}`
+                              : activeRun?.status
+                                ? `Run ${activeRun.status}`
+                                : "Worker active"}
+                          </OculusBeamText>
+                        </span>
+                        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          {activeStep
+                            ? formatElapsed(activeStep.elapsed_ms, activeStep.started_at)
+                            : formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
+                        </span>
+                      </div>
+                      {activeStep?.summary && (
+                        <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{activeStep.summary}</p>
+                      )}
+                      {(activeStep?.role || activeStep?.model || activeRun?.model) && (
+                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+                          {formatRouteBadge(
+                            activeStep?.role || activeRun?.role,
+                            activeStep?.model || activeRun?.model,
+                            activeStep?.route_reason || activeRun?.route_reason
+                          )}
+                        </div>
+                      )}
+                      {activeStep?.files_touched && activeStep.files_touched.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {activeStep.files_touched.map((f) => (
+                            <span
+                              key={f}
+                              className="px-2 py-0.5 text-[10px] font-mono border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
+                            >
+                              {f}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -862,21 +1058,42 @@ export function ForgeView({
             <div className="border border-[var(--hairline-strong)] bg-[var(--stone-1)] p-4 sm:p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Code2 className="w-4 h-4 text-[var(--oculus)]" />
-                  <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">Diff</h2>
+                  {selectedChange.status !== "forging" && inspectorMode === "xray" ? (
+                    <Shield className="w-4 h-4 text-[var(--oculus)]" />
+                  ) : (
+                    <Code2 className="w-4 h-4 text-[var(--oculus)]" />
+                  )}
+                  <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
+                    {selectedChange.status !== "forging" && inspectorMode === "xray" ? "Kernel X-Ray" : "Diff"}
+                  </h2>
                 </div>
-                <SegmentedTabs<DiffMode>
-                  value={diffMode}
-                  onChange={setDiffMode}
-                  ariaLabel="Diff view mode"
-                  options={[
-                    { value: "ast", label: "AST diff" },
-                    { value: "raw", label: "Raw diff" },
-                  ]}
-                />
+                {selectedChange.status === "forging" ? (
+                  <SegmentedTabs<DiffMode>
+                    value={activeDiffMode}
+                    onChange={(mode) => setInspectorMode(mode)}
+                    ariaLabel="Diff view mode"
+                    options={[
+                      { value: "ast", label: "AST diff" },
+                      { value: "raw", label: "Raw diff" },
+                    ]}
+                  />
+                ) : (
+                  <SegmentedTabs<InspectorMode>
+                    value={inspectorMode}
+                    onChange={setInspectorMode}
+                    ariaLabel="Inspector view mode"
+                    options={[
+                      { value: "ast", label: "AST diff" },
+                      { value: "raw", label: "Raw diff" },
+                      { value: "xray", label: "X-Ray" },
+                    ]}
+                  />
+                )}
               </div>
 
-              {activeDiffText ? (
+              {selectedChange.status !== "forging" && inspectorMode === "xray" ? (
+                <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
+              ) : activeDiffText ? (
                 <DiffLines content={activeDiffText} />
               ) : (
                 <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center font-mono text-xs text-[var(--ink-muted)]">

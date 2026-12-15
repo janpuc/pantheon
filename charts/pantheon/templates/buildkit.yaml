@@ -1,0 +1,112 @@
+{{- if .Values.buildkit.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pantheon.fullname" . }}-buildkit
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: buildkit
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pantheon.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: buildkit
+  template:
+    metadata:
+      labels:
+        {{- include "pantheon.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: buildkit
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: buildkitd
+          image: "{{ .Values.buildkit.image.repository }}:{{ .Values.buildkit.image.tag }}"
+          imagePullPolicy: {{ .Values.buildkit.image.pullPolicy }}
+          args:
+            - "--addr"
+            - "tcp://0.0.0.0:{{ .Values.buildkit.port }}"
+            - "--oci-worker-no-process-sandbox"
+          ports:
+            - name: buildkit
+              containerPort: {{ .Values.buildkit.port }}
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: buildkit
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: buildkit
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.buildkit.resources | nindent 12 }}
+          volumeMounts:
+            - name: buildkit-cache
+              mountPath: /home/user/.local/share/buildkit
+      volumes:
+        - name: buildkit-cache
+          {{- if .Values.buildkit.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "pantheon.fullname" . }}-buildkit
+          {{- else if .Values.buildkit.cacheSizeLimit }}
+          emptyDir:
+            sizeLimit: {{ .Values.buildkit.cacheSizeLimit }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pantheon.fullname" . }}-buildkit
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: buildkit
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "pantheon.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: buildkit
+  ports:
+    - name: buildkit
+      port: {{ .Values.buildkit.port }}
+      targetPort: buildkit
+      protocol: TCP
+{{- if .Values.buildkit.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pantheon.fullname" . }}-buildkit
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: buildkit
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.buildkit.persistence.storageClass }}
+  storageClassName: {{ .Values.buildkit.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.buildkit.persistence.size }}
+{{- end }}
+{{- end }}

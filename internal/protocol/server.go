@@ -28,6 +28,7 @@ import (
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/prometheus/client_golang/prometheus"
@@ -174,6 +175,7 @@ type Server struct {
 	Logger                                                               *slog.Logger
 	LocalBridges                                                         *LocalBridgeRegistry
 	PublicURL, InternalMCP, InternalMCPTok, SubRunnerURL, SubRunnerToken string
+	BuildKitHost                                                         string
 	Namespace, Version                                                   string
 
 	localBridgeOnce   sync.Once
@@ -344,6 +346,7 @@ func (s *Server) Handler() http.Handler {
 		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Atomically undo a landed Forge change back to pre_land_op_id", s.handleUndoForgeChange(), nil, nil},
 		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), nil, nil},
 		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a gate or conflict change to ready", s.handleResolveForgeChange(), nil, ps("notes|Optional resolution notes")},
+		{"forge.xray", "GET /api/v1/forge/changes/{id}/xray", "List kernel and worker X-Ray security telemetry events for a Forge change", s.handleGetForgeXRay(), ps("limit|integer|Maximum X-Ray events to return"), nil},
 		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
 
 		{"models.policy", "GET /api/v1/policy", "Get 5-role model routing policy", ep(http.StatusOK, func(r *http.Request) (any, error) {
@@ -699,9 +702,14 @@ func (s *Server) buildStatusPayload(ctx context.Context, full bool) map[string]a
 			activeRuns++
 		}
 	}
+	workerDriver := ""
+	if s.Workflows != nil {
+		workerDriver = s.Workflows.DriverName()
+	}
 	out := map[string]any{
 		"version": s.Version, "namespace": firstNonEmptyStr(s.Namespace, "pantheon"),
 		"database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows != nil && s.Workflows.RestateEnabled(),
+		"worker_driver": workerDriver, "buildkit": runtime.ProbeBuildKit(ctx, s.BuildKitHost),
 		"foreground_model": fgModel, "project_count": len(projects), "inbox_open_count": len(inbox),
 		"active_runs": activeRuns, "mcp_servers": mcpServers, "quotas": quotas,
 	}

@@ -97,9 +97,17 @@ func (c *apiClient) doJSON(method, path string, reqBody, respOut any) error {
 }
 
 type statusResp struct {
-	Version            string            `json:"version"`
-	DatabaseDriver     string            `json:"database_driver"`
-	RestateEnabled     bool              `json:"restate_enabled"`
+	Version        string `json:"version"`
+	DatabaseDriver string `json:"database_driver"`
+	RestateEnabled bool   `json:"restate_enabled"`
+	WorkerDriver   string `json:"worker_driver"`
+	BuildKit       struct {
+		Enabled   bool   `json:"enabled"`
+		Host      string `json:"host"`
+		Reachable bool   `json:"reachable"`
+		LatencyMs int64  `json:"latency_ms"`
+		Error     string `json:"error"`
+	} `json:"buildkit"`
 	ForegroundModel    string            `json:"foreground_model"`
 	StatusLine         string            `json:"status_line"`
 	MCPServers         []string          `json:"mcp_servers"`

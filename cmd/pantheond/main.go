@@ -29,6 +29,7 @@ import (
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/sshserver"
 	"github.com/janpuc/pantheon/internal/tui"
@@ -188,7 +189,10 @@ func main() {
 	subRunnerURL := envTrim("PANTHEON_SUB_RUNNER_URL")
 	subRunnerToken := envTrim("PANTHEON_SUB_RUNNER_TOKEN")
 	engines := initEngineRegistry(ctx, apiAdapter, tankRouter, subRunnerURL, subRunnerToken, logger)
-	workerRT := initWorkerRuntime(envOr("PANTHEON_WORKER_DRIVER", "k8s-job"), workerNS, workerImage, logger)
+	imageVolumes := runtime.ParseImageVolumes(os.Getenv("PANTHEON_WORKER_IMAGE_VOLUMES"))
+	buildKitHost := envTrim("PANTHEON_BUILDKIT_HOST")
+	useLandlock := !strings.EqualFold(envTrim("PANTHEON_WORKER_LANDLOCK"), "false")
+	workerRT := initWorkerRuntime(envOr("PANTHEON_WORKER_DRIVER", "k8s-job"), workerNS, workerImage, imageVolumes, buildKitHost, useLandlock, logger)
 
 	pushover := notify.NewPushover(os.Getenv("PANTHEON_PUSHOVER_TOKEN"), os.Getenv("PANTHEON_PUSHOVER_USER"))
 	publicURL := envTrim("PANTHEON_PUBLIC_URL")
@@ -202,23 +206,36 @@ func main() {
 
 	broker := protocol.NewBroker()
 	forgeMgr := forge.NewManager(store, envOr("PANTHEON_REPOS_DIR", filepath.Join(filepath.Dir(artifactDir), "repos")), os.Getenv("PANTHEON_GITHUB_TOKEN"), logger)
+	xrayRec := sandboxsec.NewXRayRecorder(store)
+	if tetLog, tetEP := envTrim("PANTHEON_TETRAGON_LOG"), envTrim("PANTHEON_TETRAGON_ENDPOINT"); tetLog != "" || tetEP != "" {
+		ing := sandboxsec.NewTetragonIngestor(store, sandboxsec.TetragonIngestorConfig{
+			LogPath:  tetLog,
+			Endpoint: tetEP,
+			OnError:  func(err error) { logger.Warn("tetragon ingestor error", "err", err) },
+		})
+		ing.Start(ctx)
+	}
 	wfManager := workflow.NewManager(workflow.Manager{
-		Brain:          brainEngine,
-		Router:         tankRouter,
-		LLM:            apiAdapter,
-		Engines:        engines,
-		Runtime:        workerRT,
-		RestateIngress: os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
-		RestateAdmin:   restateAdmin,
-		SelfEndpoint:   envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080"),
-		Namespace:      workerNS,
-		WorkerImage:    workerImage,
-		Publish:        broker.Publish,
-		Notifier:       notifier,
-		Shipper:        shipper,
-		Forge:          forgeMgr,
-		PublicURL:      publicURL,
-		Logger:         logger,
+		Brain:              brainEngine,
+		Router:             tankRouter,
+		LLM:                apiAdapter,
+		Engines:            engines,
+		Runtime:            workerRT,
+		RestateIngress:     os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
+		RestateAdmin:       restateAdmin,
+		SelfEndpoint:       envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080"),
+		Namespace:          workerNS,
+		WorkerImage:        workerImage,
+		Publish:            broker.Publish,
+		Notifier:           notifier,
+		Shipper:            shipper,
+		Forge:              forgeMgr,
+		XRay:               xrayRec,
+		GlobalImageVolumes: imageVolumes,
+		BuildKitHost:       buildKitHost,
+		UseLandlock:        useLandlock,
+		PublicURL:          publicURL,
+		Logger:             logger,
 	})
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
 	cmEngine.Forge = &forgeCodeModeAdapter{fm: forgeMgr}
@@ -273,6 +290,7 @@ func main() {
 		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
 		SubRunnerURL:   subRunnerURL,
 		SubRunnerToken: subRunnerToken,
+		BuildKitHost:   buildKitHost,
 		Namespace:      podNamespace,
 		Version:        version,
 		Logger:         logger,
@@ -439,13 +457,42 @@ func initEngineRegistry(ctx context.Context, apiAdapter *engine.APIAdapter, tank
 	)
 }
 
-func initWorkerRuntime(driver, ns, image string, logger *slog.Logger) runtime.WorkerRuntime {
-	if driver == "k8s-job" {
-		if kRT, err := runtime.NewK8sJobRuntime(ns, image); err != nil {
+func initWorkerRuntime(driver, ns, image string, imageVolumes []runtime.ToolchainVolume, buildKitHost string, useLandlock bool, logger *slog.Logger) runtime.WorkerRuntime {
+	newK8sFallback := func() *runtime.K8sJobRuntime {
+		kRT, err := runtime.NewK8sJobRuntime(ns, image)
+		if err != nil {
 			logger.Warn("k8s-job driver init failed (not in cluster?), falling back to local runtime", "err", err)
-		} else {
-			kRT.ToolCachePVC = os.Getenv("PANTHEON_WORKER_TOOL_CACHE_PVC")
-			return kRT
+			return nil
+		}
+		kRT.ToolCachePVC = os.Getenv("PANTHEON_WORKER_TOOL_CACHE_PVC")
+		kRT.ImageVolumes = imageVolumes
+		kRT.BuildKitHost = buildKitHost
+		kRT.UseLandlock = useLandlock
+		return kRT
+	}
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "agent-sandbox":
+		fb := newK8sFallback()
+		sb, err := runtime.NewAgentSandboxDriver(runtime.AgentSandboxConfig{
+			Namespace:    ns,
+			WarmPoolName: envOr("PANTHEON_SANDBOX_WARMPOOL", "pantheon-workers"),
+			TemplateName: envTrim("PANTHEON_SANDBOX_TEMPLATE"),
+			ImageVolumes: imageVolumes,
+			BuildKitHost: buildKitHost,
+			UseLandlock:  useLandlock,
+			Fallback:     fb,
+		})
+		if err != nil {
+			logger.Warn("agent-sandbox driver init failed, falling back", "err", err)
+			if fb != nil {
+				return fb
+			}
+			return &runtime.LocalRuntime{}
+		}
+		return sb
+	case "k8s-job":
+		if fb := newK8sFallback(); fb != nil {
+			return fb
 		}
 	}
 	return &runtime.LocalRuntime{}

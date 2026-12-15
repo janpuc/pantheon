@@ -1,0 +1,94 @@
+{{- if .Values.sandboxWarmPool.enabled }}
+{{- $templateName := default (printf "%s-worker-tpl" (include "pantheon.fullname" .)) .Values.sandboxWarmPool.templateName }}
+{{- $poolName := default (printf "%s-workers" (include "pantheon.fullname" .)) .Values.sandboxWarmPool.name }}
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: {{ $templateName }}
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        {{- include "pantheon.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+        pantheon.dev/sandbox: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: {{ .Values.worker.image | quote }}
+          command: ["sh", "-c", "sleep infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: GOCACHE
+              value: /tmp/gocache
+            - name: GOPATH
+              value: /tmp/gopath
+            - name: GOMODCACHE
+              value: /opt/gomodcache
+            - name: CGO_ENABLED
+              value: "0"
+            {{- if .Values.buildkit.enabled }}
+            - name: BUILDKIT_HOST
+              value: "tcp://{{ include "pantheon.fullname" . }}-buildkit:{{ .Values.buildkit.port }}"
+            {{- end }}
+            {{- if .Values.worker.imageVolumes }}
+            {{- $tcPaths := list }}
+            {{- range .Values.worker.imageVolumes }}
+            {{- $tcPaths = append $tcPaths (printf "/opt/tc/%s/bin" .name) }}
+            {{- end }}
+            - name: PATH
+              value: "{{ join ":" $tcPaths }}:/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            {{- end }}
+          resources:
+            {{- toYaml .Values.sandboxWarmPool.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: workspace
+              mountPath: /workspace
+            {{- range .Values.worker.imageVolumes }}
+            - name: tc-{{ .name }}
+              mountPath: /opt/tc/{{ .name }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: workspace
+          emptyDir: {}
+        {{- range .Values.worker.imageVolumes }}
+        - name: tc-{{ .name }}
+          image:
+            reference: {{ .reference | quote }}
+            pullPolicy: {{ default "IfNotPresent" .pullPolicy }}
+        {{- end }}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: {{ $poolName }}
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.sandboxWarmPool.replicas }}
+  sandboxTemplateRef:
+    name: {{ $templateName }}
+{{- end }}

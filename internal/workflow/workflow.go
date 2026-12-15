@@ -25,6 +25,7 @@ import (
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/sandboxsec"
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
 	restateserver "github.com/restatedev/sdk-go/server"
@@ -93,22 +94,26 @@ type EventPublisher func(eventType string, payload map[string]any)
 
 // Manager owns Restate durable service bindings, ingress invocation, and fallback execution.
 type Manager struct {
-	Brain          *brain.Engine
-	Router         *router.Router
-	LLM            *engine.APIAdapter
-	Engines        *engine.Registry
-	Runtime        runtime.WorkerRuntime
-	RestateIngress string
-	RestateAdmin   string
-	SelfEndpoint   string
-	Namespace      string
-	WorkerImage    string
-	Publish        EventPublisher
-	Notifier       notify.Notifier
-	Shipper        *gitship.Shipper
-	Forge          *forge.Manager
-	PublicURL      string
-	Logger         *slog.Logger
+	Brain              *brain.Engine
+	Router             *router.Router
+	LLM                *engine.APIAdapter
+	Engines            *engine.Registry
+	Runtime            runtime.WorkerRuntime
+	RestateIngress     string
+	RestateAdmin       string
+	SelfEndpoint       string
+	Namespace          string
+	WorkerImage        string
+	Publish            EventPublisher
+	Notifier           notify.Notifier
+	Shipper            *gitship.Shipper
+	Forge              *forge.Manager
+	XRay               *sandboxsec.XRayRecorder
+	GlobalImageVolumes []runtime.ToolchainVolume
+	BuildKitHost       string
+	UseLandlock        bool
+	PublicURL          string
+	Logger             *slog.Logger
 
 	ingressClient *ingress.Client
 }
@@ -133,6 +138,9 @@ func (m *Manager) driverName() string {
 	}
 	return "inline"
 }
+
+// DriverName exposes the active worker runtime driver name.
+func (m *Manager) DriverName() string { return m.driverName() }
 
 func (m *Manager) notifyAsync(title, message string) {
 	if m.Notifier != nil {
@@ -585,12 +593,29 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			m.finishVisibleStep(sctx, st, false, "Worker runtime is not configured", nil, "", "worker runtime is not configured", 0)
 			return runtime.SandboxHandle{}, fmt.Errorf("worker runtime is not configured")
 		}
-		h, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{RunID: in.RunID, ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec)})
+		var requestedTC []string
+		if proj, perr := m.Brain.Store.GetProject(sctx, in.ProjectID); perr == nil && proj != nil {
+			requestedTC = proj.Manifest.Toolchains
+		}
+		h, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
+			RunID:        in.RunID,
+			ProjectID:    in.ProjectID,
+			Namespace:    m.Namespace,
+			Image:        m.WorkerImage,
+			MaxWallSec:   int64(in.Budget.MaxWallSec),
+			ImageVolumes: runtime.SelectToolchains(m.GlobalImageVolumes, requestedTC),
+			BuildKitHost: m.BuildKitHost,
+			UseLandlock:  m.UseLandlock,
+		})
 		if cerr != nil {
 			m.finishVisibleStep(sctx, st, false, "Failed to provision sandbox", nil, "", cerr.Error(), 0)
 			return runtime.SandboxHandle{}, cerr
 		}
-		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s)", h.Driver), nil, "", "", 0)
+		detail := fmt.Sprintf("driver=%s claim_ms=%d landlock=%v", h.Driver, h.ClaimMs, h.LandlockActive)
+		if m.XRay != nil {
+			_ = m.XRay.RecordExec(sctx, "chg-"+in.RunID, in.RunID, h.Driver, firstNonEmpty(h.PodName, h.ID), detail)
+		}
+		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s, %dms)", h.Driver, h.ClaimMs), nil, "", "", 0)
 		return h, nil
 	})
 	if err != nil {
@@ -608,6 +633,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
 		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "plan", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
+			if m.XRay != nil {
+				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+branch)
+			}
 			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git -c safe.directory='*' clone --depth 1 --branch %q %q /workspace 2>&1 || git -c safe.directory='*' clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
 			if res, cerr := m.Runtime.Exec(sctx, handle, cloneCmd, runtime.ExecOpts{WorkDir: "/tmp", Timeout: 90 * time.Second}); cerr != nil {
 				m.finishVisibleStep(sctx, st, false, "Git clone failed", nil, res.Stdout, res.Stderr, 0)
@@ -762,6 +790,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
 			}
 			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, activeSensors)
+			if m.XRay != nil {
+				for _, f := range files {
+					_ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, f, "write")
+				}
+				for _, v := range verdicts {
+					if v.ExitCode == 126 {
+						_ = m.XRay.RecordBlocked(sctx, "chg-"+in.RunID, in.RunID, "worker", v.Name, v.Name, v.Output)
+					} else {
+						_ = m.XRay.RecordExec(sctx, "chg-"+in.RunID, in.RunID, v.Name, handle.WorkDir, fmt.Sprintf("exit=%d %dms", v.ExitCode, v.DurationMs))
+					}
+				}
+			}
 			var dStat, dPatch string
 			if in.RepoURL != "" {
 				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N . 2>/dev/null || true")

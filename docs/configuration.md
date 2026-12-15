@@ -303,6 +303,15 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_DB_DRIVER` | Database backend: `sqlite` or `postgres` |
 | `PANTHEON_DB_DSN` | SQLite file path or PostgreSQL connection URI |
 | `PANTHEON_ARTIFACT_DIR` | Persistent directory for uploaded files and worker bundles (default `/data/artifacts`) |
+| `PANTHEON_REPOS_DIR` | Bare Git repository root for Space origins (default `<dataDir>/repos`) |
+| `PANTHEON_WORKER_DRIVER` | Worker sandbox runtime: `k8s-job`, `agent-sandbox`, or `local` |
+| `PANTHEON_SANDBOX_WARMPOOL` | `SandboxWarmPool` name when `PANTHEON_WORKER_DRIVER=agent-sandbox` |
+| `PANTHEON_SANDBOX_TEMPLATE` | `SandboxTemplate` name for `agent-sandbox` warm pools |
+| `PANTHEON_WORKER_IMAGE_VOLUMES` | JSON array or `name=image:ref` CSV of Kubernetes `ImageVolume` toolchains mounted at `/opt/tc/<name>` |
+| `PANTHEON_WORKER_LANDLOCK` | Enable pure-Go Linux `pantheon-landlock` confinement inside workers (default `true`) |
+| `PANTHEON_BUILDKIT_HOST` | Optional rootless BuildKit address (`tcp://<host>:1234`) injected into workers and probed by `pantheon doctor` |
+| `PANTHEON_TETRAGON_LOG` | Optional Tetragon JSON event log path for kernel X-Ray ingestion |
+| `PANTHEON_TETRAGON_ENDPOINT` | Optional Tetragon HTTP NDJSON stream endpoint for kernel X-Ray ingestion |
 | `PANTHEON_SKILLS_DIR` | Directory for global `SKILL.md` bundles (default `/data/skills`) |
 | `PANTHEON_AUTH_MODE` | Authentication mode: `none`, `token`, or `oidc` |
 | `PANTHEON_AUTH_TOKEN` | Bearer token when `auth.mode=token` |

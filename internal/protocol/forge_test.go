@@ -209,7 +209,18 @@ func TestForgeEndpointsAndSmartHTTP(t *testing.T) {
 		t.Fatalf("expected ready status after undo, got %+v", undoOut.Change)
 	}
 
-	// 9. Abandon works cleanly.
+	// 9. X-Ray telemetry endpoint returns recorded events for the change.
+	if err := srv.Brain.Store.InsertXRayEvent(context.Background(), &brain.ForgeXRayEvent{
+		ChangeID: ch.ID, Source: "kernel", Kind: "blocked", Binary: "cat", Target: "/var/run/secrets", Detail: "landlock EACCES",
+	}); err != nil {
+		t.Fatalf("insert xray event: %v", err)
+	}
+	resp, raw = doJSON(http.MethodGet, "/api/v1/forge/changes/"+ch.ID+"/xray", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "/var/run/secrets") {
+		t.Fatalf("xray endpoint failed status=%d body=%s", resp.StatusCode, string(raw))
+	}
+
+	// 10. Abandon works cleanly.
 	resp, raw = doJSON(http.MethodPost, "/api/v1/forge/changes/"+ch.ID+"/abandon", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"abandoned"`) {
 		t.Fatalf("abandon failed status=%d body=%s", resp.StatusCode, string(raw))

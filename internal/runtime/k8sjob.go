@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -26,7 +28,15 @@ type K8sJobRuntime struct {
 	Namespace    string
 	DefaultImage string
 	ToolCachePVC string
+	ImageVolumes []ToolchainVolume
+	BuildKitHost string
+	UseLandlock  bool
 }
+
+// K8sJobDriver is an alias for K8sJobRuntime.
+type K8sJobDriver = K8sJobRuntime
+
+var _ WorkerRuntime = (*K8sJobRuntime)(nil)
 
 // NewK8sJobRuntime initializes a k8s-job runtime using in-cluster config.
 func NewK8sJobRuntime(namespace, defaultImage string) (*K8sJobRuntime, error) {
@@ -66,12 +76,14 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 	}
 
 	return SandboxHandle{
-		ID:        jobName,
-		Driver:    k.Driver(),
-		Namespace: ns,
-		JobName:   jobName,
-		PodName:   podName,
-		WorkDir:   "/workspace",
+		ID:             jobName,
+		Driver:         k.Driver(),
+		Namespace:      ns,
+		JobName:        jobName,
+		PodName:        podName,
+		WorkDir:        "/workspace",
+		LandlockActive: k.UseLandlock || spec.UseLandlock,
+		HoldForPreview: spec.HoldForPreview,
 	}, nil
 }
 
@@ -93,6 +105,12 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ] && mkdir /opt/tool-cache/.seed-lock 2>/dev/null; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; rmdir /opt/tool-cache/.seed-lock 2>/dev/null || true; fi; sleep %d", deadline)
 	}
 
+	tcSpecs := spec.ImageVolumes
+	if len(tcSpecs) == 0 {
+		tcSpecs = k.ImageVolumes
+	}
+	imgVols, imgMounts, pathPrefix := BuildImageVolumes(tcSpecs)
+
 	envVars := []corev1.EnvVar{
 		{Name: "HOME", Value: "/tmp"},
 		{Name: "GOCACHE", Value: cacheBase + "/gocache"},
@@ -102,8 +120,33 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		{Name: "MISE_CACHE_DIR", Value: cacheBase + "/mise/cache"},
 		{Name: "TMPDIR", Value: "/tmp"},
 	}
-	for ek, ev := range spec.Env {
-		envVars = append(envVars, corev1.EnvVar{Name: ek, Value: ev})
+
+	buildKitHost := strings.TrimSpace(defaultStr(spec.BuildKitHost, k.BuildKitHost))
+	if buildKitHost != "" {
+		if _, overridden := spec.Env["BUILDKIT_HOST"]; !overridden {
+			envVars = append(envVars, corev1.EnvVar{Name: "BUILDKIT_HOST", Value: buildKitHost})
+		}
+	}
+	if pathPrefix != "" {
+		basePath := defaultWorkerPATH
+		if customPath := strings.TrimSpace(spec.Env["PATH"]); customPath != "" {
+			basePath = customPath
+		}
+		envVars = append(envVars, corev1.EnvVar{Name: "PATH", Value: pathPrefix + ":" + basePath})
+	}
+
+	if len(spec.Env) > 0 {
+		keys := make([]string, 0, len(spec.Env))
+		for ek := range spec.Env {
+			if ek == "PATH" && pathPrefix != "" {
+				continue
+			}
+			keys = append(keys, ek)
+		}
+		sort.Strings(keys)
+		for _, ek := range keys {
+			envVars = append(envVars, corev1.EnvVar{Name: ek, Value: spec.Env[ek]})
+		}
 	}
 
 	podLabels := map[string]string{
@@ -118,6 +161,8 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		emptyDirVolume("workspace", "1Gi"),
 		emptyDirVolume("tmp", "1Gi"),
 	}
+	vms = append(vms, imgMounts...)
+	vols = append(vols, imgVols...)
 	var affinity *corev1.Affinity
 	if k.ToolCachePVC != "" {
 		cacheLabel := sanitizeK8sName(k.ToolCachePVC)
@@ -228,33 +273,91 @@ func (k *K8sJobRuntime) waitForJobPod(ctx context.Context, ns, jobName string, t
 
 // Exec runs a command inside the isolated Job pod via Kubernetes Pod exec.
 func (k *K8sJobRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, opts ExecOpts) (ExecResult, error) {
+	return execInPod(
+		ctx,
+		k.Client,
+		k.RESTConfig,
+		defaultStr(h.Namespace, k.Namespace),
+		h.PodName,
+		"worker",
+		cmd,
+		opts,
+		h.LandlockActive || k.UseLandlock,
+	)
+}
+
+func (k *K8sJobRuntime) StreamExec(ctx context.Context, h SandboxHandle, cmd []string, out io.Writer) error {
+	return streamExec(ctx, k, h, cmd, out)
+}
+
+// Destroy deletes the ephemeral Kubernetes Job and its Pod cleanly.
+func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
+	if h.HoldForPreview || h.JobName == "" {
+		return nil
+	}
+	err := k.Client.BatchV1().Jobs(defaultStr(h.Namespace, k.Namespace)).Delete(ctx, h.JobName, metav1.DeleteOptions{
+		PropagationPolicy: ptr(metav1.DeletePropagationBackground),
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// preparePodExecCommand applies optional workDir changes and Landlock wrapping safely via sh positional args.
+func preparePodExecCommand(cmd []string, workDir string, useLandlock bool) []string {
+	hasCustomWorkDir := workDir != "" && workDir != "/workspace"
+	if !useLandlock && !hasCustomWorkDir {
+		return cmd
+	}
+	var script string
+	switch {
+	case useLandlock && hasCustomWorkDir:
+		script = fmt.Sprintf(`cd %q && if command -v pantheon-landlock >/dev/null 2>&1; then exec pantheon-landlock --rw /workspace --rw /tmp -- "$@"; else exec "$@"; fi`, workDir)
+	case useLandlock:
+		script = `if command -v pantheon-landlock >/dev/null 2>&1; then exec pantheon-landlock --rw /workspace --rw /tmp -- "$@"; else exec "$@"; fi`
+	default:
+		script = fmt.Sprintf(`cd %q && exec "$@"`, workDir)
+	}
+	return append([]string{"sh", "-c", script, "--"}, cmd...)
+}
+
+// execInPod executes a command inside a pod container via SPDY remotecommand.
+func execInPod(
+	ctx context.Context,
+	client kubernetes.Interface,
+	restCfg *rest.Config,
+	ns, podName, container string,
+	cmd []string,
+	opts ExecOpts,
+	useLandlock bool,
+) (ExecResult, error) {
 	if res, err := validateExecCmd(cmd); err != nil {
 		return res, err
 	}
-
-	execCmd := cmd
-	if opts.WorkDir != "" && opts.WorkDir != "/workspace" {
-		execCmd = append([]string{"sh", "-c", fmt.Sprintf("cd %q && exec \"$@\"", opts.WorkDir), "--"}, cmd...)
+	if podName == "" {
+		return ExecResult{ExitCode: 1}, fmt.Errorf("empty pod name for exec")
 	}
 
+	execCmd := preparePodExecCommand(cmd, opts.WorkDir, useLandlock)
 	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
 	defer cancel()
 
 	start := time.Now()
-	req := k.Client.CoreV1().RESTClient().Post().
+	req := client.CoreV1().RESTClient().Post().
 		Resource("pods").
-		Name(h.PodName).
-		Namespace(h.Namespace).
+		Name(podName).
+		Namespace(ns).
 		SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
-			Container: "worker",
+			Container: defaultStr(container, "worker"),
 			Command:   execCmd,
 			Stdin:     opts.Stdin != nil,
 			Stdout:    true,
 			Stderr:    true,
 		}, scheme.ParameterCodec)
 
-	execer, err := remotecommand.NewSPDYExecutor(k.RESTConfig, "POST", req.URL())
+	execer, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
 	if err != nil {
 		return ExecResult{ExitCode: 1}, fmt.Errorf("init pod exec: %w", err)
 	}
@@ -278,20 +381,6 @@ func (k *K8sJobRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string,
 		ExitCode:   code,
 		DurationMs: time.Since(start).Milliseconds(),
 	}, err
-}
-
-func (k *K8sJobRuntime) StreamExec(ctx context.Context, h SandboxHandle, cmd []string, out io.Writer) error {
-	return streamExec(ctx, k, h, cmd, out)
-}
-
-// Destroy deletes the ephemeral Kubernetes Job and its Pod cleanly.
-func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
-	if h.JobName == "" {
-		return nil
-	}
-	return k.Client.BatchV1().Jobs(defaultStr(h.Namespace, k.Namespace)).Delete(ctx, h.JobName, metav1.DeleteOptions{
-		PropagationPolicy: ptr(metav1.DeletePropagationBackground),
-	})
 }
 
 func sanitizeK8sName(s string) string {

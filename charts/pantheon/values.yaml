@@ -59,7 +59,7 @@ restate:
       memory: 512Mi
 
 worker:
-  driver: k8s-job # k8s-job | local
+  driver: k8s-job # k8s-job | agent-sandbox | local
   image: ghcr.io/janpuc/pantheon-worker:v1.31.0
   toolCachePvc: ""
   toolCache:
@@ -67,6 +67,47 @@ worker:
     storageClass: ""
     size: 5Gi
   maxConcurrentRuns: 4
+  imageVolumes: []
+  landlock: true
+
+sandboxWarmPool:
+  enabled: false
+  name: ""
+  templateName: ""
+  replicas: 1
+  readinessGracePeriodSeconds: 30
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+buildkit:
+  enabled: false
+  image:
+    repository: moby/buildkit
+    tag: "v0.35.2-rootless"
+    pullPolicy: IfNotPresent
+  port: 1234
+  cacheSizeLimit: "2Gi"
+  persistence:
+    enabled: false
+    storageClass: ""
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+tetragon:
+  enabled: false
+  endpoint: ""
+  logPath: ""
+  tracingPolicy:
+    enabled: false
 
 subscriptionRunner:
   enabled: false

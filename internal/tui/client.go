@@ -430,6 +430,15 @@ func (c *Client) ResolveForgeChange(ctx context.Context, id, notes string) (*bra
 	return apiKey[*brain.ForgeChange](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/resolve", body, "change")
 }
 
+// ListForgeXRay fetches kernel X-Ray telemetry events via GET /api/v1/forge/changes/{id}/xray.
+func (c *Client) ListForgeXRay(ctx context.Context, changeID string) ([]brain.ForgeXRayEvent, error) {
+	id := strings.TrimSpace(changeID)
+	if id == "" {
+		return nil, nil
+	}
+	return apiKey[[]brain.ForgeXRayEvent](c, ctx, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(id)+"/xray", nil, "events")
+}
+
 // SearchSpaceSymbols queries structural AST/SCIP symbols via GET /api/v1/spaces/{id}/symbols.
 func (c *Client) SearchSpaceSymbols(ctx context.Context, spaceID, query string) ([]brain.SpaceSymbol, error) {
 	path := withQueryParam("/api/v1/spaces/"+url.PathEscape(strings.TrimSpace(spaceID))+"/symbols", "q", query)

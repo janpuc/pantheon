@@ -62,6 +62,7 @@ type ProjectManifest struct {
 	DefaultEngine string        `json:"default_engine,omitempty"`
 	DefaultModel  string        `json:"default_model,omitempty"`
 	WorkerImage   string        `json:"worker_image,omitempty"`
+	Toolchains    []string      `json:"toolchains,omitempty"`
 }
 
 type ProjectResume struct {
@@ -497,6 +498,19 @@ type SpaceSymbol struct {
 	Line       int       `json:"line"`
 	Callers    []string  `json:"callers,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// ForgeXRayEvent records a process, file, network, or kernel-blocked security event for a Forge Change.
+type ForgeXRayEvent struct {
+	ID        string    `json:"id"`
+	ChangeID  string    `json:"change_id"`
+	RunID     string    `json:"run_id,omitempty"`
+	Source    string    `json:"source"` // tetragon | kernel | worker
+	Kind      string    `json:"kind"`   // exec | file | net | blocked
+	Binary    string    `json:"binary,omitempty"`
+	Target    string    `json:"target,omitempty"`
+	Detail    string    `json:"detail,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type SplitProjectResult struct {

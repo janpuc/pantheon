@@ -17,25 +17,34 @@ import (
 
 // SandboxSpec describes an isolated worker sandbox.
 type SandboxSpec struct {
-	RunID      string
-	ProjectID  string
-	Image      string
-	Namespace  string
-	RepoURL    string
-	Branch     string
-	TTLSeconds int32
-	MaxWallSec int64
-	Env        map[string]string
+	RunID          string
+	ProjectID      string
+	Image          string
+	Namespace      string
+	RepoURL        string
+	Branch         string
+	TTLSeconds     int32
+	MaxWallSec     int64
+	Env            map[string]string
+	ImageVolumes   []ToolchainVolume
+	BuildKitHost   string
+	UseLandlock    bool
+	HoldForPreview bool
 }
 
 // SandboxHandle identifies a live worker sandbox instance.
 type SandboxHandle struct {
-	ID        string `json:"id"`
-	Driver    string `json:"driver"`
-	Namespace string `json:"namespace,omitempty"`
-	JobName   string `json:"job_name,omitempty"`
-	PodName   string `json:"pod_name,omitempty"`
-	WorkDir   string `json:"work_dir,omitempty"`
+	ID             string `json:"id"`
+	Driver         string `json:"driver"`
+	Namespace      string `json:"namespace,omitempty"`
+	JobName        string `json:"job_name,omitempty"`
+	ClaimName      string `json:"claim_name,omitempty"`
+	SandboxName    string `json:"sandbox_name,omitempty"`
+	PodName        string `json:"pod_name,omitempty"`
+	WorkDir        string `json:"work_dir,omitempty"`
+	ClaimMs        int64  `json:"claim_ms,omitempty"`
+	LandlockActive bool   `json:"landlock_active,omitempty"`
+	HoldForPreview bool   `json:"hold_for_preview,omitempty"`
 }
 
 // ExecOpts controls command execution inside a worker sandbox.

@@ -119,6 +119,21 @@ export interface LandForgeChangeResult {
   mirror_error?: string;
 }
 
+export type ForgeXRaySource = "tetragon" | "kernel" | "worker" | string;
+export type ForgeXRayKind = "exec" | "file" | "net" | "blocked";
+
+export interface ForgeXRayEvent {
+  id: string;
+  change_id: string;
+  run_id?: string;
+  source: ForgeXRaySource;
+  kind: ForgeXRayKind;
+  binary?: string;
+  target?: string;
+  detail?: string;
+  created_at: string;
+}
+
 const TOKEN_KEY = "pantheon_bearer_token";
 const GET_RETRY_DELAYS_MS = [350, 1000];
 
@@ -400,4 +415,11 @@ export async function searchSpaceSymbols(spaceId: string, q?: string): Promise<S
   const qs = params.toString();
   const res = await apiFetch<{ symbols?: SpaceSymbol[] }>(`/api/v1/spaces/${encodeURIComponent(spaceId)}/symbols${qs ? `?${qs}` : ""}`);
   return res.symbols || [];
+}
+
+export async function listForgeXRay(changeId: string): Promise<ForgeXRayEvent[]> {
+  const id = changeId.trim();
+  if (!id) return [];
+  const res = await apiFetch<{ events?: ForgeXRayEvent[] }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/xray`);
+  return res.events || [];
 }

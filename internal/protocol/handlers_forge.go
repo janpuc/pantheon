@@ -133,3 +133,18 @@ func (s *Server) handleSearchSpaceSymbols() http.HandlerFunc {
 		return s.Brain.Store.SearchSpaceSymbols(r.Context(), spaceID, r.URL.Query().Get("q"), parseLimitQuery(r, 30))
 	})
 }
+
+func (s *Server) handleGetForgeXRay() http.HandlerFunc {
+	return listEP("events", func(r *http.Request) ([]brain.ForgeXRayEvent, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			return nil, errStatus(http.StatusBadRequest, "change id is required")
+		}
+		runID := ""
+		if ch, err := s.Brain.Store.GetForgeChange(r.Context(), id); err == nil && ch != nil {
+			id = ch.ID
+			runID = ch.RunID
+		}
+		return s.Brain.Store.ListXRayEvents(r.Context(), id, runID, parseLimitQuery(r, 200))
+	})
+}

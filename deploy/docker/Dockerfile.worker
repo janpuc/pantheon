@@ -4,10 +4,14 @@ FROM golang:1.27.5-alpine3.25 AS intel-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/code-intel/ cmd/code-intel/
+COPY cmd/pantheon-landlock/ cmd/pantheon-landlock/
+COPY internal/brain/ internal/brain/
+COPY internal/sandboxsec/ internal/sandboxsec/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     for attempt in 1 2 3; do \
         GODEBUG=http2client=0 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/code-intel ./cmd/code-intel && \
+        GODEBUG=http2client=0 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/pantheon-landlock ./cmd/pantheon-landlock && \
         GODEBUG=http2client=0 CGO_ENABLED=0 GOBIN=/out go install golang.org/x/tools/gopls@latest && break; \
         [ "$attempt" -eq 3 ] && exit 1; \
         echo "intel-builder attempt ${attempt} failed, retrying" >&2; \
@@ -22,7 +26,9 @@ RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils juj
     adduser -D -u 1000 -G pantheon pantheon
 
 COPY --from=intel-builder /out/code-intel /usr/local/bin/code-intel
+COPY --from=intel-builder /out/pantheon-landlock /usr/local/bin/pantheon-landlock
 COPY --from=intel-builder /out/gopls /usr/local/bin/gopls
+COPY --from=moby/buildkit:v0.35.2-rootless /usr/bin/buildctl /usr/local/bin/buildctl
 
 # Pre-warm pure-Go SQLite module cache at /opt/gomodcache so non-root
 # readOnlyRootFilesystem worker pods run Go + SQLite builds quickly.

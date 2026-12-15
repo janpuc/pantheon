@@ -100,6 +100,10 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 	if symOp.OperationID != "spaces.symbols" {
 		t.Fatalf("expected spaces.symbols operation: %+v", symOp)
 	}
+	xrayOp := doc.Paths["/api/v1/forge/changes/{id}/xray"]["get"]
+	if xrayOp.OperationID != "forge.xray" {
+		t.Fatalf("expected forge.xray operation: %+v", xrayOp)
+	}
 
 	if outPath := os.Getenv("PANTHEON_WRITE_OPENAPI"); outPath != "" {
 		if ver := os.Getenv("PANTHEON_OPENAPI_VERSION"); ver != "" {

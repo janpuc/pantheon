@@ -572,3 +572,233 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 		t.Fatalf("expected '2 changes ready in Forge' in full-screen Sanctuary")
 	}
 }
+
+func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
+	var xrayHits1, xrayHits2 atomic.Int32
+	baseTime := time.Date(2026, 12, 15, 14, 5, 9, 0, time.UTC)
+	readyEvents := []brain.ForgeXRayEvent{
+		{
+			ID:        "xr-1",
+			ChangeID:  "chg-ready",
+			RunID:     "run-1",
+			Source:    "tetragon",
+			Kind:      "exec",
+			Binary:    "/usr/bin/go",
+			Target:    "test ./internal/tui",
+			Detail:    "pid 412 exited 0",
+			CreatedAt: baseTime,
+		},
+		{
+			ID:        "xr-2",
+			ChangeID:  "chg-ready",
+			RunID:     "run-1",
+			Source:    "kernel",
+			Kind:      "file",
+			Binary:    "/usr/bin/go",
+			Target:    "/workspace/forge.go",
+			Detail:    "open O_WRONLY",
+			CreatedAt: baseTime.Add(time.Second),
+		},
+		{
+			ID:        "xr-3",
+			ChangeID:  "chg-ready",
+			RunID:     "run-1",
+			Source:    "worker",
+			Kind:      "net",
+			Binary:    "/usr/bin/curl",
+			Target:    "proxy.golang.org:443",
+			Detail:    "tls egress allowed",
+			CreatedAt: baseTime.Add(2 * time.Second),
+		},
+		{
+			ID:        "xr-4",
+			ChangeID:  "chg-ready",
+			RunID:     "run-1",
+			Source:    "tetragon",
+			Kind:      "blocked",
+			Binary:    "/usr/bin/curl",
+			Target:    "169.254.169.254:80",
+			Detail:    "SIGKILL metadata egress blocked",
+			CreatedAt: baseTime.Add(3 * time.Second),
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes/chg-ready/xray":
+			xrayHits1.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": readyEvents})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes/chg-forging/xray":
+			xrayHits2.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []brain.ForgeXRayEvent{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"changes": []brain.ForgeChange{
+				{ID: "chg-ready", SpaceID: "pantheon", ChangeID: "abcd1234", Title: "Ready X-Ray change", Status: brain.ForgeStatusReady},
+				{ID: "chg-forging", SpaceID: "pantheon", ChangeID: "efgh5678", RunID: "run-99", Title: "Forging X-Ray change", Status: brain.ForgeStatusForging},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-99/steps":
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []brain.RunStep{}, "steers": []brain.RunSteer{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			_ = json.NewEncoder(w).Encode(&StatusPayload{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Verify ListForgeXRay REST client call directly.
+	cli := NewClient(srv.URL, "tok")
+	gotEvents, err := cli.ListForgeXRay(context.Background(), "chg-ready")
+	if err != nil || len(gotEvents) != 4 || gotEvents[3].Kind != "blocked" {
+		t.Fatalf("expected ListForgeXRay to return 4 events with blocked event, got events=%+v err=%v", gotEvents, err)
+	}
+	if xrayHits1.Load() != 1 {
+		t.Fatalf("expected 1 xray hit from direct client call, got %d", xrayHits1.Load())
+	}
+
+	m := NewModel(cli, "")
+	m.activeTab = TabForge
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+	m.forgeChanges = []brain.ForgeChange{
+		{
+			ID:       "chg-ready",
+			SpaceID:  "pantheon",
+			ChangeID: "abcd1234",
+			Title:    "Ready X-Ray change",
+			Status:   brain.ForgeStatusReady,
+			DiffText: "+ready diff line",
+		},
+		{
+			ID:       "chg-forging",
+			SpaceID:  "pantheon",
+			ChangeID: "efgh5678",
+			RunID:    "run-99",
+			Title:    "Forging X-Ray change",
+			Status:   brain.ForgeStatusForging,
+		},
+	}
+
+	// Non-forging action bar shows "x X-Ray" and header shows "Diff │ X-Ray".
+	initialPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Diff │ X-Ray", "x X-Ray"} {
+		if !strings.Contains(initialPlain, want) {
+			t.Fatalf("expected ready Forge view to contain %q, got:\n%s", want, initialPlain)
+		}
+	}
+
+	// 2. Pressing 'x' on a ready change switches inspector into X-Ray mode and renders all 4 event kinds cleanly.
+	updated, xrayCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = updated.(Model)
+	if !m.forgeXRayMode || m.forgeCancelConfirm {
+		t.Fatalf("expected 'x' on ready change to enable X-Ray without cancel confirm, xray=%v cancel=%v", m.forgeXRayMode, m.forgeCancelConfirm)
+	}
+	for _, msg := range runBatchCmds(xrayCmd) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	if xrayHits1.Load() != 2 {
+		t.Fatalf("expected 'x' toggle to call ListForgeXRay, got hits=%d", xrayHits1.Load())
+	}
+	xrayPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{
+		"Kernel X-Ray",
+		"14:05:09",
+		"EXEC",
+		"[tetragon]",
+		"/usr/bin/go",
+		"test ./internal/tui",
+		"pid 412 exited 0",
+		"FILE",
+		"[kernel]",
+		"/workspace/forge.go",
+		"NET",
+		"[worker]",
+		"proxy.golang.org:443",
+		"⊘ BLOCKED",
+		"169.254.169.254:80",
+		"SIGKILL metadata egress blocked",
+	} {
+		if !strings.Contains(xrayPlain, want) {
+			t.Fatalf("expected X-Ray view to contain %q, got:\n%s", want, xrayPlain)
+		}
+	}
+	for _, forbidden := range []string{"·", "—", "–"} {
+		if strings.Contains(xrayPlain, forbidden) {
+			t.Fatalf("X-Ray view must not contain %q, got:\n%s", forbidden, xrayPlain)
+		}
+	}
+
+	// 3. Realtime forge_updated pulse while X-Ray is active immediately refreshes X-Ray events.
+	beforePulse := xrayHits1.Load()
+	updated, pulseCmd := m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: brain.PulseForgeUpdated, ProjectID: "pantheon", ID: "chg-ready"}})
+	m = updated.(Model)
+	runBatchCmds(pulseCmd)
+	if xrayHits1.Load() != beforePulse+1 {
+		t.Fatalf("expected forge_updated pulse to refresh X-Ray events, got delta=%d", xrayHits1.Load()-beforePulse)
+	}
+
+	// 4. Navigating to forging change via 'j' refreshes X-Ray for the new selection and shows calm empty state.
+	updated, navCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m = updated.(Model)
+	for _, msg := range runBatchCmds(navCmd) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	if xrayHits2.Load() != 1 {
+		t.Fatalf("expected moving selection while in X-Ray mode to fetch chg-forging xray, got %d", xrayHits2.Load())
+	}
+	forgingXRayPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Steps │ X-Ray", "X X-Ray", "No kernel X-Ray events recorded for this change"} {
+		if !strings.Contains(forgingXRayPlain, want) {
+			t.Fatalf("expected forging X-Ray view to contain %q, got:\n%s", want, forgingXRayPlain)
+		}
+	}
+
+	// 5. Pressing 'X' (Shift+X) while forging toggles X-Ray OFF and back ON without triggering cancel.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
+	m = updated.(Model)
+	if m.forgeXRayMode || m.forgeCancelConfirm {
+		t.Fatalf("expected 'X' on forging change to turn off X-Ray without cancel confirm, xray=%v cancel=%v", m.forgeXRayMode, m.forgeCancelConfirm)
+	}
+	updated, shiftOnCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}})
+	m = updated.(Model)
+	if !m.forgeXRayMode || m.forgeCancelConfirm {
+		t.Fatalf("expected second 'X' on forging change to turn on X-Ray without cancel confirm, xray=%v cancel=%v", m.forgeXRayMode, m.forgeCancelConfirm)
+	}
+	for _, msg := range runBatchCmds(shiftOnCmd) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+
+	// 6. Hovering and clicking hitbox "forge:act:xray" in inspector header toggles X-Ray mode.
+	topY := m.bodyTopY()
+	bodyH := 34 - topY - lipglossHeight(m.renderPiFooter(120))
+	g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, m.forgeStatusHeader() != "")
+	_, meta := renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
+	if meta.xrayRowY < 0 || meta.xrayX2 <= meta.xrayX1 {
+		t.Fatalf("expected valid header xray toggle hitbox, got meta=%+v", meta)
+	}
+	clickX := g.detailX + meta.xrayX1 + 1
+	clickY := g.detailStartY + meta.xrayRowY
+	if gotHover := m.forgeHoverAt(clickX, clickY, topY, 120, 34); gotHover != "forge:act:xray" {
+		t.Fatalf("expected hover target 'forge:act:xray' at (%d,%d), got %q", clickX, clickY, gotHover)
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.forgeXRayMode {
+		t.Fatalf("expected clicking forge:act:xray hitbox to toggle X-Ray off")
+	}
+	// Recompute geometry (status note may still be present) and click again to toggle X-Ray back ON.
+	g = computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, m.forgeStatusHeader() != "")
+	_, meta = renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
+	clickX = g.detailX + meta.xrayX1 + 1
+	clickY = g.detailStartY + meta.xrayRowY
+	updated, clickOnCmd := m.Update(tea.MouseMsg{X: clickX, Y: clickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.forgeXRayMode {
+		t.Fatalf("expected second click on forge:act:xray hitbox to toggle X-Ray on")
+	}
+	runBatchCmds(clickOnCmd)
+}

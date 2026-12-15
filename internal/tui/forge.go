@@ -33,6 +33,12 @@ type forgeRunStepsMsg struct {
 	err    error
 }
 
+type forgeXRayMsg struct {
+	changeID string
+	events   []brain.ForgeXRayEvent
+	err      error
+}
+
 type spaceCreatedMsg struct {
 	project brain.Project
 	err     error
@@ -54,6 +60,9 @@ type forgeDetailMeta struct {
 	actionRowY  int
 	previewRowY int
 	previewURL  string
+	xrayRowY    int
+	xrayX1      int
+	xrayX2      int
 	pills       []forgeActionPill
 	maxScroll   int
 }
@@ -201,7 +210,7 @@ func computeForgeGeo(total, cursor, topY, w, bodyH int, hasNote bool) forgePaneG
 	}
 }
 
-func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff bool, hoveredTarget string) []forgeActionPill {
+func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff, xrayMode bool, hoveredTarget string) []forgeActionPill {
 	makePill := func(id, label string, st lipgloss.Style) forgeActionPill {
 		if hoveredTarget == "forge:action:"+id {
 			st = theme.HoverBold
@@ -209,11 +218,19 @@ func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff bool, 
 		r := st.Render(label)
 		return forgeActionPill{ID: id, Label: label, Rendered: r, Width: lipgloss.Width(r)}
 	}
+	makeXRayPill := func(key string) forgeActionPill {
+		hov := hoveredTarget == "forge:act:xray"
+		keyRender := pick(hov, theme.HoverBold.Render(key), theme.KeyCap.Render(key))
+		lblStyle := pick(hov, theme.HoverBold, pick(xrayMode, theme.BadgeInfo, theme.MetaText))
+		r := keyRender + " " + lblStyle.Render("X-Ray")
+		return forgeActionPill{ID: "xray", Label: key + " X-Ray", Rendered: r, Width: lipgloss.Width(r)}
+	}
 	var pills []forgeActionPill
 	if ch.Status == brain.ForgeStatusForging {
 		pills = append(pills,
 			makePill("steer", "[s] Steer", theme.BadgeInfo),
 			makePill("cancel", "[x] Cancel", theme.BadgeErr),
+			makeXRayPill("X"),
 		)
 		return pills
 	}
@@ -234,6 +251,7 @@ func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff bool, 
 		lbl := pick(showRawDiff || strings.TrimSpace(ch.DiffAST) == "", "[v] AST diff", "[v] Raw diff")
 		pills = append(pills, makePill("toggle_diff", lbl, theme.MetaText))
 	}
+	pills = append(pills, makeXRayPill("x"))
 	return pills
 }
 
@@ -279,7 +297,7 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeDet
 			"",
 			centerLineSpaces(theme.KeyCap.Render(compactKeyCap(kb.NextTab))+" "+theme.MetaText.Render("to Stream"), availW),
 		)
-		return strings.Join(append(prefix, padCenteredContent(emptyLines, availH)), "\n"), forgeDetailMeta{actionRowY: -1, previewRowY: -1}
+		return strings.Join(append(prefix, padCenteredContent(emptyLines, availH)), "\n"), forgeDetailMeta{actionRowY: -1, previewRowY: -1, xrayRowY: -1}
 	}
 
 	m.forgeIdx = clampSlashIdx(m.forgeIdx, len(m.forgeChanges))
@@ -373,8 +391,93 @@ func resolveForgePreviewURL(baseURL, previewURL string) string {
 	return p
 }
 
+func renderForgeInspectorModeToggle(theme Theme, forging, xrayMode bool, hoveredTarget string) string {
+	primaryLabel := pick(forging, "Steps", "Diff")
+	primarySt := pick(!xrayMode, theme.BadgeInfo, theme.MetaText)
+	xraySt := pick(xrayMode, theme.BadgeInfo, theme.MetaText)
+	if hoveredTarget == "forge:act:xray" {
+		if xrayMode {
+			primarySt = theme.HoverBold
+		} else {
+			xraySt = theme.HoverBold
+		}
+	}
+	return primarySt.Render(primaryLabel) + " " + theme.Divider.Render("│") + " " + xraySt.Render("X-Ray")
+}
+
+func renderForgeXRayLines(theme Theme, events []brain.ForgeXRayEvent, loading bool, frame int) []string {
+	blockedCount := 0
+	for _, ev := range events {
+		if strings.EqualFold(strings.TrimSpace(ev.Kind), "blocked") {
+			blockedCount++
+		}
+	}
+	hdrParts := []string{theme.ToolHeader.Render("Kernel X-Ray")}
+	if len(events) > 0 {
+		hdrParts = append(hdrParts, theme.MetaText.Render(pluralize(len(events), "event", "events")))
+	}
+	if blockedCount > 0 {
+		hdrParts = append(hdrParts, theme.BadgeErr.Render(fmt.Sprintf("⊘ %d blocked", blockedCount)))
+	}
+	lines := []string{strings.Join(hdrParts, "  ")}
+	if loading && len(events) == 0 {
+		lines = append(lines, "", theme.BadgeInfo.Render(ChevronPulse(frame)+" Loading kernel X-Ray telemetry"))
+		return lines
+	}
+	if len(events) == 0 {
+		lines = append(lines, "", theme.MetaText.Render("No kernel X-Ray events recorded for this change"))
+		return lines
+	}
+	lines = append(lines, "")
+	for _, ev := range events {
+		kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+		ts := ""
+		if !ev.CreatedAt.IsZero() {
+			ts = theme.MetaText.Render(ev.CreatedAt.Format("15:04:05"))
+		}
+		var kindStyled string
+		var binStyle, targetStyle, detailStyle lipgloss.Style
+		switch kind {
+		case "exec":
+			kindStyled = theme.BadgeInfo.Render("EXEC     ")
+			binStyle, targetStyle, detailStyle = theme.AsstLabel, theme.CodeText, theme.MetaText
+		case "file":
+			kindStyled = theme.MetaText.Render("FILE     ")
+			binStyle, targetStyle, detailStyle = theme.AsstLabel, theme.TextStyle, theme.MetaText
+		case "net":
+			kindStyled = theme.BadgeWarn.Render("NET      ")
+			binStyle, targetStyle, detailStyle = theme.AsstLabel, theme.WarnStyle, theme.MetaText
+		case "blocked":
+			kindStyled = theme.BadgeErr.Render("⊘ BLOCKED")
+			binStyle, targetStyle, detailStyle = theme.BadgeErr, theme.BadgeErr, theme.BadgeErr
+		default:
+			label := strings.ToUpper(defaultIfEmpty(kind, "EVENT"))
+			kindStyled = theme.MetaText.Render(fmt.Sprintf("%-9s", label))
+			binStyle, targetStyle, detailStyle = theme.AsstLabel, theme.TextStyle, theme.MetaText
+		}
+		src := defaultIfEmpty(strings.TrimSpace(ev.Source), "kernel")
+		srcStyled := theme.MetaText.Render("[" + src + "]")
+		bin := strings.Join(strings.Fields(ev.Binary), " ")
+		target := strings.Join(strings.Fields(ev.Target), " ")
+		detail := strings.Join(strings.Fields(ev.Detail), " ")
+
+		parts := appendNonEmpty(nil,
+			ts,
+			kindStyled,
+			srcStyled,
+			pick(bin != "", binStyle.Render(bin), ""),
+			pick(target != "", targetStyle.Render(target), ""),
+		)
+		lines = append(lines, strings.Join(parts, "  "))
+		if detail != "" {
+			lines = append(lines, "          "+detailStyle.Render(detail))
+		}
+	}
+	return lines
+}
+
 func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width, height int, hoveredTarget string) (string, forgeDetailMeta) {
-	meta := forgeDetailMeta{actionRowY: -1, previewRowY: -1}
+	meta := forgeDetailMeta{actionRowY: -1, previewRowY: -1, xrayRowY: -1}
 	_, statusBadge := forgeStatusStyle(theme, ch.Status, m.animFrame)
 	_, statsStyled := forgeDiffStats(theme, ch)
 	_, behaviorStyled := forgeBehaviorBadge(theme, ch)
@@ -390,8 +493,24 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 	)
 
 	var headerLines []string
+	metaLeft := strings.Join(headerMeta, "  ")
+	modeToggle := renderForgeInspectorModeToggle(theme, ch.Status == brain.ForgeStatusForging, m.forgeXRayMode, hoveredTarget)
+	toggleW := lipgloss.Width(modeToggle)
+	leftW := lipgloss.Width(metaLeft)
+	if leftW+2+toggleW <= width {
+		gap := max(2, width-leftW-toggleW)
+		meta.xrayRowY = 0
+		meta.xrayX1 = leftW + gap
+		meta.xrayX2 = meta.xrayX1 + toggleW
+		headerLines = append(headerLines, metaLeft+strings.Repeat(" ", gap)+modeToggle)
+	} else {
+		headerLines = append(headerLines, metaLeft)
+		meta.xrayRowY = len(headerLines)
+		meta.xrayX1 = 0
+		meta.xrayX2 = toggleW
+		headerLines = append(headerLines, modeToggle)
+	}
 	headerLines = append(headerLines,
-		strings.Join(headerMeta, "  "),
 		theme.AsstLabel.Render(truncateStr(defaultIfEmpty(ch.Title, changeID), max(16, width-2))),
 	)
 	if sum := strings.TrimSpace(ch.Summary); sum != "" {
@@ -411,7 +530,7 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 				theme.MetaText.Render("[n/Esc] Keep forging"),
 		)
 	default:
-		pills := buildForgeActionPills(theme, ch, m.forgeShowRawDiff, hoveredTarget)
+		pills := buildForgeActionPills(theme, ch, m.forgeShowRawDiff, m.forgeXRayMode, hoveredTarget)
 		meta.pills = pills
 		meta.actionRowY = len(headerLines)
 		pillStrs := make([]string, len(pills))
@@ -423,7 +542,13 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 	headerLines = append(headerLines, theme.Rule(max(16, width-1)))
 
 	var bodyLines []string
-	if ch.Status == brain.ForgeStatusForging {
+	if m.forgeXRayMode {
+		events := m.forgeXRayEvents
+		if m.forgeXRayChangeID != "" && m.forgeXRayChangeID != ch.ID {
+			events = nil
+		}
+		bodyLines = append(bodyLines, renderForgeXRayLines(theme, events, m.forgeXRayLoading, m.animFrame)...)
+	} else if ch.Status == brain.ForgeStatusForging {
 		steps := m.forgeRunSteps
 		steers := m.forgeRunSteers
 		if ch.RunID != "" && m.forgeRunStepsID != ch.RunID {
@@ -503,6 +628,9 @@ func (m Model) forgeTargetAt(x, y, topY, w, h int) (kind string, idx int, action
 	if x >= g.detailX && y >= g.detailStartY {
 		ch := m.forgeChanges[clampSlashIdx(m.forgeIdx, len(m.forgeChanges))]
 		_, meta := renderForgeInspectorPane(m.theme, &m, ch, g.detailW, g.detailH, "")
+		if meta.xrayRowY >= 0 && y == g.detailStartY+meta.xrayRowY && x >= g.detailX+meta.xrayX1 && x < g.detailX+meta.xrayX2 {
+			return "action", -1, "xray", "", g
+		}
 		if meta.actionRowY >= 0 && y == g.detailStartY+meta.actionRowY {
 			px := g.detailX
 			for _, p := range meta.pills {
@@ -525,6 +653,9 @@ func (m Model) forgeHoverAt(x, y, topY, w, h int) string {
 	case "change":
 		return fmt.Sprintf("forge:change:%d", idx)
 	case "action":
+		if actionID == "xray" {
+			return "forge:act:xray"
+		}
 		return "forge:action:" + actionID
 	case "preview":
 		return "forge:preview"
@@ -629,7 +760,12 @@ func (m Model) handleForgeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "s":
 		return m.triggerForgeAction("steer")
 	case "x":
-		return m.triggerForgeAction("cancel")
+		if sel := m.selectedForgeChange(); sel != nil && sel.Status == brain.ForgeStatusForging {
+			return m.triggerForgeAction("cancel")
+		}
+		return m.triggerForgeAction("xray")
+	case "X":
+		return m.triggerForgeAction("xray")
 	}
 	return m, nil
 }
@@ -641,9 +777,27 @@ func (m Model) triggerForgeAction(actionID string) (tea.Model, tea.Cmd) {
 	}
 	switch actionID {
 	case "toggle_diff":
+		m.forgeXRayMode = false
 		m.forgeShowRawDiff = !m.forgeShowRawDiff
 		m.forgeScroll = 0
 		m.forgeStatusNote = pick(m.forgeShowRawDiff, "Showing Raw diff", "Showing AST diff")
+		return m, nil
+	case "xray":
+		m.forgeXRayMode = !m.forgeXRayMode
+		m.forgeScroll = 0
+		if m.forgeXRayMode {
+			m.forgeStatusNote = "Showing kernel X-Ray"
+			if m.client != nil {
+				if m.forgeXRayChangeID != sel.ID {
+					m.forgeXRayEvents = nil
+					m.forgeXRayChangeID = sel.ID
+				}
+				m.forgeXRayLoading = true
+				return m, batchNonNil(m.cmdFetchForgeXRay(sel.ID), m.ensureAnimTick())
+			}
+			return m, nil
+		}
+		m.forgeStatusNote = pick(sel.Status == brain.ForgeStatusForging, "Showing live steps", "Showing diff")
 		return m, nil
 	case "steer":
 		if sel.Status != brain.ForgeStatusForging || strings.TrimSpace(sel.RunID) == "" {
@@ -778,6 +932,18 @@ func (m Model) cmdFetchForgeRunSteps(runID string) tea.Cmd {
 	})
 }
 
+func (m Model) cmdFetchForgeXRay(changeID string) tea.Cmd {
+	id := strings.TrimSpace(changeID)
+	if m.client == nil || id == "" {
+		return nil
+	}
+	client := m.client
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		events, err := client.ListForgeXRay(ctx, id)
+		return forgeXRayMsg{changeID: id, events: events, err: err}
+	})
+}
+
 func (m *Model) maybePrefetchForgeDetails() tea.Cmd {
 	sel := m.selectedForgeChange()
 	if sel == nil || m.client == nil {
@@ -786,6 +952,14 @@ func (m *Model) maybePrefetchForgeDetails() tea.Cmd {
 	var cmds []tea.Cmd
 	if sel.Status == brain.ForgeStatusForging && strings.TrimSpace(sel.RunID) != "" {
 		cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+	}
+	if m.forgeXRayMode {
+		if m.forgeXRayChangeID != sel.ID {
+			m.forgeXRayEvents = nil
+			m.forgeXRayChangeID = sel.ID
+			m.forgeXRayLoading = true
+		}
+		cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
 	}
 	if aid := strings.TrimSpace(sel.ScreenshotArtifactID); aid != "" && m.inlineImagesEnabled {
 		w, _ := m.dims()

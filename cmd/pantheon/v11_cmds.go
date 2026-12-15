@@ -158,6 +158,15 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	if vapidErr == nil {
 		check("web-push", vapid.Enabled, fmt.Sprintf("enabled=%v devices=%d", vapid.Enabled, vapid.Subscriptions))
 	}
+	if st.BuildKit.Enabled {
+		detail := fmt.Sprintf("host=%s latency=%dms", st.BuildKit.Host, st.BuildKit.LatencyMs)
+		if !st.BuildKit.Reachable && st.BuildKit.Error != "" {
+			detail = fmt.Sprintf("host=%s err=%s", st.BuildKit.Host, st.BuildKit.Error)
+		}
+		check("buildkit", st.BuildKit.Reachable, detail)
+	} else {
+		fmt.Printf("  [INFO] %-14s disabled\n", "buildkit")
+	}
 	printLocalChecks()
 	_ = tui.DefaultTheme()
 	if !okAll {

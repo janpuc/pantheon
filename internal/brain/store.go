@@ -298,6 +298,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_forge_changes_run ON forge_changes(run_id)`,
 		`CREATE TABLE IF NOT EXISTS space_symbols (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, file_path TEXT NOT NULL, symbol_name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'symbol', signature TEXT NOT NULL DEFAULT '', line INTEGER NOT NULL DEFAULT 0, callers_json TEXT NOT NULL DEFAULT '[]', updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_space_symbols_space_name ON space_symbols(space_id, symbol_name)`,
+		`CREATE TABLE IF NOT EXISTS forge_xray_events (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'worker', kind TEXT NOT NULL DEFAULT 'exec', binary TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_forge_xray_change_created ON forge_xray_events(change_id, created_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_forge_xray_run_created ON forge_xray_events(run_id, created_at ASC)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
@@ -1210,6 +1213,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			`DELETE FROM runs WHERE project_id = ?`,
 			`DELETE FROM task_edges WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?) OR depends_on_task_id IN (SELECT id FROM tasks WHERE project_id = ?)`,
 			`DELETE FROM tasks WHERE project_id = ?`,
+			`DELETE FROM forge_xray_events WHERE change_id IN (SELECT id FROM forge_changes WHERE space_id = ?)`,
 			`DELETE FROM forge_changes WHERE space_id = ?`,
 			`DELETE FROM space_symbols WHERE space_id = ?`,
 		} {
@@ -1423,4 +1427,48 @@ func (s *Store) SearchSpaceSymbols(ctx context.Context, spaceID, query string, l
 	return queryAll(ctx, s,
 		`SELECT `+spaceSymbolCols+` FROM space_symbols WHERE space_id = ? AND (LOWER(symbol_name) LIKE ? OR LOWER(file_path) LIKE ? OR LOWER(signature) LIKE ?) ORDER BY CASE WHEN LOWER(symbol_name) = ? THEN 0 WHEN LOWER(symbol_name) LIKE ? THEN 1 ELSE 2 END, file_path ASC, line ASC LIMIT ?`,
 		scanSpaceSymbol, spaceID, pat, pat, pat, strings.ToLower(query), strings.ToLower(query)+"%", limit)
+}
+
+const forgeXRayCols = `id, change_id, run_id, source, kind, binary, target, detail, created_at`
+
+func scanForgeXRayEvent(r rowScanner) (ForgeXRayEvent, error) {
+	var ev ForgeXRayEvent
+	return ev, r.Scan(&ev.ID, &ev.ChangeID, &ev.RunID, &ev.Source, &ev.Kind, &ev.Binary, &ev.Target, &ev.Detail, &ev.CreatedAt)
+}
+
+// InsertXRayEvent persists one kernel/worker X-Ray security telemetry event and emits a forge_updated pulse.
+func (s *Store) InsertXRayEvent(ctx context.Context, ev *ForgeXRayEvent) error {
+	if ev == nil || strings.TrimSpace(ev.ChangeID) == "" {
+		return fmt.Errorf("change_id is required")
+	}
+	setDefault(&ev.ID, NewID())
+	setDefault(&ev.Source, "worker")
+	setDefault(&ev.Kind, "exec")
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if err := s.execErr(ctx, `INSERT INTO forge_xray_events (`+forgeXRayCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.ID, ev.ChangeID, ev.RunID, ev.Source, ev.Kind, ev.Binary, ev.Target, ev.Detail, ev.CreatedAt); err != nil {
+		return err
+	}
+	spaceID := ""
+	if ch, err := s.GetForgeChange(ctx, ev.ChangeID); err == nil && ch != nil {
+		spaceID = ch.SpaceID
+	}
+	s.notify(ctx, PulseForgeUpdated, spaceID, ev.ChangeID)
+	return nil
+}
+
+// ListXRayEvents returns ordered X-Ray telemetry events for a Forge Change (by change_id or linked run_id).
+func (s *Store) ListXRayEvents(ctx context.Context, changeID, runID string, limit int) ([]ForgeXRayEvent, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	changeID, runID = strings.TrimSpace(changeID), strings.TrimSpace(runID)
+	if changeID != "" && runID != "" {
+		return queryAll(ctx, s, `SELECT `+forgeXRayCols+` FROM forge_xray_events WHERE change_id = ? OR run_id = ? ORDER BY created_at ASC LIMIT ?`, scanForgeXRayEvent, changeID, runID, limit)
+	}
+	return queryFiltered(ctx, s, `SELECT `+forgeXRayCols+` FROM forge_xray_events`, `ORDER BY created_at ASC`, limit, scanForgeXRayEvent,
+		filterCond{"change_id = ?", changeID, changeID != ""},
+		filterCond{"run_id = ?", runID, runID != ""})
 }

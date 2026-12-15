@@ -255,6 +255,10 @@ type Model struct {
 	forgeSteerInput                                     string
 	forgeCancelConfirm                                  bool
 	forgeStatusNote                                     string
+	forgeXRayMode                                       bool
+	forgeXRayEvents                                     []brain.ForgeXRayEvent
+	forgeXRayChangeID                                   string
+	forgeXRayLoading                                    bool
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -551,7 +555,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.bootSplashActive || m.sanctuaryActive || m.workers.Open || m.streaming || m.localCmdRunning || m.peek.Streaming ||
 			m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() ||
-			m.hasForgingChanges() || m.forgeActionPending != "" ||
+			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading ||
 			m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) || (m.activeTab == TabInbox && len(m.inbox.Cards) == 0) {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
@@ -722,6 +726,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forgeRunStepsMsg:
 		if msg.err == nil {
 			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers = msg.runID, msg.steps, msg.steers
+		}
+	case forgeXRayMsg:
+		m.forgeXRayLoading = false
+		if msg.err != nil {
+			if m.activeTab == TabForge && m.forgeXRayMode {
+				m.forgeStatusNote = "xray error: " + FormatUserErrorSummary(msg.err)
+			}
+			return m, nil
+		}
+		if sel := m.selectedForgeChange(); sel == nil || sel.ID == msg.changeID {
+			m.forgeXRayChangeID = msg.changeID
+			m.forgeXRayEvents = msg.events
 		}
 	case spaceCreatedMsg:
 		if msg.err != nil {
@@ -2802,8 +2818,13 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 	switch strings.ToLower(strings.TrimSpace(msg.pulse.Kind)) {
 	case brain.PulseForgeUpdated:
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
-		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil && sel.Status == brain.ForgeStatusForging && sel.RunID != "" {
-			cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil {
+			if sel.Status == brain.ForgeStatusForging && sel.RunID != "" {
+				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+			}
+			if m.forgeXRayMode {
+				cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
+			}
 		}
 	case "run_updated", "run_step":
 		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus(), m.cmdFetchForgeChanges())
