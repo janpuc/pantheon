@@ -85,17 +85,33 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandSep)
 	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text)
 	inactiveTextStyle := lipgloss.NewStyle().Foreground(m.theme.Muted)
+	hoverCol := m.theme.HoverColor()
+	hoverTextStyle := lipgloss.NewStyle().Bold(true).Foreground(hoverCol)
+	hoverCapStyle := m.theme.KeyCap.Foreground(hoverCol).Bold(true)
 	showTabCaps := width >= 72
 	for i, tb := range tabs {
+		isHovered := m.hoveredTarget == tb.id
 		capStr := ""
 		if showTabCaps && tb.key != "" {
-			capStr = m.theme.KeyCap.Render(tb.key) + " "
+			if isHovered {
+				capStr = hoverCapStyle.Render(tb.key) + " "
+			} else {
+				capStr = m.theme.KeyCap.Render(tb.key) + " "
+			}
 		}
 		var rendered string
 		if m.activeTab == tb.tab {
-			rendered = m.theme.BadgeInfo.Render("▎") + " " + capStr + activeTextStyle.Render(tb.label)
+			lblStyle := activeTextStyle
+			if isHovered {
+				lblStyle = hoverTextStyle
+			}
+			rendered = m.theme.BadgeInfo.Render("▎") + " " + capStr + lblStyle.Render(tb.label)
 		} else {
-			rendered = capStr + inactiveTextStyle.Render(tb.label)
+			lblStyle := inactiveTextStyle
+			if isHovered {
+				lblStyle = hoverTextStyle
+			}
+			rendered = capStr + lblStyle.Render(tb.label)
 		}
 		if tb.badge > 0 {
 			rendered += " " + m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge))
@@ -125,11 +141,20 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	}
 	sepW := lipgloss.Width(sep)
 	for _, tr := range triggers {
+		isHovered := m.hoveredTarget == tr.ID
 		var r string
 		if compact {
-			r = m.theme.KeyCap.Render(tr.Cap)
+			if isHovered {
+				r = hoverCapStyle.Render(tr.Cap)
+			} else {
+				r = m.theme.KeyCap.Render(tr.Cap)
+			}
 		} else {
-			r = m.theme.KeyCap.Render(tr.Cap) + " " + m.theme.MetaText.Render(tr.Label)
+			if isHovered {
+				r = hoverCapStyle.Render(tr.Cap) + " " + hoverTextStyle.Render(tr.Label)
+			} else {
+				r = m.theme.KeyCap.Render(tr.Cap) + " " + m.theme.MetaText.Render(tr.Label)
+			}
 		}
 		rParts = append(rParts, r)
 		rWidths = append(rWidths, lipgloss.Width(r))
@@ -182,53 +207,70 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		h = 24
 	}
 
-	// Hover motion over interactive targets triggers calibrated Force Touch hover haptics.
+	// Hover motion over visibly highlighted interactive targets triggers calibrated Force Touch hover haptics.
+	// Short-circuit immediately when the hovered target ID has not changed to avoid redundant work under fast trackpad motion.
 	if msg.Action == tea.MouseActionMotion {
-		m.haptics.TriggerHover(m.hoverTargetAt(msg.X, msg.Y, w, h))
+		nextTarget := m.hoverTargetAt(msg.X, msg.Y, w, h)
+		if nextTarget == m.hoveredTarget {
+			return m, nil
+		}
+		prevTarget := m.hoveredTarget
+		m.hoveredTarget = nextTarget
+		m.haptics.TriggerHover(nextTarget)
+		if isViewportHoverTarget(prevTarget) || isViewportHoverTarget(nextTarget) {
+			m.refreshViewportContent()
+		}
 		return m, nil
 	}
 
 	// Wheel scrolling inside Side-Peek, Stream, or Artifact Inspector.
+	// Rule 1: Zero movement (nextOffset == prevOffset) fires ZERO haptics.
+	// Rule 2: Moving onto the top or bottom wall fires ONE firm scroll_edge haptic on arrival.
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
 		dir := 1
 		if msg.Button == tea.MouseButtonWheelUp {
 			dir = -1
 		}
 		if m.peek.Open {
-			wasTop := m.peek.Scroll == 0
+			prev := m.peek.Scroll
 			if dir < 0 {
 				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
 			} else {
 				m.peek.Scroll += 3
 			}
-			atEdge := dir < 0 && wasTop
-			crossed := dir < 0 && !wasTop && m.peek.Scroll == 0
-			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
+			if m.peek.Scroll == prev {
+				return m, nil
+			}
+			landedEdge := dir < 0 && m.peek.Scroll == 0
+			m.haptics.TriggerScrollWheel(dir, landedEdge, false)
 			return m, nil
 		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
-			wasTop := m.inbox.InspectScroll == 0
+			prev := m.inbox.InspectScroll
 			if dir < 0 {
 				m.inbox.InspectScroll = maxInt(0, m.inbox.InspectScroll-3)
 			} else {
 				m.inbox.InspectScroll += 3
 			}
-			atEdge := dir < 0 && wasTop
-			crossed := dir < 0 && !wasTop && m.inbox.InspectScroll == 0
-			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
+			if m.inbox.InspectScroll == prev {
+				return m, nil
+			}
+			landedEdge := dir < 0 && m.inbox.InspectScroll == 0
+			m.haptics.TriggerScrollWheel(dir, landedEdge, false)
 			return m, nil
 		}
 		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
-			wasTop := m.viewport.AtTop()
-			wasBottom := m.viewport.AtBottom()
+			prevOffset := m.viewport.YOffset
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)
-			nowTop := m.viewport.AtTop()
-			nowBottom := m.viewport.AtBottom()
-			m.autoScroll = nowBottom
-			atEdge := (dir < 0 && wasTop) || (dir > 0 && wasBottom)
-			crossed := (dir < 0 && !wasTop && nowTop) || (dir > 0 && !wasBottom && nowBottom)
-			m.haptics.TriggerScrollWheel(dir, atEdge, crossed)
+			nextOffset := m.viewport.YOffset
+			m.autoScroll = m.viewport.AtBottom()
+			if nextOffset == prevOffset {
+				return m, cmd
+			}
+			landedEdge := nextOffset == 0 || m.viewport.AtBottom()
+			crossed := !landedEdge && crossedTurnBoundary(m.streamTurnLines, prevOffset, nextOffset)
+			m.haptics.TriggerScrollWheel(dir, landedEdge, crossed)
 			return m, cmd
 		}
 		return m, nil
@@ -357,12 +399,12 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	}
 	footerH := lipgloss.Height(m.renderPiFooter(w))
 	bodyH := maxInt(1, h-topY-footerH)
-	dockStr, attachStart := m.streamBottomDockLayout(w)
+	dockStr, hit := m.streamBottomDockLayout(w)
 	dockLines := lipgloss.Height(dockStr)
 	vpHeight := maxInt(3, bodyH-dockLines)
 	vpEndY := topY + vpHeight
 
-	// Click inside Stream viewport -> toggle ONLY the clicked item's tool, thinking, or memories block.
+	// Click inside Stream viewport -> toggle ONLY the clicked item's 1-line tool, thinking, memories, or error header.
 	if y >= topY && y < vpEndY {
 		docLine := m.viewport.YOffset + (y - topY)
 		for _, rng := range m.streamToolLines {
@@ -384,24 +426,51 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	}
 
 	// Click on "Jump to bottom" line when scrolled up.
-	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height && y == vpEndY {
+	if hit.jumpLine >= 0 && y == vpEndY+hit.jumpLine {
 		m.haptics.TriggerClick()
 		m.viewport.GotoBottom()
 		m.autoScroll = true
 		return m, nil
 	}
 
-	// Click on a pending attachment row removes that specific attachment cleanly.
-	if attachStart >= 0 && len(m.pendingAttachments) > 0 {
-		attachY := vpEndY + attachStart
-		if y >= attachY && y < attachY+len(m.pendingAttachments) {
-			idx := y - attachY
-			removed := m.pendingAttachments[idx]
-			m.pendingAttachments = append(m.pendingAttachments[:idx], m.pendingAttachments[idx+1:]...)
-			m.notice = fmt.Sprintf("removed %s", removed.Filename)
+	// Click on an inline / slash-command picker row selects that command.
+	if hit.slashStart >= 0 && y >= vpEndY+hit.slashStart && y < vpEndY+hit.slashStart+hit.slashCount {
+		idx := hit.slashIdx0 + (y - (vpEndY + hit.slashStart))
+		matches := MatchingSlashCommands(m.composer.Value())
+		if idx >= 0 && idx < len(matches) {
+			m.composer.SetValue(matches[idx].Cmd + " ")
+			m.composer.CursorEnd()
+			m.slashIdx = 0
+			m.clearGhost()
 			m.haptics.TriggerClick()
-			m.resizeLayout()
 			return m, nil
+		}
+	}
+
+	// Click on an inline @ workspace file picker row inserts that file reference.
+	if hit.atStart >= 0 && y >= vpEndY+hit.atStart && y < vpEndY+hit.atStart+hit.atCount {
+		idx := hit.atIdx0 + (y - (vpEndY + hit.atStart))
+		if start, end, _, matches := m.activeAtMatches(); idx >= 0 && idx < len(matches) {
+			m.atIdx = idx
+			m.applyAtSelection(start, end, matches)
+			m.haptics.TriggerClick()
+			return m, nil
+		}
+	}
+
+	// Click on a pending attachment row removes that specific attachment cleanly.
+	if hit.attachStart >= 0 && len(m.pendingAttachments) > 0 {
+		attachY := vpEndY + hit.attachStart
+		if y >= attachY && y < attachY+hit.attachCount {
+			idx := y - attachY
+			if idx >= 0 && idx < len(m.pendingAttachments) {
+				removed := m.pendingAttachments[idx]
+				m.pendingAttachments = append(m.pendingAttachments[:idx], m.pendingAttachments[idx+1:]...)
+				m.notice = fmt.Sprintf("removed %s", removed.Filename)
+				m.haptics.TriggerClick()
+				m.resizeLayout()
+				return m, nil
+			}
 		}
 	}
 

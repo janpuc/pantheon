@@ -143,17 +143,26 @@ func RenderStreamDocumentWithFullState(theme Theme, items []ChatItem, width int,
 // RenderStreamDocumentWithPlatinumState renders the Platinum editorial Stream document with independent per-item
 // expansion overrides for tools, thinking prose, and recalled Brain memories.
 func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
+	doc, zones, _ := RenderStreamDocumentWithHover(theme, items, width, defaultExpanded, expandedByItem, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, "", kbOpt...)
+	return doc, zones
+}
+
+// RenderStreamDocumentWithHover renders the Platinum editorial Stream document with paired visible hover
+// highlighting strictly on 1-line clickable toggle headers, returning the document, 1-line header hit zones,
+// and user prompt turn-band start lines for scroll-boundary haptics.
+func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
 	}
 	docW := maxInt(30, width-2)
 	if len(items) == 0 {
-		return RenderEmptyCanvasEmblem(theme, docW, 24, 0, project, 0, false, kb), nil
+		return RenderEmptyCanvasEmblem(theme, docW, 24, 0, project, 0, false, kb), nil, nil
 	}
 
 	var blocks []string
 	var toolZones []LineRange
+	var turnLines []int
 	lineCursor := 0
 	sep := "\n\n"
 	sepLines := maxInt(0, strings.Count(sep, "\n")-1) // 1 blank line between blocks for "\n\n"
@@ -166,6 +175,7 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 		}
 		switch it.Role {
 		case "user":
+			turnLines = append(turnLines, lineCursor)
 			blk := renderUserBand(theme, it, docW, baseURL)
 			blocks = append(blocks, blk)
 			lineCursor += strings.Count(blk, "\n") + 1
@@ -193,7 +203,8 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 				}
 				lines := strings.Count(s, "\n") + 1
 				if zoneKind != "" {
-					toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + lines, ItemIdx: idx, Kind: zoneKind})
+					// Strictly restrict hit-testing to the 1-line clickable header row (never multi-line body text).
+					toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + 1, ItemIdx: idx, Kind: zoneKind})
 				}
 				parts = append(parts, s)
 				subLine += lines
@@ -228,9 +239,10 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 				}
 			}
 
-			// Quiet clickable "✓ N memories recalled" line directly above thinking/tools/response.
+			// Quiet clickable "✓ N memories" line directly above thinking/tools/response.
 			if len(it.RecalledClaims) > 0 {
-				mb := renderRecalledMemoriesBlock(theme, it.RecalledClaims, maxInt(20, docW-4), memExpanded)
+				memHovered := hoveredTarget == fmt.Sprintf("stream:memories:%d", idx)
+				mb := renderRecalledMemoriesBlock(theme, it.RecalledClaims, maxInt(20, docW-4), memExpanded, memHovered)
 				appendPart(mb, false, "memories")
 			}
 
@@ -239,6 +251,7 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 			// (the live status lives cleanly in the embedded Oculus hairline notch above the composer).
 			inThinkingPhase := it.Streaming && strings.TrimSpace(it.Thinking) != "" && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
 			contentW := maxInt(20, docW-4)
+			thinkHovered := hoveredTarget == fmt.Sprintf("stream:thinking:%d", idx)
 			if inThinkingPhase {
 				thinkExpanded := defaultExpanded
 				if expandedThinking != nil {
@@ -252,7 +265,7 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 				} else if strings.TrimSpace(liveStats) != "" {
 					elapsed = "  " + strings.TrimSpace(liveStats)
 				}
-				tb := renderThinkingBlock(theme, it.Thinking, true, elapsed, 0, spinnerView, contentW, thinkExpanded)
+				tb := renderThinkingBlock(theme, it.Thinking, true, elapsed, 0, spinnerView, contentW, thinkExpanded, thinkHovered)
 				appendPart(tb, false, "thinking")
 			} else if strings.TrimSpace(it.Thinking) != "" {
 				concise := len(wrapPlainLines(strings.TrimSpace(it.Thinking), contentW)) <= 6
@@ -262,16 +275,22 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 						thinkExpanded = v
 					}
 				}
-				tb := renderThinkingBlock(theme, it.Thinking, false, "", it.ThinkDurationMs, spinnerView, contentW, thinkExpanded)
-				appendPart(tb, false, "thinking")
+				tb := renderThinkingBlock(theme, it.Thinking, false, "", it.ThinkDurationMs, spinnerView, contentW, thinkExpanded, thinkHovered)
+				zoneKind := "thinking"
+				if concise && thinkExpanded {
+					// Concise inline thought renders directly as plain italic prose with no toggle header.
+					zoneKind = ""
+				}
+				appendPart(tb, false, zoneKind)
 			}
 
 			if len(it.ToolTraces) > 0 {
+				toolsHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
 				var tb string
 				if it.Streaming {
-					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, contentW, itemExpanded)
+					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, toolsHovered)
 				} else {
-					tb = renderToolTraces(theme, it.ToolTraces, contentW, itemExpanded, kb)
+					tb = renderToolTracesWithHover(theme, it.ToolTraces, contentW, itemExpanded, toolsHovered, kb)
 				}
 				appendPart(tb, len(parts) > 0 && !it.Streaming && strings.TrimSpace(it.Thinking) != "", "tools")
 			}
@@ -305,9 +324,10 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 					itemExpanded = v
 				}
 			}
-			blk := indentBlock(renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, kb), "  ")
+			cmdHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
+			blk := indentBlock(renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, cmdHovered, kb), "  ")
 			tbLines := strings.Count(blk, "\n") + 1
-			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines, ItemIdx: idx, Kind: "tools"})
+			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + 1, ItemIdx: idx, Kind: "tools"})
 			blocks = append(blocks, blk)
 			lineCursor += tbLines
 
@@ -325,10 +345,11 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 					errExpanded = v
 				}
 			}
-			blk := renderErrorCallout(theme, it, maxInt(24, docW-4), errExpanded, kb)
+			errHovered := hoveredTarget == fmt.Sprintf("stream:error:%d", idx)
+			blk, toggleOffset := renderErrorCallout(theme, it, maxInt(24, docW-4), errExpanded, errHovered, kb)
 			errLines := strings.Count(blk, "\n") + 1
-			if strings.TrimSpace(it.ErrDetail) != "" && strings.TrimSpace(it.ErrDetail) != strings.TrimSpace(it.Text) {
-				toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + errLines, ItemIdx: idx, Kind: "error"})
+			if toggleOffset >= 0 {
+				toolZones = append(toolZones, LineRange{Start: lineCursor + toggleOffset, End: lineCursor + toggleOffset + 1, ItemIdx: idx, Kind: "error"})
 			}
 			blocks = append(blocks, blk)
 			lineCursor += errLines
@@ -339,14 +360,14 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 			lineCursor += strings.Count(blk, "\n") + 1
 		}
 	}
-	return strings.Join(blocks, sep), toolZones
+	return strings.Join(blocks, sep), toolZones, turnLines
 }
 
 var geometricSpinnerFrames = []string{"◐", "◓", "◑", "◒"}
 
 // renderErrorCallout renders a clean crimson-railed error line with human summary, optional
 // Alt+R retry hint, and collapsed technical detail expandable via click or Ctrl+O.
-func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, kb config.KeyMap) string {
+func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, hovered bool, kb config.KeyMap) (string, int) {
 	rail := theme.BadgeErr.Render("▎")
 	summary := strings.TrimSpace(it.Text)
 	if summary == "" {
@@ -365,6 +386,7 @@ func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, kb c
 	}
 	detail := strings.TrimSpace(it.ErrDetail)
 	hasDetail := detail != "" && detail != summary
+	toggleOffset := -1
 	if hasDetail {
 		toolsKey := displayKey(kb.Merge().ToggleOut)
 		if toolsKey == "" {
@@ -377,14 +399,21 @@ func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, kb c
 		}
 	}
 	if len(hints) > 0 {
-		lines = append(lines, "  "+rail+" "+theme.MetaText.Render(strings.Join(hints, "   ")))
+		if hasDetail {
+			toggleOffset = len(lines)
+		}
+		hintStyle := theme.MetaText
+		if hasDetail && hovered {
+			hintStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+		}
+		lines = append(lines, "  "+rail+" "+hintStyle.Render(strings.Join(hints, "   ")))
 	}
 	if hasDetail && expanded {
 		for _, dl := range wrapPlainLines(detail, maxInt(20, width-6)) {
 			lines = append(lines, "  "+rail+"   "+theme.MetaText.Render(dl))
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), toggleOffset
 }
 
 // GeometricSpinner returns the crisp 10Hz geometric spinner glyph for frame.
@@ -646,15 +675,22 @@ func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
 	return strings.Join(lines, "\n")
 }
 
-func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expanded bool) string {
+func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expanded bool, hovered bool) string {
 	label := fmt.Sprintf("%d memories", len(claims))
 	if len(claims) == 1 {
 		label = "1 memory"
 	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	if !expanded {
+		if hovered {
+			return "  " + hoverStyle.Render("✓ "+label)
+		}
 		return "  " + theme.MemoryLine.Render("✓") + " " + theme.MetaText.Render(label)
 	}
 	header := "  " + theme.MemoryLine.Render("▾") + " " + theme.MetaText.Render(label)
+	if hovered {
+		header = "  " + hoverStyle.Render("▾ "+label)
+	}
 	var bodyLines []string
 	wrapW := maxInt(16, width-6)
 	for _, c := range claims {
@@ -670,11 +706,12 @@ func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expand
 	return header + "\n" + indentBlock(theme.MemoryBlock.Width(maxInt(20, width)).Render(strings.Join(bodyLines, "\n")), "  ")
 }
 
-func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool) string {
+func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool, hovered bool) string {
 	trimmed := strings.TrimSpace(thinking)
 	if trimmed == "" {
 		return ""
 	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	wrapW := maxInt(18, width-2) // reserve 2 cols for "┆ " hair-rail
 	rail := "  " + theme.Divider.Render("┆") + " "
 	if live {
@@ -685,9 +722,12 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 			visible = wrapped[len(wrapped)-6:]
 			headerSuffix = fmt.Sprintf("  %d lines", len(wrapped))
 		}
-		lines := []string{
-			"  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed+headerSuffix),
+		hdrText := "Thinking" + elapsed + headerSuffix
+		hdrLine := "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render(hdrText)
+		if hovered {
+			hdrLine = "  " + hoverStyle.Render(spinnerView+" "+hdrText)
 		}
+		lines := []string{hdrLine}
 		for _, wl := range visible {
 			if wl == "" {
 				lines = append(lines, "  "+theme.Divider.Render("┆"))
@@ -699,17 +739,6 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 	}
 
 	wrapped := wrapPlainLines(trimmed, wrapW)
-	if expanded {
-		lines := make([]string, 0, len(wrapped))
-		for _, wl := range wrapped {
-			if wl == "" {
-				lines = append(lines, "  "+theme.Divider.Render("┆"))
-			} else {
-				lines = append(lines, rail+theme.ThinkingText.Render(wl))
-			}
-		}
-		return strings.Join(lines, "\n")
-	}
 	var metaParts []string
 	if thinkDurMs > 0 {
 		metaParts = append(metaParts, formatHumanDuration(thinkDurMs))
@@ -719,11 +748,34 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 		lineWord = "line"
 	}
 	metaParts = append(metaParts, fmt.Sprintf("%d %s", len(wrapped), lineWord))
-	return "  " + theme.MetaText.Render("▸ Thought  "+strings.Join(metaParts, "  "))
+	summaryText := "Thought  " + strings.Join(metaParts, "  ")
+	if expanded {
+		lines := make([]string, 0, len(wrapped)+1)
+		if len(wrapped) > 6 {
+			hdr := "  " + theme.MetaText.Render("▾ "+summaryText)
+			if hovered {
+				hdr = "  " + hoverStyle.Render("▾ "+summaryText)
+			}
+			lines = append(lines, hdr)
+		}
+		for _, wl := range wrapped {
+			if wl == "" {
+				lines = append(lines, "  "+theme.Divider.Render("┆"))
+			} else {
+				lines = append(lines, rail+theme.ThinkingText.Render(wl))
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	if hovered {
+		return "  " + hoverStyle.Render("▸ "+summaryText)
+	}
+	return "  " + theme.MetaText.Render("▸ "+summaryText)
 }
 
-func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool) string {
+func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool, hovered bool) string {
 	var lines []string
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	// Extract frame index from Oculus arc spinner so active tool rails glide in sync with the 10Hz tick.
 	railFrame := 0
 	for fi, g := range oculusArcFrames {
@@ -735,6 +787,7 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 	for i, tr := range traces {
 		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
 		lbl := humanizeToolLabel(tr, done)
+		rowHovered := hovered && i == 0
 		if done {
 			dur := ""
 			if tr.DurationMs > 0 {
@@ -744,13 +797,21 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 			if tr.IsError {
 				mark = theme.BadgeErr.Render("✗")
 			}
-			lines = append(lines, "  "+mark+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
+			if rowHovered {
+				lines = append(lines, "  "+hoverStyle.Render("✓ "+truncateStr(lbl, maxInt(20, width-16))+dur))
+			} else {
+				lines = append(lines, "  "+mark+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
+			}
 		} else {
 			elapsed := ""
 			if i < len(starts) && !starts[i].IsZero() {
 				elapsed = fmt.Sprintf("  %.1fs", time.Since(starts[i]).Seconds())
 			}
-			lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
+			if rowHovered {
+				lines = append(lines, "  "+hoverStyle.Render(spinnerView+" "+truncateStr(lbl, maxInt(20, width-16))+elapsed))
+			} else {
+				lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
+			}
 		}
 		if expanded {
 			var subLines []string
@@ -764,7 +825,7 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 				}
 			}
 			if out := strings.TrimSpace(tr.Output); out != "" && out != "done" {
-				subLines = append(subLines, theme.MetaText.Render("-> "+singleLine(out, maxInt(20, width-10))))
+				subLines = append(subLines, theme.MetaText.Render("↳ "+singleLine(out, maxInt(20, width-10))))
 			}
 			for li, sl := range subLines {
 				rail := theme.RenderVerticalRailGlyph(li, len(subLines), railFrame, !done, tr.IsError)
@@ -775,12 +836,16 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 	return strings.Join(lines, "\n")
 }
 
-func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, kb config.KeyMap) string {
+func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, hovered bool, kb config.KeyMap) string {
 	cmdText := strings.TrimSpace(it.Command)
 	if cmdText == "" {
 		cmdText = strings.TrimSpace(it.Text)
 	}
-	head := theme.BadgeCmd.Render("! ") + lipgloss.NewStyle().Foreground(theme.Text).Bold(true).Render(cmdText)
+	cmdStyle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
+	if hovered {
+		cmdStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+	}
+	head := theme.BadgeCmd.Render("! ") + cmdStyle.Render(cmdText)
 	if it.Streaming {
 		elapsed := ""
 		if !it.StartedAt.IsZero() {
@@ -825,6 +890,10 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 }
 
 func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {
+	return renderToolTracesWithHover(theme, traces, width, expanded, false, kb)
+}
+
+func renderToolTracesWithHover(theme Theme, traces []engine.ToolTrace, width int, expanded bool, hovered bool, kb config.KeyMap) string {
 	_ = kb
 	rlmCalls := 0
 	var totalMs int64
@@ -847,12 +916,20 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	if totalMs > 0 {
 		summary += fmt.Sprintf("  %s", formatHumanDuration(totalMs))
 	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	if !expanded {
+		if hovered {
+			return "  " + hoverStyle.Render("▸ "+summary)
+		}
 		return "  " + theme.MetaText.Render("▸ "+summary)
 	}
 
 	var blocks []string
-	blocks = append(blocks, "  "+theme.ToolHeader.Render("▾ "+summary))
+	if hovered {
+		blocks = append(blocks, "  "+hoverStyle.Render("▾ "+summary))
+	} else {
+		blocks = append(blocks, "  "+theme.ToolHeader.Render("▾ "+summary))
+	}
 	surfaceBg := lipgloss.Color("#131824")
 	if theme.Light {
 		surfaceBg = lipgloss.Color("#f0f3f7")

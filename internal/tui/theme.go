@@ -218,6 +218,14 @@ func LightTheme() Theme {
 	}
 }
 
+// HoverColor returns the bright Oculus cyan/ice highlight used for visibly hovered interactive targets.
+func (t Theme) HoverColor() lipgloss.Color {
+	if t.Light {
+		return lipgloss.Color("#0284c7")
+	}
+	return lipgloss.Color("#7dd3fc")
+}
+
 // DefaultTheme constructs the static Modern Cyber-Roman (1A Obsidian + Cyber Cyan) TUI theme.
 // Never calls lipgloss.HasDarkBackground() or AdaptiveColor at runtime (zero OSC 11 queries).
 func DefaultTheme() Theme {

@@ -184,12 +184,12 @@ func TestHapticsConfigDefaultsParseMergeSaveAndBooleans(t *testing.T) {
 	loadedEmpty := LoadFromDir(dir)
 	hp := loadedEmpty.Haptics.Merge()
 	if !hp.IsEnabled() || hp.Hover != "light" || hp.Click != "medium" ||
-		hp.ScrollWheel != "light" || hp.ScrollBoundary != "light" || hp.ScrollEdge != "medium" ||
+		hp.ScrollWheel != "off" || hp.ScrollBoundary != "light" || hp.ScrollEdge != "strong" ||
 		hp.TabAccept != "off" || hp.ModeSwitch != "off" || hp.Alert != "medium" {
 		t.Fatalf("unexpected default [haptics] patterns: %+v", hp)
 	}
-	if hp.EffectiveScrollEverySteps() != 3 || hp.EffectiveHoverCooldownMs() != 45 ||
-		hp.EffectiveScrollCooldownMs() != 55 || hp.EffectiveEdgeCooldownMs() != 160 {
+	if hp.EffectiveScrollEverySteps() != 6 || hp.EffectiveHoverCooldownMs() != 80 ||
+		hp.EffectiveScrollCooldownMs() != 90 || hp.EffectiveEdgeCooldownMs() != 160 {
 		t.Fatalf("unexpected default [haptics] cadence/cooldowns: %+v", hp)
 	}
 
@@ -221,10 +221,10 @@ hover_cooldown_ms = 60
 	if !got.IsEnabled() || got.Hover != "off" || got.TabAccept != "light" || got.ScrollEdge != "strong" {
 		t.Fatalf("unexpected parsed [haptics] overrides: %+v", got)
 	}
-	if got.Click != "medium" || got.ScrollWheel != "light" || got.Alert != "medium" {
+	if got.Click != "medium" || got.ScrollWheel != "off" || got.Alert != "medium" {
 		t.Fatalf("expected omitted keys to inherit calibrated defaults, got: %+v", got)
 	}
-	if got.EffectiveScrollEverySteps() != 2 || got.EffectiveHoverCooldownMs() != 60 || got.EffectiveScrollCooldownMs() != 55 {
+	if got.EffectiveScrollEverySteps() != 2 || got.EffectiveHoverCooldownMs() != 60 || got.EffectiveScrollCooldownMs() != 90 {
 		t.Fatalf("unexpected cadence/cooldown merge: %+v", got)
 	}
 

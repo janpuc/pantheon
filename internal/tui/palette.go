@@ -169,6 +169,11 @@ func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, star
 
 // RenderPalette draws the Platinum Monolithic Basalt & Oculus Command and Model Picker overlay.
 func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
+	return RenderPaletteWithHover(theme, p, width, height, "")
+}
+
+// RenderPaletteWithHover draws the Command and Model Picker with paired visible row highlight on hover.
+func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hoveredTarget string) string {
 	boxW, _, _, _, start, end := paletteLayout(p, width, height)
 	innerW := boxW - 6
 
@@ -191,6 +196,10 @@ func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 	lines = append(lines, theme.Rule(innerW))
 
 	activeStyle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
+	hoverCol := theme.HoverColor()
+	hoverStyle := lipgloss.NewStyle().Foreground(hoverCol).Bold(true)
+	hoverTagStyle := lipgloss.NewStyle().Foreground(hoverCol)
+	hoverRail := lipgloss.NewStyle().Foreground(hoverCol).Render("▏")
 	normalStyle := lipgloss.NewStyle().Foreground(theme.Text)
 	rail := theme.BadgeInfo.Render("▎")
 
@@ -226,8 +235,18 @@ func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 				rightStyled = theme.MetaText.Render(rightPlain)
 			}
 
+			isHovered := hoveredTarget == fmt.Sprintf("palette:%d", i)
 			if i == p.Cursor {
-				row := rail + " " + theme.BadgeInfo.Render(groupTag) + "  " + activeStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled
+				lblStyle := activeStyle
+				tagStyle := theme.BadgeInfo
+				if isHovered {
+					lblStyle = hoverStyle
+					tagStyle = hoverTagStyle
+				}
+				row := rail + " " + tagStyle.Render(groupTag) + "  " + lblStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled
+				lines = append(lines, row)
+			} else if isHovered {
+				row := hoverRail + " " + hoverTagStyle.Render(groupTag) + "  " + hoverStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled
 				lines = append(lines, row)
 			} else {
 				row := "  " + theme.MetaText.Render(groupTag) + "  " + normalStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled

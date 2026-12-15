@@ -203,17 +203,17 @@ enabled = true
 # Per-event physical pattern: "off" | "light" (.alignment) | "medium" (.levelChange) | "strong" (.generic)
 hover = "light"
 click = "medium"
-scroll_wheel = "light"
+scroll_wheel = "off"
 scroll_boundary = "light"
-scroll_edge = "medium"
+scroll_edge = "strong"
 tab_accept = "off"
 mode_switch = "off"
 alert = "medium"
 
 # Cadence and cooldown tuning
-scroll_every_steps = 3
-hover_cooldown_ms = 45
-scroll_cooldown_ms = 55
+scroll_every_steps = 6
+hover_cooldown_ms = 80
+scroll_cooldown_ms = 90
 edge_cooldown_ms = 160
 
 [keybindings]
@@ -279,7 +279,7 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 
 - Physical patterns: `"off"` (disabled), `"light"` (`.alignment`), `"medium"` (`.levelChange`), and `"strong"` (`.generic`). Legacy boolean values (`true` and `false`) are also accepted cleanly.
 - Per-event triggers: `hover`, `click`, `scroll_wheel`, `scroll_boundary`, `scroll_edge`, `tab_accept`, `mode_switch`, and `alert`.
-- Cadence and cooldowns: `scroll_every_steps` (default `3`), `hover_cooldown_ms` (default `45`), `scroll_cooldown_ms` (default `55`), and `edge_cooldown_ms` (default `160`).
+- Cadence and cooldowns: `scroll_every_steps` (default `6`), `hover_cooldown_ms` (default `80`), `scroll_cooldown_ms` (default `90`), and `edge_cooldown_ms` (default `160`).
 - Override globally per shell session with `PANTHEON_HAPTICS=false` (or `true`), inspect effective values with `pantheon config show`, or tune live inside the TUI using `/haptics`.
 
 ---

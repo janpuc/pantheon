@@ -26,6 +26,8 @@ type HapticsEngine struct {
 	lastEdgeAt      time.Time
 	scrollSteps     int
 	lastScrollDir   int
+	atEdgeLatched   bool
+	lastEdgeDir     int
 }
 
 // NewHapticsEngine constructs a HapticsEngine initialized with merged defaults from cfg.
@@ -57,6 +59,8 @@ func (h *HapticsEngine) SetConfig(cfg config.HapticsConfig) {
 	h.cfg = cfg.Merge()
 	h.scrollSteps = 0
 	h.lastScrollDir = 0
+	h.atEdgeLatched = false
+	h.lastEdgeDir = 0
 }
 
 func (h *HapticsEngine) now() time.Time {
@@ -119,7 +123,8 @@ func (h *HapticsEngine) TriggerClick() bool {
 }
 
 // TriggerScrollWheel handles wheel tick cadence (scroll_every_steps + scroll_cooldown_ms),
-// arrival at top/bottom boundary (scroll_boundary), and pushing against an edge (scroll_edge + edge_cooldown_ms).
+// crossing a user prompt turn boundary (scroll_boundary), and one-shot arrival at the top/bottom wall (scroll_edge).
+// Callers must only invoke TriggerScrollWheel when the viewport offset actually changed.
 // dir is -1 for wheel up and +1 for wheel down.
 func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary bool) bool {
 	if h == nil {
@@ -131,6 +136,11 @@ func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary
 
 	if atEdge {
 		h.scrollSteps = 0
+		if h.atEdgeLatched && (dir == 0 || dir == h.lastEdgeDir) {
+			return false
+		}
+		h.atEdgeLatched = true
+		h.lastEdgeDir = dir
 		cd := time.Duration(h.cfg.EffectiveEdgeCooldownMs()) * time.Millisecond
 		if !h.lastEdgeAt.IsZero() && now.Sub(h.lastEdgeAt) < cd {
 			return false
@@ -142,9 +152,16 @@ func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary
 		return false
 	}
 
+	h.atEdgeLatched = false
+	h.lastEdgeDir = 0
+
 	if crossedBoundary {
 		h.scrollSteps = 0
-		cd := time.Duration(h.cfg.EffectiveScrollCooldownMs()) * time.Millisecond
+		cdMs := h.cfg.EffectiveScrollCooldownMs()
+		if cdMs > 0 && cdMs < 110 {
+			cdMs = 110
+		}
+		cd := time.Duration(cdMs) * time.Millisecond
 		if !h.lastScrollAt.IsZero() && now.Sub(h.lastScrollAt) < cd {
 			return false
 		}
@@ -171,6 +188,23 @@ func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary
 	if h.emitLocked(h.cfg.ScrollWheel) {
 		h.lastScrollAt = now
 		return true
+	}
+	return false
+}
+
+// crossedTurnBoundary reports whether scrolling from prevOffset to nextOffset crossed any
+// user prompt turn band start line in turnLines.
+func crossedTurnBoundary(turnLines []int, prevOffset, nextOffset int) bool {
+	if prevOffset == nextOffset || len(turnLines) == 0 {
+		return false
+	}
+	for _, line := range turnLines {
+		if prevOffset < line && nextOffset >= line {
+			return true
+		}
+		if prevOffset > line && nextOffset <= line {
+			return true
+		}
 	}
 	return false
 }
@@ -242,18 +276,12 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		return ""
 	}
 
-	if y >= h-2 {
-		if x < w/2 {
-			return "footer:usage"
-		}
-		return "footer:keys"
-	}
-
+	// Non-highlighted chrome (such as the bottom status footer) never triggers hover haptics.
 	topY := m.bodyTopY()
 	if m.activeTab == TabStream {
 		footerH := lipgloss.Height(m.renderPiFooter(w))
 		bodyH := maxInt(1, h-topY-footerH)
-		dockStr, attachStart := m.streamBottomDockLayout(w)
+		dockStr, hit := m.streamBottomDockLayout(w)
 		dockLines := lipgloss.Height(dockStr)
 		vpHeight := maxInt(3, bodyH-dockLines)
 		vpEndY := topY + vpHeight
@@ -261,25 +289,36 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		if y >= topY && y < vpEndY {
 			docLine := m.viewport.YOffset + (y - topY)
 			for _, rng := range m.streamToolLines {
-				if docLine >= rng.Start && docLine < rng.End {
+				// Strictly restrict hover hit-testing to the 1-line clickable header row.
+				if docLine == rng.Start {
 					return fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx)
 				}
 			}
 			return ""
 		}
-		if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height && y == vpEndY {
+		if hit.jumpLine >= 0 && y == vpEndY+hit.jumpLine {
 			return "stream:jump-bottom"
 		}
-		if attachStart >= 0 && len(m.pendingAttachments) > 0 {
-			attachY := vpEndY + attachStart
-			if y >= attachY && y < attachY+len(m.pendingAttachments) {
-				return fmt.Sprintf("stream:attach:%d", y-attachY)
-			}
+		if hit.slashStart >= 0 && y >= vpEndY+hit.slashStart && y < vpEndY+hit.slashStart+hit.slashCount {
+			return fmt.Sprintf("stream:slash:%d", hit.slashIdx0+(y-(vpEndY+hit.slashStart)))
+		}
+		if hit.atStart >= 0 && y >= vpEndY+hit.atStart && y < vpEndY+hit.atStart+hit.atCount {
+			return fmt.Sprintf("stream:at:%d", hit.atIdx0+(y-(vpEndY+hit.atStart)))
+		}
+		if hit.attachStart >= 0 && y >= vpEndY+hit.attachStart && y < vpEndY+hit.attachStart+hit.attachCount {
+			return fmt.Sprintf("stream:attach:%d", y-(vpEndY+hit.attachStart))
 		}
 		return ""
 	}
 
 	return ""
+}
+
+func isViewportHoverTarget(id string) bool {
+	return strings.HasPrefix(id, "stream:tools:") ||
+		strings.HasPrefix(id, "stream:thinking:") ||
+		strings.HasPrefix(id, "stream:memories:") ||
+		strings.HasPrefix(id, "stream:error:")
 }
 
 func (m Model) handleHapticsCommand(rest string) (tea.Model, tea.Cmd) {

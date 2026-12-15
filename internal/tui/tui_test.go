@@ -1086,9 +1086,9 @@ func TestPendingAttachmentsCleanRenderAndRemoval(t *testing.T) {
 	topY := m.bodyTopY()
 	footerH := lipgloss.Height(m.renderPiFooter(m.width))
 	bodyH := maxInt(1, m.height-topY-footerH)
-	dockStr, attachStart := m.streamBottomDockLayout(m.width)
+	dockStr, hit := m.streamBottomDockLayout(m.width)
 	vpHeight := maxInt(3, bodyH-lipgloss.Height(dockStr))
-	firstAttachY := topY + vpHeight + attachStart
+	firstAttachY := topY + vpHeight + hit.attachStart
 
 	updated, _ = m.Update(tea.MouseMsg{
 		X:      10,

@@ -45,15 +45,15 @@ func DefaultHapticsConfig() HapticsConfig {
 		Enabled:          boolPtr(true),
 		Hover:            "light",
 		Click:            "medium",
-		ScrollWheel:      "light",
+		ScrollWheel:      "off",
 		ScrollBoundary:   "light",
-		ScrollEdge:       "medium",
+		ScrollEdge:       "strong",
 		TabAccept:        "off",
 		ModeSwitch:       "off",
 		Alert:            "medium",
-		ScrollEverySteps: intPtr(3),
-		HoverCooldownMs:  intPtr(45),
-		ScrollCooldownMs: intPtr(55),
+		ScrollEverySteps: intPtr(6),
+		HoverCooldownMs:  intPtr(80),
+		ScrollCooldownMs: intPtr(90),
 		EdgeCooldownMs:   intPtr(160),
 	}
 }
@@ -122,17 +122,17 @@ func (h HapticsConfig) IsEnabled() bool {
 	return *h.Enabled
 }
 
-// EffectiveScrollEverySteps returns the calibrated scroll step cadence (>= 1, default 3).
+// EffectiveScrollEverySteps returns the calibrated scroll step cadence (>= 1, default 6).
 func (h HapticsConfig) EffectiveScrollEverySteps() int {
 	return *h.Merge().ScrollEverySteps
 }
 
-// EffectiveHoverCooldownMs returns the hover haptic cooldown in milliseconds (default 45).
+// EffectiveHoverCooldownMs returns the hover haptic cooldown in milliseconds (default 80).
 func (h HapticsConfig) EffectiveHoverCooldownMs() int {
 	return *h.Merge().HoverCooldownMs
 }
 
-// EffectiveScrollCooldownMs returns the scroll haptic cooldown in milliseconds (default 55).
+// EffectiveScrollCooldownMs returns the scroll haptic cooldown in milliseconds (default 90).
 func (h HapticsConfig) EffectiveScrollCooldownMs() int {
 	return *h.Merge().ScrollCooldownMs
 }

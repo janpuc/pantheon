@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -260,6 +261,8 @@ type Model struct {
 	keys               config.KeyMap
 	configPath         string
 	streamToolLines    []LineRange
+	streamTurnLines    []int
+	hoveredTarget      string
 	usageOpen          bool
 	shortcutsOpen      bool
 	refreshingQ         bool
@@ -1028,14 +1031,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
-		if m.peek.Open {
-			if msg.Button == tea.MouseButtonWheelUp {
-				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
-			} else if msg.Button == tea.MouseButtonWheelDown {
-				m.peek.Scroll += 3
-			}
-			return m, nil
-		}
 		return m.handleMouseMsg(msg)
 
 	case tea.KeyMsg:
@@ -1302,6 +1297,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
+		return m, nil
+	}
 	key := msg.String()
 
 	// Smart 3-tier Ctrl+C exit guard:
@@ -1613,6 +1611,9 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
+		return m, nil
+	}
 	switch msg.Type {
 	case tea.KeyEsc:
 		m.palette.Open = false
@@ -1710,8 +1711,8 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Defensive guard: drop any stray terminal OSC/CSI background replies (such as ]11;rgb:...) so they never pollute composer.
-	if len(msg.Runes) > 0 && isStrayTerminalReply(string(msg.Runes)) {
+	// Defensive guard: drop leaked SGR mouse fragments and stray terminal OSC/CSI replies so they never pollute composer.
+	if len(msg.Runes) > 0 && (isLeakedMouseSequence(msg.Runes) || isStrayTerminalReply(string(msg.Runes))) {
 		return m, nil
 	}
 
@@ -2084,7 +2085,41 @@ func (m *Model) syncComposerHeight() {
 	}
 }
 
+var (
+	sgrMouseAnyRe    = regexp.MustCompile(`\[<\d+;\d+;\d+[Mm]`)
+	sgrMousePrefixRe = regexp.MustCompile(`^\x1b?\[<[\d;]*$`)
+	sgrMouseTailRe   = regexp.MustCompile(`^\d+;\d+;\d+[Mm]$`)
+)
+
+// isLeakedMouseSequence reports whether a KeyRunes burst is a split or concatenated SGR mouse
+// escape sequence (e.g. "[<65;43;42M", "[<65;43;42M[<65;43;42M", "[<35;10;20m", or bare "[<").
+func isLeakedMouseSequence(runes []rune) bool {
+	if len(runes) < 2 {
+		return false
+	}
+	return isLeakedMouseString(string(runes))
+}
+
+func isLeakedMouseString(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	if sgrMouseAnyRe.MatchString(s) {
+		return true
+	}
+	if sgrMousePrefixRe.MatchString(s) {
+		return true
+	}
+	if sgrMouseTailRe.MatchString(s) {
+		return true
+	}
+	return false
+}
+
 func isStrayTerminalReply(s string) bool {
+	if isLeakedMouseString(s) {
+		return true
+	}
 	if strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") || strings.Contains(s, "]7501;") {
 		return true
 	}
@@ -3076,20 +3111,46 @@ func (m Model) renderStreamBottomDock(width int) string {
 	return rendered
 }
 
-func (m Model) streamBottomDockLayout(width int) (string, int) {
+type streamDockHitMap struct {
+	jumpLine    int
+	slashStart  int
+	slashIdx0   int
+	slashCount  int
+	atStart     int
+	atIdx0      int
+	atCount     int
+	attachStart int
+	attachCount int
+}
+
+func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	var dock []string
 	lineOffset := 0
+	hit := streamDockHitMap{
+		jumpLine:    -1,
+		slashStart:  -1,
+		atStart:     -1,
+		attachStart: -1,
+	}
+	hoverCol := m.theme.HoverColor()
+	hoverText := lipgloss.NewStyle().Foreground(hoverCol).Bold(true)
+	hoverRail := lipgloss.NewStyle().Foreground(hoverCol).Render("▏")
 	appendBlock := func(s string) {
 		dock = append(dock, s)
 		lineOffset += strings.Count(s, "\n") + 1
 	}
 	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
+		hit.jumpLine = lineOffset
 		keyLbl := displayKey(m.keys.Merge().ScrollBottom)
 		jumpLbl := fmt.Sprintf("↓ Jump to latest  %s", keyLbl)
 		if m.streaming || m.localCmdRunning {
 			jumpLbl = fmt.Sprintf("↓ New output  %s", keyLbl)
 		}
-		pill := m.theme.JumpPill.Render(jumpLbl)
+		pillStyle := m.theme.JumpPill
+		if m.hoveredTarget == "stream:jump-bottom" {
+			pillStyle = pillStyle.Foreground(hoverCol).Bold(true)
+		}
+		pill := pillStyle.Render(jumpLbl)
 		appendBlock(lipgloss.PlaceHorizontal(width, lipgloss.Center, pill))
 	}
 	if m.pendingApproval != nil {
@@ -3142,6 +3203,9 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			start = sel - maxVisible + 1
 		}
 		end := minInt(len(matches), start+maxVisible)
+		hit.slashStart = lineOffset + 1 // +1 skips the "Commands (...)" header line
+		hit.slashIdx0 = start
+		hit.slashCount = end - start
 		rail := m.theme.BadgeInfo.Render("▎")
 		var ac []string
 		ac = append(ac, "  "+m.theme.MetaText.Render(fmt.Sprintf("Commands (%d/%d)   ↑↓ move   Tab/Enter select", sel+1, len(matches))))
@@ -3149,8 +3213,15 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			sc := matches[i]
 			cmdCol := fmt.Sprintf("%-14s", sc.Cmd)
 			hint := truncateStr(sc.Hint, maxInt(14, width-22))
+			isHovered := m.hoveredTarget == fmt.Sprintf("stream:slash:%d", i)
 			if i == sel {
-				ac = append(ac, "  "+rail+" "+m.theme.BadgeInfo.Render(cmdCol)+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(hint))
+				hintStyle := lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true)
+				if isHovered {
+					hintStyle = hoverText
+				}
+				ac = append(ac, "  "+rail+" "+m.theme.BadgeInfo.Render(cmdCol)+" "+hintStyle.Render(hint))
+			} else if isHovered {
+				ac = append(ac, "  "+hoverRail+" "+hoverText.Render(cmdCol)+" "+hoverText.Render(hint))
 			} else {
 				ac = append(ac, "    "+m.theme.BadgeInfo.Render(cmdCol)+" "+m.theme.MetaText.Render(hint))
 			}
@@ -3164,21 +3235,30 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			start = sel - maxVisible + 1
 		}
 		end := minInt(len(atMatches), start+maxVisible)
+		hit.atStart = lineOffset + 1 // +1 skips the "Workspace files (...)" header line
+		hit.atIdx0 = start
+		hit.atCount = end - start
 		rail := m.theme.BadgeInfo.Render("▎")
 		var ac []string
 		ac = append(ac, "  "+m.theme.MetaText.Render(fmt.Sprintf("Workspace files (%d/%d)   ↑↓ move   Tab/Enter attach", sel+1, len(atMatches))))
 		for i := start; i < end; i++ {
 			cand := atMatches[i]
 			label := "@" + truncateStr(cand, maxInt(20, width-14))
+			isHovered := m.hoveredTarget == fmt.Sprintf("stream:at:%d", i)
 			if i == sel {
-				ac = append(ac, "  "+rail+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(label))
+				lblStyle := lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true)
+				if isHovered {
+					lblStyle = hoverText
+				}
+				ac = append(ac, "  "+rail+" "+lblStyle.Render(label))
+			} else if isHovered {
+				ac = append(ac, "  "+hoverRail+" "+hoverText.Render(label))
 			} else {
 				ac = append(ac, "    "+m.theme.MetaText.Render(label))
 			}
 		}
 		appendBlock(strings.Join(ac, "\n"))
 	}
-	attachStartLine := -1
 	// Show stacked legacy rows ONLY for pending attachments not already represented by inline composer tokens.
 	inlineArtIDs := make(map[string]bool, len(m.composerAttachments))
 	inlineNames := make(map[string]bool, len(m.composerAttachments))
@@ -3196,15 +3276,22 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		nonInlinePending = append(nonInlinePending, a)
 	}
 	if len(nonInlinePending) > 0 {
-		attachStartLine = lineOffset
+		hit.attachStart = lineOffset
+		hit.attachCount = len(nonInlinePending)
 		baseURL := ""
 		if m.client != nil {
 			baseURL = m.client.BaseURL
 		}
 		var rows []string
 		for i, a := range nonInlinePending {
-			chip := m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a))
+			isHovered := m.hoveredTarget == fmt.Sprintf("stream:attach:%d", i)
+			chipText := RenderArtifactChip(baseURL, a)
+			chip := m.theme.BadgeInfo.Render(chipText)
 			removeBtn := m.theme.MetaText.Render("  ×")
+			if isHovered {
+				chip = hoverText.Render(chipText)
+				removeBtn = lipgloss.NewStyle().Foreground(m.theme.Danger).Bold(true).Render("  ×")
+			}
 			hint := ""
 			if i == len(nonInlinePending)-1 && m.composer.Value() == "" {
 				hint = m.theme.MetaText.Render("  Backspace to remove")
@@ -3277,7 +3364,7 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			appendBlock("  " + badge)
 		}
 	}
-	return strings.Join(dock, "\n"), attachStartLine
+	return strings.Join(dock, "\n"), hit
 }
 
 func (m Model) isItemExpanded(idx int) bool {
@@ -3362,6 +3449,7 @@ func (m *Model) refreshViewportContent() {
 		}
 		doc := RenderEmptyCanvasEmblem(m.theme, docW, vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys)
 		m.streamToolLines = nil
+		m.streamTurnLines = nil
 		m.viewport.SetContent(doc)
 		m.viewport.GotoTop()
 		return
@@ -3375,8 +3463,9 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := OculusArcSpinner(m.animFrame)
-	doc, toolZones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.keys)
+	doc, toolZones, turnLines := RenderStreamDocumentWithHover(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.hoveredTarget, m.keys)
 	m.streamToolLines = toolZones
+	m.streamTurnLines = turnLines
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
 		m.viewport.GotoBottom()
@@ -3395,7 +3484,7 @@ func (m Model) View() string {
 	}
 
 	if m.palette.Open {
-		return RenderPalette(m.theme, &m.palette, w, h)
+		return RenderPaletteWithHover(m.theme, &m.palette, w, h, m.hoveredTarget)
 	}
 	if m.shortcutsOpen {
 		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
@@ -4099,6 +4188,9 @@ func readNextPeekChunk(ch <-chan SSEChunk) tea.Cmd {
 }
 
 func (m Model) handlePeekKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
+		return m, nil
+	}
 	key := msg.String()
 	switch key {
 	case "esc":
