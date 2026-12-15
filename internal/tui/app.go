@@ -188,6 +188,7 @@ type Model struct {
 
 	autoScroll    bool
 	toolsExpanded bool
+	expandedTools map[int]bool
 
 	// Prompt history & inline ghost-text autocomplete
 	history             []string
@@ -613,6 +614,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case eventsMsg:
 		if msg.err == nil && !m.streaming {
 			m.items = mapEventsToChatItems(msg.events)
+			m.expandedTools = nil
 			if len(m.history) == 0 {
 				for _, it := range m.items {
 					if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
@@ -858,19 +860,62 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			m.streamApproxTk = ch.ApproxTokens
 		}
 	case "tool_start":
-		cur.ToolTraces = append(cur.ToolTraces, engine.ToolTrace{
-			Name:      ch.ToolName,
-			Arguments: json.RawMessage(ch.ToolArgs),
-		})
-		cur.ToolStarts = append(cur.ToolStarts, time.Now())
-	case "tool_result":
-		for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
-			if cur.ToolTraces[i].Name == ch.ToolName && cur.ToolTraces[i].Output == "" {
-				cur.ToolTraces[i].Output = ch.ToolResult
-				if i < len(cur.ToolStarts) && !cur.ToolStarts[i].IsZero() {
-					cur.ToolTraces[i].DurationMs = time.Since(cur.ToolStarts[i]).Milliseconds()
+		tcID := strings.TrimSpace(ch.ToolCallID)
+		updatedIdx := -1
+		if tcID != "" {
+			for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
+				if cur.ToolTraces[i].ToolCallID == tcID {
+					updatedIdx = i
+					break
 				}
-				break
+			}
+		}
+		if updatedIdx >= 0 {
+			if strings.TrimSpace(ch.ToolName) != "" {
+				cur.ToolTraces[updatedIdx].Name = ch.ToolName
+			}
+			if strings.TrimSpace(ch.ToolArgs) != "" {
+				cur.ToolTraces[updatedIdx].Arguments = json.RawMessage(ch.ToolArgs)
+			}
+		} else {
+			cur.ToolTraces = append(cur.ToolTraces, engine.ToolTrace{
+				ToolCallID: tcID,
+				Name:       ch.ToolName,
+				Arguments:  json.RawMessage(ch.ToolArgs),
+			})
+			cur.ToolStarts = append(cur.ToolStarts, time.Now())
+		}
+	case "tool_result":
+		tcID := strings.TrimSpace(ch.ToolCallID)
+		matchIdx := -1
+		if tcID != "" {
+			for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
+				if cur.ToolTraces[i].ToolCallID == tcID {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 {
+			for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
+				if cur.ToolTraces[i].Name == ch.ToolName && cur.ToolTraces[i].Output == "" {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx >= 0 {
+			out := strings.TrimSpace(ch.ToolResult)
+			if out == "" {
+				out = "done"
+			}
+			cur.ToolTraces[matchIdx].Output = out
+			if matchIdx < len(cur.ToolStarts) && !cur.ToolStarts[matchIdx].IsZero() {
+				dur := time.Since(cur.ToolStarts[matchIdx]).Milliseconds()
+				if dur <= 0 {
+					dur = 1
+				}
+				cur.ToolTraces[matchIdx].DurationMs = dur
 			}
 		}
 	case "done":
@@ -1041,7 +1086,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Global toggle tool block details (default Ctrl+O, remappable via [keybindings].toggle_tools).
 	if config.MatchesKey(key, kb.ToggleOut) {
-		m.toolsExpanded = !m.toolsExpanded
+		m.toggleAllToolsExpanded()
 		m.refreshViewportContent()
 		return m, nil
 	}
@@ -1248,7 +1293,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		m.refreshingQ = true
 		return m, m.cmdRefreshQuotas()
 	case "toggle_tools":
-		m.toolsExpanded = !m.toolsExpanded
+		m.toggleAllToolsExpanded()
 		m.refreshViewportContent()
 		return m, nil
 	case "fork":
@@ -2486,6 +2531,27 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 	return strings.Join(dock, "\n"), attachStartLine
 }
 
+func (m Model) isItemExpanded(idx int) bool {
+	if m.expandedTools != nil {
+		if v, ok := m.expandedTools[idx]; ok {
+			return v
+		}
+	}
+	return m.toolsExpanded
+}
+
+func (m *Model) toggleItemExpanded(idx int) {
+	if m.expandedTools == nil {
+		m.expandedTools = make(map[int]bool)
+	}
+	m.expandedTools[idx] = !m.isItemExpanded(idx)
+}
+
+func (m *Model) toggleAllToolsExpanded() {
+	m.toolsExpanded = !m.toolsExpanded
+	m.expandedTools = nil
+}
+
 func (m *Model) refreshViewportContent() {
 	w := m.width
 	if w <= 0 {
@@ -2500,7 +2566,7 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := GeometricSpinner(m.animFrame)
-	doc, toolZones := RenderStreamDocumentWithToolZones(m.theme, m.items, w, m.toolsExpanded, spinGlyph, liveStats, m.project, baseURL, m.keys)
+	doc, toolZones := RenderStreamDocumentWithItemState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, spinGlyph, liveStats, m.project, baseURL, m.keys)
 	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
@@ -3884,6 +3950,11 @@ func (m *Model) popLastTurnLocally() {
 	}
 	if len(m.items) > 0 && m.items[len(m.items)-1].Role == "user" {
 		m.items = m.items[:len(m.items)-1]
+	}
+	for k := range m.expandedTools {
+		if k >= len(m.items) {
+			delete(m.expandedTools, k)
+		}
 	}
 }
 

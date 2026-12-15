@@ -571,8 +571,8 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	toolClickY := m.bodyTopY() + m.streamToolLines[0].Start - m.viewport.YOffset
 	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: toolClickY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if !m.toolsExpanded {
-		t.Fatal("expected clicking Code Mode tool block in Stream to expand tools")
+	if !m.isItemExpanded(0) {
+		t.Fatal("expected clicking Code Mode tool block in Stream to expand that item's tools")
 	}
 	if !strings.Contains(m.viewport.View(), "Ctrl+T or click to collapse") {
 		t.Fatalf("expected tool block hint to reflect remapped Ctrl+T, got:\n%s", m.viewport.View())
@@ -781,30 +781,30 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 		t.Fatalf("expected 2 collapsed '▸ 3 actions' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
 	}
 
-	// Click exact rendered line of turn 2 (idx=1) -> expands tools.
+	// Click exact rendered line of turn 2 (idx=1) -> expands ONLY turn 2, leaving turn 4 collapsed.
 	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rows[0], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if !m.toolsExpanded {
-		t.Fatalf("expected clicking turn 2 tool line (Y=%d) to expand tools; toolZones=%+v", rows[0], m.streamToolLines)
+	if !m.isItemExpanded(1) || m.isItemExpanded(3) {
+		t.Fatalf("expected clicking turn 2 tool line (Y=%d) to expand ONLY idx=1 (got idx1=%v idx3=%v); toolZones=%+v", rows[0], m.isItemExpanded(1), m.isItemExpanded(3), m.streamToolLines)
 	}
 
-	// Click exact rendered line of turn 4 (idx=3) while expanded -> collapses tools back.
-	rowsExpanded := findActionRows(m.View())
-	if len(rowsExpanded) != 2 {
-		t.Fatalf("expected 2 expanded '▾ 3 actions' rows, got %v", rowsExpanded)
+	// Click exact rendered line of turn 4 (idx=3) -> expands turn 4 too while keeping turn 2 expanded.
+	rowsAfterFirst := findActionRows(m.View())
+	if len(rowsAfterFirst) != 2 {
+		t.Fatalf("expected 2 action rows (1 expanded, 1 collapsed), got %v", rowsAfterFirst)
 	}
-	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsExpanded[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsAfterFirst[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if m.toolsExpanded {
-		t.Fatalf("expected clicking turn 4 tool line (Y=%d) to collapse tools; toolZones=%+v", rowsExpanded[1], m.streamToolLines)
+	if !m.isItemExpanded(1) || !m.isItemExpanded(3) {
+		t.Fatalf("expected clicking turn 4 tool line (Y=%d) to expand idx=3 (got idx1=%v idx3=%v); toolZones=%+v", rowsAfterFirst[1], m.isItemExpanded(1), m.isItemExpanded(3), m.streamToolLines)
 	}
 
-	// Click exact rendered line of turn 4 (idx=3) while collapsed -> expands tools again.
-	rowsCollapsed := findActionRows(m.View())
-	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsCollapsed[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	// Click turn 4 again -> collapses ONLY turn 4, keeping turn 2 expanded.
+	rowsBothExpanded := findActionRows(m.View())
+	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: rowsBothExpanded[1], Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if !m.toolsExpanded {
-		t.Fatalf("expected clicking turn 4 collapsed tool line (Y=%d) to expand tools; toolZones=%+v", rowsCollapsed[1], m.streamToolLines)
+	if !m.isItemExpanded(1) || m.isItemExpanded(3) {
+		t.Fatalf("expected clicking turn 4 again to collapse ONLY idx=3 (got idx1=%v idx3=%v); toolZones=%+v", m.isItemExpanded(1), m.isItemExpanded(3), m.streamToolLines)
 	}
 }
 

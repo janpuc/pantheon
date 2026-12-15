@@ -2,8 +2,8 @@ apiVersion: v2
 name: pantheon
 description: Kubernetes-native AI operating system with Universal Code Mode, RLM, and Restate durable workflows
 type: application
-version: 1.16.7
-appVersion: "v1.16.7"
+version: 1.16.8
+appVersion: "v1.16.8"
 home: https://pantheon.is
 icon: https://raw.githubusercontent.com/janpuc/pantheon/main/web/public/icon.svg
 sources:

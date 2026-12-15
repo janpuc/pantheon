@@ -83,6 +83,7 @@ type TurnRequest struct {
 
 // ToolTrace records one tool invocation performed during a turn.
 type ToolTrace struct {
+	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name"`
 	Arguments  json.RawMessage `json:"arguments"`
 	Output     string          `json:"output"`

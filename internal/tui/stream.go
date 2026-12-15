@@ -44,10 +44,12 @@ type ChatItem struct {
 	StartedAt    time.Time
 }
 
-// LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.
+// LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document
+// and the owning ChatItem index so clicks toggle only that specific item's tool block.
 type LineRange struct {
-	Start int
-	End   int
+	Start   int
+	End     int
+	ItemIdx int
 }
 
 // SlashCommand describes one inline autocomplete entry in the composer.
@@ -114,6 +116,11 @@ func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpande
 // RenderStreamDocumentWithToolZones renders the Stream document and returns exact [Start, End) line ranges
 // for every rendered Code Mode tool block so mouse clicks expand or collapse tools cleanly.
 func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
+	return RenderStreamDocumentWithItemState(theme, items, width, toolsExpanded, nil, spinnerView, liveStats, project, baseURL, kbOpt...)
+}
+
+// RenderStreamDocumentWithItemState renders the Stream document with per-item tool block expansion overrides.
+func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
@@ -211,15 +218,22 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			parts = append(parts, head)
 			subLine := lineCursor + strings.Count(head, "\n") + 1
 
+			itemExpanded := defaultExpanded
+			if expandedByItem != nil {
+				if v, ok := expandedByItem[idx]; ok {
+					itemExpanded = v
+				}
+			}
+
 			if len(it.ToolTraces) > 0 {
 				var tb string
 				if it.Streaming {
-					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, docW-4)
+					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, docW-4, itemExpanded)
 				} else {
-					tb = renderToolTraces(theme, it.ToolTraces, docW-4, toolsExpanded, kb)
+					tb = renderToolTraces(theme, it.ToolTraces, docW-4, itemExpanded, kb)
 				}
 				tbLines := strings.Count(tb, "\n") + 1
-				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines})
+				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines, ItemIdx: idx})
 				parts = append(parts, tb)
 				subLine += tbLines
 			}
@@ -248,9 +262,15 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 			lineCursor += strings.Count(blk, "\n") + 1
 
 		case "local_cmd":
-			blk := renderLocalCmdBlock(theme, it, spinnerView, docW-2, toolsExpanded, kb)
+			itemExpanded := defaultExpanded
+			if expandedByItem != nil {
+				if v, ok := expandedByItem[idx]; ok {
+					itemExpanded = v
+				}
+			}
+			blk := renderLocalCmdBlock(theme, it, spinnerView, docW-2, itemExpanded, kb)
 			tbLines := strings.Count(blk, "\n") + 1
-			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines})
+			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines, ItemIdx: idx})
 			blocks = append(blocks, blk)
 			lineCursor += tbLines
 
@@ -363,6 +383,23 @@ func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
 		}
 		return "Running sub-query"
 	default:
+		rawName := strings.TrimSpace(tr.Name)
+		lowerName := strings.ToLower(rawName)
+		isGenericCodeMode := rawName == "" ||
+			lowerName == "execute_code" ||
+			strings.HasSuffix(lowerName, "__execute_code") ||
+			strings.HasSuffix(lowerName, ": execute_code") ||
+			strings.HasSuffix(lowerName, "/execute_code")
+		if !isGenericCodeMode {
+			clean := rawName
+			if idx := strings.LastIndex(clean, "__"); idx >= 0 && idx+2 < len(clean) {
+				clean = clean[idx+2:]
+			}
+			clean = strings.TrimSpace(strings.ReplaceAll(clean, "_", " "))
+			if clean != "" {
+				return clean
+			}
+		}
 		if done {
 			return "Completed Code Mode script"
 		}
@@ -393,7 +430,7 @@ func liveStreamPhase(it ChatItem, liveStats string) string {
 	return "Thinking"
 }
 
-func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int) string {
+func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool) string {
 	var lines []string
 	for i, tr := range traces {
 		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
@@ -410,6 +447,20 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 				elapsed = fmt.Sprintf("  %.1fs", time.Since(starts[i]).Seconds())
 			}
 			lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
+		}
+		if expanded {
+			if code := extractTraceSnippet(tr); code != "" {
+				codeLines := strings.Split(truncateStr(code, 280), "\n")
+				if len(codeLines) > 4 {
+					codeLines = codeLines[:4]
+				}
+				for _, cl := range codeLines {
+					lines = append(lines, "    "+theme.CodeText.Render(truncateStr(cl, maxInt(20, width-8))))
+				}
+			}
+			if out := strings.TrimSpace(tr.Output); out != "" && out != "done" {
+				lines = append(lines, theme.MetaText.Render("    -> "+singleLine(out, maxInt(20, width-10))))
+			}
 		}
 	}
 	return strings.Join(lines, "\n")

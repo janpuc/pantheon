@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 )
@@ -28,10 +31,13 @@ func NewACPAdapter(command string, args ...string) *ACPAdapter {
 func (a *ACPAdapter) Name() string { return "acp" }
 
 type acpTurnClient struct {
-	mu      sync.Mutex
-	text    strings.Builder
-	traces  []ToolTrace
-	onEvent func(StreamEvent)
+	mu         sync.Mutex
+	text       strings.Builder
+	traces     []ToolTrace
+	traceByID  map[string]int
+	traceStart map[string]time.Time
+	doneSent   map[string]bool
+	onEvent    func(StreamEvent)
 }
 
 func (c *acpTurnClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
@@ -97,6 +103,117 @@ func (c *acpTurnClient) WaitForTerminalExit(context.Context, acp.WaitForTerminal
 	return acp.WaitForTerminalExitResponse{}, nil
 }
 
+func cleanACPRawJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	cp := make(json.RawMessage, len(trimmed))
+	copy(cp, trimmed)
+	return cp
+}
+
+func acpToolDisplayName(name *string, title string) string {
+	if t := strings.TrimSpace(title); t != "" {
+		return t
+	}
+	if name != nil {
+		if n := strings.TrimSpace(*name); n != "" {
+			return n
+		}
+	}
+	return ""
+}
+
+func extractACPToolOutput(rawOut json.RawMessage, content []acp.ToolCallContent) string {
+	var parts []string
+	for _, c := range content {
+		if c.Content != nil && c.Content.Content.Text != nil {
+			if txt := strings.TrimSpace(c.Content.Content.Text.Text); txt != "" {
+				parts = append(parts, txt)
+			}
+		} else if c.Diff != nil && strings.TrimSpace(c.Diff.Path) != "" {
+			parts = append(parts, "updated "+strings.TrimSpace(c.Diff.Path))
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n")
+	}
+	if cleaned := cleanACPRawJSON(rawOut); len(cleaned) > 0 {
+		var s string
+		if err := json.Unmarshal(cleaned, &s); err == nil {
+			return strings.TrimSpace(s)
+		}
+		return string(cleaned)
+	}
+	return ""
+}
+
+func (c *acpTurnClient) ensureTraceLocked(id, name string) (int, bool) {
+	if c.traceByID == nil {
+		c.traceByID = make(map[string]int)
+	}
+	if c.traceStart == nil {
+		c.traceStart = make(map[string]time.Time)
+	}
+	if c.doneSent == nil {
+		c.doneSent = make(map[string]bool)
+	}
+	if id != "" {
+		if idx, ok := c.traceByID[id]; ok {
+			if name != "" {
+				c.traces[idx].Name = name
+			}
+			return idx, false
+		}
+	}
+	if name == "" {
+		name = "tool"
+	}
+	c.traces = append(c.traces, ToolTrace{
+		ToolCallID: id,
+		Name:       name,
+	})
+	idx := len(c.traces) - 1
+	if id != "" {
+		c.traceByID[id] = idx
+		c.traceStart[id] = time.Now()
+	}
+	return idx, true
+}
+
+func (c *acpTurnClient) finishTraceLocked(idx int, id string, status acp.ToolCallStatus, out string) {
+	if out == "" {
+		if status == acp.ToolCallStatusFailed {
+			out = "failed"
+		} else {
+			out = "done"
+		}
+	}
+	c.traces[idx].Output = out
+	c.traces[idx].IsError = status == acp.ToolCallStatusFailed
+	if id != "" {
+		if st, ok := c.traceStart[id]; ok && !st.IsZero() {
+			dur := time.Since(st).Milliseconds()
+			if dur <= 0 {
+				dur = 1
+			}
+			c.traces[idx].DurationMs = dur
+		}
+	}
+	if c.onEvent != nil && (id == "" || !c.doneSent[id]) {
+		if id != "" {
+			c.doneSent[id] = true
+		}
+		c.onEvent(StreamEvent{
+			Type:       "tool_result",
+			ToolCallID: id,
+			ToolName:   c.traces[idx].Name,
+			ToolResult: out,
+		})
+	}
+}
+
 func (c *acpTurnClient) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -109,15 +226,62 @@ func (c *acpTurnClient) SessionUpdate(_ context.Context, params acp.SessionNotif
 		}
 	}
 	if u.ToolCall != nil {
-		c.traces = append(c.traces, ToolTrace{
-			Name: u.ToolCall.Title,
-		})
-		if c.onEvent != nil {
+		tc := u.ToolCall
+		id := strings.TrimSpace(string(tc.ToolCallId))
+		name := acpToolDisplayName(tc.Name, tc.Title)
+		idx, created := c.ensureTraceLocked(id, name)
+		argsUpdated := false
+		if rawIn := cleanACPRawJSON(tc.RawInput); len(rawIn) > 0 {
+			if string(c.traces[idx].Arguments) != string(rawIn) {
+				c.traces[idx].Arguments = rawIn
+				argsUpdated = true
+			}
+		}
+		if c.onEvent != nil && (created || argsUpdated) {
 			c.onEvent(StreamEvent{
 				Type:       "tool_start",
-				ToolCallID: string(u.ToolCall.ToolCallId),
-				ToolName:   u.ToolCall.Title,
+				ToolCallID: id,
+				ToolName:   c.traces[idx].Name,
+				ToolArgs:   string(c.traces[idx].Arguments),
 			})
+		}
+		if tc.Status == acp.ToolCallStatusCompleted || tc.Status == acp.ToolCallStatusFailed {
+			out := extractACPToolOutput(tc.RawOutput, tc.Content)
+			c.finishTraceLocked(idx, id, tc.Status, out)
+		}
+	}
+	if u.ToolCallUpdate != nil {
+		upd := u.ToolCallUpdate
+		id := strings.TrimSpace(string(upd.ToolCallId))
+		var name string
+		if title, ok := upd.Title.Value(); ok && strings.TrimSpace(title) != "" {
+			name = strings.TrimSpace(title)
+		} else if n, ok := upd.Name.Value(); ok && strings.TrimSpace(n) != "" {
+			name = strings.TrimSpace(n)
+		}
+		idx, created := c.ensureTraceLocked(id, name)
+		argsUpdated := false
+		if rawIn, ok := upd.RawInput.Value(); ok {
+			if cleaned := cleanACPRawJSON(rawIn); len(cleaned) > 0 && string(c.traces[idx].Arguments) != string(cleaned) {
+				c.traces[idx].Arguments = cleaned
+				argsUpdated = true
+			}
+		}
+		status, hasStatus := upd.Status.Value()
+		isTerminal := hasStatus && (status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed)
+		if c.onEvent != nil && (created || (argsUpdated && !isTerminal)) {
+			c.onEvent(StreamEvent{
+				Type:       "tool_start",
+				ToolCallID: id,
+				ToolName:   c.traces[idx].Name,
+				ToolArgs:   string(c.traces[idx].Arguments),
+			})
+		}
+		if isTerminal {
+			rawOut, _ := upd.RawOutput.Value()
+			content, _ := upd.Content.Value()
+			out := extractACPToolOutput(rawOut, content)
+			c.finishTraceLocked(idx, id, status, out)
 		}
 	}
 	return nil
