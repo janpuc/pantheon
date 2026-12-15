@@ -252,10 +252,10 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m = updated.(Model)
 
-	// 2. Consistent Title Case in top bar without ⇧Tab clutter (6 exact hitzones).
+	// 2. Consistent Title Case in top bar without ⇧Tab clutter (5 exact hitzones).
 	topL, topR, zonesStream := m.topBarLayout(120)
 	plainTop := ansi.Strip(topL + "  " + topR)
-	for _, want := range []string{"Φ Pantheon", "Stream", "Inbox", "Projects", "^K Picker", "^U Quotas", "^/ Keys"} {
+	for _, want := range []string{"Φ Pantheon", "Stream", "Forge", "^K Picker", "^U Quotas", "^/ Keys"} {
 		if !strings.Contains(plainTop, want) {
 			t.Fatalf("top bar missing Title Case element %q, got %q", want, plainTop)
 		}
@@ -263,11 +263,11 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	if strings.Contains(plainTop, "⇧Tab") {
 		t.Fatalf("top bar must omit ⇧Tab, got %q", plainTop)
 	}
-	if len(zonesStream) != 6 {
-		t.Fatalf("expected 6 exact top bar hitzones, got %d", len(zonesStream))
+	if len(zonesStream) != 5 {
+		t.Fatalf("expected 5 exact top bar hitzones, got %d", len(zonesStream))
 	}
 
-	// 3. Fixed horizontal X coordinates across all 3 tabs (zero button layout shift).
+	// 3. Fixed horizontal X coordinates across both primary tabs (zero button layout shift).
 	xOf := func(zones []HitZone, id string) int {
 		for _, z := range zones {
 			if z.ID == id {
@@ -276,33 +276,31 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 		}
 		return -1
 	}
-	streamX := [3]int{xOf(zonesStream, "tab:stream"), xOf(zonesStream, "tab:inbox"), xOf(zonesStream, "tab:projects")}
-	m.activeTab = TabInbox
-	_, _, zonesInbox := m.topBarLayout(120)
-	inboxX := [3]int{xOf(zonesInbox, "tab:stream"), xOf(zonesInbox, "tab:inbox"), xOf(zonesInbox, "tab:projects")}
-	m.activeTab = TabProjects
-	_, _, zonesProj := m.topBarLayout(120)
-	projX := [3]int{xOf(zonesProj, "tab:stream"), xOf(zonesProj, "tab:inbox"), xOf(zonesProj, "tab:projects")}
-	if streamX != inboxX || inboxX != projX {
-		t.Fatalf("tab X coordinates shifted on tab switch: stream=%v inbox=%v projects=%v", streamX, inboxX, projX)
+	streamX := [2]int{xOf(zonesStream, "tab:stream"), xOf(zonesStream, "tab:forge")}
+	m.activeTab = TabForge
+	_, _, zonesForge := m.topBarLayout(120)
+	forgeX := [2]int{xOf(zonesForge, "tab:stream"), xOf(zonesForge, "tab:forge")}
+	if streamX != forgeX {
+		t.Fatalf("tab X coordinates shifted on tab switch: stream=%v forge=%v", streamX, forgeX)
 	}
 
-	// 4. Shift+Tab cycles Stream -> Inbox -> Projects -> Stream from anywhere.
+	// 4. Shift+Tab toggles cleanly between Stream and Forge from anywhere.
 	m.activeTab = TabStream
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
-	if m.activeTab != TabInbox {
-		t.Fatalf("1st Shift+Tab expected TabInbox, got %v", m.activeTab)
-	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	m = updated.(Model)
-	if m.activeTab != TabProjects {
-		t.Fatalf("2nd Shift+Tab expected TabProjects, got %v", m.activeTab)
+	if m.activeTab != TabForge {
+		t.Fatalf("1st Shift+Tab expected TabForge, got %v", m.activeTab)
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
 	if m.activeTab != TabStream {
-		t.Fatalf("3rd Shift+Tab expected TabStream, got %v", m.activeTab)
+		t.Fatalf("2nd Shift+Tab expected TabStream, got %v", m.activeTab)
+	}
+	m.activeTab = TabInbox
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m = updated.(Model)
+	if m.activeTab != TabStream {
+		t.Fatalf("Shift+Tab from legacy TabInbox expected TabStream, got %v", m.activeTab)
 	}
 }
 

@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.31.3"
+    "version": "v1.32.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -754,6 +754,302 @@
         "summary": "Record a model evaluation",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/api/v1/forge/changes": {
+      "get": {
+        "operationId": "forge.list",
+        "parameters": [
+          {
+            "description": "Optional Space ID filter",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional status filter (forging, gate, ready, landed, abandoned, conflict)",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum changes to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List living Jujutsu/Git changes in The Forge",
+        "tags": [
+          "forge"
+        ]
+      },
+      "post": {
+        "operationId": "forge.sync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "files": {
+                    "description": "Map of relative file paths to contents",
+                    "type": "object"
+                  },
+                  "parent_ids": {
+                    "description": "Parent change or commit IDs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "preview_url": {
+                    "description": "Optional live preview URL",
+                    "type": "string"
+                  },
+                  "screenshot_artifact_id": {
+                    "description": "Optional screenshot artifact ID",
+                    "type": "string"
+                  },
+                  "space_id": {
+                    "description": "Target Space slug",
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Change status (forging, gate, ready, conflict)",
+                    "type": "string"
+                  },
+                  "summary": {
+                    "description": "Change summary",
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "Short change title",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "space_id",
+                  "title"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Create or synchronize a living Forge change node",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}": {
+      "get": {
+        "operationId": "forge.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get details, structural diff, and preview metadata for a Forge change",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/abandon": {
+      "post": {
+        "operationId": "forge.abandon",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Mark a Forge change as abandoned",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/land": {
+      "post": {
+        "operationId": "forge.land",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Land a Forge change directly onto the Space main branch and refresh SCIP symbols",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/resolve": {
+      "post": {
+        "operationId": "forge.resolve",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "notes": {
+                    "description": "Optional resolution notes",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Resolve a gate or conflict change to ready",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/undo": {
+      "post": {
+        "operationId": "forge.undo",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Atomically undo a landed Forge change back to pre_land_op_id",
+        "tags": [
+          "forge"
         ]
       }
     },
@@ -2099,6 +2395,56 @@
         ]
       }
     },
+    "/api/v1/spaces/{id}/symbols": {
+      "get": {
+        "operationId": "spaces.symbols",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Symbol, file, or signature search query",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum symbols to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Search indexed SCIP and AST symbols and callers for a Space",
+        "tags": [
+          "spaces"
+        ]
+      }
+    },
     "/api/v1/sparks": {
       "post": {
         "operationId": "sparks.create",
@@ -2842,6 +3188,9 @@
       "name": "brain"
     },
     {
+      "name": "forge"
+    },
+    {
       "name": "harvest"
     },
     {
@@ -2867,6 +3216,9 @@
     },
     {
       "name": "sandbox"
+    },
+    {
+      "name": "spaces"
     },
     {
       "name": "sparks"

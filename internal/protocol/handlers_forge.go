@@ -1,0 +1,135 @@
+package protocol
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/forge"
+)
+
+func (s *Server) forge() *forge.Manager {
+	s.forgeOnce.Do(func() {
+		if s.Forge == nil && s.Brain != nil && s.Brain.Store != nil {
+			reposDir := strings.TrimSpace(os.Getenv("PANTHEON_REPOS_DIR"))
+			if reposDir == "" {
+				reposDir = filepath.Join(os.TempDir(), "pantheon-repos")
+			}
+			s.Forge = forge.NewManager(s.Brain.Store, reposDir, os.Getenv("PANTHEON_GITHUB_TOKEN"), s.Logger)
+		}
+	})
+	return s.Forge
+}
+
+func (s *Server) handleListForgeChanges() http.HandlerFunc {
+	return listEP("changes", func(r *http.Request) ([]brain.ForgeChange, error) {
+		spaceID := strings.TrimSpace(r.URL.Query().Get("space_id"))
+		if spaceID == "" {
+			spaceID = strings.TrimSpace(r.URL.Query().Get("project_id"))
+		}
+		status := brain.ForgeChangeStatus(strings.TrimSpace(r.URL.Query().Get("status")))
+		return s.Brain.Store.ListForgeChanges(r.Context(), spaceID, status, parseLimitQuery(r, 80))
+	})
+}
+
+func (s *Server) handleGetForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		ch, err := s.Brain.Store.GetForgeChange(r.Context(), id)
+		return ch, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+	})
+}
+
+func (s *Server) handleSyncForgeChange() http.HandlerFunc {
+	return jsonEP(http.StatusCreated, func(r *http.Request, ch brain.ForgeChange) (any, error) {
+		if strings.TrimSpace(ch.SpaceID) == "" {
+			return nil, errStatus(http.StatusBadRequest, "space_id is required")
+		}
+		if strings.TrimSpace(ch.Title) == "" {
+			return nil, errStatus(http.StatusBadRequest, "title is required")
+		}
+		synced, err := s.forge().SyncChange(r.Context(), &ch)
+		if err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": synced.ID, "space_id": synced.SpaceID, "status": synced.Status})
+		return synced, nil
+	})
+}
+
+func (s *Server) handleLandForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		res, err := s.forge().LandChange(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "land"})
+		return res, nil
+	})
+}
+
+func (s *Server) handleUndoForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		ch, err := s.forge().UndoChange(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "undo"})
+		return map[string]any{"change": ch}, nil
+	})
+}
+
+func (s *Server) handleAbandonForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		ch, err := s.forge().AbandonChange(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "abandon"})
+		return map[string]any{"change": ch}, nil
+	})
+}
+
+func (s *Server) handleResolveForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		req := decodeOptionalJSON[struct {
+			Notes string `json:"notes"`
+		}](r)
+		ch, err := s.forge().ResolveChange(r.Context(), id, req.Notes)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "resolve"})
+		return map[string]any{"change": ch}, nil
+	})
+}
+
+func (s *Server) handleSearchSpaceSymbols() http.HandlerFunc {
+	return listEP("symbols", func(r *http.Request) ([]brain.SpaceSymbol, error) {
+		spaceID := strings.TrimSpace(r.PathValue("id"))
+		if spaceID == "" {
+			return nil, errStatus(http.StatusBadRequest, "space id is required")
+		}
+		return s.Brain.Store.SearchSpaceSymbols(r.Context(), spaceID, r.URL.Query().Get("q"), parseLimitQuery(r, 30))
+	})
+}

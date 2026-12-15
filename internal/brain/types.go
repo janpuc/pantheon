@@ -448,6 +448,57 @@ type SplitProjectRequest struct {
 	ClaimIDs     []string `json:"claim_ids,omitempty"`
 }
 
+// ForgeChangeStatus tracks the lifecycle state of a living Jujutsu/Git change in The Forge.
+type ForgeChangeStatus string
+
+const (
+	ForgeStatusForging   ForgeChangeStatus = "forging"
+	ForgeStatusGate      ForgeChangeStatus = "gate"
+	ForgeStatusReady     ForgeChangeStatus = "ready"
+	ForgeStatusLanded    ForgeChangeStatus = "landed"
+	ForgeStatusAbandoned ForgeChangeStatus = "abandoned"
+	ForgeStatusConflict  ForgeChangeStatus = "conflict"
+)
+
+// ForgeChange represents one node in a Space's living Jujutsu change graph.
+type ForgeChange struct {
+	ID                   string            `json:"id"`
+	SpaceID              string            `json:"space_id"`
+	ChangeID             string            `json:"change_id"`
+	CommitID             string            `json:"commit_id,omitempty"`
+	ParentIDs            []string          `json:"parent_ids,omitempty"`
+	RunID                string            `json:"run_id,omitempty"`
+	Title                string            `json:"title"`
+	Summary              string            `json:"summary,omitempty"`
+	Status               ForgeChangeStatus `json:"status"`
+	HasConflict          bool              `json:"has_conflict"`
+	BehaviorChanged      bool              `json:"behavior_changed"`
+	DiffAST              string            `json:"diff_ast,omitempty"`
+	DiffText             string            `json:"diff_text,omitempty"`
+	Additions            int               `json:"additions"`
+	Deletions            int               `json:"deletions"`
+	PreviewURL           string            `json:"preview_url,omitempty"`
+	ScreenshotArtifactID string            `json:"screenshot_artifact_id,omitempty"`
+	PreLandOpID          string            `json:"pre_land_op_id,omitempty"`
+	PostLandOpID         string            `json:"post_land_op_id,omitempty"`
+	Files                map[string]string `json:"files,omitempty"`
+	CreatedAt            time.Time         `json:"created_at"`
+	UpdatedAt            time.Time         `json:"updated_at"`
+}
+
+// SpaceSymbol stores a SCIP or structural AST symbol definition and caller summary for zero-grep context.
+type SpaceSymbol struct {
+	ID         string    `json:"id"`
+	SpaceID    string    `json:"space_id"`
+	FilePath   string    `json:"file_path"`
+	SymbolName string    `json:"symbol_name"`
+	Kind       string    `json:"kind"`
+	Signature  string    `json:"signature,omitempty"`
+	Line       int       `json:"line"`
+	Callers    []string  `json:"callers,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 type SplitProjectResult struct {
 	SourceProject *Project `json:"source_project"`
 	NewProject    *Project `json:"new_project"`

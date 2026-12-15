@@ -42,7 +42,7 @@ func init() {
 			}
 			return m, m.cmdSelectModel(rest)
 		}},
-		{cmd: "/in", hint: "<project> mount remote project context", minArgs: 1, usage: "Usage: /in <project-id>", run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.mountProject(rest) }},
+		{cmd: "/in", hint: "<space> mount or create Space context", minArgs: 1, usage: "Usage: /in <space-id>", run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.mountProject(rest) }},
 		{cmd: "/out", hint: "return to global stream", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.mountProject("") }},
 		{cmd: "/local", aliases: []string{"/pin"}, hint: "[path|off] toggle ephemeral local session access", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
 		{cmd: "/unpin", zeroArg: true, hidden: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.handleLocalCommand("off") }},
@@ -65,6 +65,7 @@ func init() {
 			}
 			return m, nil
 		}},
+		{cmd: "/forge", hint: "switch to Forge living change graph", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabForge, false) }},
 		{cmd: "/inbox", hint: "switch to Inbox triage view", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabInbox, false) }},
 		{cmd: "/projects", hint: "switch to Projects and Brain view", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabProjects, false) }},
 		{cmd: "/run", hint: "<project> <brief> dispatch durable worker run", minArgs: 2, usage: "Usage: /run <project> <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {

@@ -213,26 +213,13 @@ func renderWorkersFooter(theme Theme, st *WorkerInspectorState, innerW int) stri
 	}
 }
 
-func buildWorkerDetailLines(theme Theme, st *WorkerInspectorState, frame, width int, now time.Time) []string {
-	sel := st.selectedRun()
-	if sel == nil {
-		return []string{theme.MetaText.Render("Select a worker run to inspect its live Step Rail.")}
-	}
-	_, badge := runStatusStyle(theme, sel.Status, frame)
-	el := runElapsedLabel(*sel, now)
-	out := []string{theme.AsstLabel.Render(defaultIfEmpty(sel.ProjectID, "global")) + "  " + badge + pick(el != "", "  "+theme.MetaText.Render(el), "")}
-	meta := appendNonEmpty(nil, shortName(sel.Model), sel.Role, sel.WorkerDriver,
-		pick(sel.OutputTokens > 0 || sel.InputTokens > 0, fmt.Sprintf("%d tok", sel.InputTokens+sel.OutputTokens), ""),
-		pick(sel.CostUSD > 0, fmt.Sprintf("$%.4f", sel.CostUSD), ""))
-	if len(meta) > 0 {
-		out = append(out, theme.MetaText.Render(truncateStr(strings.Join(meta, "  "), width)))
-	}
-
-	out = append(out, "", theme.ToolHeader.Render("Step Rail"))
-	if len(st.Steps) == 0 {
-		out = append(out, "  "+pick(isRunActiveStatus(sel.Status), theme.BadgeInfo.Render(ChevronPulse(frame))+" "+theme.MetaText.Render("Waiting for first worker step"), theme.MetaText.Render("No step records captured for this run.")))
+// renderRunStepLines formats a vertical Step Rail and optional steering notes for Workers and Forge.
+func renderRunStepLines(theme Theme, steps []brain.RunStep, steers []brain.RunSteer, active bool, frame, width int, now time.Time) []string {
+	out := []string{theme.ToolHeader.Render("Step Rail")}
+	if len(steps) == 0 {
+		out = append(out, "  "+pick(active, theme.BadgeInfo.Render(ChevronPulse(frame))+" "+theme.MetaText.Render("Waiting for first worker step"), theme.MetaText.Render("No step records captured for this run.")))
 	} else {
-		for _, step := range st.Steps {
+		for _, step := range steps {
 			glyph, _ := runStatusStyle(theme, step.Status, frame)
 			name := strings.ReplaceAll(defaultIfEmpty(step.StepName, step.Phase), "_", " ")
 			dur := pick(step.ElapsedMs > 0, formatHumanDuration(step.ElapsedMs),
@@ -256,13 +243,32 @@ func buildWorkerDetailLines(theme Theme, st *WorkerInspectorState, frame, width 
 			}
 		}
 	}
-
-	if len(st.Steers) > 0 {
+	if len(steers) > 0 {
 		out = append(out, "", theme.ToolHeader.Render("Steering Notes"))
-		for _, sr := range st.Steers {
+		for _, sr := range steers {
 			out = append(out, "  "+pick(sr.AppliedAt != nil, theme.BadgeOK.Render("applied"), theme.BadgeWarn.Render("queued"))+"  "+truncateStr(sr.Message, max(14, width-12)))
 		}
 	}
+	return out
+}
+
+func buildWorkerDetailLines(theme Theme, st *WorkerInspectorState, frame, width int, now time.Time) []string {
+	sel := st.selectedRun()
+	if sel == nil {
+		return []string{theme.MetaText.Render("Select a worker run to inspect its live Step Rail.")}
+	}
+	_, badge := runStatusStyle(theme, sel.Status, frame)
+	el := runElapsedLabel(*sel, now)
+	out := []string{theme.AsstLabel.Render(defaultIfEmpty(sel.ProjectID, "global")) + "  " + badge + pick(el != "", "  "+theme.MetaText.Render(el), "")}
+	meta := appendNonEmpty(nil, shortName(sel.Model), sel.Role, sel.WorkerDriver,
+		pick(sel.OutputTokens > 0 || sel.InputTokens > 0, fmt.Sprintf("%d tok", sel.InputTokens+sel.OutputTokens), ""),
+		pick(sel.CostUSD > 0, fmt.Sprintf("$%.4f", sel.CostUSD), ""))
+	if len(meta) > 0 {
+		out = append(out, theme.MetaText.Render(truncateStr(strings.Join(meta, "  "), width)))
+	}
+
+	out = append(out, "")
+	out = append(out, renderRunStepLines(theme, st.Steps, st.Steers, isRunActiveStatus(sel.Status), frame, width, now)...)
 
 	if sel.Verdict != nil {
 		out = append(out, "", theme.ToolHeader.Render("Verdict"))

@@ -19,6 +19,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -256,9 +257,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		localFiles = req.LocalContext.Files
 	}
 
-	// Parallelize independent pre-flight work: compiled context, Brain recall, history fetch, and image hydration.
+	// Parallelize independent pre-flight work: compiled context, Brain recall, SCIP/AST symbols, history fetch, and image hydration.
 	var (
 		packet         string
+		symbolCtx      string
 		rawClaims      []brain.Claim
 		pastEvents     []brain.Event
 		hydratedImages []engine.ImageAttachment
@@ -267,6 +269,13 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		func() {
 			if cc, cerr := s.Brain.Store.GetCompiledContext(ctx, scope); cerr == nil && cc != nil {
 				packet = cc.PacketMarkdown
+			}
+		},
+		func() {
+			if req.ProjectID != "" && s.Brain != nil && s.Brain.Store != nil {
+				sctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				defer cancel()
+				symbolCtx = forge.BuildSymbolContext(sctx, s.Brain.Store, req.ProjectID, req.Message, 10)
 			}
 		},
 		func() {
@@ -289,6 +298,9 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	)
 
 	packet, recalledClaims := mergeRecalledMemories(packet, scope, req.ProjectID, rawClaims)
+	if symbolCtx != "" {
+		packet = strings.TrimSpace(packet + "\n\n" + symbolCtx)
+	}
 	history := buildMouthHistory(pastEvents)
 	turnID, msgID := brain.NewID(), brain.NewID()
 	s.Broker.Publish("RUN_STARTED", map[string]any{"turn_id": turnID, "session_id": req.SessionID, "project_id": req.ProjectID, "model": model, "fork": req.Fork})

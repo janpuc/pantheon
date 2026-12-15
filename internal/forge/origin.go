@@ -1,0 +1,582 @@
+// Package forge implements Pantheon's built-in Space Git/jj repository origin,
+// Smart-HTTP and SSH Git exec servers, living change graph operations,
+// difftastic structural diffing, and SCIP/AST zero-grep symbol indexing.
+package forge
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/ssh"
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+const (
+	maxHeadFileBytes = 256 * 1024
+	maxHeadFiles     = 400
+)
+
+// Manager coordinates native bare Git repositories, Forge change operations,
+// Smart-HTTP and SSH Git transport, and Space symbol indexing.
+type Manager struct {
+	Store    *brain.Store
+	ReposDir string
+	GitToken string
+	Logger   *slog.Logger
+
+	repoMu sync.Mutex
+	locks  map[string]*sync.Mutex
+}
+
+// NewManager creates a Forge Manager rooted at reposDir.
+func NewManager(store *brain.Store, reposDir, gitToken string, logger *slog.Logger) *Manager {
+	dir := strings.TrimSpace(reposDir)
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "pantheon-repos")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Manager{
+		Store:    store,
+		ReposDir: filepath.Clean(dir),
+		GitToken: strings.TrimSpace(gitToken),
+		Logger:   logger,
+		locks:    make(map[string]*sync.Mutex),
+	}
+}
+
+func (m *Manager) lockSpace(spaceID string) func() {
+	m.repoMu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := m.locks[spaceID]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.locks[spaceID] = mu
+	}
+	m.repoMu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
+}
+
+// ValidSpaceID validates a Space identifier slug, blocking path separators and traversal.
+func ValidSpaceID(spaceID string) bool {
+	if spaceID == "" || len(spaceID) > 128 {
+		return false
+	}
+	if strings.Contains(spaceID, "..") || strings.ContainsAny(spaceID, `/\`) {
+		return false
+	}
+	for i := 0; i < len(spaceID); i++ {
+		c := spaceID[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 {
+			if !isAlphaNum {
+				return false
+			}
+			continue
+		}
+		if !isAlphaNum && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// RepoPath returns the bare Git repository path <ReposDir>/<spaceID>.git after strict slug validation.
+func (m *Manager) RepoPath(spaceID string) (string, error) {
+	if !ValidSpaceID(spaceID) {
+		return "", fmt.Errorf("invalid space id: %q", spaceID)
+	}
+	baseDir := filepath.Clean(m.ReposDir)
+	fullPath := filepath.Clean(filepath.Join(baseDir, spaceID+".git"))
+	prefix := baseDir + string(filepath.Separator)
+	if !strings.HasPrefix(fullPath, prefix) {
+		return "", fmt.Errorf("space repo path escapes repos dir: %q", spaceID)
+	}
+	return fullPath, nil
+}
+
+// EnsureRepo creates a bare Git repository at <ReposDir>/<spaceID>.git with an
+// initial seed commit on refs/heads/main if absent or missing a main ref.
+func (m *Manager) EnsureRepo(ctx context.Context, spaceID string) (string, error) {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return "", err
+	}
+	unlock := m.lockSpace(spaceID)
+	defer unlock()
+
+	return m.ensureRepoUnlocked(ctx, spaceID, repoPath)
+}
+
+func (m *Manager) ensureRepoUnlocked(ctx context.Context, spaceID, repoPath string) (string, error) {
+	if err := os.MkdirAll(m.ReposDir, 0o750); err != nil {
+		return "", fmt.Errorf("create repos dir: %w", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(repoPath, "HEAD")); errors.Is(err, os.ErrNotExist) {
+		if _, err := runGit(ctx, "", nil, "init", "--bare", "--initial-branch=main", repoPath); err != nil {
+			// Fallback for older git versions without --initial-branch.
+			if _, err2 := runGit(ctx, "", nil, "init", "--bare", repoPath); err2 != nil {
+				return "", fmt.Errorf("init bare repo %s: %w", spaceID, err)
+			}
+			if _, err2 := runGit(ctx, "", nil, "--git-dir", repoPath, "symbolic-ref", "HEAD", "refs/heads/main"); err2 != nil {
+				return "", fmt.Errorf("set HEAD main for %s: %w", spaceID, err2)
+			}
+		}
+		_, _ = runGit(ctx, "", nil, "--git-dir", repoPath, "config", "http.receivepack", "true")
+	} else if err != nil {
+		return "", fmt.Errorf("stat bare repo %s: %w", spaceID, err)
+	}
+
+	// Ensure refs/heads/main exists with a seed commit.
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-parse", "--verify", "refs/heads/main"); err != nil {
+		if err := seedMainBranch(ctx, spaceID, repoPath); err != nil {
+			return "", fmt.Errorf("seed main branch for %s: %w", spaceID, err)
+		}
+		_, _ = runGit(ctx, "", nil, "--git-dir", repoPath, "symbolic-ref", "HEAD", "refs/heads/main")
+	}
+
+	return repoPath, nil
+}
+
+func seedMainBranch(ctx context.Context, spaceID, repoPath string) error {
+	tmpDir, err := os.MkdirTemp("", "pantheon-seed-*")
+	if err != nil {
+		return fmt.Errorf("create seed temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if _, err := runGit(ctx, tmpDir, nil, "init", "--initial-branch=main"); err != nil {
+		if _, err2 := runGit(ctx, tmpDir, nil, "init"); err2 != nil {
+			return fmt.Errorf("git init seed worktree: %w", err)
+		}
+		if _, err2 := runGit(ctx, tmpDir, nil, "symbolic-ref", "HEAD", "refs/heads/main"); err2 != nil {
+			return fmt.Errorf("git symbolic-ref seed HEAD: %w", err2)
+		}
+	}
+
+	readmePath := filepath.Join(tmpDir, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# "+spaceID+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write seed README.md: %w", err)
+	}
+	if _, err := runGit(ctx, tmpDir, nil, "add", "README.md"); err != nil {
+		return fmt.Errorf("git add seed README.md: %w", err)
+	}
+	if _, err := runGit(ctx, tmpDir, nil, "commit", "-m", "Initialize space "+spaceID); err != nil {
+		return fmt.Errorf("git commit seed README.md: %w", err)
+	}
+	if _, err := runGit(ctx, tmpDir, nil, "push", repoPath, "refs/heads/main:refs/heads/main"); err != nil {
+		return fmt.Errorf("git push seed commit: %w", err)
+	}
+	return nil
+}
+
+// DeleteRepo removes the bare repository for spaceID if it exists.
+func (m *Manager) DeleteRepo(spaceID string) error {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return err
+	}
+	unlock := m.lockSpace(spaceID)
+	defer unlock()
+
+	if err := os.RemoveAll(repoPath); err != nil {
+		return fmt.Errorf("delete bare repo %s: %w", spaceID, err)
+	}
+	return nil
+}
+
+// HeadCommit returns the current commit SHA of refs/heads/main for spaceID.
+func (m *Manager) HeadCommit(ctx context.Context, spaceID string) (string, error) {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return "", err
+	}
+	return m.headCommitUnlocked(ctx, repoPath)
+}
+
+func (m *Manager) headCommitUnlocked(ctx context.Context, repoPath string) (string, error) {
+	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-parse", "refs/heads/main")
+	if err != nil {
+		return "", fmt.Errorf("rev-parse main: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ReadHeadFiles lists and reads text files from refs/heads/main of the Space bare repo,
+// capping at 256 KiB per file and 400 files while skipping binary content.
+func (m *Manager) ReadHeadFiles(ctx context.Context, spaceID string) (map[string]string, error) {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	return m.readHeadFilesUnlocked(ctx, repoPath)
+}
+
+func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (map[string]string, error) {
+	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "ls-tree", "-r", "-l", "-z", "refs/heads/main")
+	if err != nil {
+		return nil, fmt.Errorf("ls-tree main: %w", err)
+	}
+
+	type blobEntry struct {
+		sha  string
+		path string
+	}
+	var entries []blobEntry
+
+	records := bytes.Split(out, []byte{0})
+	for _, rec := range records {
+		if len(rec) == 0 || len(entries) >= maxHeadFiles {
+			continue
+		}
+		tabIdx := bytes.IndexByte(rec, '\t')
+		if tabIdx <= 0 || tabIdx >= len(rec)-1 {
+			continue
+		}
+		meta := strings.Fields(string(rec[:tabIdx]))
+		if len(meta) < 4 || meta[1] != "blob" {
+			continue
+		}
+		size, err := strconv.ParseInt(meta[3], 10, 64)
+		if err != nil || size < 0 || size > maxHeadFileBytes {
+			continue
+		}
+		filePath := string(rec[tabIdx+1:])
+		if isLikelyBinaryPath(filePath) {
+			continue
+		}
+		entries = append(entries, blobEntry{sha: meta[2], path: filePath})
+	}
+
+	files := make(map[string]string, len(entries))
+	if len(entries) == 0 {
+		return files, nil
+	}
+
+	var batchIn bytes.Buffer
+	for _, e := range entries {
+		batchIn.WriteString(e.sha)
+		batchIn.WriteByte('\n')
+	}
+
+	cmd := gitCommand(ctx, "", "--git-dir", repoPath, "cat-file", "--batch")
+	cmd.Stdin = &batchIn
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("cat-file stdout pipe: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start cat-file: %w", err)
+	}
+
+	reader := bufio.NewReaderSize(stdout, 64*1024)
+	for _, e := range entries {
+		header, err := reader.ReadString('\n')
+		if err != nil {
+			break
+		}
+		fields := strings.Fields(header)
+		if len(fields) < 3 || fields[1] == "missing" {
+			continue
+		}
+		sz, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || sz < 0 || sz > maxHeadFileBytes {
+			break
+		}
+		buf := make([]byte, sz)
+		if _, err := io.ReadFull(reader, buf); err != nil {
+			break
+		}
+		// Consume trailing newline delimiter after blob content.
+		_, _ = reader.ReadByte()
+
+		if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
+			continue
+		}
+		files[e.path] = string(buf)
+	}
+
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("git cat-file --batch: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	return files, nil
+}
+
+// RefreshSymbols reads refs/heads/main, indexes symbols, and persists them in Store.
+func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, error) {
+	if m.Store == nil {
+		return 0, nil
+	}
+	files, err := m.ReadHeadFiles(ctx, spaceID)
+	if err != nil {
+		return 0, err
+	}
+	symbols := IndexFiles(spaceID, files)
+	if err := m.Store.ReplaceSpaceSymbols(ctx, spaceID, symbols); err != nil {
+		return 0, err
+	}
+	return len(symbols), nil
+}
+
+// SmartHTTPHandler returns an http.Handler serving Git Smart HTTP endpoints:
+//   - GET  /git/<space>.git/info/refs?service=git-upload-pack|git-receive-pack
+//   - POST /git/<space>.git/git-upload-pack
+//   - POST /git/<space>.git/git-receive-pack
+func (m *Manager) SmartHTTPHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		spaceID, endpoint, ok := parseSmartHTTPPath(r.URL.Path)
+		if !ok {
+			http.Error(w, "invalid git repository path", http.StatusBadRequest)
+			return
+		}
+
+		repoPath, err := m.EnsureRepo(r.Context(), spaceID)
+		if err != nil {
+			m.Logger.Warn("smart-http ensure repo failed", "space", spaceID, "err", err)
+			http.Error(w, "failed to prepare repository", http.StatusInternalServerError)
+			return
+		}
+
+		switch endpoint {
+		case "info/refs":
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			service := r.URL.Query().Get("service")
+			subcmd, valid := gitServiceSubcommand(service)
+			if !valid {
+				http.Error(w, "unsupported git service", http.StatusForbidden)
+				return
+			}
+			out, err := runGit(r.Context(), "", nil, subcmd, "--stateless-rpc", "--advertise-refs", repoPath)
+			if err != nil {
+				m.Logger.Warn("smart-http advertise-refs failed", "space", spaceID, "service", service, "err", err)
+				http.Error(w, "git advertise-refs failed", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.WriteHeader(http.StatusOK)
+			if r.Method == http.MethodHead {
+				return
+			}
+			_, _ = io.WriteString(w, pktLine("# service="+service+"\n")+"0000")
+			_, _ = w.Write(out)
+
+		case "git-upload-pack", "git-receive-pack":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			subcmd, _ := gitServiceSubcommand(endpoint)
+			var body io.Reader = r.Body
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+				gz, err := gzip.NewReader(r.Body)
+				if err != nil {
+					http.Error(w, "invalid gzip request body", http.StatusBadRequest)
+					return
+				}
+				defer gz.Close()
+				body = gz
+			}
+
+			cmd := gitCommand(r.Context(), "", subcmd, "--stateless-rpc", repoPath)
+			cmd.Stdin = body
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+
+			w.Header().Set("Content-Type", "application/x-"+endpoint+"-result")
+			w.Header().Set("Cache-Control", "no-cache")
+			cmd.Stdout = w
+
+			if err := cmd.Run(); err != nil {
+				m.Logger.Warn("smart-http rpc failed", "space", spaceID, "service", endpoint, "err", err, "stderr", strings.TrimSpace(stderr.String()))
+				return
+			}
+			if endpoint == "git-receive-pack" {
+				if _, err := m.RefreshSymbols(r.Context(), spaceID); err != nil {
+					m.Logger.Warn("smart-http symbol refresh failed", "space", spaceID, "err", err)
+				}
+			}
+
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+// ServeSSHGit executes git-upload-pack or git-receive-pack directly over an SSH session.
+func (m *Manager) ServeSSHGit(ctx context.Context, sess ssh.Session, service, rawRepo string) error {
+	subcmd, valid := gitServiceSubcommand(service)
+	if !valid {
+		return fmt.Errorf("unsupported git service: %q", service)
+	}
+	spaceID, ok := parseRepoSlug(rawRepo)
+	if !ok {
+		return fmt.Errorf("invalid repository path: %q", rawRepo)
+	}
+
+	repoPath, err := m.EnsureRepo(ctx, spaceID)
+	if err != nil {
+		return fmt.Errorf("prepare repository %s: %w", spaceID, err)
+	}
+
+	cmd := gitCommand(ctx, "", subcmd, repoPath)
+	cmd.Stdin = sess
+	cmd.Stdout = sess
+	cmd.Stderr = sess.Stderr()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s %s: %w", service, spaceID, err)
+	}
+
+	if service == "git-receive-pack" {
+		if _, err := m.RefreshSymbols(ctx, spaceID); err != nil {
+			m.Logger.Warn("ssh git symbol refresh failed", "space", spaceID, "err", err)
+		}
+	}
+	return nil
+}
+
+func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {
+	p := strings.TrimPrefix(urlPath, "/git/")
+	if p == urlPath {
+		p = strings.TrimPrefix(urlPath, "/")
+	}
+	if p == "" {
+		return "", "", false
+	}
+
+	var rawRepo string
+	for _, ep := range []string{"/info/refs", "/git-upload-pack", "/git-receive-pack"} {
+		if strings.HasSuffix(p, ep) {
+			rawRepo = strings.TrimSuffix(p, ep)
+			endpoint = strings.TrimPrefix(ep, "/")
+			break
+		}
+	}
+	if rawRepo == "" || endpoint == "" {
+		return "", "", false
+	}
+	// Reject nested path segments like a/b.git.
+	if strings.ContainsAny(rawRepo, `/\`) {
+		return "", "", false
+	}
+	spaceID = strings.TrimSuffix(rawRepo, ".git")
+	if !ValidSpaceID(spaceID) {
+		return "", "", false
+	}
+	return spaceID, endpoint, true
+}
+
+func parseRepoSlug(rawRepo string) (string, bool) {
+	s := strings.TrimSpace(rawRepo)
+	s = strings.Trim(s, `"'`)
+	s = strings.TrimPrefix(s, "/")
+	s = strings.TrimPrefix(s, "git/")
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	if !ValidSpaceID(s) {
+		return "", false
+	}
+	return s, true
+}
+
+func gitServiceSubcommand(service string) (string, bool) {
+	switch service {
+	case "git-upload-pack":
+		return "upload-pack", true
+	case "git-receive-pack":
+		return "receive-pack", true
+	default:
+		return "", false
+	}
+}
+
+func pktLine(s string) string {
+	return fmt.Sprintf("%04x%s", len(s)+4, s)
+}
+
+func gitEnv() []string {
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+8)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_DIR=") ||
+			strings.HasPrefix(kv, "GIT_WORK_TREE=") ||
+			strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	return append(filtered,
+		"GIT_AUTHOR_NAME=Pantheon Forge",
+		"GIT_AUTHOR_EMAIL=forge@pantheon.local",
+		"GIT_COMMITTER_NAME=Pantheon Forge",
+		"GIT_COMMITTER_EMAIL=forge@pantheon.local",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+}
+
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = gitEnv()
+	return cmd
+}
+
+func runGit(ctx context.Context, dir string, stdin io.Reader, args ...string) ([]byte, error) {
+	cmd := gitCommand(ctx, dir, args...)
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return stdout.Bytes(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, msg)
+		}
+		return stdout.Bytes(), fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return stdout.Bytes(), nil
+}
+
+func isLikelyBinaryPath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svgz",
+		".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".tar", ".7z", ".rar",
+		".wasm", ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a",
+		".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".mp3", ".mp4", ".mov", ".avi", ".wav", ".ogg", ".flac",
+		".sqlite", ".db", ".pyc", ".class":
+		return true
+	default:
+		return false
+	}
+}

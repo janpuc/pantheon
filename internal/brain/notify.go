@@ -16,11 +16,12 @@ const (
 	PulseRunStep        = "run_step"
 	PulseInboxUpdated   = "inbox_updated"
 	PulseProjectUpdated = "project_updated"
+	PulseForgeUpdated   = "forge_updated"
 )
 
 // PulseEvent is a compact state-change notification emitted after Store writes.
 type PulseEvent struct {
-	Kind      string `json:"kind"` // stream_event | run_updated | run_step | inbox_updated | project_updated
+	Kind      string `json:"kind"` // stream_event | run_updated | run_step | inbox_updated | project_updated | forge_updated
 	ProjectID string `json:"project_id,omitempty"`
 	ID        string `json:"id,omitempty"`
 	Timestamp int64  `json:"ts"`

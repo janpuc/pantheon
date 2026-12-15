@@ -626,6 +626,11 @@ func RenderCompactBasilica(light bool, t float64, boost, amber bool) []string {
 	return renderBasilica(true, light, t, boost, amber)
 }
 
+// RenderCompactEmblem renders the compact 9-line Monolithic Temple Basilica emblem.
+func RenderCompactEmblem(light bool, t float64, boost, amber bool) []string {
+	return RenderCompactBasilica(light, t, boost, amber)
+}
+
 func renderBasilica(compact, light bool, t float64, boost, amber bool) []string {
 	pal := emblemPaletteFor(light)
 	art, cx, maxW, plinthRow := pick(compact, compactBasilicaArt, sovereignBasilicaArt), pick(compact, 21.0, 25.0), pick(compact, 43.0, 51.0), pick(compact, 7, 12)
@@ -726,16 +731,33 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 
 // RenderEmptyCanvasEmblem renders the responsive animated Pantheon empty-canvas hero.
 func RenderEmptyCanvasEmblem(theme Theme, width, height, frame int, project string, inboxCount int, boost bool, kb config.KeyMap) string {
+	return RenderEmptyCanvasEmblemWithForge(theme, width, height, frame, project, inboxCount, boost, kb, "", 0)
+}
+
+// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas Basilica with live Forge state.
+func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, inboxCount int, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
 	width = max(20, width)
-	t, amber, pal := float64(frame)*0.1, inboxCount > 0, emblemPaletteFor(theme.Light)
-	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(boost, 3.0, 1.4)), amber) +
+	forging := strings.TrimSpace(forgingTitle)
+	forgingActive := forging != ""
+	isBoost := boost || forgingActive
+	t, amber, pal := float64(frame)*0.1, !forgingActive && (forgeReadyCount > 0 || inboxCount > 0), emblemPaletteFor(theme.Light)
+	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber) +
 		pick(strings.TrimSpace(project) != "", "  "+theme.MetaText.Render("/in "+strings.TrimSpace(project)), "")
 	hintText := fmt.Sprintf("? ask   ! run   @ file   %s picker", compactKeyCap(kb.Merge().Palette))
 	if lipgloss.Width(hintText) > width {
 		hintText = truncateStr(hintText, width)
 	}
-	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, boost, amber, 0)
-	content = append(content, centerLineSpaces(wordmark, width), "", centerLineSpaces(theme.MetaText.Render(hintText), width))
+	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
+	content = append(content, centerLineSpaces(wordmark, width))
+	switch {
+	case forgingActive:
+		statusLine := theme.BadgeInfo.Render(ChevronPulse(frame) + " Forging: " + truncateStr(forging, max(14, width-16)))
+		content = append(content, "", centerLineSpaces(statusLine, width))
+	case forgeReadyCount > 0:
+		statusLine := theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change", "changes") + " ready in Forge")
+		content = append(content, "", centerLineSpaces(statusLine, width))
+	}
+	content = append(content, "", centerLineSpaces(theme.MetaText.Render(hintText), width))
 	return padCenteredContent(content, height)
 }
 
@@ -754,14 +776,28 @@ func RenderBootSplashScreen(theme Theme, width, height, frame int, progress floa
 
 // RenderSanctuaryScreen renders the full-screen Living Ambient Sanctuary.
 func RenderSanctuaryScreen(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int) string {
+	return RenderSanctuaryScreenWithForge(theme, width, height, frame, activeWorkerLine, inboxCount, "", 0)
+}
+
+// RenderSanctuaryScreenWithForge renders the full-screen Living Ambient Sanctuary driven by live Forge state.
+func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int, forgingTitle string, forgeReadyCount int) string {
 	width, height = max(20, width), max(8, height)
-	t, hasWorker, amber, pal := float64(frame)*0.1, strings.TrimSpace(activeWorkerLine) != "", inboxCount > 0, emblemPaletteFor(theme.Light)
+	forging := strings.TrimSpace(forgingTitle)
+	hasForging := forging != ""
+	hasWorker := hasForging || strings.TrimSpace(activeWorkerLine) != ""
+	amber := !hasWorker && (forgeReadyCount > 0 || inboxCount > 0)
+	t, pal := float64(frame)*0.1, emblemPaletteFor(theme.Light)
 	content := appendBasilicaHero(nil, theme.Light, width, height, 22, 15, t, hasWorker, amber, 0)
-	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(hasWorker, 3.0, 1.4)), amber && !hasWorker), width))
-	if hasWorker {
+	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(hasWorker, 3.0, 1.4)), amber), width))
+	switch {
+	case hasForging:
+		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render(ChevronPulse(frame)+" Forging: "+truncateStr(forging, max(16, width-16))), width))
+	case strings.TrimSpace(activeWorkerLine) != "":
 		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render(truncateStr(strings.TrimSpace(activeWorkerLine), max(20, width-6))), width))
 	}
-	if inboxCount > 0 {
+	if forgeReadyCount > 0 {
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change", "changes")+" ready in Forge"), width))
+	} else if inboxCount > 0 {
 		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(inboxCount, "decision", "decisions")+" in Inbox"), width))
 	}
 	topPad := max(0, (max(len(content), height-2)-len(content))/2)

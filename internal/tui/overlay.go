@@ -304,17 +304,18 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 	mounted := strings.TrimSpace(mountedProject)
 	var items []PaletteItem
 	if mounted != "" {
-		items = append(items, PaletteItem{Group: "Stream", Label: "Return to global stream (/out)", Detail: "leave /in " + mounted, Kind: "leave_project"})
+		items = append(items, PaletteItem{Group: "Space", Label: "Return to global stream (/out)", Detail: "leave /in " + mounted, Kind: "leave_project"})
 	}
 	for _, p := range projects {
 		if p.ID == "" || p.ID == mounted {
 			continue
 		}
 		detail := pick(p.Name != "" && p.Name != p.ID, p.Name+" ("+string(p.Stage)+")", string(p.Stage))
-		items = append(items, PaletteItem{Group: "Stream", Label: "Switch to /in " + p.ID, Detail: detail, Kind: "mount_project", Payload: p.ID})
+		items = append(items, PaletteItem{Group: "Space", Label: "Space: " + p.ID, Detail: detail, Kind: "mount_project", Payload: p.ID})
 	}
 	items = append(items,
 		PaletteItem{"View", "Stream", displayKey(keys.ViewStream), "view", "stream"},
+		PaletteItem{"View", "Forge", displayKey(keys.NextTab), "view", "forge"},
 		PaletteItem{"View", "Inbox", displayKey(keys.ViewInbox), "view", "inbox"},
 		PaletteItem{"View", "Projects and Brain", displayKey(keys.ViewProjects), "view", "projects"},
 		PaletteItem{"View", "Inspect Cluster Workers", "/workers", "workers", ""},
@@ -350,17 +351,38 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 	return items
 }
 
-// Filtered returns items matching the current fuzzy substring query.
+// Filtered returns items matching the current fuzzy substring query, offering new Space creation when appropriate.
 func (p *PaletteState) Filtered() []PaletteItem {
 	q := strings.ToLower(strings.TrimSpace(p.Query))
 	if q == "" {
 		return p.Items
 	}
 	terms := strings.Fields(q)
-	return slices.DeleteFunc(slices.Clone(p.Items), func(it PaletteItem) bool {
+	filtered := slices.DeleteFunc(slices.Clone(p.Items), func(it PaletteItem) bool {
 		hay := strings.ToLower(it.Group + " " + it.Label + " " + it.Detail)
 		return slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(hay, term) })
 	})
+	if !strings.HasPrefix(q, "/") {
+		explicitSpace := strings.HasPrefix(q, "space:") || strings.HasPrefix(q, "space ") || strings.HasPrefix(q, "new ")
+		if explicitSpace || len(filtered) == 0 {
+			rawName := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(q, "space:"), "space "), "new "))
+			if slug := sanitizeSpaceSlug(rawName); slug != "" {
+				exists := slices.ContainsFunc(p.Items, func(it PaletteItem) bool {
+					return it.Kind == "mount_project" && strings.EqualFold(it.Payload, slug)
+				})
+				if !exists {
+					filtered = append(filtered, PaletteItem{
+						Group:   "Space",
+						Label:   "Create Space: " + slug,
+						Detail:  "mount /in " + slug,
+						Kind:    "create_space",
+						Payload: slug,
+					})
+				}
+			}
+		}
+	}
+	return filtered
 }
 
 func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, startY, startIdx, endIdx int) {

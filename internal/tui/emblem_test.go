@@ -129,19 +129,19 @@ func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	if strings.Contains(plainTop, "◎") {
 		t.Fatalf("legacy ◎ glyph must be replaced by Φ in top bar, got %q", plainTop)
 	}
-	if len(zones) != 6 {
-		t.Fatalf("expected 6 exact top bar hitzones (3 tabs + 3 triggers), got %d", len(zones))
+	if len(zones) != 5 {
+		t.Fatalf("expected 5 exact top bar hitzones (2 tabs + 3 triggers), got %d", len(zones))
 	}
 	if strings.Contains(plainTop, "⇧Tab") {
 		t.Fatalf("top bar must not render ⇧Tab hint, got %q", plainTop)
 	}
-	// Clicking tab:inbox using its exact computed X1 hitbox must switch to Inbox.
+	// Clicking tab:forge using its exact computed X1 hitbox must switch to Forge.
 	for _, z := range zones {
-		if z.ID == "tab:inbox" {
+		if z.ID == "tab:forge" {
 			updated, _ = m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 			m = updated.(Model)
-			if m.activeTab != TabInbox {
-				t.Fatalf("clicking tab:inbox zone %+v failed to switch to TabInbox", z)
+			if m.activeTab != TabForge {
+				t.Fatalf("clicking tab:forge zone %+v failed to switch to TabForge", z)
 			}
 			break
 		}

@@ -25,6 +25,9 @@ func (s *Server) handleCreateProject() http.HandlerFunc {
 		if err := s.Brain.Store.UpsertProject(r.Context(), &p); err != nil {
 			return nil, err
 		}
+		if fm := s.forge(); fm != nil {
+			_, _ = fm.EnsureRepo(r.Context(), p.ID)
+		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": p.ID})
 		return p, nil
 	})
@@ -54,6 +57,9 @@ func (s *Server) handleDeleteProject() http.HandlerFunc {
 		id := r.PathValue("id")
 		if err := s.Brain.Store.DeleteProject(r.Context(), id); err != nil {
 			return nil, wrapNotFound(err, "project", id, http.StatusInternalServerError)
+		}
+		if fm := s.forge(); fm != nil {
+			_ = fm.DeleteRepo(id)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "deleted": true})
 		return map[string]any{"deleted": id}, nil

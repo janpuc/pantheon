@@ -1,14 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, Brain, Command, Cpu, FolderKanban, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { apiFetch, ArtifactBundle, AuthInfo, formatApiError, getSavedToken, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
+import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
+import { apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
 import { NowRunningBar } from "./NowRunningBar";
 import { InboxView } from "./components/InboxView";
 import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
-import { buildGroupedModelOptions, Button, OculusBeam, Select, shortModelName, Toast } from "./ui";
+import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, Select, shortModelName, Toast } from "./ui";
 import { ChatMessage, runWithToast, View } from "./utils";
 
 const StreamView = lazy(() => import("./components/StreamView"));
+const ForgeView = lazy(() => import("./components/ForgeView"));
 const ProjectsView = lazy(() => import("./components/ProjectsView"));
 const PolicyDrawer = lazy(() => import("./PolicyDrawer"));
 const SettingsDrawer = lazy(() => import("./SettingsDrawer"));
@@ -53,13 +54,14 @@ function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
 
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
-  const [view, setView] = useState<View>("inbox");
+  const [view, setView] = useState<View>("stream");
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState("");
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [inbox, setInbox] = useState<TaskItem[]>([]);
   const [inboxCursor, setInboxCursor] = useState(0);
+  const [forgeChanges, setForgeChanges] = useState<ForgeChange[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mountedProject, setMountedProject] = useState("");
@@ -128,6 +130,13 @@ export default function App() {
     } catch (err) { console.error("refresh inbox error:", err); }
   }, []);
 
+  const refreshForge = useCallback(async () => {
+    try {
+      const changes = await listForgeChanges();
+      setForgeChanges(changes);
+    } catch (err) { console.error("refresh forge error:", err); }
+  }, []);
+
   const refreshProjects = useCallback(async () => {
     try {
       const projs = await apiFetch<{ projects: Project[] }>("/api/v1/projects");
@@ -166,8 +175,8 @@ export default function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshStatus(), refreshInbox(), refreshProjects(), refreshEvents(mountedProject)]);
-  }, [mountedProject, refreshEvents, refreshInbox, refreshProjects, refreshStatus]);
+    await Promise.all([refreshStatus(), refreshInbox(), refreshForge(), refreshProjects(), refreshEvents(mountedProject)]);
+  }, [mountedProject, refreshEvents, refreshForge, refreshInbox, refreshProjects, refreshStatus]);
 
   useEffect(() => {
     void apiFetch<AuthInfo>("/api/v1/auth/me")
@@ -194,8 +203,11 @@ export default function App() {
     if (!auth?.authenticated) return;
     return subscribeRealtime((pulse) => {
       switch (pulse.kind) {
+        case "forge_updated":
+          void refreshForge();
+          break;
         case "run_updated":
-          void refreshStatus();
+          void Promise.all([refreshStatus(), refreshForge()]);
           if (inspectedRunRef.current && (!pulse.id || pulse.id === inspectedRunRef.current.id)) {
             void refreshInspectedSteps(inspectedRunRef.current.id);
           }
@@ -204,7 +216,7 @@ export default function App() {
           }
           break;
         case "run_step":
-          void refreshStatus();
+          void Promise.all([refreshStatus(), refreshForge()]);
           if (inspectedRunRef.current && (!pulse.id || pulse.id === inspectedRunRef.current.id)) {
             void refreshInspectedSteps(inspectedRunRef.current.id);
           }
@@ -225,7 +237,7 @@ export default function App() {
           break;
       }
     }, setRealtimeConnected);
-  }, [auth?.authenticated, refreshEvents, refreshInbox, refreshInspectedSteps, refreshProjects, refreshSelectedProject, refreshStatus]);
+  }, [auth?.authenticated, refreshEvents, refreshForge, refreshInbox, refreshInspectedSteps, refreshProjects, refreshSelectedProject, refreshStatus]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -234,11 +246,11 @@ export default function App() {
       if (document.visibilityState === "hidden") return;
       void refreshStatus();
       if (!realtimeConnected) {
-        void refreshInbox();
+        void Promise.all([refreshInbox(), refreshForge()]);
       }
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [auth?.authenticated, realtimeConnected, refreshInbox, refreshStatus]);
+  }, [auth?.authenticated, realtimeConnected, refreshForge, refreshInbox, refreshStatus]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -266,10 +278,29 @@ export default function App() {
     return () => { es.close(); setSseConnected(false); };
   }, [auth?.authenticated, refreshAll]);
 
+  const forgeForgingCount = useMemo(
+    () => forgeChanges.filter((c) => c.status === "forging").length,
+    [forgeChanges]
+  );
+
+  const forgeAttentionCount = useMemo(
+    () => forgeChanges.filter((c) => c.status === "gate" || c.status === "ready" || c.status === "conflict").length,
+    [forgeChanges]
+  );
+
   useEffect(() => {
-    const prefix = inbox.length > 0 ? `(${inbox.length}) ` : "";
-    document.title = `${prefix}${view === "inbox" ? "Inbox" : view === "projects" ? "Projects" : mountedProject || "Stream"} - Pantheon`;
-  }, [view, mountedProject, inbox.length]);
+    const badgeCount = forgeAttentionCount + inbox.length;
+    const prefix = badgeCount > 0 ? `(${badgeCount}) ` : "";
+    const surfaceLabel =
+      view === "forge"
+        ? "Forge"
+        : view === "inbox"
+          ? "Inbox"
+          : view === "projects"
+            ? "Spaces"
+            : mountedProject || "Stream";
+    document.title = `${prefix}${surfaceLabel} - Pantheon`;
+  }, [view, mountedProject, forgeAttentionCount, inbox.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -299,12 +330,13 @@ export default function App() {
       const now = Date.now();
       if (e.key === "g") { gPressedRef.current = now; return; }
       if (now - gPressedRef.current < 900) {
-        const gMap: Record<string, View> = { i: "inbox", s: "stream", p: "projects" };
+        const gMap: Record<string, View> = { s: "stream", f: "forge", i: "inbox", p: "projects" };
         if (gMap[e.key]) { setView(gMap[e.key]); gPressedRef.current = 0; return; }
       }
-      if (e.key === "1") setView("inbox");
-      else if (e.key === "2") setView("stream");
+      if (e.key === "1") setView("stream");
+      else if (e.key === "2") setView("forge");
       else if (e.key === "3") setView("projects");
+      else if (e.key === "4") setView("inbox");
       else if (view === "inbox" && e.key === "j") setInboxCursor((c) => Math.min(Math.max(inbox.length - 1, 0), c + 1));
       else if (view === "inbox" && e.key === "k") setInboxCursor((c) => Math.max(0, c - 1));
       else if (e.key === "?") { e.preventDefault(); setPanel((p) => (view === "stream" ? "peek" : p === "shortcuts" ? null : "shortcuts")); }
@@ -408,9 +440,10 @@ export default function App() {
   ], [projects]);
 
   const commandActions = useMemo(() => [
-    { label: "Go to Inbox (1)", group: "Navigation", run: () => setView("inbox") },
-    { label: "Go to Stream (2)", group: "Navigation", run: () => setView("stream") },
-    { label: "Go to Projects (3)", group: "Navigation", run: () => setView("projects") },
+    { label: "Go to Stream (1)", group: "Navigation", run: () => setView("stream") },
+    { label: "Go to Forge (2)", group: "Navigation", run: () => setView("forge") },
+    { label: "Manage Spaces (G P)", group: "Navigation", run: () => setView("projects") },
+    { label: "Open Inbox (G I)", group: "Navigation", run: () => setView("inbox") },
     { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setPanel("shortcuts") },
     { label: "Capture New Spark (n)", group: "Actions", run: () => setPanel("spark") },
     { label: "Compare Two Models Side by Side", group: "Actions", run: () => setPanel("compare") },
@@ -428,10 +461,14 @@ export default function App() {
   if (auth === null) return <div className="min-h-dvh flex items-center justify-center bg-[var(--stone-0)] text-[var(--ink-primary)] p-6"><OculusBeam variant="shaft" tone="oculus" label="Connecting to Pantheon" /></div>;
   if (!auth.authenticated) return <SignInScreen auth={auth} tokenInput={tokenInput} authError={authError} onTokenChange={setTokenInput} onSubmit={handleTokenSignIn} />;
 
-  const navItems: Array<{ id: View; label: string; keyHint: string; icon: ReactNode; badge?: number }> = [
-    { id: "inbox", label: "Inbox", keyHint: "1", icon: <InboxIcon className="w-4 h-4" />, badge: inbox.length },
-    { id: "stream", label: "Stream", keyHint: "2", icon: <MessageSquare className="w-4 h-4" /> },
-    { id: "projects", label: "Projects", keyHint: "3", icon: <FolderKanban className="w-4 h-4" /> },
+  const navItems: Array<{ id: View; label: string; keyHint: string; icon: ReactNode; badge?: number; live?: boolean }> = [
+    { id: "stream", label: "Stream", keyHint: "1", icon: <MessageSquare className="w-4 h-4" /> },
+    { id: "forge", label: "Forge", keyHint: "2", icon: <GitBranch className="w-4 h-4" />, badge: forgeAttentionCount, live: forgeForgingCount > 0 },
+  ];
+
+  const secondaryViews: Array<{ id: View; label: string; icon: ReactNode; badge?: number }> = [
+    { id: "projects", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" /> },
+    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-3.5 h-3.5" />, badge: inbox.length },
   ];
 
   const railTools: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
@@ -444,6 +481,7 @@ export default function App() {
   const liveConnected = realtimeConnected || sseConnected;
   const closePanel = () => setPanel(null);
   const viewFallback = <OculusBeam variant="shaft" tone="oculus" label="Loading view" />;
+  const viewTitle = view === "projects" ? "Spaces" : view === "forge" ? "Forge" : view === "inbox" ? "Inbox" : "Stream";
 
   return (
     <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[var(--ink-primary)]">
@@ -462,15 +500,24 @@ export default function App() {
             {navItems.map((item) => (
               <button key={item.id} type="button" onClick={() => setView(item.id)} title={`${item.label} (${item.keyHint})`} className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer ${view === item.id ? "border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]" : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]/60 hover:text-[var(--ink-primary)]"}`}>
                 <span className="flex items-center gap-2.5">{item.icon}{item.label}</span>
-                {item.badge ? <span className="rounded-[2px] text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{item.badge}</span> : null}
+                <span className="flex items-center gap-1.5">
+                  {item.live && <ChevronPulse tone="oculus" className="text-xs" />}
+                  {item.badge ? <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{item.badge}</span> : null}
+                </span>
               </button>
             ))}
           </nav>
           <div className="mt-4 pt-4 border-t border-[var(--hairline)] space-y-0.5">
+            {secondaryViews.map((sec) => (
+              <button key={sec.id} type="button" onClick={() => setView(sec.id)} className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer ${view === sec.id ? "border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]" : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70"}`}>
+                <span className="flex items-center gap-2.5">{sec.icon}{sec.label}</span>
+                {sec.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{sec.badge}</span> : null}
+              </button>
+            ))}
             {railTools.map((tool) => (
               <button key={tool.id} type="button" onClick={() => setPanel(tool.id)} className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer">
                 <span className="flex items-center gap-2.5">{tool.icon}{tool.label}</span>
-                {tool.badge ? <span className="rounded-[2px] font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">{tool.badge}</span> : null}
+                {tool.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">{tool.badge}</span> : null}
               </button>
             ))}
           </div>
@@ -494,8 +541,8 @@ export default function App() {
           <div className="h-12 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
-              <h2 className="font-display text-sm font-semibold capitalize">{view}</h2>
-              {view === "stream" && <Select size="sm" value={mountedProject} onChange={setMountedProject} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Mounted project" />}
+              <h2 className="font-display text-sm font-semibold">{viewTitle}</h2>
+              {(view === "stream" || view === "forge") && <Select size="sm" value={mountedProject} onChange={setMountedProject} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />}
             </div>
             <div className="flex items-center gap-1 sm:gap-2">
               {distinctModels.length > 0 && (
@@ -526,14 +573,33 @@ export default function App() {
 
         <NowRunningBar runs={status?.recent_runs || []} activeSteps={liveActiveSteps} onInspect={(r) => void openStepRail(r)} onSteer={handleSteerRun} onCancel={handleCancelRun} />
 
-        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
-          {view === "inbox" && (
-            <InboxView inbox={inbox} inboxCursor={inboxCursor} setInboxCursor={setInboxCursor} status={status} openCardMenuId={openCardMenuId} setOpenCardMenuId={setOpenCardMenuId} onOpenSpark={() => setPanel("spark")} onRefresh={refreshAll} onOpenArtifact={(id, tab) => void openArtifactInspector(id, tab)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />
-          )}
+        <main className={view === "forge" ? "flex-1 min-h-0 overflow-hidden" : "flex-1 overflow-y-auto pb-20 md:pb-6"}>
           {view === "stream" && (
             <Suspense fallback={viewFallback}>
               <StreamView messages={messages} setMessages={setMessages} mountedProject={mountedProject} projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={autocompleteEnabled} peekOpen={panel === "peek"} composerInputRef={composerInputRef} undoRetryRef={undoRetryRef} onOpenPeek={(q) => { if (q) setPeekInitialQ(q); setPanel("peek"); }} onRefresh={refreshAll} showToast={showToast} />
             </Suspense>
+          )}
+          {view === "forge" && (
+            <Suspense fallback={viewFallback}>
+              <ForgeView
+                changes={forgeChanges}
+                projects={projects}
+                mountedProject={mountedProject}
+                runs={status?.recent_runs || []}
+                activeSteps={liveActiveSteps}
+                onRefresh={refreshForge}
+                onOpenStepRail={(r) => void openStepRail(r)}
+                onCancelRun={handleCancelRun}
+                onGoToStream={(spaceId) => {
+                  if (spaceId !== undefined) setMountedProject(spaceId);
+                  setView("stream");
+                }}
+                showToast={showToast}
+              />
+            </Suspense>
+          )}
+          {view === "inbox" && (
+            <InboxView inbox={inbox} inboxCursor={inboxCursor} setInboxCursor={setInboxCursor} status={status} openCardMenuId={openCardMenuId} setOpenCardMenuId={setOpenCardMenuId} onOpenSpark={() => setPanel("spark")} onRefresh={refreshAll} onOpenArtifact={(id, tab) => void openArtifactInspector(id, tab)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />
           )}
           {view === "projects" && (
             <Suspense fallback={viewFallback}>
@@ -547,10 +613,11 @@ export default function App() {
             const active = view === item.id;
             return (
               <button key={item.id} onClick={() => setView(item.id)} className={`cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${active ? "text-[var(--oculus)]" : "text-[var(--ink-secondary)]"}`}>
-                {active && <span className="absolute top-0 inset-x-6 h-[2px] bg-[var(--oculus)]" />}
-                <span className="relative">
+                {active && <span className="absolute top-0 inset-x-8 h-[2px] bg-[var(--oculus)]" />}
+                <span className="relative flex items-center gap-1">
                   {item.icon}
-                  {item.badge ? <span className="absolute -top-1.5 -right-3 text-[9px] font-mono px-1 bg-[var(--oculus)] text-[var(--oculus-ink)] font-semibold">{item.badge}</span> : null}
+                  {item.live && <ChevronPulse tone="oculus" className="text-[11px]" />}
+                  {item.badge ? <span className="absolute -top-1.5 -right-3.5 text-[9px] font-mono tabular-nums px-1 border border-[var(--amber)]/40 bg-[var(--amber)] text-[var(--stone-0)] font-semibold">{item.badge}</span> : null}
                 </span>
                 <span>{item.label}</span>
               </button>
@@ -568,6 +635,7 @@ export default function App() {
             open
             onClose={closePanel}
             items={[
+              ...secondaryViews.map((sec) => ({ label: sec.label, icon: sec.icon, run: () => setView(sec.id) })),
               ...railTools.map((t) => ({ label: t.label, icon: t.icon, run: () => setPanel(t.id) })),
               { label: "Settings", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
               { label: "Shortcuts", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("shortcuts") },

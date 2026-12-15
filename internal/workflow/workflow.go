@@ -18,6 +18,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
@@ -105,6 +106,7 @@ type Manager struct {
 	Publish        EventPublisher
 	Notifier       notify.Notifier
 	Shipper        *gitship.Shipper
+	Forge          *forge.Manager
 	PublicURL      string
 	Logger         *slog.Logger
 
@@ -367,6 +369,29 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
 		return nil, err
 	}
+	if m.Forge != nil {
+		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
+	}
+	changeTitle := firstNonEmpty(in.Title, strings.TrimSpace(in.Brief))
+	if len(changeTitle) > 88 {
+		changeTitle = strings.TrimSpace(changeTitle[:88])
+	}
+	var parentIDs []string
+	if m.Forge != nil {
+		if head, err := m.Forge.HeadCommit(ctx, in.ProjectID); err == nil && head != "" {
+			parentIDs = []string{head}
+		}
+	}
+	_ = m.Brain.Store.UpsertForgeChange(ctx, &brain.ForgeChange{
+		ID:        "chg-" + run.ID,
+		SpaceID:   in.ProjectID,
+		ChangeID:  strings.ToLower(run.ID[:min(12, len(run.ID))]),
+		ParentIDs: parentIDs,
+		RunID:     run.ID,
+		Title:     firstNonEmpty(changeTitle, "Worker change for "+in.ProjectID),
+		Summary:   strings.TrimSpace(in.Brief),
+		Status:    brain.ForgeStatusForging,
+	})
 	if m.ingressClient != nil {
 		if resp, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", in.RunID, "Run").Send(ctx, in); err == nil {
 			run.RestateInvocationID, run.Status = resp.Id(), "running"
@@ -571,7 +596,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	if err != nil {
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
 		_, _ = runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
-			m.finalizeRun(sctx, in, 1, "", runUsage{}, verdict)
+			m.finalizeRun(sctx, in, 1, "", "", nil, runUsage{}, verdict)
 			return nil, nil
 		})
 		return verdict, nil
@@ -816,7 +841,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			ListValueUSD: router.EstimateListCostUSD(activeModel, totalIn, totalCached, totalOut),
 			TokensPerSec: lastTokSec, TTFTMs: lastTTFTMs,
 		}
-		if cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, u, &verdict); in.RequestAudit && cardID != "" {
+		if cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, diffPatch, lastBundle.Files, u, &verdict); in.RequestAudit && cardID != "" {
 			_, _, _ = m.AuditInboxCard(sctx, cardID)
 		}
 		m.finishVisibleStep(sctx, st, allPassed, summary, verdict.FilesCreated, "", lastError, lastTokSec)
@@ -851,7 +876,7 @@ func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.Sand
 	return out
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, u runUsage, verdict *brain.RunVerdict) string {
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, u runUsage, verdict *brain.RunVerdict) string {
 	now, status := time.Now().UTC(), "failed"
 	if verdict.Success {
 		status = "succeeded"
@@ -893,10 +918,69 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	} else {
 		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary), verdict.ArtifactID, "Inspect the Step Rail logs and retry or steer the next build.")
 	}
+	m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, verdict)
 	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
 	m.notifyAsync(title, verdict.Summary)
 	return cardTask.ID
+}
+
+func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, verdict *brain.RunVerdict) {
+	if m.Brain == nil || m.Brain.Store == nil {
+		return
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if err != nil || ch == nil {
+		ch = &brain.ForgeChange{
+			ID:       "chg-" + in.RunID,
+			SpaceID:  in.ProjectID,
+			ChangeID: strings.ToLower(in.RunID[:min(12, len(in.RunID))]),
+			RunID:    in.RunID,
+			Title:    firstNonEmpty(in.Title, "Worker change for "+in.ProjectID),
+		}
+	}
+	ch.Summary = verdict.Summary
+	if verdict.Success {
+		ch.Status = brain.ForgeStatusReady
+	} else {
+		ch.Status = brain.ForgeStatusGate
+	}
+	if len(bundleFiles) > 0 {
+		ch.Files = maps.Clone(bundleFiles)
+		var before map[string]string
+		if m.Forge != nil {
+			if headFiles, ferr := m.Forge.ReadHeadFiles(ctx, in.ProjectID); ferr == nil {
+				before = make(map[string]string, len(bundleFiles))
+				for k := range bundleFiles {
+					if orig, ok := headFiles[k]; ok {
+						before[k] = orig
+					}
+				}
+			}
+		}
+		sd := forge.ComputeStructuralDiff(ctx, before, bundleFiles)
+		ch.BehaviorChanged = sd.BehaviorChanged
+		ch.DiffAST = sd.DiffAST
+		ch.DiffText = firstNonEmpty(sd.DiffText, diffPatch)
+		ch.Additions = sd.Additions
+		ch.Deletions = sd.Deletions
+		for k := range bundleFiles {
+			low := strings.ToLower(k)
+			if strings.HasSuffix(low, ".html") || strings.HasSuffix(low, ".htm") {
+				ch.PreviewURL = "/preview/" + ch.ID + "/"
+				break
+			}
+		}
+	} else if strings.TrimSpace(diffPatch) != "" {
+		ch.DiffText = diffPatch
+	}
+	for _, art := range verdict.OutputArtifacts {
+		if strings.HasPrefix(strings.ToLower(art.ContentType), "image/") || strings.HasPrefix(strings.ToLower(art.MimeType), "image/") {
+			ch.ScreenshotArtifactID = art.ID
+			break
+		}
+	}
+	_ = m.Brain.Store.UpsertForgeChange(ctx, ch)
 }
 
 func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, verdict *brain.RunVerdict) {
@@ -951,11 +1035,15 @@ Return ONLY a single raw JSON object (no markdown fences, no commentary) with th
 }
 Important sandbox constraints:
 - The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible).
+- The worker container also bundles jj (Jujutsu), ast-grep (sg), and difftastic (difft). Prefer anonymous jj revisions and structural AST edits over fragile text patches.
 - Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
 - Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
 
 	var up strings.Builder
 	fmt.Fprintf(&up, "Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
+	if symCtx := forge.BuildSymbolContext(ctx, m.Brain.Store, in.ProjectID, in.Brief, 12); symCtx != "" {
+		fmt.Fprintf(&up, "\nIndexed Space symbols (SCIP/AST):\n%s\n", symCtx)
+	}
 	if repoOutline != "" {
 		fmt.Fprintf(&up, "\nExisting repository outline from code-intel:\n%s\n", repoOutline)
 	}

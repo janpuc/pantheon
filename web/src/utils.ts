@@ -1,6 +1,6 @@
 import { ArtifactBundle, ArtifactMeta, ClaimItem, formatApiError, TaskItem, ToolTrace } from "./api";
 
-export type View = "inbox" | "stream" | "projects";
+export type View = "stream" | "forge" | "inbox" | "projects";
 
 export interface ChatMessage {
   id: string;

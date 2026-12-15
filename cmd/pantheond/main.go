@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/protocol"
@@ -118,7 +120,8 @@ func main() {
 	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
 
 	dbDSN := envOr("PANTHEON_DB_DSN", "/data/pantheon.db")
-	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts"))
+	artifactDir := envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts")
+	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, artifactDir)
 	if err != nil {
 		logger.Error("failed to open brain store", "driver", dbDriver, "err", err)
 		os.Exit(1)
@@ -198,6 +201,7 @@ func main() {
 	shipper := gitship.NewShipperWithConfig(os.Getenv("PANTHEON_GITHUB_TOKEN"), srvCfg.Git.Provider, srvCfg.Git.Host, srvCfg.Git.APIBase)
 
 	broker := protocol.NewBroker()
+	forgeMgr := forge.NewManager(store, envOr("PANTHEON_REPOS_DIR", filepath.Join(filepath.Dir(artifactDir), "repos")), os.Getenv("PANTHEON_GITHUB_TOKEN"), logger)
 	wfManager := workflow.NewManager(workflow.Manager{
 		Brain:          brainEngine,
 		Router:         tankRouter,
@@ -212,10 +216,12 @@ func main() {
 		Publish:        broker.Publish,
 		Notifier:       notifier,
 		Shipper:        shipper,
+		Forge:          forgeMgr,
 		PublicURL:      publicURL,
 		Logger:         logger,
 	})
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
+	cmEngine.Forge = &forgeCodeModeAdapter{fm: forgeMgr}
 
 	authenticator, err := auth.New(ctx, auth.Config{
 		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),
@@ -255,6 +261,7 @@ func main() {
 		CodeMode:       cmEngine,
 		Engines:        engines,
 		Workflows:      wfManager,
+		Forge:          forgeMgr,
 		Auth:           authenticator,
 		Broker:         broker,
 		Metrics:        metrics,
@@ -357,6 +364,9 @@ func main() {
 			AuthorizedKeys:     os.Getenv("PANTHEON_SSH_AUTHORIZED_KEYS"),
 			AuthorizedKeysFile: envTrim("PANTHEON_SSH_AUTHORIZED_KEYS_FILE"),
 			Logger:             logger,
+			GitHandler: func(sess ssh.Session, service, repoPath string) error {
+				return forgeMgr.ServeSSHGit(sess.Context(), sess, service, repoPath)
+			},
 			ModelFactory: func(_ ssh.Session, renderer *lipgloss.Renderer) tea.Model {
 				return tui.NewSSHModel(tui.RunOptions{
 					BaseURL:      internalBaseURL,
@@ -527,4 +537,16 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+type forgeCodeModeAdapter struct {
+	fm *forge.Manager
+}
+
+func (a *forgeCodeModeAdapter) LandChange(ctx context.Context, changeID string) (any, error) {
+	return a.fm.LandChange(ctx, changeID)
+}
+
+func (a *forgeCodeModeAdapter) UndoChange(ctx context.Context, changeID string) (any, error) {
+	return a.fm.UndoChange(ctx, changeID)
 }

@@ -112,6 +112,13 @@ type CompareResult struct {
 	B      CompareSide `json:"b"`
 }
 
+// ForgeLandResult holds the response from POST /api/v1/forge/changes/{id}/land.
+type ForgeLandResult struct {
+	Change         brain.ForgeChange `json:"change"`
+	SymbolsIndexed int               `json:"symbols_indexed"`
+	Mirrored       bool              `json:"mirrored"`
+}
+
 type SSEChunk struct {
 	Event          string             `json:"-"`
 	Text           string             `json:"text"`
@@ -371,6 +378,62 @@ func (c *Client) TriageOutputRemote(ctx context.Context, req localai.TriageOutpu
 }
 func (c *Client) SummarizeTitleRemote(ctx context.Context, req localai.TabTitleRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/micro/tab-title", req, "title")
+}
+
+// CreateProject creates or updates a Space/Project via POST /api/v1/projects.
+func (c *Client) CreateProject(ctx context.Context, proj brain.Project) (*brain.Project, error) {
+	return apiDo[*brain.Project](c, ctx, http.MethodPost, "/api/v1/projects", proj)
+}
+
+// ListForgeChanges fetches living changes from GET /api/v1/forge/changes.
+func (c *Client) ListForgeChanges(ctx context.Context, spaceID, status string) ([]brain.ForgeChange, error) {
+	q := url.Values{}
+	if s := strings.TrimSpace(spaceID); s != "" {
+		q.Set("space_id", s)
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		q.Set("status", st)
+	}
+	path := "/api/v1/forge/changes"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return apiKey[[]brain.ForgeChange](c, ctx, http.MethodGet, path, nil, "changes")
+}
+
+// GetForgeChange fetches a single ForgeChange from GET /api/v1/forge/changes/{id}.
+func (c *Client) GetForgeChange(ctx context.Context, id string) (*brain.ForgeChange, error) {
+	return apiDo[*brain.ForgeChange](c, ctx, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id)), nil)
+}
+
+// LandForgeChange lands a change onto main via POST /api/v1/forge/changes/{id}/land.
+func (c *Client) LandForgeChange(ctx context.Context, id string) (*ForgeLandResult, error) {
+	return apiDo[*ForgeLandResult](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/land", map[string]any{})
+}
+
+// UndoForgeChange reverts a landed change via POST /api/v1/forge/changes/{id}/undo.
+func (c *Client) UndoForgeChange(ctx context.Context, id string) (*brain.ForgeChange, error) {
+	return apiKey[*brain.ForgeChange](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/undo", map[string]any{}, "change")
+}
+
+// AbandonForgeChange abandons a change via POST /api/v1/forge/changes/{id}/abandon.
+func (c *Client) AbandonForgeChange(ctx context.Context, id string) (*brain.ForgeChange, error) {
+	return apiKey[*brain.ForgeChange](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/abandon", map[string]any{}, "change")
+}
+
+// ResolveForgeChange resolves a conflicted or gated change via POST /api/v1/forge/changes/{id}/resolve.
+func (c *Client) ResolveForgeChange(ctx context.Context, id, notes string) (*brain.ForgeChange, error) {
+	body := map[string]any{}
+	if n := strings.TrimSpace(notes); n != "" {
+		body["notes"] = n
+	}
+	return apiKey[*brain.ForgeChange](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/resolve", body, "change")
+}
+
+// SearchSpaceSymbols queries structural AST/SCIP symbols via GET /api/v1/spaces/{id}/symbols.
+func (c *Client) SearchSpaceSymbols(ctx context.Context, spaceID, query string) ([]brain.SpaceSymbol, error) {
+	path := withQueryParam("/api/v1/spaces/"+url.PathEscape(strings.TrimSpace(spaceID))+"/symbols", "q", query)
+	return apiKey[[]brain.SpaceSymbol](c, ctx, http.MethodGet, path, nil, "symbols")
 }
 
 func (c *Client) UploadArtifact(ctx context.Context, localPath, projectID string) (*brain.Artifact, error) {

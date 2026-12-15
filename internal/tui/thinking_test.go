@@ -337,11 +337,11 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	topL, topR, zones := m.topBarLayout(110)
 	topLine := stripOSCAndCSI(topL + " " + topR)
-	if !strings.Contains(topLine, "Inbox") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
-		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside Inbox without parens, got %q", topLine)
+	if !strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
+		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside Forge without parens, got %q", topLine)
 	}
-	if len(zones) != 7 {
-		t.Fatalf("expected 7 exact topbar hitzones when activeRuns > 0 (3 tabs + workers pill + 3 triggers), got %+v", zones)
+	if len(zones) != 6 {
+		t.Fatalf("expected 6 exact topbar hitzones when activeRuns > 0 (2 tabs + workers pill + 3 triggers), got %+v", zones)
 	}
 	for _, z := range zones {
 		if z.ID == "util:keys" {

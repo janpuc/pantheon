@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,5 +315,141 @@ func TestServerAuthorizedKeyPTYAndGracefulShutdown(t *testing.T) {
 	case <-waitDone:
 	case <-time.After(5 * time.Second):
 		t.Fatalf("SSH client session did not close after server Shutdown")
+	}
+}
+
+func TestServerGitExecNonPTY(t *testing.T) {
+	authorizedSigner, authorizedPub := generateTestEd25519Key(t)
+	hostKeyPath := filepath.Join(t.TempDir(), "ssh_host_ed25519_key")
+
+	var mu sync.Mutex
+	var gotService, gotRepo string
+	var tuiCalled bool
+
+	srv, err := New(Config{
+		Addr:           "127.0.0.1:0",
+		HostKeyPath:    hostKeyPath,
+		AuthorizedKeys: authorizedPub + " dev@pantheon\n",
+		Logger:         discardLogger(),
+		ModelFactory: func(sess charmssh.Session, renderer *lipgloss.Renderer) tea.Model {
+			mu.Lock()
+			tuiCalled = true
+			mu.Unlock()
+			return testModelFactory(sess, renderer)
+		},
+		GitHandler: func(sess charmssh.Session, service, repoPath string) error {
+			mu.Lock()
+			gotService = service
+			gotRepo = repoPath
+			mu.Unlock()
+			_, err := io.WriteString(sess, "GIT_EXEC_OK "+service+" "+repoPath+"\n")
+			return err
+		},
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start server: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	}()
+
+	clientCfg := &ssh.ClientConfig{
+		User:            "dev",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(authorizedSigner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	client, err := ssh.Dial("tcp", srv.Addr(), clientCfg)
+	if err != nil {
+		t.Fatalf("authorized ssh.Dial failed: %v", err)
+	}
+	defer client.Close()
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+	defer session.Close()
+
+	// Execute non-PTY git-upload-pack command without requesting a PTY.
+	out, err := session.CombinedOutput("git-upload-pack '/demo.git'")
+	if err != nil {
+		t.Fatalf("git-upload-pack exec failed: %v (output=%q)", err, string(out))
+	}
+
+	mu.Lock()
+	svc, repo, tui := gotService, gotRepo, tuiCalled
+	mu.Unlock()
+
+	if svc != "git-upload-pack" {
+		t.Fatalf("expected service git-upload-pack, got %q", svc)
+	}
+	if repo != "/demo.git" {
+		t.Fatalf("expected repoPath /demo.git, got %q", repo)
+	}
+	if tui {
+		t.Fatalf("expected Bubble Tea ModelFactory not to be invoked for git exec")
+	}
+	if !strings.Contains(string(out), "GIT_EXEC_OK git-upload-pack /demo.git") {
+		t.Fatalf("unexpected git exec output: %q", string(out))
+	}
+}
+
+func TestServerGitExecDisabledReturnsError(t *testing.T) {
+	authorizedSigner, authorizedPub := generateTestEd25519Key(t)
+	hostKeyPath := filepath.Join(t.TempDir(), "ssh_host_ed25519_key")
+
+	srv, err := New(Config{
+		Addr:           "127.0.0.1:0",
+		HostKeyPath:    hostKeyPath,
+		AuthorizedKeys: authorizedPub + " dev@pantheon\n",
+		Logger:         discardLogger(),
+		ModelFactory:   testModelFactory,
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start server: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	}()
+
+	clientCfg := &ssh.ClientConfig{
+		User:            "dev",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(authorizedSigner)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	client, err := ssh.Dial("tcp", srv.Addr(), clientCfg)
+	if err != nil {
+		t.Fatalf("authorized ssh.Dial failed: %v", err)
+	}
+	defer client.Close()
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+	defer session.Close()
+
+	out, err := session.CombinedOutput("git-receive-pack '/demo.git'")
+	if err == nil {
+		t.Fatalf("expected non-zero exit when GitHandler is nil, got output %q", string(out))
+	}
+	if !strings.Contains(string(out), "not enabled") {
+		t.Fatalf("expected clean stderr message, got %q", string(out))
 	}
 }

@@ -386,18 +386,18 @@ func TestHoverHapticsStrictlyPairedWithVisibleHeaderHighlight(t *testing.T) {
 
 	// 4. Hovering a topbar tab fires 1 light hover tick AND visibly highlights the tab in Oculus ice (#7dd3fc).
 	_, _, zones := m.topBarLayout(110)
-	var inboxZone HitZone
+	var forgeZone HitZone
 	for _, z := range zones {
-		if z.ID == "tab:inbox" {
-			inboxZone = z
+		if z.ID == "tab:forge" {
+			forgeZone = z
 			break
 		}
 	}
 	now = now.Add(200 * time.Millisecond)
-	updated, _ = m.Update(tea.MouseMsg{X: inboxZone.X1 + 1, Y: 0, Action: tea.MouseActionMotion})
+	updated, _ = m.Update(tea.MouseMsg{X: forgeZone.X1 + 1, Y: 0, Action: tea.MouseActionMotion})
 	m = updated.(Model)
-	if len(fired) != 2 || m.hoveredTarget != "tab:inbox" {
-		t.Fatalf("expected hover tick on tab:inbox, got fired=%v target=%q", fired, m.hoveredTarget)
+	if len(fired) != 2 || m.hoveredTarget != "tab:forge" {
+		t.Fatalf("expected hover tick on tab:forge, got fired=%v target=%q", fired, m.hoveredTarget)
 	}
 	topL, _, _ := m.topBarLayout(110)
 	if !strings.Contains(topL, "38;2;125;211;252") {

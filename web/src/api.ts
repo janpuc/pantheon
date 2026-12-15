@@ -73,6 +73,52 @@ export interface ProjectDetail {
   policies?: ModelPolicyView[];
 }
 
+export type ForgeChangeStatus = "forging" | "gate" | "ready" | "landed" | "abandoned" | "conflict";
+
+export interface ForgeChange {
+  id: string;
+  space_id: string;
+  change_id: string;
+  commit_id?: string;
+  parent_ids?: string[];
+  run_id?: string;
+  title: string;
+  summary?: string;
+  status: ForgeChangeStatus;
+  has_conflict: boolean;
+  behavior_changed: boolean;
+  diff_ast?: string;
+  diff_text?: string;
+  additions: number;
+  deletions: number;
+  preview_url?: string;
+  screenshot_artifact_id?: string;
+  pre_land_op_id?: string;
+  post_land_op_id?: string;
+  files?: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SpaceSymbol {
+  id: string;
+  space_id: string;
+  file_path: string;
+  symbol_name: string;
+  kind: string;
+  signature?: string;
+  line: number;
+  callers?: string[];
+  updated_at: string;
+}
+
+export interface LandForgeChangeResult {
+  change: ForgeChange;
+  symbols_indexed: number;
+  mirrored: boolean;
+  mirror_error?: string;
+}
+
 const TOKEN_KEY = "pantheon_bearer_token";
 const GET_RETRY_DELAYS_MS = [350, 1000];
 
@@ -202,7 +248,7 @@ export async function apiFetch<T = unknown>(path: string, init?: ApiFetchOptions
   throw new ApiError("Pantheon server is temporarily unavailable", { code: "server_unavailable", retryable: true, status: 503 });
 }
 
-export type RealtimePulseKind = "stream_event" | "run_updated" | "run_step" | "inbox_updated" | "project_updated";
+export type RealtimePulseKind = "stream_event" | "run_updated" | "run_step" | "inbox_updated" | "project_updated" | "forge_updated";
 
 export interface RealtimePulse {
   kind: RealtimePulseKind;
@@ -210,6 +256,8 @@ export interface RealtimePulse {
   id?: string;
   ts: number;
 }
+
+export type PulseEvent = RealtimePulse;
 
 export async function readSSEStream(body: ReadableStream<Uint8Array>, onEvent: (event: string, payload: Record<string, unknown>) => void): Promise<void> {
   const reader = body.getReader();
@@ -311,4 +359,45 @@ export function artifactDownloadUrl(idOrUrl: string, inline = false): string {
   if (token) params.set("token", token);
   const q = params.toString();
   return q ? `${path}?${q}` : path;
+}
+
+export async function listForgeChanges(opts?: { space_id?: string; status?: ForgeChangeStatus | "" }): Promise<ForgeChange[]> {
+  const params = new URLSearchParams();
+  if (opts?.space_id) params.set("space_id", opts.space_id);
+  if (opts?.status) params.set("status", opts.status);
+  const q = params.toString();
+  const res = await apiFetch<{ changes?: ForgeChange[] }>(`/api/v1/forge/changes${q ? `?${q}` : ""}`);
+  return res.changes || [];
+}
+
+export async function getForgeChange(id: string): Promise<ForgeChange> {
+  return apiFetch<ForgeChange>(`/api/v1/forge/changes/${encodeURIComponent(id)}`);
+}
+
+export async function landForgeChange(id: string): Promise<LandForgeChangeResult> {
+  return apiFetch<LandForgeChangeResult>(`/api/v1/forge/changes/${encodeURIComponent(id)}/land`, { method: "POST" });
+}
+
+export async function undoForgeChange(id: string): Promise<ForgeChange> {
+  const res = await apiFetch<{ change: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/undo`, { method: "POST" });
+  return res.change;
+}
+
+export async function abandonForgeChange(id: string): Promise<ForgeChange> {
+  const res = await apiFetch<{ change: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/abandon`, { method: "POST" });
+  return res.change;
+}
+
+export async function resolveForgeChange(id: string, notes?: string): Promise<ForgeChange> {
+  const init: ApiFetchOptions = notes && notes.trim() ? { method: "POST", json: { notes: notes.trim() } } : { method: "POST" };
+  const res = await apiFetch<{ change: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/resolve`, init);
+  return res.change;
+}
+
+export async function searchSpaceSymbols(spaceId: string, q?: string): Promise<SpaceSymbol[]> {
+  const params = new URLSearchParams();
+  if (q && q.trim()) params.set("q", q.trim());
+  const qs = params.toString();
+  const res = await apiFetch<{ symbols?: SpaceSymbol[] }>(`/api/v1/spaces/${encodeURIComponent(spaceId)}/symbols${qs ? `?${qs}` : ""}`);
+  return res.symbols || [];
 }

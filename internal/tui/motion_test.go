@@ -182,8 +182,8 @@ func TestV125SevenPolishItems(t *testing.T) {
 	if !strings.Contains(ansi.Strip(topR), "^P Picker") {
 		t.Fatalf("top bar trigger caps should dynamically reflect remapped [keybindings], got %q", ansi.Strip(topR))
 	}
-	if len(zones) != 6 {
-		t.Fatalf("expected 6 exact top bar hitzones, got %d", len(zones))
+	if len(zones) != 5 {
+		t.Fatalf("expected 5 exact top bar hitzones, got %d", len(zones))
 	}
 
 	// 6. Inline atomic attachment 2-step double-Backspace delete + positional LLM expansion.

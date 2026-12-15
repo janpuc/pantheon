@@ -154,3 +154,12 @@ When `serviceMonitor.enabled=true`, Pantheon exposes `/metrics` on port `8080` w
 - `pantheon_llm_tokens_total`: token counters split by direction (`input`, `cached`, `output`) and model.
 - `pantheon_codemode_executions_total`: QuickJS-WASM sandbox invocation count and outcome.
 - `pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`: live subscription and flat-rate pool telemetry.
+
+## The Forge (Post-PR Change Graph and Native Origin)
+
+Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`jj`) and Git change graph built directly into `pantheond`:
+
+1. **Built-in Space Git Origin:** creating a Space automatically initializes a bare Git repository under `<dataDir>/repos/<space>.git` with a seeded `main` branch. `pantheond` serves authenticated Git Smart HTTP at `/git/<space>.git/...` (supporting both Bearer tokens and HTTP Basic auth) and non-PTY SSH Git exec (`git-upload-pack` and `git-receive-pack`) over the embedded Wish SSH server alongside interactive PTY TUI sessions. Optional bidirectional remote mirroring pushes `main` to `repo_url` on Land whenever configured.
+2. **Living Change Graph and Atomic Land / Undo:** every worker run creates a linked `forging` node in `forge_changes` and emits `forge_updated` pulses over PostgreSQL `LISTEN / NOTIFY`. When verified, operators click or press **Land** (`POST /api/v1/forge/changes/{id}/land`) to commit directly onto `main`, recording `pre_land_op_id` and `post_land_op_id` for instant atomic rollback (`POST /api/v1/forge/changes/{id}/undo`).
+3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `jj` (Jujutsu), `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
+4. **Portable Previews:** `/preview/<change-id>/` serves sandboxed static previews directly from `pantheond` with zero external ingress lock-in, automatically expiring after 15 minutes or immediately on Land or Abandon.

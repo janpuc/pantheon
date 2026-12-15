@@ -612,6 +612,9 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		}
 		return ""
 	}
+	if m.activeTab == TabForge {
+		return m.forgeHoverAt(x, y, topY, w, h)
+	}
 	if m.activeTab == TabInbox && m.inbox.Inspecting == nil && len(m.inbox.Cards) > 0 {
 		kind, idx, pillID, _, _ := m.inboxTargetAt(x, y, topY, w, h)
 		switch kind {

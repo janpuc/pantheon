@@ -24,6 +24,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
@@ -163,6 +164,7 @@ type Server struct {
 	CodeMode                                                             *codemode.Engine
 	Engines                                                              *engine.Registry
 	Workflows                                                            *workflow.Manager
+	Forge                                                                *forge.Manager
 	Auth                                                                 *auth.Authenticator
 	Broker                                                               *Broker
 	Metrics                                                              *Metrics
@@ -175,6 +177,7 @@ type Server struct {
 	Namespace, Version                                                   string
 
 	localBridgeOnce   sync.Once
+	forgeOnce         sync.Once
 	realtimeOnce      sync.Once
 	realtimeStartOnce sync.Once
 	realtimeHub       *RealtimeHub
@@ -256,6 +259,9 @@ func (s *Server) Handler() http.Handler {
 	previewMux := http.NewServeMux()
 	previewMux.HandleFunc("GET /preview/{runID}/{path...}", s.handlePreviewRun)
 	mux.Handle("/preview/", s.Auth.Middleware(previewMux))
+	if fm := s.forge(); fm != nil {
+		mux.Handle("/git/", s.Auth.Middleware(fm.SmartHTTPHandler()))
+	}
 	api.HandleFunc("GET /api/v1/local/bridge", s.handleLocalBridge)
 
 	ps := parseParams
@@ -330,6 +336,15 @@ func (s *Server) Handler() http.Handler {
 		{"runs.steps", "GET /api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps(), nil, nil},
 		{"runs.steer", "POST /api/v1/runs/{id}/steer", "Inject a mid-run steering note into an active run", s.handleSteerRun(), nil, ps("message*|Steering instruction for the active worker")},
 		{"runs.cancel", "POST /api/v1/runs/{id}/cancel", "Cancel an active worker run", s.handleCancelRun(), nil, nil},
+
+		{"forge.list", "GET /api/v1/forge/changes", "List living Jujutsu/Git changes in The Forge", s.handleListForgeChanges(), ps("space_id|Optional Space ID filter", "status|Optional status filter (forging, gate, ready, landed, abandoned, conflict)", "limit|integer|Maximum changes to return"), nil},
+		{"forge.get", "GET /api/v1/forge/changes/{id}", "Get details, structural diff, and preview metadata for a Forge change", s.handleGetForgeChange(), nil, nil},
+		{"forge.sync", "POST /api/v1/forge/changes", "Create or synchronize a living Forge change node", s.handleSyncForgeChange(), nil, ps("space_id*|Target Space slug", "title*|Short change title", "summary|Change summary", "status|Change status (forging, gate, ready, conflict)", "parent_ids|array|Parent change or commit IDs", "files|object|Map of relative file paths to contents", "preview_url|Optional live preview URL", "screenshot_artifact_id|Optional screenshot artifact ID")},
+		{"forge.land", "POST /api/v1/forge/changes/{id}/land", "Land a Forge change directly onto the Space main branch and refresh SCIP symbols", s.handleLandForgeChange(), nil, nil},
+		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Atomically undo a landed Forge change back to pre_land_op_id", s.handleUndoForgeChange(), nil, nil},
+		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), nil, nil},
+		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a gate or conflict change to ready", s.handleResolveForgeChange(), nil, ps("notes|Optional resolution notes")},
+		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
 
 		{"models.policy", "GET /api/v1/policy", "Get 5-role model routing policy", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			pid := strings.TrimSpace(r.URL.Query().Get("project_id"))
@@ -525,6 +540,7 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 		allowGzip := r.Header.Get("Upgrade") == "" &&
 			strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") &&
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
+			!strings.HasPrefix(r.URL.Path, "/git/") &&
 			r.URL.Path != "/api/v1/agui/stream" &&
 			r.URL.Path != "/api/v1/realtime"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}

@@ -270,7 +270,8 @@ func (m *Model) refreshViewportContent() {
 	w, h := m.dims()
 	if len(m.items) == 0 {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(12, h-6))
-		doc := RenderEmptyCanvasEmblem(m.theme, max(24, w-2), vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys)
+		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
+		doc := RenderEmptyCanvasEmblemWithForge(m.theme, max(24, w-2), vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys, forgingTitle, forgeReadyN)
 		m.streamToolLines, m.streamTurnLines, m.streamLinks, m.streamDocLines = nil, nil, nil, strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
 		m.viewport.GotoTop()
@@ -327,6 +328,9 @@ func (m Model) extractActiveSelection(w, h int) string {
 		if lines := strings.Split(RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekSheetHeight(bodyH), m.animFrame), "\n"); len(lines) > 2 {
 			return ExtractSelectionText(lines[1:len(lines)-1], m.selection)
 		}
+	case "forge":
+		rendered, _ := RenderForgeView(m.theme, &m, w, bodyH)
+		return ExtractSelectionText(strings.Split(rendered, "\n"), m.selection)
 	case "inbox":
 		return ExtractSelectionText(strings.Split(RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys), "\n"), m.selection)
 	case "projects":
@@ -388,6 +392,9 @@ func (m Model) renderBaseView(w, h int) string {
 		peekH := peekSheetHeight(bodyH)
 		vpView, _ := renderVP(bodyH - peekH - 1)
 		body = vpView + "\n\n" + highlight(RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekH, m.animFrame), "peek", max(0, m.peek.Scroll-1))
+	case m.activeTab == TabForge:
+		rendered, _ := RenderForgeView(m.theme, &m, w, bodyH)
+		body = highlight(rendered, "forge", 0)
 	case m.activeTab == TabInbox:
 		body = highlight(RenderInboxViewWithHover(m.theme, &m.inbox, w, bodyH, m.hoveredTarget, m.keys), "inbox", 0)
 	case m.activeTab == TabProjects:
@@ -428,7 +435,8 @@ func (m Model) View() string {
 			}
 			workerLine = ChevronPulse(m.animFrame) + " " + formatWorkerSummaryLine(active[0], step, m.now())
 		}
-		return RenderSanctuaryScreen(m.theme, w, h, m.animFrame, workerLine, m.inboxWaitingCount())
+		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
+		return RenderSanctuaryScreenWithForge(m.theme, w, h, m.animFrame, workerLine, m.inboxWaitingCount(), forgingTitle, forgeReadyN)
 	}
 	base := m.renderBaseView(w, h)
 	var modal string
@@ -722,7 +730,8 @@ func (m *Model) startDragSelection(view string, row, col int) {
 
 func (m Model) topBarLayout(width int) (left, right string, zones []HitZone) {
 	width = pick(width > 0, width, 80)
-	inboxN, kb := m.inboxWaitingCount(), m.keys.Merge()
+	forgingN, forgeAttentionN := m.forgeCounts()
+	kb := m.keys.Merge()
 	phiMark := m.theme.LuminousBold.Render(BrandGlyph)
 	brand := pick(width < 72, phiMark, phiMark+" "+m.theme.AsstLabel.Render("Pantheon"))
 	brandDiv := pick(width < 72, " "+m.theme.Divider.Render("│")+" ", "  "+m.theme.Divider.Render("│")+"  ")
@@ -730,23 +739,36 @@ func (m Model) topBarLayout(width int) (left, right string, zones []HitZone) {
 	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandDiv)
 	var pills []string
 	for i, tb := range []struct {
-		id    string
-		tab   ViewTab
-		label string
-		badge int
-	}{{"tab:stream", TabStream, "Stream", 0}, {"tab:inbox", TabInbox, "Inbox", inboxN}, {"tab:projects", TabProjects, "Projects", 0}} {
+		id      string
+		tab     ViewTab
+		label   string
+		forging int
+		badge   int
+	}{
+		{"tab:stream", TabStream, "Stream", 0, 0},
+		{"tab:forge", TabForge, "Forge", forgingN, forgeAttentionN},
+	} {
 		hov, act := m.hoveredTarget == tb.id, m.activeTab == tb.tab
 		st := pick(act, pick(hov, m.theme.HoverUnderline, m.theme.ActiveTabStyle), pick(hov, m.theme.HoverBold, m.theme.MetaText))
-		rendered := st.Render(tb.label) + pick(tb.badge > 0, " "+m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge)), "")
+		rendered := st.Render(tb.label)
+		if tb.forging > 0 {
+			rendered += " " + m.theme.BadgeInfo.Render(ChevronPulse(m.animFrame))
+		}
+		if tb.badge > 0 {
+			rendered += " " + m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge))
+		}
 		w := lipgloss.Width(rendered)
 		zones, pills = append(zones, HitZone{tb.id, cursorX, 0, cursorX + w, 1}), append(pills, rendered)
-		cursorX += w + pick(i < 2, len(tabSep), 0)
+		cursorX += w + pick(i == 0, len(tabSep), 0)
 	}
 	left = brand + brandDiv + strings.Join(pills, tabSep)
 
 	compact, activeRunsN := width < 92, len(m.activeWorkerRuns())
 	if activeRunsN == 0 && m.status != nil && m.status.ActiveRuns > 0 {
 		activeRunsN = m.status.ActiveRuns
+	}
+	if activeRunsN == 0 && forgingN > 0 {
+		activeRunsN = forgingN
 	}
 	var triggers []topBarTrigger
 	if activeRunsN > 0 {
@@ -892,6 +914,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if next := m.hoverTargetAt(msg.X, msg.Y, w, h); next != m.hoveredTarget {
 			prev := m.hoveredTarget
 			m.hoveredTarget = next
+			m.forgeHoverTarget = pick(strings.HasPrefix(next, "forge:"), next, "")
 			m.haptics.TriggerHover(next)
 			if isViewportHoverTarget(prev) || isViewportHoverTarget(next) {
 				m.refreshViewportContent()
@@ -940,8 +963,10 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if z.Contains(msg.X, msg.Y) {
 				m.haptics.TriggerClick()
 				switch z.ID {
-				case "tab:stream", "tab:inbox", "tab:projects":
-					return m.switchTab(pick(z.ID == "tab:inbox", TabInbox, pick(z.ID == "tab:projects", TabProjects, TabStream)), false)
+				case "tab:stream":
+					return m.switchTab(TabStream, false)
+				case "tab:forge":
+					return m.switchTab(TabForge, false)
 				case "util:workers":
 					return m.openWorkersOverlay("")
 				case "util:picker", "util:usage", "util:keys":
@@ -960,6 +985,8 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch m.activeTab {
 	case TabStream:
 		return m.handleStreamClick(msg.X, msg.Y, topY)
+	case TabForge:
+		return m.handleForgeClick(msg.X, msg.Y, topY, w, h)
 	case TabInbox:
 		return m.handleInboxClick(msg.X, msg.Y, topY, w, h)
 	case TabProjects:
@@ -995,6 +1022,19 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 			return m, m.scrollViewportWheel(msg, dir)
 		}
 		m.scrollUnbounded(&m.peek.Scroll, dir*3, dir)
+	case m.activeTab == TabForge && len(m.forgeChanges) > 0:
+		topY := m.bodyTopY()
+		bodyH := max(1, h-topY-lipgloss.Height(m.renderPiFooter(w)))
+		g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, w, bodyH, m.forgeStatusHeader() != "")
+		if g.split && msg.X < g.clickListW {
+			if m.pickerWheelAllowed() && m.stepListCursor(&m.forgeIdx, dir, len(m.forgeChanges)) {
+				m.forgeScroll = 0
+				return m, m.maybePrefetchForgeDetails()
+			}
+			return m, nil
+		}
+		_, meta := RenderForgeView(m.theme, &m, w, bodyH)
+		m.scrollOverlay(&m.forgeScroll, dir*3, meta.maxScroll, dir)
 	case m.activeTab == TabInbox && m.inbox.Inspecting != nil:
 		m.scrollUnbounded(&m.inbox.InspectScroll, dir*3, dir)
 	case m.activeTab == TabStream:

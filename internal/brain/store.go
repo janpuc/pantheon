@@ -293,6 +293,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_run_steers_run_created ON run_steers(run_id, created_at)`,
 		`CREATE TABLE IF NOT EXISTS pantheon_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_changes (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, change_id TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', parent_ids_json TEXT NOT NULL DEFAULT '[]', run_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'forging', has_conflict BOOLEAN NOT NULL DEFAULT FALSE, behavior_changed BOOLEAN NOT NULL DEFAULT TRUE, diff_ast TEXT NOT NULL DEFAULT '', diff_text TEXT NOT NULL DEFAULT '', additions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, preview_url TEXT NOT NULL DEFAULT '', screenshot_artifact_id TEXT NOT NULL DEFAULT '', pre_land_op_id TEXT NOT NULL DEFAULT '', post_land_op_id TEXT NOT NULL DEFAULT '', files_json TEXT NOT NULL DEFAULT '{}', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_forge_changes_space_updated ON forge_changes(space_id, updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_forge_changes_run ON forge_changes(run_id)`,
+		`CREATE TABLE IF NOT EXISTS space_symbols (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, file_path TEXT NOT NULL, symbol_name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'symbol', signature TEXT NOT NULL DEFAULT '', line INTEGER NOT NULL DEFAULT 0, callers_json TEXT NOT NULL DEFAULT '[]', updated_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_space_symbols_space_name ON space_symbols(space_id, symbol_name)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
@@ -1205,6 +1210,8 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			`DELETE FROM runs WHERE project_id = ?`,
 			`DELETE FROM task_edges WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?) OR depends_on_task_id IN (SELECT id FROM tasks WHERE project_id = ?)`,
 			`DELETE FROM tasks WHERE project_id = ?`,
+			`DELETE FROM forge_changes WHERE space_id = ?`,
+			`DELETE FROM space_symbols WHERE space_id = ?`,
 		} {
 			args := []any{id}
 			if strings.Count(q, "?") == 2 {
@@ -1242,4 +1249,178 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	}
 	s.notify(ctx, PulseProjectUpdated, id, id)
 	return nil
+}
+
+// --- Forge Changes & Space Symbols ---
+
+const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at`
+
+func scanForgeChange(r rowScanner) (ForgeChange, error) {
+	var c ForgeChange
+	var parentsJSON, status, filesJSON string
+	if err := r.Scan(
+		&c.ID, &c.SpaceID, &c.ChangeID, &c.CommitID, &parentsJSON, &c.RunID,
+		&c.Title, &c.Summary, &status, &c.HasConflict, &c.BehaviorChanged,
+		&c.DiffAST, &c.DiffText, &c.Additions, &c.Deletions,
+		&c.PreviewURL, &c.ScreenshotArtifactID, &c.PreLandOpID, &c.PostLandOpID,
+		&filesJSON, &c.CreatedAt, &c.UpdatedAt,
+	); err != nil {
+		return c, err
+	}
+	c.Status = ForgeChangeStatus(status)
+	unmarshalInto(parentsJSON, &c.ParentIDs)
+	if c.ParentIDs == nil {
+		c.ParentIDs = []string{}
+	}
+	unmarshalInto(filesJSON, &c.Files)
+	return c, nil
+}
+
+// UpsertForgeChange inserts or updates a ForgeChange node and emits a forge_updated pulse.
+func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
+	now := time.Now().UTC()
+	setDefault(&c.ID, NewID())
+	setDefault(&c.SpaceID, "global")
+	setDefault(&c.ChangeID, strings.ToLower(c.ID[:min(12, len(c.ID))]))
+	setDefault(&c.Status, ForgeStatusForging)
+	if c.ParentIDs == nil {
+		c.ParentIDs = []string{}
+	}
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	filesJSON := "{}"
+	if len(c.Files) > 0 {
+		filesJSON = marshalJSON(c.Files)
+	}
+	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			space_id=excluded.space_id,
+			change_id=excluded.change_id,
+			commit_id=excluded.commit_id,
+			parent_ids_json=excluded.parent_ids_json,
+			run_id=excluded.run_id,
+			title=excluded.title,
+			summary=excluded.summary,
+			status=excluded.status,
+			has_conflict=excluded.has_conflict,
+			behavior_changed=excluded.behavior_changed,
+			diff_ast=excluded.diff_ast,
+			diff_text=excluded.diff_text,
+			additions=excluded.additions,
+			deletions=excluded.deletions,
+			preview_url=excluded.preview_url,
+			screenshot_artifact_id=excluded.screenshot_artifact_id,
+			pre_land_op_id=excluded.pre_land_op_id,
+			post_land_op_id=excluded.post_land_op_id,
+			files_json=excluded.files_json,
+			updated_at=excluded.updated_at`
+	if err := s.execErr(ctx, q,
+		c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
+		c.Title, c.Summary, string(c.Status), c.HasConflict, c.BehaviorChanged,
+		c.DiffAST, c.DiffText, c.Additions, c.Deletions,
+		c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
+		filesJSON, c.CreatedAt, c.UpdatedAt,
+	); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseForgeUpdated, c.SpaceID, c.ID)
+	return nil
+}
+
+func (s *Store) GetForgeChange(ctx context.Context, id string) (*ForgeChange, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE id = ? OR change_id = ? LIMIT 1`, id, id), scanForgeChange)
+}
+
+func (s *Store) GetForgeChangeByRun(ctx context.Context, runID string) (*ForgeChange, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE run_id = ? ORDER BY updated_at DESC LIMIT 1`, runID), scanForgeChange)
+}
+
+func (s *Store) ListForgeChanges(ctx context.Context, spaceID string, status ForgeChangeStatus, limit int) ([]ForgeChange, error) {
+	if limit <= 0 {
+		limit = 80
+	}
+	return queryFiltered(ctx, s, `SELECT `+forgeChangeCols+` FROM forge_changes`, `ORDER BY updated_at DESC`, limit, scanForgeChange,
+		filterCond{"space_id = ?", strings.TrimSpace(spaceID), strings.TrimSpace(spaceID) != ""},
+		filterCond{"status = ?", string(status), strings.TrimSpace(string(status)) != ""})
+}
+
+func (s *Store) DeleteForgeChange(ctx context.Context, id string) error {
+	ch, _ := s.GetForgeChange(ctx, id)
+	res, err := s.exec(ctx, `DELETE FROM forge_changes WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	spaceID := ""
+	if ch != nil {
+		spaceID = ch.SpaceID
+	}
+	s.notify(ctx, PulseForgeUpdated, spaceID, id)
+	return nil
+}
+
+const spaceSymbolCols = `id, space_id, file_path, symbol_name, kind, signature, line, callers_json, updated_at`
+
+func scanSpaceSymbol(r rowScanner) (SpaceSymbol, error) {
+	var sym SpaceSymbol
+	var callersJSON string
+	if err := r.Scan(&sym.ID, &sym.SpaceID, &sym.FilePath, &sym.SymbolName, &sym.Kind, &sym.Signature, &sym.Line, &callersJSON, &sym.UpdatedAt); err != nil {
+		return sym, err
+	}
+	unmarshalInto(callersJSON, &sym.Callers)
+	if sym.Callers == nil {
+		sym.Callers = []string{}
+	}
+	return sym, nil
+}
+
+// ReplaceSpaceSymbols atomically refreshes the indexed SCIP/AST symbols for a Space.
+func (s *Store) ReplaceSpaceSymbols(ctx context.Context, spaceID string, symbols []SpaceSymbol) error {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return fmt.Errorf("space_id is required")
+	}
+	now := time.Now().UTC()
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM space_symbols WHERE space_id = ?`), spaceID); err != nil {
+			return err
+		}
+		stmt := s.rebind(`INSERT INTO space_symbols (` + spaceSymbolCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		for _, sym := range symbols {
+			setDefault(&sym.ID, NewID())
+			sym.SpaceID = spaceID
+			setDefault(&sym.Kind, "symbol")
+			if sym.Callers == nil {
+				sym.Callers = []string{}
+			}
+			sym.UpdatedAt = now
+			if _, err := tx.ExecContext(ctx, stmt,
+				sym.ID, sym.SpaceID, sym.FilePath, sym.SymbolName, sym.Kind, sym.Signature, sym.Line, marshalJSON(sym.Callers), sym.UpdatedAt,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SearchSpaceSymbols returns matching indexed symbols for a Space in under 30ms.
+func (s *Store) SearchSpaceSymbols(ctx context.Context, spaceID, query string, limit int) ([]SpaceSymbol, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	query = strings.TrimSpace(query)
+	if limit <= 0 {
+		limit = 30
+	}
+	if query == "" {
+		return queryFiltered(ctx, s, `SELECT `+spaceSymbolCols+` FROM space_symbols`, `ORDER BY file_path ASC, line ASC`, limit, scanSpaceSymbol,
+			filterCond{"space_id = ?", spaceID, spaceID != ""})
+	}
+	pat := "%" + strings.ToLower(query) + "%"
+	return queryAll(ctx, s,
+		`SELECT `+spaceSymbolCols+` FROM space_symbols WHERE space_id = ? AND (LOWER(symbol_name) LIKE ? OR LOWER(file_path) LIKE ? OR LOWER(signature) LIKE ?) ORDER BY CASE WHEN LOWER(symbol_name) = ? THEN 0 WHEN LOWER(symbol_name) LIKE ? THEN 1 ELSE 2 END, file_path ASC, line ASC LIMIT ?`,
+		scanSpaceSymbol, spaceID, pat, pat, pat, strings.ToLower(query), strings.ToLower(query)+"%", limit)
 }

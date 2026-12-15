@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -89,6 +90,32 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 	harvestOp := doc.Paths["/api/v1/superpowers/harvest"]["put"]
 	if harvestOp.OperationID != "harvest.set" || harvestOp.RequestBody == nil || harvestOp.RequestBody.Content["application/json"].Schema.Properties["enabled"].Type != "boolean" {
 		t.Fatalf("expected boolean enabled property on harvest.set: %+v", harvestOp)
+	}
+
+	landOp := doc.Paths["/api/v1/forge/changes/{id}/land"]["post"]
+	if landOp.OperationID != "forge.land" {
+		t.Fatalf("expected forge.land operation: %+v", landOp)
+	}
+	symOp := doc.Paths["/api/v1/spaces/{id}/symbols"]["get"]
+	if symOp.OperationID != "spaces.symbols" {
+		t.Fatalf("expected spaces.symbols operation: %+v", symOp)
+	}
+
+	if outPath := os.Getenv("PANTHEON_WRITE_OPENAPI"); outPath != "" {
+		if ver := os.Getenv("PANTHEON_OPENAPI_VERSION"); ver != "" {
+			srv.Version = ver
+			rec2 := httptest.NewRecorder()
+			h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil))
+			var parsed any
+			if err := json.Unmarshal(rec2.Body.Bytes(), &parsed); err != nil {
+				t.Fatalf("decode regenerated openapi: %v", err)
+			}
+			pretty, _ := json.MarshalIndent(parsed, "", "  ")
+			pretty = append(pretty, '\n')
+			if err := os.WriteFile(outPath, pretty, 0o644); err != nil {
+				t.Fatalf("write openapi: %v", err)
+			}
+		}
 	}
 
 	// 2. GET /api/docs serves zero-CDN Obsidian/Cyan HTML docs referencing /api/v1/openapi.json.

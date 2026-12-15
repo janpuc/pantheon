@@ -3,14 +3,12 @@ package protocol
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -98,6 +96,10 @@ func (s *Server) handleCancelRun() http.HandlerFunc {
 		}
 		if s.Workflows != nil && run.RestateInvocationID != "" {
 			_ = s.Workflows.CancelInvocation(r.Context(), run.RestateInvocationID)
+		}
+		if ch, cerr := s.Brain.Store.GetForgeChangeByRun(r.Context(), run.ID); cerr == nil && ch != nil && ch.Status == brain.ForgeStatusForging {
+			ch.Status = brain.ForgeStatusAbandoned
+			_ = s.Brain.Store.UpsertForgeChange(r.Context(), ch)
 		}
 		s.Broker.Publish("RUN_FINISHED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "status": run.Status})
 		return run, nil
@@ -223,50 +225,6 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, download 
 		h.Set("X-Pantheon-Artifact-Filename", safeName)
 	}
 	http.ServeContent(w, r, safeName, art.CreatedAt, f)
-}
-
-var previewFallbackMIME = map[string]string{".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-
-func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
-	runID, cleanFile := strings.TrimSpace(r.PathValue("runID")), path.Clean(firstNonEmptyStr(strings.TrimPrefix(r.PathValue("path"), "/"), "index.html"))
-	if runID == "" || cleanFile == "." || strings.HasPrefix(cleanFile, "..") || strings.HasPrefix(cleanFile, "/") {
-		writeDomainError(w, http.StatusBadRequest, fmt.Errorf("invalid preview path"))
-		return
-	}
-	run, err := s.Brain.Store.GetRun(r.Context(), runID)
-	if err != nil || run == nil || run.Verdict == nil || run.Verdict.ArtifactID == "" {
-		writeDomainError(w, http.StatusNotFound, fmt.Errorf("preview artifact not found for run %s", runID))
-		return
-	}
-	_, raw, err := s.Brain.Store.ReadArtifact(r.Context(), run.Verdict.ArtifactID, 0, 0)
-	var bundle struct {
-		Files map[string]string `json:"files"`
-	}
-	if err != nil || json.Unmarshal(raw, &bundle) != nil || len(bundle.Files) == 0 {
-		writeDomainError(w, http.StatusNotFound, fmt.Errorf("run %s has no previewable bundle files", runID))
-		return
-	}
-	content, ok := bundle.Files[cleanFile]
-	if !ok {
-		for k, v := range bundle.Files {
-			clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(k), "/"))
-			if clean == cleanFile || clean == "public/"+cleanFile || clean == "dist/"+cleanFile || clean == "web/"+cleanFile {
-				content, ok = v, true
-				break
-			}
-		}
-	}
-	if !ok {
-		writeDomainError(w, http.StatusNotFound, fmt.Errorf("file %s not found in run %s preview", cleanFile, runID))
-		return
-	}
-	ext := strings.ToLower(filepath.Ext(cleanFile))
-	h := w.Header()
-	h.Set("Content-Type", firstNonEmptyStr(mime.TypeByExtension(ext), previewFallbackMIME[ext], "text/plain; charset=utf-8"))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'self' 'unsafe-inline' data: blob:;")
-	h.Set("Cache-Control", "private, max-age=60")
-	_, _ = w.Write([]byte(content))
 }
 
 // EnrichedTank augments a persisted brain.Tank with live quota windows, probe status, and rolling speed.

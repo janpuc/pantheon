@@ -120,6 +120,9 @@ func (a *Authenticator) resolveIdentity(r *http.Request, allowQuery bool) *Ident
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && a.matchToken(strings.TrimSpace(tok)) {
 		return &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
 	}
+	if user, pass, ok := r.BasicAuth(); ok && (a.matchToken(strings.TrimSpace(pass)) || a.matchToken(strings.TrimSpace(user))) {
+		return &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
+	}
 	if allowQuery && a.matchToken(r.URL.Query().Get("token")) {
 		return &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
 	}

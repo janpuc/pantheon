@@ -72,6 +72,11 @@ type RunStarter interface {
 	StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error)
 }
 
+type ForgeController interface {
+	LandChange(ctx context.Context, changeID string) (any, error)
+	UndoChange(ctx context.Context, changeID string) (any, error)
+}
+
 type ExecRequest struct {
 	Code      string `json:"code"`
 	TimeoutMs int    `json:"timeout_ms,omitempty"`
@@ -93,6 +98,7 @@ type Engine struct {
 	MCP   MCPClient
 	LLM   LLMCaller
 	Runs  RunStarter
+	Forge ForgeController
 	Web   *WebClient
 
 	poolMu       sync.Mutex
@@ -261,6 +267,10 @@ declare const pantheon: {
   startRun(projectId: string, prompt: string, repoUrl?: string): { id: string; project_id: string; status: string; model?: string };
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
   listInbox(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
+  listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
+  landChange(changeId: string): { change: any; symbols_indexed: number; mirrored: boolean };
+  undoChange(changeId: string): any;
+  searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
   readSkill(name: string): { name: string; content: string } | null;
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
   webSearch(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;
@@ -1005,6 +1015,47 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		}},
 		"listInbox": {softBrain: true, emptyList: true, fn: func(_ hostArgs) (any, error) {
 			return e.Brain.Store.ListInboxTasks(ctx, false)
+		}},
+		"listChanges": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			var opts struct {
+				SpaceID string `json:"space_id"`
+				Status  string `json:"status"`
+				Limit   int    `json:"limit"`
+			}
+			if a.has(0) && a[0].IsObject() {
+				_ = a.jsonInto(0, &opts)
+			} else if a.has(0) {
+				opts.SpaceID = a.trimStr(0, "")
+			}
+			spaceID := firstStr(opts.SpaceID, req.ProjectID)
+			return e.Brain.Store.ListForgeChanges(ctx, spaceID, brain.ForgeChangeStatus(strings.TrimSpace(opts.Status)), opts.Limit)
+		}},
+		"landChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("forge manager not configured")
+			}
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.landChange requires non-empty changeId")
+			}
+			return e.Forge.LandChange(ctx, id)
+		}),
+		"undoChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("forge manager not configured")
+			}
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.undoChange requires non-empty changeId")
+			}
+			return e.Forge.UndoChange(ctx, id)
+		}),
+		"searchSymbols": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return []brain.SpaceSymbol{}, nil
+			}
+			return e.Brain.Store.SearchSpaceSymbols(ctx, spaceID, a.trimStr(1, ""), a.int32(2, 25))
 		}},
 		"readSkill": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			name := filepath.Base(a.trimStr(0, ""))

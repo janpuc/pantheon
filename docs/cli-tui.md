@@ -220,7 +220,16 @@ Press `Ctrl+/` anywhere (or `?` on Inbox and Projects, or `/keys`) to open the l
 | Quotas and Spend Drawer | `Ctrl+U` | `usage` |
 | Toggle Code Mode Tool Traces | `Ctrl+O` | `toggle_tools` |
 | Ephemeral Side-Peek | `Alt+F` | `fork_mode` |
-| Switch to Stream / Inbox / Projects | `Alt+1` / `Alt+2` / `Alt+3` | `view_stream` / `view_inbox` / `view_projects` |
+| Switch to Stream / Forge | `Shift+Tab` or `Alt+1` / `Alt+2` | `next_tab` / `view_stream` / `view_inbox` |
+| Forge Actions (Land / Undo / Abandon / Diff / Pull) | `l` or `Enter` / `u` / `a` / `v` / `d` | Built-in Forge bindings |
+
+### Two-Surface TUI and The Forge
+
+The TUI top bar focuses on two primary surfaces: **Stream** and **Forge** (`Φ Pantheon  │  Stream   Forge`), paired with `^K` Picker, `^U` Quotas, and `^/` Keys. Press `Shift+Tab` to toggle directly between Stream and Forge.
+
+- **Living Change Graph (left pane):** renders directed Jujutsu and Git changes with Unicode topology rails (`│`, `├`, `╰`, and `◇` diamond forks for parallel or racing changes), live status glyphs (pulsing cyan `»` while forging, warm amber `◆` when ready or waiting at a gate, emerald `✓` when landed, crimson `⊘` on conflict or abandon), `+A -R` diff stats, and `AST` or `fmt-only` churn badges.
+- **Contextual Living Inspector (right pane):** shows the live auto-updating Step Rail (`s` to steer, `x` to cancel) while a change is forging, then switches cleanly to a `difftastic` syntax-aware AST diff (`v` toggles AST vs raw diff), inline Kitty Graphics preview screenshot when attached, clickable `/preview/<id>/` link, and one-key actions (`l` or `Enter` to land directly onto `main`, `u` for atomic `jj undo` rollback, `a` to abandon, `r` to resolve, `d` to pull files into the current directory).
+- **Spaces switching:** open `Ctrl+K` or run `/in <space>` to switch or auto-create a Space with its own built-in bare Git origin at `/git/<space>.git`. Legacy `/inbox`, `/workers`, and `/projects` slash commands remain available.
 | Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `next_tab` / `prev_tab` |
 | Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
 | Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |

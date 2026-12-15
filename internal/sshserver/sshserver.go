@@ -38,6 +38,7 @@ type Config struct {
 	AuthorizedKeysFile string // optional path to authorized_keys file
 	Logger             *slog.Logger
 	ModelFactory       func(sess ssh.Session, renderer *lipgloss.Renderer) tea.Model
+	GitHandler         func(sess ssh.Session, service, repoPath string) error
 }
 
 // ParseAuthorizedKeys parses OpenSSH public keys from both inline raw content
@@ -109,7 +110,7 @@ type Server struct {
 // Password authentication is never enabled; when zero authorized keys are
 // configured, all connections are rejected and a startup warning is logged.
 func New(cfg Config) (*Server, error) {
-	if cfg.ModelFactory == nil {
+	if cfg.ModelFactory == nil && cfg.GitHandler == nil {
 		return nil, errors.New("sshserver: ModelFactory is required")
 	}
 
@@ -142,6 +143,9 @@ func New(cfg Config) (*Server, error) {
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	handler := func(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
+		if cfg.ModelFactory == nil {
+			return nil, nil
+		}
 		renderer := wishbubbletea.MakeRenderer(sess)
 		model := cfg.ModelFactory(sess, renderer)
 		if model == nil {
@@ -168,9 +172,12 @@ func New(cfg Config) (*Server, error) {
 			}
 			return false
 		}),
+		// Wish composes middlewares first-to-last, so the last middleware runs first (outermost).
+		// Execution order: logging -> gitMiddleware -> activeterm -> wishbubbletea.
 		wish.WithMiddleware(
 			wishbubbletea.Middleware(handler),
 			activeterm.Middleware(),
+			gitMiddleware(cfg.GitHandler, logger),
 			logging.Middleware(),
 		),
 	)
@@ -262,6 +269,30 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+func gitMiddleware(gitHandler func(sess ssh.Session, service, repoPath string) error, logger *slog.Logger) wish.Middleware {
+	return func(next ssh.Handler) ssh.Handler {
+		return func(sess ssh.Session) {
+			cmd := sess.Command()
+			if len(cmd) >= 2 && (cmd[0] == "git-upload-pack" || cmd[0] == "git-receive-pack") {
+				if gitHandler == nil {
+					_, _ = fmt.Fprintln(sess.Stderr(), "git over ssh is not enabled on this server")
+					_ = sess.Exit(1)
+					return
+				}
+				if err := gitHandler(sess, cmd[0], cmd[1]); err != nil {
+					logger.Warn("ssh git exec failed", "service", cmd[0], "repo", cmd[1], "user", sess.User(), "err", err)
+					_, _ = fmt.Fprintf(sess.Stderr(), "git error: %v\n", err)
+					_ = sess.Exit(1)
+					return
+				}
+				_ = sess.Exit(0)
+				return
+			}
+			next(sess)
+		}
+	}
 }
 
 func ensureHostKeyDir(path string) error {

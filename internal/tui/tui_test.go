@@ -596,8 +596,14 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 		t.Fatal("expected clicking composer region to focus composer")
 	}
 
-	// 5. Switch to Inbox by clicking tab, select card 1 by click, then click inline Audit & Inspect pills.
-	zInbox := findZone("tab:inbox")
+	// 5. Switch to Forge via topbar click, and also test Inbox card selection + inline Inspect pill via legacy /inbox route.
+	zForge := findZone("tab:forge")
+	updated, _ = m.Update(tea.MouseMsg{X: zForge.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.activeTab != TabForge {
+		t.Fatalf("expected TabForge after clicking Forge tab, got %v", m.activeTab)
+	}
+
 	m.inbox.Cards = []brain.Task{
 		{ID: "t1", ProjectID: "p1", Title: "First Card"},
 		{
@@ -607,10 +613,10 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	}
 	m.inbox.PreviewBundles["art-2"] = &ArtifactBundle{Summary: "Bundle 2", Files: map[string]string{"main.go": "package main"}}
 
-	updated, _ = m.Update(tea.MouseMsg{X: zInbox.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	updated, _ = m.switchTab(TabInbox, false)
 	m = updated.(Model)
 	if m.activeTab != TabInbox {
-		t.Fatalf("expected TabInbox after clicking Inbox tab, got %v", m.activeTab)
+		t.Fatalf("expected TabInbox after switching to Inbox, got %v", m.activeTab)
 	}
 	inboxView := m.View()
 	if !strings.Contains(inboxView, "[y] Approve") {
@@ -646,8 +652,7 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	}
 	m.inbox.Inspecting = nil
 
-	// 6. Switch to Projects by clicking tab, select project 1, then click Run row 1 to inspect its Step Rail.
-	zProj := findZone("tab:projects")
+	// 6. Switch to Projects via legacy /projects route, select project 1, then click Run row 1 to inspect its Step Rail.
 	m.projects.Projects = []brain.Project{
 		{ID: "p1", Name: "Alpha", Stage: brain.StageShaping, DefaultBranch: "main"},
 		{ID: "p2", Name: "Beta", Stage: brain.StageBuilding, DefaultBranch: "main"},
@@ -659,10 +664,10 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 			{ID: "run-b", ProjectID: "p2", Status: "running", Model: "sub/claude/claude-opus-5-5"},
 		},
 	}
-	updated, _ = m.Update(tea.MouseMsg{X: zProj.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	updated, _ = m.switchTab(TabProjects, false)
 	m = updated.(Model)
 	if m.activeTab != TabProjects {
-		t.Fatalf("expected TabProjects after clicking Projects tab, got %v", m.activeTab)
+		t.Fatalf("expected TabProjects after switching to Projects, got %v", m.activeTab)
 	}
 	// Click project 1 (Y = bodyTopY(2) + idx(1) = 3)
 	updated, _ = m.Update(tea.MouseMsg{X: 8, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
@@ -680,8 +685,8 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 		t.Fatalf("expected clicking Run row 1 to select run-b, got %q", m.projects.SelectedRunID)
 	}
 
-	// 7. Verify exact terminal height stability across ALL 3 tabs (no jumping or footer collision).
-	for _, tab := range []ViewTab{TabStream, TabInbox, TabProjects} {
+	// 7. Verify exact terminal height stability across ALL tabs (no jumping or footer collision).
+	for _, tab := range []ViewTab{TabStream, TabForge, TabInbox, TabProjects} {
 		m.activeTab = tab
 		rendered := m.View()
 		lines := strings.Split(rendered, "\n")
@@ -872,15 +877,15 @@ func TestStreamGhostTextTier0AndAcceptanceKeys(t *testing.T) {
 		t.Fatalf("expected Right Arrow to accept full ghost suggestion, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
 	}
 
-	// 5. Shift+Tab cycles top-level views (Stream -> Inbox -> Projects -> Stream), while Right Arrow accepts full ghost.
+	// 5. Shift+Tab toggles primary views (Stream <-> Forge), while Right Arrow accepts full ghost.
 	m.activeTab = TabStream
 	m.composer.SetValue("deploy ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "pantheon to namespace ai"
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
-	if m.activeTab != TabInbox {
-		t.Fatalf("expected Shift+Tab to switch to Inbox, got tab=%v", m.activeTab)
+	if m.activeTab != TabForge {
+		t.Fatalf("expected Shift+Tab to switch to Forge, got tab=%v", m.activeTab)
 	}
 	m.activeTab = TabStream
 

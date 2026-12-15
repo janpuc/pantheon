@@ -48,24 +48,25 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 		t.Fatalf("expected Esc to close shortcuts overlay")
 	}
 
-	// 3. Mouse click on topbar switches from Stream to Inbox, then clicks Inbox row 1.
+	// 3. Mouse click on topbar switches from Stream to Forge, and legacy Inbox row click still works.
 	m.inbox.Cards = []brain.Task{
 		{ID: "t1", ProjectID: "p1", Title: "Card One"},
 		{ID: "t2", ProjectID: "p2", Title: "Card Two"},
 	}
 	_, _, topZones := m.topBarLayout(m.width)
-	inboxX := 16
+	forgeX := 16
 	for _, z := range topZones {
-		if z.ID == "tab:inbox" {
-			inboxX = z.X1 + 1
+		if z.ID == "tab:forge" {
+			forgeX = z.X1 + 1
 			break
 		}
 	}
-	next, _ = m.Update(tea.MouseMsg{X: inboxX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	next, _ = m.Update(tea.MouseMsg{X: forgeX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)
-	if m.activeTab != TabInbox {
-		t.Fatalf("expected topbar click at X=%d to switch to TabInbox, got %v", inboxX, m.activeTab)
+	if m.activeTab != TabForge {
+		t.Fatalf("expected topbar click at X=%d to switch to TabForge, got %v", forgeX, m.activeTab)
 	}
+	m.activeTab = TabInbox
 	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)
 	if m.inbox.Cursor != 1 {
