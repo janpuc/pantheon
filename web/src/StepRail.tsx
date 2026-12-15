@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, CheckCircle2, ChevronDown, ChevronRight, Send, XCircle } from "lucide-react";
 import { RunItem, RunSteer, RunStep } from "./api";
-import { Button, OculusBeam, OculusBeamText, SlideDrawer } from "./ui";
+import { Button, ChevronPulse, OculusBeam, OculusBeamText, SlideDrawer } from "./ui";
 
 export function formatRouteBadge(role?: string, model?: string, reason?: string): string {
   const shortModel = model ? model.split("/").pop() || model : "";
@@ -87,7 +87,7 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
       />
       <div className="flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <OculusBeam variant="micro" tone={beamTone} />
+          <ChevronPulse tone={beamTone} />
           <OculusBeamText tone={beamTone} className="font-semibold shrink-0">
             {isWaitingGate ? "Waiting for approval" : "Now Running"}
           </OculusBeamText>
@@ -313,7 +313,7 @@ export function StepRailModal({
                       ) : st.status === "failed" ? (
                         <XCircle className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" />
                       ) : (
-                        <OculusBeam variant="micro" tone="oculus" />
+                        <ChevronPulse tone="oculus" />
                       )}
                       {isStepRunning ? (
                         <OculusBeamText tone="oculus" className="font-mono font-semibold text-[11px]">

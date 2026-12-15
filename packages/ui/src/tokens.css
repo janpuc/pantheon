@@ -300,6 +300,42 @@
   animation: oculus-beam-descend 1.35s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+@keyframes oculus-chevron-a {
+  0%, 49.9% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes oculus-chevron-b {
+  0%, 49.9% { opacity: 0; }
+  50%, 100% { opacity: 1; }
+}
+
+.oculus-chevron-pulse {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 1ch;
+  line-height: 1;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-weight: 700;
+  color: var(--beam-core);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.oculus-chevron-single,
+.oculus-chevron-double {
+  grid-area: 1 / 1;
+}
+
+.oculus-chevron-single {
+  animation: oculus-chevron-a 1.4s steps(1, end) infinite;
+}
+
+.oculus-chevron-double {
+  animation: oculus-chevron-b 1.4s steps(1, end) infinite;
+}
+
 .oculus-beam-micro {
   position: relative;
   display: inline-block;
@@ -393,6 +429,8 @@
   .oculus-beam-hairline-bar,
   .oculus-beam-vertical-bar,
   .oculus-beam-micro-bar,
+  .oculus-chevron-single,
+  .oculus-chevron-double,
   .oculus-shaft-pulse,
   .oculus-beam-text {
     animation: none !important;
@@ -414,6 +452,14 @@
   .oculus-beam-micro-bar {
     width: 100%;
     transform: none;
+  }
+
+  .oculus-chevron-single {
+    opacity: 0;
+  }
+
+  .oculus-chevron-double {
+    opacity: 1;
   }
 
   .oculus-beam-text {

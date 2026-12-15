@@ -685,6 +685,51 @@ func OculusArcSpinner(frame int) string {
 	return oculusArcFrames[frame%len(oculusArcFrames)]
 }
 
+// ChevronPulse returns the canonical 1-cell calm chevron pulse ("›" <-> "»") for tight inline slots
+// (terminal tab titles, compact uploading attachment tokens, narrow inline badges).
+// Runs at 1.25Hz on the 10Hz TUI tick (400ms per phase) so motion stays calm and readable.
+func ChevronPulse(frame int) string {
+	if frame < 0 {
+		frame = 0
+	}
+	if (frame/4)%2 == 0 {
+		return "›"
+	}
+	return "»"
+}
+
+// RenderChevronPulse renders the 1-cell calm chevron pulse ("›" <-> "»") in luminous Oculus cyan (or col).
+func (t Theme) RenderChevronPulse(frame int, col lipgloss.Color) string {
+	c := col
+	if c == "" || c == t.Accent {
+		if t.Light {
+			c = lipgloss.Color("#0284c7")
+		} else {
+			c = lipgloss.Color("#38bdf8")
+		}
+	}
+	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(ChevronPulse(frame))
+}
+
+// RenderUploadingToken renders a compact inline uploading attachment token:
+// "[#1 › dolomiti.webp]" <-> "[#1 » dolomiti.webp]" pulsing calmly in Oculus cyan.
+func (t Theme) RenderUploadingToken(index int, filename string, frame int) string {
+	if index < 1 {
+		index = 1
+	}
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = "file"
+	}
+	accentCol := lipgloss.Color("#38bdf8")
+	if t.Light {
+		accentCol = lipgloss.Color("#0284c7")
+	}
+	st := lipgloss.NewStyle().Foreground(accentCol)
+	chev := lipgloss.NewStyle().Foreground(accentCol).Bold(true).Render(ChevronPulse(frame))
+	return st.Render(fmt.Sprintf("[#%d ", index)) + chev + st.Render(" "+name+"]")
+}
+
 // FormatCompactElapsed formats an active work duration compactly for the embedded hairline notch.
 func FormatCompactElapsed(d time.Duration) string {
 	if d < 0 {

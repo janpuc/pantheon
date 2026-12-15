@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -264,6 +265,9 @@ type Model struct {
 	refreshingQ        bool
 	bgFetching         int
 	uploadingFiles     int
+	uploadingNames     []string
+	uploadStart        time.Time
+	uploadCancel       context.CancelFunc
 	pendingAttachments []brain.Artifact
 	exitArmed          bool
 	exitSeq            int
@@ -483,12 +487,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
-		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.hasActiveRuns() || m.emptyCanvasVisible() {
+		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() || m.emptyCanvasVisible() {
 			m.animFrame = (m.animFrame + 1) % 100000
 			m.inbox.AnimFrame = m.animFrame
 			m.projects.AnimFrame = m.animFrame
 			if m.streaming || m.localCmdRunning || m.emptyCanvasVisible() {
 				m.refreshViewportContent()
+			}
+			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%4 == 0 {
+				m.syncProgramStatus()
 			}
 			return m, tickEvery100ms()
 		}
@@ -700,7 +707,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingAttachments = append(m.pendingAttachments, msg.uploaded...)
 		}
 		if msg.flagged != nil {
-			m.uploadingFiles = 0
+			m.clearUploadState()
 			m.pendingSecret = msg.flagged
 			m.notice = fmt.Sprintf("possible secret in %s", msg.flagged.Filename)
 			m.haptics.TriggerAlert()
@@ -709,7 +716,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.uploadingFiles = 0
+			m.clearUploadState()
+			if errors.Is(msg.err, context.Canceled) {
+				m.resizeLayout()
+				m.syncProgramStatus()
+				return m, nil
+			}
 			clean := FormatUserErrorSummary(msg.err)
 			m.notice = "upload error: " + clean
 			m.lastOutcome = ProgramStateError
@@ -718,7 +730,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncProgramStatus()
 			return m, nil
 		}
-		m.uploadingFiles = 0
+		m.clearUploadState()
 		m.resizeLayout()
 		if len(msg.uploaded) == 1 {
 			m.notice = fmt.Sprintf("attached %s (%s)", msg.uploaded[0].Filename, FormatBytes(msg.uploaded[0].SizeBytes))
@@ -974,7 +986,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchProjects())
 
 	case filesUploadedMsg:
-		m.uploadingFiles = 0
+		m.clearUploadState()
 		if msg.err != nil {
 			clean := FormatUserErrorSummary(msg.err)
 			m.notice = "upload error: " + clean
@@ -1372,12 +1384,21 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.appendOCRContext(p.OCRText)
 			}
 			m.uploadingFiles += 1 + len(p.Remaining)
+			m.uploadingNames = append(m.uploadingNames, p.Filename)
+			for _, rem := range p.Remaining {
+				m.uploadingNames = append(m.uploadingNames, filepath.Base(rem))
+			}
+			if m.uploadStart.IsZero() {
+				m.uploadStart = time.Now()
+			}
 			m.notice = "attaching " + p.Filename
 			m.resizeLayout()
 			var cmds []tea.Cmd
-			cmds = append(cmds, m.cmdUploadFiles([]string{p.Path}))
+			cmds = append(cmds, m.cmdUploadFiles([]string{p.Path}), tickEvery100ms())
 			if len(p.Remaining) > 0 {
-				cmds = append(cmds, m.cmdScanAndUploadFiles(p.Remaining))
+				uploadCtx, cancel := context.WithCancel(context.Background())
+				m.uploadCancel = cancel
+				cmds = append(cmds, m.cmdScanAndUploadFilesCtx(uploadCtx, p.Remaining))
 			}
 			return m, tea.Batch(cmds...)
 		case "n", "N", "esc":
@@ -1386,8 +1407,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.notice = "dropped " + p.Filename
 			m.resizeLayout()
 			if len(p.Remaining) > 0 {
-				m.uploadingFiles += len(p.Remaining)
-				return m, m.cmdScanAndUploadFiles(p.Remaining)
+				return m, m.startFileUpload(p.Remaining)
 			}
 			return m, nil
 		}
@@ -1474,7 +1494,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Esc cancels active stream or closes artifact inspector (never quits app immediately).
+	// Esc cancels active stream, cancels active upload, or closes artifact inspector (never quits app immediately).
 	if key == "esc" {
 		if m.streaming && m.streamCancel != nil {
 			m.streamCancel()
@@ -1485,6 +1505,16 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.notice = "stream cancelled"
 			m.refreshViewportContent()
+			return m, nil
+		}
+		if m.uploadingFiles > 0 {
+			if m.uploadCancel != nil {
+				m.uploadCancel()
+			}
+			m.clearUploadState()
+			m.notice = "upload cancelled"
+			m.resizeLayout()
+			m.syncProgramStatus()
 			return m, nil
 		}
 		if m.activeTab == TabInbox && m.inbox.Inspecting != nil {
@@ -1679,9 +1709,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Drag-and-drop / bracketed paste containing local file path(s): scan and auto-upload immediately!
 	if msg.Paste && len(msg.Runes) > 0 {
 		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
-			m.uploadingFiles += len(paths)
-			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
-			return m, m.cmdScanAndUploadFiles(paths)
+			return m, m.startFileUpload(paths)
 		}
 	}
 
@@ -2110,6 +2138,36 @@ func (m Model) computeProgramStatus() ProgramStatus {
 	return ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp}
 }
 
+func (m *Model) startFileUpload(paths []string) tea.Cmd {
+	if len(paths) == 0 {
+		return nil
+	}
+	m.uploadingFiles += len(paths)
+	for _, p := range paths {
+		m.uploadingNames = append(m.uploadingNames, filepath.Base(p))
+	}
+	if m.uploadStart.IsZero() {
+		m.uploadStart = time.Now()
+	}
+	if len(paths) == 1 {
+		m.notice = "uploading " + filepath.Base(paths[0])
+	} else {
+		m.notice = fmt.Sprintf("uploading %d files", len(paths))
+	}
+	uploadCtx, cancel := context.WithCancel(context.Background())
+	m.uploadCancel = cancel
+	m.resizeLayout()
+	m.syncProgramStatus()
+	return tea.Batch(m.cmdScanAndUploadFilesCtx(uploadCtx, paths), tickEvery100ms())
+}
+
+func (m *Model) clearUploadState() {
+	m.uploadingFiles = 0
+	m.uploadingNames = nil
+	m.uploadStart = time.Time{}
+	m.uploadCancel = nil
+}
+
 func (m Model) terminalTitleContext() string {
 	inboxN := len(m.inbox.Cards)
 	if m.status != nil && m.status.InboxOpenCount > inboxN {
@@ -2119,22 +2177,27 @@ func (m Model) terminalTitleContext() string {
 	if inboxN > 0 {
 		base = fmt.Sprintf("Pantheon (%d)", inboxN)
 	}
+	title := base
 	if m.activeTab == TabStream {
 		if st := strings.TrimSpace(m.semanticTitle); st != "" {
-			return base + " / " + st
+			title = base + " / " + st
+		} else if proj := strings.TrimSpace(m.project); proj != "" {
+			title = base + " / " + proj
+		}
+	} else if proj := strings.TrimSpace(m.project); proj != "" {
+		title = base + " / " + proj
+	} else {
+		switch m.activeTab {
+		case TabInbox:
+			title = base + " / Inbox"
+		case TabProjects:
+			title = base + " / Projects"
 		}
 	}
-	if proj := strings.TrimSpace(m.project); proj != "" {
-		return base + " / " + proj
+	if m.streaming || m.localCmdRunning || m.uploadingFiles > 0 {
+		return ChevronPulse(m.animFrame) + " " + title
 	}
-	switch m.activeTab {
-	case TabInbox:
-		return base + " / Inbox"
-	case TabProjects:
-		return base + " / Projects"
-	default:
-		return base
-	}
+	return title
 }
 
 func (m *Model) syncProgramStatus() {
@@ -2310,9 +2373,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				m.refreshViewportContent()
 				return m, nil
 			}
-			m.uploadingFiles += len(paths)
-			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
-			return m, m.cmdScanAndUploadFiles(paths)
+			return m, m.startFileUpload(paths)
 		case "/detach":
 			if len(m.pendingAttachments) == 0 {
 				m.notice = "no pending attachments"
@@ -2971,9 +3032,6 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		}
 		appendBlock(strings.Join(ac, "\n"))
 	}
-	if m.uploadingFiles > 0 {
-		appendBlock(m.theme.BadgeInfo.Render(fmt.Sprintf("  %s Uploading %d file(s)", m.spinner.View(), m.uploadingFiles)))
-	}
 	attachStartLine := -1
 	if len(m.pendingAttachments) > 0 {
 		attachStartLine = lineOffset
@@ -2992,6 +3050,20 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			rows = append(rows, "  "+chip+removeBtn+hint)
 		}
 		appendBlock(strings.Join(rows, "\n"))
+	}
+	if m.uploadingFiles > 0 {
+		names := m.uploadingNames
+		if len(names) == 0 {
+			for i := 0; i < m.uploadingFiles; i++ {
+				names = append(names, fmt.Sprintf("file-%d", i+1))
+			}
+		}
+		var tokens []string
+		baseIdx := len(m.pendingAttachments) + 1
+		for i, name := range names {
+			tokens = append(tokens, m.theme.RenderUploadingToken(baseIdx+i, name, m.animFrame))
+		}
+		appendBlock("  " + strings.Join(tokens, "  "))
 	}
 	ruleW := maxInt(20, width-1)
 	if m.localCmdRunning {
@@ -3015,6 +3087,18 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			elapsed = FormatCompactElapsed(time.Since(m.streamStart))
 		}
 		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, phase, elapsed, accent, true))
+	} else if m.uploadingFiles > 0 {
+		uploadPhase := fmt.Sprintf("Uploading %d files", m.uploadingFiles)
+		if len(m.uploadingNames) == 1 {
+			uploadPhase = "Uploading " + m.uploadingNames[0]
+		} else if m.uploadingFiles == 1 && len(m.uploadingNames) > 0 {
+			uploadPhase = "Uploading " + m.uploadingNames[0]
+		}
+		elapsed := ""
+		if !m.uploadStart.IsZero() {
+			elapsed = FormatCompactElapsed(time.Since(m.uploadStart))
+		}
+		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, uploadPhase, elapsed, m.theme.Accent, true))
 	} else {
 		switch m.composerMode {
 		case modeQuestion:

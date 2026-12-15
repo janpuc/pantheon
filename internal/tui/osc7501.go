@@ -172,7 +172,7 @@ func FormatTerminalTitle(contextLabel string) string {
 	switch {
 	case clean == "" || strings.EqualFold(clean, "Pantheon"):
 		title = "Pantheon"
-	case strings.HasPrefix(clean, "Pantheon"):
+	case strings.HasPrefix(clean, "Pantheon") || strings.HasPrefix(clean, "› ") || strings.HasPrefix(clean, "» "):
 		title = truncateStr(clean, 72)
 	default:
 		title = "Pantheon / " + truncateStr(clean, 64)

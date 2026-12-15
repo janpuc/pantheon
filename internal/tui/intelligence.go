@@ -482,6 +482,10 @@ func (m Model) cmdTriageFailedLocalCmd(itemIdx int, res LocalShellResult) tea.Cm
 // cmdScanAndUploadFiles scans local files before uploading (OCR on images + high-precision secret guard).
 // Clean files upload immediately; any file with secret findings pauses and surfaces the amber confirmation bar.
 func (m Model) cmdScanAndUploadFiles(paths []string) tea.Cmd {
+	return m.cmdScanAndUploadFilesCtx(context.Background(), paths)
+}
+
+func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) tea.Cmd {
 	if len(paths) == 0 {
 		return nil
 	}
@@ -491,13 +495,24 @@ func (m Model) cmdScanAndUploadFiles(paths []string) tea.Cmd {
 	projID := m.project
 
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 		defer cancel()
 		var uploaded []brain.Artifact
 		var ocrSnippets []string
 		processed := 0
 
 		for i, p := range paths {
+			if ctx.Err() != nil {
+				return attachmentScanDoneMsg{
+					uploaded:  uploaded,
+					ocrText:   strings.Join(ocrSnippets, " "),
+					err:       ctx.Err(),
+					processed: len(paths),
+				}
+			}
 			scan := localai.ScanAttachment(ctx, prov, p, ocrEnabled)
 			if len(scan.Findings) > 0 {
 				kinds := make([]string, 0, len(scan.Findings))

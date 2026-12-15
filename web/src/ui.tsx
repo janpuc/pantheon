@@ -3,6 +3,7 @@ import type { Tank } from "./api";
 
 export {
   Button,
+  ChevronPulse,
   CodeBlock,
   Dialog,
   Kbd,
@@ -18,6 +19,7 @@ export type {
   ButtonProps,
   ButtonSize,
   ButtonVariant,
+  ChevronPulseProps,
   CodeBlockProps,
   DialogProps,
   KbdProps,

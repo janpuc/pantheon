@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers } from "lucide-react";
 import { ToolTrace } from "./api";
-import { OculusBeam, OculusBeamText } from "./ui";
+import { ChevronPulse, OculusBeam, OculusBeamText } from "./ui";
 
 // humanizeAction translates raw Pantheon Code Mode / MCP tool traces into clear human-readable labels.
 export function humanizeAction(tr: ToolTrace, code: string): string {
@@ -118,7 +118,7 @@ export function ThinkingDisclosure({ thinking, streaming, startedAt, thinkDurati
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           {streaming ? (
-            <OculusBeam variant="micro" tone="oculus" />
+            <ChevronPulse tone="oculus" />
           ) : expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
           ) : (
@@ -219,7 +219,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
           className="inline-flex items-center gap-1.5 text-[var(--oculus)] cursor-pointer"
         >
           {streaming ? (
-            <OculusBeam variant="micro" tone="oculus" />
+            <ChevronPulse tone="oculus" />
           ) : (
             <ChevronDown className="w-3.5 h-3.5 shrink-0" />
           )}
@@ -273,7 +273,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     {isActive ? (
-                      <OculusBeam variant="micro" tone="oculus" />
+                      <ChevronPulse tone="oculus" />
                     ) : isWeb ? (
                       <Globe className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                     ) : isRLM ? (

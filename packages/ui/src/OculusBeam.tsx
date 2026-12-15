@@ -87,3 +87,21 @@ export function OculusBeamText({
     </span>
   );
 }
+
+export interface ChevronPulseProps {
+  tone?: OculusBeamTone;
+  className?: string;
+}
+
+/**
+ * 1-cell calm chevron pulse ("›" <-> "»") for tight inline slots
+ * (inline uploading composer tokens, compact step chips, narrow badges).
+ */
+export function ChevronPulse({ tone = "oculus", className = "" }: ChevronPulseProps) {
+  return (
+    <span aria-hidden="true" className={`oculus-chevron-pulse oculus-tone-${tone} ${className}`}>
+      <span className="oculus-chevron-single">›</span>
+      <span className="oculus-chevron-double">»</span>
+    </span>
+  );
+}

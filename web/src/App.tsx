@@ -73,6 +73,7 @@ import { LiveActionRail, ThinkingDisclosure } from "./ActionRail";
 import {
   buildGroupedModelOptions,
   Button,
+  ChevronPulse,
   Dialog,
   Kbd,
   OculusBeam,
@@ -432,6 +433,7 @@ export default function App() {
   const [copiedCmd, setCopiedCmd] = useState<string>("");
   const [pendingAttachments, setPendingAttachments] = useState<ArtifactMeta[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadingFileNames, setUploadingFileNames] = useState<string[]>([]);
   const [dragOverStream, setDragOverStream] = useState(false);
 
   const streamEndRef = useRef<HTMLDivElement | null>(null);
@@ -924,18 +926,25 @@ export default function App() {
     const list = Array.from(files);
     if (list.length === 0) return;
     setUploadingFiles(true);
+    setUploadingFileNames(list.map((f) => f.name));
     try {
       const uploaded: ArtifactMeta[] = [];
       for (const file of list) {
         const meta = await uploadArtifact(file, mountedProject || undefined);
         uploaded.push(meta);
+        setUploadingFileNames((prev) => {
+          const idx = prev.indexOf(file.name);
+          if (idx < 0) return prev;
+          return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+        });
       }
       setPendingAttachments((prev) => [...prev, ...uploaded]);
     } catch (err) {
       console.error("upload error:", err);
-      showToast(`Upload failed: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Upload failed: ${formatApiError(err).message}`);
     } finally {
       setUploadingFiles(false);
+      setUploadingFileNames([]);
     }
   };
 
@@ -3439,12 +3448,17 @@ export default function App() {
               <div className="sticky bottom-2 md:bottom-4 space-y-2">
                 {(pendingAttachments.length > 0 || uploadingFiles) && (
                   <div className="flex flex-wrap items-center gap-2 px-1">
-                    {uploadingFiles && (
-                      <span className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30">
-                        <OculusBeam variant="micro" tone="oculus" />
-                        <OculusBeamText tone="oculus">Uploading</OculusBeamText>
-                      </span>
-                    )}
+                    {uploadingFiles &&
+                      (uploadingFileNames.length > 0 ? uploadingFileNames : ["file"]).map((fname, idx) => (
+                        <span
+                          key={`uploading-${idx}-${fname}`}
+                          className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]"
+                        >
+                          <span>{`[#${pendingAttachments.length + idx + 1}`}</span>
+                          <ChevronPulse tone="oculus" />
+                          <span className="truncate max-w-44">{`${fname}]`}</span>
+                        </span>
+                      ))}
                     {pendingAttachments.map((art) => {
                       const isImg = (art.content_type || art.mime_type || "").startsWith("image/");
                       return (
@@ -3488,10 +3502,10 @@ export default function App() {
                       : "border-[var(--cr-border)]"
                   }`}
                 >
-                  {sending && (
+                  {(sending || uploadingFiles) && (
                     <OculusBeam
                       variant="hairline"
-                      tone={streamStatusMsg ? "amber" : "oculus"}
+                      tone={sending && streamStatusMsg ? "amber" : "oculus"}
                       thickness={2}
                       className="absolute inset-x-0 top-0 z-20"
                     />
@@ -4787,7 +4801,7 @@ export default function App() {
           >
             {refreshingQuotas ? (
               <>
-                <OculusBeam variant="micro" tone="oculus" />
+                <ChevronPulse tone="oculus" />
                 <OculusBeamText tone="oculus">Probing quotas</OculusBeamText>
               </>
             ) : (

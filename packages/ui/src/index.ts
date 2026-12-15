@@ -25,8 +25,9 @@ export type { CodeBlockProps } from "./CodeBlock";
 export { Toast } from "./Toast";
 export type { ToastProps } from "./Toast";
 
-export { OculusBeam, OculusBeamText } from "./OculusBeam";
+export { ChevronPulse, OculusBeam, OculusBeamText } from "./OculusBeam";
 export type {
+  ChevronPulseProps,
   OculusBeamProps,
   OculusBeamTextProps,
   OculusBeamTone,
