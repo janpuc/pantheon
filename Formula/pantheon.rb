@@ -1,28 +1,28 @@
 class Pantheon < Formula
   desc "Kubernetes-native AI workspace CLI and interactive TUI"
   homepage "https://github.com/janpuc/pantheon"
-  version "1.24.0"
+  version "1.24.1"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
       url "https://github.com/janpuc/pantheon/releases/download/v#{version}/pantheon_v#{version}_darwin_arm64.tar.gz"
-      sha256 "a891e968b8cf8b9ec9236e87b52472a446a7b5426544895402e28cee3b7c2f34"
+      sha256 "9666d51ed1a904ef12cb7b244971414a936dda2395908e93e8bdbea8874411cc"
     end
     on_intel do
       url "https://github.com/janpuc/pantheon/releases/download/v#{version}/pantheon_v#{version}_darwin_amd64.tar.gz"
-      sha256 "1ce0810de3362b5cc33d0f4a2773d5667bb44a2988cd17ae2a5d949b28bb1e78"
+      sha256 "83a80fa76ca1654618bae4b43f389677d81c35e556a6a0e4661a63f905f06b49"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/janpuc/pantheon/releases/download/v#{version}/pantheon_v#{version}_linux_arm64.tar.gz"
-      sha256 "14fabd8d11919c2258273250c77f577cad5bc42acd25b20bb1d1537f57785878"
+      sha256 "9b8827e06ea678303c5efdbddaed171629af1432d9c2794f03843254a9eed477"
     end
     on_intel do
       url "https://github.com/janpuc/pantheon/releases/download/v#{version}/pantheon_v#{version}_linux_amd64.tar.gz"
-      sha256 "28c75c993108e989639d44dbc53fdbe244cef5f5f45a03ca33fd3c8ae031109d"
+      sha256 "81cd0b6736546cf5d0faac1376eacc14425fb8d14efed6b4f0ee3d282ffcc1c8"
     end
   end
 
