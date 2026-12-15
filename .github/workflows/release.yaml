@@ -228,8 +228,19 @@ jobs:
           helm package charts/pantheon \
             --version "${{ needs.meta.outputs.version }}" \
             --app-version "${{ needs.meta.outputs.tag }}"
-          PUSH_OUT=$(helm push "pantheon-${{ needs.meta.outputs.version }}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1)
-          echo "$PUSH_OUT"
+          PUSH_OUT=""
+          for attempt in 1 2 3; do
+            if PUSH_OUT=$(helm push "pantheon-${{ needs.meta.outputs.version }}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1); then
+              echo "$PUSH_OUT"
+              break
+            fi
+            echo "$PUSH_OUT" >&2
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "helm push attempt ${attempt} failed, retrying" >&2
+            sleep 5
+          done
           CHART_DIGEST=$(echo "$PUSH_OUT" | awk '/Digest:/ {print $2}' | tail -n1)
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
 
