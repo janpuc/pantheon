@@ -190,6 +190,7 @@ type Model struct {
 	toolsExpanded    bool
 	expandedTools    map[int]bool
 	expandedThinking map[int]bool
+	expandedMemories map[int]bool
 
 	// Prompt history & inline ghost-text autocomplete
 	history             []string
@@ -617,6 +618,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.items = mapEventsToChatItems(msg.events)
 			m.expandedTools = nil
 			m.expandedThinking = nil
+			m.expandedMemories = nil
 			if len(m.history) == 0 {
 				for _, it := range m.items {
 					if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
@@ -850,6 +852,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		if ch.Engine != "" {
 			cur.Engine = ch.Engine
 		}
+		if len(ch.RecalledClaims) > 0 {
+			cur.RecalledClaims = ch.RecalledClaims
+		}
 	case "thought":
 		if ch.Text != "" {
 			if cur.StartedAt.IsZero() {
@@ -951,6 +956,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			}
 			if ch.Final.Thinking != "" {
 				cur.Thinking = ch.Final.Thinking
+			}
+			if len(ch.Final.RecalledClaims) > 0 {
+				cur.RecalledClaims = ch.Final.RecalledClaims
 			}
 			if cur.Thinking != "" && cur.ThinkDurationMs == 0 {
 				if ch.Final.TTFTMs > 0 {
@@ -2453,11 +2461,13 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		lineOffset += strings.Count(s, "\n") + 1
 	}
 	if !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height {
-		jumpLbl := fmt.Sprintf("  ↓ Jump to bottom (%s)", displayKey(m.keys.Merge().ScrollBottom))
+		keyLbl := displayKey(m.keys.Merge().ScrollBottom)
+		jumpLbl := fmt.Sprintf("↓ Jump to latest  %s", keyLbl)
 		if m.streaming || m.localCmdRunning {
-			jumpLbl = fmt.Sprintf("  ↓ New output (%s)", displayKey(m.keys.Merge().ScrollBottom))
+			jumpLbl = fmt.Sprintf("↓ New output  %s", keyLbl)
 		}
-		appendBlock(m.theme.BadgeInfo.Render(jumpLbl))
+		pill := m.theme.JumpPill.Render(jumpLbl)
+		appendBlock(lipgloss.PlaceHorizontal(width, lipgloss.Center, pill))
 	}
 	if m.pendingApproval != nil {
 		ap := m.pendingApproval
@@ -2590,6 +2600,20 @@ func (m Model) isItemThinkingExpanded(idx int) bool {
 			return v
 		}
 	}
+	if idx >= 0 && idx < len(m.items) {
+		it := m.items[idx]
+		inThinkingPhase := it.Streaming && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
+		if !inThinkingPhase && strings.TrimSpace(it.Thinking) != "" {
+			w := m.width
+			if w <= 0 {
+				w = 80
+			}
+			contentW := maxInt(20, maxInt(30, w-2)-4)
+			if len(wrapPlainLines(strings.TrimSpace(it.Thinking), contentW)) <= 6 {
+				return true
+			}
+		}
+	}
 	return m.toolsExpanded
 }
 
@@ -2600,10 +2624,27 @@ func (m *Model) toggleItemThinkingExpanded(idx int) {
 	m.expandedThinking[idx] = !m.isItemThinkingExpanded(idx)
 }
 
+func (m Model) isItemMemoriesExpanded(idx int) bool {
+	if m.expandedMemories != nil {
+		if v, ok := m.expandedMemories[idx]; ok {
+			return v
+		}
+	}
+	return m.toolsExpanded
+}
+
+func (m *Model) toggleItemMemoriesExpanded(idx int) {
+	if m.expandedMemories == nil {
+		m.expandedMemories = make(map[int]bool)
+	}
+	m.expandedMemories[idx] = !m.isItemMemoriesExpanded(idx)
+}
+
 func (m *Model) toggleAllToolsExpanded() {
 	m.toolsExpanded = !m.toolsExpanded
 	m.expandedTools = nil
 	m.expandedThinking = nil
+	m.expandedMemories = nil
 }
 
 func (m *Model) refreshViewportContent() {
@@ -2620,7 +2661,7 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := GeometricSpinner(m.animFrame)
-	doc, toolZones := RenderStreamDocumentWithFullState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, spinGlyph, liveStats, m.project, baseURL, m.keys)
+	doc, toolZones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.keys)
 	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
@@ -2743,20 +2784,18 @@ func (m Model) renderNowRunningBar(width int) string {
 func (m Model) renderPiFooter(width int) string {
 	innerW := maxInt(24, width-2)
 
-	// --- Line 1: left = mounted project/branch (or pantheon / global), right = waiting + runs + brain scope ---
-	leftScope := "pantheon / global"
+	// --- Line 1: left = architectural scope pill + pinned dir/branch, right = waiting + runs + brain scope ---
+	scopeName := "global"
+	scopeBranch := ""
 	brainScope := "global"
 	if m.project != "" {
-		branch := ""
+		scopeName = m.project
 		if m.projects.Detail != nil && m.projects.Detail.Project.ID == m.project && m.projects.Detail.Project.DefaultBranch != "" {
-			branch = m.projects.Detail.Project.DefaultBranch
-		}
-		if branch != "" {
-			leftScope = fmt.Sprintf("%s (%s)", m.project, branch)
-		} else {
-			leftScope = m.project
+			scopeBranch = m.projects.Detail.Project.DefaultBranch
 		}
 		brainScope = m.project
+	} else if m.pinnedDir != "" {
+		scopeBranch = DetectLocalGitBranch(m.pinnedDir)
 	}
 
 	inboxN := len(m.inbox.Cards)
@@ -2786,24 +2825,31 @@ func (m Model) renderPiFooter(width int) string {
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
-	line1Left := m.theme.AsstLabel.Render(leftScope)
+	line1Left := m.theme.ScopePill.Render(scopeName)
 	pinnedShort := ShortenLocalPath(m.pinnedDir)
-	line1LeftWithPin := line1Left
+	var extraParts []string
 	if pinnedShort != "" {
-		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(pinnedShort)
+		extraParts = append(extraParts, pinnedShort)
+	}
+	if scopeBranch != "" {
+		extraParts = append(extraParts, "("+scopeBranch+")")
+	}
+	line1LeftWithPin := line1Left
+	if len(extraParts) > 0 {
+		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(strings.Join(extraParts, " "))
 	}
 	right1 := right1Full
-	if pinnedShort != "" && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
+	if len(extraParts) > 0 && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
 		line1Left = line1LeftWithPin
 	} else if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		right1 = right1Compact
-		if pinnedShort != "" && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
+		if len(extraParts) > 0 && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
 			line1Left = line1LeftWithPin
 		}
 	}
 	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		maxLeft := maxInt(10, innerW-lipgloss.Width(right1)-2)
-		line1Left = m.theme.AsstLabel.Render(truncateStr(leftScope, maxLeft))
+		line1Left = m.theme.ScopePill.Render(truncateStr(scopeName, maxLeft))
 	}
 	pad1 := maxInt(1, innerW-lipgloss.Width(line1Left)-lipgloss.Width(right1))
 	line1 := line1Left + strings.Repeat(" ", pad1) + right1
@@ -2898,7 +2944,7 @@ func (m Model) renderPiFooter(width int) string {
 			rParts = append(rParts, m.theme.MetaText.Render(speedStr))
 		}
 		if showCtx {
-			rParts = append(rParts, m.theme.MetaText.Render("ctx ")+m.theme.RenderSegmentedGauge(ctxPct, gaugeCells))
+			rParts = append(rParts, m.theme.MetaText.Render("ctx ")+m.theme.RenderSegmentedGauge(ctxPct, gaugeCells)+m.theme.MetaText.Render(fmt.Sprintf(" %.0f%%", ctxPct)))
 		}
 		return mPart, strings.Join(rParts, "  ")
 	}
@@ -4015,6 +4061,11 @@ func (m *Model) popLastTurnLocally() {
 			delete(m.expandedThinking, k)
 		}
 	}
+	for k := range m.expandedMemories {
+		if k >= len(m.items) {
+			delete(m.expandedMemories, k)
+		}
+	}
 }
 
 func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
@@ -4081,10 +4132,11 @@ func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 		out = append(out, ChatItem{
 			ID:           ev.ID,
 			Role:         role,
-			WorkRole:     ev.Payload.Role,
-			Text:         ev.Payload.Text,
-			Thinking:     ev.Payload.Thinking,
-			Model:        ev.Payload.Model,
+			WorkRole:       ev.Payload.Role,
+			Text:           ev.Payload.Text,
+			Thinking:       ev.Payload.Thinking,
+			RecalledClaims: ev.Payload.RecalledClaims,
+			Model:          ev.Payload.Model,
 			RouteReason:  ev.Payload.RouteReason,
 			QuotaWarning: ev.Payload.QuotaWarning,
 			Engine:       ev.Payload.Engine,

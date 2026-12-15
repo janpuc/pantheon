@@ -707,8 +707,8 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 	if strings.Contains(collapsed, "\n") {
 		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
 	}
-	if !strings.Contains(collapsed, "▸ 2 actions") || !strings.Contains(collapsed, "(Ctrl+O)") {
-		t.Fatalf("expected collapsed summary with shortcut hint, got %q", collapsed)
+	if !strings.Contains(collapsed, "✓ 2 actions") {
+		t.Fatalf("expected quiet collapsed summary '✓ 2 actions', got %q", collapsed)
 	}
 	if strings.Contains(collapsed, "const s1") || strings.Contains(collapsed, "execute_code") {
 		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
@@ -743,8 +743,8 @@ func TestStreamSlashAutocompleteKeepsComposerVisible(t *testing.T) {
 	if !strings.Contains(v, "/model") && !strings.Contains(v, "/in") {
 		t.Fatalf("expected slash command autocomplete suggestions in View(), got:\n%s", v)
 	}
-	if !strings.Contains(v, "pantheon / global") || !strings.Contains(v, "gemini-4-neon") {
-		t.Fatalf("expected 2-line footer to remain visible, got:\n%s", v)
+	if !strings.Contains(v, "global") || !strings.Contains(v, "gemini-4-neon") || !strings.Contains(v, "ctx ") {
+		t.Fatalf("expected 2-line footer with scope pill, model, and ctx percentage to remain visible, got:\n%s", v)
 	}
 }
 
@@ -769,7 +769,7 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 	findActionRows := func(rendered string) []int {
 		var rows []int
 		for i, line := range strings.Split(rendered, "\n") {
-			if strings.Contains(line, "▸ 3 actions") || strings.Contains(line, "▾ 3 actions") {
+			if strings.Contains(line, "✓ 3 actions") || strings.Contains(line, "▾ 3 actions") {
 				rows = append(rows, i)
 			}
 		}
@@ -778,7 +778,7 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 
 	rows := findActionRows(m.View())
 	if len(rows) != 2 {
-		t.Fatalf("expected 2 collapsed '▸ 3 actions' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
+		t.Fatalf("expected 2 collapsed '✓ 3 actions' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
 	}
 
 	// Click exact rendered line of turn 2 (idx=1) -> expands ONLY turn 2, leaving turn 4 collapsed.
@@ -1242,8 +1242,11 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 	if !strings.Contains(doc, "deep / claude-opus-5-5") {
 		t.Fatalf("expected non-default deep role/model badge shown, got:\n%s", doc)
 	}
-	if !strings.Contains(doc, "663 tok/s  4.6s") || strings.Contains(doc, "9799 tok") {
-		t.Fatalf("expected compact quiet telemetry '663 tok/s  4.6s' without raw token noise, got:\n%s", doc)
+	if strings.Contains(doc, "663 tok/s") || strings.Contains(doc, "9799 tok") {
+		t.Fatalf("expected zero per-turn tok/s or raw token noise inside transcript (speed belongs in footer), got:\n%s", doc)
+	}
+	if strings.Contains(doc, "\nyou\n") || strings.Contains(doc, "\npantheon\n") {
+		t.Fatalf("expected zero 'you' or 'pantheon' IRC labels in Platinum Stream, got:\n%s", doc)
 	}
 
 	// 2. Slash autocomplete Up/Down keyboard nav + Tab completion + composer stays visible.
@@ -1532,7 +1535,7 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 			},
 		},
 	}, 100, false, GeometricSpinner(0), "", "", ""))
-	if !strings.Contains(doneDoc, "▸ 2 actions") || strings.Contains(doneDoc, "◐ Running local") {
+	if !strings.Contains(doneDoc, "✓ 2 actions") || strings.Contains(doneDoc, "◐ Running local") {
 		t.Fatalf("expected completed turn to collapse live step tree into 1-line summary, got:\n%s", doneDoc)
 	}
 

@@ -25,18 +25,25 @@ type Theme struct {
 	Danger     lipgloss.Color
 	Purple     lipgloss.Color
 	Surface    lipgloss.Color
+	UserBandBg lipgloss.Color
 
 	TabActive    lipgloss.Style
 	TabInactive  lipgloss.Style
 	Divider      lipgloss.Style
 	UserBar      lipgloss.Style
+	UserBand     lipgloss.Style
 	UserLabel    lipgloss.Style
 	AsstLabel    lipgloss.Style
+	ThinkingText lipgloss.Style
+	MemoryLine   lipgloss.Style
 	ToolBar      lipgloss.Style
+	ToolBlock    lipgloss.Style
 	ToolHeader   lipgloss.Style
 	CodeText     lipgloss.Style
 	MetaText     lipgloss.Style
 	FooterStyle  lipgloss.Style
+	JumpPill     lipgloss.Style
+	ScopePill    lipgloss.Style
 	BadgeOK      lipgloss.Style
 	BadgeWarn    lipgloss.Style
 	BadgeCmd     lipgloss.Style
@@ -71,6 +78,9 @@ func LightTheme() Theme {
 	danger := lipgloss.Color("#dc2626")     // Destructive Red
 	purple := lipgloss.Color("#0891b2")     // Deep Cyan secondary tag
 	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
+	userBandBg := lipgloss.Color("#e6ebf1") // Light Basalt-Oculus User Band
+	toolBg := lipgloss.Color("#f0f3f7")     // Light Subtle Tool Block
+	scopeBg := lipgloss.Color("#dfe5ee")    // Light Footer Scope Pill
 
 	return Theme{
 		Light:      true,
@@ -85,6 +95,7 @@ func LightTheme() Theme {
 		Danger:     danger,
 		Purple:     purple,
 		Surface:    surface,
+		UserBandBg: userBandBg,
 
 		TabActive: lipgloss.NewStyle().
 			Bold(true).
@@ -100,26 +111,51 @@ func LightTheme() Theme {
 			BorderStyle(lipgloss.ThickBorder()).
 			BorderForeground(accent).
 			PaddingLeft(1),
+		UserBand: lipgloss.NewStyle().
+			Background(userBandBg).
+			Foreground(text).
+			Padding(1, 2),
 		UserLabel: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(accent),
 		AsstLabel: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(text),
+		ThinkingText: lipgloss.NewStyle().
+			Italic(true).
+			Foreground(muted),
+		MemoryLine: lipgloss.NewStyle().
+			Foreground(success),
 		ToolBar: lipgloss.NewStyle().
 			BorderLeft(true).
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(faint).
 			PaddingLeft(1),
+		ToolBlock: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderForeground(faint).
+			Background(toolBg).
+			Padding(0, 1),
 		ToolHeader: lipgloss.NewStyle().
 			Foreground(muted).
 			Bold(true),
 		CodeText: lipgloss.NewStyle().
-			Foreground(accent),
+			Foreground(lipgloss.Color("#0369a1")),
 		MetaText: lipgloss.NewStyle().
 			Foreground(muted),
 		FooterStyle: lipgloss.NewStyle().
 			Foreground(muted).
+			Padding(0, 1),
+		JumpPill: lipgloss.NewStyle().
+			Background(userBandBg).
+			Foreground(accent).
+			Bold(true).
+			Padding(0, 2),
+		ScopePill: lipgloss.NewStyle().
+			Background(scopeBg).
+			Foreground(text).
+			Bold(true).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
@@ -169,6 +205,9 @@ func DefaultTheme() Theme {
 	danger := lipgloss.Color("#ef4444")     // Destructive Red
 	purple := lipgloss.Color("#22d3ee")     // Cyber Cyan secondary tag
 	surface := lipgloss.Color("#111319")    // Basalt Surface
+	userBandBg := lipgloss.Color("#172033") // Dark Basalt-Oculus User Band
+	toolBg := lipgloss.Color("#131824")     // Dark Subtle Tool Block
+	scopeBg := lipgloss.Color("#1c2638")    // Dark Footer Scope Pill
 
 	return Theme{
 		Accent:     accent,
@@ -182,6 +221,7 @@ func DefaultTheme() Theme {
 		Danger:     danger,
 		Purple:     purple,
 		Surface:    surface,
+		UserBandBg: userBandBg,
 
 		TabActive: lipgloss.NewStyle().
 			Bold(true).
@@ -197,26 +237,51 @@ func DefaultTheme() Theme {
 			BorderStyle(lipgloss.ThickBorder()).
 			BorderForeground(accent).
 			PaddingLeft(1),
+		UserBand: lipgloss.NewStyle().
+			Background(userBandBg).
+			Foreground(text).
+			Padding(1, 2),
 		UserLabel: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(accent),
 		AsstLabel: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(text),
+		ThinkingText: lipgloss.NewStyle().
+			Italic(true).
+			Foreground(muted),
+		MemoryLine: lipgloss.NewStyle().
+			Foreground(success),
 		ToolBar: lipgloss.NewStyle().
 			BorderLeft(true).
 			BorderStyle(lipgloss.NormalBorder()).
 			BorderForeground(faint).
 			PaddingLeft(1),
+		ToolBlock: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderForeground(faint).
+			Background(toolBg).
+			Padding(0, 1),
 		ToolHeader: lipgloss.NewStyle().
 			Foreground(muted).
 			Bold(true),
 		CodeText: lipgloss.NewStyle().
-			Foreground(accent),
+			Foreground(lipgloss.Color("#7dd3fc")),
 		MetaText: lipgloss.NewStyle().
 			Foreground(muted),
 		FooterStyle: lipgloss.NewStyle().
 			Foreground(muted).
+			Padding(0, 1),
+		JumpPill: lipgloss.NewStyle().
+			Background(userBandBg).
+			Foreground(accent).
+			Bold(true).
+			Padding(0, 2),
+		ScopePill: lipgloss.NewStyle().
+			Background(scopeBg).
+			Foreground(text).
+			Bold(true).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
@@ -256,49 +321,69 @@ func strPtr(s string) *string { return &s }
 func boolPtr(b bool) *bool    { return &b }
 func uintPtr(u uint) *uint    { return &u }
 
-// cyberRomanGlamourStyle builds a static Cyber-Roman glamour stylesheet with ZERO runtime terminal queries
+// cyberRomanGlamourStyle builds a static editorial glamour stylesheet with ZERO runtime terminal queries
 // and ZERO hardcoded background patches so it adapts cleanly to Catppuccin, Ghostty, and transparent terminals.
 func cyberRomanGlamourStyle() ansi.StyleConfig {
+	return editorialGlamourStyle(false)
+}
+
+func editorialGlamourStyle(light bool) ansi.StyleConfig {
 	cfg := styles.DarkStyleConfig
+	textCol := "#f4f4f6"
+	subHeadCol := "#d9dde5"
+	codeCol := "#7dd3fc"
+	linkCol := "#22d3ee"
+	if light {
+		cfg = styles.LightStyleConfig
+		textCol = "#111319"
+		subHeadCol = "#333945"
+		codeCol = "#0369a1"
+		linkCol = "#0891b2"
+	}
 	cfg.Document.Margin = uintPtr(0)
-	cfg.Document.Color = strPtr("#f4f4f6")
+	cfg.Document.Color = strPtr(textCol)
 	cfg.Document.BackgroundColor = nil
 
-	cfg.Heading.Color = strPtr("#f4f4f6")
+	cfg.Heading.Color = strPtr(textCol)
 	cfg.Heading.Bold = boolPtr(true)
 	cfg.H1.Prefix = ""
 	cfg.H1.Suffix = ""
 	cfg.H1.BackgroundColor = nil
-	cfg.H1.Color = strPtr("#f4f4f6")
+	cfg.H1.Color = strPtr(textCol)
 	cfg.H2.Prefix = ""
-	cfg.H2.Color = strPtr("#f4f4f6")
+	cfg.H2.Color = strPtr(textCol)
 	cfg.H3.Prefix = ""
-	cfg.H3.Color = strPtr("#d9dde5")
+	cfg.H3.Color = strPtr(subHeadCol)
 
 	cfg.Code.Prefix = ""
 	cfg.Code.Suffix = ""
-	cfg.Code.Color = strPtr("#22d3ee")
+	cfg.Code.Color = strPtr(codeCol)
 	cfg.Code.BackgroundColor = nil
 
 	cfg.CodeBlock.Margin = uintPtr(1)
-	cfg.CodeBlock.Color = strPtr("#d9dde5")
+	cfg.CodeBlock.Color = strPtr(subHeadCol)
 	cfg.CodeBlock.BackgroundColor = nil
 	if cfg.CodeBlock.Chroma != nil {
 		cp := *cfg.CodeBlock.Chroma
 		cp.Background.BackgroundColor = nil
-		cp.Text.Color = strPtr("#f4f4f6")
+		cp.Text.Color = strPtr(textCol)
 		cfg.CodeBlock.Chroma = &cp
 	}
 
-	cfg.Link.Color = strPtr("#22d3ee")
-	cfg.LinkText.Color = strPtr("#22d3ee")
-	cfg.Strong.Color = strPtr("#f4f4f6")
+	cfg.Link.Color = strPtr(linkCol)
+	cfg.LinkText.Color = strPtr(linkCol)
+	cfg.Strong.Color = strPtr(textCol)
 	cfg.BlockQuote.IndentToken = strPtr("│ ")
 	return cfg
 }
 
-// RenderMarkdown renders assistant prose and code blocks cleanly via static Cyber-Roman glamour styles.
+// RenderMarkdown renders assistant prose and code blocks cleanly via static dark editorial glamour styles.
 func RenderMarkdown(md string, width int) string {
+	return RenderMarkdownWithTheme(md, width, false)
+}
+
+// RenderMarkdownWithTheme renders assistant prose and code blocks cleanly for dark or light terminals.
+func RenderMarkdownWithTheme(md string, width int, light bool) string {
 	md = strings.TrimSpace(md)
 	if md == "" {
 		return ""
@@ -307,7 +392,7 @@ func RenderMarkdown(md string, width int) string {
 		width = 24
 	}
 	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(cyberRomanGlamourStyle()),
+		glamour.WithStyles(editorialGlamourStyle(light)),
 		glamour.WithWordWrap(width),
 	)
 	if err != nil {

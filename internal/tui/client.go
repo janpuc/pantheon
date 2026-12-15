@@ -108,9 +108,10 @@ type StreamEventPayload struct {
 	ProjectID string `json:"project_id"`
 	Kind      string `json:"kind"`
 	Payload   struct {
-		Text         string             `json:"text"`
-		Thinking     string             `json:"thinking"`
-		Command      string             `json:"command"`
+		Text           string             `json:"text"`
+		Thinking       string             `json:"thinking"`
+		RecalledClaims []string           `json:"recalled_claims"`
+		Command        string             `json:"command"`
 		Cwd          string             `json:"cwd"`
 		ExitCode     int                `json:"exit_code"`
 		Output       string             `json:"output"`
@@ -175,9 +176,10 @@ type CompareResult struct {
 
 // SSEChunk represents one decoded SSE event from POST /api/v1/stream/chat (stream=true).
 type SSEChunk struct {
-	Event        string
-	Text         string
-	WorkRole     string
+	Event          string
+	Text           string
+	RecalledClaims []string
+	WorkRole       string
 	Model        string
 	RouteReason  string
 	QuotaWarning string
@@ -706,14 +708,15 @@ func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, 
 			switch curEvent {
 			case "start":
 				var p struct {
-					Role         string `json:"role"`
-					Model        string `json:"model"`
-					RouteReason  string `json:"route_reason"`
-					QuotaWarning string `json:"quota_warning"`
-					Engine       string `json:"engine"`
+					Role           string   `json:"role"`
+					Model          string   `json:"model"`
+					RouteReason    string   `json:"route_reason"`
+					QuotaWarning   string   `json:"quota_warning"`
+					Engine         string   `json:"engine"`
+					RecalledClaims []string `json:"recalled_claims"`
 				}
 				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine}
+				ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine, RecalledClaims: p.RecalledClaims}
 			case "thought":
 				var p struct {
 					Text string `json:"text"`

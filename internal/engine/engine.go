@@ -99,9 +99,10 @@ type TurnResult struct {
 	Model        string      `json:"model"`
 	RouteReason  string      `json:"route_reason,omitempty"`
 	QuotaWarning string      `json:"quota_warning,omitempty"`
-	Text         string      `json:"text"`
-	Thinking     string      `json:"thinking,omitempty"`
-	ToolTraces   []ToolTrace `json:"tool_traces,omitempty"`
+	Text           string      `json:"text"`
+	Thinking       string      `json:"thinking,omitempty"`
+	RecalledClaims []string    `json:"recalled_claims,omitempty"`
+	ToolTraces     []ToolTrace `json:"tool_traces,omitempty"`
 	Steps        int         `json:"steps"`
 	InputTokens  int         `json:"input_tokens"`
 	CachedTokens int         `json:"cached_tokens"`

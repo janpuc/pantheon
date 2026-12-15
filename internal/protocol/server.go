@@ -1083,6 +1083,50 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		packet = cc.PacketMarkdown
 	}
 
+	var recalledClaims []string
+	if s.Brain != nil && strings.TrimSpace(req.Message) != "" {
+		recallCtx, cancelRecall := context.WithTimeout(ctx, 1500*time.Millisecond)
+		claims, rerr := s.Brain.Recall(recallCtx, scope, req.Message, 5)
+		cancelRecall()
+		if rerr == nil && len(claims) > 0 {
+			seen := make(map[string]bool, len(claims))
+			var extraPacket []string
+			for _, c := range claims {
+				if c.Status != "" && c.Status != brain.ClaimActive {
+					continue
+				}
+				minScore := 0.35
+				if req.ProjectID != "" && c.Scope == scope {
+					minScore = 0.25
+				}
+				if c.Score < minScore {
+					continue
+				}
+				stmt := strings.TrimSpace(router.RedactSecrets(c.Statement))
+				if stmt == "" || seen[stmt] {
+					continue
+				}
+				seen[stmt] = true
+				shortStmt := truncateUTF8Bytes(strings.ReplaceAll(strings.ReplaceAll(stmt, "\r", ""), "\n", " "), 240)
+				recalledClaims = append(recalledClaims, shortStmt)
+				if !strings.Contains(packet, stmt) {
+					extraPacket = append(extraPacket, "- "+shortStmt)
+				}
+				if len(recalledClaims) >= 5 {
+					break
+				}
+			}
+			if len(extraPacket) > 0 {
+				memBlock := "<recalled_memories>\n" + strings.Join(extraPacket, "\n") + "\n</recalled_memories>"
+				if packet != "" {
+					packet = packet + "\n\n" + memBlock
+				} else {
+					packet = memBlock
+				}
+			}
+		}
+	}
+
 	var history []engine.Message
 	if !req.Fork {
 		past, _ := s.Brain.Store.ListEvents(ctx, req.SessionID, req.ProjectID, 12)
@@ -1220,7 +1264,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	var streamedChars int
 	var streamedThinking strings.Builder
 	if emit != nil {
-		emit("start", map[string]any{
+		startPayload := map[string]any{
 			"turn_id":       turnID,
 			"message_id":    msgID,
 			"role":          string(dec.Role),
@@ -1230,7 +1274,11 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			"engine":        adapter.Name(),
 			"project_id":    req.ProjectID,
 			"fork":          req.Fork,
-		})
+		}
+		if len(recalledClaims) > 0 {
+			startPayload["recalled_claims"] = recalledClaims
+		}
+		emit("start", startPayload)
 	}
 
 	// Mouth-only local bridge wiring: bind local.* tools and Remote-vs-Local boundary ONLY when an active bridge is connected.
@@ -1386,6 +1434,9 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	if res.Thinking != "" {
 		res.Thinking = truncateUTF8Bytes(router.RedactSecrets(res.Thinking), 16*1024)
 	}
+	if len(recalledClaims) > 0 {
+		res.RecalledClaims = recalledClaims
+	}
 
 	if !req.Fork {
 		payloadMap := map[string]any{
@@ -1406,6 +1457,9 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		}
 		if res.Thinking != "" {
 			payloadMap["thinking"] = res.Thinking
+		}
+		if len(res.RecalledClaims) > 0 {
+			payloadMap["recalled_claims"] = res.RecalledClaims
 		}
 		ap, _ := json.Marshal(payloadMap)
 		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
