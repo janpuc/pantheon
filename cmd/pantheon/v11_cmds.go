@@ -85,12 +85,30 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		fmt.Printf("  [%4s] %-14s %s\n", mark, name, detail)
 	}
 
+	printLocalChecks := func() {
+		oscEnv := os.Getenv("PANTHEON_PROGRAM_STATUS")
+		if oscEnv == "" {
+			oscEnv = "auto"
+		}
+		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
+
+		intelSt := localai.InspectStatus(cfg.Intelligence.EffectiveProvider())
+		intelDetail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
+		if intelSt.FallbackReason != "" {
+			intelDetail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)
+		} else if !intelSt.AppleAvailable && intelSt.AppleReason != "" {
+			intelDetail += fmt.Sprintf(" ane_note=(%s)", intelSt.AppleReason)
+		}
+		check("intelligence", true, intelDetail)
+	}
+
 	var hz struct {
 		Status  string `json:"status"`
 		Version string `json:"version"`
 	}
 	if err := client.doJSON(http.MethodGet, "/healthz", nil, &hz); err != nil {
 		check("healthz", false, err.Error())
+		printLocalChecks()
 		os.Exit(1)
 	}
 	check("healthz", hz.Status == "ok", fmt.Sprintf("server=%s", hz.Version))
@@ -98,6 +116,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	var st statusResp
 	if err := client.doJSON(http.MethodGet, "/api/v1/status", nil, &st); err != nil {
 		check("auth/status", false, err.Error())
+		printLocalChecks()
 		os.Exit(1)
 	}
 	check("auth/status", true, fmt.Sprintf("db=%s restate=%v projects=%d inbox=%d active_runs=%d", st.DatabaseDriver, st.RestateEnabled, st.ProjectCount, st.InboxOpenCount, st.ActiveRuns))
@@ -135,20 +154,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		check("web-push", vapid.Enabled, fmt.Sprintf("enabled=%v devices=%d", vapid.Enabled, vapid.Subscriptions))
 	}
 
-	oscEnv := os.Getenv("PANTHEON_PROGRAM_STATUS")
-	if oscEnv == "" {
-		oscEnv = "auto"
-	}
-	check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
-
-	intelSt := localai.InspectStatus(cfg.Intelligence.EffectiveProvider())
-	intelDetail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
-	if intelSt.FallbackReason != "" {
-		intelDetail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)
-	} else if !intelSt.AppleAvailable && intelSt.AppleReason != "" {
-		intelDetail += fmt.Sprintf(" ane_note=(%s)", intelSt.AppleReason)
-	}
-	check("intelligence", true, intelDetail)
+	printLocalChecks()
 
 	_ = tui.DefaultTheme()
 	if !okAll {
