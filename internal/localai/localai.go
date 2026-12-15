@@ -317,6 +317,9 @@ var ghostMetaBoilerplate = []string{
 	"draft:",
 	"continuation:",
 	"completion:",
+	" -> ",
+	"-> \"",
+	" $ ",
 }
 
 // isTrailingAllCapsAcronym reports whether prefix ends with at least 2 consecutive uppercase letters

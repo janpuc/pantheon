@@ -361,9 +361,6 @@ func formatSuggestSystemHeader(hot suggestHotContext) string {
 	default:
 		parts = append(parts, "You are Pantheon, a helpful engineering assistant.")
 	}
-	if hot.mode != "command" {
-		parts = append(parts, `Single-letter and prefix completion examples: "T" -> "Tell me what changed on this branch", "c" -> "check the pod logs in the ai namespace", "why is the ingress " -> "why is the ingress returning 502".`)
-	}
 	if hot.projectID != "" {
 		parts = append(parts, "Project: "+truncateRunes(hot.projectID, 48)+".")
 	}
@@ -431,8 +428,14 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 		cmdCtx := formatSuggestCommandContext(hot)
 		if isChatMLModel(model) {
 			b.WriteString("<|im_start|>system\n")
-			b.WriteString(`You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after "$ " with the most common runnable command continuation, using no <placeholder> tokens, no explanation, and no markdown. Examples: "$ g" -> "$ git status -sb", "$ c" -> "$ chezmoi diff", "$ kubectl get p" -> "$ kubectl get pods -A".`)
+			b.WriteString(`You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after "$ " with one common runnable command, using no <placeholder> tokens, no explanation, and no markdown.`)
 			b.WriteString("<|im_end|>\n")
+			for _, exCmd := range []string{"git status -sb", "chezmoi diff", "kubectl get pods -A"} {
+				b.WriteString("<|im_start|>user\nComplete the shell command.<|im_end|>\n")
+				b.WriteString("<|im_start|>assistant\n<think>\n</think>\n$ ")
+				b.WriteString(exCmd)
+				b.WriteString("<|im_end|>\n")
+			}
 			b.WriteString("<|im_start|>user\n")
 			if cmdCtx != "" {
 				b.WriteString("Complete the shell command. ")
@@ -443,27 +446,38 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 			b.WriteString("<|im_end|>\n")
 			b.WriteString("<|im_start|>assistant\n<think>\n</think>\n$ ")
 			b.WriteString(sendPrefix)
-			return b.String(), []string{"<|im_end|>", "\n", "```"}
+			return b.String(), []string{"<|im_end|>", "\n", "```", " $ "}
 		}
 		b.WriteString("# Shell command autocomplete\n")
-		b.WriteString("# Examples: $ g -> $ git status -sb | $ c -> $ chezmoi diff | $ kubectl get p -> $ kubectl get pods -A\n")
 		if cmdCtx != "" {
 			b.WriteString("# ")
 			b.WriteString(cmdCtx)
 			b.WriteString("\n")
 		}
-		b.WriteString("$ ")
+		b.WriteString("$ git status -sb\n$ chezmoi diff\n$ kubectl get pods -A\n$ ")
 		b.WriteString(sendPrefix)
-		return b.String(), []string{"\n", "<|im_end|>", "```"}
+		return b.String(), []string{"\n", "<|im_end|>", "```", " $ "}
 	}
 
 	sysHeader := formatSuggestSystemHeader(hot)
+
+	turns := hot.turns
+	if len(turns) == 0 {
+		turns = []suggestTurn{
+			{role: "user", text: "Tell me what changed on this branch"},
+			{role: "assistant", text: "Checking the latest commits on this branch."},
+			{role: "user", text: "check the pod logs in the ai namespace"},
+			{role: "assistant", text: "Fetching pod logs in the ai namespace."},
+			{role: "user", text: "why is the ingress returning 502"},
+			{role: "assistant", text: "Inspecting ingress routes and upstream pods."},
+		}
+	}
 
 	if isChatMLModel(model) {
 		b.WriteString("<|im_start|>system\n")
 		b.WriteString(sysHeader)
 		b.WriteString("<|im_end|>\n")
-		for _, t := range hot.turns {
+		for _, t := range turns {
 			if t.role == "assistant" {
 				b.WriteString("<|im_start|>assistant\n<think>\n</think>\n")
 				b.WriteString(t.text)
@@ -482,7 +496,7 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 	b.WriteString("System: ")
 	b.WriteString(sysHeader)
 	b.WriteString("\n")
-	for _, t := range hot.turns {
+	for _, t := range turns {
 		if t.role == "assistant" {
 			b.WriteString("Assistant: ")
 		} else {

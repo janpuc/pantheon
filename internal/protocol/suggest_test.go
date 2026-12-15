@@ -559,14 +559,17 @@ func TestStreamSuggestSingleLetterExamplesAndSanitizeFirewall(t *testing.T) {
 	}
 	h := srv.Handler()
 
-	// 1. Single-letter normal prompt includes explicit single-letter examples and accepts valid suffix.
+	// 1. Single-letter normal prompt seeds natural ChatML few-shot turns (zero arrow syntax) and accepts valid suffix.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"T"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(capturedPrompt, `"T" -> "Tell me what changed on this branch"`) {
-		t.Fatalf("expected single-letter normal examples in prompt, got:\n%s", capturedPrompt)
+	if !strings.Contains(capturedPrompt, "<|im_start|>user\nTell me what changed on this branch<|im_end|>") {
+		t.Fatalf("expected natural ChatML few-shot turn in prompt, got:\n%s", capturedPrompt)
+	}
+	if strings.Contains(capturedPrompt, " -> ") {
+		t.Fatalf("raw ChatML prompt must not contain arrow notation that small models echo, got:\n%s", capturedPrompt)
 	}
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
@@ -574,22 +577,28 @@ func TestStreamSuggestSingleLetterExamplesAndSanitizeFirewall(t *testing.T) {
 		t.Fatalf("expected valid single-letter suffix, got %+v", out)
 	}
 
-	// 2. Single-letter boilerplate / uppercase glue is blocked by SanitizeGhostSuffix.
-	nextRaw = "Continue with next action prompt"
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"T"}`)))
-	out = nil
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out["suffix"] != "" {
-		t.Fatalf("expected boilerplate uppercase glue to be rejected, got %+v", out)
+	// 2. Single-letter boilerplate / uppercase glue / arrow leakage is blocked by SanitizeGhostSuffix.
+	for _, badRaw := range []string{
+		"Continue with next action prompt",
+		` -> "check the pod logs in the ai namespace`,
+		" $ system message bar $ cat",
+	} {
+		nextRaw = badRaw
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"T"}`)))
+		out = nil
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out["suffix"] != "" {
+			t.Fatalf("expected %q to be rejected, got %+v", badRaw, out)
+		}
 	}
 
-	// 3. Single-letter command prompt includes explicit command examples and accepts valid suffix.
+	// 3. Single-letter command prompt uses natural multi-turn "$ " command examples (zero arrow syntax) and accepts valid suffix.
 	nextRaw = "it status -sb"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"g","mode":"command"}`)))
-	if !strings.Contains(capturedPrompt, `"$ g" -> "$ git status -sb"`) {
-		t.Fatalf("expected single-letter command examples in prompt, got:\n%s", capturedPrompt)
+	if !strings.Contains(capturedPrompt, "$ git status -sb<|im_end|>") || strings.Contains(capturedPrompt, " -> ") {
+		t.Fatalf("expected natural multi-turn command examples without arrow notation, got:\n%s", capturedPrompt)
 	}
 	out = nil
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
