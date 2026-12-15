@@ -26,7 +26,12 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     cd /tmp/warmup && \
     printf 'module warmup\n\ngo 1.24\n\nrequire modernc.org/sqlite v1.64.0\n' > go.mod && \
     printf 'package main\nimport _ "modernc.org/sqlite"\nfunc main(){}\n' > main.go && \
-    GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go mod tidy && \
+    for attempt in 1 2 3; do \
+        GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go mod tidy && break; \
+        [ "$attempt" -eq 3 ] && exit 1; \
+        echo "go mod tidy attempt ${attempt} failed, retrying" >&2; \
+        sleep 3; \
+    done && \
     GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go build ./... && \
     rm -rf /tmp/warmup && \
     chmod -R a+rX /opt/gomodcache && \
