@@ -134,8 +134,9 @@ func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 func TestLocalExecApprovalGateForNonAllowlistedCommand(t *testing.T) {
 	root := t.TempDir()
 	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	br.SetGuardMode("prompt")
 
-	// Non-allowlisted command must pause on inline approval event.
+	// Non-allowlisted command in explicit guard_mode="prompt" pauses on inline approval event.
 	doneCh := make(chan codemode.LocalToolResponse, 1)
 	go func() {
 		doneCh <- br.HandleCall(context.Background(), codemode.LocalToolRequest{
@@ -177,5 +178,88 @@ func TestLocalExecApprovalGateForNonAllowlistedCommand(t *testing.T) {
 	denyResp := <-doneCh
 	if denyResp.OK || !strings.Contains(denyResp.Error, "denied by user") {
 		t.Fatalf("expected denied by user error, got ok=%v err=%q", denyResp.OK, denyResp.Error)
+	}
+}
+
+func TestLocalExecIntentGuardAutoAllowsAndHardBlocksWithoutPopups(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	// Default guard_mode must be "intent" (zero y/n popups).
+
+	// 1. Compound read-only command auto-allows immediately without any approval event.
+	roResp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+		CallID: "intent-1",
+		Method: "exec",
+		Args:   map[string]any{"cmd": "which sh; ls -la"},
+	})
+	if !roResp.OK {
+		t.Fatalf("expected compound read-only command to auto-allow in intent mode, got err: %s", roResp.Error)
+	}
+
+	// 2. Scoped workspace mutation inside pinned dir auto-allows immediately.
+	mutResp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+		CallID: "intent-2",
+		Method: "exec",
+		Args:   map[string]any{"cmd": "touch intent_ok.txt"},
+	})
+	if !mutResp.OK {
+		t.Fatalf("expected scoped workspace mutation to auto-allow in intent mode, got err: %s", mutResp.Error)
+	}
+
+	// 3. Hard-denied catastrophic and destructive commands are hard-blocked with zero y/n popup and emit BlockedNotice.
+	for _, badCmd := range []string{
+		"rm -rf /",
+		"git reset --hard HEAD~1",
+		"cat ~/.ssh/id_rsa",
+		"kubectl delete pvc data-0",
+	} {
+		resp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+			CallID: "intent-bad",
+			Method: "exec",
+			Args:   map[string]any{"cmd": badCmd},
+		})
+		if resp.OK || !strings.Contains(resp.Error, "Blocked by safety guard") {
+			t.Fatalf("expected %q to be hard-blocked, got ok=%v err=%q", badCmd, resp.OK, resp.Error)
+		}
+		select {
+		case ev := <-br.Events:
+			if ev.Approval != nil {
+				t.Fatalf("intent mode must NEVER emit y/n approval popup for %q", badCmd)
+			}
+			if ev.BlockedNotice == "" {
+				t.Fatalf("expected BlockedNotice for %q, got %+v", badCmd, ev)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("expected BlockedNotice event for %q", badCmd)
+		}
+	}
+
+	// 4. Write outside pinned workspace is hard-blocked in intent mode (no y/n popup).
+	outWrite := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+		CallID: "intent-out-write",
+		Method: "writeFile",
+		Args:   map[string]any{"path": filepath.Join(outside, "escape.txt"), "content": "nope"},
+	})
+	if outWrite.OK || !strings.Contains(outWrite.Error, "outside the pinned workspace") {
+		t.Fatalf("expected outside write blocked in intent mode, got ok=%v err=%q", outWrite.OK, outWrite.Error)
+	}
+}
+
+func TestRunLocalShellCommandPTYNativeTTY(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Verify stdin is a genuine terminal (isatty(0) == true) inside RunLocalShellCommand on Unix,
+	// matching why eza / fish aliases produce full output instead of 0 bytes!
+	res, err := RunLocalShellCommandWithShell(ctx, `if [ -t 0 ]; then echo PTY_TTY_OK; else echo NOT_A_TTY; fi`, t.TempDir(), "/bin/sh")
+	if err != nil {
+		t.Fatalf("RunLocalShellCommandWithShell failed: %v (output=%q)", err, res.Combined)
+	}
+	if !strings.Contains(res.Combined, "PTY_TTY_OK") {
+		t.Fatalf("expected PTY_TTY_OK inside pseudo-terminal, got %q", res.Combined)
+	}
+	if strings.Contains(res.Combined, "\r") {
+		t.Fatalf("expected normalized LF output with zero CR bytes, got %q", res.Combined)
 	}
 }

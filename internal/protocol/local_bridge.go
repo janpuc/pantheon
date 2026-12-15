@@ -88,6 +88,8 @@ func (r *LocalBridgeRegistry) Has(sessionID string) bool {
 
 type wsLocalBridge struct {
 	sessionID string
+	shell     string
+	shellBin  string
 	conn      *websocket.Conn
 
 	writeMu sync.Mutex
@@ -97,9 +99,11 @@ type wsLocalBridge struct {
 	done    chan struct{}
 }
 
-func newWSLocalBridge(sessionID string, conn *websocket.Conn) *wsLocalBridge {
+func newWSLocalBridge(sessionID, shell, shellBin string, conn *websocket.Conn) *wsLocalBridge {
 	return &wsLocalBridge{
 		sessionID: sessionID,
+		shell:     strings.TrimSpace(shell),
+		shellBin:  strings.TrimSpace(shellBin),
 		conn:      conn,
 		pending:   make(map[string]chan codemode.LocalToolResponse),
 		done:      make(chan struct{}),
@@ -293,12 +297,14 @@ func (s *Server) handleLocalBridge(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("session_id query parameter is required"))
 		return
 	}
+	shell := strings.TrimSpace(r.URL.Query().Get("shell"))
+	shellBin := strings.TrimSpace(r.URL.Query().Get("shell_bin"))
 	conn, err := localBridgeUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	reg := s.localBridges()
-	bridge := newWSLocalBridge(sessionID, conn)
+	bridge := newWSLocalBridge(sessionID, shell, shellBin, conn)
 	reg.Register(sessionID, bridge)
 	bridge.serve(reg)
 }
@@ -360,6 +366,21 @@ func (s *Server) handleLocalCmd(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func shellSyntaxReminder(shellShort string) string {
+	switch strings.ToLower(strings.TrimSpace(shellShort)) {
+	case "fish":
+		return "The user's shell is fish: write valid fish syntax ($status instead of $?, set VAR val instead of VAR=val, ; and / ; or or &&/||), never bash-only constructs."
+	case "nu", "nushell":
+		return "The user's shell is nushell: write valid nushell syntax."
+	default:
+		name := strings.TrimSpace(shellShort)
+		if name == "" {
+			name = "sh"
+		}
+		return fmt.Sprintf("The user's shell is %s: write valid %s syntax.", name, name)
+	}
+}
+
 func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 	if lc == nil {
 		return ""
@@ -368,9 +389,13 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 	if platform == "" {
 		platform = "unknown"
 	}
-	shell := lc.Shell
-	if shell == "" {
-		shell = "sh"
+	shellShort := strings.TrimSpace(lc.Shell)
+	if shellShort == "" {
+		shellShort = "sh"
+	}
+	shellDesc := shellShort
+	if bin := strings.TrimSpace(lc.ShellBin); bin != "" && bin != shellShort {
+		shellDesc = fmt.Sprintf("%s (%s)", shellShort, bin)
 	}
 	pinned := lc.PinnedDir
 	if pinned == "" {
@@ -380,9 +405,10 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 	if branch == "" {
 		branch = "none"
 	}
-	return fmt.Sprintf(`Local Bridge Active (Remote-vs-Local Boundary):
-- You are running remotely on Kubernetes (pantheond), NOT on the user's workstation.
+	return fmt.Sprintf(`Remote-vs-Local Boundary (Internal Guidance):
 - Cluster tools (mcp.*, pantheon.recallAcrossProjects, pantheon.readState, pantheon.emitCard, worker runs) execute on the remote Kubernetes cluster.
-- Local tools (local.readFile, local.listDir, local.writeFile, local.exec) execute over an ephemeral bridge on the user's local machine (platform: %s, shell: %s, pinned dir: %s, git branch: %s).
-- Never confuse local workstation paths with remote cluster pods or worker sandboxes. Use local.* strictly for the user's local files and requested local commands.`, platform, shell, pinned, branch)
+- Local tools (local.readFile, local.listDir, local.writeFile, local.exec) execute directly on the user's workstation (platform: %s, shell: %s, pinned dir: %s, git branch: %s).
+- %s
+- Never confuse local workstation paths with remote cluster pods or worker sandboxes. Use local.* strictly for the user's local files and requested local commands.
+- Never mention 'local bridge', 'ephemeral bridge', 'pantheond', or internal transport plumbing to the user, and do not volunteer that the workspace or git branch is active unless the user specifically asks.`, platform, shellDesc, pinned, branch, shellSyntaxReminder(shellShort))
 }

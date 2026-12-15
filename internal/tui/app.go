@@ -223,6 +223,7 @@ type Model struct {
 	animFrame         int
 	pinnedDir         string
 	projectDirs       map[string]string
+	localCfg          config.LocalConfig
 	localAutoAllow    []string
 	localFiles        []string
 	localFilesRoot    string
@@ -352,6 +353,7 @@ type RunOptions struct {
 	InitialProject string
 	PinnedDir      string
 	ProjectDirs    map[string]string
+	Local          config.LocalConfig
 	LocalAutoAllow []string
 	KeyBindings    config.KeyBindings
 	Theme          string
@@ -395,13 +397,24 @@ func RunWithConfig(opts RunOptions) error {
 			m.projectDirs[k] = v
 		}
 	}
+	m.localCfg = opts.Local
 	if opts.LocalAutoAllow != nil {
 		m.localAutoAllow = append([]string(nil), opts.LocalAutoAllow...)
+		if m.localCfg.AutoAllowCommands == nil {
+			m.localCfg.AutoAllowCommands = append([]string(nil), opts.LocalAutoAllow...)
+		}
 	}
 	if strings.TrimSpace(opts.PinnedDir) != "" {
 		m.setPinnedDir(opts.PinnedDir)
 		if strings.TrimSpace(opts.BaseURL) != "" {
 			br := NewLocalBridgeClient(opts.BaseURL, opts.Token, m.pinnedDir, m.localAutoAllow)
+			br.SetGuardConfig(m.localCfg)
+			if prov := m.effectiveLocalAI(); prov != nil && prov.Name() != "off" {
+				br.SetCommandClassifier(func(ctx context.Context, command, cwd string) localai.CommandRisk {
+					risk, _ := prov.ClassifyCommand(ctx, localai.ClassifyCommandRequest{Command: command, Cwd: cwd})
+					return risk
+				})
+			}
 			br.Start()
 			defer br.Stop()
 			m.bridge = br
@@ -485,6 +498,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.localFiles = ScanWorkspaceFiles(m.pinnedDir, 4000)
 				m.localFilesRoot = m.pinnedDir
 			}
+			m.refreshViewportContent()
+		}
+		if ev.BlockedNotice != "" {
+			m.items = append(m.items, ChatItem{
+				Role:         "error",
+				Text:         ev.BlockedNotice,
+				ErrCode:      "safety_guard",
+				ErrRetryable: false,
+			})
 			m.refreshViewportContent()
 		}
 		var cmds []tea.Cmd
@@ -1791,7 +1813,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.historyIdx--
 			}
 			m.clearGhost()
-			m.composer.SetValue(m.history[m.historyIdx])
+			m.applyHistoryEntry(m.history[m.historyIdx])
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			return m, nil
@@ -1811,9 +1833,10 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.historyIdx >= 0 && m.composer.Line() >= m.composer.LineCount()-1 {
 			if m.historyIdx < len(m.history)-1 {
 				m.historyIdx++
-				m.composer.SetValue(m.history[m.historyIdx])
+				m.applyHistoryEntry(m.history[m.historyIdx])
 			} else {
 				m.historyIdx = -1
+				m.setComposerMode(modeNormal)
 				m.composer.SetValue("")
 			}
 			m.clearGhost()
@@ -1852,6 +1875,20 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.historyIdx = -1
 			return m.startLocalCommand(text)
 		}
+		// Defense-in-depth: pasted or recalled "!cmd" in normal mode routes directly to local shell, never the LLM.
+		if strings.HasPrefix(text, "!") && len(strings.TrimSpace(text[1:])) > 0 {
+			cmdText := strings.TrimSpace(text[1:])
+			m.clearGhost()
+			m.slashIdx = 0
+			m.composer.Reset()
+			m.syncComposerHeight()
+			if m.localCmdRunning {
+				return m, nil
+			}
+			m.history = append(m.history, "!"+cmdText)
+			m.historyIdx = -1
+			return m.startLocalCommand(cmdText)
+		}
 		if text == "" || m.streaming {
 			return m, nil
 		}
@@ -1888,6 +1925,15 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.composer, cmd = m.composer.Update(msg)
 	m.syncComposerHeight()
 	newVal := m.composer.Value()
+	// Pasting "!cmd" into an empty normal composer automatically activates crimson ! Command Mode.
+	if m.composerMode == modeNormal && prevVal == "" && strings.HasPrefix(newVal, "!") && len(strings.TrimSpace(newVal[1:])) > 0 {
+		stripped := strings.TrimLeft(newVal[1:], " ")
+		m.setComposerMode(modeCommand)
+		m.composer.SetValue(stripped)
+		m.composer.CursorEnd()
+		m.syncComposerHeight()
+		newVal = stripped
+	}
 	if newVal != prevVal {
 		m.slashIdx = 0
 		m.atIdx = 0
@@ -1915,6 +1961,19 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearGhost()
 	}
 	return m, cmd
+}
+
+func (m *Model) applyHistoryEntry(entry string) {
+	trimmed := strings.TrimSpace(entry)
+	if strings.HasPrefix(trimmed, "!") && len(strings.TrimSpace(trimmed[1:])) > 0 {
+		cmdText := strings.TrimSpace(trimmed[1:])
+		m.setComposerMode(modeCommand)
+		m.composer.SetValue(cmdText)
+		m.scheduleCommandRiskCheck(cmdText)
+		return
+	}
+	m.setComposerMode(modeNormal)
+	m.composer.SetValue(entry)
 }
 
 func (m *Model) syncComposerHeight() {
@@ -2091,6 +2150,12 @@ func (m *Model) syncProgramStatus() {
 }
 
 func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
+	if trimmed := strings.TrimSpace(text); strings.HasPrefix(trimmed, "!") && len(strings.TrimSpace(trimmed[1:])) > 0 {
+		if m.localCmdRunning {
+			return m, nil
+		}
+		return m.startLocalCommand(strings.TrimSpace(trimmed[1:]))
+	}
 	if strings.HasPrefix(text, "/") {
 		fields := strings.Fields(text)
 		cmd := strings.ToLower(fields[0])
@@ -2451,7 +2516,7 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 		sid = m.bridge.SessionID
 		connected = m.bridgeConnected || m.bridge.IsConnected()
 	}
-	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles)
+	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles, m.localCfg.Shell)
 	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, localCtx)
 	return m, tea.Batch(readNextStreamChunk(ch), tickEvery100ms())
 }
@@ -2787,39 +2852,42 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 	}
 	if m.pendingApproval != nil {
 		ap := m.pendingApproval
-		var promptLine string
+		rail := m.theme.BadgeWarn.Render("▎")
+		var row1, row2 string
+		actionsHint := m.theme.BadgeOK.Render("Enter/y Allow") + "   " + m.theme.MetaText.Render("Esc/n Deny")
 		switch ap.Kind {
 		case "write":
-			promptLine = fmt.Sprintf("  %s %s (%s)   %s  %s",
-				m.theme.BadgeWarn.Render("Write outside workspace:"),
-				lipgloss.NewStyle().Foreground(m.theme.Text).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-48))),
-				ap.Summary,
-				m.theme.BadgeOK.Render("[Apply (y)]"),
-				m.theme.BadgeErr.Render("[Skip (n)]"),
+			row1 = fmt.Sprintf("  %s %s  %s  %s",
+				rail,
+				m.theme.BadgeWarn.Render("Write outside workspace"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-36))),
+				m.theme.MetaText.Render(ap.Summary),
 			)
+			row2 = fmt.Sprintf("  %s %s", rail, actionsHint)
 		case "read":
-			promptLine = fmt.Sprintf("  %s %s   %s  %s",
-				m.theme.BadgeWarn.Render("Read outside workspace:"),
-				lipgloss.NewStyle().Foreground(m.theme.Text).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-46))),
-				m.theme.BadgeOK.Render("[Allow (y)]"),
-				m.theme.BadgeErr.Render("[Deny (n)]"),
+			row1 = fmt.Sprintf("  %s %s  %s",
+				rail,
+				m.theme.BadgeWarn.Render("Read outside workspace"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(truncateStr(ShortenLocalPath(ap.Path), maxInt(16, width-32))),
 			)
+			row2 = fmt.Sprintf("  %s %s", rail, actionsHint)
 		default:
 			dirLbl := ShortenLocalPath(ap.Cwd)
 			if dirLbl == "" {
 				dirLbl = "local"
 			}
-			promptLine = fmt.Sprintf("  %s  %s   %s  %s",
-				m.theme.BadgeCmd.Render("Local command in "+dirLbl+":"),
-				lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(truncateStr(ap.Command, maxInt(16, width-48))),
-				m.theme.BadgeOK.Render("[Run (y)]"),
-				m.theme.BadgeErr.Render("[Deny (n)]"),
+			row1 = fmt.Sprintf("  %s %s  %s",
+				rail,
+				m.theme.BadgeCmd.Render("Local command ("+dirLbl+")"),
+				lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(truncateStr(ap.Command, maxInt(16, width-32))),
 			)
 			if badge := renderRiskBadge(m.theme, m.approvalRisk); badge != "" {
-				promptLine += "\n  " + badge
+				row2 = fmt.Sprintf("  %s %s   %s", rail, badge, actionsHint)
+			} else {
+				row2 = fmt.Sprintf("  %s %s", rail, actionsHint)
 			}
 		}
-		appendBlock(m.theme.RuleColored(maxInt(20, width-1), m.theme.Warning) + "\n" + promptLine)
+		appendBlock(m.theme.RuleColored(maxInt(20, width-1), m.theme.Warning) + "\n" + row1 + "\n" + row2)
 	}
 	if m.pendingSecret != nil {
 		appendBlock(renderSecretGuardBar(m.theme, m.pendingSecret, width))
@@ -2832,13 +2900,17 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			start = sel - maxVisible + 1
 		}
 		end := minInt(len(matches), start+maxVisible)
+		rail := m.theme.BadgeInfo.Render("▎")
 		var ac []string
+		ac = append(ac, "  "+m.theme.MetaText.Render(fmt.Sprintf("Commands (%d/%d)   ↑↓ move   Tab/Enter select", sel+1, len(matches))))
 		for i := start; i < end; i++ {
 			sc := matches[i]
+			cmdCol := fmt.Sprintf("%-14s", sc.Cmd)
+			hint := truncateStr(sc.Hint, maxInt(14, width-22))
 			if i == sel {
-				ac = append(ac, m.theme.BadgeInfo.Render("▸ "+sc.Cmd)+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Render(sc.Hint))
+				ac = append(ac, "  "+rail+" "+m.theme.BadgeInfo.Render(cmdCol)+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(hint))
 			} else {
-				ac = append(ac, "  "+m.theme.BadgeInfo.Render(sc.Cmd)+" "+m.theme.MetaText.Render(sc.Hint))
+				ac = append(ac, "    "+m.theme.BadgeInfo.Render(cmdCol)+" "+m.theme.MetaText.Render(hint))
 			}
 		}
 		appendBlock(strings.Join(ac, "\n"))
@@ -2850,14 +2922,16 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			start = sel - maxVisible + 1
 		}
 		end := minInt(len(atMatches), start+maxVisible)
+		rail := m.theme.BadgeInfo.Render("▎")
 		var ac []string
+		ac = append(ac, "  "+m.theme.MetaText.Render(fmt.Sprintf("Workspace files (%d/%d)   ↑↓ move   Tab/Enter attach", sel+1, len(atMatches))))
 		for i := start; i < end; i++ {
 			cand := atMatches[i]
 			label := "@" + truncateStr(cand, maxInt(20, width-14))
 			if i == sel {
-				ac = append(ac, m.theme.BadgeInfo.Render("▸ "+label))
+				ac = append(ac, "  "+rail+" "+lipgloss.NewStyle().Foreground(m.theme.Text).Bold(true).Render(label))
 			} else {
-				ac = append(ac, "  "+m.theme.MetaText.Render(label))
+				ac = append(ac, "    "+m.theme.MetaText.Render(label))
 			}
 		}
 		appendBlock(strings.Join(ac, "\n"))
@@ -3837,7 +3911,7 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 		sid = m.bridge.SessionID
 		connected = m.bridgeConnected || m.bridge.IsConnected()
 	}
-	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, nil)
+	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, nil, m.localCfg.Shell)
 	ch := m.client.StreamChatWithContext(ctx, m.project, promptToSend, modelName, true, nil, localCtx)
 	return m, tea.Batch(readNextPeekChunk(ch), tickEvery100ms())
 }
@@ -4040,8 +4114,9 @@ func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 	m.syncProgramStatus()
 	m.refreshViewportContent()
 
+	shellOverride := m.localCfg.Shell
 	runCmd := func() tea.Msg {
-		res, err := RunLocalShellCommand(ctx, cmdStr, cwd)
+		res, err := RunLocalShellCommandWithShell(ctx, cmdStr, cwd, shellOverride)
 		return localCmdDoneMsg{itemIdx: itemIdx, res: res, err: err}
 	}
 	return m, tea.Batch(runCmd, tickEvery100ms())
@@ -4065,6 +4140,13 @@ func (m *Model) ensureBridgeStarted() tea.Cmd {
 		return nil
 	}
 	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.pinnedDir, m.localAutoAllow)
+	br.SetGuardConfig(m.localCfg)
+	if prov := m.effectiveLocalAI(); prov != nil && prov.Name() != "off" {
+		br.SetCommandClassifier(func(ctx context.Context, command, cwd string) localai.CommandRisk {
+			risk, _ := prov.ClassifyCommand(ctx, localai.ClassifyCommandRequest{Command: command, Cwd: cwd})
+			return risk
+		})
+	}
 	br.Start()
 	m.bridge = br
 	return waitBridgeEvent(br.Events)

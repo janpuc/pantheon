@@ -27,6 +27,7 @@ func TestCycle2BridgeSecurityContainmentSizeAndProcessGroup(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 	br := NewLocalBridgeClient("http://127.0.0.1:0", "", pinned, nil)
+	br.SetGuardMode("prompt")
 	target := filepath.Join("symlink-to-outside", "newsubdir", "file.txt")
 	_, _, inside, err := br.resolvePath(target)
 	if err != nil {

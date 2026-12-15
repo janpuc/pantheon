@@ -10,6 +10,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/creack/pty v1.1.24
 	github.com/fastschema/qjs v0.0.6
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/jackc/pgx/v5 v5.13.0

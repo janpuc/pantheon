@@ -977,6 +977,7 @@ type localContext struct {
 	OS              string             `json:"os,omitempty"`
 	Arch            string             `json:"arch,omitempty"`
 	Shell           string             `json:"shell,omitempty"`
+	ShellBin        string             `json:"shell_bin,omitempty"`
 	GitBranch       string             `json:"git_branch,omitempty"`
 	BridgeConnected bool               `json:"bridge_connected,omitempty"`
 	Files           []localContextFile `json:"files,omitempty"`

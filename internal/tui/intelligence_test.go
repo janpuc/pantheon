@@ -136,8 +136,8 @@ func TestCommandModeRiskBadgeAndApprovalRiskBadge(t *testing.T) {
 		t.Fatalf("expected instant read-only risk on approval bar, got %+v", m.approvalRisk)
 	}
 	dock = m.renderStreamBottomDock(110)
-	if !strings.Contains(dock, "read-only") || !strings.Contains(dock, "[Run (y)]") {
-		t.Fatalf("approval bar should render risk badge alongside Run/Deny, got:\n%s", dock)
+	if !strings.Contains(dock, "read-only") || !strings.Contains(dock, "Enter/y Allow") || strings.Contains(dock, "[Run (y)]") {
+		t.Fatalf("approval bar should render clean 2-row Platinum card without [Run (y)] brackets, got:\n%s", dock)
 	}
 }
 

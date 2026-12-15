@@ -1967,3 +1967,69 @@ func TestPlatinumErrorUXAmberRetryNotchAndInPlaceRetry(t *testing.T) {
 		t.Fatalf("expected exactly 1 user band and 0 error items after Alt+R in-place retry, got user=%d err=%d items=%+v", userCount, errCount, m.items)
 	}
 }
+
+func TestBangHistoryPasteAndEnterRoutingNeverCallsLLM(t *testing.T) {
+	m := NewModel(nil, "")
+	m.width = 100
+	m.height = 30
+	m.ready = true
+	m.pinnedDir = t.TempDir()
+	m.history = []string{"normal prompt", "!echo FROM_HISTORY"}
+
+	// 1. Pressing Up onto a "!..." history entry enters modeCommand with stripped command text.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = next.(Model)
+	if m.composerMode != modeCommand || m.composer.Value() != "echo FROM_HISTORY" {
+		t.Fatalf("expected modeCommand with 'echo FROM_HISTORY', got mode=%v val=%q", m.composerMode, m.composer.Value())
+	}
+
+	// 2. Pressing Up again onto a normal prompt returns cleanly to modeNormal.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = next.(Model)
+	if m.composerMode != modeNormal || m.composer.Value() != "normal prompt" {
+		t.Fatalf("expected modeNormal with 'normal prompt', got mode=%v val=%q", m.composerMode, m.composer.Value())
+	}
+
+	// 3. Submitting a pasted "!echo PASTED_CMD" in modeNormal routes to local_cmd, NEVER a user/LLM chat message.
+	m.composer.SetValue("!echo PASTED_CMD")
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if len(m.items) != 1 || m.items[0].Role != "local_cmd" || m.items[0].Command != "echo PASTED_CMD" {
+		t.Fatalf("expected pasted ! command to route to local_cmd, got items=%+v", m.items)
+	}
+	if m.localCmdCancel != nil {
+		m.localCmdCancel()
+	}
+}
+
+func TestPlatinumPaletteAndInlinePickers(t *testing.T) {
+	th := DefaultTheme()
+	st := &StatusPayload{
+		ForegroundModel: "sub/agy/gemini-4-neon",
+		Tanks: []EnrichedTank{
+			{Pool: "agy", RemainingPct: 88, AvgTokPerSec: 94.2},
+		},
+	}
+	st.Tanks[0].LogicalModel = "sub/agy/gemini-4-neon"
+	st.Tanks[0].CostTier = "included"
+	st.Tanks[0].Enabled = true
+
+	p := PaletteState{
+		Open:  true,
+		Items: BuildPaletteItems(st),
+	}
+	rendered := stripOSCAndCSI(RenderPalette(th, &p, 110, 32))
+	if !strings.Contains(rendered, BrandGlyph+" Command & Model Picker") || !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "●") {
+		t.Fatalf("expected Platinum palette header, ▎ focus rail, and active ● model dot, got:\n%s", rendered)
+	}
+
+	m := NewModel(nil, "")
+	m.width = 100
+	m.height = 30
+	m.ready = true
+	m.composer.SetValue("/mo")
+	slashDock := stripOSCAndCSI(m.renderStreamBottomDock(100))
+	if !strings.Contains(slashDock, "Commands (1/") || !strings.Contains(slashDock, "▎") {
+		t.Fatalf("expected Platinum inline slash panel with header and ▎ focus rail, got:\n%s", slashDock)
+	}
+}

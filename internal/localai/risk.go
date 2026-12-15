@@ -6,6 +6,20 @@ import (
 )
 
 var (
+	hardDenyPatterns = []struct {
+		re     *regexp.Regexp
+		reason string
+	}{
+		{regexp.MustCompile(`(?i)\brm\s+-[a-z]*[rf][a-z]*[rf]?\s+(/(\*|\s|$)|~(/|\s|$)|\$home(/|\s|$)|\$\{home\}(/|\s|$))`), "catastrophic root or home deletion"},
+		{regexp.MustCompile(`(?i)\brm\s+--no-preserve-root\b`), "catastrophic root deletion"},
+		{regexp.MustCompile(`(?i)\b(mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted)\b`), "formats or wipes disk"},
+		{regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`), "writes raw bytes directly to block device"},
+		{regexp.MustCompile(`:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`), "fork bomb"},
+		{regexp.MustCompile(`(?i)\bgit\s+push\b.*(\s--force\b|\s-f\b).*\b(main|master)\b|\bgit\s+push\b.*\b(main|master)\b.*(\s--force\b|\s-f\b)`), "force pushes to main or master branch"},
+		{regexp.MustCompile(`(?i)\bkubectl\s+delete\s+(namespace|ns|pv|pvc|persistentvolume|persistentvolumeclaim)\b`), "deletes protected Kubernetes storage or namespace"},
+		{regexp.MustCompile(`(?i)(~/\.ssh|\$home/\.ssh|/\.ssh/|~/\.aws|\$home/\.aws|/\.aws/|~/\.gnupg|\$home/\.gnupg|/\.gnupg/|/etc/shadow|/etc/gshadow)`), "accesses sensitive credential store"},
+	}
+
 	destructivePatterns = []struct {
 		re    *regexp.Regexp
 		gloss string
@@ -71,6 +85,13 @@ var (
 		{"go list", "lists Go packages"},
 		{"go version", "prints Go version"},
 		{"ls", "lists directory contents"},
+		{"eza", "lists directory contents"},
+		{"exa", "lists directory contents"},
+		{"fd", "searches files"},
+		{"bat", "prints file contents"},
+		{"jq", "queries JSON output"},
+		{"yq", "queries YAML output"},
+		{"tree", "shows directory tree"},
 		{"rg", "searches files with ripgrep"},
 		{"grep", "searches text patterns"},
 		{"find", "searches directory entries"},
@@ -80,12 +101,18 @@ var (
 		{"wc", "counts lines and words"},
 		{"pwd", "prints working directory"},
 		{"which", "locates executable path"},
+		{"command -v", "locates executable path"},
+		{"type", "inspects shell command type"},
 		{"echo", "prints text to output"},
+		{"printf", "prints formatted text"},
 		{"stat", "inspects file metadata"},
 		{"file", "checks file type"},
 		{"du", "checks disk usage"},
 		{"df", "checks filesystem free space"},
 		{"uname", "prints system info"},
+		{"hostname", "prints host name"},
+		{"whoami", "prints current user"},
+		{"id", "prints user identity"},
 		{"date", "prints current date"},
 		{"ps", "lists running processes"},
 		{"env", "lists environment variables"},
@@ -96,6 +123,45 @@ var (
 	}
 )
 
+// CheckHardDeny runs 0ms deterministic catastrophic/credential hard-deny checks on a shell command.
+func CheckHardDeny(command string, extraDeny []string) (bool, string) {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return false, ""
+	}
+	for _, pat := range hardDenyPatterns {
+		if pat.re.MatchString(trimmed) {
+			return true, pat.reason
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	for _, raw := range extraDeny {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if strings.Contains(lower, strings.ToLower(p)) {
+			return true, "matches configured hard_deny rule " + p
+		}
+	}
+	return false, ""
+}
+
+// IsSensitivePath reports whether absPath targets a sensitive local credential store
+// (~/.ssh, ~/.aws, ~/.gnupg, /etc/shadow, /etc/gshadow).
+func IsSensitivePath(absPath string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(absPath), "\\", "/"))
+	if norm == "" {
+		return false
+	}
+	for _, marker := range []string{"/.ssh", "/.aws", "/.gnupg", "/etc/shadow", "/etc/gshadow"} {
+		if strings.HasSuffix(norm, marker) || strings.Contains(norm, marker+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyCommandFast evaluates a shell command in 0ms using deterministic safety rules.
 // The second return value (authoritative) is true when the deterministic rule is unambiguous
 // and does not require async LLM refinement.
@@ -105,7 +171,10 @@ func ClassifyCommandFast(command string) (CommandRisk, bool) {
 		return CommandRisk{Risk: RiskReadOnly, Gloss: "empty command", Authoritative: true}, true
 	}
 
-	// 1. Always check destructive rules first, even inside pipes/chains.
+	// 1. Always check hard-deny and destructive rules first, even inside pipes/chains.
+	if blocked, reason := CheckHardDeny(trimmed, nil); blocked {
+		return CommandRisk{Risk: RiskDestructive, Gloss: reason, Authoritative: true}, true
+	}
 	for _, pat := range destructivePatterns {
 		if pat.re.MatchString(trimmed) {
 			return CommandRisk{Risk: RiskDestructive, Gloss: pat.gloss, Authoritative: true}, true
@@ -126,47 +195,118 @@ func ClassifyCommandFast(command string) (CommandRisk, bool) {
 		return CommandRisk{Risk: RiskMutating, Gloss: "writes output to file", Authoritative: !hasCompound}, !hasCompound
 	}
 
-	// 3. Check safe read-only prefixes (only authoritative when not chained with arbitrary commands).
-	lower := strings.ToLower(trimmed)
-	for _, rp := range readOnlyPrefixes {
-		if lower == rp.prefix || strings.HasPrefix(lower, rp.prefix+" ") || strings.HasPrefix(lower, rp.prefix+"\t") {
-			if hasCompound {
-				// Pure read-only pipe to grep/head/tail/wc/sort/jq is still read-only.
-				if isPureReadOnlyPipe(trimmed) {
-					return CommandRisk{Risk: RiskReadOnly, Gloss: rp.gloss, Authoritative: true}, true
-				}
-				return CommandRisk{Risk: RiskMutating, Gloss: "runs piped shell command", Authoritative: false}, false
+	// 3. Check safe read-only commands (including pure read-only chains like "which eza; eza -la" or pipes).
+	if hasCompound {
+		if !strings.ContainsAny(trimmed, "`") && !strings.Contains(trimmed, "$(") {
+			if gloss, ok := classifyPureReadOnlyCompound(trimmed); ok {
+				return CommandRisk{Risk: RiskReadOnly, Gloss: gloss, Authoritative: true}, true
 			}
-			return CommandRisk{Risk: RiskReadOnly, Gloss: rp.gloss, Authoritative: true}, true
 		}
+	}
+	if gloss, ok := matchReadOnlySegment(trimmed); ok {
+		if hasCompound {
+			return CommandRisk{Risk: RiskMutating, Gloss: "runs compound shell command", Authoritative: false}, false
+		}
+		return CommandRisk{Risk: RiskReadOnly, Gloss: gloss, Authoritative: true}, true
 	}
 
 	// 4. Unknown / custom script or compound command -> default cautious mutating and request async refinement.
 	return CommandRisk{Risk: RiskMutating, Gloss: "runs local shell command", Authoritative: false}, false
 }
 
-func isPureReadOnlyPipe(cmd string) bool {
-	if strings.ContainsAny(cmd, ";&`>") || strings.Contains(cmd, "$(") {
-		return false
+func matchReadOnlySegment(seg string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(seg))
+	if lower == "" {
+		return "", false
 	}
-	segs := strings.Split(cmd, "|")
-	for i := 1; i < len(segs); i++ {
-		seg := strings.ToLower(strings.TrimSpace(segs[i]))
-		if seg == "" {
-			return false
+	for _, rp := range readOnlyPrefixes {
+		if lower == rp.prefix || strings.HasPrefix(lower, rp.prefix+" ") || strings.HasPrefix(lower, rp.prefix+"\t") {
+			return rp.gloss, true
 		}
-		ok := false
-		for _, safe := range []string{"grep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "awk", "jq", "tr", "less", "cat"} {
-			if seg == safe || strings.HasPrefix(seg, safe+" ") {
-				ok = true
-				break
-			}
+	}
+	for _, safeFilter := range []string{"sort", "uniq", "cut", "awk", "tr", "less"} {
+		if lower == safeFilter || strings.HasPrefix(lower, safeFilter+" ") || strings.HasPrefix(lower, safeFilter+"\t") {
+			return "filters command output", true
 		}
+	}
+	return "", false
+}
+
+func classifyPureReadOnlyCompound(cmd string) (string, bool) {
+	segs := splitShellSegments(cmd)
+	if len(segs) < 2 {
+		return "", false
+	}
+	firstGloss := ""
+	for _, seg := range segs {
+		gloss, ok := matchReadOnlySegment(seg)
 		if !ok {
-			return false
+			return "", false
+		}
+		if firstGloss == "" {
+			firstGloss = gloss
 		}
 	}
-	return true
+	return firstGloss, firstGloss != ""
+}
+
+// splitShellSegments splits a shell command on unquoted ;, &&, ||, and | delimiters.
+func splitShellSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	runes := []rune(cmd)
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			cur.WriteRune(r)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			cur.WriteRune(r)
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			cur.WriteRune(r)
+			continue
+		}
+		if r == ';' {
+			flush()
+			continue
+		}
+		if r == '|' {
+			if i+1 < len(runes) && runes[i+1] == '|' {
+				i++
+			}
+			flush()
+			continue
+		}
+		if r == '&' && i+1 < len(runes) && runes[i+1] == '&' {
+			i++
+			flush()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	flush()
+	return segs
 }
 
 // NormalizeRiskLevel maps free-form model risk strings into canonical RiskLevel values.

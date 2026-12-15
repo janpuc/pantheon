@@ -20,6 +20,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/localai"
 )
 
 const (
@@ -50,11 +51,12 @@ type LocalApprovalRequest struct {
 	Decision chan bool
 }
 
-// LocalBridgeEvent delivers async bridge UI notifications (approval prompts, auto-write notices, connectivity).
+// LocalBridgeEvent delivers async bridge UI notifications (approval prompts, auto-write notices, safety blocks, connectivity).
 type LocalBridgeEvent struct {
-	Approval    *LocalApprovalRequest
-	WriteNotice string
-	Connected   *bool
+	Approval      *LocalApprovalRequest
+	WriteNotice   string
+	BlockedNotice string
+	Connected     *bool
 }
 
 type wsBridgeWire struct {
@@ -79,6 +81,9 @@ type LocalShellResult struct {
 	Truncated  bool
 }
 
+// CommandClassifierFunc evaluates intent/risk for non-authoritative local commands (e.g. via Apple ANE or remote microTask).
+type CommandClassifierFunc func(ctx context.Context, command, cwd string) localai.CommandRisk
+
 // LocalBridgeClient maintains the ephemeral reverse WebSocket connection to pantheond and executes Mouth-only local.* RPCs.
 type LocalBridgeClient struct {
 	SessionID string
@@ -87,19 +92,23 @@ type LocalBridgeClient struct {
 	baseURL string
 	token   string
 
-	mu          sync.Mutex
-	pinnedDir   string
-	autoAllow   []string
-	allowedRefs map[string]bool
-	knownHashes map[string]string
-	reverts     []LocalRevertEntry
-	cancels     map[string]context.CancelFunc
-	connected   bool
-	stopped     bool
-	started     bool
-	conn        *websocket.Conn
-	writeMu     sync.Mutex
-	stopCh      chan struct{}
+	mu            sync.Mutex
+	pinnedDir     string
+	guardMode     string // intent (default) | prompt | strict
+	shellOverride string
+	hardDeny      []string
+	autoAllow     []string
+	classifier    CommandClassifierFunc
+	allowedRefs   map[string]bool
+	knownHashes   map[string]string
+	reverts       []LocalRevertEntry
+	cancels       map[string]context.CancelFunc
+	connected     bool
+	stopped       bool
+	started       bool
+	conn          *websocket.Conn
+	writeMu       sync.Mutex
+	stopCh        chan struct{}
 }
 
 // NewLocalBridgeClient builds an ephemeral local bridge client for one TUI session.
@@ -115,12 +124,50 @@ func NewLocalBridgeClient(baseURL, token, pinnedDir string, autoAllow []string) 
 		baseURL:     strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:       strings.TrimSpace(token),
 		pinnedDir:   strings.TrimSpace(pinnedDir),
+		guardMode:   "intent",
 		autoAllow:   allowCopy,
 		allowedRefs: make(map[string]bool),
 		knownHashes: make(map[string]string),
 		cancels:     make(map[string]context.CancelFunc),
 		stopCh:      make(chan struct{}),
 	}
+}
+
+// SetGuardConfig applies [local] guard_mode, shell, hard_deny, and auto_allow_commands settings.
+func (c *LocalBridgeClient) SetGuardConfig(cfg config.LocalConfig) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.guardMode = cfg.EffectiveGuardMode()
+	c.shellOverride = strings.TrimSpace(cfg.Shell)
+	if cfg.HardDeny != nil {
+		c.hardDeny = append([]string(nil), cfg.HardDeny...)
+	}
+	if cfg.AutoAllowCommands != nil {
+		c.autoAllow = append([]string(nil), cfg.AutoAllowCommands...)
+	}
+	c.mu.Unlock()
+}
+
+// SetGuardMode overrides guardMode ("intent" | "prompt" | "strict").
+func (c *LocalBridgeClient) SetGuardMode(mode string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.guardMode = (config.LocalConfig{GuardMode: mode}).EffectiveGuardMode()
+	c.mu.Unlock()
+}
+
+// SetCommandClassifier attaches an optional async/local AI classifier for intent-guard evaluation.
+func (c *LocalBridgeClient) SetCommandClassifier(fn CommandClassifierFunc) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.classifier = fn
+	c.mu.Unlock()
 }
 
 func (c *LocalBridgeClient) SetPinnedDir(dir string) {
@@ -248,8 +295,14 @@ func (c *LocalBridgeClient) bridgeWSURL() (string, error) {
 		return "", fmt.Errorf("unsupported scheme %q", u.Scheme)
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/local/bridge"
+	c.mu.Lock()
+	shOverride := c.shellOverride
+	c.mu.Unlock()
+	shellBin, shellShort := ResolveLocalShell(shOverride)
 	q := u.Query()
 	q.Set("session_id", c.SessionID)
+	q.Set("shell", shellShort)
+	q.Set("shell_bin", shellBin)
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -513,10 +566,22 @@ func (c *LocalBridgeClient) handleReadFile(ctx context.Context, req codemode.Loc
 		return nil, err
 	}
 
+	if localai.IsSensitivePath(abs) {
+		msg := fmt.Sprintf("Blocked read of sensitive path: %s", ShortenLocalPath(abs))
+		c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+		return nil, fmt.Errorf("blocked by safety guard: sensitive credential path %s is protected", ShortenLocalPath(abs))
+	}
+
 	c.mu.Lock()
 	explicitlyAllowed := c.allowedRefs[abs]
+	mode := c.guardMode
 	c.mu.Unlock()
 	if !inside && !explicitlyAllowed {
+		if mode != "prompt" {
+			msg := fmt.Sprintf("Blocked read outside workspace: %s", ShortenLocalPath(abs))
+			c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+			return nil, fmt.Errorf("blocked by safety guard: file %s is outside the pinned workspace", ShortenLocalPath(abs))
+		}
 		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
 			CallID:  req.CallID,
 			Kind:    "read",
@@ -571,7 +636,20 @@ func (c *LocalBridgeClient) handleListDir(ctx context.Context, req codemode.Loca
 	if err != nil {
 		return nil, err
 	}
+	if localai.IsSensitivePath(abs) {
+		msg := fmt.Sprintf("Blocked access to sensitive path: %s", ShortenLocalPath(abs))
+		c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+		return nil, fmt.Errorf("blocked by safety guard: sensitive credential path %s is protected", ShortenLocalPath(abs))
+	}
 	if !inside {
+		c.mu.Lock()
+		mode := c.guardMode
+		c.mu.Unlock()
+		if mode != "prompt" {
+			msg := fmt.Sprintf("Blocked directory listing outside workspace: %s", ShortenLocalPath(abs))
+			c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+			return nil, fmt.Errorf("blocked by safety guard: directory %s is outside the pinned workspace", ShortenLocalPath(abs))
+		}
 		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
 			CallID:  req.CallID,
 			Kind:    "read",
@@ -655,8 +733,22 @@ func (c *LocalBridgeClient) handleWriteFile(ctx context.Context, req codemode.Lo
 
 	added, removed := diffLineCounts(string(prevBytes), content)
 
-	// Writes outside the pinned directory ALWAYS require explicit inline confirmation.
+	if localai.IsSensitivePath(abs) {
+		msg := fmt.Sprintf("Blocked write to sensitive path: %s", ShortenLocalPath(abs))
+		c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+		return nil, fmt.Errorf("blocked by safety guard: sensitive credential path %s is protected", ShortenLocalPath(abs))
+	}
+
+	// Writes outside the pinned directory are hard-blocked in intent/strict mode and prompt in prompt mode.
 	if !inside {
+		c.mu.Lock()
+		mode := c.guardMode
+		c.mu.Unlock()
+		if mode != "prompt" {
+			msg := fmt.Sprintf("Blocked write outside workspace: %s", ShortenLocalPath(abs))
+			c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+			return nil, fmt.Errorf("blocked by safety guard: writes outside the pinned workspace (%s) are not allowed", ShortenLocalPath(abs))
+		}
 		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
 			CallID:  req.CallID,
 			Kind:    "write",
@@ -767,21 +859,70 @@ func (c *LocalBridgeClient) handleExec(ctx context.Context, req codemode.LocalTo
 	}
 
 	c.mu.Lock()
+	mode := c.guardMode
+	shOverride := c.shellOverride
+	hardDeny := append([]string(nil), c.hardDeny...)
 	allowlist := append([]string(nil), c.autoAllow...)
+	classifier := c.classifier
 	c.mu.Unlock()
 
-	if !insidePinned || !IsCommandAutoAllowed(cmdStr, allowlist) {
-		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
-			CallID:  req.CallID,
-			Kind:    "exec",
-			Command: cmdStr,
-			Cwd:     cwd,
+	// 1. 0ms deterministic Hard-Deny List is enforced unconditionally across every guard mode.
+	if blocked, reason := localai.CheckHardDeny(cmdStr, hardDeny); blocked {
+		c.emitEvent(LocalBridgeEvent{
+			BlockedNotice: fmt.Sprintf("Blocked destructive command: %s (%s)", cmdStr, reason),
 		})
-		if err != nil {
-			return nil, err
+		return nil, fmt.Errorf("Blocked by safety guard (destructive): %s. Ask the user to run this explicitly with !%s if intended.", reason, cmdStr)
+	}
+
+	switch mode {
+	case "prompt":
+		if !insidePinned || !IsCommandAutoAllowed(cmdStr, allowlist) {
+			approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
+				CallID:  req.CallID,
+				Kind:    "exec",
+				Command: cmdStr,
+				Cwd:     cwd,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if !approved {
+				return nil, fmt.Errorf("denied by user")
+			}
 		}
-		if !approved {
-			return nil, fmt.Errorf("denied by user")
+	default: // "intent" (default, zero y/n popups) or "strict"
+		risk, auth := localai.ClassifyCommandFast(cmdStr)
+		if !auth && classifier != nil {
+			clsCtx, cancelCls := context.WithTimeout(ctx, 1800*time.Millisecond)
+			refined := classifier(clsCtx, cmdStr, cwd)
+			cancelCls()
+			if strings.TrimSpace(refined.Gloss) != "" {
+				// Never downgrade a deterministic destructive classification.
+				if risk.Risk == localai.RiskDestructive {
+					refined.Risk = localai.RiskDestructive
+				}
+				risk = refined
+			}
+		}
+		switch {
+		case risk.Risk == localai.RiskDestructive:
+			gloss := strings.TrimSpace(risk.Gloss)
+			if gloss == "" {
+				gloss = "destructive command"
+			}
+			c.emitEvent(LocalBridgeEvent{
+				BlockedNotice: fmt.Sprintf("Blocked destructive command: %s (%s)", cmdStr, gloss),
+			})
+			return nil, fmt.Errorf("Blocked by safety guard (destructive): %s. Ask the user to run this explicitly with !%s if intended.", gloss, cmdStr)
+		case risk.Risk == localai.RiskMutating && (mode == "strict" || !insidePinned):
+			gloss := strings.TrimSpace(risk.Gloss)
+			if gloss == "" {
+				gloss = "mutating command outside workspace"
+			}
+			c.emitEvent(LocalBridgeEvent{
+				BlockedNotice: fmt.Sprintf("Blocked command outside workspace: %s (%s)", cmdStr, gloss),
+			})
+			return nil, fmt.Errorf("Blocked by safety guard (mutating): %s. Ask the user to run this explicitly with !%s if intended.", gloss, cmdStr)
 		}
 	}
 
@@ -795,7 +936,7 @@ func (c *LocalBridgeClient) handleExec(ctx context.Context, req codemode.LocalTo
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	res, err := RunLocalShellCommand(runCtx, cmdStr, cwd)
+	res, err := RunLocalShellCommandWithShell(runCtx, cmdStr, cwd, shOverride)
 	if err != nil && res.ExitCode == 0 {
 		return nil, err
 	}
@@ -863,15 +1004,39 @@ func IsCommandAutoAllowed(cmd string, allowlist []string) bool {
 	return false
 }
 
-// RunLocalShellCommand runs cmd in cwd using $SHELL -c (fallback sh -c), capping output at 32 KiB.
-func RunLocalShellCommand(ctx context.Context, cmdStr, cwd string) (LocalShellResult, error) {
-	shell := strings.TrimSpace(os.Getenv("SHELL"))
-	if shell == "" {
-		shell = "/bin/sh"
+// ResolveLocalShell resolves the executing shell binary and short name ("fish", "zsh", "bash", "nu", "sh").
+func ResolveLocalShell(override string) (binary string, shortName string) {
+	sh := strings.TrimSpace(override)
+	if sh == "" {
+		sh = strings.TrimSpace(os.Getenv("SHELL"))
 	}
+	if sh == "" {
+		sh = "/bin/sh"
+	}
+	base := strings.ToLower(filepath.Base(sh))
+	if base == "" || base == "." || base == "/" {
+		base = "sh"
+	}
+	return sh, base
+}
+
+// RunLocalShellCommand runs cmd in cwd using the user's active $SHELL inside a PTY (with pipe fallback), capping output at 32 KiB.
+func RunLocalShellCommand(ctx context.Context, cmdStr, cwd string) (LocalShellResult, error) {
+	return RunLocalShellCommandWithShell(ctx, cmdStr, cwd, "")
+}
+
+// RunLocalShellCommandWithShell runs cmd in cwd using shellOverride (or $SHELL -> /bin/sh) inside a PTY on Unix
+// so TTY-sensitive tools like eza and fish aliases behave natively, falling back cleanly to pipes if PTY open fails.
+func RunLocalShellCommandWithShell(ctx context.Context, cmdStr, cwd, shellOverride string) (LocalShellResult, error) {
+	shell, _ := ResolveLocalShell(shellOverride)
+	if res, usedPTY, err := runLocalShellPTY(ctx, shell, cmdStr, cwd); usedPTY {
+		return res, err
+	}
+
 	start := time.Now()
 	cmd := exec.CommandContext(ctx, shell, "-c", cmdStr)
 	configureCmdProcessGroup(cmd)
+	cmd.Env = buildLocalShellEnv()
 	if strings.TrimSpace(cwd) != "" {
 		cmd.Dir = cwd
 	}

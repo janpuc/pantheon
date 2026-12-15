@@ -37,7 +37,22 @@ func DefaultLocalAutoAllowCommands() []string {
 
 // LocalConfig controls local workstation bridge behavior in ~/.config/pantheon/config.toml under [local].
 type LocalConfig struct {
+	GuardMode         string   `json:"guard_mode,omitempty"` // intent (default) | prompt | strict
+	Shell             string   `json:"shell,omitempty"`      // optional shell binary override (defaults to $SHELL)
+	HardDeny          []string `json:"hard_deny,omitempty"`  // extra command substrings/patterns always blocked
 	AutoAllowCommands []string `json:"auto_allow_commands,omitempty"`
+}
+
+// EffectiveGuardMode returns the normalized local command guard mode ("intent", "prompt", or "strict").
+func (l LocalConfig) EffectiveGuardMode() string {
+	switch strings.ToLower(strings.TrimSpace(l.GuardMode)) {
+	case "prompt", "confirm":
+		return "prompt"
+	case "strict":
+		return "strict"
+	default:
+		return "intent"
+	}
 }
 
 // EffectiveAutoAllow returns the configured auto_allow_commands or DefaultLocalAutoAllowCommands if unset.
@@ -294,7 +309,20 @@ func SaveTOML(path string, cfg Config) error {
 			quotedCmds = append(quotedCmds, fmt.Sprintf("%q", s))
 		}
 	}
-	fmt.Fprintf(&b, "\n[local]\nauto_allow_commands = [%s]\n", strings.Join(quotedCmds, ", "))
+	fmt.Fprintf(&b, "\n[local]\n# intent (default, zero y/n popups) | prompt | strict\nguard_mode = %q\n", cfg.Local.EffectiveGuardMode())
+	if sh := strings.TrimSpace(cfg.Local.Shell); sh != "" {
+		fmt.Fprintf(&b, "shell = %q\n", sh)
+	}
+	if len(cfg.Local.HardDeny) > 0 {
+		quotedDeny := make([]string, 0, len(cfg.Local.HardDeny))
+		for _, pat := range cfg.Local.HardDeny {
+			if s := strings.TrimSpace(pat); s != "" {
+				quotedDeny = append(quotedDeny, fmt.Sprintf("%q", s))
+			}
+		}
+		fmt.Fprintf(&b, "hard_deny = [%s]\n", strings.Join(quotedDeny, ", "))
+	}
+	fmt.Fprintf(&b, "auto_allow_commands = [%s]\n", strings.Join(quotedCmds, ", "))
 
 	fmt.Fprintf(&b, `
 [intelligence]
@@ -369,6 +397,23 @@ func (c *Config) SetField(key, value string) error {
 			c.ProjectDirs[proj] = v
 		}
 		return nil
+	}
+	if strings.HasPrefix(k, "local.") {
+		sub := strings.TrimPrefix(k, "local.")
+		switch sub {
+		case "guard_mode":
+			lv := strings.ToLower(v)
+			if lv != "intent" && lv != "prompt" && lv != "strict" {
+				return fmt.Errorf("local.guard_mode must be intent, prompt, or strict")
+			}
+			c.Local.GuardMode = lv
+			return nil
+		case "shell":
+			c.Local.Shell = v
+			return nil
+		default:
+			return fmt.Errorf("unknown local setting %q (use local.guard_mode or local.shell)", sub)
+		}
 	}
 	if strings.HasPrefix(k, "intelligence.") {
 		sub := strings.TrimPrefix(k, "intelligence.")
@@ -510,20 +555,17 @@ func parseTOML(raw string, cfg *Config) {
 			}
 			cfg.ProjectDirs[rawKey] = val
 		case secLower == "local":
-			if key == "auto_allow_commands" {
-				rawList := strings.TrimSpace(v)
-				if strings.HasPrefix(rawList, "[") && strings.HasSuffix(rawList, "]") {
-					inner := strings.TrimSpace(rawList[1 : len(rawList)-1])
-					parsed := make([]string, 0)
-					if inner != "" {
-						for _, part := range strings.Split(inner, ",") {
-							item := strings.TrimSpace(part)
-							item = strings.Trim(item, `"'`)
-							if item != "" {
-								parsed = append(parsed, item)
-							}
-						}
-					}
+			switch key {
+			case "guard_mode":
+				if val != "" {
+					cfg.Local.GuardMode = strings.ToLower(val)
+				}
+			case "shell":
+				cfg.Local.Shell = val
+			case "hard_deny":
+				cfg.Local.HardDeny = parseTOMLStringArray(v)
+			case "auto_allow_commands":
+				if parsed := parseTOMLStringArray(v); parsed != nil {
 					cfg.Local.AutoAllowCommands = parsed
 				}
 			}
@@ -579,4 +621,24 @@ func parseTOML(raw string, cfg *Config) {
 			cfg.Profiles[profName] = p
 		}
 	}
+}
+
+func parseTOMLStringArray(raw string) []string {
+	rawList := strings.TrimSpace(raw)
+	if !strings.HasPrefix(rawList, "[") || !strings.HasSuffix(rawList, "]") {
+		return nil
+	}
+	inner := strings.TrimSpace(rawList[1 : len(rawList)-1])
+	parsed := make([]string, 0)
+	if inner == "" {
+		return parsed
+	}
+	for _, part := range strings.Split(inner, ",") {
+		item := strings.TrimSpace(part)
+		item = strings.Trim(item, `"'`)
+		if item != "" {
+			parsed = append(parsed, item)
+		}
+	}
+	return parsed
 }

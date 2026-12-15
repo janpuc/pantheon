@@ -167,6 +167,20 @@ func TestLocalBridgeWSRoundtripIsolationAndLocalCmdEndpoint(t *testing.T) {
 	if !strings.Contains(eng.lastSysPrompt, "Remote-vs-Local Boundary") || !strings.Contains(eng.lastSysPrompt, "/Users/dev/demo") {
 		t.Fatalf("expected Remote-vs-Local system prompt block, got:\n%s", eng.lastSysPrompt)
 	}
+	if !strings.Contains(eng.lastSysPrompt, "Never mention 'local bridge'") {
+		t.Fatalf("expected strict prohibition on mentioning local bridge plumbing, got:\n%s", eng.lastSysPrompt)
+	}
+	fishPrompt := buildRemoteVsLocalSystemPrompt(&localContext{
+		OS:        "darwin",
+		Arch:      "arm64",
+		Shell:     "fish",
+		ShellBin:  "/opt/homebrew/bin/fish",
+		PinnedDir: "/Users/dev/demo",
+		GitBranch: "main",
+	})
+	if !strings.Contains(fishPrompt, "The user's shell is fish") || !strings.Contains(fishPrompt, "$status instead of $?") || !strings.Contains(fishPrompt, "/opt/homebrew/bin/fish") {
+		t.Fatalf("expected fish-specific syntax guidance and binary path, got:\n%s", fishPrompt)
+	}
 	if eng.lastExecOutput != "HELLO_FROM_LOCAL_BRIDGE" {
 		t.Fatalf("expected local.readFile RPC result HELLO_FROM_LOCAL_BRIDGE, got %v", eng.lastExecOutput)
 	}

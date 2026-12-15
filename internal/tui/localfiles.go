@@ -30,6 +30,7 @@ type LocalContext struct {
 	OS              string             `json:"os,omitempty"`
 	Arch            string             `json:"arch,omitempty"`
 	Shell           string             `json:"shell,omitempty"`
+	ShellBin        string             `json:"shell_bin,omitempty"`
 	GitBranch       string             `json:"git_branch,omitempty"`
 	BridgeConnected bool               `json:"bridge_connected,omitempty"`
 	Files           []LocalContextFile `json:"files,omitempty"`
@@ -616,17 +617,22 @@ func BuildLocalContext(pinnedDir string, files []LocalContextFile) *LocalContext
 }
 
 // BuildLocalContextWithBridge constructs the local_context envelope with optional active WS bridge info.
-func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedDir string, files []LocalContextFile) *LocalContext {
+func BuildLocalContextWithBridge(sessionID string, bridgeConnected bool, pinnedDir string, files []LocalContextFile, shellOverrideOpt ...string) *LocalContext {
 	if strings.TrimSpace(pinnedDir) == "" && len(files) == 0 && !bridgeConnected {
 		return nil
 	}
-	shell := filepath.Base(strings.TrimSpace(os.Getenv("SHELL")))
+	override := ""
+	if len(shellOverrideOpt) > 0 {
+		override = shellOverrideOpt[0]
+	}
+	shellBin, shellShort := ResolveLocalShell(override)
 	return &LocalContext{
 		SessionID:       strings.TrimSpace(sessionID),
 		PinnedDir:       pinnedDir,
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
-		Shell:           shell,
+		Shell:           shellShort,
+		ShellBin:        shellBin,
 		GitBranch:       DetectLocalGitBranch(pinnedDir),
 		BridgeConnected: bridgeConnected,
 		Files:           files,

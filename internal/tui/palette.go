@@ -167,32 +167,71 @@ func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, star
 	return boxW, boxH, startX, startY, startIdx, endIdx
 }
 
-// RenderPalette draws the fuzzy Command & Model Picker overlay.
+// RenderPalette draws the Platinum Monolithic Basalt & Oculus Command and Model Picker overlay.
 func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 	boxW, _, _, _, start, end := paletteLayout(p, width, height)
 	innerW := boxW - 6
 
+	filtered := p.Filtered()
+	titleLeft := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Command & Model Picker")
+	if strings.TrimSpace(p.Query) != "" {
+		titleLeft += "  " + theme.MetaText.Render(fmt.Sprintf("%d of %d", len(filtered), len(p.Items)))
+	}
+	titleRight := theme.MetaText.Render("↑↓ move   Enter select   Esc close")
+	hdrPad := maxInt(2, innerW-lipgloss.Width(titleLeft)-lipgloss.Width(titleRight))
+	headerLine := titleLeft + strings.Repeat(" ", hdrPad) + titleRight
+
 	var lines []string
-	lines = append(lines, theme.AsstLabel.Render("Command and Model Picker")+"  "+theme.MetaText.Render("Enter or click select   Esc close"))
-	lines = append(lines, theme.BadgeInfo.Render("› ")+p.Query+renderGhostCaret(theme))
+	lines = append(lines, headerLine)
+	queryPlaceholder := ""
+	if p.Query == "" {
+		queryPlaceholder = theme.MetaText.Render("Filter models, projects, or actions")
+	}
+	lines = append(lines, theme.BadgeInfo.Render("› ")+p.Query+renderGhostCaret(theme)+queryPlaceholder)
 	lines = append(lines, theme.Rule(innerW))
 
-	filtered := p.Filtered()
+	activeStyle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
+	normalStyle := lipgloss.NewStyle().Foreground(theme.Text)
+	rail := theme.BadgeInfo.Render("▎")
+
 	if len(filtered) == 0 {
-		lines = append(lines, theme.MetaText.Render("No matching commands or models."))
+		lines = append(lines, "  "+theme.MetaText.Render("No matching commands or models."))
 	} else {
 		for i := start; i < end; i++ {
 			it := filtered[i]
 			groupTag := fmt.Sprintf("%-6s", it.Group)
-			right := truncateStr(it.Detail, minInt(40, innerW/2))
-			labelMax := maxInt(12, innerW-len(groupTag)-len(right)-5)
-			left := fmt.Sprintf(" %s  %s", groupTag, truncateStr(it.Label, labelMax))
-			pad := maxInt(1, innerW-lipgloss.Width(left)-lipgloss.Width(right))
-			row := left + strings.Repeat(" ", pad) + right
+			rawDetail := it.Detail
+			isActiveModel := it.Kind == "select_model" && strings.Contains(rawDetail, "active")
+			if isActiveModel {
+				rawDetail = strings.TrimSpace(strings.ReplaceAll(rawDetail, "active", ""))
+			}
+			rightPlain := truncateStr(rawDetail, minInt(36, innerW/2))
+			if isActiveModel {
+				if rightPlain != "" {
+					rightPlain = "● " + rightPlain
+				} else {
+					rightPlain = "● active"
+				}
+			}
+			labelMax := maxInt(12, innerW-len(groupTag)-lipgloss.Width(rightPlain)-7)
+			lbl := truncateStr(it.Label, labelMax)
+
+			leftPlainW := 2 + len(groupTag) + 2 + lipgloss.Width(lbl)
+			pad := maxInt(2, innerW-leftPlainW-lipgloss.Width(rightPlain))
+
+			var rightStyled string
+			if isActiveModel {
+				rightStyled = theme.BadgeInfo.Render("●") + " " + theme.MetaText.Render(strings.TrimPrefix(rightPlain, "● "))
+			} else if rightPlain != "" {
+				rightStyled = theme.MetaText.Render(rightPlain)
+			}
+
 			if i == p.Cursor {
-				lines = append(lines, theme.SelectedRow.Width(innerW).Render(row))
+				row := rail + " " + theme.BadgeInfo.Render(groupTag) + "  " + activeStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled
+				lines = append(lines, row)
 			} else {
-				lines = append(lines, theme.MetaText.Render(" "+groupTag)+"  "+truncateStr(it.Label, labelMax)+strings.Repeat(" ", pad)+theme.MetaText.Render(right))
+				row := "  " + theme.MetaText.Render(groupTag) + "  " + normalStyle.Render(lbl) + strings.Repeat(" ", pad) + rightStyled
+				lines = append(lines, row)
 			}
 		}
 	}
