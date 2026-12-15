@@ -1,0 +1,90 @@
+package protocol
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/janpuc/pantheon/internal/auth"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/router"
+)
+
+type capturePromptEngine struct {
+	name    string
+	lastReq engine.TurnRequest
+}
+
+func (c *capturePromptEngine) Name() string { return c.name }
+func (c *capturePromptEngine) RunTurn(_ context.Context, req engine.TurnRequest, _ func(engine.StreamEvent)) (*engine.TurnResult, error) {
+	c.lastReq = req
+	return &engine.TurnResult{Engine: c.name, Model: req.Model, Text: "ok", Steps: 1}, nil
+}
+
+func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
+	ctx := context.Background()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	capEng := &capturePromptEngine{name: "acp"}
+	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
+	srv := &Server{
+		Brain:   brain.NewEngine(store, "", ""),
+		Router:  router.New(store, "sub/agy/gemini-4-neon"),
+		Engines: engine.NewRegistry(capEng),
+		Auth:    au,
+		Broker:  NewBroker(),
+	}
+	h := srv.Handler()
+
+	// 1. Pure cluster mode (no local bridge): base workspace system prompt enforces Cluster-First Law.
+	body, _ := json.Marshal(map[string]any{
+		"message": "Scaffold todo-go",
+		"fork":    true,
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/chat", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream chat status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if capEng.lastReq.LocalSystemPrompt != "" {
+		t.Fatalf("expected empty LocalSystemPrompt when no local bridge is connected, got %q", capEng.lastReq.LocalSystemPrompt)
+	}
+	for _, want := range []string{
+		"Cluster-First Law",
+		"Kubernetes-native cluster-first workspace",
+		"pantheon.createProject",
+		"pantheon.startRun",
+	} {
+		if !strings.Contains(capEng.lastReq.SystemPrompt, want) {
+			t.Fatalf("base workspace system prompt missing %q:\n%s", want, capEng.lastReq.SystemPrompt)
+		}
+	}
+
+	// 2. Opt-in pinned local workspace: prompt reinforces that local.* is secondary to cluster worker runs.
+	pinnedPrompt := buildRemoteVsLocalSystemPrompt(&localContext{
+		OS:        "darwin",
+		Arch:      "arm64",
+		Shell:     "fish",
+		ShellBin:  "/opt/homebrew/bin/fish",
+		PinnedDir: "/Users/dev/todo-go",
+		GitBranch: "main",
+	})
+	for _, want := range []string{
+		"Cluster-First Law",
+		"Local workstation tools (local.*) are secondary",
+		"pantheon.startRun",
+	} {
+		if !strings.Contains(pinnedPrompt, want) {
+			t.Fatalf("pinned local system prompt missing %q:\n%s", want, pinnedPrompt)
+		}
+	}
+}

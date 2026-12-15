@@ -216,6 +216,10 @@ hover_cooldown_ms = 80
 scroll_cooldown_ms = 90
 edge_cooldown_ms = 160
 
+# Opt-in per-project local workspace directories (plain `pantheon` starts pure cluster-first with no auto-pinned cwd)
+[project_dirs]
+# my-app = "~/Development/my-app"
+
 [keybindings]
 palette = "ctrl+k"
 help = "ctrl+/"

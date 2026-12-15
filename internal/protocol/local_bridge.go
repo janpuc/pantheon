@@ -376,7 +376,13 @@ func shellSyntaxReminder(shellShort string) string {
 
 func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	var b strings.Builder
-	b.WriteString("Built-in Code Mode APIs (inside execute_code, no discover_apis needed):\n")
+	b.WriteString("Cluster-First Law:\n")
+	b.WriteString("- Pantheon is a Kubernetes-native cluster-first workspace.\n")
+	b.WriteString("- By default, all project creation, scaffolding, code generation, builds, and tests MUST execute on the remote Kubernetes cluster using pantheon.createProject + pantheon.startRun(project_id, prompt, repo_url) durable Restate worker Jobs, or cluster mcp.* tools.\n")
+	if hasLocalBridge {
+		b.WriteString("- Local workstation tools (local.*) are secondary. Default to cluster worker runs (pantheon.startRun) for project builds and scaffolding unless the user explicitly asks to inspect, edit, or run commands on their local machine or directory.\n")
+	}
+	b.WriteString("\nBuilt-in Code Mode APIs (inside execute_code, no discover_apis needed):\n")
 	b.WriteString("- pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})\n")
 	b.WriteString("- pantheon.listProjects(), pantheon.getProject(id), pantheon.deleteProject(id)\n")
 	b.WriteString("- pantheon.recall(query, scope?, limit?), pantheon.retain(statement, scope?, layer?, confidence?)\n")
@@ -390,9 +396,9 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	b.WriteString("- Skip discover_apis for the built-in pantheon.* and local.* APIs listed above; only call discover_apis for external mcp.* cluster tools.\n")
 	b.WriteString("- Never shell out to the pantheon CLI to manage projects, memory, or cards; call pantheon.* directly in execute_code.\n")
 	if hasLocalBridge {
-		b.WriteString("- Batch project setup, multi-file reads (local.batchRead), multi-file writes (local.batchWrite), chained build/test checks (local.exec(\"go mod tidy && go test -race ./...\")), and pantheon.retain into 1 to 2 execute_code scripts rather than 1 tool call per file.")
+		b.WriteString("- For cluster work, batch pantheon.createProject + pantheon.startRun + pantheon.retain in one execute_code script. When the user explicitly requests local workstation edits, batch multi-file reads (local.batchRead), multi-file writes (local.batchWrite), chained verification (local.exec(\"go mod tidy && go test -race ./...\")), and pantheon.retain into 1 to 2 execute_code scripts rather than 1 tool call per file.")
 	} else {
-		b.WriteString("- Batch related pantheon.* and mcp.* operations into 1 to 2 execute_code scripts rather than chaining single-operation tool calls.")
+		b.WriteString("- Batch related pantheon.* (createProject, startRun, retain) and mcp.* operations into 1 to 2 execute_code scripts rather than chaining single-operation tool calls.")
 	}
 	return b.String()
 }
@@ -422,10 +428,10 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 		branch = "none"
 	}
 	return fmt.Sprintf(`Remote-vs-Local Boundary (Internal Guidance):
-- Cluster tools (mcp.*, pantheon.*, worker runs) execute on the remote Kubernetes cluster.
-- Local tools (local.readFile, local.batchRead, local.listDir, local.writeFile, local.batchWrite, local.exec) execute directly on the user's workstation (platform: %s, user shell: %s, pinned dir: %s, git branch: %s).
+- Cluster tools (mcp.*, pantheon.*, durable Restate worker runs via pantheon.startRun) execute on the remote Kubernetes cluster and are the primary execution surface for project builds, scaffolding, and tests.
+- Local tools (local.readFile, local.batchRead, local.listDir, local.writeFile, local.batchWrite, local.exec) are secondary and execute on the user's workstation (platform: %s, user shell: %s, pinned dir: %s, git branch: %s). Use local.* only when the user explicitly asks to inspect, edit, or run commands on their local machine or directory.
 - %s
-- Never confuse local workstation paths with remote cluster pods or worker sandboxes. Use local.* strictly for the user's local files and requested local commands.
+- Never confuse local workstation paths with remote cluster pods or worker sandboxes.
 - Never mention 'local bridge', 'ephemeral bridge', 'pantheond', or internal transport plumbing to the user, and do not volunteer that the workspace or git branch is active unless the user specifically asks.
 
 %s`, platform, shellDesc, pinned, branch, shellSyntaxReminder(shellShort), buildCodeModeBatchPrompt(true))

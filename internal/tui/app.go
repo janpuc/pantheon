@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1997,13 +1998,13 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	case "mount_project":
 		m.project = chosen.Payload
 		m.activeTab = TabStream
-		m.adoptProjectDir(m.project)
+		bridgeCmd := m.adoptProjectDir(m.project)
 		m.composer.Focus()
 		m.syncProgramStatus()
 		m.refreshPaletteItems()
 		m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
 		m.refreshViewportContent()
-		return m, m.cmdFetchEvents()
+		return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
 	case "toggle_autocomplete":
 		m.setAutocomplete(!m.autocompleteEnabled)
 		return m, nil
@@ -2802,12 +2803,12 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			}
 			m.project = rest
 			m.semanticTitle = ""
-			m.adoptProjectDir(m.project)
+			bridgeCmd := m.adoptProjectDir(m.project)
 			m.syncProgramStatus()
 			m.refreshPaletteItems()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
 			m.refreshViewportContent()
-			return m, m.cmdFetchEvents()
+			return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
 		case "/pin":
 			return m.handlePinCommand(rest)
 		case "/unpin":
@@ -3115,13 +3116,24 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
 	fields := strings.Fields(rest)
 	if len(fields) == 0 {
-		if m.pinnedDir == "" {
-			m.items = append(m.items, ChatItem{Role: "system", Text: "No local workspace pinned. Use /pin <path> to pin a directory."})
-		} else {
-			m.items = append(m.items, ChatItem{Role: "system", Text: "Pinned local workspace: " + m.pinnedDir})
+		wd, err := os.Getwd()
+		if err != nil || strings.TrimSpace(wd) == "" {
+			m.items = append(m.items, ChatItem{Role: "error", Text: "cannot resolve current directory: " + fmt.Sprint(err)})
+			m.refreshViewportContent()
+			return m, nil
 		}
+		absDir, err := ExpandAndValidateDir(wd, "")
+		if err != nil {
+			m.items = append(m.items, ChatItem{Role: "error", Text: "cannot pin directory: " + err.Error()})
+			m.refreshViewportContent()
+			return m, nil
+		}
+		m.setPinnedDir(absDir)
+		bridgeCmd := m.ensureBridgeStarted()
+		m.notice = "pinned " + ShortenLocalPath(absDir)
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Pinned local workspace: " + absDir})
 		m.refreshViewportContent()
-		return m, nil
+		return m, bridgeCmd
 	}
 
 	saveMapping := false
@@ -3348,11 +3360,11 @@ func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key == "enter":
 		if len(m.projects.Projects) > 0 {
 			m.project = m.projects.Projects[m.projects.Cursor].ID
-			m.adoptProjectDir(m.project)
+			bridgeCmd := m.adoptProjectDir(m.project)
 			m.activeTab = TabStream
 			m.composer.Focus()
 			m.syncProgramStatus()
-			return m, m.cmdFetchEvents()
+			return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
 		}
 	case config.MatchesKey(key, kb.CancelRun):
 		if m.projects.Detail != nil {
@@ -4186,6 +4198,9 @@ func (m Model) renderPiFooter(width int) string {
 	if len(extraParts) > 0 {
 		leftSegments = append(leftSegments, m.theme.MetaText.Render(strings.Join(extraParts, "  ")))
 	}
+	if len(leftSegments) == 0 {
+		leftSegments = append(leftSegments, m.theme.MetaText.Render("cluster"))
+	}
 	line1Left := strings.Join(leftSegments, "  ")
 	right1 := right1Full
 	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
@@ -4973,6 +4988,11 @@ func (m *Model) setComposerMode(mode ComposerMode) {
 
 func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 	cwd := m.pinnedDir
+	if strings.TrimSpace(cwd) == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
 	item := ChatItem{
 		Role:      "local_cmd",
 		Command:   cmdStr,
@@ -5061,17 +5081,19 @@ func (m *Model) setPinnedDir(absDir string) {
 	m.localFilesRoot = cleaned
 }
 
-func (m *Model) adoptProjectDir(projectID string) {
+func (m *Model) adoptProjectDir(projectID string) tea.Cmd {
 	if projectID == "" || len(m.projectDirs) == 0 {
-		return
+		return nil
 	}
 	raw, ok := m.projectDirs[projectID]
 	if !ok || strings.TrimSpace(raw) == "" {
-		return
+		return nil
 	}
 	if abs, err := ExpandAndValidateDir(raw, ""); err == nil {
 		m.setPinnedDir(abs)
+		return m.ensureBridgeStarted()
 	}
+	return nil
 }
 
 func (m *Model) persistProjectDir(projectID, absDir string) error {

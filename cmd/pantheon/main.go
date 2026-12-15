@@ -223,15 +223,9 @@ func resolveLaunchDir(dirFlag, project string, projectDirs map[string]string) (s
 			}
 		}
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", nil
-	}
-	abs, err := filepath.Abs(cwd)
-	if err != nil {
-		return cwd, nil
-	}
-	return abs, nil
+	// Cluster-first default: plain pantheon starts unpinned (pure remote Kubernetes cluster mode).
+	// Local workspace pinning is strictly opt-in via --dir, /pin [path], or [project_dirs].
+	return "", nil
 }
 
 func expandDirPath(raw string) (string, error) {
@@ -383,7 +377,7 @@ func printHelp() {
 
 Global Flags:
   --profile <name>                  Select a named server profile from config.toml
-  --dir <path>                      Pin a local workspace directory in interactive TUI (defaults to cwd)
+  --dir <path>                      Opt-in: pin a local workspace directory (cluster-first by default)
 
 Config & Environment:
   ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [project_dirs], [keybindings])
