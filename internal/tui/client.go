@@ -23,10 +23,11 @@ import (
 
 // Client speaks to pantheond's REST and SSE streaming endpoints.
 type Client struct {
-	BaseURL string
-	Token   string
-	HTTP    *http.Client
-	Stream  *http.Client
+	BaseURL             string
+	Token               string
+	HTTP                *http.Client
+	Stream              *http.Client
+	StreamRetryBackoffs []time.Duration // optional test override (defaults to 1s, 2.5s, 4s -> 4 total attempts)
 }
 
 // NewClient creates a Pantheon TUI API client.
@@ -181,20 +182,25 @@ type SSEChunk struct {
 	Text           string
 	RecalledClaims []string
 	WorkRole       string
-	Model        string
-	RouteReason  string
-	QuotaWarning string
-	Engine       string
-	TTFTMs       int64
-	ElapsedMs    int64
-	ApproxTokens int
-	TokPerSec    float64
-	ToolCallID   string
-	ToolName     string
-	ToolArgs     string
-	ToolResult   string
-	Final        *engine.TurnResult
-	Err          error
+	Model          string
+	RouteReason    string
+	QuotaWarning   string
+	Engine         string
+	StatusPhase    string
+	StatusMessage  string
+	TTFTMs         int64
+	ElapsedMs      int64
+	ApproxTokens   int
+	TokPerSec      float64
+	ToolCallID     string
+	ToolName       string
+	ToolArgs       string
+	ToolResult     string
+	Final          *engine.TurnResult
+	Err            error
+	ErrCode        string
+	ErrDetail      string
+	ErrRetryable   bool
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respOut any) error {
@@ -691,7 +697,48 @@ func (c *Client) StreamChat(ctx context.Context, projectID, message, model strin
 	return c.StreamChatWithContext(ctx, projectID, message, model, fork, attachments, nil)
 }
 
+var defaultClientStreamBackoffs = []time.Duration{
+	1 * time.Second,
+	2500 * time.Millisecond,
+	4 * time.Second,
+}
+
+func (c *Client) streamRetryBackoffs() []time.Duration {
+	if c.StreamRetryBackoffs != nil {
+		return c.StreamRetryBackoffs
+	}
+	return defaultClientStreamBackoffs
+}
+
+func isTransientClientStreamErr(err error, statusCode int) bool {
+	if statusCode == http.StatusBadGateway || statusCode == http.StatusServiceUnavailable || statusCode == http.StatusGatewayTimeout {
+		return true
+	}
+	if err == nil {
+		return false
+	}
+	ee := engine.ClassifyError(err, statusCode)
+	return ee.Retryable && ee.Code != engine.ErrCodeCancelled
+}
+
+func classifyClientStreamFailure(err error, statusCode int) (summary, code, detail string, retryable bool) {
+	ee := engine.ClassifyError(err, statusCode)
+	if ee == nil {
+		return "Request failed", engine.ErrCodeProviderError, "", false
+	}
+	summary = ee.Summary
+	code = ee.Code
+	detail = ee.Detail
+	retryable = ee.Retryable
+	if code == engine.ErrCodeUpstreamUnavailable && (statusCode == 0 || statusCode == http.StatusBadGateway || statusCode == http.StatusServiceUnavailable || statusCode == http.StatusGatewayTimeout) {
+		summary = "Pantheon server temporarily unreachable"
+	}
+	return summary, code, detail, retryable
+}
+
 // StreamChatWithContext opens an SSE stream to POST /api/v1/stream/chat with optional local_context metadata.
+// If the initial connection fails with a transient transport or 502/503/504 error before any content chunk arrives,
+// it automatically retries up to 3 times with backoff while emitting live "status" chunks.
 func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, model string, fork bool, attachments []string, localCtx *LocalContext) <-chan SSEChunk {
 	ch := make(chan SSEChunk, 64)
 	go func() {
@@ -708,129 +755,283 @@ func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, 
 			payload["local_context"] = localCtx
 		}
 		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/stream/chat", bytes.NewReader(body))
-		if err != nil {
-			ch <- SSEChunk{Event: "error", Err: err}
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "text/event-stream")
-		if c.Token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.Token)
-		}
-		resp, err := c.Stream.Do(req)
-		if err != nil {
-			ch <- SSEChunk{Event: "error", Err: err}
-			return
-		}
-		defer resp.Body.Close()
 
-		if resp.StatusCode >= 300 {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			ch <- SSEChunk{Event: "error", Err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))}
-			return
-		}
+		backoffs := c.streamRetryBackoffs()
+		maxAttempts := 1 + len(backoffs)
 
-		// Backwards-compatible fallback if talking to an older pantheond returning JSON.
-		if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			receivedContent := false
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/stream/chat", bytes.NewReader(body))
 			if err != nil {
-				ch <- SSEChunk{Event: "error", Err: err}
+				ch <- SSEChunk{Event: "error", Err: err, ErrDetail: err.Error()}
 				return
 			}
-			var res engine.TurnResult
-			if err := json.Unmarshal(raw, &res); err != nil {
-				ch <- SSEChunk{Event: "error", Err: err}
-				return
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "text/event-stream")
+			if c.Token != "" {
+				req.Header.Set("Authorization", "Bearer "+c.Token)
 			}
-			ch <- SSEChunk{Event: "done", Final: &res}
-			return
-		}
 
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		curEvent := ""
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.HasPrefix(line, "event:") {
-				curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-				continue
-			}
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
-			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if data == "" {
-				continue
-			}
-			switch curEvent {
-			case "start":
-				var p struct {
-					Role           string   `json:"role"`
-					Model          string   `json:"model"`
-					RouteReason    string   `json:"route_reason"`
-					QuotaWarning   string   `json:"quota_warning"`
-					Engine         string   `json:"engine"`
-					RecalledClaims []string `json:"recalled_claims"`
+			resp, err := c.Stream.Do(req)
+			if err != nil {
+				if ctx.Err() == nil && isTransientClientStreamErr(err, 0) && attempt < maxAttempts-1 {
+					ch <- SSEChunk{
+						Event:         "status",
+						StatusPhase:   "retrying",
+						StatusMessage: engine.FormatRetryStatus("Pantheon", attempt+2, maxAttempts),
+					}
+					if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+						return
+					}
+					continue
 				}
-				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine, RecalledClaims: p.RecalledClaims}
-			case "thought":
-				var p struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal([]byte(data), &p)
-				if p.Text != "" {
-					ch <- SSEChunk{Event: "thought", Text: p.Text}
-				}
-			case "delta":
-				var p struct {
-					Text         string  `json:"text"`
-					TTFTMs       int64   `json:"ttft_ms"`
-					ElapsedMs    int64   `json:"elapsed_ms"`
-					ApproxTokens int     `json:"approx_tokens"`
-					TokPerSec    float64 `json:"tok_per_sec"`
-				}
-				_ = json.Unmarshal([]byte(data), &p)
+				summary, code, detail, retryable := classifyClientStreamFailure(err, 0)
 				ch <- SSEChunk{
-					Event:        "delta",
-					Text:         p.Text,
-					TTFTMs:       p.TTFTMs,
-					ElapsedMs:    p.ElapsedMs,
-					ApproxTokens: p.ApproxTokens,
-					TokPerSec:    p.TokPerSec,
+					Event:        "error",
+					Err:          fmt.Errorf("%s", summary),
+					ErrCode:      code,
+					ErrDetail:    detail,
+					ErrRetryable: retryable,
 				}
-			case "tool_start":
-				var p struct {
-					ToolCallID string `json:"tool_call_id"`
-					ToolName   string `json:"tool_name"`
-					Args       string `json:"args"`
-				}
-				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "tool_start", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolArgs: p.Args}
-			case "tool_result":
-				var p struct {
-					ToolCallID string `json:"tool_call_id"`
-					ToolName   string `json:"tool_name"`
-					Result     string `json:"result"`
-				}
-				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "tool_result", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolResult: p.Result}
-			case "done":
-				var res engine.TurnResult
-				if err := json.Unmarshal([]byte(data), &res); err == nil {
-					ch <- SSEChunk{Event: "done", Final: &res}
-				}
-			case "error":
-				var p struct {
-					Error string `json:"error"`
-				}
-				_ = json.Unmarshal([]byte(data), &p)
-				ch <- SSEChunk{Event: "error", Err: fmt.Errorf("%s", p.Error)}
+				return
 			}
-		}
-		if err := scanner.Err(); err != nil && ctx.Err() == nil {
-			ch <- SSEChunk{Event: "error", Err: err}
+
+			if resp.StatusCode >= 300 {
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				rawStr := strings.TrimSpace(string(raw))
+				var parsed struct {
+					Error     string `json:"error"`
+					Code      string `json:"code"`
+					Detail    string `json:"detail"`
+					Retryable *bool  `json:"retryable"`
+				}
+				_ = json.Unmarshal(raw, &parsed)
+				httpErr := fmt.Errorf("HTTP %d: %s", resp.StatusCode, rawStr)
+				if ctx.Err() == nil && isTransientClientStreamErr(httpErr, resp.StatusCode) && attempt < maxAttempts-1 {
+					ch <- SSEChunk{
+						Event:         "status",
+						StatusPhase:   "retrying",
+						StatusMessage: engine.FormatRetryStatus("Pantheon", attempt+2, maxAttempts),
+					}
+					if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+						return
+					}
+					continue
+				}
+				summary, code, detail, retryable := classifyClientStreamFailure(httpErr, resp.StatusCode)
+				if parsed.Error != "" {
+					summary = parsed.Error
+				}
+				if parsed.Code != "" {
+					code = parsed.Code
+				}
+				if parsed.Detail != "" {
+					detail = parsed.Detail
+				}
+				if parsed.Retryable != nil {
+					retryable = *parsed.Retryable
+				}
+				ch <- SSEChunk{
+					Event:        "error",
+					Err:          fmt.Errorf("%s", summary),
+					ErrCode:      code,
+					ErrDetail:    detail,
+					ErrRetryable: retryable,
+				}
+				return
+			}
+
+			// Backwards-compatible fallback if talking to an older pantheond returning JSON.
+			if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+				raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+				_ = resp.Body.Close()
+				if err != nil {
+					if ctx.Err() == nil && isTransientClientStreamErr(err, 0) && attempt < maxAttempts-1 {
+						ch <- SSEChunk{
+							Event:         "status",
+							StatusPhase:   "retrying",
+							StatusMessage: engine.FormatRetryStatus("Pantheon", attempt+2, maxAttempts),
+						}
+						if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+							return
+						}
+						continue
+					}
+					summary, code, detail, retryable := classifyClientStreamFailure(err, 0)
+					ch <- SSEChunk{Event: "error", Err: fmt.Errorf("%s", summary), ErrCode: code, ErrDetail: detail, ErrRetryable: retryable}
+					return
+				}
+				var res engine.TurnResult
+				if err := json.Unmarshal(raw, &res); err != nil {
+					ch <- SSEChunk{Event: "error", Err: err, ErrDetail: err.Error()}
+					return
+				}
+				ch <- SSEChunk{Event: "done", Final: &res}
+				return
+			}
+
+			scanner := bufio.NewScanner(resp.Body)
+			scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+			curEvent := ""
+			sawTerminal := false
+			for scanner.Scan() {
+				line := scanner.Text()
+				if strings.HasPrefix(line, "event:") {
+					curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+					continue
+				}
+				if !strings.HasPrefix(line, "data:") {
+					continue
+				}
+				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if data == "" {
+					continue
+				}
+				switch curEvent {
+				case "start":
+					var p struct {
+						Role           string   `json:"role"`
+						Model          string   `json:"model"`
+						RouteReason    string   `json:"route_reason"`
+						QuotaWarning   string   `json:"quota_warning"`
+						Engine         string   `json:"engine"`
+						RecalledClaims []string `json:"recalled_claims"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine, RecalledClaims: p.RecalledClaims}
+				case "status":
+					var p struct {
+						Phase   string `json:"phase"`
+						Message string `json:"message"`
+						Model   string `json:"model"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					if p.Message != "" {
+						ch <- SSEChunk{Event: "status", StatusPhase: p.Phase, StatusMessage: p.Message, Model: p.Model}
+					}
+				case "thought":
+					var p struct {
+						Text string `json:"text"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					if p.Text != "" {
+						receivedContent = true
+						ch <- SSEChunk{Event: "thought", Text: p.Text}
+					}
+				case "delta":
+					var p struct {
+						Text         string  `json:"text"`
+						TTFTMs       int64   `json:"ttft_ms"`
+						ElapsedMs    int64   `json:"elapsed_ms"`
+						ApproxTokens int     `json:"approx_tokens"`
+						TokPerSec    float64 `json:"tok_per_sec"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					if p.Text != "" {
+						receivedContent = true
+					}
+					ch <- SSEChunk{
+						Event:        "delta",
+						Text:         p.Text,
+						TTFTMs:       p.TTFTMs,
+						ElapsedMs:    p.ElapsedMs,
+						ApproxTokens: p.ApproxTokens,
+						TokPerSec:    p.TokPerSec,
+					}
+				case "tool_start":
+					var p struct {
+						ToolCallID string `json:"tool_call_id"`
+						ToolName   string `json:"tool_name"`
+						Args       string `json:"args"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					receivedContent = true
+					ch <- SSEChunk{Event: "tool_start", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolArgs: p.Args}
+				case "tool_result":
+					var p struct {
+						ToolCallID string `json:"tool_call_id"`
+						ToolName   string `json:"tool_name"`
+						Result     string `json:"result"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					receivedContent = true
+					ch <- SSEChunk{Event: "tool_result", ToolCallID: p.ToolCallID, ToolName: p.ToolName, ToolResult: p.Result}
+				case "done":
+					var res engine.TurnResult
+					if err := json.Unmarshal([]byte(data), &res); err == nil {
+						receivedContent = true
+						sawTerminal = true
+						ch <- SSEChunk{Event: "done", Final: &res}
+					}
+				case "error":
+					var p struct {
+						Error     string `json:"error"`
+						Code      string `json:"code"`
+						Detail    string `json:"detail"`
+						Retryable *bool  `json:"retryable"`
+					}
+					_ = json.Unmarshal([]byte(data), &p)
+					sawTerminal = true
+					summary := strings.TrimSpace(p.Error)
+					code := p.Code
+					detail := p.Detail
+					retryable := false
+					if p.Retryable != nil {
+						retryable = *p.Retryable
+					} else {
+						ee := engine.ClassifyError(fmt.Errorf("%s", summary), 0)
+						summary = ee.Summary
+						if code == "" {
+							code = ee.Code
+						}
+						if detail == "" {
+							detail = ee.Detail
+						}
+						retryable = ee.Retryable
+					}
+					ch <- SSEChunk{
+						Event:        "error",
+						Err:          fmt.Errorf("%s", summary),
+						ErrCode:      code,
+						ErrDetail:    detail,
+						ErrRetryable: retryable,
+					}
+				}
+			}
+			scanErr := scanner.Err()
+			_ = resp.Body.Close()
+
+			if sawTerminal {
+				return
+			}
+			if !receivedContent && ctx.Err() == nil && attempt < maxAttempts-1 {
+				if scanErr == nil {
+					scanErr = io.ErrUnexpectedEOF
+				}
+				if isTransientClientStreamErr(scanErr, 0) {
+					ch <- SSEChunk{
+						Event:         "status",
+						StatusPhase:   "retrying",
+						StatusMessage: engine.FormatRetryStatus("Pantheon", attempt+2, maxAttempts),
+					}
+					if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+						return
+					}
+					continue
+				}
+			}
+			if scanErr != nil && ctx.Err() == nil {
+				summary, code, detail, retryable := classifyClientStreamFailure(scanErr, 0)
+				ch <- SSEChunk{
+					Event:        "error",
+					Err:          fmt.Errorf("%s", summary),
+					ErrCode:      code,
+					ErrDetail:    detail,
+					ErrRetryable: retryable,
+				}
+			}
+			return
 		}
 	}()
 	return ch

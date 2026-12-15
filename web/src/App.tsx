@@ -105,6 +105,10 @@ interface ChatMessage {
   started_at?: number;
   tool_traces?: ToolTrace[];
   attachments?: ArtifactMeta[];
+  is_error?: boolean;
+  error_code?: string;
+  error_detail?: string;
+  error_retryable?: boolean;
 }
 
 function formatFileSize(n?: number): string {
@@ -330,6 +334,8 @@ export default function App() {
     return saved === null ? true : saved !== "false";
   });
   const [sending, setSending] = useState(false);
+  const [streamStatusMsg, setStreamStatusMsg] = useState("");
+  const [expandedErrorDetails, setExpandedErrorDetails] = useState<Record<string, boolean>>({});
   const [sseConnected, setSseConnected] = useState(false);
 
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
@@ -1413,9 +1419,9 @@ export default function App() {
     }
   };
 
-  const sendStreamPrompt = async (promptOverride?: string) => {
+  const sendStreamPrompt = async (promptOverride?: string, reuseExistingUser = false) => {
     const text = (promptOverride !== undefined ? promptOverride : composer).trim();
-    const attachmentsToSend = promptOverride !== undefined ? [] : pendingAttachments;
+    const attachmentsToSend = promptOverride !== undefined ? [] : [...pendingAttachments];
     if ((!text && attachmentsToSend.length === 0) || sending) return;
     if (promptOverride === undefined) {
       prevComposerRef.current = "";
@@ -1438,21 +1444,75 @@ export default function App() {
     const isFork = false;
     const cleanText = effectiveText;
     const replyId = `rep-${Date.now()}`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `tmp-${Date.now()}`,
-        role: "user",
-        text: cleanText,
-        project_id: mountedProject,
-        fork: isFork,
-        attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
-      },
-      { id: replyId, role: "assistant", text: "", model: status?.foreground_model, project_id: mountedProject, fork: isFork, streaming: true, started_at: Date.now() },
-    ]);
+    setMessages((prev) => {
+      const base = reuseExistingUser
+        ? prev.filter((m, i) => !(i === prev.length - 1 && m.is_error))
+        : [
+            ...prev,
+            {
+              id: `tmp-${Date.now()}`,
+              role: "user" as const,
+              text: cleanText,
+              project_id: mountedProject,
+              fork: isFork,
+              attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
+            },
+          ];
+      return [
+        ...base,
+        {
+          id: replyId,
+          role: "assistant" as const,
+          text: "",
+          model: status?.foreground_model,
+          project_id: mountedProject,
+          fork: isFork,
+          streaming: true,
+          started_at: Date.now(),
+        },
+      ];
+    });
     setSending(true);
+    setStreamStatusMsg("");
     const ac = new AbortController();
     streamAbortRef.current = ac;
+
+    const retryBackoffsMs = [1000, 2500, 4000];
+    const maxAttempts = 1 + retryBackoffsMs.length;
+    const sleepAbortable = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (ac.signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          ac.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        };
+        ac.signal.addEventListener("abort", onAbort, { once: true });
+      });
+
+    const isTransientStatus = (code: number) => code === 502 || code === 503 || code === 504;
+    const isTransientErr = (err: unknown) => {
+      if (ac.signal.aborted) return false;
+      const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      return (
+        err instanceof TypeError ||
+        msg.includes("failed to fetch") ||
+        msg.includes("network") ||
+        msg.includes("connection refused") ||
+        msg.includes("unexpected eof") ||
+        msg.includes("load failed") ||
+        msg.includes("502") ||
+        msg.includes("503") ||
+        msg.includes("504")
+      );
+    };
+
     try {
       const token = getSavedToken();
       const headers: Record<string, string> = {
@@ -1460,177 +1520,303 @@ export default function App() {
         Accept: "text/event-stream",
       };
       if (token) headers.Authorization = `Bearer ${token}`;
-      const resp = await fetch("/api/v1/stream/chat", {
-        method: "POST",
-        signal: ac.signal,
-        headers,
-        credentials: "same-origin",
-        body: JSON.stringify({
-          project_id: mountedProject,
-          message: cleanText,
-          fork: isFork,
-          stream: true,
-          attachments: attachmentsToSend.map((a) => a.id),
-        }),
-      });
-      if (!resp.ok || !resp.body) {
-        throw new Error((await resp.text()) || `HTTP ${resp.status}`);
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let curEvent = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() || "";
-        for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          if (line.startsWith("event:")) {
-            curEvent = line.slice(6).trim();
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let receivedContent = false;
+        let sawTerminal = false;
+        try {
+          const resp = await fetch("/api/v1/stream/chat", {
+            method: "POST",
+            signal: ac.signal,
+            headers,
+            credentials: "same-origin",
+            body: JSON.stringify({
+              project_id: mountedProject,
+              message: cleanText,
+              fork: isFork,
+              stream: true,
+              attachments: attachmentsToSend.map((a) => a.id),
+            }),
+          });
+          if (!resp.ok || !resp.body) {
+            const rawText = await resp.text().catch(() => "");
+            let parsedErr: { error?: string; code?: string; detail?: string; retryable?: boolean } = {};
+            try {
+              parsedErr = JSON.parse(rawText);
+            } catch {
+              // raw plain text
+            }
+            if (!ac.signal.aborted && isTransientStatus(resp.status) && attempt < maxAttempts - 1) {
+              setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`);
+              await sleepAbortable(retryBackoffsMs[attempt]);
+              continue;
+            }
+            const summary =
+              parsedErr.error ||
+              (isTransientStatus(resp.status)
+                ? "Pantheon server temporarily unreachable"
+                : `Request failed (HTTP ${resp.status})`);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === replyId
+                  ? {
+                      ...m,
+                      text: summary,
+                      is_error: true,
+                      error_code: parsedErr.code || (isTransientStatus(resp.status) ? "upstream_unavailable" : "provider_error"),
+                      error_detail: parsedErr.detail || rawText || `HTTP ${resp.status}`,
+                      error_retryable: parsedErr.retryable ?? isTransientStatus(resp.status),
+                      streaming: false,
+                    }
+                  : m
+              )
+            );
+            sawTerminal = true;
+            break;
+          }
+
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let curEvent = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const rawLine of lines) {
+              const line = rawLine.trimEnd();
+              if (line.startsWith("event:")) {
+                curEvent = line.slice(6).trim();
+                continue;
+              }
+              if (!line.startsWith("data:")) continue;
+              const payloadStr = line.slice(5).trim();
+              if (!payloadStr) continue;
+              try {
+                const p = JSON.parse(payloadStr) as Record<string, unknown>;
+                if (curEvent === "start") {
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === replyId
+                        ? {
+                            ...m,
+                            work_role: String(p.role || m.work_role || ""),
+                            model: String(p.model || m.model || ""),
+                            route_reason: String(p.route_reason || m.route_reason || ""),
+                            quota_warning: String(p.quota_warning || m.quota_warning || ""),
+                          }
+                        : m
+                    )
+                  );
+                } else if (curEvent === "status") {
+                  const statusMsg = String(p.message || "");
+                  if (statusMsg) setStreamStatusMsg(statusMsg);
+                  if (p.model) {
+                    const nextModel = String(p.model);
+                    setMessages((prev) =>
+                      prev.map((m) => (m.id === replyId ? { ...m, model: nextModel } : m))
+                    );
+                  }
+                } else if (curEvent === "thought") {
+                  const tchunk = String(p.text || "");
+                  if (tchunk) {
+                    receivedContent = true;
+                    setStreamStatusMsg("");
+                    setMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === replyId
+                          ? {
+                              ...m,
+                              thinking: (m.thinking || "") + tchunk,
+                            }
+                          : m
+                      )
+                    );
+                  }
+                } else if (curEvent === "delta") {
+                  receivedContent = true;
+                  setStreamStatusMsg("");
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === replyId
+                        ? {
+                            ...m,
+                            text: m.text + String(p.text || ""),
+                            think_duration_ms:
+                              m.thinking && !m.think_duration_ms && m.started_at
+                                ? Math.max(1, Date.now() - m.started_at)
+                                : m.think_duration_ms,
+                            ttft_ms: (p.ttft_ms as number) || m.ttft_ms,
+                            tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec,
+                          }
+                        : m
+                    )
+                  );
+                } else if (curEvent === "tool_start") {
+                  receivedContent = true;
+                  setStreamStatusMsg("");
+                  const tcName = String(p.tool_name || "");
+                  const tcArgs = p.args;
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === replyId
+                        ? {
+                            ...m,
+                            think_duration_ms:
+                              m.thinking && !m.think_duration_ms && m.started_at
+                                ? Math.max(1, Date.now() - m.started_at)
+                                : m.think_duration_ms,
+                            tool_traces: [
+                              ...(m.tool_traces || []),
+                              { name: tcName, arguments: tcArgs, output: "" },
+                            ],
+                          }
+                        : m
+                    )
+                  );
+                } else if (curEvent === "tool_result") {
+                  receivedContent = true;
+                  const tcName = String(p.tool_name || "");
+                  const tcRes = String(p.result || "done");
+                  setMessages((prev) =>
+                    prev.map((m) => {
+                      if (m.id !== replyId) return m;
+                      const traces = [...(m.tool_traces || [])];
+                      for (let i = traces.length - 1; i >= 0; i--) {
+                        if (traces[i].name === tcName && !traces[i].output) {
+                          traces[i] = { ...traces[i], output: tcRes };
+                          break;
+                        }
+                      }
+                      return { ...m, tool_traces: traces };
+                    })
+                  );
+                } else if (curEvent === "done") {
+                  receivedContent = true;
+                  sawTerminal = true;
+                  setStreamStatusMsg("");
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === replyId
+                        ? {
+                            ...m,
+                            text: String(p.text || m.text),
+                            thinking: typeof p.thinking === "string" && p.thinking ? p.thinking : m.thinking,
+                            think_duration_ms:
+                              m.think_duration_ms ||
+                              ((typeof p.thinking === "string" && p.thinking) || m.thinking
+                                ? ((p.ttft_ms as number | undefined) || (p.duration_ms as number | undefined))
+                                : undefined),
+                            work_role: String(p.role || m.work_role || ""),
+                            model: String(p.model || m.model || ""),
+                            route_reason: String(p.route_reason || m.route_reason || ""),
+                            quota_warning: String(p.quota_warning || m.quota_warning || ""),
+                            input_tokens: p.input_tokens as number | undefined,
+                            cached_tokens: p.cached_tokens as number | undefined,
+                            output_tokens: p.output_tokens as number | undefined,
+                            cost_usd: p.cost_usd as number | undefined,
+                            ttft_ms: p.ttft_ms as number | undefined,
+                            duration_ms: p.duration_ms as number | undefined,
+                            tokens_per_sec: p.tokens_per_sec as number | undefined,
+                            tool_traces: p.tool_traces as ToolTrace[] | undefined,
+                            streaming: false,
+                          }
+                        : m
+                    )
+                  );
+                } else if (curEvent === "error") {
+                  sawTerminal = true;
+                  setStreamStatusMsg("");
+                  const summary = String(p.error || "Model request failed");
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === replyId
+                        ? {
+                            ...m,
+                            text: summary,
+                            is_error: true,
+                            error_code: typeof p.code === "string" ? p.code : "",
+                            error_detail: typeof p.detail === "string" ? p.detail : "",
+                            error_retryable: typeof p.retryable === "boolean" ? p.retryable : true,
+                            streaming: false,
+                          }
+                        : m
+                    )
+                  );
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+          }
+
+          if (sawTerminal || receivedContent) {
+            break;
+          }
+          if (!ac.signal.aborted && attempt < maxAttempts - 1) {
+            setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`);
+            await sleepAbortable(retryBackoffsMs[attempt]);
             continue;
           }
-          if (!line.startsWith("data:")) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr) continue;
-          try {
-            const p = JSON.parse(payloadStr) as Record<string, unknown>;
-            if (curEvent === "start") {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === replyId
-                    ? {
-                        ...m,
-                        work_role: String(p.role || m.work_role || ""),
-                        model: String(p.model || m.model || ""),
-                        route_reason: String(p.route_reason || m.route_reason || ""),
-                        quota_warning: String(p.quota_warning || m.quota_warning || ""),
-                      }
-                    : m
-                )
-              );
-            } else if (curEvent === "thought") {
-              const tchunk = String(p.text || "");
-              if (tchunk) {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === replyId
-                      ? {
-                          ...m,
-                          thinking: (m.thinking || "") + tchunk,
-                        }
-                      : m
-                  )
-                );
-              }
-            } else if (curEvent === "delta") {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === replyId
-                    ? {
-                        ...m,
-                        text: m.text + String(p.text || ""),
-                        think_duration_ms:
-                          m.thinking && !m.think_duration_ms && m.started_at
-                            ? Math.max(1, Date.now() - m.started_at)
-                            : m.think_duration_ms,
-                        ttft_ms: (p.ttft_ms as number) || m.ttft_ms,
-                        tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec,
-                      }
-                    : m
-                )
-              );
-            } else if (curEvent === "tool_start") {
-              const tcName = String(p.tool_name || "");
-              const tcArgs = p.args;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === replyId
-                    ? {
-                        ...m,
-                        think_duration_ms:
-                          m.thinking && !m.think_duration_ms && m.started_at
-                            ? Math.max(1, Date.now() - m.started_at)
-                            : m.think_duration_ms,
-                        tool_traces: [
-                          ...(m.tool_traces || []),
-                          { name: tcName, arguments: tcArgs, output: "" },
-                        ],
-                      }
-                    : m
-                )
-              );
-            } else if (curEvent === "tool_result") {
-              const tcName = String(p.tool_name || "");
-              const tcRes = String(p.result || "done");
-              setMessages((prev) =>
-                prev.map((m) => {
-                  if (m.id !== replyId) return m;
-                  const traces = [...(m.tool_traces || [])];
-                  for (let i = traces.length - 1; i >= 0; i--) {
-                    if (traces[i].name === tcName && !traces[i].output) {
-                      traces[i] = { ...traces[i], output: tcRes };
-                      break;
-                    }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === replyId
+                ? {
+                    ...m,
+                    text: "Pantheon server temporarily unreachable",
+                    is_error: true,
+                    error_code: "upstream_unavailable",
+                    error_detail: "Stream closed before receiving a response",
+                    error_retryable: true,
+                    streaming: false,
                   }
-                  return { ...m, tool_traces: traces };
-                })
-              );
-            } else if (curEvent === "done") {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === replyId
-                    ? {
-                        ...m,
-                        text: String(p.text || m.text),
-                        thinking: typeof p.thinking === "string" && p.thinking ? p.thinking : m.thinking,
-                        think_duration_ms:
-                          m.think_duration_ms ||
-                          ((typeof p.thinking === "string" && p.thinking) || m.thinking
-                            ? ((p.ttft_ms as number | undefined) || (p.duration_ms as number | undefined))
-                            : undefined),
-                        work_role: String(p.role || m.work_role || ""),
-                        model: String(p.model || m.model || ""),
-                        route_reason: String(p.route_reason || m.route_reason || ""),
-                        quota_warning: String(p.quota_warning || m.quota_warning || ""),
-                        input_tokens: p.input_tokens as number | undefined,
-                        cached_tokens: p.cached_tokens as number | undefined,
-                        output_tokens: p.output_tokens as number | undefined,
-                        cost_usd: p.cost_usd as number | undefined,
-                        ttft_ms: p.ttft_ms as number | undefined,
-                        duration_ms: p.duration_ms as number | undefined,
-                        tokens_per_sec: p.tokens_per_sec as number | undefined,
-                        tool_traces: p.tool_traces as ToolTrace[] | undefined,
-                        streaming: false,
-                      }
-                    : m
-                )
-              );
-            } else if (curEvent === "error") {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === replyId ? { ...m, text: `Error: ${String(p.error || "unknown error")}`, streaming: false } : m
-                )
-              );
-            }
-          } catch {
-            // ignore malformed chunk
+                : m
+            )
+          );
+          break;
+        } catch (err) {
+          if (ac.signal.aborted) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === replyId ? { ...m, streaming: false } : m))
+            );
+            break;
           }
+          if (!receivedContent && isTransientErr(err) && attempt < maxAttempts - 1) {
+            setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`);
+            await sleepAbortable(retryBackoffsMs[attempt]);
+            continue;
+          }
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const transient = isTransientErr(err);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === replyId
+                ? {
+                    ...m,
+                    text: transient ? "Pantheon server temporarily unreachable" : rawMsg || "Model request failed",
+                    is_error: true,
+                    error_code: transient ? "upstream_unavailable" : "provider_error",
+                    error_detail: rawMsg,
+                    error_retryable: transient,
+                    streaming: false,
+                  }
+                : m
+            )
+          );
+          break;
         }
       }
       if (isFork) setForkMode(false);
-    } catch (err) {
+    } catch {
+      // aborted during retry backoff sleep
       setMessages((prev) =>
-        prev.map((m) =>
-          m.id === replyId
-            ? { ...m, text: `Error: ${err instanceof Error ? err.message : String(err)}`, streaming: false }
-            : m
-        )
+        prev.map((m) => (m.id === replyId ? { ...m, streaming: false } : m))
       );
     } finally {
       streamAbortRef.current = null;
+      setStreamStatusMsg("");
       setSending(false);
     }
   };
@@ -1711,32 +1897,42 @@ export default function App() {
     if (sending) return;
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text || "";
     if (!lastUser && messages.length === 0) return;
+    const trailingIsError = messages.length > 0 && Boolean(messages[messages.length - 1].is_error);
     try {
       await apiFetch("/api/v1/stream/undo", {
         method: "POST",
         body: JSON.stringify({ session_id: "default", project_id: mountedProject }),
       });
-      await refreshAll();
-      dismissGhost();
-      if (retryAfter && lastUser) {
-        showToast("Retrying last turn");
-        await sendStreamPrompt(lastUser);
-      } else if (lastUser) {
-        prevComposerRef.current = lastUser;
-        setComposer(lastUser);
-        showToast("Undid last turn");
-        setTimeout(() => {
-          const el = composerInputRef.current;
-          if (el) {
-            el.focus();
-            el.setSelectionRange(lastUser.length, lastUser.length);
-          }
-        }, 30);
-      } else {
-        showToast("Undid last turn");
-      }
     } catch (err) {
-      console.error("undo last turn error:", err);
+      if (!(retryAfter && trailingIsError)) {
+        console.error("undo last turn error:", err);
+        return;
+      }
+    }
+    if (retryAfter && trailingIsError && lastUser) {
+      dismissGhost();
+      showToast("Retrying last turn");
+      await sendStreamPrompt(lastUser, true);
+      return;
+    }
+    await refreshAll();
+    dismissGhost();
+    if (retryAfter && lastUser) {
+      showToast("Retrying last turn");
+      await sendStreamPrompt(lastUser);
+    } else if (lastUser) {
+      prevComposerRef.current = lastUser;
+      setComposer(lastUser);
+      showToast("Undid last turn");
+      setTimeout(() => {
+        const el = composerInputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(lastUser.length, lastUser.length);
+        }
+      }, 30);
+    } else {
+      showToast("Undid last turn");
     }
   };
   undoRetryRef.current = handleUndoLastTurn;
@@ -2908,6 +3104,44 @@ export default function App() {
                   const showRouteBadge = isNonDefaultRole || isFailover || modelChanged || roleChanged;
                   return (
                     <div key={m.id} className="cr-card-enter flex flex-col items-stretch">
+                      {m.is_error ? (
+                        <div className="px-4 py-3 text-sm leading-relaxed border-l-2 border-l-[#dc2626] dark:border-l-[#ef4444] bg-[#ef4444]/[0.06] border-y border-r border-[#ef4444]/25 text-[#111319] dark:text-[#f4f4f6]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-[#b91c1c] dark:text-[#f87171]">
+                              {m.text || "Model request failed"}
+                            </span>
+                            {m.error_retryable !== false && !sending && idx === messages.length - 1 && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => void handleUndoLastTurn(true)}
+                                title="Retry failed turn (Alt+R)"
+                              >
+                                Retry
+                              </Button>
+                            )}
+                          </div>
+                          {m.error_detail && m.error_detail.trim() !== m.text.trim() && (
+                            <div className="mt-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedErrorDetails((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                }
+                                className="text-[11px] font-mono text-[var(--cr-muted)] hover:text-[var(--cr-text)] cursor-pointer"
+                              >
+                                {expandedErrorDetails[m.id] ? "▾ Technical details" : "▸ Technical details"}
+                              </button>
+                              {expandedErrorDetails[m.id] && (
+                                <pre className="mt-1.5 p-2 text-[11px] font-mono text-[var(--cr-muted)] bg-[var(--stone-1)] border border-[var(--hairline)] overflow-x-auto whitespace-pre-wrap break-all">
+                                  {m.error_detail}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
                       <div
                         className={`px-4 py-3 text-sm leading-relaxed border-l-2 ${
                           m.role === "user"
@@ -2999,7 +3233,8 @@ export default function App() {
                           />
                         )}
                       </div>
-                      {m.role === "assistant" && !m.streaming && (
+                      )}
+                      {m.role === "assistant" && !m.streaming && !m.is_error && (
                         <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-[var(--cr-muted)]">
                           {showRouteBadge && (m.work_role || m.model) && (
                             <button
@@ -3135,7 +3370,9 @@ export default function App() {
                 <form
                   onSubmit={handleSendChat}
                   className={`relative overflow-hidden bg-[var(--cr-surface)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 ${
-                    sending
+                    sending && streamStatusMsg
+                      ? "border-amber-500/55"
+                      : sending
                       ? "border-[var(--oculus)]/55"
                       : forkMode
                       ? "border-amber-500/55"
@@ -3145,7 +3382,7 @@ export default function App() {
                   {sending && (
                     <OculusBeam
                       variant="hairline"
-                      tone="oculus"
+                      tone={streamStatusMsg ? "amber" : "oculus"}
                       thickness={2}
                       className="absolute inset-x-0 top-0 z-20"
                     />
@@ -3229,7 +3466,9 @@ export default function App() {
                   )}
                   {sending && (
                     <div className="shrink-0 hidden sm:inline-flex items-center gap-2 px-2 text-[11px] font-mono tabular-nums">
-                      <OculusBeamText tone="oculus">{activeStreamPhase || "Thinking"}</OculusBeamText>
+                      <OculusBeamText tone={streamStatusMsg ? "amber" : "oculus"}>
+                        {streamStatusMsg || activeStreamPhase || "Thinking"}
+                      </OculusBeamText>
                       <span className="text-[var(--ink-muted)]">
                         {streamElapsedSec < 10
                           ? `${streamElapsedSec.toFixed(1)}s`

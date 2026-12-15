@@ -27,11 +27,19 @@ type ProviderEndpoint struct {
 
 // APIAdapter speaks OpenAI-compatible HTTP (via gateway.llmUrl and/or direct providers:) with native 2-tool Code Mode loop.
 type APIAdapter struct {
-	BaseURL    string
-	APIKey     string
-	Providers  map[string]ProviderEndpoint
-	CodeMode   *codemode.Engine
-	HTTPClient *http.Client
+	BaseURL       string
+	APIKey        string
+	Providers     map[string]ProviderEndpoint
+	CodeMode      *codemode.Engine
+	HTTPClient    *http.Client
+	RetryBackoffs []time.Duration // optional override for tests (defaults to 1s, 2.5s -> 3 total attempts)
+}
+
+func (a *APIAdapter) retryBackoffs() []time.Duration {
+	if a.RetryBackoffs != nil {
+		return a.RetryBackoffs
+	}
+	return defaultAPIBackoffs
 }
 
 // NewAPIAdapter creates an OpenAI-compatible engine adapter.
@@ -313,6 +321,8 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 			}, func(thought string) {
 				thinkingBuf.WriteString(thought)
 				onEvent(StreamEvent{Type: "thought_delta", Text: thought})
+			}, func(phase, msg string) {
+				onEvent(StreamEvent{Type: "status", Phase: phase, Message: msg})
 			})
 		} else {
 			comp, err = a.chatCompletion(ctx, req.Model, msgs, a.CodeMode != nil)
@@ -394,6 +404,8 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		}, func(thought string) {
 			thinkingBuf.WriteString(thought)
 			onEvent(StreamEvent{Type: "thought_delta", Text: thought})
+		}, func(phase, msg string) {
+			onEvent(StreamEvent{Type: "status", Phase: phase, Message: msg})
 		})
 	} else {
 		comp, err = a.chatCompletion(ctx, req.Model, msgs, false)
@@ -555,6 +567,59 @@ func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
 	}
 }
 
+func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKey string, body []byte, accept string, onStatus func(phase, msg string)) (*http.Response, error) {
+	backoffs := a.retryBackoffs()
+	maxAttempts := 1 + len(backoffs)
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		resp, err := a.HTTPClient.Do(req)
+		if err == nil && resp.StatusCode < 300 {
+			return resp, nil
+		}
+
+		var statusCode int
+		var retryAfter time.Duration
+		var callErr error
+		if err != nil {
+			callErr = fmt.Errorf("llm request failed: %w", err)
+		} else {
+			statusCode = resp.StatusCode
+			retryAfter = ParseRetryAfter(resp.Header.Get("Retry-After"))
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			callErr = fmt.Errorf("llm gateway status %d: %s", statusCode, strings.TrimSpace(string(raw)))
+		}
+
+		ee := classifyErrorInternal(callErr, statusCode, retryAfter, false)
+		if !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
+			return nil, ee
+		}
+
+		wait := JitteredDelay(backoffs[attempt])
+		if ee.RetryAfter > wait {
+			wait = minDuration(ee.RetryAfter, maxRetryAfterWait)
+		}
+		if onStatus != nil {
+			onStatus("retrying", FormatRetryStatus("model provider", attempt+2, maxAttempts))
+		}
+		if sleepErr := SleepContext(ctx, wait); sleepErr != nil {
+			return nil, ClassifyError(sleepErr, 0)
+		}
+	}
+	return nil, ClassifyError(fmt.Errorf("model provider unavailable"), http.StatusServiceUnavailable)
+}
+
 func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
@@ -573,26 +638,15 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 		return nil, err
 	}
 	endpoint := baseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	resp, err := a.doChatRequestWithRetry(ctx, endpoint, apiKey, body, "", nil)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := a.HTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("llm request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, ClassifyError(err, 0)
 	}
 	var out chatCompletionResp
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -603,7 +657,7 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 
 // chatCompletionStream requests an OpenAI SSE stream and emits live text and thought deltas as tokens arrive,
 // falling back transparently to JSON decoding if the upstream returns application/json.
-func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta func(string), onThought func(string)) (*chatCompletionResp, bool, bool, error) {
+func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta func(string), onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
 		return nil, false, false, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
@@ -623,25 +677,11 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		return nil, false, false, err
 	}
 	endpoint := baseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	resp, err := a.doChatRequestWithRetry(ctx, endpoint, apiKey, body, "text/event-stream, application/json", onStatus)
 	if err != nil {
 		return nil, false, false, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream, application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := a.HTTPClient.Do(req)
-	if err != nil {
-		return nil, false, false, fmt.Errorf("llm stream request failed: %w", err)
-	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, false, false, fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if !strings.Contains(ct, "text/event-stream") {

@@ -57,7 +57,9 @@ type ToolFunction struct {
 
 // StreamEvent carries incremental AG-UI / CLI updates from an engine turn.
 type StreamEvent struct {
-	Type       string `json:"type"` // text_delta, thought_delta, tool_start, tool_result, usage
+	Type       string `json:"type"` // text_delta, thought_delta, tool_start, tool_result, status, usage
+	Phase      string `json:"phase,omitempty"`
+	Message    string `json:"message,omitempty"`
 	Text       string `json:"text,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	ToolName   string `json:"tool_name,omitempty"`
@@ -94,11 +96,12 @@ type ToolTrace struct {
 
 // TurnResult holds the final output, token accounting, timing, routing badge, and tool traces of a turn.
 type TurnResult struct {
-	Engine       string      `json:"engine"`
-	Role         string      `json:"role,omitempty"`
-	Model        string      `json:"model"`
-	RouteReason  string      `json:"route_reason,omitempty"`
-	QuotaWarning string      `json:"quota_warning,omitempty"`
+	Engine         string      `json:"engine"`
+	Role           string      `json:"role,omitempty"`
+	Model          string      `json:"model"`
+	RouteReason    string      `json:"route_reason,omitempty"`
+	FallbackFrom   string      `json:"fallback_from,omitempty"`
+	QuotaWarning   string      `json:"quota_warning,omitempty"`
 	Text           string      `json:"text"`
 	Thinking       string      `json:"thinking,omitempty"`
 	RecalledClaims []string    `json:"recalled_claims,omitempty"`

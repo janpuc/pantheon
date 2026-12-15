@@ -1043,7 +1043,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		res, err := s.runMouthTurnWithObserver(r.Context(), req, sendSSE)
 		if err != nil {
-			sendSSE("error", map[string]any{"error": err.Error()})
+			ee := engine.ClassifyError(err, 0)
+			sendSSE("error", map[string]any{
+				"error":     ee.Summary,
+				"code":      ee.Code,
+				"detail":    ee.Detail,
+				"retryable": ee.Retryable,
+			})
 			return
 		}
 		sendSSE("done", res)
@@ -1052,7 +1058,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.runMouthTurn(r.Context(), req)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
+		ee := engine.ClassifyError(err, 0)
+		status := http.StatusBadGateway
+		if ee.StatusCode >= 400 && ee.StatusCode < 600 {
+			status = ee.StatusCode
+		}
+		writeJSON(w, status, map[string]any{
+			"error":     ee.Summary,
+			"code":      ee.Code,
+			"detail":    ee.Detail,
+			"retryable": ee.Retryable,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1068,22 +1084,52 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		workRole = router.NormalizeRole(router.Role(req.Role))
 	}
 	dec := s.Router.ResolveRole(ctx, workRole, req.ProjectID, req.Model, "")
-	model := dec.Model
-	engineName := req.Engine
-	if engineName == "" {
-		if dec.Tank != nil && dec.Tank.EngineAdapter != "" {
-			engineName = dec.Tank.EngineAdapter
-		} else if subAdapter, _, _ := engine.ResolveSubModel(model); subAdapter != "" {
-			engineName = subAdapter
+	primaryModel := dec.Model
+	model := primaryModel
+
+	resolveAdapterFor := func(candModel string, useReqEngine bool) (engine.EngineAdapter, error) {
+		en := ""
+		if useReqEngine && req.Engine != "" {
+			en = req.Engine
+		} else if useReqEngine && dec.Tank != nil && dec.Tank.EngineAdapter != "" {
+			en = dec.Tank.EngineAdapter
+		} else if subAdapter, _, _ := engine.ResolveSubModel(candModel); subAdapter != "" {
+			en = subAdapter
 		} else {
-			engineName = "api"
+			en = "api"
 		}
+		ad, gerr := s.Engines.Get(en)
+		if gerr != nil {
+			ad, gerr = s.Engines.Get("api")
+			if gerr != nil {
+				return nil, gerr
+			}
+		}
+		return ad, nil
 	}
-	adapter, err := s.Engines.Get(engineName)
+
+	adapter, err := resolveAdapterFor(primaryModel, true)
 	if err != nil {
-		adapter, err = s.Engines.Get("api")
-		if err != nil {
-			return nil, err
+		return nil, err
+	}
+
+	candidateModels := []string{primaryModel}
+	if strings.TrimSpace(req.Model) == "" && s.Router != nil {
+		if policies, perr := s.Router.EffectivePolicies(ctx, req.ProjectID); perr == nil {
+			seenCand := map[string]bool{primaryModel: true}
+			for _, pol := range policies {
+				if pol.Role != workRole {
+					continue
+				}
+				for _, fb := range pol.Fallbacks {
+					fb = strings.TrimSpace(fb)
+					if fb != "" && !seenCand[fb] {
+						seenCand[fb] = true
+						candidateModels = append(candidateModels, fb)
+					}
+				}
+				break
+			}
 		}
 	}
 
@@ -1311,84 +1357,150 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				}
 				mcpURL = mcpURL + sep + "local_session=" + url.QueryEscape(sid)
 			}
-			if adapter.Name() != "api" {
-				if packet != "" {
-					packet = localSysPrompt + "\n\n" + packet
-				} else {
-					packet = localSysPrompt
-				}
-			}
 		}
 	}
 
-	res, err := adapter.RunTurn(turnCtx, engine.TurnRequest{
-		Model:             model,
-		Effort:            dec.Effort,
-		CompiledPacket:    packet,
-		LocalSystemPrompt: localSysPrompt,
-		History:           history,
-		UserPrompt:        effectivePrompt,
-		MaxSteps:          8,
-		ProjectID:         req.ProjectID,
-		MCPServerURL:      mcpURL,
-		MCPToken:          s.InternalMCPTok,
-	}, func(ev engine.StreamEvent) {
-		switch ev.Type {
-		case "thought_delta":
-			if ev.Text != "" {
-				streamedThinking.WriteString(ev.Text)
-				s.Broker.Publish("THINKING_DELTA", map[string]any{"message_id": msgID, "delta": ev.Text})
-				if emit != nil {
-					emit("thought", map[string]any{"text": ev.Text})
-				}
+	var res *engine.TurnResult
+	var fallbackFrom string
+	for candIdx, candModel := range candidateModels {
+		candAdapter := adapter
+		if candIdx > 0 {
+			nextAdapter, aerr := resolveAdapterFor(candModel, false)
+			if aerr != nil {
+				continue
 			}
-		case "text_delta":
-			if ev.Text != "" && firstTokenAt.IsZero() {
-				firstTokenAt = time.Now()
-			}
-			streamedChars += len(ev.Text)
-			s.Broker.Publish("TEXT_MESSAGE_CONTENT", map[string]any{"message_id": msgID, "delta": ev.Text})
+			candAdapter = nextAdapter
 			if emit != nil {
-				elapsed := time.Since(turnStart)
-				var ttftMs int64
-				if !firstTokenAt.IsZero() {
-					ttftMs = firstTokenAt.Sub(turnStart).Milliseconds()
-				}
-				approxTok := streamedChars / 4
-				if approxTok < 1 && streamedChars > 0 {
-					approxTok = 1
-				}
-				genDur := time.Since(firstTokenAt).Seconds()
-				var tokSec float64
-				if genDur > 0.05 && approxTok > 0 {
-					tokSec = float64(approxTok) / genDur
-				}
-				emit("delta", map[string]any{
-					"text":          ev.Text,
-					"ttft_ms":       ttftMs,
-					"elapsed_ms":    elapsed.Milliseconds(),
-					"approx_tokens": approxTok,
-					"tok_per_sec":   tokSec,
+				emit("status", map[string]any{
+					"phase":   "fallback",
+					"message": fmt.Sprintf("Switching to fallback %s", candModel),
+					"model":   candModel,
+					"from":    primaryModel,
 				})
 			}
-		case "tool_start":
-			s.Broker.Publish("TOOL_CALL_START", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
-			if emit != nil {
-				emit("tool_start", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
-			}
-		case "tool_result":
-			s.Broker.Publish("TOOL_CALL_RESULT", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
-			if emit != nil {
-				emit("tool_result", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+		}
+
+		candPacket := packet
+		if localSysPrompt != "" && candAdapter.Name() != "api" {
+			if candPacket != "" {
+				candPacket = localSysPrompt + "\n\n" + candPacket
+			} else {
+				candPacket = localSysPrompt
 			}
 		}
-	})
-	if err != nil {
-		if s.Usage != nil && usage.IsQuotaError(err.Error()) {
-			s.Usage.RecordLimitError(ctx, model, err.Error())
+
+		emittedAnyOutput := false
+		res, err = candAdapter.RunTurn(turnCtx, engine.TurnRequest{
+			Model:             candModel,
+			Effort:            dec.Effort,
+			CompiledPacket:    candPacket,
+			LocalSystemPrompt: localSysPrompt,
+			History:           history,
+			UserPrompt:        effectivePrompt,
+			MaxSteps:          8,
+			ProjectID:         req.ProjectID,
+			MCPServerURL:      mcpURL,
+			MCPToken:          s.InternalMCPTok,
+		}, func(ev engine.StreamEvent) {
+			switch ev.Type {
+			case "status":
+				if emit != nil && strings.TrimSpace(ev.Message) != "" {
+					phase := ev.Phase
+					if phase == "" {
+						phase = "retrying"
+					}
+					emit("status", map[string]any{
+						"phase":   phase,
+						"message": ev.Message,
+						"model":   candModel,
+					})
+				}
+			case "thought_delta":
+				if ev.Text != "" {
+					emittedAnyOutput = true
+					streamedThinking.WriteString(ev.Text)
+					s.Broker.Publish("THINKING_DELTA", map[string]any{"message_id": msgID, "delta": ev.Text})
+					if emit != nil {
+						emit("thought", map[string]any{"text": ev.Text})
+					}
+				}
+			case "text_delta":
+				if ev.Text != "" {
+					emittedAnyOutput = true
+					if firstTokenAt.IsZero() {
+						firstTokenAt = time.Now()
+					}
+				}
+				streamedChars += len(ev.Text)
+				s.Broker.Publish("TEXT_MESSAGE_CONTENT", map[string]any{"message_id": msgID, "delta": ev.Text})
+				if emit != nil {
+					elapsed := time.Since(turnStart)
+					var ttftMs int64
+					if !firstTokenAt.IsZero() {
+						ttftMs = firstTokenAt.Sub(turnStart).Milliseconds()
+					}
+					approxTok := streamedChars / 4
+					if approxTok < 1 && streamedChars > 0 {
+						approxTok = 1
+					}
+					genDur := time.Since(firstTokenAt).Seconds()
+					var tokSec float64
+					if genDur > 0.05 && approxTok > 0 {
+						tokSec = float64(approxTok) / genDur
+					}
+					emit("delta", map[string]any{
+						"text":          ev.Text,
+						"ttft_ms":       ttftMs,
+						"elapsed_ms":    elapsed.Milliseconds(),
+						"approx_tokens": approxTok,
+						"tok_per_sec":   tokSec,
+					})
+				}
+			case "tool_start":
+				emittedAnyOutput = true
+				s.Broker.Publish("TOOL_CALL_START", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
+				if emit != nil {
+					emit("tool_start", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "args": ev.ToolArgs})
+				}
+			case "tool_result":
+				emittedAnyOutput = true
+				s.Broker.Publish("TOOL_CALL_RESULT", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+				if emit != nil {
+					emit("tool_result", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
+				}
+			}
+		})
+		if err == nil {
+			model = candModel
+			if candIdx > 0 {
+				fallbackFrom = primaryModel
+			}
+			break
 		}
-		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": err.Error()})
-		return nil, err
+
+		ee := engine.ClassifyError(err, 0)
+		if s.Usage != nil && usage.IsQuotaError(ee.Detail) {
+			s.Usage.RecordLimitError(ctx, candModel, ee.Detail)
+		}
+		canFallback := !emittedAnyOutput && ee.Retryable && ctx.Err() == nil && candIdx+1 < len(candidateModels)
+		if canFallback {
+			continue
+		}
+		s.Broker.Publish("RUN_ERROR", map[string]any{
+			"turn_id":   turnID,
+			"error":     ee.Summary,
+			"code":      ee.Code,
+			"detail":    ee.Detail,
+			"retryable": ee.Retryable,
+		})
+		return nil, ee
+	}
+	if err != nil || res == nil {
+		ee := engine.ClassifyError(err, 0)
+		if ee == nil {
+			ee = engine.ClassifyError(fmt.Errorf("no healthy model candidate available"), http.StatusServiceUnavailable)
+		}
+		return nil, ee
 	}
 
 	totalDur := time.Since(turnStart)
@@ -1426,9 +1538,15 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	}
 	costUSD := router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
 	listUSD := router.EstimateListCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
+	routeReason := dec.Reason
+	if fallbackFrom != "" {
+		res.FallbackFrom = fallbackFrom
+		routeReason = fmt.Sprintf("fallback from %s", fallbackFrom)
+	}
 	res.CostUSD = costUSD
 	res.Role = string(dec.Role)
-	res.RouteReason = dec.Reason
+	res.Model = model
+	res.RouteReason = routeReason
 	res.QuotaWarning = dec.QuotaWarning
 	_ = s.Brain.Store.RecordTankUsage(ctx, model, res.InputTokens, res.CachedTokens, res.OutputTokens, costUSD)
 	_ = s.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
@@ -1457,7 +1575,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			"text":           router.RedactSecrets(res.Text),
 			"role":           string(dec.Role),
 			"model":          model,
-			"route_reason":   dec.Reason,
+			"route_reason":   routeReason,
 			"quota_warning":  dec.QuotaWarning,
 			"engine":         res.Engine,
 			"input_tokens":   res.InputTokens,

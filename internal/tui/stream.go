@@ -46,6 +46,9 @@ type ChatItem struct {
 	Compare      *CompareResult
 	Streaming    bool
 	StartedAt    time.Time
+	ErrCode      string
+	ErrDetail    string
+	ErrRetryable bool
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document
@@ -315,9 +318,19 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 			}
 
 		case "error":
-			blk := "  " + theme.BadgeErr.Render("error") + "\n" + indentBlock(theme.ToolBar.Render(it.Text), "  ")
+			errExpanded := defaultExpanded
+			if expandedByItem != nil {
+				if v, ok := expandedByItem[idx]; ok {
+					errExpanded = v
+				}
+			}
+			blk := renderErrorCallout(theme, it, maxInt(24, docW-4), errExpanded, kb)
+			errLines := strings.Count(blk, "\n") + 1
+			if strings.TrimSpace(it.ErrDetail) != "" && strings.TrimSpace(it.ErrDetail) != strings.TrimSpace(it.Text) {
+				toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + errLines, ItemIdx: idx, Kind: "error"})
+			}
 			blocks = append(blocks, blk)
-			lineCursor += strings.Count(blk, "\n") + 1
+			lineCursor += errLines
 
 		default:
 			blk := theme.MetaText.Render("  " + it.Text)
@@ -329,6 +342,49 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 }
 
 var geometricSpinnerFrames = []string{"◐", "◓", "◑", "◒"}
+
+// renderErrorCallout renders a clean crimson-railed error line with human summary, optional
+// Alt+R retry hint, and collapsed technical detail expandable via click or Ctrl+O.
+func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, kb config.KeyMap) string {
+	rail := theme.BadgeErr.Render("▎")
+	summary := strings.TrimSpace(it.Text)
+	if summary == "" {
+		summary = "Model request failed"
+	}
+	summaryStyle := lipgloss.NewStyle().Foreground(theme.Danger).Bold(true)
+	var lines []string
+	wrappedSummary := wrapPlainLines(summary, maxInt(20, width-4))
+	for _, ln := range wrappedSummary {
+		lines = append(lines, "  "+rail+" "+summaryStyle.Render(ln))
+	}
+
+	var hints []string
+	if it.ErrRetryable {
+		hints = append(hints, "Alt+R retry")
+	}
+	detail := strings.TrimSpace(it.ErrDetail)
+	hasDetail := detail != "" && detail != summary
+	if hasDetail {
+		toolsKey := displayKey(kb.Merge().ToggleOut)
+		if toolsKey == "" {
+			toolsKey = "Ctrl+O"
+		}
+		if expanded {
+			hints = append(hints, "▾ details ("+toolsKey+" to hide)")
+		} else {
+			hints = append(hints, "▸ details (click or "+toolsKey+")")
+		}
+	}
+	if len(hints) > 0 {
+		lines = append(lines, "  "+rail+" "+theme.MetaText.Render(strings.Join(hints, "   ")))
+	}
+	if hasDetail && expanded {
+		for _, dl := range wrapPlainLines(detail, maxInt(20, width-6)) {
+			lines = append(lines, "  "+rail+"   "+theme.MetaText.Render(dl))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 // GeometricSpinner returns the crisp 10Hz geometric spinner glyph for frame.
 func GeometricSpinner(frame int) string {

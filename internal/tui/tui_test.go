@@ -1843,3 +1843,127 @@ func TestFooterContextMicroMeterBandsAndNarrowOmission(t *testing.T) {
 		t.Fatalf("expected narrow footer (<76 cols) to omit 6-cell context meter, got:\n%s", narrowFooter)
 	}
 }
+
+func TestClientStreamChatAutoReconnectsOnTransient503(t *testing.T) {
+	var attempts int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			http.Error(w, "rolling restart", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		_, _ = fmt.Fprintf(w, "event: delta\ndata: {\"text\":\"Back online\"}\n\n")
+		_, _ = fmt.Fprintf(w, "event: done\ndata: {\"text\":\"Back online\",\"model\":\"sub/agy/gemini-4-neon\"}\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+	}))
+	defer ts.Close()
+
+	c := NewClient(ts.URL, "tok")
+	c.StreamRetryBackoffs = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}
+
+	var gotStatus string
+	var gotDone string
+	for chunk := range c.StreamChat(context.Background(), "", "ping", "", false, nil) {
+		if chunk.Event == "status" {
+			gotStatus = chunk.StatusMessage
+		}
+		if chunk.Event == "done" && chunk.Final != nil {
+			gotDone = chunk.Final.Text
+		}
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if !strings.Contains(gotStatus, "Reconnecting to Pantheon (2/4)") {
+		t.Fatalf("expected reconnect status chunk, got %q", gotStatus)
+	}
+	if gotDone != "Back online" {
+		t.Fatalf("expected recovered done text 'Back online', got %q", gotDone)
+	}
+}
+
+func TestPlatinumErrorUXAmberRetryNotchAndInPlaceRetry(t *testing.T) {
+	m := NewModel(nil, "")
+	m.width = 110
+	m.height = 30
+	m.ready = true
+	m.streaming = true
+	m.streamStart = time.Now().Add(-500 * time.Millisecond)
+	m.items = []ChatItem{
+		{Role: "user", Text: "check cluster status"},
+		{Role: "assistant", Streaming: true, StartedAt: m.streamStart},
+	}
+
+	// 1. SSE status event renders live amber retry notch in composer top rule.
+	next, _ := m.handleStreamChunk(streamChunkMsg{
+		chunk: SSEChunk{
+			Event:         "status",
+			StatusPhase:   "retrying",
+			StatusMessage: "Reconnecting to subscription runner (2/4)",
+		},
+	})
+	m = next.(Model)
+	dock := stripOSCAndCSI(m.renderStreamBottomDock(110))
+	if !strings.Contains(dock, "Reconnecting to subscription runner (2/4)") {
+		t.Fatalf("expected amber retry notch text, got:\n%s", dock)
+	}
+
+	// 2. Structured error chunk drops empty placeholder assistant item, shows crimson summary, hides raw ClusterIP by default.
+	rawDetail := `call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`
+	next, _ = m.handleStreamChunk(streamChunkMsg{
+		chunk: SSEChunk{
+			Event:        "error",
+			Err:          fmt.Errorf("Subscription runner temporarily unreachable"),
+			ErrCode:      "sub_runner_unreachable",
+			ErrDetail:    rawDetail,
+			ErrRetryable: true,
+		},
+	})
+	m = next.(Model)
+	if len(m.items) != 2 || m.items[1].Role != "error" {
+		t.Fatalf("expected [user, error] with empty assistant placeholder removed, got %+v", m.items)
+	}
+	docCollapsed, zones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, m.expandedTools, nil, nil, "", "", "", "", m.keys)
+	plainCollapsed := stripOSCAndCSI(docCollapsed)
+	if !strings.Contains(plainCollapsed, "▎ Subscription runner temporarily unreachable") {
+		t.Fatalf("expected crimson-railed clean summary, got:\n%s", plainCollapsed)
+	}
+	if !strings.Contains(plainCollapsed, "Alt+R retry") || !strings.Contains(plainCollapsed, "▸ details") {
+		t.Fatalf("expected Alt+R retry and collapsed details hint, got:\n%s", plainCollapsed)
+	}
+	if strings.Contains(plainCollapsed, "10.43.88.84") {
+		t.Fatalf("raw ClusterIP detail must stay hidden when collapsed, got:\n%s", plainCollapsed)
+	}
+	if len(zones) != 1 || zones[0].Kind != "error" {
+		t.Fatalf("expected clickable error detail zone, got %+v", zones)
+	}
+
+	// 3. Expanding via per-item toggle reveals raw technical detail cleanly.
+	m.toggleItemExpanded(1)
+	docExpanded, _ := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, m.expandedTools, nil, nil, "", "", "", "", m.keys)
+	plainExpanded := stripOSCAndCSI(docExpanded)
+	if !strings.Contains(plainExpanded, "10.43.88.84:9090") {
+		t.Fatalf("expected raw technical detail when expanded, got:\n%s", plainExpanded)
+	}
+
+	// 4. Alt+R retries failed turn in place without duplicating the user prompt band or leaving stale error card.
+	next, _ = m.triggerUndoOrRetry(true)
+	m = next.(Model)
+	userCount := 0
+	errCount := 0
+	for _, it := range m.items {
+		if it.Role == "user" {
+			userCount++
+		}
+		if it.Role == "error" {
+			errCount++
+		}
+	}
+	if userCount != 1 || errCount != 0 {
+		t.Fatalf("expected exactly 1 user band and 0 error items after Alt+R in-place retry, got user=%d err=%d items=%+v", userCount, errCount, m.items)
+	}
+}

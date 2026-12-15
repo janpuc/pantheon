@@ -61,12 +61,13 @@ type RemoteSubStreamEvent struct {
 // RemoteSubAdapter proxies acp or pi-rpc turns to the isolated pantheon-sub-runner pod,
 // keeping pantheond distroless while preserving 100% pantheon-codemode MCP parity.
 type RemoteSubAdapter struct {
-	AdapterName string // "acp" or "pi-rpc"
-	BaseURL     string
-	Token       string
-	Command     string
-	Args        []string
-	HTTPClient  *http.Client
+	AdapterName   string // "acp" or "pi-rpc"
+	BaseURL       string
+	Token         string
+	Command       string
+	Args          []string
+	HTTPClient    *http.Client
+	RetryBackoffs []time.Duration // optional override for tests (defaults to 1s, 2.5s, 5s -> 4 total attempts)
 }
 
 // NewRemoteSubAdapter creates an EngineAdapter backed by pantheon-sub-runner.
@@ -83,9 +84,21 @@ func NewRemoteSubAdapter(adapterName, baseURL, token, command string, args ...st
 
 func (r *RemoteSubAdapter) Name() string { return r.AdapterName }
 
+func (r *RemoteSubAdapter) retryBackoffs() []time.Duration {
+	if r.RetryBackoffs != nil {
+		return r.RetryBackoffs
+	}
+	return defaultSubRunnerBackoffs
+}
+
 func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	if r.BaseURL == "" {
-		return nil, fmt.Errorf("subscription runner URL is not configured")
+		return nil, &EngineError{
+			Code:      ErrCodeSubRunnerUnreachable,
+			Summary:   "Subscription runner is not configured",
+			Detail:    "subscription runner URL is not configured",
+			Retryable: false,
+		}
 	}
 	payload := RemoteSubRequest{
 		Adapter:           r.AdapterName,
@@ -107,9 +120,54 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	if err != nil {
 		return nil, err
 	}
+
+	backoffs := r.retryBackoffs()
+	maxAttempts := 1 + len(backoffs)
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		emittedOutput := false
+		wrappedOnEvent := onEvent
+		if onEvent != nil {
+			wrappedOnEvent = func(ev StreamEvent) {
+				if ev.Type == "text_delta" || ev.Type == "thought_delta" || ev.Type == "tool_start" || ev.Type == "tool_result" {
+					emittedOutput = true
+				}
+				onEvent(ev)
+			}
+		}
+
+		res, statusCode, retryAfter, callErr := r.runTurnOnce(ctx, body, wrappedOnEvent)
+		if callErr == nil {
+			return res, nil
+		}
+
+		ee := ClassifySubRunnerError(callErr, statusCode, retryAfter)
+		if emittedOutput || !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
+			return nil, ee
+		}
+
+		wait := JitteredDelay(backoffs[attempt])
+		if ee.RetryAfter > wait {
+			wait = minDuration(ee.RetryAfter, maxRetryAfterWait)
+		}
+		if onEvent != nil {
+			onEvent(StreamEvent{
+				Type:    "status",
+				Phase:   "retrying",
+				Message: FormatRetryStatus("subscription runner", attempt+2, maxAttempts),
+			})
+		}
+		if sleepErr := SleepContext(ctx, wait); sleepErr != nil {
+			return nil, ClassifyError(sleepErr, 0)
+		}
+	}
+	return nil, ClassifySubRunnerError(fmt.Errorf("subscription runner unavailable"), 0, 0)
+}
+
+func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent func(StreamEvent)) (*TurnResult, int, time.Duration, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, r.BaseURL+"/v1/turn", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if r.Token != "" {
@@ -117,13 +175,14 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	}
 	resp, err := r.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("call subscription runner: %w", err)
+		return nil, 0, 0, fmt.Errorf("call subscription runner: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		retryAfter := ParseRetryAfter(resp.Header.Get("Retry-After"))
+		return nil, resp.StatusCode, retryAfter, fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/x-ndjson") {
@@ -147,25 +206,25 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 			case "result":
 				finalRes = ev.Result
 			case "error":
-				return nil, fmt.Errorf("subscription runner: %s", ev.Error)
+				return nil, 0, 0, fmt.Errorf("subscription runner: %s", ev.Error)
 			}
 		}
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
-			return nil, fmt.Errorf("read subscription stream: %w", err)
+			return nil, 0, 0, fmt.Errorf("read subscription stream: %w", err)
 		}
 		if finalRes == nil {
-			return nil, fmt.Errorf("subscription runner stream closed without final result")
+			return nil, 0, 0, fmt.Errorf("subscription runner stream closed without final result")
 		}
-		return finalRes, nil
+		return finalRes, 0, 0, nil
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	var out TurnResult
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode subscription runner response: %w", err)
+		return nil, 0, 0, fmt.Errorf("decode subscription runner response: %w", err)
 	}
 	if onEvent != nil {
 		if out.Thinking != "" {
@@ -180,7 +239,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 			onEvent(StreamEvent{Type: "text_delta", Text: out.Text})
 		}
 	}
-	return &out, nil
+	return &out, 0, 0, nil
 }
 
 // FetchSubRunnerStatus queries the subscription runner /v1/status endpoint with a short timeout.

@@ -207,14 +207,16 @@ type Model struct {
 	lastLocalCmdSummary string
 
 	// Active SSE stream state
-	streaming      bool
-	streamCancel   context.CancelFunc
-	streamStart    time.Time
-	streamTTFTMs   int64
-	streamTokSec   float64
-	streamApproxTk int
-	lastTokSec     float64
-	lastTTFTMs     int64
+	streaming           bool
+	streamCancel        context.CancelFunc
+	streamStart         time.Time
+	streamTTFTMs        int64
+	streamTokSec        float64
+	streamApproxTk      int
+	streamStatusPhase   string
+	streamStatusMessage string
+	lastTokSec          float64
+	lastTTFTMs          int64
 
 	// Local workspace pinning, @ fuzzy file picker, modal composer, and ephemeral WS bridge
 	composerMode      ComposerMode
@@ -713,7 +715,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case undoDoneMsg:
-		if msg.err != nil {
+		trailingErr := len(m.items) > 0 && m.items[len(m.items)-1].Role == "error"
+		if msg.err != nil && !(msg.retry && trailingErr) {
 			m.notice = "undo failed: " + msg.err.Error()
 			return m, nil
 		}
@@ -982,6 +985,8 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		// Channel closed cleanly.
 		m.streaming = false
 		m.streamCancel = nil
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		if len(m.items) > 0 {
 			m.items[len(m.items)-1].Streaming = false
 		}
@@ -1014,7 +1019,15 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		if len(ch.RecalledClaims) > 0 {
 			cur.RecalledClaims = ch.RecalledClaims
 		}
+	case "status":
+		m.streamStatusPhase = ch.StatusPhase
+		m.streamStatusMessage = ch.StatusMessage
+		if ch.Model != "" {
+			cur.Model = ch.Model
+		}
 	case "thought":
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		if ch.Text != "" {
 			if cur.StartedAt.IsZero() {
 				cur.StartedAt = time.Now()
@@ -1022,6 +1035,8 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			cur.Thinking += ch.Text
 		}
 	case "delta":
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
 			dur := time.Since(cur.StartedAt).Milliseconds()
 			if dur <= 0 {
@@ -1040,6 +1055,8 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			m.streamApproxTk = ch.ApproxTokens
 		}
 	case "tool_start":
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
 			dur := time.Since(cur.StartedAt).Milliseconds()
 			if dur <= 0 {
@@ -1108,6 +1125,8 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	case "done":
 		m.streaming = false
 		m.streamCancel = nil
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		cur.Streaming = false
 		if ch.Final != nil {
 			if ch.Final.Text != "" {
@@ -1164,11 +1183,39 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	case "error":
 		m.streaming = false
 		m.streamCancel = nil
+		m.streamStatusPhase = ""
+		m.streamStatusMessage = ""
 		cur.Streaming = false
+		// Drop empty assistant placeholder before appending the error callout so the transcript stays clean.
+		if len(m.items) > 0 {
+			last := m.items[len(m.items)-1]
+			if last.Role == "assistant" && strings.TrimSpace(last.Text) == "" && strings.TrimSpace(last.Thinking) == "" && len(last.ToolTraces) == 0 {
+				m.items = m.items[:len(m.items)-1]
+			}
+		}
 		if ch.Err != nil {
-			m.items = append(m.items, ChatItem{Role: "error", Text: ch.Err.Error()})
+			summary := strings.TrimSpace(ch.Err.Error())
+			code := ch.ErrCode
+			detail := ch.ErrDetail
+			retryable := ch.ErrRetryable
+			if code == "" {
+				ee := engine.ClassifyError(ch.Err, 0)
+				summary = ee.Summary
+				code = ee.Code
+				if detail == "" {
+					detail = ee.Detail
+				}
+				retryable = retryable || ee.Retryable
+			}
+			m.items = append(m.items, ChatItem{
+				Role:         "error",
+				Text:         summary,
+				ErrCode:      code,
+				ErrDetail:    detail,
+				ErrRetryable: retryable,
+			})
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine(ch.Err.Error())
+			m.lastOutcomeMsg = FirstLine(summary)
 		}
 		m.syncProgramStatus()
 		m.refreshViewportContent()
@@ -2392,6 +2439,8 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	m.streamTTFTMs = 0
 	m.streamTokSec = 0
 	m.streamApproxTk = 0
+	m.streamStatusPhase = ""
+	m.streamStatusMessage = ""
 	m.autoScroll = true
 	m.syncProgramStatus()
 	m.refreshViewportContent()
@@ -2847,11 +2896,16 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, "Running command", elapsed, m.theme.Command, true))
 	} else if m.streaming {
 		phase := m.activeStreamPhase()
+		accent := m.theme.Accent
+		if strings.TrimSpace(m.streamStatusMessage) != "" {
+			phase = strings.TrimSpace(m.streamStatusMessage)
+			accent = m.theme.Warning
+		}
 		elapsed := ""
 		if !m.streamStart.IsZero() {
 			elapsed = FormatCompactElapsed(time.Since(m.streamStart))
 		}
-		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, phase, elapsed, m.theme.Accent, true))
+		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, phase, elapsed, accent, true))
 	} else {
 		switch m.composerMode {
 		case modeQuestion:
@@ -4407,8 +4461,8 @@ func (m *Model) popLastTurnLocally() {
 	if len(m.items) == 0 {
 		return
 	}
-	// Drop trailing assistant turn if present, then the preceding user turn.
-	if m.items[len(m.items)-1].Role == "assistant" {
+	// Drop any trailing error callout and assistant turn, then the preceding user turn.
+	for len(m.items) > 0 && (m.items[len(m.items)-1].Role == "error" || m.items[len(m.items)-1].Role == "assistant") {
 		m.items = m.items[:len(m.items)-1]
 	}
 	if len(m.items) > 0 && m.items[len(m.items)-1].Role == "user" {

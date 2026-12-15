@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -360,5 +361,109 @@ func TestArtifactUploadDownloadListAndCodeMode(t *testing.T) {
 	}
 	if dlBuf.String() != "total=42\n" {
 		t.Fatalf("expected 'total=42\\n', got %q", dlBuf.String())
+	}
+}
+
+type stubFallbackEngine struct {
+	name string
+	fn   func(ctx context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error)
+}
+
+func (s *stubFallbackEngine) Name() string { return s.name }
+func (s *stubFallbackEngine) RunTurn(ctx context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error) {
+	return s.fn(ctx, req, onEvent)
+}
+
+func TestStreamChatFallbackChainAndStructuredErrorSSE(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", tmp)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	rtr := router.New(store, "sub/agy/primary-1")
+	rtr.SetRolesConfig(router.RolesConfig{
+		Chat: router.RoleConfig{
+			Primary:   "sub/agy/primary-1",
+			Fallbacks: []string{"gemini/fallback-1"},
+		},
+	})
+	authn, _ := auth.New(ctx, auth.Config{Mode: "none"})
+
+	var failFallback bool
+	acpStub := &stubFallbackEngine{
+		name: "acp",
+		fn: func(_ context.Context, _ engine.TurnRequest, _ func(engine.StreamEvent)) (*engine.TurnResult, error) {
+			return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+		},
+	}
+	apiStub := &stubFallbackEngine{
+		name: "api",
+		fn: func(_ context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error) {
+			if failFallback {
+				return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+			}
+			if onEvent != nil {
+				onEvent(engine.StreamEvent{Type: "text_delta", Text: "Fallback reply from " + req.Model})
+			}
+			return &engine.TurnResult{
+				Engine: "api",
+				Model:  req.Model,
+				Text:   "Fallback reply from " + req.Model,
+				Steps:  1,
+			}, nil
+		},
+	}
+
+	srv := &Server{
+		Brain:   brain.NewEngine(store, "", ""),
+		Router:  rtr,
+		Engines: engine.NewRegistry(acpStub, apiStub),
+		Auth:    authn,
+		Broker:  NewBroker(),
+		Version: "v1.21.0-test",
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Primary fails with sub_runner_unreachable -> auto-switches to fallback, emits status + done.fallback_from.
+	resp, err := http.Post(ts.URL+"/api/v1/stream/chat", "application/json", bytes.NewBufferString(`{"message":"hello","stream":true}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/stream/chat failed: resp=%v err=%v", resp, err)
+	}
+	var bodyBuf bytes.Buffer
+	_, _ = bodyBuf.ReadFrom(resp.Body)
+	resp.Body.Close()
+	sse := bodyBuf.String()
+	if !strings.Contains(sse, "event: status") || !strings.Contains(sse, "Switching to fallback gemini/fallback-1") {
+		t.Fatalf("expected fallback status event in SSE, got:\n%s", sse)
+	}
+	if !strings.Contains(sse, `"fallback_from":"sub/agy/primary-1"`) {
+		t.Fatalf("expected fallback_from on done event, got:\n%s", sse)
+	}
+	if !strings.Contains(sse, "Fallback reply from gemini/fallback-1") {
+		t.Fatalf("expected fallback reply text, got:\n%s", sse)
+	}
+
+	// 2. When all candidates fail -> structured event: error with clean summary, code, detail, retryable=true.
+	failFallback = true
+	resp2, err := http.Post(ts.URL+"/api/v1/stream/chat", "application/json", bytes.NewBufferString(`{"message":"hello again","stream":true}`))
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/stream/chat (all fail) failed: resp=%v err=%v", resp2, err)
+	}
+	var errBuf bytes.Buffer
+	_, _ = errBuf.ReadFrom(resp2.Body)
+	resp2.Body.Close()
+	errSSE := errBuf.String()
+	if !strings.Contains(errSSE, "event: error") {
+		t.Fatalf("expected error SSE event, got:\n%s", errSSE)
+	}
+	if !strings.Contains(errSSE, `"error":"Subscription runner temporarily unreachable"`) ||
+		!strings.Contains(errSSE, `"code":"sub_runner_unreachable"`) ||
+		!strings.Contains(errSSE, `"retryable":true`) ||
+		!strings.Contains(errSSE, `10.43.88.84:9090`) {
+		t.Fatalf("expected structured error SSE with clean summary + preserved detail, got:\n%s", errSSE)
 	}
 }
