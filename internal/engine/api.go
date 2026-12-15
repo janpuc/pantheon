@@ -620,6 +620,47 @@ func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKe
 	return nil, ClassifyError(fmt.Errorf("model provider unavailable"), http.StatusServiceUnavailable)
 }
 
+func buildOpenAIWireMessages(msgs []Message) []any {
+	out := make([]any, 0, len(msgs))
+	for _, m := range msgs {
+		if len(m.Images) == 0 {
+			out = append(out, m)
+			continue
+		}
+		parts := make([]map[string]any, 0, 1+len(m.Images))
+		if m.Content != "" {
+			parts = append(parts, map[string]any{
+				"type": "text",
+				"text": m.Content,
+			})
+		}
+		for _, img := range m.Images {
+			if strings.TrimSpace(img.DataBase64) == "" || strings.TrimSpace(img.MimeType) == "" {
+				continue
+			}
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]string{
+					"url": fmt.Sprintf("data:%s;base64,%s", img.MimeType, img.DataBase64),
+				},
+			})
+		}
+		if len(parts) == 0 {
+			out = append(out, m)
+			continue
+		}
+		wire := map[string]any{
+			"role":    m.Role,
+			"content": parts,
+		}
+		if m.Name != "" {
+			wire["name"] = m.Name
+		}
+		out = append(out, wire)
+	}
+	return out
+}
+
 func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
@@ -627,7 +668,7 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 	}
 	payload := map[string]any{
 		"model":    wireModel,
-		"messages": msgs,
+		"messages": buildOpenAIWireMessages(msgs),
 	}
 	if includeTools {
 		payload["tools"] = a.codeModeToolsSchema()
@@ -664,7 +705,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 	}
 	payload := map[string]any{
 		"model":          wireModel,
-		"messages":       msgs,
+		"messages":       buildOpenAIWireMessages(msgs),
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}

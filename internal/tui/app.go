@@ -200,11 +200,12 @@ type Model struct {
 	composer textarea.Model
 	spinner  spinner.Model
 
-	autoScroll    bool
-	toolsExpanded    bool
-	expandedTools    map[int]bool
-	expandedThinking map[int]bool
-	expandedMemories map[int]bool
+	autoScroll        bool
+	toolsExpanded     bool
+	expandedTools     map[int]bool
+	expandedLiveTools map[string]bool
+	expandedThinking  map[int]bool
+	expandedMemories  map[int]bool
 
 	// Prompt history & inline ghost-text autocomplete
 	history             []string
@@ -900,6 +901,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && !m.streaming {
 			m.items = mapEventsToChatItems(msg.events)
 			m.expandedTools = nil
+			m.expandedLiveTools = nil
 			m.expandedThinking = nil
 			m.expandedMemories = nil
 			if len(m.history) == 0 {
@@ -1628,17 +1630,28 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h = 24
 		}
 		_, maxS := RenderShortcutsBox(m.theme, m.keys, m.configPath, w, h, m.shortcutsScroll)
+		prev := m.shortcutsScroll
+		dir := 0
 		switch key {
 		case "esc", "q":
 			m.shortcutsOpen = false
+			return m, nil
 		case "up", "k":
+			dir = -1
 			m.shortcutsScroll = maxInt(0, m.shortcutsScroll-1)
 		case "down", "j":
+			dir = 1
 			m.shortcutsScroll = minInt(maxS, m.shortcutsScroll+1)
 		case "pgup":
+			dir = -1
 			m.shortcutsScroll = maxInt(0, m.shortcutsScroll-6)
 		case "pgdown":
+			dir = 1
 			m.shortcutsScroll = minInt(maxS, m.shortcutsScroll+6)
+		}
+		if m.shortcutsScroll != prev {
+			landed := m.shortcutsScroll == 0 || m.shortcutsScroll == maxS
+			m.haptics.TriggerOverlayScroll(dir, landed)
 		}
 		return m, nil
 	}
@@ -1657,25 +1670,31 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			ledger = m.status.Usage
 		}
 		_, maxS := RenderUsageBox(m.theme, quotas, ledger, m.refreshingQ, w, h, m.usageScroll)
+		prev := m.usageScroll
+		dir := 0
 		switch key {
 		case "esc", "q":
 			m.usageOpen = false
 			return m, nil
 		case "up", "k":
+			dir = -1
 			m.usageScroll = maxInt(0, m.usageScroll-1)
-			return m, nil
 		case "down", "j":
+			dir = 1
 			m.usageScroll = minInt(maxS, m.usageScroll+1)
-			return m, nil
 		case "pgup":
+			dir = -1
 			m.usageScroll = maxInt(0, m.usageScroll-6)
-			return m, nil
 		case "pgdown":
+			dir = 1
 			m.usageScroll = minInt(maxS, m.usageScroll+6)
-			return m, nil
 		case "r":
 			m.refreshingQ = true
 			return m, tea.Batch(m.cmdRefreshQuotas(), tickEvery100ms())
+		}
+		if m.usageScroll != prev {
+			landed := m.usageScroll == 0 || m.usageScroll == maxS
+			m.haptics.TriggerOverlayScroll(dir, landed)
 		}
 		return m, nil
 	}
@@ -1800,14 +1819,39 @@ func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.palette.Open = false
 		return m, nil
 	case tea.KeyUp:
+		prev := m.palette.Cursor
 		if m.palette.Cursor > 0 {
 			m.palette.Cursor--
+		}
+		if m.palette.Cursor != prev {
+			m.haptics.TriggerOverlayScroll(-1, m.palette.Cursor == 0)
 		}
 		return m, nil
 	case tea.KeyDown:
 		filtered := m.palette.Filtered()
+		prev := m.palette.Cursor
 		if m.palette.Cursor < len(filtered)-1 {
 			m.palette.Cursor++
+		}
+		if m.palette.Cursor != prev {
+			m.haptics.TriggerOverlayScroll(1, m.palette.Cursor == len(filtered)-1)
+		}
+		return m, nil
+	case tea.KeyPgUp:
+		prev := m.palette.Cursor
+		m.palette.Cursor = maxInt(0, m.palette.Cursor-6)
+		if m.palette.Cursor != prev {
+			m.haptics.TriggerOverlayScroll(-1, m.palette.Cursor == 0)
+		}
+		return m, nil
+	case tea.KeyPgDown:
+		filtered := m.palette.Filtered()
+		prev := m.palette.Cursor
+		if len(filtered) > 0 {
+			m.palette.Cursor = minInt(len(filtered)-1, m.palette.Cursor+6)
+		}
+		if m.palette.Cursor != prev {
+			m.haptics.TriggerOverlayScroll(1, m.palette.Cursor == len(filtered)-1)
 		}
 		return m, nil
 	case tea.KeyBackspace:
@@ -3583,6 +3627,23 @@ func (m *Model) toggleItemExpanded(idx int) {
 	m.expandedTools[idx] = !m.isItemExpanded(idx)
 }
 
+func (m Model) isLiveToolExpanded(itemIdx, toolIdx int) bool {
+	if m.expandedLiveTools != nil {
+		if v, ok := m.expandedLiveTools[fmt.Sprintf("%d:%d", itemIdx, toolIdx)]; ok {
+			return v
+		}
+	}
+	return m.isItemExpanded(itemIdx)
+}
+
+func (m *Model) toggleLiveToolExpanded(itemIdx, toolIdx int) {
+	if m.expandedLiveTools == nil {
+		m.expandedLiveTools = make(map[string]bool)
+	}
+	key := fmt.Sprintf("%d:%d", itemIdx, toolIdx)
+	m.expandedLiveTools[key] = !m.isLiveToolExpanded(itemIdx, toolIdx)
+}
+
 func (m Model) isItemThinkingExpanded(idx int) bool {
 	if m.expandedThinking != nil {
 		if v, ok := m.expandedThinking[idx]; ok {
@@ -3632,6 +3693,7 @@ func (m *Model) toggleItemMemoriesExpanded(idx int) {
 func (m *Model) toggleAllToolsExpanded() {
 	m.toolsExpanded = !m.toolsExpanded
 	m.expandedTools = nil
+	m.expandedLiveTools = nil
 	m.expandedThinking = nil
 	m.expandedMemories = nil
 }
@@ -3665,7 +3727,7 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := OculusArcSpinner(m.animFrame)
-	doc, toolZones, turnLines := RenderStreamDocumentWithLinks(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.pinnedDir, m.hoveredTarget, m.keys)
+	doc, toolZones, turnLines := RenderStreamDocumentWithLiveTools(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedLiveTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.pinnedDir, m.hoveredTarget, m.keys)
 	m.streamToolLines = toolZones
 	m.streamTurnLines = turnLines
 	m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
@@ -5289,6 +5351,13 @@ func (m *Model) popLastTurnLocally() {
 	for k := range m.expandedTools {
 		if k >= len(m.items) {
 			delete(m.expandedTools, k)
+		}
+	}
+	for k := range m.expandedLiveTools {
+		if itemIdxStr, _, ok := strings.Cut(k, ":"); ok {
+			if idx, err := strconv.Atoi(itemIdxStr); err == nil && idx >= len(m.items) {
+				delete(m.expandedLiveTools, k)
+			}
 		}
 	}
 	for k := range m.expandedThinking {

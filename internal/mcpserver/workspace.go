@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
@@ -24,6 +26,7 @@ type WorkspaceBackend interface {
 	InspectInboxCard(ctx context.Context, taskID string) (any, error)
 	SteerRun(ctx context.Context, runID, message string) (any, error)
 	Ask(ctx context.Context, projectID, question, model string) (any, error)
+	ReadArtifact(ctx context.Context, artifactID string) (*brain.Artifact, []byte, error)
 }
 
 type statusArgs struct{}
@@ -66,6 +69,26 @@ type askArgs struct {
 	Question  string `json:"question" jsonschema:"Ephemeral side question to ask Pantheon without polluting main Stream history"`
 	ProjectID string `json:"project_id,omitempty" jsonschema:"Optional mounted project slug for context"`
 	Model     string `json:"model,omitempty" jsonschema:"Optional explicit model override"`
+}
+
+type readArtifactArgs struct {
+	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID or artifact://<id> reference to inspect"`
+}
+
+func normalizeMCPImageMIME(raw string) string {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	switch base {
+	case "image/png":
+		return "image/png"
+	case "image/jpeg", "image/jpg":
+		return "image/jpeg"
+	case "image/webp":
+		return "image/webp"
+	case "image/gif":
+		return "image/gif"
+	default:
+		return ""
+	}
 }
 
 func sanitizeMCPError(err error) string {
@@ -255,6 +278,58 @@ func NewWorkspace(cm *codemode.Engine, backend WorkspaceBackend, version ...stri
 		}
 		res, err := backend.Ask(ctx, strings.TrimSpace(args.ProjectID), q, strings.TrimSpace(args.Model))
 		return jsonToolResult(res, err)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "pantheon_read_artifact",
+		Description: "Inspect an uploaded or generated Pantheon artifact by ID. Returns native MCP image content for PNG/JPEG/WebP/GIF images alongside metadata, or UTF-8 text content for text files.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args readArtifactArgs) (*mcp.CallToolResult, any, error) {
+		if err := requireBackend(); err != nil {
+			return jsonToolResult(nil, err)
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args.ArtifactID), "artifact://"))
+		if id == "" {
+			return jsonToolResult(nil, fmt.Errorf("artifact_id is required"))
+		}
+		art, data, err := backend.ReadArtifact(ctx, id)
+		if err != nil {
+			return jsonToolResult(nil, err)
+		}
+		meta := map[string]any{
+			"id":           art.ID,
+			"filename":     art.Filename,
+			"content_type": art.ContentType,
+			"size_bytes":   art.SizeBytes,
+			"sha256":       art.SHA256,
+			"download_url": art.DownloadURL,
+		}
+		imgMIME := normalizeMCPImageMIME(art.ContentType)
+		if imgMIME == "" && len(data) > 0 {
+			imgMIME = normalizeMCPImageMIME(http.DetectContentType(data))
+		}
+		if imgMIME != "" && len(data) > 0 && len(data) <= 10<<20 {
+			meta["image_attached"] = true
+			metaJSON, _ := json.Marshal(meta)
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{
+					&mcp.TextContent{Text: string(metaJSON)},
+					&mcp.ImageContent{
+						Data:     data,
+						MIMEType: imgMIME,
+					},
+				},
+			}, nil, nil
+		}
+		const maxTextBytes = 64 << 10
+		if len(data) > 0 && utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+			txt := string(data)
+			if len(txt) > maxTextBytes {
+				txt = txt[:maxTextBytes]
+				meta["truncated"] = true
+			}
+			meta["text"] = txt
+		}
+		return jsonToolResult(meta, nil)
 	})
 
 	// Also include Code Mode discovery & execution tools for power workflows.

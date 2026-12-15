@@ -52,12 +52,13 @@ type ChatItem struct {
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document
-// and the owning ChatItem index and block kind ("tools" | "thinking" | "memories") so clicks toggle only that specific block.
+// and the owning ChatItem index, optional live tool index, and block kind so clicks toggle only that specific block.
 type LineRange struct {
 	Start   int
 	End     int
 	ItemIdx int
-	Kind    string // "tools" | "thinking" | "memories"
+	ToolIdx int    // >= 0 for individual live streaming tool rows ("live_tool"); -1 otherwise
+	Kind    string // "tools" | "live_tool" | "tools_expand" | "thinking" | "memories" | "error"
 }
 
 // SlashCommand describes one inline autocomplete entry in the composer.
@@ -157,6 +158,12 @@ func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, def
 // RenderStreamDocumentWithLinks renders the Stream document with OSC 8 hyperlinks for artifacts,
 // HTTP(S) URLs, and existing local workspace files inside pinnedDir, plus paired hover highlights.
 func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, pinnedDir string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
+	return RenderStreamDocumentWithLiveTools(theme, items, width, defaultExpanded, expandedByItem, nil, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, pinnedDir, hoveredTarget, kbOpt...)
+}
+
+// RenderStreamDocumentWithLiveTools renders the Stream document with per-row live streaming tool expansion,
+// individual live tool hit zones, OSC 8 hyperlinks, and paired hover highlights.
+func RenderStreamDocumentWithLiveTools(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedLiveTools map[string]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, pinnedDir string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
@@ -210,7 +217,7 @@ func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, def
 				lines := strings.Count(s, "\n") + 1
 				if zoneKind != "" {
 					// Strictly restrict hit-testing to the 1-line clickable header row (never multi-line body text).
-					toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + 1, ItemIdx: idx, Kind: zoneKind})
+					toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + 1, ItemIdx: idx, ToolIdx: -1, Kind: zoneKind})
 				}
 				parts = append(parts, s)
 				subLine += lines
@@ -291,14 +298,29 @@ func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, def
 			}
 
 			if len(it.ToolTraces) > 0 {
-				toolsHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-				var tb string
 				if it.Streaming {
-					tb = renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, toolsHovered)
+					tb, rowOffsets := renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, idx, expandedLiveTools, hoveredTarget)
+					blankBefore := len(parts) > 0 && !it.Streaming && strings.TrimSpace(it.Thinking) != ""
+					if blankBefore {
+						parts = append(parts, "")
+						subLine++
+					}
+					for ti, off := range rowOffsets {
+						toolZones = append(toolZones, LineRange{
+							Start:   subLine + off,
+							End:     subLine + off + 1,
+							ItemIdx: idx,
+							ToolIdx: ti,
+							Kind:    "live_tool",
+						})
+					}
+					parts = append(parts, tb)
+					subLine += strings.Count(tb, "\n") + 1
 				} else {
-					tb = renderToolTracesWithHover(theme, it.ToolTraces, contentW, itemExpanded, toolsHovered, kb)
+					toolsHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
+					tb := renderToolTracesWithHover(theme, it.ToolTraces, contentW, itemExpanded, toolsHovered, kb)
+					appendPart(tb, len(parts) > 0 && strings.TrimSpace(it.Thinking) != "", "tools")
 				}
-				appendPart(tb, len(parts) > 0 && !it.Streaming && strings.TrimSpace(it.Thinking) != "", "tools")
 			}
 
 			if strings.TrimSpace(it.Text) != "" {
@@ -335,9 +357,9 @@ func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, def
 			rawCmd, expandOffset := renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, cmdHovered, expandHovered, kb)
 			blk := indentBlock(LinkifyStreamContent(rawCmd, baseURL, pinnedDir), "  ")
 			tbLines := strings.Count(blk, "\n") + 1
-			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + 1, ItemIdx: idx, Kind: "tools"})
+			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + 1, ItemIdx: idx, ToolIdx: -1, Kind: "tools"})
 			if expandOffset >= 0 {
-				toolZones = append(toolZones, LineRange{Start: lineCursor + expandOffset, End: lineCursor + expandOffset + 1, ItemIdx: idx, Kind: "tools_expand"})
+				toolZones = append(toolZones, LineRange{Start: lineCursor + expandOffset, End: lineCursor + expandOffset + 1, ItemIdx: idx, ToolIdx: -1, Kind: "tools_expand"})
 			}
 			blocks = append(blocks, blk)
 			lineCursor += tbLines
@@ -360,7 +382,7 @@ func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, def
 			blk, toggleOffset := renderErrorCallout(theme, it, maxInt(24, docW-4), errExpanded, errHovered, kb)
 			errLines := strings.Count(blk, "\n") + 1
 			if toggleOffset >= 0 {
-				toolZones = append(toolZones, LineRange{Start: lineCursor + toggleOffset, End: lineCursor + toggleOffset + 1, ItemIdx: idx, Kind: "error"})
+				toolZones = append(toolZones, LineRange{Start: lineCursor + toggleOffset, End: lineCursor + toggleOffset + 1, ItemIdx: idx, ToolIdx: -1, Kind: "error"})
 			}
 			blocks = append(blocks, blk)
 			lineCursor += errLines
@@ -443,7 +465,8 @@ var (
 )
 
 func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
-	name := strings.ToLower(strings.TrimSpace(tr.Name))
+	strippedName := stripMCPToolLabelPrefix(tr.Name)
+	name := strings.ToLower(strippedName)
 	code := extractTraceSnippet(tr)
 	switch {
 	case strings.Contains(code, "local.readFile"):
@@ -482,7 +505,7 @@ func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
 			return verb + " " + truncateStr(m[1], 44)
 		}
 		return verb + " command"
-	case name == "discover_apis" || strings.HasSuffix(name, "__discover_apis"):
+	case name == "discover_apis" || name == "discover apis" || strings.HasSuffix(name, "__discover_apis") || strings.HasSuffix(name, ": discover_apis") || strings.HasSuffix(name, "/discover_apis"):
 		if done {
 			return "Discovered available tools"
 		}
@@ -513,10 +536,11 @@ func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
 		}
 		return "Running sub-query"
 	default:
-		rawName := strings.TrimSpace(tr.Name)
+		rawName := strippedName
 		lowerName := strings.ToLower(rawName)
 		isGenericCodeMode := rawName == "" ||
 			lowerName == "execute_code" ||
+			lowerName == "execute code" ||
 			strings.HasSuffix(lowerName, "__execute_code") ||
 			strings.HasSuffix(lowerName, ": execute_code") ||
 			strings.HasSuffix(lowerName, "/execute_code")
@@ -797,8 +821,9 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 	return "  " + theme.MetaText.Render("▸ "+summaryText)
 }
 
-func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool, hovered bool) string {
+func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, defaultExpanded bool, itemIdx int, expandedLiveTools map[string]bool, hoveredTarget string) (string, []int) {
 	var lines []string
+	rowOffsets := make([]int, 0, len(traces))
 	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	// Extract frame index from Oculus arc spinner so active tool rails glide in sync with the 10Hz tick.
 	railFrame := 0
@@ -809,20 +834,29 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 		}
 	}
 	for i, tr := range traces {
+		rowOffsets = append(rowOffsets, len(lines))
 		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
 		lbl := humanizeToolLabel(tr, done)
-		rowHovered := hovered && i == 0
+		rowHovered := hoveredTarget == fmt.Sprintf("stream:live_tool:%d:%d", itemIdx, i) || (i == 0 && hoveredTarget == fmt.Sprintf("stream:tools:%d", itemIdx))
+		rowExpanded := defaultExpanded
+		if expandedLiveTools != nil {
+			if v, ok := expandedLiveTools[fmt.Sprintf("%d:%d", itemIdx, i)]; ok {
+				rowExpanded = v
+			}
+		}
 		if done {
 			dur := ""
 			if tr.DurationMs > 0 {
 				dur = "  " + formatHumanDuration(tr.DurationMs)
 			}
+			markPlain := "✓"
 			mark := theme.BadgeOK.Render("✓")
 			if tr.IsError {
+				markPlain = "✗"
 				mark = theme.BadgeErr.Render("✗")
 			}
 			if rowHovered {
-				lines = append(lines, "  "+hoverStyle.Render("✓ "+truncateStr(lbl, maxInt(20, width-16))+dur))
+				lines = append(lines, "  "+hoverStyle.Render(markPlain+" "+truncateStr(lbl, maxInt(20, width-16))+dur))
 			} else {
 				lines = append(lines, "  "+mark+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
 			}
@@ -837,7 +871,7 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 				lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
 			}
 		}
-		if expanded {
+		if rowExpanded {
 			var subLines []string
 			if code := extractTraceSnippet(tr); code != "" {
 				codeLines := strings.Split(truncateStr(code, 280), "\n")
@@ -848,7 +882,7 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 					subLines = append(subLines, theme.CodeText.Render(truncateStr(cl, maxInt(20, width-8))))
 				}
 			}
-			if out := strings.TrimSpace(tr.Output); out != "" && out != "done" {
+			if out := formatCleanToolOutput(tr.Output); out != "" && out != "done" {
 				subLines = append(subLines, theme.MetaText.Render("↳ "+singleLine(out, maxInt(20, width-10))))
 			}
 			for li, sl := range subLines {
@@ -857,7 +891,7 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), rowOffsets
 }
 
 func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, hoveredHeader bool, hoveredExpand bool, kb config.KeyMap) (string, int) {
@@ -1049,9 +1083,24 @@ func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) s
 	return theme.ToolBar.Width(width).Render(theme.AsstLabel.Render(meta) + "\n" + body)
 }
 
-func cleanToolDisplayName(name string) string {
+func stripMCPToolLabelPrefix(name string) string {
 	s := strings.TrimSpace(name)
-	for _, pref := range []string{"mcp__pantheon-codemode__", "pantheon-codemode__", "mcp__pantheon__", "mcp__"} {
+	for {
+		lower := strings.ToLower(s)
+		switch {
+		case strings.HasPrefix(lower, "mcp tool:"):
+			s = strings.TrimSpace(s[len("mcp tool:"):])
+		case strings.HasPrefix(lower, "mcp tool "):
+			s = strings.TrimSpace(s[len("mcp tool "):])
+		default:
+			return s
+		}
+	}
+}
+
+func cleanToolDisplayName(name string) string {
+	s := stripMCPToolLabelPrefix(name)
+	for _, pref := range []string{"mcp__pantheon-codemode__", "mcp__pantheon_codemode__", "pantheon-codemode__", "mcp__pantheon__", "mcp__"} {
 		if strings.HasPrefix(s, pref) {
 			s = strings.TrimPrefix(s, pref)
 			break

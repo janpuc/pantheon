@@ -33,13 +33,22 @@ Rules:
 - Combine multiple MCP queries and llm.map fan-outs in one execute_code script rather than chaining separate tool calls.
 - Return clear, concise, grounded answers citing live results. Never invent tool outputs or claim unchecked work.`
 
+// ImageAttachment carries one hydrated base64-encoded image passed natively to multimodal engines.
+type ImageAttachment struct {
+	Filename   string `json:"filename,omitempty"`
+	MimeType   string `json:"mime_type"`
+	DataBase64 string `json:"data_base64"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+}
+
 // Message represents one conversation turn in append-only order.
 type Message struct {
-	Role       string     `json:"role"` // system, user, assistant, tool
-	Content    string     `json:"content,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	Name       string     `json:"name,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Role       string            `json:"role"` // system, user, assistant, tool
+	Content    string            `json:"content,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+	Name       string            `json:"name,omitempty"`
+	ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
+	Images     []ImageAttachment `json:"-"`
 }
 
 // ToolCall represents a structured model tool invocation.
@@ -76,6 +85,7 @@ type TurnRequest struct {
 	LocalSystemPrompt string // Optional ephemeral remote-vs-local boundary note when local bridge is active
 	History           []Message
 	UserPrompt        string
+	Images            []ImageAttachment
 	MaxSteps          int
 	ProjectID         string
 	RunID             string
@@ -202,10 +212,11 @@ func AssembleMessages(req TurnRequest) []Message {
 		})
 	}
 	msgs = append(msgs, req.History...)
-	if strings.TrimSpace(req.UserPrompt) != "" {
+	if strings.TrimSpace(req.UserPrompt) != "" || len(req.Images) > 0 {
 		msgs = append(msgs, Message{
 			Role:    "user",
 			Content: req.UserPrompt,
+			Images:  req.Images,
 		})
 	}
 	return msgs

@@ -252,13 +252,19 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m = updated.(Model)
 
-	// 2. Consistent Title Case in top bar.
+	// 2. Consistent Title Case in top bar without ⇧Tab clutter (6 exact hitzones).
 	topL, topR, zonesStream := m.topBarLayout(120)
 	plainTop := ansi.Strip(topL + "  " + topR)
-	for _, want := range []string{"Φ Pantheon", "Stream", "Inbox", "Projects", "⇧Tab", "^K Picker", "^U Quotas", "^/ Keys"} {
+	for _, want := range []string{"Φ Pantheon", "Stream", "Inbox", "Projects", "^K Picker", "^U Quotas", "^/ Keys"} {
 		if !strings.Contains(plainTop, want) {
 			t.Fatalf("top bar missing Title Case element %q, got %q", want, plainTop)
 		}
+	}
+	if strings.Contains(plainTop, "⇧Tab") {
+		t.Fatalf("top bar must omit ⇧Tab, got %q", plainTop)
+	}
+	if len(zonesStream) != 6 {
+		t.Fatalf("expected 6 exact top bar hitzones, got %d", len(zonesStream))
 	}
 
 	// 3. Fixed horizontal X coordinates across all 3 tabs (zero button layout shift).

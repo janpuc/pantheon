@@ -139,8 +139,9 @@ func (p *PaletteState) Filtered() []PaletteItem {
 	return out
 }
 
-// paletteLayout computes deterministic geometry for RenderPaletteBox and mouse click hit-testing.
-// Strictly clamps within (width-4) x (height-4) so half and quarter terminals never clip.
+// paletteLayout computes deterministic fixed-height geometry for RenderPaletteBox and mouse click hit-testing.
+// Strictly clamps within (width-4) x (height-4) so half and quarter terminals never clip, and keeps boxH
+// and startY constant across scrolling and query filtering so the overlay never jumps vertically.
 func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, startY, startIdx, endIdx int) {
 	maxBoxW := maxInt(28, width-4)
 	boxW = minInt(maxBoxW, 88)
@@ -148,23 +149,15 @@ func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, star
 	if p.Cursor >= len(filtered) {
 		p.Cursor = maxInt(0, len(filtered)-1)
 	}
-	maxBoxH := maxInt(10, height-4)
-	// Fixed vertical chrome inside OverlayFrame: border(2) + padding(2) + header(1) + query(1) + rule(1) = 7 lines.
-	maxRows := minInt(14, maxInt(3, maxBoxH-7))
+	maxBoxH := maxInt(11, height-4)
+	// Fixed vertical chrome inside OverlayFrame: border(2) + padding(2) + header(1) + query(1) + rule(1) + scrollFooter(1) = 8 lines.
+	maxRows := minInt(14, maxInt(3, maxBoxH-8))
 	startIdx = 0
 	if p.Cursor >= maxRows {
 		startIdx = p.Cursor - maxRows + 1
 	}
 	endIdx = minInt(len(filtered), startIdx+maxRows)
-	rowCount := endIdx - startIdx
-	if rowCount == 0 {
-		rowCount = 1
-	}
-	extraCue := 0
-	if endIdx < len(filtered) {
-		extraCue = 1
-	}
-	boxH = minInt(maxBoxH, 3+rowCount+extraCue+4)
+	boxH = minInt(maxBoxH, 8+maxRows)
 	startX = maxInt(0, (width-boxW)/2)
 	startY = maxInt(0, (height-boxH)/2)
 	return boxW, boxH, startX, startY, startIdx, endIdx
@@ -183,8 +176,9 @@ func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hov
 
 // RenderPaletteBox draws the framed Monolithic Basalt Command & Model Picker box ready for CompositeOverlay.
 func RenderPaletteBox(theme Theme, p *PaletteState, width, height int, hoveredTarget string) string {
-	boxW, _, _, _, start, end := paletteLayout(p, width, height)
+	boxW, boxH, _, _, start, end := paletteLayout(p, width, height)
 	innerW := maxInt(20, boxW-6)
+	maxRows := maxInt(3, boxH-8)
 
 	filtered := p.Filtered()
 	titleLeft := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Picker")
@@ -217,6 +211,9 @@ func RenderPaletteBox(theme Theme, p *PaletteState, width, height int, hoveredTa
 
 	if len(filtered) == 0 {
 		lines = append(lines, "  "+theme.MetaText.Render("No matching commands or models."))
+		for padRow := 1; padRow < maxRows; padRow++ {
+			lines = append(lines, "")
+		}
 	} else {
 		for i := start; i < end; i++ {
 			it := filtered[i]
@@ -265,9 +262,23 @@ func RenderPaletteBox(theme Theme, p *PaletteState, width, height int, hoveredTa
 				lines = append(lines, row)
 			}
 		}
-		if end < len(filtered) {
-			lines = append(lines, "  "+theme.MetaText.Render(fmt.Sprintf("↓ %d more", len(filtered)-end)))
+		for padRow := end - start; padRow < maxRows; padRow++ {
+			lines = append(lines, "")
 		}
+	}
+
+	// Always reserve 1 fixed scroll footer line so overlay height never jumps.
+	var scrollCue []string
+	if start > 0 {
+		scrollCue = append(scrollCue, fmt.Sprintf("↑ %d above", start))
+	}
+	if end < len(filtered) {
+		scrollCue = append(scrollCue, fmt.Sprintf("↓ %d below", len(filtered)-end))
+	}
+	if len(scrollCue) > 0 {
+		lines = append(lines, "  "+theme.MetaText.Render(strings.Join(scrollCue, "   ")))
+	} else {
+		lines = append(lines, "")
 	}
 
 	return theme.OverlayFrame.Width(boxW).Render(strings.Join(lines, "\n"))

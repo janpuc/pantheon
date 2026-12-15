@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -31,6 +32,37 @@ func NewClaudeCLIAdapter(binary string, extraArgs ...string) *ClaudeCLIAdapter {
 
 func (c *ClaudeCLIAdapter) Name() string { return "claude-cli" }
 
+func buildClaudeStreamJSONInput(promptText string, images []ImageAttachment) ([]byte, error) {
+	content := make([]map[string]any, 0, 1+len(images))
+	if promptText != "" {
+		content = append(content, map[string]any{
+			"type": "text",
+			"text": promptText,
+		})
+	}
+	for _, img := range images {
+		if strings.TrimSpace(img.DataBase64) == "" || strings.TrimSpace(img.MimeType) == "" {
+			continue
+		}
+		content = append(content, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": img.MimeType,
+				"data":       img.DataBase64,
+			},
+		})
+	}
+	msg := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": content,
+		},
+	}
+	return json.Marshal(msg)
+}
+
 func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	promptText := BuildCLIPrompt(req)
 
@@ -40,11 +72,28 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Put the prompt directly after -p BEFORE --tools "" so --tools does not swallow the prompt.
-	args := []string{
-		"-p", promptText,
-		"--output-format", "json",
-		"--no-session-persistence",
+	useStreamJSON := len(req.Images) > 0
+	var stdinPayload []byte
+	var args []string
+	if useStreamJSON {
+		stdinPayload, err = buildClaudeStreamJSONInput(promptText, req.Images)
+		if err != nil {
+			return nil, fmt.Errorf("marshal claude stream-json input: %w", err)
+		}
+		args = []string{
+			"-p",
+			"--input-format", "stream-json",
+			"--output-format", "stream-json",
+			"--verbose",
+			"--no-session-persistence",
+		}
+	} else {
+		// Put the prompt directly after -p BEFORE --tools "" so --tools does not swallow the prompt.
+		args = []string{
+			"-p", promptText,
+			"--output-format", "json",
+			"--no-session-persistence",
+		}
 	}
 
 	if req.MCPServerURL != "" {
@@ -94,7 +143,11 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	if req.WorkDir != "" {
 		cmd.Dir = req.WorkDir
 	}
-	cmd.Stdin = strings.NewReader("")
+	if useStreamJSON {
+		cmd.Stdin = bytes.NewReader(append(stdinPayload, '\n'))
+	} else {
+		cmd.Stdin = strings.NewReader("")
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -108,7 +161,7 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		return nil, fmt.Errorf("claude-cli returned empty output: stderr=%s", strings.TrimSpace(stderr.String()))
 	}
 
-	var resp struct {
+	type claudeResult struct {
 		Type      string `json:"type"`
 		Subtype   string `json:"subtype"`
 		IsError   bool   `json:"is_error"`
@@ -129,8 +182,61 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 			CacheCreationInputTokens int `json:"cacheCreationInputTokens"`
 		} `json:"modelUsage"`
 	}
-	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-		return nil, fmt.Errorf("parse claude-cli JSON output: %w (raw=%s)", err, raw)
+
+	var resp claudeResult
+	var streamedThinking strings.Builder
+	var fallbackAssistantText strings.Builder
+	if useStreamJSON {
+		foundResult := false
+		scanner := bufio.NewScanner(strings.NewReader(raw))
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" || !strings.HasPrefix(line, "{") {
+				continue
+			}
+			var head struct {
+				Type    string `json:"type"`
+				Message *struct {
+					Content []struct {
+						Type     string `json:"type"`
+						Text     string `json:"text"`
+						Thinking string `json:"thinking"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if err := json.Unmarshal([]byte(line), &head); err != nil {
+				continue
+			}
+			switch head.Type {
+			case "assistant":
+				if head.Message != nil {
+					for _, blk := range head.Message.Content {
+						if blk.Type == "thinking" && blk.Thinking != "" {
+							streamedThinking.WriteString(blk.Thinking)
+						} else if blk.Type == "text" && blk.Text != "" {
+							fallbackAssistantText.WriteString(blk.Text)
+						}
+					}
+				}
+			case "result":
+				if err := json.Unmarshal([]byte(line), &resp); err == nil {
+					foundResult = true
+				}
+			}
+		}
+		if !foundResult {
+			if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+				return nil, fmt.Errorf("parse claude-cli stream-json output: %w (raw=%s)", err, raw)
+			}
+		}
+		if resp.Result == "" && fallbackAssistantText.Len() > 0 {
+			resp.Result = fallbackAssistantText.String()
+		}
+	} else {
+		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+			return nil, fmt.Errorf("parse claude-cli JSON output: %w (raw=%s)", err, raw)
+		}
 	}
 	if resp.IsError {
 		return nil, fmt.Errorf("claude-cli error (%s): %s", resp.Subtype, resp.Result)
@@ -150,6 +256,9 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	thought := strings.TrimSpace(resp.Thinking)
 	if thought == "" {
 		thought = strings.TrimSpace(resp.Reasoning)
+	}
+	if thought == "" {
+		thought = strings.TrimSpace(streamedThinking.String())
 	}
 	steps := resp.NumTurns
 	if steps <= 0 {

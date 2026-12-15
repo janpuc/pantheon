@@ -192,6 +192,54 @@ func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge bool, crossedBoundary
 	return false
 }
 
+// TriggerOverlayScroll fires calibrated discrete tactile feedback inside overlays (Ctrl+K Picker,
+// Ctrl+U Quotas, Ctrl+/ Shortcuts) for both mouse wheel and keyboard navigation.
+// Callers must only invoke TriggerOverlayScroll when the row or scroll position actually changed.
+// Moving between items emits a throttled (>= 60ms) scroll_boundary tap; landing on the top or
+// bottom edge emits a one-shot latched scroll_edge stop and stays silent on repeated edge ticks.
+func (h *HapticsEngine) TriggerOverlayScroll(dir int, atEdge bool) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+
+	if atEdge {
+		h.scrollSteps = 0
+		if h.atEdgeLatched && (dir == 0 || dir == h.lastEdgeDir) {
+			return false
+		}
+		h.atEdgeLatched = true
+		h.lastEdgeDir = dir
+		cd := time.Duration(h.cfg.EffectiveEdgeCooldownMs()) * time.Millisecond
+		if !h.lastEdgeAt.IsZero() && now.Sub(h.lastEdgeAt) < cd {
+			return false
+		}
+		if h.emitLocked(h.cfg.ScrollEdge) {
+			h.lastEdgeAt = now
+			return true
+		}
+		return false
+	}
+
+	h.atEdgeLatched = false
+	h.lastEdgeDir = 0
+	cdMs := h.cfg.EffectiveScrollCooldownMs()
+	if cdMs < 60 {
+		cdMs = 60
+	}
+	cd := time.Duration(cdMs) * time.Millisecond
+	if !h.lastScrollAt.IsZero() && now.Sub(h.lastScrollAt) < cd {
+		return false
+	}
+	if h.emitLocked(h.cfg.ScrollBoundary) {
+		h.lastScrollAt = now
+		return true
+	}
+	return false
+}
+
 // crossedTurnBoundary reports whether scrolling from prevOffset to nextOffset crossed any
 // user prompt turn band start line in turnLines.
 func crossedTurnBoundary(turnLines []int, prevOffset, nextOffset int) bool {
@@ -291,6 +339,9 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 			for _, rng := range m.streamToolLines {
 				// Strictly restrict hover hit-testing to the 1-line clickable header or expand row.
 				if docLine == rng.Start {
+					if rng.Kind == "live_tool" {
+						return fmt.Sprintf("stream:live_tool:%d:%d", rng.ItemIdx, rng.ToolIdx)
+					}
 					return fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx)
 				}
 			}
@@ -321,6 +372,7 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 
 func isViewportHoverTarget(id string) bool {
 	return strings.HasPrefix(id, "stream:tools:") ||
+		strings.HasPrefix(id, "stream:live_tool:") ||
 		strings.HasPrefix(id, "stream:tools_expand:") ||
 		strings.HasPrefix(id, "stream:thinking:") ||
 		strings.HasPrefix(id, "stream:memories:") ||

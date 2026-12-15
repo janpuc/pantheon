@@ -42,9 +42,10 @@ type RemoteSubRequest struct {
 	SystemPrompt      string    `json:"system_prompt,omitempty"`
 	CompiledPacket    string    `json:"compiled_packet,omitempty"`
 	LocalSystemPrompt string    `json:"local_system_prompt,omitempty"`
-	History           []Message `json:"history,omitempty"`
-	UserPrompt        string    `json:"user_prompt"`
-	MCPServerURL      string    `json:"mcp_server_url"`
+	History           []Message         `json:"history,omitempty"`
+	UserPrompt        string            `json:"user_prompt"`
+	Images            []ImageAttachment `json:"images,omitempty"`
+	MCPServerURL      string            `json:"mcp_server_url"`
 	MCPToken          string    `json:"mcp_token,omitempty"`
 	WorkDir           string    `json:"work_dir,omitempty"`
 	Stream            bool      `json:"stream,omitempty"`
@@ -111,6 +112,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		LocalSystemPrompt: req.LocalSystemPrompt,
 		History:           req.History,
 		UserPrompt:        req.UserPrompt,
+		Images:            req.Images,
 		MCPServerURL:      req.MCPServerURL,
 		MCPToken:          req.MCPToken,
 		WorkDir:           req.WorkDir,

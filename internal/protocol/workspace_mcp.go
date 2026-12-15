@@ -290,3 +290,18 @@ func (b *protocolWorkspaceBackend) Ask(ctx context.Context, projectID, question,
 	}
 	return res, nil
 }
+
+func (b *protocolWorkspaceBackend) ReadArtifact(ctx context.Context, artifactID string) (*brain.Artifact, []byte, error) {
+	id := cleanArtifactID(artifactID)
+	if id == "" {
+		return nil, nil, fmt.Errorf("artifact_id is required")
+	}
+	art, data, err := b.srv.Brain.Store.ReadArtifact(ctx, id, 0, maxImageArtifactBytes+1)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, fmt.Errorf("artifact %q not found", id)
+		}
+		return nil, nil, err
+	}
+	return art, data, nil
+}

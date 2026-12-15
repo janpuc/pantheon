@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -93,6 +94,18 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 			eff = "high"
 		}
 		args = append(args, "--config", fmt.Sprintf("model_reasoning_effort=%q", eff))
+	}
+	if len(req.Images) > 0 {
+		imgDir, imgPaths, imgErr := writeCodexTempImages(req.Images)
+		if imgErr != nil {
+			return nil, fmt.Errorf("prepare codex image attachments: %w", imgErr)
+		}
+		if imgDir != "" {
+			defer os.RemoveAll(imgDir)
+		}
+		for _, p := range imgPaths {
+			args = append(args, "-i", p)
+		}
 	}
 	args = append(args, c.Args...)
 	args = append(args, promptText)
@@ -288,4 +301,51 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 		OutputTokens: outputTokens,
 		Steps:        1 + len(traces),
 	}, nil
+}
+
+func imageExtensionForMIME(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0])) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".bin"
+	}
+}
+
+func writeCodexTempImages(images []ImageAttachment) (string, []string, error) {
+	if len(images) == 0 {
+		return "", nil, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "pantheon-codex-img-*")
+	if err != nil {
+		return "", nil, err
+	}
+	var paths []string
+	for i, img := range images {
+		if strings.TrimSpace(img.DataBase64) == "" {
+			continue
+		}
+		raw, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(img.DataBase64))
+		if derr != nil || len(raw) == 0 {
+			continue
+		}
+		ext := imageExtensionForMIME(img.MimeType)
+		p := filepath.Join(tmpDir, fmt.Sprintf("img-%02d%s", i+1, ext))
+		if werr := os.WriteFile(p, raw, 0o600); werr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return "", nil, werr
+		}
+		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		_ = os.RemoveAll(tmpDir)
+		return "", nil, nil
+	}
+	return tmpDir, paths, nil
 }

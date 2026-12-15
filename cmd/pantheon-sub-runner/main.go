@@ -58,6 +58,7 @@ func main() {
 	})
 
 	protected.HandleFunc("POST /v1/turn", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		var req engine.RemoteSubRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -105,6 +106,7 @@ func main() {
 			LocalSystemPrompt: req.LocalSystemPrompt,
 			History:           req.History,
 			UserPrompt:        req.UserPrompt,
+			Images:            req.Images,
 			MCPServerURL:      req.MCPServerURL,
 			MCPToken:          req.MCPToken,
 			WorkDir:           req.WorkDir,

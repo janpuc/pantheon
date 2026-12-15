@@ -377,9 +377,7 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 	promptResp, err := conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: sess.SessionId,
-		Prompt: []acp.ContentBlock{
-			acp.TextBlock(promptText),
-		},
+		Prompt:    buildACPPromptBlocks(promptText, req.Images),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("acp prompt: %w", err)
@@ -407,4 +405,16 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		OutputTokens: outTok,
 		Steps:        1 + len(client.traces),
 	}, nil
+}
+
+func buildACPPromptBlocks(promptText string, images []ImageAttachment) []acp.ContentBlock {
+	blocks := make([]acp.ContentBlock, 0, 1+len(images))
+	blocks = append(blocks, acp.TextBlock(promptText))
+	for _, img := range images {
+		if strings.TrimSpace(img.DataBase64) == "" || strings.TrimSpace(img.MimeType) == "" {
+			continue
+		}
+		blocks = append(blocks, acp.ImageBlock(img.DataBase64, img.MimeType))
+	}
+	return blocks
 }

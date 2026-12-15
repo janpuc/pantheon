@@ -130,20 +130,7 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 		}
 	}
 
-	nextCap := compactKeyCap(kb.NextTab)
-	nextHint := ""
-	if width >= 76 && nextCap != "" {
-		cursorX += tabSepW
-		if m.hoveredTarget == "util:next-tab" {
-			nextHint = hoverCapStyle.Render(nextCap)
-		} else {
-			nextHint = m.theme.MetaText.Render(nextCap)
-		}
-		nw := lipgloss.Width(nextHint)
-		zones = append(zones, HitZone{ID: "util:next-tab", X1: cursorX, Y1: 0, X2: cursorX + nw, Y2: 1})
-		nextHint = tabSep + nextHint
-	}
-	left = brand + brandDivider + strings.Join(pills, tabSep) + nextHint
+	left = brand + brandDivider + strings.Join(pills, tabSep)
 
 	compact := width < 92
 	triggers := []topBarTrigger{
@@ -314,7 +301,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 			if m.palette.Cursor != prev {
 				landed := m.palette.Cursor == 0 || m.palette.Cursor == len(filtered)-1
-				m.haptics.TriggerScrollWheel(dir, landed, false)
+				m.haptics.TriggerOverlayScroll(dir, landed)
 			}
 			return m, nil
 		}
@@ -330,7 +317,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.usageScroll = maxInt(0, minInt(maxS, m.usageScroll+dir*3))
 			if m.usageScroll != prev {
 				landed := m.usageScroll == 0 || m.usageScroll == maxS
-				m.haptics.TriggerScrollWheel(dir, landed, false)
+				m.haptics.TriggerOverlayScroll(dir, landed)
 			}
 			return m, nil
 		}
@@ -340,7 +327,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.shortcutsScroll = maxInt(0, minInt(maxS, m.shortcutsScroll+dir*3))
 			if m.shortcutsScroll != prev {
 				landed := m.shortcutsScroll == 0 || m.shortcutsScroll == maxS
-				m.haptics.TriggerScrollWheel(dir, landed, false)
+				m.haptics.TriggerOverlayScroll(dir, landed)
 			}
 			return m, nil
 		}
@@ -436,7 +423,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 2. Row 0: Topbar tabs and utility triggers (Picker, Usage, Keys, Shift+Tab).
+	// 2. Row 0: Topbar tabs and utility triggers (Picker, Quotas, Keys).
 	if msg.Y == 0 {
 		_, _, zones := m.topBarLayout(w)
 		for _, z := range zones {
@@ -455,16 +442,6 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				case "tab:projects":
 					m.activeTab = TabProjects
 					m.syncProgramStatus()
-					return m, m.cmdFetchProjects()
-				case "util:next-tab":
-					m.activeTab = (m.activeTab + 1) % 3
-					m.syncProgramStatus()
-					if m.activeTab == TabStream {
-						m.composer.Focus()
-						return m, nil
-					} else if m.activeTab == TabInbox {
-						return m, m.cmdFetchInbox()
-					}
 					return m, m.cmdFetchProjects()
 				case "util:picker":
 					m.usageOpen = false
@@ -564,6 +541,8 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 		for _, rng := range m.streamToolLines {
 			if docLine >= rng.Start && docLine < rng.End {
 				switch rng.Kind {
+				case "live_tool":
+					m.toggleLiveToolExpanded(rng.ItemIdx, rng.ToolIdx)
 				case "thinking":
 					m.toggleItemThinkingExpanded(rng.ItemIdx)
 				case "memories":

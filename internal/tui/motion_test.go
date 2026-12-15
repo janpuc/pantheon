@@ -174,10 +174,16 @@ func TestV125SevenPolishItems(t *testing.T) {
 	if got := compactKeyCapForOS("shift+tab", "linux"); got != "⇧Tab" {
 		t.Fatalf("expected ⇧Tab for shift+tab, got %q", got)
 	}
-	m.keys.NextTab = "ctrl+tab"
-	topL, _, _ := m.topBarLayout(110)
-	if !strings.Contains(ansi.Strip(topL), "^Tab") {
-		t.Fatalf("top bar next-tab cap should dynamically reflect remapped [keybindings], got %q", ansi.Strip(topL))
+	m.keys.Palette = "ctrl+p"
+	topL, topR, zones := m.topBarLayout(110)
+	if strings.Contains(ansi.Strip(topL), "⇧Tab") {
+		t.Fatalf("top bar must omit ⇧Tab hint, got %q", ansi.Strip(topL))
+	}
+	if !strings.Contains(ansi.Strip(topR), "^P Picker") {
+		t.Fatalf("top bar trigger caps should dynamically reflect remapped [keybindings], got %q", ansi.Strip(topR))
+	}
+	if len(zones) != 6 {
+		t.Fatalf("expected 6 exact top bar hitzones, got %d", len(zones))
 	}
 
 	// 6. Inline atomic attachment 2-step double-Backspace delete + positional LLM expansion.

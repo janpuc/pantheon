@@ -129,8 +129,11 @@ func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	if strings.Contains(plainTop, "◎") {
 		t.Fatalf("legacy ◎ glyph must be replaced by Φ in top bar, got %q", plainTop)
 	}
-	if len(zones) != 7 {
-		t.Fatalf("expected 7 exact top bar hitzones (3 tabs + ⇧Tab + 3 triggers), got %d", len(zones))
+	if len(zones) != 6 {
+		t.Fatalf("expected 6 exact top bar hitzones (3 tabs + 3 triggers), got %d", len(zones))
+	}
+	if strings.Contains(plainTop, "⇧Tab") {
+		t.Fatalf("top bar must not render ⇧Tab hint, got %q", plainTop)
 	}
 	// Clicking tab:inbox using its exact computed X1 hitbox must switch to Inbox.
 	for _, z := range zones {

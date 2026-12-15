@@ -149,10 +149,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	}()
 
 	promptText := BuildCLIPrompt(req)
-	rpcReq := map[string]any{
-		"type":    "prompt",
-		"message": promptText,
-	}
+	rpcReq := buildPiRPCPromptPayload(promptText, req.Images)
 	line, err := json.Marshal(rpcReq)
 	if err != nil {
 		return nil, err
@@ -466,4 +463,28 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		OutputTokens: outputTokens,
 		Steps:        1 + len(traces),
 	}, nil
+}
+
+func buildPiRPCPromptPayload(promptText string, images []ImageAttachment) map[string]any {
+	rpcReq := map[string]any{
+		"type":    "prompt",
+		"message": promptText,
+	}
+	if len(images) > 0 {
+		imgList := make([]map[string]any, 0, len(images))
+		for _, img := range images {
+			if strings.TrimSpace(img.DataBase64) == "" || strings.TrimSpace(img.MimeType) == "" {
+				continue
+			}
+			imgList = append(imgList, map[string]any{
+				"type":     "image",
+				"data":     img.DataBase64,
+				"mimeType": img.MimeType,
+			})
+		}
+		if len(imgList) > 0 {
+			rpcReq["images"] = imgList
+		}
+	}
+	return rpcReq
 }

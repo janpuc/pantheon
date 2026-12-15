@@ -56,8 +56,8 @@ func TestPerItemToolExpansionLiveClickAndCtrlO(t *testing.T) {
 	if m.isItemExpanded(0) {
 		t.Fatalf("clicking live item #2 must NOT expand earlier item #0")
 	}
-	if !m.isItemExpanded(2) {
-		t.Fatalf("clicking live item #2 must expand item #2")
+	if !m.isLiveToolExpanded(2, 0) {
+		t.Fatalf("clicking live item #2 tool row #0 must expand row #0")
 	}
 	vp := stripOSCAndCSI(m.viewport.View())
 	if !strings.Contains(vp, "local.readFile('go.mod')") {

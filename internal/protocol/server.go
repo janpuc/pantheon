@@ -1299,6 +1299,14 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			contextBlocks = append(contextBlocks, strings.Join(hdrs, "\n"))
 		}
 	}
+	var localFiles []localContextFile
+	if req.LocalContext != nil {
+		localFiles = req.LocalContext.Files
+	}
+	hydratedImages := hydrateImageAttachments(ctx, s.Brain.Store, req.Message, req.Attachments, localFiles)
+	if imgHdr := formatImageAttachmentHeader(hydratedImages); imgHdr != "" {
+		contextBlocks = append(contextBlocks, imgHdr)
+	}
 	if len(contextBlocks) > 0 {
 		effectivePrompt = strings.Join(contextBlocks, "\n\n") + "\n\n" + req.Message
 	}
@@ -1398,6 +1406,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			LocalSystemPrompt: localSysPrompt,
 			History:           history,
 			UserPrompt:        effectivePrompt,
+			Images:            hydratedImages,
 			MaxSteps:          8,
 			ProjectID:         req.ProjectID,
 			MCPServerURL:      mcpURL,

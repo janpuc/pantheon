@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,18 @@ func (f *fakeWorkspaceBackend) SteerRun(_ context.Context, runID, message string
 }
 func (f *fakeWorkspaceBackend) Ask(_ context.Context, pid, q, model string) (any, error) {
 	return map[string]any{"project_id": pid, "answer": "echo: " + q, "model": model}, nil
+}
+
+var fakePNGBytes = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+
+func (f *fakeWorkspaceBackend) ReadArtifact(_ context.Context, artifactID string) (*brain.Artifact, []byte, error) {
+	return &brain.Artifact{
+		ID:          "artifact://" + artifactID,
+		Filename:    "sample.png",
+		ContentType: "image/png",
+		SizeBytes:   int64(len(fakePNGBytes)),
+		DownloadURL: "/api/v1/artifacts/" + artifactID + "/download",
+	}, fakePNGBytes, nil
 }
 
 func callMCPJSONRPC(t *testing.T, h http.Handler, payload map[string]any) map[string]any {
@@ -137,8 +150,8 @@ func TestCodeModeAndWorkspaceMCPServers(t *testing.T) {
 		"method":  "tools/list",
 	})
 	wsTools := wsList["result"].(map[string]any)["tools"].([]any)
-	if len(wsTools) != 10 {
-		t.Fatalf("expected 10 tools on /mcp/workspace, got %d", len(wsTools))
+	if len(wsTools) != 11 {
+		t.Fatalf("expected 11 tools on /mcp/workspace, got %d", len(wsTools))
 	}
 	names := map[string]bool{}
 	for _, raw := range wsTools {
@@ -146,7 +159,7 @@ func TestCodeModeAndWorkspaceMCPServers(t *testing.T) {
 	}
 	for _, want := range []string{
 		"pantheon_status", "pantheon_projects", "pantheon_recall", "pantheon_retain",
-		"pantheon_spark", "pantheon_inbox", "pantheon_steer", "pantheon_ask",
+		"pantheon_spark", "pantheon_inbox", "pantheon_steer", "pantheon_ask", "pantheon_read_artifact",
 		"discover_apis", "execute_code",
 	} {
 		if !names[want] {
@@ -181,5 +194,32 @@ func TestCodeModeAndWorkspaceMCPServers(t *testing.T) {
 	askText := askCall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(askText, "echo: how is health?") {
 		t.Fatalf("unexpected pantheon_ask payload: %s", askText)
+	}
+
+	// Verify pantheon_read_artifact returns native MCP ImageContent alongside metadata for image/* artifacts.
+	imgCall := callMCPJSONRPC(t, wsHandler, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      14,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "pantheon_read_artifact",
+			"arguments": map[string]any{"artifact_id": "artifact://01IMG"},
+		},
+	})
+	contentBlocks := imgCall["result"].(map[string]any)["content"].([]any)
+	if len(contentBlocks) != 2 {
+		t.Fatalf("expected 2 content blocks (metadata text + native image), got %+v", contentBlocks)
+	}
+	metaBlk := contentBlocks[0].(map[string]any)
+	imgBlk := contentBlocks[1].(map[string]any)
+	if !strings.Contains(metaBlk["text"].(string), `"image_attached":true`) {
+		t.Fatalf("expected image_attached metadata block, got %+v", metaBlk)
+	}
+	if imgBlk["type"] != "image" || imgBlk["mimeType"] != "image/png" {
+		t.Fatalf("expected native MCP ImageContent block, got %+v", imgBlk)
+	}
+	decodedImg, derr := base64.StdEncoding.DecodeString(imgBlk["data"].(string))
+	if derr != nil || !bytes.Equal(decodedImg, fakePNGBytes) {
+		t.Fatalf("expected ImageContent data to decode back to exact PNG bytes, err=%v got=%x", derr, decodedImg)
 	}
 }
