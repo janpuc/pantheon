@@ -1735,3 +1735,111 @@ func stripOSCAndCSI(s string) string {
 	}
 	return b.String()
 }
+
+func TestActiveStreamEmptyTranscriptNoPlaceholder(t *testing.T) {
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+
+	m.streaming = true
+	m.streamStart = time.Now().Add(-1500 * time.Millisecond)
+	m.items = []ChatItem{
+		{Role: "user", Text: "Check cluster status"},
+		{Role: "assistant", Streaming: true, StartedAt: m.streamStart},
+	}
+	m.refreshViewportContent()
+
+	vp := stripOSCAndCSI(m.viewport.View())
+	if strings.Contains(vp, "Thinking") || strings.Contains(vp, "Working") {
+		t.Fatalf("active stream with zero chunks must not render synthetic Thinking/Working placeholder in transcript:\n%s", vp)
+	}
+	if !strings.Contains(vp, "Check cluster status") {
+		t.Fatalf("user prompt band must still render cleanly in transcript:\n%s", vp)
+	}
+}
+
+func TestOculusStatusRuleExactWidthsAndZeroJump(t *testing.T) {
+	for _, themeName := range []string{"dark", "light"} {
+		th := ThemeByName(themeName)
+		for _, w := range []int{52, 80, 120} {
+			for frame := 0; frame < 6; frame++ {
+				line := th.OculusStatusRule(w, frame, "Thinking", "1.4s", th.Accent, true)
+				if strings.Contains(line, "\n") {
+					t.Fatalf("theme=%s w=%d frame=%d: expected single-line notch, got newline:\n%s", themeName, w, frame, line)
+				}
+				if gotW := lipgloss.Width(line); gotW != w {
+					t.Fatalf("theme=%s w=%d frame=%d: lipgloss.Width=%d, want %d (plain=%q)", themeName, w, frame, gotW, w, stripOSCAndCSI(line))
+				}
+				plain := stripOSCAndCSI(line)
+				arc := OculusArcSpinner(frame)
+				if !strings.Contains(plain, arc) || !strings.Contains(plain, "Thinking") || !strings.Contains(plain, "1.4s") {
+					t.Fatalf("theme=%s w=%d frame=%d: missing arc/phase/elapsed in %q", themeName, w, frame, plain)
+				}
+				if w >= 64 && !strings.Contains(plain, "Esc") {
+					t.Fatalf("theme=%s w=%d: expected Esc hint at wide width, got %q", themeName, w, plain)
+				}
+				if w < 64 && strings.Contains(plain, "Esc") {
+					t.Fatalf("theme=%s w=%d: expected Esc hint omitted on narrow width < 64, got %q", themeName, w, plain)
+				}
+			}
+		}
+	}
+
+	// Verify idle composer dock height == active composer dock height (0-row vertical jump).
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = updated.(Model)
+	idleDock := m.renderStreamBottomDock(100)
+	idleH := lipgloss.Height(idleDock)
+
+	m.streaming = true
+	m.streamStart = time.Now().Add(-800 * time.Millisecond)
+	m.items = []ChatItem{
+		{Role: "user", Text: "Hello"},
+		{Role: "assistant", Streaming: true, StartedAt: m.streamStart},
+	}
+	activeDock := m.renderStreamBottomDock(100)
+	activeH := lipgloss.Height(activeDock)
+	if idleH != activeH {
+		t.Fatalf("expected 0-row height jump between idle (%d) and active (%d) composer dock", idleH, activeH)
+	}
+	plainActive := stripOSCAndCSI(activeDock)
+	if !strings.Contains(plainActive, "Esc") || !strings.Contains(plainActive, OculusArcSpinner(m.animFrame)) {
+		t.Fatalf("expected embedded Oculus notch in active composer dock, got:\n%s", plainActive)
+	}
+}
+
+func TestFooterContextMicroMeterBandsAndNarrowOmission(t *testing.T) {
+	th := DefaultTheme()
+
+	low := th.RenderContextMeter(20)
+	warn := th.RenderContextMeter(75)
+	crit := th.RenderContextMeter(92)
+	for name, rendered := range map[string]string{"low": low, "warn": warn, "crit": crit} {
+		plain := stripOSCAndCSI(rendered)
+		if lipgloss.Width(plain) != 6 {
+			t.Fatalf("%s meter width = %d, want 6 (%q)", name, lipgloss.Width(plain), plain)
+		}
+		if !strings.Contains(plain, "▪") {
+			t.Fatalf("%s meter missing filled micro-dot ▪: %q", name, plain)
+		}
+	}
+	if low == warn || warn == crit {
+		t.Fatalf("expected distinct color bands across low/warn/crit context percentages")
+	}
+
+	// Verify footer shows 6-cell ▪/▫ meter at width >= 76 and omits it cleanly at width < 76.
+	m := NewModel(nil, "")
+	m.status = &StatusPayload{ForegroundModel: "gemini/gemini-4-neon"}
+	m.items = []ChatItem{{Role: "assistant", InputTokens: 25600}} // 20% of 128k
+
+	wideFooter := stripOSCAndCSI(m.renderPiFooter(110))
+	if !strings.Contains(wideFooter, "ctx ") || !strings.Contains(wideFooter, "▪") || !strings.Contains(wideFooter, "20%") {
+		t.Fatalf("expected wide footer to render 6-cell context meter and 20%%, got:\n%s", wideFooter)
+	}
+
+	narrowFooter := stripOSCAndCSI(m.renderPiFooter(68))
+	if strings.Contains(narrowFooter, "▪") || strings.Contains(narrowFooter, "▫") {
+		t.Fatalf("expected narrow footer (<76 cols) to omit 6-cell context meter, got:\n%s", narrowFooter)
+	}
+}

@@ -453,7 +453,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		if m.streaming || m.localCmdRunning || m.peek.Streaming {
-			m.animFrame = (m.animFrame + 1) % len(geometricSpinnerFrames)
+			m.animFrame = (m.animFrame + 1) % 100000
 			if m.streaming || m.localCmdRunning {
 				m.refreshViewportContent()
 			}
@@ -2678,6 +2678,29 @@ func (m *Model) resizeLayout() {
 	m.viewport.Height = maxInt(3, bodyH-dockLines)
 }
 
+func (m Model) activeStreamPhase() string {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		it := m.items[i]
+		if it.Role != "assistant" {
+			continue
+		}
+		if strings.TrimSpace(it.Text) != "" {
+			return "Writing"
+		}
+		if len(it.ToolTraces) > 0 {
+			return "Running tools"
+		}
+		if strings.TrimSpace(it.Thinking) != "" || len(it.RecalledClaims) > 0 {
+			return "Thinking"
+		}
+		if it.Model == "" && !m.streamStart.IsZero() && time.Since(m.streamStart) < 700*time.Millisecond {
+			return "Recalling"
+		}
+		return "Thinking"
+	}
+	return "Thinking"
+}
+
 func (m Model) renderStreamBottomDock(width int) string {
 	rendered, _ := m.streamBottomDockLayout(width)
 	return rendered
@@ -2800,9 +2823,21 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 	}
 	ruleW := maxInt(20, width-1)
 	if m.localCmdRunning {
-		appendBlock(m.theme.ShimmerRule(ruleW, m.animFrame, m.theme.Command))
+		elapsed := ""
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Role == "local_cmd" && !m.items[i].StartedAt.IsZero() {
+				elapsed = FormatCompactElapsed(time.Since(m.items[i].StartedAt))
+				break
+			}
+		}
+		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, "Running command", elapsed, m.theme.Command, true))
 	} else if m.streaming {
-		appendBlock(m.theme.ShimmerRule(ruleW, m.animFrame, m.theme.Accent))
+		phase := m.activeStreamPhase()
+		elapsed := ""
+		if !m.streamStart.IsZero() {
+			elapsed = FormatCompactElapsed(time.Since(m.streamStart))
+		}
+		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, phase, elapsed, m.theme.Accent, true))
 	} else {
 		switch m.composerMode {
 		case modeQuestion:
@@ -2928,7 +2963,7 @@ func (m Model) View() string {
 		return RenderPalette(m.theme, &m.palette, w, h)
 	}
 	if m.peek.Open {
-		return RenderPeekOverlay(m.theme, &m.peek, GeometricSpinner(m.animFrame), m.project, w, h)
+		return RenderPeekOverlay(m.theme, &m.peek, OculusArcSpinner(m.animFrame), m.project, w, h, m.animFrame)
 	}
 	if m.shortcutsOpen {
 		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
@@ -3198,7 +3233,11 @@ func (m Model) renderPiFooter(width int) string {
 			rParts = append(rParts, m.theme.MetaText.Render(speedStr))
 		}
 		if showCtx {
-			rParts = append(rParts, m.theme.MetaText.Render("ctx ")+m.theme.RenderSegmentedGauge(ctxPct, gaugeCells)+m.theme.MetaText.Render(fmt.Sprintf(" %.0f%%", ctxPct)))
+			if width >= 76 {
+				rParts = append(rParts, m.theme.MetaText.Render("ctx ")+m.theme.RenderContextMeter(ctxPct)+m.theme.MetaText.Render(fmt.Sprintf(" %.0f%%", ctxPct)))
+			} else {
+				rParts = append(rParts, m.theme.MetaText.Render(fmt.Sprintf("ctx %.0f%%", ctxPct)))
+			}
 		}
 		return mPart, strings.Join(rParts, "  ")
 	}
@@ -3678,6 +3717,7 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.peek.Cancel = cancel
 	m.peek.Streaming = true
+	m.peek.StartedAt = time.Now()
 	sid := ""
 	connected := false
 	if m.bridge != nil {

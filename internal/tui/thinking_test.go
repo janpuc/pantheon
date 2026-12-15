@@ -48,10 +48,15 @@ func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
 	}
 	m.refreshViewportContent()
 
-	// 1. In thinking phase with no text/tools yet, "Thinking" must appear EXACTLY ONCE (never 2x).
+	// 1. Before any thinking/tool/reply chunks arrive, NO synthetic "Thinking" placeholder appears in the viewport
+	// (live status renders cleanly in the embedded Oculus hairline notch above the composer instead).
 	vpBefore := stripOSCAndCSI(m.viewport.View())
-	if got := strings.Count(vpBefore, "Thinking"); got != 1 {
-		t.Fatalf("expected 'Thinking' exactly once in viewport, got %d:\n%s", got, vpBefore)
+	if got := strings.Count(vpBefore, "Thinking"); got != 0 {
+		t.Fatalf("expected zero synthetic 'Thinking' placeholder lines in viewport before chunks arrive, got %d:\n%s", got, vpBefore)
+	}
+	dockBefore := stripOSCAndCSI(m.renderStreamBottomDock(120))
+	if !strings.Contains(dockBefore, "Thinking") {
+		t.Fatalf("expected embedded Oculus hairline notch to show Thinking phase, got:\n%s", dockBefore)
 	}
 	if !strings.Contains(vpBefore, "▸ Thought  2.1s  8 lines") {
 		t.Fatalf("expected long (>6 line) completed thought on item #0 to start collapsed with duration + line count, got:\n%s", vpBefore)

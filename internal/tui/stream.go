@@ -245,7 +245,9 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 			}
 
 			// Inline muted italic Thinking stream / quiet collapsible Thought block.
-			inThinkingPhase := it.Streaming && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
+			// When a turn is active with zero thinking/tools/text arrived yet, render NOTHING synthetic in the transcript
+			// (the live status lives cleanly in the embedded Oculus hairline notch above the composer).
+			inThinkingPhase := it.Streaming && strings.TrimSpace(it.Thinking) != "" && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
 			contentW := maxInt(20, docW-4)
 			if inThinkingPhase {
 				thinkExpanded := defaultExpanded
@@ -297,7 +299,10 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 			}
 
 			if len(parts) == 0 {
-				appendPart("  ", false, "")
+				if idx > 0 {
+					lineCursor -= sepLines
+				}
+				continue
 			}
 			blk := strings.Join(parts, "\n")
 			blocks = append(blocks, blk)
@@ -624,12 +629,12 @@ func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expand
 
 func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool) string {
 	trimmed := strings.TrimSpace(thinking)
+	if trimmed == "" {
+		return ""
+	}
 	wrapW := maxInt(18, width-2) // reserve 2 cols for "┆ " hair-rail
 	rail := "  " + theme.Divider.Render("┆") + " "
 	if live {
-		if trimmed == "" {
-			return "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed)
-		}
 		wrapped := wrapPlainLines(trimmed, wrapW)
 		visible := wrapped
 		headerSuffix := ""

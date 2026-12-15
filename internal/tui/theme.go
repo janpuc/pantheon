@@ -633,26 +633,153 @@ func (t Theme) RuleColored(width int, col lipgloss.Color) string {
 	return lipgloss.NewStyle().Foreground(col).Render(strings.Repeat("─", width))
 }
 
-// ShimmerRule draws a kinetic hairline divider with a smooth 10-column glowing pulse gliding across width.
-func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) string {
-	if width < 4 {
-		width = 4
+// RenderContextMeter draws a 6-cell hairline context micro-meter (▪▪▫▫▫▫) colored by fullness:
+// muted Oculus cyan (<70%), amber (70-87%), crimson (>=88%).
+func (t Theme) RenderContextMeter(pct float64) string {
+	const cells = 6
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	filled := int((pct/100.0)*float64(cells) + 0.5)
+	if filled > cells {
+		filled = cells
+	}
+	var fillCol lipgloss.Color
+	switch {
+	case pct >= 88:
+		fillCol = t.Danger
+	case pct >= 70:
+		fillCol = t.Warning
+	default:
+		if t.Light {
+			fillCol = lipgloss.Color("#0284c7")
+		} else {
+			fillCol = lipgloss.Color("#38bdf8")
+		}
+	}
+	fillStyle := lipgloss.NewStyle().Foreground(fillCol)
+	if pct >= 70 {
+		fillStyle = fillStyle.Bold(true)
+	}
+	emptyStyle := t.Divider
+	var b strings.Builder
+	if filled > 0 {
+		b.WriteString(fillStyle.Render(strings.Repeat("▪", filled)))
+	}
+	if filled < cells {
+		b.WriteString(emptyStyle.Render(strings.Repeat("▫", cells-filled)))
+	}
+	return b.String()
+}
+
+var oculusArcFrames = []string{"◜", "◠", "◝", "◞", "◡", "◟"}
+
+// OculusArcSpinner returns the 6-frame single-cell rotating Oculus arc glyph for frame.
+func OculusArcSpinner(frame int) string {
+	if frame < 0 {
+		frame = 0
+	}
+	return oculusArcFrames[frame%len(oculusArcFrames)]
+}
+
+// FormatCompactElapsed formats an active work duration compactly for the embedded hairline notch.
+func FormatCompactElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := d.Seconds()
+	if secs < 10 {
+		return fmt.Sprintf("%.1fs", secs)
+	}
+	totalSecs := int(secs)
+	if totalSecs < 60 {
+		return fmt.Sprintf("%ds", totalSecs)
+	}
+	return fmt.Sprintf("%dm %02ds", totalSecs/60, totalSecs%60)
+}
+
+// RenderSpecularSweep renders label with a smooth 3-character bright specular peak gliding across
+// the word at 10Hz using pure foreground colors (zero background fills).
+func (t Theme) RenderSpecularSweep(label string, frame int, accentCol lipgloss.Color) string {
+	runes := []rune(label)
+	if len(runes) == 0 {
+		return ""
+	}
+	// Smooth sweep across word + 5-frame calm breathing pause between sweeps.
+	cycle := len(runes) + 6
+	pos := (frame % cycle) - 1
+
+	baseCol := t.Muted
+	peakCol := lipgloss.Color("#f2f4f8")
+	shoulderCol := lipgloss.Color("#7dd3fc")
+	if t.Light {
+		peakCol = lipgloss.Color("#0f172a")
+		shoulderCol = lipgloss.Color("#0284c7")
+	}
+	switch accentCol {
+	case t.Command, t.Danger:
+		if t.Light {
+			shoulderCol = lipgloss.Color("#dc2626")
+		} else {
+			shoulderCol = lipgloss.Color("#fca5a5")
+		}
+	case t.Warning:
+		if t.Light {
+			shoulderCol = lipgloss.Color("#d97706")
+		} else {
+			shoulderCol = lipgloss.Color("#fcd34d")
+		}
+	}
+
+	baseStyle := lipgloss.NewStyle().Foreground(baseCol)
+	shoulderStyle := lipgloss.NewStyle().Foreground(shoulderCol)
+	peakStyle := lipgloss.NewStyle().Foreground(peakCol).Bold(true)
+
+	var b strings.Builder
+	for i, r := range runes {
+		dist := i - pos
+		if dist < 0 {
+			dist = -dist
+		}
+		ch := string(r)
+		switch {
+		case dist == 0:
+			b.WriteString(peakStyle.Render(ch))
+		case dist == 1:
+			b.WriteString(shoulderStyle.Render(ch))
+		default:
+			b.WriteString(baseStyle.Render(ch))
+		}
+	}
+	return b.String()
+}
+
+// renderShimmerSpan renders an exact spanW-column hairline with a gliding 10-column gradient light beam.
+func (t Theme) renderShimmerSpan(spanW int, frame int, pulseColor lipgloss.Color) string {
+	if spanW <= 0 {
+		return ""
+	}
+	if spanW < 4 {
+		return t.Divider.Render(strings.Repeat("─", spanW))
 	}
 	const pulseW = 10
-	cycle := width + pulseW
+	cycle := spanW + pulseW
 	if cycle < 1 {
 		cycle = 1
 	}
 	pos := ((frame * 2) % cycle) - pulseW
 	pStart := maxInt(0, pos)
-	pEnd := minInt(width, pos+pulseW)
+	pEnd := minInt(spanW, pos+pulseW)
 	if pEnd <= pStart {
-		return t.Rule(width)
+		return t.Divider.Render(strings.Repeat("─", spanW))
 	}
 
 	leftLen := pStart
 	pulseLen := pEnd - pStart
-	rightLen := width - pEnd
+	rightLen := spanW - pEnd
 
 	shoulderCol := t.Muted
 	if pulseColor == t.Command {
@@ -694,4 +821,98 @@ func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) stri
 		b.WriteString(t.Divider.Render(strings.Repeat("─", rightLen)))
 	}
 	return b.String()
+}
+
+// OculusStatusRule renders a single-line zero-height-jump embedded status notch inside the composer
+// top hairline: "── ◜ Thinking ──────[beam]────── 1.2s  Esc ──" at exact display width.
+// Uses pure foreground colors with zero background fills to preserve terminal transparency.
+func (t Theme) OculusStatusRule(width, frame int, phase string, elapsed string, accentCol lipgloss.Color, showEsc bool) string {
+	if width <= 0 {
+		return ""
+	}
+	if width < 14 {
+		return t.Divider.Render(strings.Repeat("─", width))
+	}
+
+	luminousCol := accentCol
+	if accentCol == t.Accent || accentCol == "" {
+		if t.Light {
+			luminousCol = lipgloss.Color("#0284c7")
+		} else {
+			luminousCol = lipgloss.Color("#38bdf8")
+		}
+	}
+	phase = strings.TrimSpace(phase)
+	if phase == "" {
+		phase = "Thinking"
+	}
+	elapsed = strings.TrimSpace(elapsed)
+
+	includeEsc := showEsc && width >= 64
+	includeElapsed := elapsed != ""
+
+	buildRight := func(withElapsed, withEsc bool) (string, int) {
+		var parts []string
+		if withElapsed {
+			parts = append(parts, t.MetaText.Render(elapsed))
+		}
+		if withEsc {
+			escCol := lipgloss.Color("#e2e8f0")
+			if t.Light {
+				escCol = lipgloss.Color("#111319")
+			}
+			parts = append(parts, lipgloss.NewStyle().Foreground(escCol).Bold(true).Render("Esc"))
+		}
+		if len(parts) == 0 {
+			s := t.Divider.Render("──")
+			return s, 2
+		}
+		joined := " " + strings.Join(parts, "  ") + " " + t.Divider.Render("──")
+		return joined, lipgloss.Width(joined)
+	}
+
+	rightStr, rightW := buildRight(includeElapsed, includeEsc)
+
+	// Lead "── " (3) + arc (1) + " " (1) + phase + " " (1) = 6 + len(phase)
+	const minMid = 2
+	maxPhaseW := width - 6 - rightW - minMid
+	if maxPhaseW < 4 && includeEsc {
+		includeEsc = false
+		rightStr, rightW = buildRight(includeElapsed, false)
+		maxPhaseW = width - 6 - rightW - minMid
+	}
+	if maxPhaseW < 4 && includeElapsed {
+		includeElapsed = false
+		rightStr, rightW = buildRight(false, false)
+		maxPhaseW = width - 6 - rightW - minMid
+	}
+	if maxPhaseW < 1 {
+		return t.renderShimmerSpan(width, frame, luminousCol)
+	}
+	if lipgloss.Width(phase) > maxPhaseW {
+		r := []rune(phase)
+		if len(r) > maxPhaseW {
+			phase = string(r[:maxPhaseW])
+		}
+	}
+
+	arcStr := lipgloss.NewStyle().Foreground(luminousCol).Bold(true).Render(OculusArcSpinner(frame))
+	phaseStr := t.RenderSpecularSweep(phase, frame, accentCol)
+	leftStr := t.Divider.Render("──") + " " + arcStr + " " + phaseStr + " "
+	leftW := lipgloss.Width(leftStr)
+
+	midW := width - leftW - rightW
+	if midW < 0 {
+		midW = 0
+	}
+	midStr := t.renderShimmerSpan(midW, frame, luminousCol)
+	return leftStr + midStr + rightStr
+}
+
+// ShimmerRule draws a kinetic hairline divider with a smooth 10-column glowing pulse gliding across width.
+func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) string {
+	if width < 4 {
+		width = 4
+	}
+	return t.renderShimmerSpan(width, frame, pulseColor)
 }

@@ -2,8 +2,8 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -24,6 +24,7 @@ type PeekState struct {
 	Input     string
 	Scroll    int
 	Streaming bool
+	StartedAt time.Time
 	Cancel    context.CancelFunc
 }
 
@@ -58,10 +59,16 @@ func (p *PeekState) Reset() {
 	p.Input = ""
 	p.Scroll = 0
 	p.Streaming = false
+	p.StartedAt = time.Time{}
 }
 
 // RenderPeekOverlay renders the calm, framed Ephemeral Side-Peek '?' overlay over Stream.
-func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, width, height int) string {
+func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, width, height int, frameOpt ...int) string {
+	frame := 0
+	if len(frameOpt) > 0 {
+		frame = frameOpt[0]
+	}
+	_ = spinnerView
 	boxW := minInt(maxInt(32, width-2), minInt(maxInt(54, width-8), 96))
 	innerW := maxInt(24, boxW-4)
 	maxBodyH := maxInt(6, height-12)
@@ -87,15 +94,17 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 			qLine := theme.UserLabel.Render("?") + " " + lipgloss.NewStyle().Foreground(theme.Text).Render(t.Question)
 			var aBody string
 			if t.Streaming {
-				if strings.TrimSpace(t.Answer) == "" {
-					aBody = theme.MetaText.Render(spinnerView + " thinking")
-				} else {
+				if strings.TrimSpace(t.Answer) != "" {
 					aBody = t.Answer + theme.BadgeInfo.Render(ghostCaretGlyph)
 				}
 			} else {
 				aBody = RenderMarkdown(t.Answer, maxInt(24, minInt(innerW-2, 88)))
 			}
-			bodyBlocks = append(bodyBlocks, qLine+"\n"+aBody)
+			if aBody != "" {
+				bodyBlocks = append(bodyBlocks, qLine+"\n"+aBody)
+			} else {
+				bodyBlocks = append(bodyBlocks, qLine)
+			}
 		}
 	}
 
@@ -135,14 +144,23 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 	if st.HasCompletedTurn() {
 		actions = "Enter follow-up   p promote to stream   s save to brain   Esc dismiss"
 	} else if st.Streaming {
-		actions = fmt.Sprintf("%s streaming   Esc cancel", spinnerView)
+		actions = "Esc cancel"
+	}
+
+	inputRule := theme.Rule(innerW)
+	if st.Streaming {
+		elapsed := ""
+		if !st.StartedAt.IsZero() {
+			elapsed = FormatCompactElapsed(time.Since(st.StartedAt))
+		}
+		inputRule = theme.OculusStatusRule(innerW, frame, "Quick answer", elapsed, theme.Warning, true)
 	}
 
 	content := strings.Join([]string{
 		header,
 		theme.Rule(innerW),
 		bodyRendered,
-		theme.Rule(innerW),
+		inputRule,
 		inputLine,
 		theme.MetaText.Render(actions),
 	}, "\n")
