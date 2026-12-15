@@ -42,6 +42,7 @@ type ChatItem struct {
 	TokensPerSec float64
 	ToolTraces   []engine.ToolTrace
 	ToolStarts   []time.Time
+	LocalWrites  []LocalWriteSummary
 	Attachments  []brain.Artifact
 	Compare      *CompareResult
 	Streaming    bool
@@ -297,9 +298,10 @@ func RenderStreamDocumentWithLiveTools(theme Theme, items []ChatItem, width int,
 				appendPart(tb, false, zoneKind)
 			}
 
-			if len(it.ToolTraces) > 0 {
+			visibleTraces := filterVisibleToolTraces(it.ToolTraces)
+			if len(visibleTraces) > 0 {
 				if it.Streaming {
-					tb, rowOffsets := renderLiveToolStepTree(theme, it.ToolTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, idx, expandedLiveTools, hoveredTarget)
+					tb, rowOffsets := renderLiveToolStepTree(theme, visibleTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, idx, expandedLiveTools, hoveredTarget)
 					blankBefore := len(parts) > 0 && !it.Streaming && strings.TrimSpace(it.Thinking) != ""
 					if blankBefore {
 						parts = append(parts, "")
@@ -318,9 +320,18 @@ func RenderStreamDocumentWithLiveTools(theme Theme, items []ChatItem, width int,
 					subLine += strings.Count(tb, "\n") + 1
 				} else {
 					toolsHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-					tb := renderToolTracesWithHover(theme, it.ToolTraces, contentW, itemExpanded, toolsHovered, kb)
+					tb := renderToolTracesWithHover(theme, visibleTraces, contentW, itemExpanded, toolsHovered, kb)
 					appendPart(tb, len(parts) > 0 && strings.TrimSpace(it.Thinking) != "", "tools")
 				}
+			}
+			if len(it.LocalWrites) > 0 {
+				writesHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
+				wb := renderLocalWritesSummary(theme, it.LocalWrites, contentW, itemExpanded, writesHovered)
+				zoneKind := ""
+				if len(visibleTraces) == 0 {
+					zoneKind = "tools"
+				}
+				appendPart(wb, false, zoneKind)
 			}
 
 			if strings.TrimSpace(it.Text) != "" {
@@ -469,6 +480,16 @@ func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
 	name := strings.ToLower(strippedName)
 	code := extractTraceSnippet(tr)
 	switch {
+	case strings.Contains(code, "local.batchWrite"):
+		if done {
+			return "Wrote local files"
+		}
+		return "Writing local files"
+	case strings.Contains(code, "local.batchRead"):
+		if done {
+			return "Read local files"
+		}
+		return "Reading local files"
 	case strings.Contains(code, "local.readFile"):
 		verb := "Reading local"
 		if done {
@@ -1081,6 +1102,83 @@ func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) s
 		body = RenderMarkdown(body, maxInt(20, width-4))
 	}
 	return theme.ToolBar.Width(width).Render(theme.AsstLabel.Render(meta) + "\n" + body)
+}
+
+func isInternalHousekeepingTool(name string) bool {
+	s := strings.ToLower(strings.TrimSpace(cleanToolDisplayName(name)))
+	for _, pfx := range []string{"run ", "call "} {
+		s = strings.TrimPrefix(s, pfx)
+	}
+	s = strings.TrimSpace(s)
+	switch s {
+	case "update_steps", "update steps", "task_boundary", "task boundary", "notify_user", "notify user":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterVisibleToolTraces(traces []engine.ToolTrace) []engine.ToolTrace {
+	if len(traces) == 0 {
+		return nil
+	}
+	out := make([]engine.ToolTrace, 0, len(traces))
+	for _, tr := range traces {
+		if isInternalHousekeepingTool(tr.Name) {
+			continue
+		}
+		out = append(out, tr)
+	}
+	return out
+}
+
+func renderLocalWritesSummary(theme Theme, writes []LocalWriteSummary, width int, expanded bool, hovered bool) string {
+	if len(writes) == 0 {
+		return ""
+	}
+	// Aggregate repeated writes to the same path while preserving first-seen order.
+	type agg struct {
+		path    string
+		added   int
+		removed int
+	}
+	var ordered []agg
+	idxByPath := make(map[string]int, len(writes))
+	totalAdded := 0
+	totalRemoved := 0
+	for _, w := range writes {
+		totalAdded += w.Added
+		totalRemoved += w.Removed
+		if i, ok := idxByPath[w.Path]; ok {
+			ordered[i].added += w.Added
+			ordered[i].removed += w.Removed
+			continue
+		}
+		idxByPath[w.Path] = len(ordered)
+		ordered = append(ordered, agg{path: w.Path, added: w.Added, removed: w.Removed})
+	}
+	var summary string
+	if len(ordered) == 1 {
+		summary = fmt.Sprintf("Wrote %s (+%d -%d)", ordered[0].path, totalAdded, totalRemoved)
+	} else {
+		summary = fmt.Sprintf("Wrote %d files (+%d -%d)", len(ordered), totalAdded, totalRemoved)
+	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+	header := "  " + theme.BadgeOK.Render("✓") + " " + theme.MetaText.Render(truncateStr(summary, maxInt(20, width-8)))
+	if hovered {
+		header = "  " + hoverStyle.Render("✓ "+truncateStr(summary, maxInt(20, width-8)))
+	}
+	if !expanded || len(ordered) <= 1 {
+		return header
+	}
+	var lines []string
+	lines = append(lines, header)
+	rail := theme.BadgeOK.Render("▎")
+	for _, a := range ordered {
+		entry := fmt.Sprintf("%s (+%d -%d)", a.path, a.added, a.removed)
+		lines = append(lines, "  "+rail+" "+theme.MetaText.Render(truncateStr(entry, maxInt(20, width-10))))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func stripMCPToolLabelPrefix(name string) string {

@@ -833,7 +833,7 @@ func (t Theme) renderShimmerSpan(spanW int, frame int, pulseColor lipgloss.Color
 	if cycle < 1 {
 		cycle = 1
 	}
-	pos := ((frame * 2) % cycle) - pulseW
+	pos := (frame % cycle) - pulseW
 	pStart := maxInt(0, pos)
 	pEnd := minInt(spanW, pos+pulseW)
 	if pEnd <= pStart {

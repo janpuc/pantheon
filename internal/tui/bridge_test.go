@@ -93,8 +93,8 @@ func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 	}
 	select {
 	case ev := <-br.Events:
-		if !strings.Contains(ev.WriteNotice, "updated hello.txt") || !strings.Contains(ev.WriteNotice, "/revert") {
-			t.Fatalf("unexpected write notice: %q", ev.WriteNotice)
+		if !strings.Contains(ev.WriteNotice, "Updated hello.txt") || len(ev.WrittenFiles) != 1 || ev.WrittenFiles[0].Path != "hello.txt" {
+			t.Fatalf("unexpected write notice event: %+v", ev)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected WriteNotice event after auto writeFile")

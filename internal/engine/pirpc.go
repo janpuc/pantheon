@@ -123,6 +123,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	}
 
 	cmd := exec.CommandContext(ctx, p.Binary, args...)
+	configureSubprocessGroup(cmd)
 	if agentDir != "" {
 		cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
 	}
@@ -144,7 +145,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Process.Kill()
+		killSubprocessGroup(cmd)
 		_ = cmd.Wait()
 	}()
 

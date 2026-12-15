@@ -172,7 +172,7 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	// Timeouts (retryable).
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) ||
-		containsAny(lower, "context deadline exceeded", "client.timeout", "i/o timeout", "timed out", "tls handshake timeout") {
+		containsAny(lower, "context deadline exceeded", "client.timeout", "i/o timeout", "idle timeout", "timed out", "tls handshake timeout") {
 		return &EngineError{
 			Code:       ErrCodeTimeout,
 			Summary:    "Model timed out before responding",

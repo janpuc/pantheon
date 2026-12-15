@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const defaultSubStreamIdleTimeout = 180 * time.Second
 
 // SubCLIStatus describes one official subscription CLI inside pantheon-sub-runner.
 type SubCLIStatus struct {
@@ -53,7 +57,7 @@ type RemoteSubRequest struct {
 
 // RemoteSubStreamEvent is one NDJSON line returned by pantheon-sub-runner when Stream is true.
 type RemoteSubStreamEvent struct {
-	Type   string       `json:"type"` // event | result | error
+	Type   string       `json:"type"` // event | result | error | ping
 	Event  *StreamEvent `json:"event,omitempty"`
 	Result *TurnResult  `json:"result,omitempty"`
 	Error  string       `json:"error,omitempty"`
@@ -62,24 +66,36 @@ type RemoteSubStreamEvent struct {
 // RemoteSubAdapter proxies acp or pi-rpc turns to the isolated pantheon-sub-runner pod,
 // keeping pantheond distroless while preserving 100% pantheon-codemode MCP parity.
 type RemoteSubAdapter struct {
-	AdapterName   string // "acp" or "pi-rpc"
-	BaseURL       string
-	Token         string
-	Command       string
-	Args          []string
-	HTTPClient    *http.Client
-	RetryBackoffs []time.Duration // optional override for tests (defaults to 1s, 2.5s, 5s -> 4 total attempts)
+	AdapterName     string // "acp" or "pi-rpc"
+	BaseURL         string
+	Token           string
+	Command         string
+	Args            []string
+	HTTPClient      *http.Client
+	IdleReadTimeout time.Duration // idle read deadline between NDJSON lines/pings (default 180s)
+	RetryBackoffs   []time.Duration // optional override for tests (defaults to 1s, 2.5s, 5s -> 4 total attempts)
 }
 
 // NewRemoteSubAdapter creates an EngineAdapter backed by pantheon-sub-runner.
+// Uses Timeout: 0 with Transport dial/header timeouts and an idle stream read deadline so
+// active multi-minute coding turns are never guillotined at a fixed wall-clock cap.
 func NewRemoteSubAdapter(adapterName, baseURL, token, command string, args ...string) *RemoteSubAdapter {
+	tr := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 45 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	}
 	return &RemoteSubAdapter{
-		AdapterName: adapterName,
-		BaseURL:     strings.TrimRight(baseURL, "/"),
-		Token:       token,
-		Command:     command,
-		Args:        args,
-		HTTPClient:  &http.Client{Timeout: 300 * time.Second},
+		AdapterName:     adapterName,
+		BaseURL:         strings.TrimRight(baseURL, "/"),
+		Token:           token,
+		Command:         command,
+		Args:            args,
+		HTTPClient:      &http.Client{Timeout: 0, Transport: tr},
+		IdleReadTimeout: defaultSubStreamIdleTimeout,
 	}
 }
 
@@ -188,10 +204,22 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/x-ndjson") {
+		idleTimeout := r.IdleReadTimeout
+		if idleTimeout <= 0 {
+			idleTimeout = defaultSubStreamIdleTimeout
+		}
+		var idleTimedOut atomic.Bool
+		idleTimer := time.AfterFunc(idleTimeout, func() {
+			idleTimedOut.Store(true)
+			_ = resp.Body.Close()
+		})
+		defer idleTimer.Stop()
+
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		var finalRes *TurnResult
 		for scanner.Scan() {
+			idleTimer.Reset(idleTimeout)
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
 				continue
@@ -201,6 +229,8 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 				continue
 			}
 			switch ev.Type {
+			case "ping":
+				// Lightweight keepalive from pantheon-sub-runner: keeps idleTimer fresh during long steps.
 			case "event":
 				if ev.Event != nil && onEvent != nil {
 					onEvent(*ev.Event)
@@ -210,6 +240,9 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 			case "error":
 				return nil, 0, 0, fmt.Errorf("subscription runner: %s", ev.Error)
 			}
+		}
+		if idleTimedOut.Load() {
+			return nil, 0, 0, fmt.Errorf("subscription runner stream idle timeout after %s", idleTimeout)
 		}
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
 			return nil, 0, 0, fmt.Errorf("read subscription stream: %w", err)

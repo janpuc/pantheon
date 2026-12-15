@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +30,44 @@ const (
 	DefaultTimeoutMs = 30000
 	// IsolateMemoryLimitBytes caps QuickJS isolate heap memory at 64 MiB.
 	IsolateMemoryLimitBytes = 64 * 1024 * 1024
+	// DefaultIsolatePoolSize is the number of pre-warmed fresh QuickJS-WASM isolates kept ready for <1ms acquisition.
+	DefaultIsolatePoolSize = 3
 )
+
+type swappableWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *swappableWriter) Set(w io.Writer) {
+	s.mu.Lock()
+	s.w = w
+	s.mu.Unlock()
+}
+
+func (s *swappableWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	w := s.w
+	s.mu.Unlock()
+	if w == nil {
+		return len(p), nil
+	}
+	return w.Write(p)
+}
+
+type pooledIsolate struct {
+	rt     *qjs.Runtime
+	stdout *swappableWriter
+	stderr *swappableWriter
+}
+
+func resolveQJSCacheDir() string {
+	dir := filepath.Join(os.TempDir(), "pantheon-qjs-cache")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
+}
 
 // LLMCaller executes RLM sub-calls (llm.query and llm.map) routed by capability role.
 type LLMCaller interface {
@@ -64,16 +103,186 @@ type Engine struct {
 	LLM   LLMCaller
 	Runs  RunStarter
 	Web   *WebClient
+
+	poolMu       sync.Mutex
+	poolInited   bool
+	poolClosed   bool
+	poolSize     int
+	poolCacheDir string
+	poolCh       chan *pooledIsolate
+	poolInFlight int
+	poolCtx      context.Context
+	poolCancel   context.CancelFunc
+	poolWG       sync.WaitGroup
 }
 
 // NewEngine creates a Code Mode execution engine.
 func NewEngine(b *brain.Engine, mcpClient MCPClient, llm LLMCaller) *Engine {
 	return &Engine{
-		Brain: b,
-		MCP:   mcpClient,
-		LLM:   llm,
-		Web:   NewWebClient(""),
+		Brain:    b,
+		MCP:      mcpClient,
+		LLM:      llm,
+		Web:      NewWebClient(""),
+		poolSize: DefaultIsolatePoolSize,
 	}
+}
+
+func (e *Engine) ensurePoolInitLocked() {
+	if e.poolInited {
+		return
+	}
+	if e.poolSize <= 0 {
+		e.poolSize = DefaultIsolatePoolSize
+	}
+	e.poolCacheDir = resolveQJSCacheDir()
+	e.poolCh = make(chan *pooledIsolate, e.poolSize)
+	e.poolCtx, e.poolCancel = context.WithCancel(context.Background())
+	e.poolInited = true
+}
+
+// WarmPool starts background pre-warming of fresh QuickJS-WASM isolates so ExecuteCode acquires in <1ms.
+func (e *Engine) WarmPool() {
+	if e == nil {
+		return
+	}
+	e.poolMu.Lock()
+	if e.poolClosed {
+		e.poolMu.Unlock()
+		return
+	}
+	e.ensurePoolInitLocked()
+	e.scheduleRefillLocked()
+	e.poolMu.Unlock()
+}
+
+// Close stops background isolate refills and closes all idle pre-warmed isolates cleanly.
+func (e *Engine) Close() {
+	if e == nil {
+		return
+	}
+	e.poolMu.Lock()
+	if e.poolClosed {
+		e.poolMu.Unlock()
+		return
+	}
+	e.poolClosed = true
+	cancel := e.poolCancel
+	ch := e.poolCh
+	e.poolMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	e.poolWG.Wait()
+	if ch != nil {
+		for {
+			select {
+			case iso := <-ch:
+				if iso != nil && iso.rt != nil {
+					iso.rt.Close()
+				}
+			default:
+				return
+			}
+		}
+	}
+}
+
+// PoolReadyCount returns the number of currently pre-warmed isolates waiting in the pool.
+func (e *Engine) PoolReadyCount() int {
+	if e == nil {
+		return 0
+	}
+	e.poolMu.Lock()
+	ch := e.poolCh
+	e.poolMu.Unlock()
+	if ch == nil {
+		return 0
+	}
+	return len(ch)
+}
+
+func (e *Engine) newIsolate(ctx context.Context, maxExecMs int, cacheDir string) (*pooledIsolate, error) {
+	swOut := &swappableWriter{}
+	swErr := &swappableWriter{}
+	opt := qjs.Option{
+		Context:          ctx,
+		MemoryLimit:      IsolateMemoryLimitBytes,
+		MaxStackSize:     1024 * 1024,
+		MaxExecutionTime: maxExecMs,
+		CacheDir:         cacheDir,
+		Stdout:           swOut,
+		Stderr:           swErr,
+	}
+	rt, err := qjs.New(opt)
+	if err != nil {
+		return nil, err
+	}
+	return &pooledIsolate{rt: rt, stdout: swOut, stderr: swErr}, nil
+}
+
+func (e *Engine) scheduleRefillLocked() {
+	if e.poolClosed || !e.poolInited {
+		return
+	}
+	needed := e.poolSize - len(e.poolCh) - e.poolInFlight
+	if needed <= 0 {
+		return
+	}
+	cacheDir := e.poolCacheDir
+	poolCtx := e.poolCtx
+	poolCh := e.poolCh
+	for i := 0; i < needed; i++ {
+		e.poolInFlight++
+		e.poolWG.Add(1)
+		go func() {
+			defer e.poolWG.Done()
+			iso, err := e.newIsolate(poolCtx, DefaultTimeoutMs, cacheDir)
+			e.poolMu.Lock()
+			e.poolInFlight--
+			closed := e.poolClosed
+			e.poolMu.Unlock()
+			if err != nil || iso == nil {
+				return
+			}
+			if closed {
+				iso.rt.Close()
+				return
+			}
+			select {
+			case poolCh <- iso:
+			default:
+				iso.rt.Close()
+			}
+		}()
+	}
+}
+
+func (e *Engine) acquireIsolate(runCtx context.Context, timeoutMs int) (*pooledIsolate, error) {
+	// Use a pre-warmed isolate for normal timeouts (10s..30s) and create an exact-timeout isolate for tight custom caps.
+	if timeoutMs >= 10000 && timeoutMs <= DefaultTimeoutMs {
+		e.poolMu.Lock()
+		if !e.poolClosed {
+			e.ensurePoolInitLocked()
+			ch := e.poolCh
+			var iso *pooledIsolate
+			select {
+			case iso = <-ch:
+			default:
+			}
+			e.scheduleRefillLocked()
+			cacheDir := e.poolCacheDir
+			e.poolMu.Unlock()
+			if iso != nil {
+				return iso, nil
+			}
+			return e.newIsolate(runCtx, timeoutMs, cacheDir)
+		}
+		cacheDir := e.poolCacheDir
+		e.poolMu.Unlock()
+		return e.newIsolate(runCtx, timeoutMs, cacheDir)
+	}
+	return e.newIsolate(runCtx, timeoutMs, resolveQJSCacheDir())
 }
 
 // DiscoverAPIs searches connected MCP tool catalogs and approved recipes and renders compact TypeScript declarations.
@@ -140,9 +349,13 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	b.WriteString("};\n")
 	b.WriteString("declare const pantheon: {\n")
 	b.WriteString("  readState(project?: string): any;\n")
+	b.WriteString("  createProject(spec: { id?: string; name: string; repo_url?: string; default_branch?: string; stage?: string }): { id: string; name: string; stage: string; repo_url?: string; default_branch?: string };\n")
 	b.WriteString("  listProjects(): Array<{ id: string; name: string; stage: string; repo_url?: string; repos?: any[]; resume?: any }>;\n")
+	b.WriteString("  getProject(id: string): { id: string; name: string; stage: string; repo_url?: string; default_branch?: string; repos?: any[]; resume?: any } | null;\n")
+	b.WriteString("  deleteProject(id: string): { deleted: boolean; id: string };\n")
 	b.WriteString("  readProjectResume(projectId: string): { current_state: string; last_verified_artifact?: string; next_suggested_action: string } | null;\n")
 	b.WriteString("  recall(query: string, scope?: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
+	b.WriteString("  retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number }, scope?: string, layer?: string, confidence?: number): { id: string };\n")
 	b.WriteString("  recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;\n")
 	b.WriteString("  startRun(projectId: string, prompt: string, repoUrl?: string): { id: string; project_id: string; status: string; model?: string };\n")
 	b.WriteString("  getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;\n")
@@ -163,8 +376,10 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	if LocalBridgeFromContext(ctx) != nil {
 		b.WriteString("declare const local: {\n")
 		b.WriteString("  readFile(path: string): { path: string; content: string; sha256?: string; size_bytes: number };\n")
+		b.WriteString("  batchRead(paths: string[]): { files: Array<{ path: string; content?: string; sha256?: string; size_bytes?: number; truncated?: boolean; error?: string }>; read_count: number; error_count: number };\n")
 		b.WriteString("  listDir(path?: string): { path: string; entries: Array<{ name: string; is_dir: boolean; size_bytes?: number }> };\n")
 		b.WriteString("  writeFile(path: string, content: string): { path: string; bytes_written: number; sha256?: string; added?: number; removed?: number };\n")
+		b.WriteString("  batchWrite(files: Array<{ path: string; content: string; expected_sha256?: string }>): { files: Array<{ path: string; bytes_written: number; sha256?: string; added?: number; removed?: number }>; count: number; total_added: number; total_removed: number };\n")
 		b.WriteString("  exec(cmd: string, opts?: { cwd?: string; timeout_ms?: number }): { stdout: string; stderr: string; exit_code: number; duration_ms: number; truncated?: boolean };\n")
 		b.WriteString("};\n")
 	}
@@ -276,20 +491,19 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 	defer cancel()
 
 	var stdoutBuf, stderrBuf bytes.Buffer
-	rt, err := qjs.New(qjs.Option{
-		Context:          runCtx,
-		MemoryLimit:      IsolateMemoryLimitBytes,
-		MaxStackSize:     1024 * 1024,
-		MaxExecutionTime: timeoutMs,
-		Stdout:           &stdoutBuf,
-		Stderr:           &stderrBuf,
-	})
+	iso, err := e.acquireIsolate(runCtx, timeoutMs)
 	if err != nil {
 		return nil, fmt.Errorf("init quickjs-wasm isolate: %w", err)
 	}
-	defer rt.Close()
+	iso.stdout.Set(&stdoutBuf)
+	iso.stderr.Set(&stderrBuf)
+	defer func() {
+		iso.stdout.Set(nil)
+		iso.stderr.Set(nil)
+		iso.rt.Close()
+	}()
 
-	jsCtx := rt.Context()
+	jsCtx := iso.rt.Context()
 	if err := e.bindHostAPIs(runCtx, jsCtx, req, &stdoutBuf); err != nil {
 		return nil, err
 	}
@@ -820,6 +1034,100 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		return this.Context().NewString(string(b)), nil
 	})
 
+	// Host bridge: pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})
+	jsCtx.SetFunc("__pantheon_create_project", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil || e.Brain.Store == nil {
+			return nil, fmt.Errorf("brain store not configured")
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("pantheon.createProject requires a project spec object")
+		}
+		raw, err := this.Args()[0].JSONStringify()
+		if err != nil {
+			return nil, err
+		}
+		var spec struct {
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			RepoURL       string `json:"repo_url"`
+			DefaultBranch string `json:"default_branch"`
+			Stage         string `json:"stage"`
+		}
+		if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+			return nil, fmt.Errorf("decode createProject spec: %w", err)
+		}
+		id := slugifyProjectID(spec.ID)
+		if id == "" {
+			id = slugifyProjectID(spec.Name)
+		}
+		if id == "" {
+			return nil, fmt.Errorf("pantheon.createProject requires id or name")
+		}
+		name := strings.TrimSpace(spec.Name)
+		if name == "" {
+			name = id
+		}
+		branch := strings.TrimSpace(spec.DefaultBranch)
+		if branch == "" {
+			branch = "main"
+		}
+		stage := normalizeProjectStage(spec.Stage)
+		p := &brain.Project{
+			ID:            id,
+			Name:          name,
+			Stage:         stage,
+			RepoURL:       strings.TrimSpace(spec.RepoURL),
+			DefaultBranch: branch,
+		}
+		if err := e.Brain.Store.UpsertProject(ctx, p); err != nil {
+			return nil, err
+		}
+		if stored, gerr := e.Brain.Store.GetProject(ctx, id); gerr == nil && stored != nil {
+			p = stored
+		}
+		b, _ := json.Marshal(p)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.getProject(id)
+	jsCtx.SetFunc("__pantheon_get_project", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil || e.Brain.Store == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("pantheon.getProject requires (id)")
+		}
+		pid := strings.TrimSpace(this.Args()[0].String())
+		if pid == "" {
+			return this.Context().NewString(`null`), nil
+		}
+		p, err := e.Brain.Store.GetProject(ctx, pid)
+		if err != nil || p == nil {
+			return this.Context().NewString(`null`), nil
+		}
+		b, _ := json.Marshal(p)
+		return this.Context().NewString(string(b)), nil
+	})
+
+	// Host bridge: pantheon.deleteProject(id)
+	jsCtx.SetFunc("__pantheon_delete_project", func(this *qjs.This) (*qjs.Value, error) {
+		if e.Brain == nil || e.Brain.Store == nil {
+			return nil, fmt.Errorf("brain store not configured")
+		}
+		if len(this.Args()) < 1 {
+			return nil, fmt.Errorf("pantheon.deleteProject requires (id)")
+		}
+		pid := strings.TrimSpace(this.Args()[0].String())
+		if pid == "" {
+			return nil, fmt.Errorf("pantheon.deleteProject requires non-empty id")
+		}
+		if err := e.Brain.Store.DeleteProject(ctx, pid); err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(map[string]any{"deleted": true, "id": pid})
+		return this.Context().NewString(string(b)), nil
+	})
+
 	// Host bridge: pantheon.readProjectResume(projectId)
 	jsCtx.SetFunc("__pantheon_read_project_resume", func(this *qjs.This) (*qjs.Value, error) {
 		if e.Brain == nil {
@@ -1117,8 +1425,10 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		localSetup = `
 globalThis.local = {
   readFile: function(path) { return JSON.parse(__pantheon_local_call("readFile", JSON.stringify({ path: String(path || "") }))); },
+  batchRead: function(paths) { return JSON.parse(__pantheon_local_call("batchRead", JSON.stringify({ paths: Array.isArray(paths) ? paths.map(function(p) { return String(p || ""); }) : [] }))); },
   listDir: function(path) { return JSON.parse(__pantheon_local_call("listDir", JSON.stringify({ path: String(path || "") }))); },
   writeFile: function(path, content) { return JSON.parse(__pantheon_local_call("writeFile", JSON.stringify({ path: String(path || ""), content: String(content || "") }))); },
+  batchWrite: function(files) { return JSON.parse(__pantheon_local_call("batchWrite", JSON.stringify({ files: Array.isArray(files) ? files : [] }))); },
   exec: function(cmd, opts) {
     var payload = { cmd: String(cmd || "") };
     if (opts && typeof opts === "object") {
@@ -1203,9 +1513,23 @@ globalThis.artifacts = {
 };
 globalThis.pantheon = {
   readState: function(project) { return __pantheon_read_state(project || ""); },
+  createProject: function(spec) { return JSON.parse(__pantheon_create_project(spec || {})); },
   listProjects: function() { return JSON.parse(__pantheon_list_projects()); },
+  getProject: function(id) { return JSON.parse(__pantheon_get_project(String(id || ""))); },
+  deleteProject: function(id) { return JSON.parse(__pantheon_delete_project(String(id || ""))); },
   readProjectResume: function(projectId) { return JSON.parse(__pantheon_read_project_resume(projectId || "")); },
   recall: function(query, scope, limit) { return JSON.parse(__pantheon_recall(String(query || ""), scope === undefined || scope === null ? "" : String(scope), limit || 10)); },
+  retain: function(statementOrClaim, scope, layer, confidence) {
+    if (statementOrClaim && typeof statementOrClaim === "object") {
+      return __pantheon_propose_claim(statementOrClaim);
+    }
+    return __pantheon_propose_claim({
+      statement: String(statementOrClaim || ""),
+      scope: scope ? String(scope) : "",
+      layer: layer ? String(layer) : "",
+      confidence: typeof confidence === "number" ? confidence : 0
+    });
+  },
   recallAcrossProjects: function(query, limit) { return JSON.parse(__pantheon_recall_across_projects(String(query || ""), limit || 10)); },
   startRun: function(projectId, prompt, repoUrl) { return JSON.parse(__pantheon_start_run(String(projectId || ""), String(prompt || ""), repoUrl ? String(repoUrl) : "")); },
   getRun: function(runId) { return JSON.parse(__pantheon_get_run(String(runId || ""))); },
@@ -1234,4 +1558,28 @@ globalThis.recipes = {};
 		return fmt.Errorf("init isolate prelude: %w", err)
 	}
 	return nil
+}
+
+var nonSlugRe = regexp.MustCompile(`[^a-z0-9-]+`)
+
+func slugifyProjectID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "_", "-")
+	s = nonSlugRe.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	if len(s) > 48 {
+		s = strings.Trim(s[:48], "-")
+	}
+	return s
+}
+
+func normalizeProjectStage(raw string) brain.ProjectStage {
+	s := brain.ProjectStage(strings.ToLower(strings.TrimSpace(raw)))
+	if brain.ValidStage(s) {
+		return s
+	}
+	return brain.StageSpark
 }

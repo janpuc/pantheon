@@ -168,9 +168,10 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	rightTriggers := strings.Join(rParts, sep)
 	prefixNotice := ""
 	if m.notice != "" {
-		noticeMax := maxInt(10, width-lipgloss.Width(left)-lipgloss.Width(rightTriggers)-6)
+		availNotice := width - lipgloss.Width(left) - lipgloss.Width(rightTriggers) - 10
+		noticeMax := minInt(34, availNotice)
 		if noticeMax >= 12 {
-			prefixNotice = m.theme.BadgeInfo.Render(truncateStr(m.notice, noticeMax)) + "  "
+			prefixNotice = m.theme.BadgeInfo.Render(truncateStr(m.notice, noticeMax)) + "   "
 		}
 	}
 	right = prefixNotice + rightTriggers
@@ -292,6 +293,9 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			dir = -1
 		}
 		if m.palette.Open {
+			if !m.pickerWheelAllowed() {
+				return m, nil
+			}
 			filtered := m.palette.Filtered()
 			prev := m.palette.Cursor
 			if dir < 0 {
@@ -375,6 +379,38 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.activeTab == TabStream {
+			if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
+				if !m.pickerWheelAllowed() {
+					return m, nil
+				}
+				prev := m.slashIdx
+				if dir < 0 {
+					m.slashIdx = maxInt(0, m.slashIdx-1)
+				} else {
+					m.slashIdx = minInt(len(matches)-1, m.slashIdx+1)
+				}
+				if m.slashIdx != prev {
+					landed := m.slashIdx == 0 || m.slashIdx == len(matches)-1
+					m.haptics.TriggerOverlayScroll(dir, landed)
+				}
+				return m, nil
+			}
+			if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
+				if !m.pickerWheelAllowed() {
+					return m, nil
+				}
+				prev := m.atIdx
+				if dir < 0 {
+					m.atIdx = maxInt(0, m.atIdx-1)
+				} else {
+					m.atIdx = minInt(len(matches)-1, m.atIdx+1)
+				}
+				if m.atIdx != prev {
+					landed := m.atIdx == 0 || m.atIdx == len(matches)-1
+					m.haptics.TriggerOverlayScroll(dir, landed)
+				}
+				return m, nil
+			}
 			prevOffset := m.viewport.YOffset
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)

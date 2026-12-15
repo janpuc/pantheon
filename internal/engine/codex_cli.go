@@ -111,6 +111,11 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 	args = append(args, promptText)
 
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
+	configureSubprocessGroup(cmd)
+	cmd.Cancel = func() error {
+		killSubprocessGroup(cmd)
+		return nil
+	}
 	env := append(os.Environ(), "CODEX_HOME="+codexHome)
 	if req.MCPToken != "" {
 		env = append(env, "PANTHEON_MCP_TOKEN="+req.MCPToken)

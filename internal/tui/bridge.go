@@ -24,11 +24,20 @@ import (
 )
 
 const (
-	localMaxReadBytes     = 256 * 1024
-	localMaxStatReadBytes = 16 * 1024 * 1024
-	localMaxCmdOutput     = 32 * 1024
-	localMaxRevertLen     = 64
+	localMaxReadBytes      = 256 * 1024
+	localMaxBatchReadBytes = 2 * 1024 * 1024
+	localMaxBatchFiles     = 64
+	localMaxStatReadBytes  = 16 * 1024 * 1024
+	localMaxCmdOutput      = 32 * 1024
+	localMaxRevertLen      = 64
 )
+
+// LocalWriteSummary records one file modified by local.writeFile or local.batchWrite.
+type LocalWriteSummary struct {
+	Path    string
+	Added   int
+	Removed int
+}
 
 // LocalRevertEntry snapshots a file right before local.writeFile modifies or creates it.
 type LocalRevertEntry struct {
@@ -55,6 +64,7 @@ type LocalApprovalRequest struct {
 type LocalBridgeEvent struct {
 	Approval      *LocalApprovalRequest
 	WriteNotice   string
+	WrittenFiles  []LocalWriteSummary
 	BlockedNotice string
 	Connected     *bool
 }
@@ -214,6 +224,7 @@ func (c *LocalBridgeClient) Start() {
 	c.started = true
 	c.mu.Unlock()
 	go c.runLoop()
+	go WarmLocalLoginPath(c.shellOverride)
 }
 
 // Stop closes the active WebSocket connection and terminates reconnection cleanly.
@@ -398,7 +409,7 @@ func (c *LocalBridgeClient) writeWire(conn *websocket.Conn, msg wsBridgeWire) er
 }
 
 func (c *LocalBridgeClient) serveConn(conn *websocket.Conn) {
-	conn.SetReadLimit(4 << 20)
+	conn.SetReadLimit(8 << 20)
 	_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
 	conn.SetPingHandler(func(appData string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
@@ -462,6 +473,12 @@ func (c *LocalBridgeClient) HandleCall(ctx context.Context, req codemode.LocalTo
 			return codemode.LocalToolResponse{CallID: req.CallID, OK: false, Error: err.Error()}
 		}
 		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
+	case "batchRead":
+		res, err := c.handleBatchRead(ctx, req)
+		if err != nil {
+			return codemode.LocalToolResponse{CallID: req.CallID, OK: false, Error: err.Error()}
+		}
+		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
 	case "listDir":
 		res, err := c.handleListDir(ctx, req)
 		if err != nil {
@@ -470,6 +487,12 @@ func (c *LocalBridgeClient) HandleCall(ctx context.Context, req codemode.LocalTo
 		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
 	case "writeFile":
 		res, err := c.handleWriteFile(ctx, req)
+		if err != nil {
+			return codemode.LocalToolResponse{CallID: req.CallID, OK: false, Error: err.Error()}
+		}
+		return codemode.LocalToolResponse{CallID: req.CallID, OK: true, Result: res}
+	case "batchWrite":
+		res, err := c.handleBatchWrite(ctx, req)
 		if err != nil {
 			return codemode.LocalToolResponse{CallID: req.CallID, OK: false, Error: err.Error()}
 		}
@@ -801,7 +824,12 @@ func (c *LocalBridgeClient) handleWriteFile(ctx context.Context, req codemode.Lo
 	c.mu.Unlock()
 
 	c.emitEvent(LocalBridgeEvent{
-		WriteNotice: fmt.Sprintf("updated %s (+%d -%d)  /revert to undo", disp, added, removed),
+		WriteNotice: fmt.Sprintf("Updated %s (+%d -%d)", filepath.Base(disp), added, removed),
+		WrittenFiles: []LocalWriteSummary{{
+			Path:    disp,
+			Added:   added,
+			Removed: removed,
+		}},
 	})
 
 	return map[string]any{
@@ -810,6 +838,238 @@ func (c *LocalBridgeClient) handleWriteFile(ctx context.Context, req codemode.Lo
 		"sha256":        newHash,
 		"added":         added,
 		"removed":       removed,
+	}, nil
+}
+
+func (c *LocalBridgeClient) handleBatchRead(ctx context.Context, req codemode.LocalToolRequest) (map[string]any, error) {
+	rawPaths, ok := req.Args["paths"].([]any)
+	if !ok || len(rawPaths) == 0 {
+		return nil, fmt.Errorf("local.batchRead requires non-empty paths array")
+	}
+	if len(rawPaths) > localMaxBatchFiles {
+		return nil, fmt.Errorf("local.batchRead exceeds max %d files per batch", localMaxBatchFiles)
+	}
+	results := make([]map[string]any, 0, len(rawPaths))
+	totalBytes := 0
+	readCount := 0
+	errCount := 0
+	for _, rp := range rawPaths {
+		p, _ := rp.(string)
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if totalBytes >= localMaxBatchReadBytes {
+			errCount++
+			results = append(results, map[string]any{
+				"path":  p,
+				"error": "batch read payload cap reached (2 MiB)",
+			})
+			continue
+		}
+		res, err := c.handleReadFile(ctx, codemode.LocalToolRequest{
+			CallID: req.CallID,
+			Method: "readFile",
+			Args:   map[string]any{"path": p},
+		})
+		if err != nil {
+			errCount++
+			results = append(results, map[string]any{
+				"path":  p,
+				"error": err.Error(),
+			})
+			continue
+		}
+		if content, ok := res["content"].(string); ok {
+			rem := localMaxBatchReadBytes - totalBytes
+			if len(content) > rem {
+				res["content"] = content[:rem]
+				res["truncated"] = true
+				totalBytes = localMaxBatchReadBytes
+			} else {
+				totalBytes += len(content)
+			}
+		}
+		readCount++
+		results = append(results, res)
+	}
+	return map[string]any{
+		"files":       results,
+		"read_count":  readCount,
+		"error_count": errCount,
+	}, nil
+}
+
+func (c *LocalBridgeClient) handleBatchWrite(ctx context.Context, req codemode.LocalToolRequest) (map[string]any, error) {
+	rawFiles, ok := req.Args["files"].([]any)
+	if !ok || len(rawFiles) == 0 {
+		return nil, fmt.Errorf("local.batchWrite requires non-empty files array")
+	}
+	if len(rawFiles) > localMaxBatchFiles {
+		return nil, fmt.Errorf("local.batchWrite exceeds max %d files per batch", localMaxBatchFiles)
+	}
+
+	type preparedWrite struct {
+		abs      string
+		disp     string
+		inside   bool
+		content  string
+		existed  bool
+		prev     []byte
+		prevPerm os.FileMode
+		added    int
+		removed  int
+	}
+	prepared := make([]preparedWrite, 0, len(rawFiles))
+	var outsidePaths []string
+	totalAdded := 0
+	totalRemoved := 0
+
+	for i, rf := range rawFiles {
+		m, ok := rf.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("local.batchWrite item %d must be an object {path, content}", i)
+		}
+		rawPath, _ := m["path"].(string)
+		content, _ := m["content"].(string)
+		expectedSHA, _ := m["expected_sha256"].(string)
+		expectedSHA = strings.TrimSpace(expectedSHA)
+		if strings.TrimSpace(rawPath) == "" {
+			return nil, fmt.Errorf("local.batchWrite item %d requires path", i)
+		}
+		abs, disp, inside, err := c.resolvePath(rawPath)
+		if err != nil {
+			return nil, err
+		}
+		if localai.IsSensitivePath(abs) {
+			msg := fmt.Sprintf("Blocked write to sensitive path: %s", ShortenLocalPath(abs))
+			c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+			return nil, fmt.Errorf("blocked by safety guard: sensitive credential path %s is protected", ShortenLocalPath(abs))
+		}
+		var prevBytes []byte
+		var prevPerm os.FileMode = 0o644
+		existed := false
+		if st, statErr := os.Stat(abs); statErr == nil {
+			if st.IsDir() {
+				return nil, fmt.Errorf("cannot overwrite directory %s", disp)
+			}
+			existed = true
+			prevPerm = st.Mode().Perm()
+			if prevPerm == 0 {
+				prevPerm = 0o644
+			}
+			prevBytes, err = os.ReadFile(abs)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if existed {
+			curHash := sha256Hex(prevBytes)
+			if expectedSHA != "" && !strings.EqualFold(expectedSHA, curHash) {
+				return nil, fmt.Errorf("conflict: %s sha256 mismatch (expected %s, got %s)", disp, expectedSHA, curHash)
+			}
+			c.mu.Lock()
+			knownHash, hasKnown := c.knownHashes[abs]
+			c.mu.Unlock()
+			if expectedSHA == "" && hasKnown && knownHash != curHash {
+				return nil, fmt.Errorf("conflict: %s was modified on disk since last read; re-read before writing", disp)
+			}
+		} else if expectedSHA != "" {
+			return nil, fmt.Errorf("conflict: %s does not exist on disk (expected sha256 %s)", disp, expectedSHA)
+		}
+		added, removed := diffLineCounts(string(prevBytes), content)
+		if !inside {
+			outsidePaths = append(outsidePaths, abs)
+		}
+		totalAdded += added
+		totalRemoved += removed
+		prepared = append(prepared, preparedWrite{
+			abs:      abs,
+			disp:     disp,
+			inside:   inside,
+			content:  content,
+			existed:  existed,
+			prev:     prevBytes,
+			prevPerm: prevPerm,
+			added:    added,
+			removed:  removed,
+		})
+	}
+
+	if len(outsidePaths) > 0 {
+		c.mu.Lock()
+		mode := c.guardMode
+		c.mu.Unlock()
+		if mode != "prompt" {
+			msg := fmt.Sprintf("Blocked write outside workspace: %s", ShortenLocalPath(outsidePaths[0]))
+			c.emitEvent(LocalBridgeEvent{BlockedNotice: msg})
+			return nil, fmt.Errorf("blocked by safety guard: writes outside the pinned workspace (%s) are not allowed", ShortenLocalPath(outsidePaths[0]))
+		}
+		approved, err := c.requestApproval(ctx, &LocalApprovalRequest{
+			CallID:  req.CallID,
+			Kind:    "write",
+			Path:    outsidePaths[0],
+			Summary: fmt.Sprintf("batch write %d files (+%d -%d lines)", len(prepared), totalAdded, totalRemoved),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !approved {
+			return nil, fmt.Errorf("skipped by user")
+		}
+	}
+
+	writtenOut := make([]map[string]any, 0, len(prepared))
+	summaries := make([]LocalWriteSummary, 0, len(prepared))
+	now := time.Now()
+	for _, pw := range prepared {
+		if err := atomicWriteFile(pw.abs, []byte(pw.content), pw.prevPerm); err != nil {
+			return nil, err
+		}
+		newHash := sha256Hex([]byte(pw.content))
+		c.mu.Lock()
+		c.knownHashes[pw.abs] = newHash
+		c.reverts = append(c.reverts, LocalRevertEntry{
+			DisplayPath: pw.disp,
+			AbsPath:     pw.abs,
+			Existed:     pw.existed,
+			PrevContent: pw.prev,
+			PrevPerm:    pw.prevPerm,
+			Timestamp:   now,
+		})
+		if len(c.reverts) > localMaxRevertLen {
+			c.reverts = c.reverts[len(c.reverts)-localMaxRevertLen:]
+		}
+		c.mu.Unlock()
+
+		writtenOut = append(writtenOut, map[string]any{
+			"path":          pw.disp,
+			"bytes_written": len(pw.content),
+			"sha256":        newHash,
+			"added":         pw.added,
+			"removed":       pw.removed,
+		})
+		summaries = append(summaries, LocalWriteSummary{
+			Path:    pw.disp,
+			Added:   pw.added,
+			Removed: pw.removed,
+		})
+	}
+
+	notice := fmt.Sprintf("Updated %d files (+%d -%d)", len(summaries), totalAdded, totalRemoved)
+	if len(summaries) == 1 {
+		notice = fmt.Sprintf("Updated %s (+%d -%d)", filepath.Base(summaries[0].Path), totalAdded, totalRemoved)
+	}
+	c.emitEvent(LocalBridgeEvent{
+		WriteNotice:  notice,
+		WrittenFiles: summaries,
+	})
+
+	return map[string]any{
+		"files":         writtenOut,
+		"count":         len(writtenOut),
+		"total_added":   totalAdded,
+		"total_removed": totalRemoved,
 	}, nil
 }
 
@@ -953,7 +1213,7 @@ func (c *LocalBridgeClient) handleExec(ctx context.Context, req codemode.LocalTo
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	res, err := RunLocalShellCommandWithShell(runCtx, cmdStr, cwd, shOverride)
+	res, err := RunAgentShellCommand(runCtx, cmdStr, cwd, shOverride)
 	if err != nil && res.ExitCode == 0 {
 		return nil, err
 	}
@@ -1035,6 +1295,165 @@ func ResolveLocalShell(override string) (binary string, shortName string) {
 		base = "sh"
 	}
 	return sh, base
+}
+
+var (
+	loginPathOnce   sync.Once
+	cachedLoginPath string
+)
+
+// WarmLocalLoginPath snapshots the user's login-shell PATH once so fast non-interactive
+// agent local.exec calls (/bin/sh -c) preserve brew/mise/go/node binaries without paying
+// interactive shell startup latency on every command.
+func WarmLocalLoginPath(shellOverride string) string {
+	loginPathOnce.Do(func() {
+		base := os.Getenv("PATH")
+		shellBin, shellShort := ResolveLocalShell(shellOverride)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+
+		var probeCmd *exec.Cmd
+		switch shellShort {
+		case "fish":
+			probeCmd = exec.CommandContext(ctx, shellBin, "-l", "-c", "string join : $PATH")
+		case "nu", "nushell":
+			probeCmd = exec.CommandContext(ctx, shellBin, "-l", "-c", "$env.PATH | str join ':'")
+		default:
+			probeCmd = exec.CommandContext(ctx, shellBin, "-l", "-c", `printf '%s' "$PATH"`)
+		}
+		out, err := probeCmd.Output()
+		if err == nil {
+			probed := strings.TrimSpace(string(out))
+			if probed != "" {
+				cachedLoginPath = mergePathLists(probed, base)
+				return
+			}
+		}
+		cachedLoginPath = base
+	})
+	return cachedLoginPath
+}
+
+func mergePathLists(primary, fallback string) string {
+	seen := make(map[string]bool)
+	var parts []string
+	sep := string(os.PathListSeparator)
+	for _, list := range []string{primary, fallback} {
+		for _, entry := range strings.Split(list, sep) {
+			entry = strings.TrimSpace(entry)
+			if entry == "" || seen[entry] {
+				continue
+			}
+			seen[entry] = true
+			parts = append(parts, entry)
+		}
+	}
+	return strings.Join(parts, sep)
+}
+
+func hasFishSpecificSyntax(cmd string) bool {
+	if strings.Contains(cmd, "$status") || strings.Contains(cmd, "; and ") || strings.Contains(cmd, "; or ") {
+		return true
+	}
+	trimmed := strings.TrimSpace(cmd)
+	return strings.HasPrefix(trimmed, "set -gx ") || strings.HasPrefix(trimmed, "set -l ") || strings.HasPrefix(trimmed, "string match ")
+}
+
+func buildAgentShellEnv(shellOverride string) []string {
+	env := buildLocalShellEnv()
+	loginPath := WarmLocalLoginPath(shellOverride)
+	if loginPath == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	replaced := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			if !replaced {
+				out = append(out, "PATH="+loginPath)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, "PATH="+loginPath)
+	}
+	return out
+}
+
+// RunAgentShellCommand executes an AI agent local.exec command via fast non-interactive /bin/sh -c
+// (or fish --no-config -c only when fish-specific syntax is detected) over standard pipes using the
+// once-captured login PATH, eliminating ~1.5-2.5s interactive PTY/shell-config startup overhead.
+func RunAgentShellCommand(ctx context.Context, cmdStr, cwd, shellOverride string) (LocalShellResult, error) {
+	shellBin := "/bin/sh"
+	args := []string{"-c", cmdStr}
+	if hasFishSpecificSyntax(cmdStr) {
+		if fishPath, err := exec.LookPath("fish"); err == nil && fishPath != "" {
+			shellBin = fishPath
+			args = []string{"--no-config", "-c", cmdStr}
+		} else if shBin, shShort := ResolveLocalShell(shellOverride); shShort == "fish" {
+			shellBin = shBin
+			args = []string{"--no-config", "-c", cmdStr}
+		}
+	}
+	if _, err := os.Stat(shellBin); err != nil {
+		shellBin, _ = ResolveLocalShell(shellOverride)
+		args = []string{"-c", cmdStr}
+	}
+
+	start := time.Now()
+	cmd := exec.CommandContext(ctx, shellBin, args...)
+	configureCmdProcessGroup(cmd)
+	cmd.Env = buildAgentShellEnv(shellOverride)
+	if strings.TrimSpace(cwd) != "" {
+		cmd.Dir = cwd
+	}
+	var outBuf, errBuf cappedBuffer
+	outBuf.limit = localMaxCmdOutput
+	errBuf.limit = localMaxCmdOutput
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+
+	runErr := cmd.Run()
+	dur := time.Since(start).Milliseconds()
+
+	exitCode := 0
+	if runErr != nil {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
+			exitCode = ee.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+
+	stdoutStr := outBuf.buf.String()
+	stderrStr := errBuf.buf.String()
+	combined := stdoutStr
+	if stderrStr != "" {
+		if combined != "" && !strings.HasSuffix(combined, "\n") {
+			combined += "\n"
+		}
+		combined += stderrStr
+	}
+	truncated := outBuf.truncated || errBuf.truncated
+	if len(combined) > localMaxCmdOutput {
+		combined = combined[:localMaxCmdOutput]
+		truncated = true
+	}
+
+	return LocalShellResult{
+		Command:    cmdStr,
+		Cwd:        cwd,
+		Stdout:     stdoutStr,
+		Stderr:     stderrStr,
+		Combined:   combined,
+		ExitCode:   exitCode,
+		DurationMs: dur,
+		Truncated:  truncated,
+	}, runErr
 }
 
 // RunLocalShellCommand runs cmd in cwd using the user's active $SHELL inside a PTY (with pipe fallback), capping output at 32 KiB.

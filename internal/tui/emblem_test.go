@@ -150,14 +150,14 @@ func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	// Switch back to empty Stream -> tickMsg continues animating the empty canvas.
 	m.activeTab = TabStream
 	m.items = nil
-	_, cmd := m.Update(tickMsg(time.Now()))
+	_, cmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})
 	if cmd == nil {
 		t.Fatalf("expected tickMsg to continue animating while empty Stream canvas is visible")
 	}
 
 	// Once conversation has messages and is idle -> tickMsg MUST return nil (0% idle CPU).
 	m.items = []ChatItem{{Role: "user", Text: "Hello"}, {Role: "assistant", Text: "Hi"}}
-	_, idleCmd := m.Update(tickMsg(time.Now()))
+	_, idleCmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})
 	if idleCmd != nil {
 		t.Fatalf("expected tickMsg to stop ticking (return nil) on non-empty idle chat")
 	}

@@ -106,7 +106,10 @@ type streamChunkMsg struct {
 	ch    <-chan SSEChunk
 }
 
-type tickMsg time.Time
+type tickMsg struct {
+	gen int
+	at  time.Time
+}
 
 type ctrlCResetMsg struct {
 	seq int
@@ -235,6 +238,10 @@ type Model struct {
 	// Local workspace pinning, @ fuzzy file picker, modal composer, and ephemeral WS bridge
 	composerMode      ComposerMode
 	animFrame         int
+	tickActive        bool
+	tickGen           int
+	pickerWheelLast   time.Time
+	nowFn             func() time.Time
 	pinnedDir         string
 	projectDirs       map[string]string
 	localCfg          config.LocalConfig
@@ -480,7 +487,7 @@ func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		textarea.Blink,
 		m.spinner.Tick,
-		tickEvery100ms(),
+		tickAnimAfter(m.tickGen),
 		m.cmdFetchStatus(),
 		m.cmdFetchEvents(),
 		m.cmdFetchInbox(),
@@ -515,29 +522,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
+		if msg.gen != m.tickGen {
+			return m, nil
+		}
 		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() || m.emptyCanvasVisible() {
+			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
 			m.inbox.AnimFrame = m.animFrame
 			m.projects.AnimFrame = m.animFrame
 			if m.streaming || m.localCmdRunning || m.emptyCanvasVisible() {
 				m.refreshViewportContent()
 			}
-			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%5 == 0 {
+			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%4 == 0 {
 				m.syncProgramStatus()
 			}
-			return m, tickEvery100ms()
+			return m, tickAnimAfter(m.tickGen)
 		}
+		m.tickActive = false
 		return m, nil
 
 	case bridgeEventMsg:
 		ev := msg.ev
+		var cmds []tea.Cmd
 		if ev.Connected != nil {
 			m.bridgeConnected = *ev.Connected
 		}
 		if ev.WriteNotice != "" {
+			m.noticeSeq++
 			m.notice = ev.WriteNotice
-			m.items = append(m.items, ChatItem{Role: "system", Text: ev.WriteNotice})
-			if f := strings.TrimSpace(strings.TrimPrefix(ev.WriteNotice, "Updated local file ")); f != "" {
+			cmds = append(cmds, clearNoticeAfter(m.noticeSeq, 4*time.Second))
+			if len(ev.WrittenFiles) > 0 {
+				for _, wf := range ev.WrittenFiles {
+					m.recordRecentLocalFile(wf.Path)
+				}
+				// Record local write summaries directly onto the active streaming assistant turn (NEVER split m.items with mid-stream system rows).
+				if cur := m.activeStreamingAssistantItem(); cur != nil {
+					cur.LocalWrites = append(cur.LocalWrites, ev.WrittenFiles...)
+				}
+			} else if f := strings.TrimSpace(strings.TrimPrefix(ev.WriteNotice, "Updated ")); f != "" {
 				if idx := strings.Index(f, " ("); idx > 0 {
 					f = f[:idx]
 				}
@@ -559,7 +581,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.haptics.TriggerAlert()
 			m.refreshViewportContent()
 		}
-		var cmds []tea.Cmd
 		if ev.Approval != nil {
 			m.pendingApproval = ev.Approval
 			m.haptics.TriggerAlert()
@@ -920,7 +941,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.refreshViewportContent()
 			if m.emptyCanvasVisible() {
-				return m, tickEvery100ms()
+				return m, m.ensureAnimTick()
 			}
 		}
 		return m, nil
@@ -1120,6 +1141,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) activeStreamingAssistantItem() *ChatItem {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].Role == "assistant" && m.items[i].Streaming {
+			return &m.items[i]
+		}
+	}
+	return nil
+}
+
+func finalizePendingToolTraces(it *ChatItem) {
+	if it == nil {
+		return
+	}
+	now := time.Now()
+	for i := range it.ToolTraces {
+		if strings.TrimSpace(it.ToolTraces[i].Output) == "" && it.ToolTraces[i].DurationMs == 0 {
+			it.ToolTraces[i].Output = "done"
+			if i < len(it.ToolStarts) && !it.ToolStarts[i].IsZero() {
+				dur := now.Sub(it.ToolStarts[i]).Milliseconds()
+				if dur <= 0 {
+					dur = 1
+				}
+				it.ToolTraces[i].DurationMs = dur
+			} else {
+				it.ToolTraces[i].DurationMs = 1
+			}
+		}
+	}
+}
+
 func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	ch := msg.chunk
 	if ch.Event == "" && ch.Err == nil && ch.Final == nil {
@@ -1128,17 +1179,24 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		m.streamCancel = nil
 		m.streamStatusPhase = ""
 		m.streamStatusMessage = ""
-		if len(m.items) > 0 {
+		if cur := m.activeStreamingAssistantItem(); cur != nil {
+			cur.Streaming = false
+			finalizePendingToolTraces(cur)
+		} else if len(m.items) > 0 {
 			m.items[len(m.items)-1].Streaming = false
+			finalizePendingToolTraces(&m.items[len(m.items)-1])
 		}
 		m.refreshViewportContent()
 		return m, m.cmdFetchStatus()
 	}
 
-	if len(m.items) == 0 || m.items[len(m.items)-1].Role != "assistant" {
-		m.items = append(m.items, ChatItem{Role: "assistant", Streaming: true})
+	cur := m.activeStreamingAssistantItem()
+	if cur == nil {
+		if len(m.items) == 0 || m.items[len(m.items)-1].Role != "assistant" {
+			m.items = append(m.items, ChatItem{Role: "assistant", Streaming: true})
+		}
+		cur = &m.items[len(m.items)-1]
 	}
-	cur := &m.items[len(m.items)-1]
 
 	switch ch.Event {
 	case "start":
@@ -1196,6 +1254,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			m.streamApproxTk = ch.ApproxTokens
 		}
 	case "tool_start":
+		if isInternalHousekeepingTool(ch.ToolName) {
+			break
+		}
 		m.streamStatusPhase = ""
 		m.streamStatusMessage = ""
 		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
@@ -1231,6 +1292,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			cur.ToolStarts = append(cur.ToolStarts, time.Now())
 		}
 	case "tool_result":
+		if isInternalHousekeepingTool(ch.ToolName) {
+			break
+		}
 		tcID := strings.TrimSpace(ch.ToolCallID)
 		matchIdx := -1
 		if tcID != "" {
@@ -1242,8 +1306,18 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if matchIdx < 0 {
+			cleanIn := strings.ToLower(cleanToolDisplayName(ch.ToolName))
 			for i := len(cur.ToolTraces) - 1; i >= 0; i-- {
-				if cur.ToolTraces[i].Name == ch.ToolName && cur.ToolTraces[i].Output == "" {
+				if cur.ToolTraces[i].Output == "" && (cur.ToolTraces[i].Name == ch.ToolName || strings.ToLower(cleanToolDisplayName(cur.ToolTraces[i].Name)) == cleanIn) {
+					matchIdx = i
+					break
+				}
+			}
+		}
+		if matchIdx < 0 && tcID == "" {
+			// Fallback: close the oldest still-running tool row when provider omitted ToolCallID/Name on result.
+			for i := 0; i < len(cur.ToolTraces); i++ {
+				if cur.ToolTraces[i].Output == "" && cur.ToolTraces[i].DurationMs == 0 {
 					matchIdx = i
 					break
 				}
@@ -1303,8 +1377,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			cur.DurationMs = ch.Final.DurationMs
 			cur.TokensPerSec = ch.Final.TokensPerSec
 			if len(ch.Final.ToolTraces) > 0 {
-				cur.ToolTraces = ch.Final.ToolTraces
+				cur.ToolTraces = filterVisibleToolTraces(ch.Final.ToolTraces)
 			}
+			finalizePendingToolTraces(cur)
 			if cur.TokensPerSec > 0 {
 				m.lastTokSec = cur.TokensPerSec
 				m.lastTTFTMs = cur.TTFTMs
@@ -1540,7 +1615,10 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.notice = "attaching " + p.Filename
 			m.resizeLayout()
 			var cmds []tea.Cmd
-			cmds = append(cmds, m.cmdUploadFiles([]string{p.Path}), tickEvery100ms())
+			cmds = append(cmds, m.cmdUploadFiles([]string{p.Path}))
+			if tc := m.ensureAnimTick(); tc != nil {
+				cmds = append(cmds, tc)
+			}
 			if len(p.Remaining) > 0 {
 				uploadCtx, cancel := context.WithCancel(context.Background())
 				m.uploadCancel = cancel
@@ -1690,7 +1768,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.usageScroll = minInt(maxS, m.usageScroll+6)
 		case "r":
 			m.refreshingQ = true
-			return m, tea.Batch(m.cmdRefreshQuotas(), tickEvery100ms())
+			return m, batchNonNil(m.cmdRefreshQuotas(), m.ensureAnimTick())
 		}
 		if m.usageScroll != prev {
 			landed := m.usageScroll == 0 || m.usageScroll == maxS
@@ -1761,7 +1839,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.syncProgramStatus()
 		if m.emptyCanvasVisible() {
 			m.refreshViewportContent()
-			return m, tickEvery100ms()
+			return m, m.ensureAnimTick()
 		}
 		return m, nil
 	case config.MatchesKey(key, kb.ViewInbox):
@@ -1898,7 +1976,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		return m, nil
 	case "refresh_quotas":
 		m.refreshingQ = true
-		return m, tea.Batch(m.cmdRefreshQuotas(), tickEvery100ms())
+		return m, batchNonNil(m.cmdRefreshQuotas(), m.ensureAnimTick())
 	case "toggle_tools":
 		m.toggleAllToolsExpanded()
 		m.refreshViewportContent()
@@ -2489,7 +2567,7 @@ func (m *Model) startFileUpload(paths []string) tea.Cmd {
 	m.uploadCancel = cancel
 	m.resizeLayout()
 	m.syncProgramStatus()
-	return tea.Batch(m.cmdScanAndUploadFilesCtx(uploadCtx, paths), tickEvery100ms())
+	return batchNonNil(m.cmdScanAndUploadFilesCtx(uploadCtx, paths), m.ensureAnimTick())
 }
 
 func (m *Model) attachArtifactsToInlineTokens(uploaded []brain.Artifact) {
@@ -3031,7 +3109,7 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	}
 	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, ctxFiles, m.localCfg.Shell)
 	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, localCtx)
-	return m, tea.Batch(readNextStreamChunk(ch), tickEvery100ms())
+	return m, batchNonNil(readNextStreamChunk(ch), m.ensureAnimTick())
 }
 
 func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
@@ -3984,7 +4062,7 @@ func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
 	}
 	m.bgFetching++
 	if m.bgFetching == 1 && !m.streaming && !m.localCmdRunning && !m.peek.Streaming {
-		return tea.Batch(cmd, tickEvery100ms())
+		return batchNonNil(cmd, m.ensureAnimTick())
 	}
 	return cmd
 }
@@ -4710,7 +4788,7 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 	}
 	localCtx := BuildLocalContextWithBridge(sid, connected, m.pinnedDir, nil, m.localCfg.Shell)
 	ch := m.client.StreamChatWithContext(ctx, m.project, promptToSend, modelName, true, nil, localCtx)
-	return m, tea.Batch(readNextPeekChunk(ch), tickEvery100ms())
+	return m, batchNonNil(readNextPeekChunk(ch), m.ensureAnimTick())
 }
 
 func (m Model) handlePeekChunk(msg peekChunkMsg) (tea.Model, tea.Cmd) {
@@ -4917,7 +4995,7 @@ func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 		res, err := RunLocalShellCommandWithShell(ctx, cmdStr, cwd, shellOverride)
 		return localCmdDoneMsg{itemIdx: itemIdx, res: res, err: err}
 	}
-	return m, tea.Batch(runCmd, tickEvery100ms())
+	return m, batchNonNil(runCmd, m.ensureAnimTick())
 }
 
 func (m *Model) stopBridge() {
@@ -5102,14 +5180,57 @@ func (m *Model) applyAtSelection(start, end int, matches []string) {
 	m.clearGhost()
 }
 
-func tickEvery100ms() tea.Cmd {
-	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg {
-		return tickMsg(t)
+const (
+	animTickInterval       = 120 * time.Millisecond
+	pickerWheelMinInterval = 45 * time.Millisecond
+)
+
+func tickAnimAfter(gen int) tea.Cmd {
+	return tea.Tick(animTickInterval, func(t time.Time) tea.Msg {
+		return tickMsg{gen: gen, at: t}
 	})
 }
 
-func tickEvery200ms() tea.Cmd {
-	return tickEvery100ms()
+func (m *Model) ensureAnimTick() tea.Cmd {
+	if m.tickActive {
+		return nil
+	}
+	m.tickActive = true
+	m.tickGen++
+	return tickAnimAfter(m.tickGen)
+}
+
+func (m *Model) nowTime() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *Model) pickerWheelAllowed() bool {
+	now := m.nowTime()
+	if !m.pickerWheelLast.IsZero() && now.Sub(m.pickerWheelLast) < pickerWheelMinInterval {
+		return false
+	}
+	m.pickerWheelLast = now
+	return true
+}
+
+func batchNonNil(cmds ...tea.Cmd) tea.Cmd {
+	var valid []tea.Cmd
+	for _, c := range cmds {
+		if c != nil {
+			valid = append(valid, c)
+		}
+	}
+	switch len(valid) {
+	case 0:
+		return nil
+	case 1:
+		return valid[0]
+	default:
+		return tea.Batch(valid...)
+	}
 }
 
 func resetCtrlCAfter2s(seq int) tea.Cmd {

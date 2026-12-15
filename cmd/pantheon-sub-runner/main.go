@@ -29,6 +29,37 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Reap orphaned reparented zombie children when running as PID 1 inside container.
+	startPID1ZombieReaper(ctx)
+
+	var (
+		acpMu       sync.Mutex
+		acpAdapters = make(map[string]*engine.ACPAdapter)
+	)
+	getACPAdapter := func(cmd string, args []string) *engine.ACPAdapter {
+		key := cmd + "\x00" + strings.Join(args, "\x00")
+		acpMu.Lock()
+		defer acpMu.Unlock()
+		if a, ok := acpAdapters[key]; ok {
+			return a
+		}
+		a := engine.NewACPAdapter(cmd, args...)
+		acpAdapters[key] = a
+		return a
+	}
+	defer func() {
+		acpMu.Lock()
+		list := make([]*engine.ACPAdapter, 0, len(acpAdapters))
+		for _, a := range acpAdapters {
+			list = append(list, a)
+		}
+		acpAdapters = nil
+		acpMu.Unlock()
+		for _, a := range list {
+			a.Close()
+		}
+	}()
+
 	listenAddr := envOr("PANTHEON_SUB_RUNNER_ADDR", ":9090")
 	authToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
 	homeDir := envOr("HOME", "/home/pantheon")
@@ -92,7 +123,7 @@ func main() {
 			if cmd == "" {
 				cmd, args = resolveDefaultACP(req.Model)
 			}
-			adapter = engine.NewACPAdapter(cmd, args...)
+			adapter = getACPAdapter(cmd, args)
 		default:
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported adapter %q", req.Adapter))
 			return
@@ -125,10 +156,27 @@ func main() {
 					flusher.Flush()
 				}
 			}
+			// Send lightweight 15s keepalive pings during long thinking/tool steps so idle stream deadlines never trip prematurely.
+			keepaliveDone := make(chan struct{})
+			go func() {
+				ticker := time.NewTicker(15 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ticker.C:
+						writeEv(engine.RemoteSubStreamEvent{Type: "ping"})
+					case <-keepaliveDone:
+						return
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}()
 			res, err := adapter.RunTurn(r.Context(), turnReq, func(ev engine.StreamEvent) {
 				cp := ev
 				writeEv(engine.RemoteSubStreamEvent{Type: "event", Event: &cp})
 			})
+			close(keepaliveDone)
 			if err != nil {
 				writeEv(engine.RemoteSubStreamEvent{Type: "error", Error: err.Error()})
 				return

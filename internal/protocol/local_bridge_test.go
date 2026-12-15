@@ -178,8 +178,8 @@ func TestLocalBridgeWSRoundtripIsolationAndLocalCmdEndpoint(t *testing.T) {
 		PinnedDir: "/Users/dev/demo",
 		GitBranch: "main",
 	})
-	if !strings.Contains(fishPrompt, "The user's shell is fish") || !strings.Contains(fishPrompt, "$status instead of $?") || !strings.Contains(fishPrompt, "/opt/homebrew/bin/fish") {
-		t.Fatalf("expected fish-specific syntax guidance and binary path, got:\n%s", fishPrompt)
+	if !strings.Contains(fishPrompt, "POSIX /bin/sh -c") || !strings.Contains(fishPrompt, "/opt/homebrew/bin/fish") || !strings.Contains(fishPrompt, "local.batchWrite") || !strings.Contains(fishPrompt, "pantheon.createProject") {
+		t.Fatalf("expected fast POSIX sh guidance, fish user shell metadata, and Code Mode batch cheat-sheet, got:\n%s", fishPrompt)
 	}
 	if eng.lastExecOutput != "HELLO_FROM_LOCAL_BRIDGE" {
 		t.Fatalf("expected local.readFile RPC result HELLO_FROM_LOCAL_BRIDGE, got %v", eng.lastExecOutput)

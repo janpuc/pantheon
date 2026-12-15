@@ -1390,11 +1390,15 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		}
 
 		candPacket := packet
-		if localSysPrompt != "" && candAdapter.Name() != "api" {
-			if candPacket != "" {
-				candPacket = localSysPrompt + "\n\n" + candPacket
-			} else {
-				candPacket = localSysPrompt
+		candSysPrompt := engine.DefaultMouthCLIGuidance
+		if localSysPrompt == "" {
+			candSysPrompt = engine.DefaultMouthCLIGuidance + "\n\n" + buildCodeModeBatchPrompt(false)
+			if candAdapter.Name() == "api" {
+				if candPacket != "" {
+					candPacket = buildCodeModeBatchPrompt(false) + "\n\n" + candPacket
+				} else {
+					candPacket = buildCodeModeBatchPrompt(false)
+				}
 			}
 		}
 
@@ -1402,6 +1406,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		res, err = candAdapter.RunTurn(turnCtx, engine.TurnRequest{
 			Model:             candModel,
 			Effort:            dec.Effort,
+			SystemPrompt:      candSysPrompt,
 			CompiledPacket:    candPacket,
 			LocalSystemPrompt: localSysPrompt,
 			History:           history,

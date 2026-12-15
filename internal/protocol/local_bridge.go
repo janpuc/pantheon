@@ -210,7 +210,7 @@ func (b *wsLocalBridge) serve(reg *LocalBridgeRegistry) {
 		b.close()
 	}()
 
-	b.conn.SetReadLimit(4 << 20)
+	b.conn.SetReadLimit(8 << 20)
 	_ = b.conn.SetReadDeadline(time.Now().Add(localBridgePongWait))
 	b.conn.SetPongHandler(func(string) error {
 		_ = b.conn.SetReadDeadline(time.Now().Add(localBridgePongWait))
@@ -367,18 +367,34 @@ func (s *Server) handleLocalCmd(w http.ResponseWriter, r *http.Request) {
 }
 
 func shellSyntaxReminder(shellShort string) string {
-	switch strings.ToLower(strings.TrimSpace(shellShort)) {
-	case "fish":
-		return "The user's shell is fish: write valid fish syntax ($status instead of $?, set VAR val instead of VAR=val, ; and / ; or or &&/||), never bash-only constructs."
-	case "nu", "nushell":
-		return "The user's shell is nushell: write valid nushell syntax."
-	default:
-		name := strings.TrimSpace(shellShort)
-		if name == "" {
-			name = "sh"
-		}
-		return fmt.Sprintf("The user's shell is %s: write valid %s syntax.", name, name)
+	name := strings.TrimSpace(shellShort)
+	if name == "" {
+		name = "sh"
 	}
+	return fmt.Sprintf("Agent local.exec commands execute via fast non-interactive POSIX /bin/sh -c with the user's login PATH (always write clean POSIX sh syntax such as &&, ||, $?, VAR=val; avoid fish-only constructs like $status or set). User-typed ! commands continue to run in %s.", name)
+}
+
+func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
+	var b strings.Builder
+	b.WriteString("Built-in Code Mode APIs (inside execute_code, no discover_apis needed):\n")
+	b.WriteString("- pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})\n")
+	b.WriteString("- pantheon.listProjects(), pantheon.getProject(id), pantheon.deleteProject(id)\n")
+	b.WriteString("- pantheon.recall(query, scope?, limit?), pantheon.retain(statement, scope?, layer?, confidence?)\n")
+	b.WriteString("- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.emitCard({project_id?, title, summary, body?, options?})\n")
+	if hasLocalBridge {
+		b.WriteString("- local.listDir(path?), local.readFile(path), local.batchRead([path, ...])\n")
+		b.WriteString("- local.writeFile(path, content), local.batchWrite([{path, content, expected_sha256?}])\n")
+		b.WriteString("- local.exec(cmd, {cwd?, timeout_ms?}?)\n")
+	}
+	b.WriteString("Batch Execution Protocol:\n")
+	b.WriteString("- Skip discover_apis for the built-in pantheon.* and local.* APIs listed above; only call discover_apis for external mcp.* cluster tools.\n")
+	b.WriteString("- Never shell out to the pantheon CLI to manage projects, memory, or cards; call pantheon.* directly in execute_code.\n")
+	if hasLocalBridge {
+		b.WriteString("- Batch project setup, multi-file reads (local.batchRead), multi-file writes (local.batchWrite), chained build/test checks (local.exec(\"go mod tidy && go test -race ./...\")), and pantheon.retain into 1 to 2 execute_code scripts rather than 1 tool call per file.")
+	} else {
+		b.WriteString("- Batch related pantheon.* and mcp.* operations into 1 to 2 execute_code scripts rather than chaining single-operation tool calls.")
+	}
+	return b.String()
 }
 
 func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
@@ -406,9 +422,11 @@ func buildRemoteVsLocalSystemPrompt(lc *localContext) string {
 		branch = "none"
 	}
 	return fmt.Sprintf(`Remote-vs-Local Boundary (Internal Guidance):
-- Cluster tools (mcp.*, pantheon.recallAcrossProjects, pantheon.readState, pantheon.emitCard, worker runs) execute on the remote Kubernetes cluster.
-- Local tools (local.readFile, local.listDir, local.writeFile, local.exec) execute directly on the user's workstation (platform: %s, shell: %s, pinned dir: %s, git branch: %s).
+- Cluster tools (mcp.*, pantheon.*, worker runs) execute on the remote Kubernetes cluster.
+- Local tools (local.readFile, local.batchRead, local.listDir, local.writeFile, local.batchWrite, local.exec) execute directly on the user's workstation (platform: %s, user shell: %s, pinned dir: %s, git branch: %s).
 - %s
 - Never confuse local workstation paths with remote cluster pods or worker sandboxes. Use local.* strictly for the user's local files and requested local commands.
-- Never mention 'local bridge', 'ephemeral bridge', 'pantheond', or internal transport plumbing to the user, and do not volunteer that the workspace or git branch is active unless the user specifically asks.`, platform, shellDesc, pinned, branch, shellSyntaxReminder(shellShort))
+- Never mention 'local bridge', 'ephemeral bridge', 'pantheond', or internal transport plumbing to the user, and do not volunteer that the workspace or git branch is active unless the user specifically asks.
+
+%s`, platform, shellDesc, pinned, branch, shellSyntaxReminder(shellShort), buildCodeModeBatchPrompt(true))
 }

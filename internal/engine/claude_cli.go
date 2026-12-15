@@ -140,6 +140,11 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	args = append(args, c.Args...)
 
 	cmd := exec.CommandContext(ctx, c.Binary, args...)
+	configureSubprocessGroup(cmd)
+	cmd.Cancel = func() error {
+		killSubprocessGroup(cmd)
+		return nil
+	}
 	if req.WorkDir != "" {
 		cmd.Dir = req.WorkDir
 	}

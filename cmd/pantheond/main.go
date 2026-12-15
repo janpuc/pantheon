@@ -191,6 +191,8 @@ func main() {
 		router: tankRouter,
 		api:    apiAdapter,
 	})
+	cmEngine.WarmPool()
+	defer cmEngine.Close()
 	apiAdapter.CodeMode = cmEngine
 
 	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
