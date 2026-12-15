@@ -6,8 +6,13 @@ COPY go.mod go.sum ./
 COPY cmd/code-intel/ cmd/code-intel/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/code-intel ./cmd/code-intel && \
-    CGO_ENABLED=0 GOBIN=/out go install golang.org/x/tools/gopls@latest
+    for attempt in 1 2 3; do \
+        GODEBUG=http2client=0 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/code-intel ./cmd/code-intel && \
+        GODEBUG=http2client=0 CGO_ENABLED=0 GOBIN=/out go install golang.org/x/tools/gopls@latest && break; \
+        [ "$attempt" -eq 3 ] && exit 1; \
+        echo "intel-builder attempt ${attempt} failed, retrying" >&2; \
+        sleep 3; \
+    done
 
 FROM golang:1.27.5-alpine3.25
 
@@ -27,7 +32,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     printf 'module warmup\n\ngo 1.24\n\nrequire modernc.org/sqlite v1.64.0\n' > go.mod && \
     printf 'package main\nimport _ "modernc.org/sqlite"\nfunc main(){}\n' > main.go && \
     for attempt in 1 2 3; do \
-        GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go mod tidy && break; \
+        GODEBUG=http2client=0 GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go mod tidy && break; \
         [ "$attempt" -eq 3 ] && exit 1; \
         echo "go mod tidy attempt ${attempt} failed, retrying" >&2; \
         sleep 3; \

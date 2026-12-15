@@ -7,7 +7,7 @@ ARG VERSION=v0.10.0
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
+    GODEBUG=http2client=0 go mod download
 COPY cmd/pantheon-sub-runner/ cmd/pantheon-sub-runner/
 COPY internal/ internal/
 RUN --mount=type=cache,target=/go/pkg/mod \
