@@ -20,6 +20,7 @@ type InboxState struct {
 	InspectTab      int
 	InspectScroll   int
 	StatusNote      string
+	AnimFrame       int
 }
 
 type inboxActionPill struct {
@@ -126,12 +127,17 @@ func renderInboxListWindow(theme Theme, st *InboxState, width, start, end int) s
 	var rows []string
 	for i := start; i < end; i++ {
 		c := st.Cards[i]
-		title := truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-6))
+		isRunning := c.Status == "running" || c.Status == "queued"
+		beam := theme.RenderMicroBeam(st.AnimFrame, theme.Warning, false)
+		if isRunning {
+			beam = theme.RenderMicroBeam(st.AnimFrame, theme.Accent, true)
+		}
+		title := truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-11))
 		if i == st.Cursor {
-			row := theme.BadgeInfo.Render("▸ ") + theme.MetaText.Render("["+c.ProjectID+"] ") + theme.AsstLabel.Render(title)
+			row := theme.BadgeInfo.Render("▸ ") + beam + " " + theme.MetaText.Render("["+c.ProjectID+"] ") + theme.AsstLabel.Render(title)
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		} else {
-			row := "  " + theme.MetaText.Render("["+c.ProjectID+"] "+title)
+			row := "  " + beam + " " + theme.MetaText.Render("["+c.ProjectID+"] "+title)
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		}
 	}

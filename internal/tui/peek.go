@@ -147,8 +147,10 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 		actions = "Esc cancel"
 	}
 
+	topRule := theme.Rule(innerW)
 	inputRule := theme.Rule(innerW)
 	if st.Streaming {
+		topRule = theme.ShimmerRule(innerW, frame, theme.Warning)
 		elapsed := ""
 		if !st.StartedAt.IsZero() {
 			elapsed = FormatCompactElapsed(time.Since(st.StartedAt))
@@ -158,7 +160,7 @@ func RenderPeekOverlay(theme Theme, st *PeekState, spinnerView, project string, 
 
 	content := strings.Join([]string{
 		header,
-		theme.Rule(innerW),
+		topRule,
 		bodyRendered,
 		inputRule,
 		inputLine,

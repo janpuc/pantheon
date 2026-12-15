@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { X } from "lucide-react";
+import { OculusBeam, OculusBeamTone } from "./OculusBeam";
 
 export interface SlideDrawerProps {
   open: boolean;
@@ -12,6 +13,8 @@ export interface SlideDrawerProps {
   children: React.ReactNode;
   zIndexClass?: string;
   closeOnEscape?: boolean;
+  loading?: boolean;
+  loadingTone?: OculusBeamTone;
 }
 
 export function SlideDrawer({
@@ -25,6 +28,8 @@ export function SlideDrawer({
   children,
   zIndexClass = "z-50",
   closeOnEscape = true,
+  loading = false,
+  loadingTone = "oculus",
 }: SlideDrawerProps) {
   useEffect(() => {
     if (!open || !closeOnEscape) return;
@@ -52,7 +57,7 @@ export function SlideDrawer({
         <div className="md:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <div className="w-10 h-[2px] bg-[var(--hairline-strong)]" />
         </div>
-        <div className="h-14 shrink-0 px-6 border-b border-[var(--hairline)] flex items-center justify-between gap-3">
+        <div className="relative h-14 shrink-0 px-6 border-b border-[var(--hairline)] flex items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-2.5">
             {headerLeft ? (
               headerLeft
@@ -80,6 +85,14 @@ export function SlideDrawer({
               <X className="w-4 h-4" />
             </button>
           </div>
+          {loading && (
+            <OculusBeam
+              variant="hairline"
+              tone={loadingTone}
+              thickness={2}
+              className="absolute inset-x-0 -bottom-[1px]"
+            />
+          )}
         </div>
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">{children}</div>
         {footer && (

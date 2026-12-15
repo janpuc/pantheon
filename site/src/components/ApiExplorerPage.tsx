@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Download, Search } from "lucide-react";
-import { CodeBlock } from "@pantheon/ui";
+import { CodeBlock, OculusBeam } from "@pantheon/ui";
 
 interface OpenAPIParam {
   name: string;
@@ -294,7 +294,22 @@ export const ApiExplorerPage: React.FC = () => {
       )}
 
       {/* Operations Accordion */}
-      <div className="mt-6 rounded-none border border-[var(--hairline-strong)] divide-y divide-[var(--hairline)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
+      <div className="relative mt-6 rounded-none border border-[var(--hairline-strong)] divide-y divide-[var(--hairline)] bg-[var(--stone-1)] basalt-rim overflow-hidden">
+        {!spec && !error && (
+          <>
+            <OculusBeam
+              variant="hairline"
+              tone="oculus"
+              thickness={2}
+              className="absolute inset-x-0 top-0"
+            />
+            <OculusBeam
+              variant="shaft"
+              tone="oculus"
+              label="Loading OpenAPI specification"
+            />
+          </>
+        )}
         {filtered.map((op) => {
           const isOpen = !!expanded[op.id];
           return (

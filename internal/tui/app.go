@@ -257,6 +257,7 @@ type Model struct {
 	usageOpen          bool
 	shortcutsOpen      bool
 	refreshingQ        bool
+	bgFetching         int
 	uploadingFiles     int
 	pendingAttachments []brain.Artifact
 	exitArmed          bool
@@ -452,8 +453,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
-		if m.streaming || m.localCmdRunning || m.peek.Streaming {
+		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.hasActiveRuns() {
 			m.animFrame = (m.animFrame + 1) % 100000
+			m.inbox.AnimFrame = m.animFrame
+			m.projects.AnimFrame = m.animFrame
 			if m.streaming || m.localCmdRunning {
 				m.refreshViewportContent()
 			}
@@ -787,6 +790,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case inboxMsg:
+		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err == nil {
 			m.inbox.Cards = msg.cards
 			m.syncProgramStatus()
@@ -817,18 +821,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case projectsMsg:
+		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err == nil {
 			m.projects.Projects = msg.projects
 			m.projects.Claims = msg.claims
 			m.refreshPaletteItems()
 			if len(msg.projects) > 0 {
 				idx := minInt(m.projects.Cursor, len(msg.projects)-1)
-				return m, m.cmdFetchProjectDetail(msg.projects[idx].ID)
+				return m, m.trackBgFetch(m.cmdFetchProjectDetail(msg.projects[idx].ID))
 			}
 		}
 		return m, nil
 
 	case projectDetailMsg:
+		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err == nil {
 			m.projects.Detail = msg.detail
 			m.projects.StepRail = msg.stepRail
@@ -839,6 +845,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case runStepsMsg:
+		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err != nil {
 			m.projects.StatusNote = "steps error: " + msg.err.Error()
 		} else {
@@ -849,6 +856,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case systemDumpMsg:
+		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err != nil {
 			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
 		} else if msg.text != "" {
@@ -1361,7 +1369,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "r":
 			m.refreshingQ = true
-			return m, m.cmdRefreshQuotas()
+			return m, tea.Batch(m.cmdRefreshQuotas(), tickEvery100ms())
 		}
 		return m, nil
 	}
@@ -1418,11 +1426,11 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case config.MatchesKey(key, kb.ViewInbox):
 		m.activeTab = TabInbox
 		m.syncProgramStatus()
-		return m, m.cmdFetchInbox()
+		return m, m.trackBgFetch(m.cmdFetchInbox())
 	case config.MatchesKey(key, kb.ViewProjects):
 		m.activeTab = TabProjects
 		m.syncProgramStatus()
-		return m, m.cmdFetchProjects()
+		return m, m.trackBgFetch(m.cmdFetchProjects())
 	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && kb.NextTab == "tab" && (strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") || m.hasActiveAtPicker())):
 		m.activeTab = (m.activeTab + 1) % 3
 		m.syncProgramStatus()
@@ -1521,7 +1529,7 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		return m, nil
 	case "refresh_quotas":
 		m.refreshingQ = true
-		return m, m.cmdRefreshQuotas()
+		return m, tea.Batch(m.cmdRefreshQuotas(), tickEvery100ms())
 	case "toggle_tools":
 		m.toggleAllToolsExpanded()
 		m.refreshViewportContent()
@@ -2239,9 +2247,9 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		case "/brain":
 			if rest == "" {
 				m.activeTab = TabProjects
-				return m, m.cmdFetchProjects()
+				return m, m.trackBgFetch(m.cmdFetchProjects())
 			}
-			return m, m.cmdRecallBrain(rest)
+			return m, m.trackBgFetch(m.cmdRecallBrain(rest))
 		}
 	}
 
@@ -2939,7 +2947,7 @@ func (m *Model) refreshViewportContent() {
 	if m.client != nil {
 		baseURL = m.client.BaseURL
 	}
-	spinGlyph := GeometricSpinner(m.animFrame)
+	spinGlyph := OculusArcSpinner(m.animFrame)
 	doc, toolZones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.keys)
 	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
@@ -3016,10 +3024,30 @@ func (m Model) View() string {
 	}
 }
 
+func (m Model) hasActiveRuns() bool {
+	return m.status != nil && m.status.ActiveRuns > 0
+}
+
+func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	m.bgFetching++
+	if m.bgFetching == 1 && !m.streaming && !m.localCmdRunning && !m.peek.Streaming {
+		return tea.Batch(cmd, tickEvery100ms())
+	}
+	return cmd
+}
+
 func (m Model) renderTopBar(width int) string {
 	left, right, _ := m.topBarLayout(width)
 	pad := maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right)-1)
-	return left + strings.Repeat(" ", pad) + right + "\n" + m.theme.Rule(maxInt(20, width-1))
+	ruleW := maxInt(20, width-1)
+	rule := m.theme.Rule(ruleW)
+	if m.bgFetching > 0 || m.refreshingQ {
+		rule = m.theme.ShimmerRule(ruleW, m.animFrame, m.theme.Accent)
+	}
+	return left + strings.Repeat(" ", pad) + right + "\n" + rule
 }
 
 // renderNowRunningBar returns a compact 1-line bar ONLY when background runs are active (empty at 0 active runs).
@@ -3049,7 +3077,8 @@ func (m Model) renderNowRunningBar(width int) string {
 			model = shortName(st.Model)
 		}
 	}
-	left := m.theme.BadgeInfo.Render("● NOW RUNNING") + " " +
+	left := m.theme.RenderMicroBeam(m.animFrame, m.theme.Accent, true) + " " +
+		m.theme.BadgeInfo.Render("Now running") + " " +
 		m.theme.AsstLabel.Render(active.ProjectID) + " " +
 		m.theme.MetaText.Render(fmt.Sprintf("[%s  %s  %s]", phase, model, elapsed))
 	right := m.theme.MetaText.Render(fmt.Sprintf("/steps %s   /steer <msg>", truncateStr(active.ID, 10)))

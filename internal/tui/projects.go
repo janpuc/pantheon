@@ -20,6 +20,7 @@ type ProjectsState struct {
 	StepRail      []brain.RunStep
 	Claims        []brain.Claim
 	StatusNote    string
+	AnimFrame     int
 }
 
 var (
@@ -214,7 +215,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 				badge = theme.BadgeOK.Render("succeeded")
 			case "running", "queued":
 				elapsed := time.Since(r.StartedAt).Round(time.Second)
-				badge = theme.BadgeInfo.Render(fmt.Sprintf("%s %s", r.Status, elapsed))
+				badge = theme.RenderMicroBeam(st.AnimFrame, theme.Accent, true) + " " + theme.BadgeInfo.Render(fmt.Sprintf("%s %s", r.Status, elapsed))
 			case "failed", "timed_out":
 				badge = theme.BadgeErr.Render(r.Status)
 			}
@@ -246,20 +247,20 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 	if len(st.StepRail) > 0 {
 		parts = append(parts, "", theme.ToolHeader.Render("Step Rail"))
 		for _, step := range st.StepRail[:minInt(5, len(st.StepRail))] {
-			dot := "●"
-			dotStyle := theme.BadgeInfo
-			if step.Status == "done" {
-				dot = "✓"
-				dotStyle = theme.BadgeOK
-			} else if step.Status == "failed" {
-				dot = "✗"
-				dotStyle = theme.BadgeErr
+			var statusMark string
+			switch step.Status {
+			case "done":
+				statusMark = theme.BadgeOK.Render("✓")
+			case "failed":
+				statusMark = theme.BadgeErr.Render("✗")
+			default:
+				statusMark = theme.RenderMicroBeam(st.AnimFrame, theme.Accent, true)
 			}
 			metaTxt := fmt.Sprintf("%s  %s", step.Phase, formatHumanDuration(step.ElapsedMs))
 			if step.Model != "" {
 				metaTxt += "  " + shortName(step.Model)
 			}
-			parts = append(parts, fmt.Sprintf("  %s %-16s %s", dotStyle.Render(dot), truncateStr(step.StepName, 16), theme.MetaText.Render(metaTxt)))
+			parts = append(parts, fmt.Sprintf("  %s %-16s %s", statusMark, truncateStr(step.StepName, 16), theme.MetaText.Render(metaTxt)))
 		}
 	}
 

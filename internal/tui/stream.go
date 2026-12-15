@@ -681,6 +681,14 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 
 func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool) string {
 	var lines []string
+	// Extract frame index from Oculus arc spinner so active tool rails glide in sync with the 10Hz tick.
+	railFrame := 0
+	for fi, g := range oculusArcFrames {
+		if spinnerView == g {
+			railFrame = fi
+			break
+		}
+	}
 	for i, tr := range traces {
 		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
 		lbl := humanizeToolLabel(tr, done)
@@ -689,7 +697,11 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 			if tr.DurationMs > 0 {
 				dur = "  " + formatHumanDuration(tr.DurationMs)
 			}
-			lines = append(lines, "  "+theme.BadgeOK.Render("✓")+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
+			mark := theme.BadgeOK.Render("✓")
+			if tr.IsError {
+				mark = theme.BadgeErr.Render("✗")
+			}
+			lines = append(lines, "  "+mark+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
 		} else {
 			elapsed := ""
 			if i < len(starts) && !starts[i].IsZero() {
@@ -698,17 +710,22 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 			lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
 		}
 		if expanded {
+			var subLines []string
 			if code := extractTraceSnippet(tr); code != "" {
 				codeLines := strings.Split(truncateStr(code, 280), "\n")
 				if len(codeLines) > 4 {
 					codeLines = codeLines[:4]
 				}
 				for _, cl := range codeLines {
-					lines = append(lines, "    "+theme.CodeText.Render(truncateStr(cl, maxInt(20, width-8))))
+					subLines = append(subLines, theme.CodeText.Render(truncateStr(cl, maxInt(20, width-8))))
 				}
 			}
 			if out := strings.TrimSpace(tr.Output); out != "" && out != "done" {
-				lines = append(lines, theme.MetaText.Render("    -> "+singleLine(out, maxInt(20, width-10))))
+				subLines = append(subLines, theme.MetaText.Render("-> "+singleLine(out, maxInt(20, width-10))))
+			}
+			for li, sl := range subLines {
+				rail := theme.RenderVerticalRailGlyph(li, len(subLines), railFrame, !done, tr.IsError)
+				lines = append(lines, "  "+rail+" "+sl)
 			}
 		}
 	}
@@ -799,12 +816,7 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	}
 	innerW := maxInt(20, width-3)
 	for i, tr := range traces {
-		railCol := theme.Success
-		if tr.IsError {
-			railCol = theme.Danger
-		} else if strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0 {
-			railCol = theme.Accent
-		}
+		running := strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0
 		dur := ""
 		if tr.DurationMs > 0 {
 			dur = fmt.Sprintf("  %s", formatHumanDuration(tr.DurationMs))
@@ -826,9 +838,9 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 			Width(innerW).
 			Padding(0, 1).
 			Render(strings.Join(itemLines, "\n"))
-		rail := lipgloss.NewStyle().Foreground(railCol).Render("▎")
 		cardLines := strings.Split(card, "\n")
 		for li, cl := range cardLines {
+			rail := theme.RenderVerticalRailGlyph(li, len(cardLines), 0, running, tr.IsError)
 			cardLines[li] = "  " + rail + cl
 		}
 		blocks = append(blocks, strings.Join(cardLines, "\n"))

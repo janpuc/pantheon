@@ -24,3 +24,11 @@ export type { CodeBlockProps } from "./CodeBlock";
 
 export { Toast } from "./Toast";
 export type { ToastProps } from "./Toast";
+
+export { OculusBeam, OculusBeamText } from "./OculusBeam";
+export type {
+  OculusBeamProps,
+  OculusBeamTextProps,
+  OculusBeamTone,
+  OculusBeamVariant,
+} from "./OculusBeam";

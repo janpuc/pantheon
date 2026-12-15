@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers, RefreshCw } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers } from "lucide-react";
 import { ToolTrace } from "./api";
+import { OculusBeam, OculusBeamText } from "./ui";
 
 // humanizeAction translates raw Pantheon Code Mode / MCP tool traces into clear human-readable labels.
 export function humanizeAction(tr: ToolTrace, code: string): string {
@@ -117,15 +118,17 @@ export function ThinkingDisclosure({ thinking, streaming, startedAt, thinkDurati
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           {streaming ? (
-            <RefreshCw className="w-3 h-3 text-[var(--oculus)] animate-spin shrink-0" />
+            <OculusBeam variant="micro" tone="oculus" />
           ) : expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
           ) : (
             <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span className={streaming ? "text-[var(--oculus)]" : "text-[var(--ink-secondary)]"}>
-            {streaming ? "Thinking" : "Thought"}
-          </span>
+          {streaming ? (
+            <OculusBeamText tone="oculus">Thinking</OculusBeamText>
+          ) : (
+            <span className="text-[var(--ink-secondary)]">Thought</span>
+          )}
           {preview && (
             <span className="truncate text-[var(--ink-muted)] font-normal">{preview}</span>
           )}
@@ -216,17 +219,19 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
           className="inline-flex items-center gap-1.5 text-[var(--oculus)] cursor-pointer"
         >
           {streaming ? (
-            <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+            <OculusBeam variant="micro" tone="oculus" />
           ) : (
             <ChevronDown className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>
-            {streaming
-              ? hasTraces
+          {streaming ? (
+            <OculusBeamText tone="oculus">
+              {hasTraces
                 ? humanizeAction(traces[traces.length - 1], extractCodeFromTrace(traces[traces.length - 1]))
-                : "Thinking"
-              : `${traces.length} action${traces.length === 1 ? "" : "s"}`}
-          </span>
+                : "Thinking"}
+            </OculusBeamText>
+          ) : (
+            <span>{`${traces.length} action${traces.length === 1 ? "" : "s"}`}</span>
+          )}
         </button>
         <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)] tabular-nums">
           {tokensPerSec && tokensPerSec > 0 ? (
@@ -251,8 +256,16 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
             return (
               <li
                 key={i}
-                className={`cr-step-enter pl-3 py-1 transition ${isActive ? "cr-action-sweep bg-[var(--oculus-dim)]" : ""}`}
+                className={`relative cr-step-enter pl-3 py-1 transition ${isActive ? "bg-[var(--oculus-dim)]" : ""}`}
               >
+                {isActive && (
+                  <OculusBeam
+                    variant="vertical"
+                    tone="oculus"
+                    thickness={2}
+                    className="absolute -left-[2px] inset-y-0"
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => setOpenStep((prev) => ({ ...prev, [i]: !prev[i] }))}
@@ -260,7 +273,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     {isActive ? (
-                      <RefreshCw className="w-3 h-3 text-[var(--oculus)] animate-spin shrink-0" />
+                      <OculusBeam variant="micro" tone="oculus" />
                     ) : isWeb ? (
                       <Globe className="w-3 h-3 text-[var(--oculus)] shrink-0" />
                     ) : isRLM ? (

@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { X } from "lucide-react";
+import { OculusBeam, OculusBeamTone } from "./OculusBeam";
 
 export interface DialogProps {
   open: boolean;
@@ -10,6 +11,8 @@ export interface DialogProps {
   alignTop?: boolean;
   zIndexClass?: string;
   closeOnEscape?: boolean;
+  loading?: boolean;
+  loadingTone?: OculusBeamTone;
   children: React.ReactNode;
 }
 
@@ -22,6 +25,8 @@ export function Dialog({
   alignTop = false,
   zIndexClass = "z-50",
   closeOnEscape = true,
+  loading = false,
+  loadingTone = "oculus",
   children,
 }: DialogProps) {
   useEffect(() => {
@@ -47,8 +52,16 @@ export function Dialog({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`basalt-dialog basalt-rim cr-safe-bottom w-full max-h-[85dvh] ${maxWidthClass} rounded-none border-t md:border border-[var(--hairline-strong)] bg-[var(--stone-1)] shadow-2xl overflow-hidden flex flex-col`}
+        className={`relative basalt-dialog basalt-rim cr-safe-bottom w-full max-h-[85dvh] ${maxWidthClass} rounded-none border-t md:border border-[var(--hairline-strong)] bg-[var(--stone-1)] shadow-2xl overflow-hidden flex flex-col`}
       >
+        {loading && (
+          <OculusBeam
+            variant="hairline"
+            tone={loadingTone}
+            thickness={2}
+            className="absolute inset-x-0 top-0 z-20"
+          />
+        )}
         <div className="md:hidden flex justify-center pt-2.5 pb-1 shrink-0">
           <div className="w-10 h-[2px] bg-[var(--hairline-strong)]" />
         </div>

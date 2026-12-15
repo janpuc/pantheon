@@ -395,8 +395,8 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 		},
 	}
 	bar := m.renderNowRunningBar(110)
-	if !strings.Contains(bar, "NOW RUNNING") || !strings.Contains(bar, "demo-app") || !strings.Contains(bar, "verify") {
-		t.Fatalf("expected active Now Running bar with phase/project, got %q", bar)
+	if !strings.Contains(strings.ToLower(bar), "now running") || !strings.Contains(bar, "demo-app") || !strings.Contains(bar, "verify") {
+		t.Fatalf("expected active Now running bar with phase/project, got %q", bar)
 	}
 
 	// 3. parseSteerArgs handles both single-active-run shorthand and explicit run ID.

@@ -909,6 +909,76 @@ func (t Theme) OculusStatusRule(width, frame int, phase string, elapsed string, 
 	return leftStr + midStr + rightStr
 }
 
+// RenderMicroBeam renders a crisp 4-cell traveling Oculus micro-beam (┄━┄┄ -> ┄┄━┄ -> ┄┄┄━)
+// for active running rows (cyan) or a calm steady warm amber beam (┄━━┄) for waiting approvals.
+func (t Theme) RenderMicroBeam(frame int, col lipgloss.Color, animated bool) string {
+	if !animated {
+		dim := t.Divider.Render("┄")
+		core := lipgloss.NewStyle().Foreground(col).Bold(true).Render("━━")
+		return dim + core + dim
+	}
+	if frame < 0 {
+		frame = 0
+	}
+	pos := (frame / 2) % 4
+	peakCol := lipgloss.Color("#e0f2fe")
+	if t.Light {
+		peakCol = col
+	}
+	if col == t.Warning {
+		peakCol = lipgloss.Color("#fef3c7")
+		if t.Light {
+			peakCol = col
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < 4; i++ {
+		if i == pos {
+			b.WriteString(lipgloss.NewStyle().Foreground(peakCol).Bold(true).Render("━"))
+		} else if i == (pos+3)%4 {
+			b.WriteString(lipgloss.NewStyle().Foreground(col).Render("┄"))
+		} else {
+			b.WriteString(t.Divider.Render("┄"))
+		}
+	}
+	return b.String()
+}
+
+// RenderVerticalRailGlyph renders a 1-cell vertical left rail ("▎") for line idx out of total lines.
+// While running, a bright specular cyan highlight travels vertically down the rail; on completion
+// it locks solid emerald (success) or crimson (error).
+func (t Theme) RenderVerticalRailGlyph(lineIdx, totalLines, frame int, running, isErr bool) string {
+	if !running {
+		col := t.Success
+		if isErr {
+			col = t.Danger
+		}
+		return lipgloss.NewStyle().Foreground(col).Render("▎")
+	}
+	if totalLines < 1 {
+		totalLines = 1
+	}
+	pos := frame % (totalLines + 2)
+	dist := lineIdx - pos
+	if dist < 0 {
+		dist = -dist
+	}
+	peakCol := lipgloss.Color("#e0f2fe")
+	midCol := lipgloss.Color("#38bdf8")
+	if t.Light {
+		peakCol = lipgloss.Color("#0284c7")
+		midCol = lipgloss.Color("#0891b2")
+	}
+	switch {
+	case dist == 0:
+		return lipgloss.NewStyle().Foreground(peakCol).Bold(true).Render("▎")
+	case dist == 1:
+		return lipgloss.NewStyle().Foreground(midCol).Render("▎")
+	default:
+		return t.Divider.Render("▎")
+	}
+}
+
 // ShimmerRule draws a kinetic hairline divider with a smooth 10-column glowing pulse gliding across width.
 func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) string {
 	if width < 4 {

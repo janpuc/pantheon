@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Activity, CheckCircle2, ChevronDown, ChevronRight, RefreshCw, Send, XCircle } from "lucide-react";
+import { Activity, CheckCircle2, ChevronDown, ChevronRight, Send, XCircle } from "lucide-react";
 import { RunItem, RunSteer, RunStep } from "./api";
-import { Button, SlideDrawer } from "./ui";
+import { Button, OculusBeam, OculusBeamText, SlideDrawer } from "./ui";
 
 export function formatRouteBadge(role?: string, model?: string, reason?: string): string {
   const shortModel = model ? model.split("/").pop() || model : "";
@@ -50,6 +50,10 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
 
   const primary = active[0];
   const step = activeSteps[primary.id];
+  const isWaitingGate =
+    primary.status === "waiting" ||
+    Boolean(step?.phase && /wait|gate|approv|human/i.test(step.phase));
+  const beamTone = isWaitingGate ? "amber" : "oculus";
   const badge = formatRouteBadge(
     step?.role || primary.role,
     step?.model || primary.model,
@@ -70,11 +74,23 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
   }
 
   return (
-    <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--oculus-dim)] px-4 py-1.5">
+    <div
+      className={`relative overflow-hidden shrink-0 border-b border-[var(--hairline)] px-4 py-1.5 ${
+        isWaitingGate ? "bg-amber-500/10" : "bg-[var(--oculus-dim)]"
+      }`}
+    >
+      <OculusBeam
+        variant="hairline"
+        tone={beamTone}
+        thickness={2}
+        className="absolute inset-x-0 top-0"
+      />
       <div className="flex items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <RefreshCw className="w-3.5 h-3.5 text-[var(--oculus)] animate-spin shrink-0" />
-          <span className="font-semibold text-[var(--oculus)] shrink-0">Now Running</span>
+          <OculusBeam variant="micro" tone={beamTone} />
+          <OculusBeamText tone={beamTone} className="font-semibold shrink-0">
+            {isWaitingGate ? "Waiting for approval" : "Now Running"}
+          </OculusBeamText>
           <span className="font-mono truncate text-[var(--ink-primary)]">{primary.project_id}</span>
           {step?.phase && (
             <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)] shrink-0">
@@ -164,6 +180,8 @@ export function StepRailModal({
       onClose={onClose}
       zIndexClass={zIndexClass}
       closeOnEscape={closeOnEscape}
+      loading={isActive}
+      loadingTone="oculus"
       title={
         <>
           <Activity className="w-4 h-4 text-[var(--oculus)] shrink-0" />
@@ -218,25 +236,46 @@ export function StepRailModal({
       }
     >
       {steps.length === 0 ? (
-        <p className="text-xs text-[var(--ink-secondary)] font-mono">Waiting for first step event</p>
+        isActive ? (
+          <OculusBeam variant="shaft" tone="oculus" label="Waiting for first step" />
+        ) : (
+          <p className="text-xs text-[var(--ink-secondary)] font-mono">No steps recorded</p>
+        )
       ) : (
         <ol className="relative border-l border-[var(--hairline)] ml-2 space-y-3">
           {steps.map((st) => {
             const isOpen = !!expanded[st.id];
             const hasTail = Boolean(st.stdout_tail || st.stderr_tail);
             const stBadge = formatRouteBadge(st.role, st.model, st.route_reason);
+            const isStepRunning = st.status !== "done" && st.status !== "failed";
             return (
-              <li key={st.id} className="ml-4">
+              <li key={st.id} className="relative ml-4">
+                {isStepRunning && (
+                  <OculusBeam
+                    variant="vertical"
+                    tone="oculus"
+                    thickness={2}
+                    className="absolute -left-[17px] top-0 bottom-0"
+                  />
+                )}
                 <span
-                  className={`absolute -left-[5px] mt-2.5 w-2 h-2 border border-[var(--stone-1)] ${
+                  className={`absolute -left-[21px] mt-2.5 w-2 h-2 border border-[var(--stone-1)] ${
                     st.status === "done"
                       ? "bg-[var(--oculus)]"
                       : st.status === "failed"
                       ? "bg-[var(--crimson)]"
-                      : "bg-[var(--amber)]"
+                      : "bg-[var(--oculus)]"
                   }`}
                 />
-                <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5 space-y-1.5">
+                <div className="relative overflow-hidden border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5 space-y-1.5">
+                  {isStepRunning && (
+                    <OculusBeam
+                      variant="hairline"
+                      tone="oculus"
+                      thickness={1}
+                      className="absolute inset-x-0 top-0"
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       {st.status === "done" ? (
@@ -244,9 +283,15 @@ export function StepRailModal({
                       ) : st.status === "failed" ? (
                         <XCircle className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" />
                       ) : (
-                        <RefreshCw className="w-3.5 h-3.5 text-[var(--amber)] animate-spin shrink-0" />
+                        <OculusBeam variant="micro" tone="oculus" />
                       )}
-                      <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>
+                      {isStepRunning ? (
+                        <OculusBeamText tone="oculus" className="font-mono font-semibold text-[11px]">
+                          {st.phase}
+                        </OculusBeamText>
+                      ) : (
+                        <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>
+                      )}
                       <span className="font-medium truncate">{st.step_name}</span>
                     </div>
                     <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">

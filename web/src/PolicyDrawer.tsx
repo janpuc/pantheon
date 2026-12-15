@@ -5,6 +5,7 @@ import {
   buildGroupedModelOptions,
   Button,
   formatTTFT,
+  OculusBeam,
   SegmentedTabs,
   Select,
   shortModelName,
@@ -40,6 +41,7 @@ export function PolicyDrawer({
   const [harvestEnabled, setHarvestEnabled] = useState(false);
   const [harvestBusy, setHarvestBusy] = useState(false);
   const [savingRole, setSavingRole] = useState("");
+  const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState<"info" | "error">("info");
   const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({});
@@ -64,6 +66,7 @@ export function PolicyDrawer({
   );
 
   async function load(targetScope = scopeProject) {
+    setLoading(true);
     try {
       const q = targetScope ? `?project_id=${encodeURIComponent(targetScope)}` : "";
       const [polRes, sbRes, harvestRes] = await Promise.all([
@@ -77,6 +80,8 @@ export function PolicyDrawer({
     } catch (err) {
       setNoticeTone("error");
       setNotice(`Failed to load model policy: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -191,6 +196,8 @@ export function PolicyDrawer({
       open={open}
       onClose={onClose}
       closeOnEscape={closeOnEscape}
+      loading={loading || harvestBusy || Boolean(savingRole)}
+      loadingTone="oculus"
       headerLeft={
         <SegmentedTabs
           value={tab}
@@ -230,7 +237,9 @@ export function PolicyDrawer({
           </div>
 
           <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-0)]">
-            {policies.map((pol) => {
+            {loading && policies.length === 0 ? (
+              <OculusBeam variant="shaft" tone="oculus" label="Loading model policy" />
+            ) : policies.map((pol) => {
               const fbOpen = !!expandedFallbacks[pol.role];
               const fbCount = pol.fallbacks?.length || 0;
               return (

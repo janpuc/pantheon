@@ -70,6 +70,8 @@ import {
   Button,
   Dialog,
   Kbd,
+  OculusBeam,
+  OculusBeamText,
   SegmentedTabs,
   Select,
   shortModelName,
@@ -350,6 +352,8 @@ export default function App() {
     }, 2400);
   }, []);
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
+  const [brainRefreshing, setBrainRefreshing] = useState(false);
+  const [streamElapsedSec, setStreamElapsedSec] = useState(0);
   const [brainDrawerOpen, setBrainDrawerOpen] = useState(false);
   const [claims, setClaims] = useState<ClaimItem[]>([]);
   const [recallQuery, setRecallQuery] = useState("");
@@ -2138,6 +2142,39 @@ export default function App() {
     return items.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
   }, [autocompleteEnabled, cmdQuery, distinctModels, mountedProject, toggleAutocomplete]);
 
+  useEffect(() => {
+    if (!sending) {
+      setStreamElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => {
+      setStreamElapsedSec((Date.now() - started) / 1000);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [sending]);
+
+  const activeStreamPhase = useMemo(() => {
+    if (!sending) return "";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      if (m.text && m.text.trim().length > 0) return "Writing";
+      if (m.tool_traces && m.tool_traces.length > 0) return "Running tools";
+      if (m.thinking && m.thinking.trim().length > 0) return "Thinking";
+      return streamElapsedSec < 0.7 ? "Recalling" : "Thinking";
+    }
+    return "Thinking";
+  }, [sending, messages, streamElapsedSec]);
+
+  if (auth === null) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[var(--stone-0)] text-[var(--ink-primary)] p-6">
+        <OculusBeam variant="shaft" tone="oculus" label="Connecting to Pantheon" />
+      </div>
+    );
+  }
+
   if (auth && !auth.authenticated) {
     return (
       <div className="relative min-h-dvh flex items-center justify-center p-6 bg-[#07080b] text-[#f4f4f6] overflow-hidden">
@@ -2482,17 +2519,31 @@ export default function App() {
                       ? sanitizeHumanText(item.card.body)
                       : "";
 
+                  const isCardRunning = Boolean(
+                    item.status === "running" ||
+                    (item.card?.run_id &&
+                      (status?.recent_runs || []).some(
+                        (r) => r.id === item.card?.run_id && (r.status === "running" || r.status === "queued")
+                      ))
+                  );
+
                   return (
                     <article
                       key={item.id}
                       style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
                       onClick={() => setInboxCursor(idx)}
-                      className={`cr-card-enter basalt-rim rounded-none border bg-[var(--stone-1)] p-4 sm:p-5 space-y-3.5 transition-colors duration-120 ${
+                      className={`relative overflow-hidden cr-card-enter basalt-rim rounded-none border bg-[var(--stone-1)] p-4 sm:p-5 space-y-3.5 transition-colors duration-120 ${
                         idx === inboxCursor
                           ? "border-[var(--oculus)]/60 border-l-2 border-l-[var(--oculus)]"
                           : "border-[var(--hairline-strong)]"
                       }`}
                     >
+                      <OculusBeam
+                        variant="hairline"
+                        tone={isCardRunning ? "oculus" : "amber"}
+                        thickness={isCardRunning ? 2 : 1}
+                        className="absolute inset-x-0 top-0"
+                      />
                       <div className="flex items-start justify-between gap-3">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -3045,8 +3096,9 @@ export default function App() {
                 {(pendingAttachments.length > 0 || uploadingFiles) && (
                   <div className="flex flex-wrap items-center gap-2 px-1">
                     {uploadingFiles && (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--oculus-dim)] text-[var(--oculus)] border border-[var(--oculus)]/30">
-                        <RefreshCw className="w-3 h-3 animate-spin" /> Uploading
+                      <span className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30">
+                        <OculusBeam variant="micro" tone="oculus" />
+                        <OculusBeamText tone="oculus">Uploading</OculusBeamText>
                       </span>
                     )}
                     {pendingAttachments.map((art) => {
@@ -3084,12 +3136,20 @@ export default function App() {
                   onSubmit={handleSendChat}
                   className={`relative overflow-hidden bg-[var(--cr-surface)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 ${
                     sending
-                      ? "cr-composer-generating border-[var(--oculus)]/55"
+                      ? "border-[var(--oculus)]/55"
                       : forkMode
                       ? "border-amber-500/55"
                       : "border-[var(--cr-border)]"
                   }`}
                 >
+                  {sending && (
+                    <OculusBeam
+                      variant="hairline"
+                      tone="oculus"
+                      thickness={2}
+                      className="absolute inset-x-0 top-0 z-20"
+                    />
+                  )}
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -3166,6 +3226,16 @@ export default function App() {
                     >
                       →
                     </button>
+                  )}
+                  {sending && (
+                    <div className="shrink-0 hidden sm:inline-flex items-center gap-2 px-2 text-[11px] font-mono tabular-nums">
+                      <OculusBeamText tone="oculus">{activeStreamPhase || "Thinking"}</OculusBeamText>
+                      <span className="text-[var(--ink-muted)]">
+                        {streamElapsedSec < 10
+                          ? `${streamElapsedSec.toFixed(1)}s`
+                          : `${Math.floor(streamElapsedSec)}s`}
+                      </span>
+                    </div>
                   )}
                   {sending ? (
                     <Button
@@ -3301,6 +3371,8 @@ export default function App() {
         zIndexClass="z-[65]"
         closeOnEscape={false}
         maxWidthClass="md:max-w-2xl"
+        loading={peekSending}
+        loadingTone="amber"
         title={
           <span className="flex items-center gap-2 min-w-0">
             <span className="font-mono text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
@@ -3324,7 +3396,9 @@ export default function App() {
                 </div>
                 <div className="pl-4 border-l border-[var(--hairline)] text-sm leading-relaxed text-[var(--ink-primary)]">
                   {t.streaming && !t.answer ? (
-                    <span className="text-xs font-mono text-[var(--ink-secondary)]">Thinking</span>
+                    <OculusBeamText tone="amber" className="text-xs font-mono">
+                      Quick answer
+                    </OculusBeamText>
                   ) : (
                     <Markdown content={t.answer} streaming={t.streaming} />
                   )}
@@ -3549,6 +3623,8 @@ export default function App() {
         open={compareOpen}
         onClose={() => setCompareOpen(false)}
         closeOnEscape={false}
+        loading={compareBusy}
+        loadingTone="oculus"
         headerLeft={
           <SegmentedTabs
             value={compareMode}
@@ -3682,6 +3758,8 @@ export default function App() {
         open={brainDrawerOpen}
         onClose={() => setBrainDrawerOpen(false)}
         closeOnEscape={false}
+        loading={brainRefreshing}
+        loadingTone="oculus"
         title={
           <>
             <Brain className="w-4 h-4 text-[#0891b2] dark:text-[#22d3ee]" />
@@ -3693,12 +3771,16 @@ export default function App() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() =>
+              disabled={brainRefreshing}
+              onClick={() => {
+                setBrainRefreshing(true);
                 void apiFetch("/api/v1/brain/reflect", {
                   method: "POST",
                   body: JSON.stringify({ project_id: mountedProject }),
-                }).then(() => showToast("Refreshed project memory"))
-              }
+                })
+                  .then(() => showToast("Refreshed project memory"))
+                  .finally(() => setBrainRefreshing(false));
+              }}
             >
               <RefreshCw className="w-3.5 h-3.5" /> Refresh
             </Button>
@@ -3971,6 +4053,8 @@ export default function App() {
           setSelectedProject(null);
         }}
         closeOnEscape={false}
+        loading={projectActionBusy}
+        loadingTone="oculus"
         title={selectedProject?.project.name}
         subtitle={
           selectedProject
@@ -4343,6 +4427,8 @@ export default function App() {
         open={drawerRunsOpen}
         onClose={() => setDrawerRunsOpen(false)}
         closeOnEscape={false}
+        loading={refreshingQuotas}
+        loadingTone="oculus"
         title="Quotas & Workers"
         headerActions={
           <Button
@@ -4351,8 +4437,17 @@ export default function App() {
             onClick={() => void handleRefreshQuotas()}
             disabled={refreshingQuotas}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshingQuotas ? "animate-spin" : ""}`} />
-            {refreshingQuotas ? "Probing" : "Refresh"}
+            {refreshingQuotas ? (
+              <>
+                <OculusBeam variant="micro" tone="oculus" />
+                <OculusBeamText tone="oculus">Probing quotas</OculusBeamText>
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </>
+            )}
           </Button>
         }
       >
