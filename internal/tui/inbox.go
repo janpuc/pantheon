@@ -19,6 +19,8 @@ type InboxState struct {
 	PreviewBundles                               map[string]*ArtifactBundle
 	Inspecting                                   *ArtifactBundle
 	InspectArtifact, StatusNote                  string
+	KittyCache                                   *kittyImgCache
+	InlineImagesEnabled                          bool
 }
 
 type inboxActionPill struct {
@@ -212,6 +214,9 @@ func renderInboxCardDetailWithMeta(theme Theme, st *InboxState, kb config.KeyMap
 			parts = append(parts, "", theme.ToolHeader.Render("Artifacts (click or press d to pull to cwd)"))
 			meta.artifactRowStart, meta.artifacts = strings.Count(strings.Join(parts, "\n"), "\n")+1, arts
 			parts = append(parts, renderArtifactPullRows(theme, arts, width, "inbox:artifact:", hoveredTarget)...)
+			if imgBlk := renderAttachmentImages(theme, arts, width, st.InlineImagesEnabled, st.KittyCache); imgBlk != "" {
+				parts = append(parts, "", imgBlk)
+			}
 		}
 		if files := extractInboxCardFiles(c); len(files) > 0 {
 			chips := make([]string, len(files))

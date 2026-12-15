@@ -284,7 +284,7 @@ func (m *Model) refreshViewportContent() {
 		Width: w, DefaultExpanded: m.toolsExpanded, ExpandedTools: m.expandedTools, ExpandedLiveTools: m.expandedLiveTools,
 		ExpandedThinking: m.expandedThinking, ExpandedMemories: m.expandedMemories, SpinnerView: OculusArcSpinner(m.animFrame),
 		LiveStats: liveStats, Project: m.project, BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
-		Keys: m.keys, Cache: m.streamCache,
+		Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache, InlineImagesEnabled: m.inlineImagesEnabled,
 	})
 	m.streamToolLines, m.streamTurnLines = toolZones, turnLines
 	m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)

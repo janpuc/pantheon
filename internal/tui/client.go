@@ -28,6 +28,7 @@ type Client struct {
 	BaseURL, Token                        string
 	HTTP, Stream                          *http.Client
 	GETRetryBackoffs, StreamRetryBackoffs []time.Duration
+	RealtimeRetryMin, RealtimeRetryMax    time.Duration
 }
 
 // NewClient creates a Pantheon TUI API client backed by the shared keepalive transport.
@@ -134,6 +135,15 @@ type SSEChunk struct {
 	ErrCode        string             `json:"code"`
 	ErrDetail      string             `json:"detail"`
 	ErrRetryable   bool               `json:"-"`
+}
+
+// RealtimePulse represents a server-sent cluster event from GET /api/v1/realtime.
+type RealtimePulse struct {
+	Kind      string `json:"kind"`
+	ProjectID string `json:"project_id,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Timestamp int64  `json:"ts,omitempty"`
+	Connected *bool  `json:"-"`
 }
 
 type SuggestRequest = localai.CompleteRequest
@@ -421,6 +431,126 @@ func (c *Client) DownloadArtifact(ctx context.Context, artifactID, destPath stri
 	defer out.Close()
 	n, err := io.Copy(out, resp.Body)
 	return destPath, n, err
+}
+
+// FetchArtifactBytes downloads raw artifact bytes into memory (bounded to 10 MiB) for inline previews.
+func (c *Client) FetchArtifactBytes(ctx context.Context, artifactID string) ([]byte, error) {
+	rawID := strings.TrimPrefix(strings.TrimSpace(artifactID), "artifact://")
+	if rawID == "" {
+		return nil, fmt.Errorf("artifact id is required")
+	}
+	resp, err := c.doRaw(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(rawID)+"/download", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+}
+
+// StreamRealtime subscribes to GET /api/v1/realtime (SSE) with jittered exponential backoff (1s -> 30s).
+func (c *Client) StreamRealtime(ctx context.Context) <-chan RealtimePulse {
+	ch := make(chan RealtimePulse, 32)
+	go func() {
+		defer close(ch)
+		minDelay := pick(c.RealtimeRetryMin > 0, c.RealtimeRetryMin, time.Second)
+		maxDelay := pick(c.RealtimeRetryMax > 0, c.RealtimeRetryMax, 30*time.Second)
+		if maxDelay < minDelay {
+			maxDelay = minDelay
+		}
+		httpCli := c.Stream
+		if httpCli == nil {
+			httpCli = c.HTTP
+		}
+		if httpCli == nil {
+			httpCli = http.DefaultClient
+		}
+		emitConn := func(state bool) bool {
+			v := state
+			select {
+			case ch <- RealtimePulse{Connected: &v}:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
+		backoff := minDelay
+		connected := false
+		for ctx.Err() == nil {
+			req, err := c.newRequest(ctx, http.MethodGet, "/api/v1/realtime", nil, "")
+			if err != nil {
+				return
+			}
+			req.Header.Set("Accept", "text/event-stream")
+			resp, err := httpCli.Do(req)
+			if err == nil && resp.StatusCode == http.StatusOK {
+				backoff = minDelay
+				if !connected {
+					connected = true
+					if !emitConn(true) {
+						_ = resp.Body.Close()
+						return
+					}
+				}
+				decodeRealtimeSSE(ctx, resp.Body, ch)
+				_ = resp.Body.Close()
+			} else if resp != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+			}
+			if connected {
+				connected = false
+				if !emitConn(false) {
+					return
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if engine.SleepContext(ctx, engine.JitteredDelay(backoff)) != nil {
+				return
+			}
+			backoff = min(maxDelay, backoff*2)
+		}
+	}()
+	return ch
+}
+
+func decodeRealtimeSSE(ctx context.Context, r io.Reader, ch chan<- RealtimePulse) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 16*1024), 512*1024)
+	curEvent := ""
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" {
+			curEvent = ""
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if ev, ok := strings.CutPrefix(line, "event:"); ok {
+			curEvent = strings.TrimSpace(ev)
+			continue
+		}
+		if raw, ok := strings.CutPrefix(line, "data:"); ok {
+			if curEvent != "" && curEvent != "pulse" {
+				continue
+			}
+			data := strings.TrimSpace(raw)
+			if data == "" {
+				continue
+			}
+			var pulse RealtimePulse
+			if json.Unmarshal([]byte(data), &pulse) == nil && strings.TrimSpace(pulse.Kind) != "" {
+				select {
+				case ch <- pulse:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}
 }
 
 func (c *Client) StreamChat(ctx context.Context, projectID, message, model string, fork bool, attachments []string) <-chan SSEChunk {

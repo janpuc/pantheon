@@ -56,14 +56,18 @@ var (
 		"#0284c7", "#0284c7", "#111319", "#111319", "#94a3b8", "#fef7e6",
 		"#0f172a", "#dc2626", "#d97706", "#0891b2", "#d97706", "#0284c7", "#111319",
 	}
-	cachedDarkTheme  = buildTheme(darkPalette)
-	cachedLightTheme = buildTheme(lightPalette)
+	cachedDarkTheme  = buildTheme(darkPalette, nil)
+	cachedLightTheme = buildTheme(lightPalette, nil)
 )
 
-func buildTheme(p paletteSpec) Theme {
-	fg := func(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c) }
-	fgB := func(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c).Bold(true) }
-	bgFg := func(bg, c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Background(bg).Foreground(c) }
+func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
+	newStyle := lipgloss.NewStyle
+	if r != nil {
+		newStyle = r.NewStyle
+	}
+	fg := func(c lipgloss.Color) lipgloss.Style { return newStyle().Foreground(c) }
+	fgB := func(c lipgloss.Color) lipgloss.Style { return newStyle().Foreground(c).Bold(true) }
+	bgFg := func(bg, c lipgloss.Color) lipgloss.Style { return newStyle().Background(bg).Foreground(c) }
 
 	div, acc, warn, errSt, okSt, hov := fg(p.faint), fg(p.accent), fg(p.warning), fg(p.danger), fg(p.success), fg(p.hoverCol)
 	mountedFg, railMid := pick(p.light, p.luminous, p.accent), pick(p.light, p.accent, p.luminous)
@@ -73,17 +77,17 @@ func buildTheme(p paletteSpec) Theme {
 		Purple: p.accent, Surface: p.surface, UserBandBg: p.userBandBg, ToolBg: p.toolBg,
 		PeekBg: p.peekBg, hoverCol: p.hoverCol, luminous: p.luminous,
 		TabActive: fgB(p.accent).Padding(0, 1), TabInactive: fg(p.muted).Padding(0, 1), Divider: div,
-		UserBar:  lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.ThickBorder()).BorderForeground(p.accent).PaddingLeft(1),
+		UserBar:  newStyle().BorderLeft(true).BorderStyle(lipgloss.ThickBorder()).BorderForeground(p.accent).PaddingLeft(1),
 		UserBand: bgFg(p.userBandBg, p.text).Padding(1, 2), UserLabel: fgB(p.accent), AsstLabel: fgB(p.text),
 		ThinkingText: fg(p.muted).Italic(true), MemoryLine: okSt,
-		MemoryBlock: lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.success).Background(p.toolBg).Padding(0, 1),
-		ToolBar:     lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).PaddingLeft(1),
-		ToolBlock:   lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).Background(p.toolBg).Padding(0, 1),
+		MemoryBlock: newStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.success).Background(p.toolBg).Padding(0, 1),
+		ToolBar:     newStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).PaddingLeft(1),
+		ToolBlock:   newStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).Background(p.toolBg).Padding(0, 1),
 		ToolHeader:  fgB(p.muted), CodeText: fg(p.codeFg), MetaText: fg(p.muted), FooterStyle: fg(p.muted).Padding(0, 1),
 		JumpPill: bgFg(p.userBandBg, p.accent).Bold(true).Padding(0, 2), ScopePill: fgB(p.text), ScopePillMounted: fgB(mountedFg),
 		KeyCap: fgB(p.keyCapFg), AmberPill: fgB(p.amberFg), CyanPill: fgB(p.cyanFg),
 		BadgeOK: fgB(p.success), BadgeWarn: fgB(p.warning), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
-		OverlayFrame: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
+		OverlayFrame: newStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
 		SelectedRow:  fgB(p.text), DiffAdd: okSt, DiffDel: errSt, DiffHunk: acc,
 		TextStyle: fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
 		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
@@ -93,9 +97,9 @@ func buildTheme(p paletteSpec) Theme {
 		ToolBgTextBold: bgFg(p.toolBg, p.text).Bold(true), ToolBgMuted: bgFg(p.toolBg, p.muted),
 		ToolBgCode: bgFg(p.toolBg, p.codeFg), ToolBgErr: bgFg(p.toolBg, p.danger).Bold(true),
 		ToolBgAccent: bgFg(p.toolBg, p.accent).Bold(true), ToolBgOK: bgFg(p.toolBg, p.success).Bold(true),
-		ToolBgCard: lipgloss.NewStyle().Background(p.toolBg).Padding(0, 1),
+		ToolBgCard: newStyle().Background(p.toolBg).Padding(0, 1),
 		PeekText:   bgFg(p.peekBg, p.text), PeekPrefix: bgFg(p.peekBg, p.warning).Bold(true),
-		PeekCard: lipgloss.NewStyle().Background(p.peekBg).Padding(0, 2), PeakBold: fgB(p.peakFg),
+		PeekCard: bgFg(p.peekBg, p.text).Padding(0, 2), PeakBold: fgB(p.peakFg),
 		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
 		CodeBlockLine: bgFg(p.toolBg, p.cbF).Padding(0, 1), CodeBlockLang: bgFg(p.toolBg, p.muted).Padding(0, 1),
 		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
@@ -112,6 +116,17 @@ func NewTheme(light bool) Theme { return pick(light, cachedLightTheme, cachedDar
 
 func ThemeByName(name string) Theme {
 	return NewTheme(strings.EqualFold(strings.TrimSpace(name), "light"))
+}
+
+// ThemeByNameWithRenderer builds a Theme bound to a specific lipgloss.Renderer (e.g. per-SSH session).
+func ThemeByNameWithRenderer(name string, r *lipgloss.Renderer) Theme {
+	if r == nil {
+		return ThemeByName(name)
+	}
+	if strings.EqualFold(strings.TrimSpace(name), "light") {
+		return buildTheme(lightPalette, r)
+	}
+	return buildTheme(darkPalette, r)
 }
 func LightTheme() Theme                    { return cachedLightTheme }
 func DefaultTheme() Theme                  { return cachedDarkTheme }

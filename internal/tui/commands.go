@@ -270,6 +270,9 @@ func (m *Model) updateConfig(mutate func(*config.Config) error) (path, saveNote 
 }
 
 func (m Model) handleLocalCommand(rest string) (tea.Model, tea.Cmd) {
+	if m.isSSH {
+		return m.usageErr("Local workstation access is disabled in SSH sessions (pure remote mode).")
+	}
 	fields := strings.Fields(rest)
 	if len(fields) == 1 && slices.Contains([]string{"off", "clear", "stop"}, strings.ToLower(fields[0])) {
 		m.stopBridge()

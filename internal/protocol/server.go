@@ -174,11 +174,14 @@ type Server struct {
 	PublicURL, InternalMCP, InternalMCPTok, SubRunnerURL, SubRunnerToken string
 	Namespace, Version                                                   string
 
-	localBridgeOnce sync.Once
-	upgrader        websocket.Upgrader
-	routeSpecs      []apiRouteSpec
-	speedMu         sync.RWMutex
-	modelSpeed      map[string]modelSpeedStat
+	localBridgeOnce   sync.Once
+	realtimeOnce      sync.Once
+	realtimeStartOnce sync.Once
+	realtimeHub       *RealtimeHub
+	upgrader          websocket.Upgrader
+	routeSpecs        []apiRouteSpec
+	speedMu           sync.RWMutex
+	modelSpeed        map[string]modelSpeedStat
 }
 
 type modelSpeedStat struct {
@@ -228,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	if s.Broker == nil {
 		s.Broker = NewBroker()
 	}
+	s.Realtime()
 	s.upgrader = websocket.Upgrader{CheckOrigin: checkSameOriginWS}
 
 	mux, api := http.NewServeMux(), http.NewServeMux()
@@ -315,6 +319,7 @@ func (s *Server) Handler() http.Handler {
 		{"models.compare", "POST /api/v1/stream/compare", "Compare two models side by side", s.handleCompareModels(), nil, ps("message*|Prompt to compare", "model_a*|First model ID", "model_b*|Second model ID", "project_id|Optional project context")},
 		{"models.vote", "POST /api/v1/compare/vote", "Record a winner vote for an A/B model comparison", s.handleCompareVote(), nil, ps("model*|Winning model ID", "role|Work role (chat, code, fast, deep, review)")},
 		{"stream.agui", "GET /api/v1/agui/stream", "Subscribe to live server-sent events", s.handleAGUIStream, nil, nil},
+		{"realtime.stream", "GET /api/v1/realtime", "Subscribe to realtime state-change pulse events", s.handleRealtime, nil, nil},
 
 		{"runs.list", "GET /api/v1/runs", "List worker runs", listEP("runs", func(r *http.Request) ([]brain.Run, error) {
 			return s.Brain.Store.ListRuns(r.Context(), r.URL.Query().Get("project_id"), 30)
@@ -520,7 +525,8 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 		allowGzip := r.Header.Get("Upgrade") == "" &&
 			strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") &&
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
-			r.URL.Path != "/api/v1/agui/stream"
+			r.URL.Path != "/api/v1/agui/stream" &&
+			r.URL.Path != "/api/v1/realtime"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
 		defer rw.close()
 		next.ServeHTTP(rw, r)

@@ -148,6 +148,21 @@ type (
 		uploadCount                  int
 		err                          error
 	}
+	realtimeStartedMsg struct {
+		ch     <-chan RealtimePulse
+		cancel context.CancelFunc
+	}
+	realtimePulseMsg struct {
+		pulse  RealtimePulse
+		ch     <-chan RealtimePulse
+		closed bool
+	}
+	inlineImageLoadedMsg struct {
+		artifactID string
+		maxCols    int
+		entry      kittyImgEntry
+		err        error
+	}
 )
 
 // Model is the top-level Bubble Tea model for the Pantheon TUI.
@@ -160,6 +175,8 @@ type Model struct {
 	bridgeConnected, bootSplashActive, sanctuaryActive  bool
 	appleRecoveryArmed, usageOpen, shortcutsOpen        bool
 	refreshingQ, pendingSubmit, exitArmed, hadActiveRun bool
+	focused, inlineImagesEnabled, isSSH                 bool
+	realtimeConnected, inboxLoadedOnce                  bool
 	activeTab                                           ViewTab
 	project, ghostSuffix, ghostPrefetchKey              string
 	lastLocalCmdSummary, streamStatusPhase              string
@@ -181,6 +198,7 @@ type Model struct {
 	historyIdx, ghostSeq, streamApproxTk                int
 	animFrame, tickGen, atIdx, idleCheckGen             int
 	workerPollGen, workerStepsPollGen                   int
+	realtimeFallbackGen, progressErrClearSeq            int
 	nextStepSeq, cmdRiskSeq, slashIdx, noticeSeq        int
 	usageScroll, shortcutsScroll, bgFetching            int
 	uploadingFiles, nextAttachID, armedDeleteAttID      int
@@ -189,6 +207,9 @@ type Model struct {
 	streamTokSec, lastTokSec                            float64
 	ghostCancel, ghostPrefetchCancel, streamCancel      context.CancelFunc
 	localCmdCancel, uploadCancel                        context.CancelFunc
+	realtimeCancel                                      context.CancelFunc
+	realtimeCtx                                         context.Context
+	realtimeCh                                          <-chan RealtimePulse
 	ghostCache                                          ghostLRU
 	streamStart, pickerWheelLast, bootSplashStart       time.Time
 	lastInputAt, uploadStart, sgrStartedAt              time.Time
@@ -216,6 +237,10 @@ type Model struct {
 	pendingAttachments                                  []brain.Artifact
 	composerAttachments                                 []ComposerAttachment
 	statusReporter                                      *StatusReporter
+	progressReporter                                    *ProgressReporter
+	kittyCache                                          *kittyImgCache
+	kittyFetching                                       map[string]bool
+	knownInboxIDs                                       map[string]bool
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -234,37 +259,80 @@ func NewModel(client *Client, initialProject string) Model {
 	return NewModelWithTheme(client, initialProject, "dark")
 }
 
+func applyComposerTheme(ta *textarea.Model, theme Theme) {
+	ta.FocusedStyle.Base, ta.FocusedStyle.CursorLine = lipgloss.Style{}, lipgloss.Style{}
+	ta.FocusedStyle.Prompt, ta.FocusedStyle.Placeholder, ta.FocusedStyle.Text = theme.BadgeInfo, theme.MetaText, theme.TextStyle
+	ta.BlurredStyle.Base, ta.BlurredStyle.CursorLine, ta.BlurredStyle.Prompt = lipgloss.Style{}, lipgloss.Style{}, theme.MetaText
+	ta.Cursor.Style, ta.Cursor.TextStyle = theme.DiffHunk, theme.TextStyle
+}
+
 func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	theme, ta := ThemeByName(themeName), textarea.New()
 	ta.Placeholder, ta.ShowLineNumbers, ta.CharLimit = defaultComposerPlaceholder, false, 16000
 	ta.SetWidth(76)
 	ta.SetHeight(1)
 	ta.SetPromptFunc(2, func(lineIdx int) string { return pick(lineIdx == 0, "› ", "  ") })
-	ta.FocusedStyle.Base, ta.FocusedStyle.CursorLine = lipgloss.Style{}, lipgloss.Style{}
-	ta.FocusedStyle.Prompt, ta.FocusedStyle.Placeholder, ta.FocusedStyle.Text = theme.BadgeInfo, theme.MetaText, theme.TextStyle
-	ta.BlurredStyle.Base, ta.BlurredStyle.CursorLine, ta.BlurredStyle.Prompt = lipgloss.Style{}, lipgloss.Style{}, theme.MetaText
-	ta.Cursor.Style, ta.Cursor.TextStyle = theme.DiffHunk, theme.TextStyle
+	applyComposerTheme(&ta, theme)
 	ta.Cursor.SetMode(cursor.CursorStatic)
 	ta.Focus()
 
+	kCache := newKittyImgCache(kittyImgCacheMax)
 	m := Model{
 		client: client, theme: theme, activeTab: TabStream, project: initialProject,
 		viewport: viewport.New(80, 20), composer: ta, keys: config.DefaultKeyMap(),
-		configPath: config.DefaultTOMLPath(), autoScroll: true, streamCache: newStreamItemCache(),
+		configPath: config.DefaultTOMLPath(), autoScroll: true, focused: true, streamCache: newStreamItemCache(),
 		autocompleteEnabled: true, historyIdx: -1, localAutoAllow: config.DefaultLocalAutoAllowCommands(),
 		uploadedFileCache: make(map[string]brain.Artifact), uiCfg: config.DefaultUIConfig(),
 		lastInputAt: time.Now(), intelCfg: config.DefaultIntelligenceConfig(),
-		haptics: NewHapticsEngine(config.DefaultHapticsConfig()),
-		inbox:   InboxState{PreviewBundles: make(map[string]*ArtifactBundle)},
+		haptics:       NewHapticsEngine(config.DefaultHapticsConfig()),
+		kittyCache:    kCache,
+		kittyFetching: make(map[string]bool),
+		knownInboxIDs: make(map[string]bool),
+		inbox:         InboxState{PreviewBundles: make(map[string]*ArtifactBundle), KittyCache: kCache},
 	}
 	m.initLocalAI(m.intelCfg)
 	return m
 }
 
+// NewSSHModel constructs a pure remote-first TUI Model bound to a per-session lipgloss.Renderer for SSH serving.
+func NewSSHModel(opts RunOptions, renderer *lipgloss.Renderer) Model {
+	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
+	if renderer != nil {
+		m.theme = ThemeByNameWithRenderer(opts.Theme, renderer)
+		applyComposerTheme(&m.composer, m.theme)
+	}
+	m.keys = opts.KeyBindings.Merge()
+	intelCfg := opts.Intelligence
+	if intelCfg == (config.IntelligenceConfig{}) {
+		intelCfg = config.DefaultIntelligenceConfig()
+	}
+	m.initLocalAI(intelCfg)
+	disabled := false
+	m.haptics = NewHapticsEngine(config.HapticsConfig{Enabled: &disabled})
+	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
+	m.uiCfg = opts.UI.Merge()
+	if m.uiCfg.BootSplashEnabled() && m.uiCfg.EffectiveBootSplashMs() > 0 {
+		m.startBootSplash()
+	}
+	m.pinnedDir, m.bridge, m.localFiles, m.localFilesRoot = "", nil, nil, ""
+	m.isSSH = true
+	m.inlineImagesEnabled = false
+	m.inbox.InlineImagesEnabled = false
+	m.statusReporter = NewStatusReporter(nil, false)
+	m.progressReporter = NewProgressReporter(nil, false)
+	return m
+}
+
 // RunWithConfig starts the Pantheon TUI with full workspace, keybinding, theme, and autocomplete options.
 func RunWithConfig(opts RunOptions) (retErr error) {
+	isTTY := stdoutIsTTY()
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
+	progReporter := NewDefaultProgressReporter()
+	defer progReporter.Reset()
+
+	rtCtx, rtCancel := context.WithCancel(context.Background())
+	defer rtCancel()
 
 	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
 	m.keys = opts.KeyBindings.Merge()
@@ -276,6 +344,11 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 	m.haptics = NewHapticsEngine(opts.Haptics)
 	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
 	m.uiCfg = opts.UI.Merge()
+	m.inlineImagesEnabled = SupportsKittyGraphics(isTTY, m.uiCfg.InlineImagesEnabled(), false, os.Getenv)
+	m.inbox.InlineImagesEnabled = m.inlineImagesEnabled
+	if m.inlineImagesEnabled {
+		defer reporter.ClearKittyImages()
+	}
 	if m.uiCfg.BootSplashEnabled() && m.uiCfg.EffectiveBootSplashMs() > 0 {
 		m.startBootSplash()
 	}
@@ -293,6 +366,8 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 		}
 	}
 	m.statusReporter = reporter
+	m.progressReporter = progReporter
+	m.realtimeCtx = rtCtx
 	reporter.SetTitle(m.terminalTitleContext())
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
 	defer func() {
@@ -300,12 +375,19 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 			retErr = fmt.Errorf("terminal UI recovered from an unexpected error: %v", r)
 		}
 	}()
-	_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseAllMotion()).Run()
+	progOpts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus()}
+	if SupportsSyncOutput(isTTY, os.Getenv) {
+		progOpts = append(progOpts, tea.WithOutput(NewSyncOutputWriter(os.Stdout)))
+	}
+	_, err := tea.NewProgram(m, progOpts...).Run()
 	return err
 }
 
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{textarea.Blink, tickAnimAfter(m.tickGen), m.cmdFetchStatus(), m.cmdFetchEvents(), m.cmdFetchInbox(), m.cmdFetchProjects()}
+	if m.client != nil && strings.TrimSpace(m.client.BaseURL) != "" {
+		cmds = append(cmds, m.cmdStartRealtime())
+	}
 	if m.bootSplashActive {
 		d := time.Duration(m.uiCfg.EffectiveBootSplashMs()) * time.Millisecond
 		if d <= 0 {
@@ -430,6 +512,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncComposerHeight()
 		m.resizeLayout()
 		m.refreshViewportContent()
+	case tea.FocusMsg:
+		m.focused = true
+	case tea.BlurMsg:
+		m.focused = false
+	case realtimeStartedMsg:
+		m.realtimeCh, m.realtimeCancel = msg.ch, msg.cancel
+		return m, waitRealtimePulse(msg.ch)
+	case realtimePulseMsg:
+		return m.handleRealtimePulse(msg)
+	case inlineImageLoadedMsg:
+		if m.kittyFetching != nil {
+			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))
+		}
+		if msg.err == nil && msg.entry.seq != "" && m.kittyCache != nil {
+			m.kittyCache.Put(kittyImgCacheKey{artifactID: msg.artifactID, maxCols: msg.maxCols}, msg.entry)
+			if m.activeTab == TabStream {
+				m.refreshViewportContent()
+			}
+		}
 	case tickMsg:
 		if msg.gen != m.tickGen {
 			return m, nil
@@ -467,14 +568,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case seqMsg:
 		switch msg.kind {
 		case "worker_poll":
-			if msg.seq == m.workerPollGen && (m.workers.Open || m.hasActiveRuns()) {
+			if !m.realtimeConnected && msg.seq == m.workerPollGen && (m.workers.Open || m.hasActiveRuns()) {
 				return m, m.cmdFetchWorkerRuns()
 			}
 		case "worker_steps":
-			if msg.seq == m.workerStepsPollGen && m.workers.Open {
+			if !m.realtimeConnected && msg.seq == m.workerStepsPollGen && m.workers.Open {
 				if sel := m.workers.selectedRun(); sel != nil && sel.ID == msg.id && isRunActiveStatus(sel.Status) {
 					return m, m.cmdFetchWorkerDetail(sel.ID)
 				}
+			}
+		case "realtime_fallback":
+			if !m.realtimeConnected && msg.seq == m.realtimeFallbackGen && m.client != nil && m.client.BaseURL != "" {
+				cmds := []tea.Cmd{m.cmdFetchStatus(), m.cmdFetchInbox(), m.scheduleRealtimeFallbackPoll()}
+				if m.workers.Open || m.hasActiveRuns() {
+					cmds = append(cmds, m.cmdFetchWorkerRuns())
+				}
+				return m, batchNonNil(cmds...)
+			}
+		case "progress_err_clear":
+			if msg.seq == m.progressErrClearSeq && m.lastOutcome == ProgramStateError {
+				m.lastOutcome, m.lastOutcomeMsg = "", ""
+				m.syncProgramStatus()
 			}
 		case "cmd_risk":
 			if msg.seq == m.cmdRiskSeq && m.composerMode == modeCommand && strings.TrimSpace(m.composer.Value()) == msg.id {
@@ -521,9 +635,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else if sel := m.workers.selectedRun(); sel != nil && sel.ID == msg.runID {
 			m.workers.Steps, m.workers.Steers = msg.steps, msg.steers
-			if m.workers.Open && isRunActiveStatus(sel.Status) {
+			if !m.realtimeConnected && m.workers.Open && isRunActiveStatus(sel.Status) {
 				m.workerStepsPollGen++
-				return m, tickSeqIDAfter("worker_steps", sel.ID, m.workerStepsPollGen, 2*time.Second)
+				return m, tickSeqIDAfter("worker_steps", sel.ID, m.workerStepsPollGen, 60*time.Second)
 			}
 		}
 	case workerActionDoneMsg:
@@ -648,16 +762,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.lastTokSec, m.lastTTFTMs = m.items[len(m.items)-1].TokensPerSec, m.items[len(m.items)-1].TTFTMs
 			}
 			m.refreshViewportContent()
-			if m.emptyCanvasVisible() {
-				return m, m.ensureAnimTick()
+			var cmds []tea.Cmd
+			if imgCmd := m.cmdFetchInlineImagesForItems(m.items); imgCmd != nil {
+				cmds = append(cmds, imgCmd)
 			}
+			if m.emptyCanvasVisible() {
+				cmds = append(cmds, m.ensureAnimTick())
+			}
+			return m, batchNonNil(cmds...)
 		}
 	case inboxMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err == nil {
+			if m.knownInboxIDs == nil {
+				m.knownInboxIDs = make(map[string]bool, len(msg.cards))
+			}
+			if m.inboxLoadedOnce && (!m.focused || m.sanctuaryActive) && m.statusReporter != nil {
+				for _, card := range msg.cards {
+					if card.ID != "" && !m.knownInboxIDs[card.ID] {
+						m.statusReporter.Notify("inbox-"+card.ID, "Pantheon Inbox", defaultIfEmpty(FirstLine(card.Title), card.ProjectID+" waiting for decision"), []NotifyAction{
+							{ID: "approve", Label: "Approve"},
+							{ID: "inspect", Label: "Inspect"},
+						})
+					}
+				}
+			}
+			clear(m.knownInboxIDs)
+			for _, card := range msg.cards {
+				if card.ID != "" {
+					m.knownInboxIDs[card.ID] = true
+				}
+			}
+			m.inboxLoadedOnce = true
 			m.inbox.Cards = msg.cards
 			m.syncProgramStatus()
-			return m, m.maybePrefetchInboxArtifact()
+			return m, batchNonNil(m.maybePrefetchInboxArtifact(), m.maybePrefetchInboxImages())
 		}
 	case artifactMsg:
 		if msg.err != nil {
@@ -769,6 +908,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.handleMouseMsg(msg)
 	case tea.KeyMsg:
+		if len(msg.Runes) > 0 {
+			if id, action, ok := ParseOSC99Response(string(msg.Runes)); ok {
+				return m.handleOSC99Activation(id, action)
+			}
+		}
 		m.lastInputAt = m.now()
 		if m.bootSplashActive {
 			m.dismissSplashOrSanctuary()
@@ -955,11 +1099,23 @@ func (m Model) handleStatusMsg(msg statusMsg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.scheduleWorkerPoll(), m.ensureAnimTick())
 		} else if wasRunning && msg.status != nil && msg.status.ActiveRuns == 0 {
 			m.hadActiveRun, m.lastOutcome, m.lastOutcomeMsg = false, ProgramStateDone, "worker run finished"
+			var notifyID, notifyTitle, notifyBody string
 			if len(msg.status.RecentRuns) > 0 {
 				r := msg.status.RecentRuns[0]
 				failed := r.Status == "failed" || r.Status == "timed_out"
 				m.lastOutcome = pick(failed, ProgramStateError, ProgramStateDone)
 				m.lastOutcomeMsg = FirstLine(r.ProjectID + " run " + pick(failed, r.Status, "succeeded"))
+				notifyID = "run-" + r.ID
+				notifyTitle = pick(failed, "Pantheon Worker Failed", "Pantheon Worker Done")
+				notifyBody = m.lastOutcomeMsg
+			} else {
+				notifyID, notifyTitle, notifyBody = "run-done", "Pantheon Worker Done", m.lastOutcomeMsg
+			}
+			if (!m.focused || m.sanctuaryActive) && m.statusReporter != nil {
+				m.statusReporter.Notify(notifyID, notifyTitle, notifyBody, []NotifyAction{{ID: "inspect", Label: "Inspect"}})
+			}
+			if m.lastOutcome == ProgramStateError {
+				cmds = append(cmds, m.scheduleProgressErrClear())
 			}
 		}
 	}
@@ -1146,6 +1302,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			}
 			m.items = append(m.items, ChatItem{Role: "error", Text: summary, ErrCode: code, ErrDetail: detail, ErrRetryable: retryable})
 			m.lastOutcome, m.lastOutcomeMsg = ProgramStateError, FirstLine(summary)
+			extraCmds = append(extraCmds, m.scheduleProgressErrClear())
 		}
 	}
 	if ended {
@@ -1205,10 +1362,15 @@ func (m *Model) cancelActiveStream() {
 	if len(m.items) > 0 {
 		m.items[len(m.items)-1].Streaming = false
 	}
+	m.syncProgramStatus()
 	m.refreshViewportContent()
 }
 
 func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
+	prevTab := m.activeTab
+	if m.inlineImagesEnabled && prevTab != tab && (prevTab == TabStream || prevTab == TabInbox) {
+		m.statusReporter.ClearKittyImages()
+	}
 	m.activeTab = tab
 	m.syncProgramStatus()
 	if tab == TabStream {
@@ -1221,7 +1383,10 @@ func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
 	}
 	cmd := pick(tab == TabInbox, m.cmdFetchInbox(), m.cmdFetchProjects())
 	if tracked {
-		return m, m.trackBgFetch(cmd)
+		cmd = m.trackBgFetch(cmd)
+	}
+	if tab == TabInbox {
+		return m, batchNonNil(cmd, m.maybePrefetchInboxImages())
 	}
 	return m, cmd
 }
@@ -1265,6 +1430,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.localCmdRunning && m.localCmdCancel != nil {
 			cancelAndClear(&m.localCmdCancel)
 			m.localCmdRunning, m.notice = false, "local command cancelled"
+			m.syncProgramStatus()
 			m.refreshViewportContent()
 			return m, nil
 		}
@@ -1727,7 +1893,7 @@ func isLeakedMouseString(s string) bool {
 	return len(s) >= 2 && (sgrMouseAnyRe.MatchString(s) || sgrMousePrefixRe.MatchString(s) || sgrMouseTailRe.MatchString(s))
 }
 func isStrayTerminalReply(s string) bool {
-	return isLeakedMouseString(s) || strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") || strings.Contains(s, "]7501;")
+	return isLeakedMouseString(s) || strings.Contains(s, "]11;rgb:") || strings.Contains(s, "]10;rgb:") || strings.Contains(s, "11;rgb:") || strings.Contains(s, "]7501;") || strings.Contains(s, "]99;") || strings.HasPrefix(s, "99;i=")
 }
 
 func (m Model) computeProgramStatus() ProgramStatus {
@@ -1913,28 +2079,47 @@ func (m Model) terminalTitleContext() string {
 
 var workerPhasePct = map[string]int{"sandbox": 15, "plan": 30, "steering": 40, "code": 55, "verify": 80, "audit": 90, "finalize": 95}
 
+func (m Model) computeProgressState(st ProgramStatus) (ProgressState, int) {
+	switch {
+	case m.status != nil && m.status.ActiveRuns > 0:
+		if r := m.firstActiveRun(); r != nil {
+			if r.Budget.MaxSteps > 0 && r.Steps > 0 {
+				return ProgressNormal, max(5, min(95, (r.Steps*100)/r.Budget.MaxSteps))
+			}
+			if step, ok := m.status.ActiveRunSteps[r.ID]; ok {
+				if r.Budget.MaxSteps > 0 && step.Seq > 0 {
+					return ProgressNormal, max(5, min(95, (step.Seq*100)/r.Budget.MaxSteps))
+				}
+				if p, ok := workerPhasePct[step.Phase]; ok {
+					return ProgressNormal, p
+				}
+			}
+		}
+		return ProgressIndeterminate, 0
+	case m.streaming || m.localCmdRunning || m.uploadingFiles > 0:
+		return ProgressIndeterminate, 0
+	case st.State == ProgramStateError:
+		return ProgressError, 100
+	default:
+		return ProgressClear, 0
+	}
+}
+
 func (m *Model) syncProgramStatus() {
-	if m.statusReporter == nil {
+	if m.statusReporter == nil && m.progressReporter == nil {
 		return
 	}
 	st := m.computeProgramStatus()
-	m.statusReporter.Report(st)
-	m.statusReporter.SetTitle(m.terminalTitleContext())
-	switch {
-	case m.status != nil && m.status.ActiveRuns > 0:
-		pct := 25
-		if r := m.firstActiveRun(); r != nil {
-			if p, ok := workerPhasePct[m.status.ActiveRunSteps[r.ID].Phase]; ok {
-				pct = p
-			}
+	pState, pPct := m.computeProgressState(st)
+	if m.statusReporter != nil {
+		m.statusReporter.Report(st)
+		m.statusReporter.SetTitle(m.terminalTitleContext())
+		if m.progressReporter == nil {
+			m.statusReporter.SetProgress(pState, pPct)
 		}
-		m.statusReporter.SetProgress(ProgressNormal, pct)
-	case m.streaming || m.uploadingFiles > 0:
-		m.statusReporter.SetProgress(ProgressIndeterminate, 0)
-	case st.State == ProgramStateError:
-		m.statusReporter.SetProgress(ProgressError, 100)
-	default:
-		m.statusReporter.SetProgress(ProgressClear, 0)
+	}
+	if m.progressReporter != nil {
+		m.progressReporter.Set(pState, pPct)
 	}
 }
 
@@ -2035,7 +2220,7 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	m.syncProgramStatus()
 	m.refreshViewportContent()
 	ch := m.client.StreamChatWithContext(ctx, projectID, text, modelName, fork, attachIDs, m.bridgeLocalContext(ctxFiles))
-	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick())
+	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick(), m.cmdFetchInlineImagesForArtifacts(attached))
 }
 
 func (m Model) triggerInboxAction(actionID string) (tea.Model, tea.Cmd) {
@@ -2125,7 +2310,7 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if dir := listNavDir(key); dir != 0 {
 		if m.stepListCursor(&m.inbox.Cursor, dir, len(m.inbox.Cards)) {
-			return m, m.maybePrefetchInboxArtifact()
+			return m, batchNonNil(m.maybePrefetchInboxArtifact(), m.maybePrefetchInboxImages())
 		}
 		return m, nil
 	}
@@ -2218,6 +2403,9 @@ func (m Model) copyLatestReply() (tea.Model, tea.Cmd) {
 func clampSlashIdx(idx, n int) int { return max(0, min(max(0, n-1), idx)) }
 
 func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
+	if m.isSSH {
+		return m.usageErr("Local shell commands are disabled in SSH sessions.")
+	}
 	cwd := m.pinnedDir
 	if strings.TrimSpace(cwd) == "" {
 		cwd, _ = os.Getwd()
@@ -2417,4 +2605,212 @@ func truncateStr(s string, maxLen int) string {
 		return string(r[:maxLen-1]) + "…"
 	}
 	return s
+}
+
+func (m Model) cmdStartRealtime() tea.Cmd {
+	if m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
+		return nil
+	}
+	client := m.client
+	parent := m.realtimeCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithCancel(parent)
+		return realtimeStartedMsg{ch: client.StreamRealtime(ctx), cancel: cancel}
+	}
+}
+
+func waitRealtimePulse(ch <-chan RealtimePulse) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		pulse, ok := <-ch
+		if !ok {
+			return realtimePulseMsg{closed: true}
+		}
+		return realtimePulseMsg{pulse: pulse, ch: ch}
+	}
+}
+
+func (m *Model) scheduleRealtimeFallbackPoll() tea.Cmd {
+	if m.realtimeConnected || m.client == nil || strings.TrimSpace(m.client.BaseURL) == "" {
+		return nil
+	}
+	m.realtimeFallbackGen++
+	return tickSeqAfter("realtime_fallback", m.realtimeFallbackGen, 60*time.Second)
+}
+
+func (m *Model) scheduleProgressErrClear() tea.Cmd {
+	m.progressErrClearSeq++
+	return tickSeqAfter("progress_err_clear", m.progressErrClearSeq, 5*time.Second)
+}
+
+func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
+	if msg.closed {
+		m.realtimeConnected = false
+		return m, m.scheduleRealtimeFallbackPoll()
+	}
+	var cmds []tea.Cmd
+	if msg.ch != nil {
+		cmds = append(cmds, waitRealtimePulse(msg.ch))
+	}
+	if msg.pulse.Connected != nil {
+		m.realtimeConnected = *msg.pulse.Connected
+		if !m.realtimeConnected {
+			cmds = append(cmds, m.scheduleRealtimeFallbackPoll())
+		}
+		return m, batchNonNil(cmds...)
+	}
+	switch strings.ToLower(strings.TrimSpace(msg.pulse.Kind)) {
+	case "run_updated", "run_step":
+		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus())
+		targetRun := ""
+		if m.workers.Open {
+			if sel := m.workers.selectedRun(); sel != nil {
+				targetRun = sel.ID
+			} else {
+				targetRun = defaultIfEmpty(m.workers.SelectedRunID, msg.pulse.ID)
+			}
+		} else if msg.pulse.ID != "" && m.workers.SelectedRunID == msg.pulse.ID {
+			targetRun = msg.pulse.ID
+		}
+		if targetRun != "" {
+			cmds = append(cmds, m.cmdFetchWorkerDetail(targetRun))
+		}
+	case "inbox_updated":
+		cmds = append(cmds, m.cmdFetchInbox(), m.cmdFetchStatus())
+	case "project_updated":
+		cmds = append(cmds, m.cmdFetchProjects())
+	case "stream_event":
+		if !m.streaming && (msg.pulse.ProjectID == "" || msg.pulse.ProjectID == m.project) {
+			cmds = append(cmds, m.cmdFetchEvents())
+		}
+	}
+	return m, batchNonNil(cmds...)
+}
+
+func (m Model) handleOSC99Activation(id, action string) (tea.Model, tea.Cmd) {
+	m.dismissSplashOrSanctuary()
+	act := strings.ToLower(strings.TrimSpace(action))
+	focusInbox := func(cardID string) (tea.Model, tea.Cmd) {
+		m.closeAllOverlays()
+		if idx := slices.IndexFunc(m.inbox.Cards, func(c brain.Task) bool { return c.ID == cardID }); idx >= 0 {
+			m.inbox.Cursor = idx
+		}
+		next, switchCmd := m.switchTab(TabInbox, false)
+		nm := next.(Model)
+		switch act {
+		case "approve", "1":
+			actM, actCmd := nm.triggerInboxAction("approve")
+			return actM, batchNonNil(switchCmd, actCmd)
+		case "inspect", "2":
+			actM, actCmd := nm.triggerInboxAction("inspect")
+			return actM, batchNonNil(switchCmd, actCmd)
+		}
+		return nm, switchCmd
+	}
+	if cardID, ok := strings.CutPrefix(id, "inbox-"); ok && cardID != "" {
+		return focusInbox(cardID)
+	}
+	if runID, ok := strings.CutPrefix(id, "run-"); ok && runID != "" {
+		return m.openWorkersOverlay(pick(runID == "done", "", runID))
+	}
+	if slices.ContainsFunc(m.inbox.Cards, func(c brain.Task) bool { return c.ID == id }) {
+		return focusInbox(id)
+	}
+	if slices.ContainsFunc(m.workers.Runs, func(r brain.Run) bool { return r.ID == id }) ||
+		slices.ContainsFunc(m.recentRuns(), func(r brain.Run) bool { return r.ID == id }) {
+		return m.openWorkersOverlay(id)
+	}
+	return m, nil
+}
+
+func (m *Model) cmdFetchInlineImage(art brain.Artifact, maxCols int) tea.Cmd {
+	if !m.inlineImagesEnabled || m.client == nil || strings.TrimSpace(art.ID) == "" || !IsImageArtifact(art) {
+		return nil
+	}
+	cols := max(12, min(kittyMaxCols, maxCols))
+	key := kittyImgCacheKey{artifactID: art.ID, maxCols: cols}
+	if m.kittyCache != nil {
+		if _, ok := m.kittyCache.Get(key); ok {
+			return nil
+		}
+	}
+	fetchKey := fmt.Sprintf("%s:%d", art.ID, cols)
+	if m.kittyFetching == nil {
+		m.kittyFetching = make(map[string]bool)
+	}
+	if m.kittyFetching[fetchKey] {
+		return nil
+	}
+	m.kittyFetching[fetchKey] = true
+	client, artID, fname := m.client, art.ID, art.Filename
+	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
+		data, err := client.FetchArtifactBytes(ctx, artID)
+		if err != nil {
+			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
+		}
+		seq, c, r, origW, origH, err := RenderKittyThumbnail(data, kittyImageIDForArtifact(artID), cols, kittyMaxRows)
+		if err != nil {
+			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
+		}
+		return inlineImageLoadedMsg{
+			artifactID: artID,
+			maxCols:    cols,
+			entry:      kittyImgEntry{seq: seq, cols: c, rows: r, origW: origW, origH: origH, filename: fname},
+		}
+	})
+}
+
+func (m *Model) cmdFetchInlineImagesForArtifacts(arts []brain.Artifact) tea.Cmd {
+	if !m.inlineImagesEnabled || m.client == nil || len(arts) == 0 {
+		return nil
+	}
+	w, _ := m.dims()
+	maxCols := inlineImageMaxCols(max(30, w-2))
+	var cmds []tea.Cmd
+	for _, a := range arts {
+		if cmd := m.cmdFetchInlineImage(a, maxCols); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return batchNonNil(cmds...)
+}
+
+func (m *Model) cmdFetchInlineImagesForItems(items []ChatItem) tea.Cmd {
+	if !m.inlineImagesEnabled || m.client == nil || len(items) == 0 {
+		return nil
+	}
+	var all []brain.Artifact
+	for _, it := range items {
+		all = append(all, it.Attachments...)
+	}
+	return m.cmdFetchInlineImagesForArtifacts(all)
+}
+
+func (m *Model) maybePrefetchInboxImages() tea.Cmd {
+	if !m.inlineImagesEnabled || m.client == nil || len(m.inbox.Cards) == 0 {
+		return nil
+	}
+	c := m.inbox.Cards[clampSlashIdx(m.inbox.Cursor, len(m.inbox.Cards))]
+	arts := inboxCardArtifacts(c.Card, c.ProjectID)
+	if len(arts) == 0 {
+		return nil
+	}
+	w, _ := m.dims()
+	detailW := max(24, w-41)
+	if w < 96 {
+		detailW = max(20, w-2)
+	}
+	maxCols := inlineImageMaxCols(detailW)
+	var cmds []tea.Cmd
+	for _, a := range arts {
+		if cmd := m.cmdFetchInlineImage(a, maxCols); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return batchNonNil(cmds...)
 }

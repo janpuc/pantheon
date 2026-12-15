@@ -84,6 +84,21 @@
         "restatePort": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "ssh": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "serviceType": {
+          "type": "string",
+          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+        },
+        "hostKeyPath": { "type": "string" },
+        "authorizedKeys": { "type": "string" },
+        "authorizedKeysSecretRef": { "$ref": "#/definitions/secretKeyRef" }
+      }
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,

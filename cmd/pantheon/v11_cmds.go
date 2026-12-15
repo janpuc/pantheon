@@ -240,8 +240,8 @@ func runConfig(cur config.Config, args []string) {
 		ui, hp, intelSt := cur.UI.Merge(), cur.Haptics.Merge(), localai.InspectStatus(cur.Intelligence.EffectiveProvider())
 		fmt.Printf("Config file: %s\nserver_url   = %s\ntoken        = %v\ntheme        = %s\nautocomplete = %v\n\n",
 			path, cur.ServerURL, cur.Token != "", cur.Theme, cur.AutocompleteEnabled())
-		fmt.Printf("[ui]\n  boot_splash            = %v\n  boot_splash_ms         = %d\n  sanctuary_idle_seconds = %d\n\n",
-			ui.BootSplashEnabled(), ui.EffectiveBootSplashMs(), ui.EffectiveSanctuaryIdleSeconds())
+		fmt.Printf("[ui]\n  boot_splash            = %v\n  boot_splash_ms         = %d\n  sanctuary_idle_seconds = %d\n  inline_images          = %v\n\n",
+			ui.BootSplashEnabled(), ui.EffectiveBootSplashMs(), ui.EffectiveSanctuaryIdleSeconds(), ui.InlineImagesEnabled())
 		fmt.Printf("[intelligence]\n  provider           = %s (active=%s, apple_ane=%v, vision=%v)\n",
 			cur.Intelligence.EffectiveProvider(), intelSt.Active, intelSt.AppleAvailable, intelSt.VisionAvailable)
 		if intelSt.AppleReason != "" && !intelSt.AppleAvailable {

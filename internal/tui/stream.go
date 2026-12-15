@@ -53,6 +53,8 @@ type StreamRenderOptions struct {
 	BaseURL, PinnedDir, HoveredTarget                 string
 	Keys                                              config.KeyMap
 	Cache                                             *streamItemCache
+	KittyCache                                        *kittyImgCache
+	InlineImagesEnabled                               bool
 }
 
 type streamCacheEntry struct {
@@ -110,7 +112,7 @@ func hashNums(h hash.Hash64, vals ...int64) {
 
 func b2i(b bool) int64 { return pick(b, int64(1), int64(0)) }
 
-func itemCacheKey(it ChatItem, docW int, light bool, baseURL, pinnedDir, toggleOutKey string, flags uint16) uint64 {
+func itemCacheKey(it ChatItem, docW int, light bool, baseURL, pinnedDir, toggleOutKey string, flags uint16, opts StreamRenderOptions) uint64 {
 	h := fnv.New64a()
 	hashNums(h, int64(docW), b2i(light), int64(flags), it.ThinkDurationMs, int64(it.ExitCode), it.DurationMs,
 		b2i(it.Truncated), b2i(it.Fork), b2i(it.ErrRetryable),
@@ -127,9 +129,18 @@ func itemCacheKey(it ChatItem, docW int, light bool, baseURL, pinnedDir, toggleO
 		hashStrs(h, w.Path)
 		hashNums(h, int64(w.Added), int64(w.Removed))
 	}
+	imgCols := 0
+	if opts.InlineImagesEnabled && opts.KittyCache != nil && len(it.Attachments) > 0 {
+		imgCols = inlineImageMaxCols(docW)
+	}
 	for _, a := range it.Attachments {
 		hashStrs(h, a.ID, a.Filename, a.DownloadURL)
 		hashNums(h, a.SizeBytes)
+		if imgCols > 0 && IsImageArtifact(a) {
+			if ent, ok := opts.KittyCache.Get(kittyImgCacheKey{artifactID: a.ID, maxCols: imgCols}); ok {
+				hashNums(h, 1, int64(ent.cols), int64(ent.rows), int64(ent.origW), int64(ent.origH))
+			}
+		}
 	}
 	if it.Compare != nil {
 		hashStrs(h, it.Compare.Prompt, it.Compare.A.Model, it.Compare.A.Text, it.Compare.A.Error, it.Compare.B.Model, it.Compare.B.Text, it.Compare.B.Error)
@@ -205,7 +216,7 @@ func RenderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 			if (hasThinkOverride && thinkExpOverride) || (!hasThinkOverride && opts.DefaultExpanded) {
 				flags |= 1 << 10
 			}
-			cKey = itemCacheKey(it, docW, theme.Light, opts.BaseURL, opts.PinnedDir, kb.ToggleOut, flags)
+			cKey = itemCacheKey(it, docW, theme.Light, opts.BaseURL, opts.PinnedDir, kb.ToggleOut, flags, opts)
 			entry, ok = opts.Cache.get(cKey)
 		}
 		if !ok {
@@ -242,7 +253,11 @@ func renderSingleChatItem(
 ) streamCacheEntry {
 	switch it.Role {
 	case "user":
-		return makeCacheEntry(renderUserBand(theme, it, docW, opts.BaseURL), nil, true)
+		blk := renderUserBand(theme, it, docW, opts.BaseURL)
+		if imgBlk := renderAttachmentImages(theme, it.Attachments, docW, opts.InlineImagesEnabled, opts.KittyCache); imgBlk != "" {
+			blk += "\n" + indentBlock(imgBlk, "  ")
+		}
+		return makeCacheEntry(blk, nil, true)
 	case "assistant":
 		wRole := defaultIfEmpty(it.WorkRole, "chat")
 		isFailover := it.RouteReason != "" && !strings.HasPrefix(it.RouteReason, "pinned") && it.RouteReason != "explicit" && it.RouteReason != "project pinned"
@@ -314,6 +329,9 @@ func renderSingleChatItem(
 				body = LinkifyStreamContent(RenderMarkdownWithTheme(it.Text, max(24, docW-4), theme.Light), opts.BaseURL, opts.PinnedDir)
 			}
 			appendPart(indentBlock(body, "  "), len(parts) > 0, "")
+		}
+		if imgBlk := renderAttachmentImages(theme, it.Attachments, docW, opts.InlineImagesEnabled, opts.KittyCache); imgBlk != "" {
+			appendPart(indentBlock(imgBlk, "  "), len(parts) > 0, "")
 		}
 		if len(parts) == 0 {
 			return streamCacheEntry{}

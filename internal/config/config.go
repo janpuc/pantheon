@@ -112,13 +112,15 @@ type UIConfig struct {
 	BootSplash           *bool `json:"boot_splash,omitempty"`
 	BootSplashMs         *int  `json:"boot_splash_ms,omitempty"`
 	SanctuaryIdleSeconds *int  `json:"sanctuary_idle_seconds,omitempty"`
+	InlineImages         *bool `json:"inline_images,omitempty"`
 }
 
 func DefaultUIConfig() UIConfig {
-	return UIConfig{BootSplash: boolPtr(true), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300)}
+	return UIConfig{BootSplash: boolPtr(true), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300), InlineImages: boolPtr(true)}
 }
 
-func (u UIConfig) BootSplashEnabled() bool { return boolOrDefault(u.BootSplash, true) }
+func (u UIConfig) BootSplashEnabled() bool   { return boolOrDefault(u.BootSplash, true) }
+func (u UIConfig) InlineImagesEnabled() bool { return boolOrDefault(u.InlineImages, true) }
 
 func (u UIConfig) EffectiveBootSplashMs() int {
 	if u.BootSplashMs == nil {
@@ -135,7 +137,12 @@ func (u UIConfig) EffectiveSanctuaryIdleSeconds() int {
 }
 
 func (u UIConfig) Merge() UIConfig {
-	return UIConfig{BootSplash: boolPtr(u.BootSplashEnabled()), BootSplashMs: intPtr(u.EffectiveBootSplashMs()), SanctuaryIdleSeconds: intPtr(u.EffectiveSanctuaryIdleSeconds())}
+	return UIConfig{
+		BootSplash:           boolPtr(u.BootSplashEnabled()),
+		BootSplashMs:         intPtr(u.EffectiveBootSplashMs()),
+		SanctuaryIdleSeconds: intPtr(u.EffectiveSanctuaryIdleSeconds()),
+		InlineImages:         boolPtr(u.InlineImagesEnabled()),
+	}
 }
 
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
@@ -264,8 +271,8 @@ func SaveTOML(path string, cfg Config) error {
 		fmt.Fprintf(&b, "\n[profiles.%s]\nserver_url = %q\ntoken = %q\ntheme = %q\n",
 			name, strings.TrimRight(strings.TrimSpace(p.ServerURL), "/"), strings.TrimSpace(p.Token), pTheme)
 	}
-	fmt.Fprintf(&b, "\n[ui]\nboot_splash = %t\nboot_splash_ms = %d\nsanctuary_idle_seconds = %d\n",
-		ui.BootSplashEnabled(), ui.EffectiveBootSplashMs(), ui.EffectiveSanctuaryIdleSeconds())
+	fmt.Fprintf(&b, "\n[ui]\nboot_splash = %t\nboot_splash_ms = %d\nsanctuary_idle_seconds = %d\ninline_images = %t\n",
+		ui.BootSplashEnabled(), ui.EffectiveBootSplashMs(), ui.EffectiveSanctuaryIdleSeconds(), ui.InlineImagesEnabled())
 	fmt.Fprintf(&b, "\n[local]\n# intent (default, zero y/n popups) | prompt | strict\nguard_mode = %q\n", cfg.Local.EffectiveGuardMode())
 	if sh := strings.TrimSpace(cfg.Local.Shell); sh != "" {
 		fmt.Fprintf(&b, "shell = %q\n", sh)
@@ -375,8 +382,14 @@ func (c *Config) setUIField(sub, v string) error {
 			return fmt.Errorf("ui.sanctuary_idle_seconds must be a non-negative integer (0 disables)")
 		}
 		c.UI.SanctuaryIdleSeconds = intPtr(iv)
+	case "inline_images":
+		bv, ok := parseConfigBool(v)
+		if !ok {
+			return fmt.Errorf("ui.inline_images must be true or false")
+		}
+		c.UI.InlineImages = boolPtr(bv)
 	default:
-		return fmt.Errorf("unknown ui setting %q (use ui.boot_splash, ui.boot_splash_ms, or ui.sanctuary_idle_seconds)", sub)
+		return fmt.Errorf("unknown ui setting %q (use ui.boot_splash, ui.boot_splash_ms, ui.sanctuary_idle_seconds, or ui.inline_images)", sub)
 	}
 	return nil
 }

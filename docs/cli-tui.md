@@ -196,8 +196,14 @@ Inspect or tune every key live without leaving the TUI:
 
 Every `/haptics` edit applies immediately (with a live preview pulse when enabling a pattern on macOS) and persists directly to `~/.config/pantheon/config.toml`.
 
-### Clipboard, Links, File Drop, and Terminal Status Protocols
+### Clipboard, Links, File Drop, and Modern Terminal Protocols
 
+- **DEC Mode 2026 Synchronized Output**: automatically wraps frame writes on Ghostty, Kitty, WezTerm, iTerm2, Foot, and Alacritty so Sovereign Basilica animations, Oculus hairline beams, and dimmed-backdrop overlays render with zero tearing or flicker.
+- **OSC 9;4 Native Tab and Taskbar Progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active cluster worker runs (showing exact step percentage when known), resetting cleanly on completion, cancel, and exit.
+- **OSC 99 Kitty Desktop Notifications (with OSC 9 fallback)**: sends desktop alerts with `Approve` and `Inspect` actions when a worker finishes, fails, or opens an Inbox decision gate while unfocused or in Ambient Sanctuary.
+- **Kitty Graphics Inline Images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Inbox cards on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, tab switches, and exit.
+- **Zero-Poll Realtime Pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with automatic SQLite in-process broadcast fallback) so runs, Step Rail updates, Inbox cards, and multi-device Stream events arrive in milliseconds without background polling.
+- **Zero-Install Embedded SSH TUI**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install.
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
 - **OSC 8 hyperlinks**: PR URLs, live `/preview/` URLs, and artifact download links render as clickable links in supporting terminals.
 - **Drag-and-drop file upload**: dropping a file path into the composer uploads it via `/api/v1/artifacts` and attaches it to the next turn.

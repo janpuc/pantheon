@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,9 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/ssh"
 	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
@@ -23,6 +28,8 @@ import (
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/serverconfig"
+	"github.com/janpuc/pantheon/internal/sshserver"
+	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/janpuc/pantheon/web"
@@ -110,7 +117,8 @@ func main() {
 	workerNS := envOr("PANTHEON_WORKER_NAMESPACE", envOr("POD_NAMESPACE", "default"))
 	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
 
-	store, err := brain.OpenStore(ctx, dbDriver, envOr("PANTHEON_DB_DSN", "/data/pantheon.db"), envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts"))
+	dbDSN := envOr("PANTHEON_DB_DSN", "/data/pantheon.db")
+	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts"))
 	if err != nil {
 		logger.Error("failed to open brain store", "driver", dbDriver, "err", err)
 		os.Exit(1)
@@ -262,6 +270,7 @@ func main() {
 		Version:        version,
 		Logger:         logger,
 	}
+	srv.StartRealtime(ctx, dbDSN)
 
 	// Background quota probe loop (default every 5 minutes, non-blocking, zero paid prompts).
 	quotaInterval := time.Duration(envIntOr("PANTHEON_QUOTA_REFRESH_MINUTES", 5)) * time.Minute
@@ -333,10 +342,46 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	var sshSrv *sshserver.Server
+	if sshAddr := envTrim("PANTHEON_SSH_ADDR"); sshAddr != "" {
+		_, httpPort, err := net.SplitHostPort(listenAddr)
+		if err != nil || httpPort == "" {
+			httpPort = "8080"
+		}
+		internalBaseURL := "http://127.0.0.1:" + httpPort
+		internalToken := os.Getenv("PANTHEON_AUTH_TOKEN")
+		var sshErr error
+		sshSrv, sshErr = sshserver.New(sshserver.Config{
+			Addr:               sshAddr,
+			HostKeyPath:        envOr("PANTHEON_SSH_HOST_KEY_PATH", "/data/ssh_host_ed25519_key"),
+			AuthorizedKeys:     os.Getenv("PANTHEON_SSH_AUTHORIZED_KEYS"),
+			AuthorizedKeysFile: envTrim("PANTHEON_SSH_AUTHORIZED_KEYS_FILE"),
+			Logger:             logger,
+			ModelFactory: func(_ ssh.Session, renderer *lipgloss.Renderer) tea.Model {
+				return tui.NewSSHModel(tui.RunOptions{
+					BaseURL:      internalBaseURL,
+					Token:        internalToken,
+					Theme:        "dark",
+					Autocomplete: true,
+					UI:           config.DefaultUIConfig(),
+				}, renderer)
+			},
+		})
+		if sshErr != nil {
+			logger.Error("failed to initialize embedded SSH TUI server", "addr", sshAddr, "err", sshErr)
+		} else if startErr := sshSrv.Start(); startErr != nil {
+			logger.Error("failed to start embedded SSH TUI server", "addr", sshAddr, "err", startErr)
+			sshSrv = nil
+		}
+	}
+
 	go func() {
 		<-ctx.Done()
 		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if sshSrv != nil {
+			_ = sshSrv.Shutdown(shCtx)
+		}
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 

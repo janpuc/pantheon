@@ -20,3 +20,29 @@ spec:
       targetPort: restate
       protocol: TCP
       appProtocol: kubernetes.io/h2c
+    {{- if and .Values.ssh.enabled (eq .Values.ssh.serviceType .Values.service.type) }}
+    - name: ssh
+      port: {{ .Values.ssh.port }}
+      targetPort: ssh
+      protocol: TCP
+    {{- end }}
+{{- if and .Values.ssh.enabled (ne .Values.ssh.serviceType .Values.service.type) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pantheon.fullname" . }}-ssh
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  type: {{ .Values.ssh.serviceType }}
+  selector:
+    {{- include "pantheon.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+  ports:
+    - name: ssh
+      port: {{ .Values.ssh.port }}
+      targetPort: ssh
+      protocol: TCP
+{{- end }}

@@ -216,11 +216,12 @@ hover_cooldown_ms = 80
 scroll_cooldown_ms = 90
 edge_cooldown_ms = 160
 
-# Visual presence settings (Boot Arrival & Living Ambient Sanctuary)
+# Visual presence settings (Boot Arrival, Ambient Sanctuary, Kitty Inline Images)
 [ui]
 boot_splash = true
 boot_splash_ms = 1150
 sanctuary_idle_seconds = 300 # 0 disables automatic idle Sanctuary
+inline_images = true         # Render Kitty Graphics inline thumbnails on Ghostty/Kitty/WezTerm
 
 [keybindings]
 palette = "ctrl+k"

@@ -17,6 +17,16 @@ service:
   port: 8080
   restatePort: 9080
 
+ssh:
+  enabled: false
+  port: 2222
+  serviceType: ClusterIP
+  hostKeyPath: /data/ssh_host_ed25519_key
+  authorizedKeys: ""
+  authorizedKeysSecretRef:
+    name: ""
+    key: authorized_keys
+
 database:
   driver: sqlite # sqlite | postgres
   sqlitePath: /data/pantheon.db
@@ -50,7 +60,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.30.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.31.0
   toolCachePvc: ""
   toolCache:
     enabled: false

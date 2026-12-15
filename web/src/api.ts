@@ -202,6 +202,15 @@ export async function apiFetch<T = unknown>(path: string, init?: ApiFetchOptions
   throw new ApiError("Pantheon server is temporarily unavailable", { code: "server_unavailable", retryable: true, status: 503 });
 }
 
+export type RealtimePulseKind = "stream_event" | "run_updated" | "run_step" | "inbox_updated" | "project_updated";
+
+export interface RealtimePulse {
+  kind: RealtimePulseKind;
+  project_id?: string;
+  id?: string;
+  ts: number;
+}
+
 export async function readSSEStream(body: ReadableStream<Uint8Array>, onEvent: (event: string, payload: Record<string, unknown>) => void): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -222,6 +231,69 @@ export async function readSSEStream(body: ReadableStream<Uint8Array>, onEvent: (
       try { onEvent(curEvent, JSON.parse(payloadStr) as Record<string, unknown>); } catch { /* ignore */ }
     }
   }
+}
+
+export function subscribeRealtime(
+  onPulse: (pulse: RealtimePulse) => void,
+  onConnectedChange?: (connected: boolean) => void
+): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let connected = false;
+  const setConn = (next: boolean) => {
+    if (connected === next) return;
+    connected = next;
+    onConnectedChange?.(next);
+  };
+
+  void (async () => {
+    let backoffMs = 1000;
+    const maxBackoffMs = 20000;
+    while (!signal.aborted) {
+      try {
+        const resp = await fetch("/api/v1/realtime", {
+          headers: authHeaders({ Accept: "text/event-stream" }),
+          signal,
+          credentials: "same-origin",
+        });
+        if (resp.status === 401) {
+          setConn(false);
+          emitUnauthorized();
+          return;
+        }
+        if (!resp.ok || !resp.body) {
+          throw new Error(`realtime stream HTTP ${resp.status}`);
+        }
+        backoffMs = 1000;
+        setConn(true);
+        await readSSEStream(resp.body, (event, payload) => {
+          if (event && event !== "pulse") return;
+          if (typeof payload.kind !== "string") return;
+          onPulse({
+            kind: payload.kind as RealtimePulseKind,
+            project_id: typeof payload.project_id === "string" ? payload.project_id : undefined,
+            id: typeof payload.id === "string" ? payload.id : undefined,
+            ts: typeof payload.ts === "number" ? payload.ts : Date.now(),
+          });
+        });
+      } catch {
+        // Reconnect with backoff below unless aborted.
+      }
+      setConn(false);
+      if (signal.aborted) return;
+      try {
+        await sleepAbortable(backoffMs, signal);
+      } catch {
+        return;
+      }
+      backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+    }
+  })();
+
+  return () => {
+    controller.abort();
+    setConn(false);
+  };
 }
 
 export async function uploadArtifact(file: File, projectId?: string): Promise<ArtifactMeta> {

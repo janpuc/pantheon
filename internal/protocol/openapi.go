@@ -56,9 +56,13 @@ func (s *Server) BuildOpenAPISpec() map[string]any {
 		if paths[spec.Path] == nil {
 			paths[spec.Path] = make(map[string]any)
 		}
+		respCT, respType := "application/json", "object"
+		if spec.Path == "/api/v1/realtime" {
+			respCT, respType = "text/event-stream", "string"
+		}
 		op := map[string]any{
 			"operationId": spec.OperationID, "summary": spec.Summary, "tags": []string{spec.Tag},
-			"responses": map[string]any{"200": map[string]any{"description": "Success", "content": map[string]any{"application/json": map[string]any{"schema": jsonSchemaObj("object")}}}},
+			"responses": map[string]any{"200": map[string]any{"description": "Success", "content": map[string]any{respCT: map[string]any{"schema": jsonSchemaObj(respType)}}}},
 		}
 		var params []map[string]any
 		addParam := func(name, in, typ, desc string, req bool) {

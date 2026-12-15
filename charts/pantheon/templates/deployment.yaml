@@ -41,6 +41,11 @@ spec:
             - name: restate
               containerPort: 9080
               protocol: TCP
+            {{- if .Values.ssh.enabled }}
+            - name: ssh
+              containerPort: {{ .Values.ssh.port }}
+              protocol: TCP
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
@@ -267,6 +272,24 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.auth.oidc.credentialsSecretRef.name }}
                   key: {{ .Values.auth.oidc.credentialsSecretRef.clientSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.ssh.enabled }}
+            - name: PANTHEON_SSH_ADDR
+              value: ":{{ .Values.ssh.port }}"
+            {{- if .Values.ssh.hostKeyPath }}
+            - name: PANTHEON_SSH_HOST_KEY_PATH
+              value: {{ .Values.ssh.hostKeyPath | quote }}
+            {{- end }}
+            {{- if and .Values.ssh.authorizedKeysSecretRef .Values.ssh.authorizedKeysSecretRef.name }}
+            - name: PANTHEON_SSH_AUTHORIZED_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.ssh.authorizedKeysSecretRef.name }}
+                  key: {{ .Values.ssh.authorizedKeysSecretRef.key }}
+            {{- else if .Values.ssh.authorizedKeys }}
+            - name: PANTHEON_SSH_AUTHORIZED_KEYS
+              value: {{ .Values.ssh.authorizedKeys | quote }}
             {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}

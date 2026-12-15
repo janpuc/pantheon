@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -31,6 +32,8 @@ type Store struct {
 	driver      Driver
 	artifactDir string
 	hasPgVector bool
+	notifyMu    sync.RWMutex
+	notifier    func(PulseEvent)
 }
 
 type rowScanner interface{ Scan(dest ...any) error }
@@ -333,12 +336,16 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	setDefault(&p.LastTouchedAt, now)
 	setDefault(&p.Stage, StageSpark)
 	setDefault(&p.DefaultBranch, "main")
-	return s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if err := s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url,
 		default_branch=excluded.default_branch, manifest_json=excluded.manifest_json,
 		resume_json=CASE WHEN excluded.resume_json != '' THEN excluded.resume_json ELSE projects.resume_json END,
 		wake_condition=excluded.wake_condition, last_touched_at=excluded.last_touched_at, updated_at=excluded.updated_at`,
-		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt)
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
+	return nil
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
@@ -359,7 +366,11 @@ func (s *Store) UpdateProjectStage(ctx context.Context, id string, stage Project
 		return fmt.Errorf("invalid project stage: %q", stage)
 	}
 	now := time.Now().UTC()
-	return s.execErr(ctx, `UPDATE projects SET stage = ?, wake_condition = ?, last_touched_at = ?, updated_at = ? WHERE id = ?`, string(stage), wakeCondition, now, now, id)
+	if err := s.execErr(ctx, `UPDATE projects SET stage = ?, wake_condition = ?, last_touched_at = ?, updated_at = ? WHERE id = ?`, string(stage), wakeCondition, now, now, id); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseProjectUpdated, id, id)
+	return nil
 }
 
 func (s *Store) UpdateProjectResume(ctx context.Context, projectID string, resume ProjectResume) error {
@@ -367,7 +378,11 @@ func (s *Store) UpdateProjectResume(ctx context.Context, projectID string, resum
 		return nil
 	}
 	setDefault(&resume.UpdatedAt, time.Now().UTC())
-	return s.execErr(ctx, `UPDATE projects SET resume_json = ?, updated_at = ? WHERE id = ?`, marshalJSON(resume), resume.UpdatedAt, projectID)
+	if err := s.execErr(ctx, `UPDATE projects SET resume_json = ?, updated_at = ? WHERE id = ?`, marshalJSON(resume), resume.UpdatedAt, projectID); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseProjectUpdated, projectID, projectID)
+	return nil
 }
 
 // --- Tasks & Task Edges ---
@@ -400,13 +415,22 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 			return err
 		}
 	}
+	if isInboxTask(t) {
+		s.notify(ctx, PulseInboxUpdated, t.ProjectID, t.ID)
+	}
 	return nil
 }
 
 func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
 	t.UpdatedAt = time.Now().UTC()
-	return s.execErr(ctx, `UPDATE tasks SET title=?, brief=?, kind=?, status=?, priority=?, claimed_by_run_id=?, restate_awakeable_id=?, card_json=?, updated_at=? WHERE id=?`,
-		t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, t.RestateAwakeableID, marshalJSON(t.Card), t.UpdatedAt, t.ID)
+	if err := s.execErr(ctx, `UPDATE tasks SET title=?, brief=?, kind=?, status=?, priority=?, claimed_by_run_id=?, restate_awakeable_id=?, card_json=?, updated_at=? WHERE id=?`,
+		t.Title, t.Brief, string(t.Kind), string(t.Status), t.Priority, t.ClaimedByRunID, t.RestateAwakeableID, marshalJSON(t.Card), t.UpdatedAt, t.ID); err != nil {
+		return err
+	}
+	if isInboxTask(t) {
+		s.notify(ctx, PulseInboxUpdated, t.ProjectID, t.ID)
+	}
+	return nil
 }
 
 func (s *Store) GetTask(ctx context.Context, id string) (*Task, error) {
@@ -455,8 +479,12 @@ func (s *Store) AppendEvent(ctx context.Context, ev *Event) error {
 	if len(ev.Payload) == 0 {
 		ev.Payload = json.RawMessage(`{}`)
 	}
-	return s.execErr(ctx, `INSERT INTO events (`+eventCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, ev.SessionID, ev.ParentEventID, ev.ProjectID, ev.RunID, string(ev.Kind), string(ev.Payload), ev.Compiled, ev.CreatedAt)
+	if err := s.execErr(ctx, `INSERT INTO events (`+eventCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ev.ID, ev.SessionID, ev.ParentEventID, ev.ProjectID, ev.RunID, string(ev.Kind), string(ev.Payload), ev.Compiled, ev.CreatedAt); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseStreamEvent, ev.ProjectID, ev.ID)
+	return nil
 }
 
 func (s *Store) ListEvents(ctx context.Context, sessionID, projectID string, limit int) ([]Event, error) {
@@ -520,6 +548,9 @@ func (s *Store) DeleteLastStreamTurn(ctx context.Context, sessionID, projectID s
 		if s.execErr(ctx, `DELETE FROM events WHERE id = ?`, id) == nil {
 			removed++
 		}
+	}
+	if removed > 0 {
+		s.notify(ctx, PulseStreamEvent, projectID, "")
 	}
 	return removed, nil
 }
@@ -669,14 +700,18 @@ func scanRun(r rowScanner) (Run, error) {
 func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	setDefault(&r.ID, NewID())
 	setDefault(&r.StartedAt, time.Now().UTC())
-	return s.execErr(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if err := s.execErr(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET restate_invocation_id=excluded.restate_invocation_id,
 		role=CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
 		model=CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
 		route_reason=CASE WHEN excluded.route_reason != '' THEN excluded.route_reason ELSE runs.route_reason END,
 		status=excluded.status, steps=excluded.steps, input_tokens=excluded.input_tokens, cached_tokens=excluded.cached_tokens,
 		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at`,
-		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt)
+		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseRunUpdated, r.ProjectID, r.ID)
+	return nil
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
@@ -713,7 +748,11 @@ func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (i
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		s.notify(ctx, PulseRunUpdated, "", "")
+	}
+	return n, err
 }
 
 // --- Artifacts ---
@@ -941,8 +980,12 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 	setDefault(&st.StartedAt, time.Now().UTC())
 	setDefault(&st.Status, "running")
 	tail := func(v string) string { return v[max(len(v)-4000, 0):] }
-	return s.execErr(ctx, `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, tokens_per_sec, elapsed_ms, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at`,
-		st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt)
+	if err := s.execErr(ctx, `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, tokens_per_sec, elapsed_ms, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at`,
+		st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseRunStep, st.ProjectID, defaultStr(st.RunID, st.ID))
+	return nil
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
@@ -964,7 +1007,11 @@ func (s *Store) AddRunSteer(ctx context.Context, runID, message string) (*RunSte
 		return nil, fmt.Errorf("run_id and message are required")
 	}
 	st := &RunSteer{ID: NewID(), RunID: runID, Message: message, CreatedAt: time.Now().UTC()}
-	return st, s.execErr(ctx, `INSERT INTO run_steers (id, run_id, message, created_at) VALUES (?, ?, ?, ?)`, st.ID, st.RunID, st.Message, st.CreatedAt)
+	if err := s.execErr(ctx, `INSERT INTO run_steers (id, run_id, message, created_at) VALUES (?, ?, ?, ?)`, st.ID, st.RunID, st.Message, st.CreatedAt); err != nil {
+		return st, err
+	}
+	s.notify(ctx, PulseRunStep, "", st.RunID)
+	return st, nil
 }
 
 func (s *Store) ListRunSteers(ctx context.Context, runID string) ([]RunSteer, error) {
@@ -989,6 +1036,7 @@ func (s *Store) ConsumePendingRunSteers(ctx context.Context, runID, stepName str
 		pending[i].AppliedAt, pending[i].AppliedStep = &now, stepName
 		_ = s.execErr(ctx, `UPDATE run_steers SET applied_at = ?, applied_step = ? WHERE id = ?`, now, stepName, pending[i].ID)
 	}
+	s.notify(ctx, PulseRunStep, "", runID)
 	return pending, nil
 }
 
@@ -1133,6 +1181,7 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 	if err != nil {
 		return nil, err
 	}
+	s.notify(ctx, PulseProjectUpdated, newID, newID)
 	updatedSrc, _ := s.GetProject(ctx, sourceID)
 	createdNew, _ := s.GetProject(ctx, newID)
 	return &SplitProjectResult{SourceProject: updatedSrc, NewProject: createdNew, MovedRepos: len(movedRepos), MovedTasks: movedTasks, MovedClaims: movedClaims}, nil
@@ -1191,5 +1240,6 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			_ = os.Remove(p)
 		}
 	}
+	s.notify(ctx, PulseProjectUpdated, id, id)
 	return nil
 }

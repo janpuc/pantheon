@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, Cpu, FolderKanban, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { apiFetch, ArtifactBundle, AuthInfo, formatApiError, getSavedToken, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, TaskItem } from "./api";
+import { apiFetch, ArtifactBundle, AuthInfo, formatApiError, getSavedToken, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
 import { NowRunningBar } from "./NowRunningBar";
 import { InboxView } from "./components/InboxView";
 import { SignInScreen } from "./components/SignInScreen";
@@ -26,6 +26,31 @@ const MobileMenuDialog = lazy(() => import("./components/AppDialogs").then((m) =
 
 type PanelId = "runs" | "policy" | "settings" | "brain" | "compare" | "cmd" | "peek" | "shortcuts" | "mobileMenu" | "spark";
 
+function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
+  return events
+    .filter((e) => e.kind === "user_msg" || e.kind === "assistant_msg")
+    .map((e) => ({
+      id: e.id,
+      role: e.kind === "user_msg" ? "user" : "assistant",
+      text: e.payload?.text || "",
+      thinking: e.payload?.thinking,
+      work_role: e.payload?.role,
+      model: e.payload?.model,
+      route_reason: e.payload?.route_reason,
+      quota_warning: e.payload?.quota_warning,
+      project_id: e.project_id,
+      input_tokens: e.payload?.input_tokens,
+      cached_tokens: e.payload?.cached_tokens,
+      output_tokens: e.payload?.output_tokens,
+      cost_usd: e.payload?.cost_usd,
+      ttft_ms: e.payload?.ttft_ms,
+      duration_ms: e.payload?.duration_ms,
+      tokens_per_sec: e.payload?.tokens_per_sec,
+      tool_traces: e.payload?.tool_traces,
+      attachments: e.payload?.attachments,
+    }));
+}
+
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
   const [view, setView] = useState<View>("inbox");
@@ -41,6 +66,7 @@ export default function App() {
   const [autocompleteEnabled, setAutocompleteEnabled] = useState(() => localStorage.getItem("pantheon_autocomplete") !== "false");
 
   const [sseConnected, setSseConnected] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [apiReconnecting, setApiReconnecting] = useState(false);
   const [browserOffline, setBrowserOffline] = useState(() => (typeof navigator !== "undefined" ? !navigator.onLine : false));
 
@@ -60,6 +86,17 @@ export default function App() {
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const gPressedRef = useRef(0);
   const undoRetryRef = useRef<(retryAfter?: boolean) => Promise<void>>(async () => {});
+  const mountedProjectRef = useRef(mountedProject);
+  const inspectedRunRef = useRef<RunItem | null>(inspectedRun);
+  const selectedProjectRef = useRef<ProjectDetail | null>(selectedProject);
+  const isStreamingRef = useRef(false);
+  const realtimeConnectedRef = useRef(realtimeConnected);
+
+  mountedProjectRef.current = mountedProject;
+  inspectedRunRef.current = inspectedRun;
+  selectedProjectRef.current = selectedProject;
+  isStreamingRef.current = messages.some((m) => m.streaming);
+  realtimeConnectedRef.current = realtimeConnected;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -71,44 +108,66 @@ export default function App() {
     localStorage.setItem("pantheon_theme", dark ? "dark" : "light");
   }, [dark]);
 
-  const refreshAll = useCallback(async () => {
+  const refreshStatus = useCallback(async () => {
     try {
-      const [st, inb, projs, evs] = await Promise.all([
-        apiFetch<StatusResponse>("/api/v1/status"),
-        apiFetch<{ cards: TaskItem[] }>("/api/v1/inbox"),
-        apiFetch<{ projects: Project[] }>("/api/v1/projects"),
-        apiFetch<{ events: StreamEventRecord[] }>(`/api/v1/stream/events${mountedProject ? `?project_id=${encodeURIComponent(mountedProject)}` : ""}`),
-      ]);
+      const st = await apiFetch<StatusResponse>("/api/v1/status");
       setStatus(st);
       if (st.active_run_steps) setLiveActiveSteps((prev) => ({ ...prev, ...st.active_run_steps }));
+      const curRun = inspectedRunRef.current;
+      if (curRun && st.recent_runs) {
+        const updated = st.recent_runs.find((r) => r.id === curRun.id);
+        if (updated) setInspectedRun(updated);
+      }
+    } catch (err) { console.error("refresh status error:", err); }
+  }, []);
+
+  const refreshInbox = useCallback(async () => {
+    try {
+      const inb = await apiFetch<{ cards: TaskItem[] }>("/api/v1/inbox");
       setInbox(inb.cards || []);
+    } catch (err) { console.error("refresh inbox error:", err); }
+  }, []);
+
+  const refreshProjects = useCallback(async () => {
+    try {
+      const projs = await apiFetch<{ projects: Project[] }>("/api/v1/projects");
       setProjects(projs.projects || []);
-      setMessages(
-        (evs.events || [])
-          .filter((e) => e.kind === "user_msg" || e.kind === "assistant_msg")
-          .map((e) => ({
-            id: e.id,
-            role: e.kind === "user_msg" ? "user" : "assistant",
-            text: e.payload?.text || "",
-            thinking: e.payload?.thinking,
-            work_role: e.payload?.role,
-            model: e.payload?.model,
-            route_reason: e.payload?.route_reason,
-            quota_warning: e.payload?.quota_warning,
-            project_id: e.project_id,
-            input_tokens: e.payload?.input_tokens,
-            cached_tokens: e.payload?.cached_tokens,
-            output_tokens: e.payload?.output_tokens,
-            cost_usd: e.payload?.cost_usd,
-            ttft_ms: e.payload?.ttft_ms,
-            duration_ms: e.payload?.duration_ms,
-            tokens_per_sec: e.payload?.tokens_per_sec,
-            tool_traces: e.payload?.tool_traces,
-            attachments: e.payload?.attachments,
-          }))
-      );
-    } catch (err) { console.error("refresh error:", err); }
-  }, [mountedProject]);
+    } catch (err) { console.error("refresh projects error:", err); }
+  }, []);
+
+  const refreshEvents = useCallback(async (projectId?: string) => {
+    if (isStreamingRef.current) return;
+    const pid = projectId !== undefined ? projectId : mountedProjectRef.current;
+    try {
+      const evs = await apiFetch<{ events: StreamEventRecord[] }>(`/api/v1/stream/events${pid ? `?project_id=${encodeURIComponent(pid)}` : ""}`);
+      if (!isStreamingRef.current) {
+        setMessages(mapStreamEvents(evs.events || []));
+      }
+    } catch (err) { console.error("refresh events error:", err); }
+  }, []);
+
+  const refreshInspectedSteps = useCallback(async (runId: string) => {
+    try {
+      const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/steps`);
+      if (inspectedRunRef.current?.id === runId) {
+        setInspectedSteps(res.steps || []);
+        setInspectedSteers(res.steers || []);
+      }
+    } catch { /* keep last known steps */ }
+  }, []);
+
+  const refreshSelectedProject = useCallback(async (projectId: string) => {
+    try {
+      const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(projectId)}`);
+      if (selectedProjectRef.current?.project.id === projectId) {
+        setSelectedProject(detail);
+      }
+    } catch { /* ignore if project was deleted */ }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refreshStatus(), refreshInbox(), refreshProjects(), refreshEvents(mountedProject)]);
+  }, [mountedProject, refreshEvents, refreshInbox, refreshProjects, refreshStatus]);
 
   useEffect(() => {
     void apiFetch<AuthInfo>("/api/v1/auth/me")
@@ -133,18 +192,69 @@ export default function App() {
 
   useEffect(() => {
     if (!auth?.authenticated) return;
+    return subscribeRealtime((pulse) => {
+      switch (pulse.kind) {
+        case "run_updated":
+          void refreshStatus();
+          if (inspectedRunRef.current && (!pulse.id || pulse.id === inspectedRunRef.current.id)) {
+            void refreshInspectedSteps(inspectedRunRef.current.id);
+          }
+          if (selectedProjectRef.current && (!pulse.project_id || pulse.project_id === selectedProjectRef.current.project.id)) {
+            void refreshSelectedProject(selectedProjectRef.current.project.id);
+          }
+          break;
+        case "run_step":
+          void refreshStatus();
+          if (inspectedRunRef.current && (!pulse.id || pulse.id === inspectedRunRef.current.id)) {
+            void refreshInspectedSteps(inspectedRunRef.current.id);
+          }
+          break;
+        case "inbox_updated":
+          void Promise.all([refreshInbox(), refreshStatus()]);
+          break;
+        case "project_updated":
+          void refreshProjects();
+          if (selectedProjectRef.current && (!pulse.project_id || pulse.project_id === selectedProjectRef.current.project.id)) {
+            void refreshSelectedProject(selectedProjectRef.current.project.id);
+          }
+          break;
+        case "stream_event":
+          if (!isStreamingRef.current && (!mountedProjectRef.current || !pulse.project_id || pulse.project_id === mountedProjectRef.current)) {
+            void refreshEvents(mountedProjectRef.current);
+          }
+          break;
+      }
+    }, setRealtimeConnected);
+  }, [auth?.authenticated, refreshEvents, refreshInbox, refreshInspectedSteps, refreshProjects, refreshSelectedProject, refreshStatus]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const intervalMs = realtimeConnected ? 60_000 : 10_000;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refreshStatus();
+      if (!realtimeConnected) {
+        void refreshInbox();
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [auth?.authenticated, realtimeConnected, refreshInbox, refreshStatus]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) return;
     const tok = getSavedToken();
     const es = new EventSource(tok ? `/api/v1/agui/stream?token=${encodeURIComponent(tok)}` : "/api/v1/agui/stream");
     es.onopen = () => setSseConnected(true);
     es.onerror = () => setSseConnected(false);
-    const onRefresh = () => void refreshAll();
+    const onRefresh = () => { if (!realtimeConnectedRef.current) void refreshAll(); };
     const onStep = (ev: MessageEvent) => {
       try {
         const st = (JSON.parse(ev.data) as { data?: RunStep })?.data;
         if (!st?.run_id) return;
         setLiveActiveSteps((prev) => ({ ...prev, [st.run_id]: st }));
         setInspectedSteps((prev) => {
-          if (inspectedRun && inspectedRun.id !== st.run_id) return prev;
+          const cur = inspectedRunRef.current;
+          if (cur && cur.id !== st.run_id) return prev;
           const idx = prev.findIndex((x) => x.id === st.id);
           if (idx >= 0) { const next = [...prev]; next[idx] = st; return next; }
           return [...prev, st].sort((a, b) => a.seq - b.seq);
@@ -154,7 +264,7 @@ export default function App() {
     ["INBOX_UPDATED", "RUN_FINISHED", "RUN_STARTED", "STATE_DELTA", "RUN_STEER_QUEUED"].forEach((ev) => es.addEventListener(ev, onRefresh));
     ["RUN_STEP_STARTED", "RUN_STEP_PROGRESS", "RUN_STEP_DONE"].forEach((ev) => es.addEventListener(ev, onStep));
     return () => { es.close(); setSseConnected(false); };
-  }, [auth?.authenticated, refreshAll, inspectedRun]);
+  }, [auth?.authenticated, refreshAll]);
 
   useEffect(() => {
     const prefix = inbox.length > 0 ? `(${inbox.length}) ` : "";
@@ -331,6 +441,7 @@ export default function App() {
     { id: "runs", label: "Quotas", icon: <Activity className="w-3.5 h-3.5" />, badge: status?.active_runs || 0 },
   ];
 
+  const liveConnected = realtimeConnected || sseConnected;
   const closePanel = () => setPanel(null);
   const viewFallback = <OculusBeam variant="shaft" tone="oculus" label="Loading view" />;
 
@@ -340,7 +451,7 @@ export default function App() {
         <div>
           <div className="flex items-center justify-between px-2 pb-3 mb-3 border-b border-[var(--hairline)]">
             <div className="flex items-center gap-2.5"><img src="/icon.svg" alt="Pantheon" className="w-6 h-6" /><span className="font-display text-sm font-semibold tracking-tight text-[var(--ink-primary)]">Pantheon</span></div>
-            {!sseConnected && <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>}
+            {!liveConnected && <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>}
           </div>
           <div className="flex gap-1.5 mb-4">
             <Button variant="primary" size="sm" onClick={() => setPanel("spark")} title="Capture Spark (n)" className="flex-1"><Sparkles className="w-3.5 h-3.5" /> Spark</Button>
@@ -481,7 +592,7 @@ export default function App() {
             onSetDark={setDark}
             autocompleteEnabled={autocompleteEnabled}
             onSetAutocomplete={(enabled) => { setAutocompleteEnabled(enabled); localStorage.setItem("pantheon_autocomplete", enabled ? "true" : "false"); }}
-            sseConnected={sseConnected}
+            sseConnected={liveConnected}
             status={status}
             auth={auth}
             onTokenSaved={() => void refreshAll()}

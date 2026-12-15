@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.30.0"
+    "version": "v1.31.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1741,6 +1741,27 @@
         ]
       }
     },
+    "/api/v1/realtime": {
+      "get": {
+        "operationId": "realtime.stream",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Subscribe to realtime state-change pulse events",
+        "tags": [
+          "realtime"
+        ]
+      }
+    },
     "/api/v1/runs": {
       "get": {
         "operationId": "runs.list",
@@ -2837,6 +2858,9 @@
     },
     {
       "name": "push"
+    },
+    {
+      "name": "realtime"
     },
     {
       "name": "runs"

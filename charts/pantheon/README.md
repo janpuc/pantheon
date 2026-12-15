@@ -39,6 +39,11 @@ For GitOps deployments with Flux v2, pair an `OCIRepository` pointing at `oci://
 | `brain.embedUrl` | `""` | Optional embeddings endpoint for hybrid semantic recall |
 | `brain.rerankUrl` | `""` | Optional reranker endpoint for Brain recall |
 | `auth.mode` | `token` | Authentication mode (`none`, `token`, or `oidc`) |
+| `ssh.enabled` | `false` | Optional embedded Wish SSH server serving the interactive TUI (fail-closed public-key auth) |
+| `ssh.port` | `2222` | TCP port exposed for the embedded SSH TUI server |
+| `ssh.serviceType` | `ClusterIP` | Service type for SSH (`ClusterIP`, `NodePort`, or `LoadBalancer`; creates a dedicated `-ssh` Service when different from `service.type`) |
+| `ssh.hostKeyPath` | `/data/ssh_host_ed25519_key` | Persistent Ed25519 host key path (auto-generated `0600` if absent) |
+| `ssh.authorizedKeys` | `""` | Inline newline-separated OpenSSH public keys (or use `ssh.authorizedKeysSecretRef`) |
 | `notifications.webPush.subject` | `""` | Enables native VAPID Web Push notifications when paired with `notifications.publicUrl` |
 | `httpRoute.enabled` | `false` | Optional Gateway API `HTTPRoute` |
 | `ingress.enabled` | `false` | Optional Kubernetes `Ingress` |

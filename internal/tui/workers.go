@@ -317,6 +317,9 @@ func (m Model) clearStreamCanvas() (tea.Model, tea.Cmd) {
 	m.closeAllOverlays()
 	m.activeTab, m.items, m.selection = TabStream, nil, TextSelection{}
 	m.resetExpandedStates()
+	if m.inlineImagesEnabled {
+		m.statusReporter.ClearKittyImages()
+	}
 	m.composer.Focus()
 	m.refreshViewportContent()
 	return m, batchNonNil(m.ensureAnimTick(), m.setNotice("canvas cleared (history preserved)", 3*time.Second))
@@ -367,8 +370,11 @@ func (m *Model) mergeWorkerRuns(runs []brain.Run) {
 }
 
 func (m *Model) scheduleWorkerPoll() tea.Cmd {
+	if m.realtimeConnected {
+		return nil
+	}
 	m.workerPollGen++
-	return tickSeqAfter("worker_poll", m.workerPollGen, 4*time.Second)
+	return tickSeqAfter("worker_poll", m.workerPollGen, 60*time.Second)
 }
 
 func (m Model) cmdFetchWorkerRuns() tea.Cmd {

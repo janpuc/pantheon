@@ -156,11 +156,12 @@ func FormatProgressBar(state ProgressState, pct int) string {
 	return fmt.Sprintf("\x1b]9;4;%d;%d\x1b\\", int(state), max(0, min(100, pct)))
 }
 
-// StatusReporter deduplicates and emits OSC 7501, OSC 0 title, and OSC 9;4 progress sequences.
+// StatusReporter deduplicates and emits OSC 7501, OSC 0 title, OSC 9;4 progress, and desktop notifications.
 type StatusReporter struct {
 	mu                               sync.Mutex
 	w                                io.Writer
 	enabled                          bool
+	osc99Supported, osc9Supported    bool
 	lastSeq, lastTitle, lastProgress string
 }
 
@@ -169,7 +170,11 @@ func NewStatusReporter(w io.Writer, enabled bool) *StatusReporter {
 }
 
 func NewDefaultStatusReporter() *StatusReporter {
-	return NewStatusReporter(os.Stdout, ShouldEmitProgramStatus(stdoutIsTTY(), os.Getenv))
+	isTTY := stdoutIsTTY()
+	r := NewStatusReporter(os.Stdout, ShouldEmitProgramStatus(isTTY, os.Getenv))
+	r.osc99Supported = SupportsOSC99(isTTY, os.Getenv)
+	r.osc9Supported = SupportsOSC9(isTTY, os.Getenv)
+	return r
 }
 
 func (r *StatusReporter) emitDedup(seq string, slot *string, force bool) {
