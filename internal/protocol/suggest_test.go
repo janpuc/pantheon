@@ -522,3 +522,78 @@ func TestStreamSuggestRichWorkspaceContextAndAnthropicCompatibility(t *testing.T
 		t.Fatalf("expected clean fallback to microTaskFallback, got %+v (modelsTried=%v)", out, modelsTried)
 	}
 }
+
+func TestStreamSuggestSingleLetterExamplesAndSanitizeFirewall(t *testing.T) {
+	ctx := context.Background()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	var capturedPrompt string
+	nextRaw := "ell me what changed on this branch"
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		capturedPrompt, _ = body["prompt"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"text": nextRaw, "finish_reason": "stop"},
+			},
+		})
+	}))
+	defer mockGW.Close()
+
+	rt := router.New(store, "gemini/gemini-4-neon")
+	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
+	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
+	srv := &Server{
+		Brain:   brain.NewEngine(store, "", ""),
+		Router:  rt,
+		Engines: engine.NewRegistry(engine.NewAPIAdapter(mockGW.URL, "", nil)),
+		Auth:    au,
+		Broker:  NewBroker(),
+		Version: "v1.20.2-test",
+	}
+	h := srv.Handler()
+
+	// 1. Single-letter normal prompt includes explicit single-letter examples and accepts valid suffix.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"T"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(capturedPrompt, `"T" -> "Tell me what changed on this branch"`) {
+		t.Fatalf("expected single-letter normal examples in prompt, got:\n%s", capturedPrompt)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["suffix"] != "ell me what changed on this branch" {
+		t.Fatalf("expected valid single-letter suffix, got %+v", out)
+	}
+
+	// 2. Single-letter boilerplate / uppercase glue is blocked by SanitizeGhostSuffix.
+	nextRaw = "Continue with next action prompt"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"T"}`)))
+	out = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["suffix"] != "" {
+		t.Fatalf("expected boilerplate uppercase glue to be rejected, got %+v", out)
+	}
+
+	// 3. Single-letter command prompt includes explicit command examples and accepts valid suffix.
+	nextRaw = "it status -sb"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", bytes.NewBufferString(`{"prefix":"g","mode":"command"}`)))
+	if !strings.Contains(capturedPrompt, `"$ g" -> "$ git status -sb"`) {
+		t.Fatalf("expected single-letter command examples in prompt, got:\n%s", capturedPrompt)
+	}
+	out = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["suffix"] != "it status -sb" {
+		t.Fatalf("expected valid single-letter command suffix, got %+v", out)
+	}
+}

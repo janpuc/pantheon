@@ -252,3 +252,48 @@ func TestIntelligenceSlashCommandPersistsConfig(t *testing.T) {
 		t.Fatalf("expected persisted intelligence.command_risk = false")
 	}
 }
+
+func TestSingleLetterGhostDebounceAndSanitizedClear(t *testing.T) {
+	m := NewModel(nil, "")
+	m.width = 100
+	m.height = 30
+	m.ready = true
+	m.autocompleteEnabled = true
+	m.localAI = &stubLocalAIProvider{name: "apple"}
+
+	// Single-letter input must continue triggering ghost-text debounce.
+	m.composer.SetValue("T")
+	m.composer.CursorEnd()
+	cmd := m.scheduleGhostDebounce("T", 0)
+	if cmd == nil {
+		t.Fatalf("expected single-letter prefix 'T' to schedule ghost debounce")
+	}
+
+	// Valid single-letter completion renders cleanly.
+	nextModel, _ := m.Update(ghostStreamDeltaMsg{
+		seq:    m.ghostSeq,
+		scope:  m.project,
+		mode:   modeNormal,
+		prefix: "T",
+		done:   true,
+		full:   "ell me what changed",
+	})
+	m = nextModel.(Model)
+	if m.ghostSuffix != "ell me what changed" {
+		t.Fatalf("ghostSuffix = %q, want %q", m.ghostSuffix, "ell me what changed")
+	}
+
+	// Rejected completion (done=true, full="") must clear any tentative ghostSuffix.
+	nextModel, _ = m.Update(ghostStreamDeltaMsg{
+		seq:    m.ghostSeq,
+		scope:  m.project,
+		mode:   modeNormal,
+		prefix: "T",
+		done:   true,
+		full:   "",
+	})
+	m = nextModel.(Model)
+	if m.ghostSuffix != "" {
+		t.Fatalf("expected empty done message to clear ghostSuffix, got %q", m.ghostSuffix)
+	}
+}

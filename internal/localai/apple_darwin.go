@@ -42,9 +42,10 @@ import (
 var nextAppleTokenID atomic.Uint64
 
 type appleStreamCallback struct {
-	prefix  string
-	onDelta func(delta string)
-	final   strings.Builder
+	prefix   string
+	onDelta  func(delta string)
+	final    strings.Builder
+	rejected bool
 }
 
 //export pantheonAppleChunkTrampoline
@@ -54,17 +55,26 @@ func pantheonAppleChunkTrampoline(userCtx unsafe.Pointer, delta *C.char, isFinal
 	}
 	h := cgo.Handle(uintptr(userCtx))
 	cb, ok := h.Value().(*appleStreamCallback)
-	if !ok || cb == nil {
+	if !ok || cb == nil || cb.rejected {
 		return
 	}
 	txt := C.GoString(delta)
 	if isFinal != 0 {
-		if cb.final.Len() == 0 && txt != "" {
+		cb.final.Reset()
+		if txt != "" {
+			if isMidWordUppercaseGlue(cb.prefix, txt) {
+				cb.rejected = true
+				return
+			}
 			cb.final.WriteString(txt)
 		}
 		return
 	}
 	if txt != "" {
+		if cb.final.Len() == 0 && isMidWordUppercaseGlue(cb.prefix, txt) {
+			cb.rejected = true
+			return
+		}
 		cb.final.WriteString(txt)
 		if cb.onDelta != nil {
 			cb.onDelta(txt)
@@ -162,7 +172,10 @@ func (a *appleProvider) StreamComplete(ctx context.Context, req CompleteRequest,
 		}
 		return "", fmt.Errorf("apple complete: %s", strings.TrimSpace(C.GoString(&errBuf[0])))
 	}
-	return CleanCompletionSuffix(req.Prefix, cbState.final.String()), nil
+	if cbState.rejected {
+		return "", nil
+	}
+	return SanitizeGhostSuffix(req.Prefix, cbState.final.String()), nil
 }
 
 func (a *appleProvider) NextStep(ctx context.Context, req NextStepRequest) (string, error) {

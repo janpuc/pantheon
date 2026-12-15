@@ -31,8 +31,12 @@ func (r *remoteProvider) StreamComplete(ctx context.Context, req CompleteRequest
 		return "", nil
 	}
 	suffix, err := r.client.SuggestText(ctx, req)
-	if err != nil || suffix == "" {
+	if err != nil {
 		return "", err
+	}
+	suffix = SanitizeGhostSuffix(req.Prefix, suffix)
+	if suffix == "" {
+		return "", nil
 	}
 	if onDelta != nil {
 		onDelta(suffix)

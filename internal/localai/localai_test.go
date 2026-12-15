@@ -121,3 +121,88 @@ func TestProviderResolutionAndOffMode(t *testing.T) {
 		t.Fatalf("expected auto to resolve to apple or remote, got %+v", stAuto)
 	}
 }
+
+func TestSanitizeGhostSuffixFirewall(t *testing.T) {
+	cases := []struct {
+		name   string
+		prefix string
+		raw    string
+		want   string
+	}{
+		{
+			name:   "single uppercase letter valid completion passes",
+			prefix: "T",
+			raw:    "ell me what changed on this branch",
+			want:   "ell me what changed on this branch",
+		},
+		{
+			name:   "single lowercase letter valid completion passes",
+			prefix: "c",
+			raw:    "heck the pod logs in the ai namespace",
+			want:   "heck the pod logs in the ai namespace",
+		},
+		{
+			name:   "single letter command completion passes",
+			prefix: "g",
+			raw:    "it status -sb",
+			want:   "it status -sb",
+		},
+		{
+			name:   "single letter repeated initial letter suffix is preserved",
+			prefix: "s",
+			raw:    "sh devbox",
+			want:   "sh devbox",
+		},
+		{
+			name:   "single letter boilerplate uppercase glue rejected",
+			prefix: "T",
+			raw:    "Continue with next action prompt",
+			want:   "",
+		},
+		{
+			name:   "single letter non-boilerplate uppercase glue rejected",
+			prefix: "T",
+			raw:    "Check the pod logs",
+			want:   "",
+		},
+		{
+			name:   "single letter unfinished draft boilerplate rejected",
+			prefix: "T",
+			raw:    "Unfinished draft",
+			want:   "",
+		},
+		{
+			name:   "lowercase meta boilerplate rejected",
+			prefix: "check ",
+			raw:    "missing continuation for prompt",
+			want:   "",
+		},
+		{
+			name:   "all-caps acronym >= 2 letters allows uppercase continuation",
+			prefix: "HT",
+			raw:    "TP status",
+			want:   "TP status",
+		},
+		{
+			name:   "trailing space trims leading space cleanly",
+			prefix: "why is the ingress ",
+			raw:    " returning 502",
+			want:   "returning 502",
+		},
+		{
+			name:   "multi-char echoed prefix stripped cleanly",
+			prefix: "git st",
+			raw:    "git status -sb",
+			want:   "atus -sb",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeGhostSuffix(tc.prefix, tc.raw)
+			if got != tc.want {
+				t.Fatalf("SanitizeGhostSuffix(%q, %q) = %q, want %q", tc.prefix, tc.raw, got, tc.want)
+			}
+		})
+	}
+}

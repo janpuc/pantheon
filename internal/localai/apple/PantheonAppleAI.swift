@@ -140,6 +140,37 @@ private struct TabTitlePayload: Decodable {
 #if canImport(FoundationModels)
 @available(macOS 26.0, *)
 @Generable
+private struct InlineCompletion {
+    @Guide(description: "The complete single-line draft starting with the exact user draft prefix verbatim, extended naturally by 3 to 10 words")
+    var text: String
+}
+
+@available(macOS 26.0, *)
+private func completionInstructions(for mode: String) -> String {
+    if mode == "command" {
+        return """
+        Complete the user's partial single-line shell command into one common, runnable shell command grounded in the workspace context.
+        Always start the text field with the exact Draft prefix verbatim (never drop, change, or replace the starting letters).
+        Never emit placeholders, markdown, quotes, or meta commentary.
+        Examples:
+        Draft: "g" -> "git status -sb"
+        Draft: "c" -> "chezmoi diff"
+        Draft: "kubectl get p" -> "kubectl get pods -A"
+        """
+    }
+    return """
+    Complete the user's partial single-line terminal prompt naturally using the workspace, branch, and recent conversation context.
+    Always start the text field with the exact Draft prefix verbatim (never drop, change, or replace the starting letters).
+    Never answer the prompt and never output meta commentary.
+    Examples:
+    Draft: "T" -> "Tell me what changed on this branch"
+    Draft: "c" -> "check the pod logs in the ai namespace"
+    Draft: "why is the ingress " -> "why is the ingress returning 502"
+    """
+}
+
+@available(macOS 26.0, *)
+@Generable
 private struct NextStepSuggestion {
     @Guide(description: "One short 2 to 5 word follow-up action the developer would type next, lowercase, no punctuation")
     var chip: String
@@ -172,6 +203,7 @@ private struct TabTitleResult {
 private actor WarmSessionManager {
     static let shared = WarmSessionManager()
     private var completionSession: LanguageModelSession?
+    private var completionMode: String = ""
 
     private func makeModel() -> SystemLanguageModel {
         SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
@@ -180,7 +212,8 @@ private actor WarmSessionManager {
     func prewarm(prefix: String) {
         let model = makeModel()
         guard case .available = model.availability else { return }
-        let instructions = "You are an inline terminal composer autocomplete engine. Continue the exact unfinished user input with 3 to 12 words. Output ONLY the missing suffix continuation, single line, no quotes, no explanation."
+        let mode = "normal"
+        let instructions = completionInstructions(for: mode)
         let session = LanguageModelSession(model: model, instructions: instructions)
         if !prefix.isEmpty {
             session.prewarm(promptPrefix: Prompt(prefix))
@@ -188,11 +221,13 @@ private actor WarmSessionManager {
             session.prewarm()
         }
         self.completionSession = session
+        self.completionMode = mode
     }
 
-    func freshCompletionSession(instructions: String) -> LanguageModelSession {
-        if let warm = completionSession {
+    func freshCompletionSession(mode: String, instructions: String) -> LanguageModelSession {
+        if let warm = completionSession, completionMode == mode {
             completionSession = nil
+            completionMode = ""
             return warm
         }
         return LanguageModelSession(model: makeModel(), instructions: instructions)
@@ -293,13 +328,8 @@ public func pantheon_apple_stream_complete(
                 TaskRegistry.shared.remove(tokenID)
                 sema.signal()
             }
-            let mode = (req.mode ?? "normal").lowercased()
-            let instructions: String
-            if mode == "command" {
-                instructions = "Complete the unfinished single-line shell command from its exact last character. Return ONLY the missing continuation tokens with no placeholders, no markdown, and no explanation."
-            } else {
-                instructions = "Continue the unfinished terminal prompt from its exact last character with 3 to 12 words. Output ONLY the missing suffix continuation, single line, no quotes, no explanation."
-            }
+            let mode = (req.mode ?? "normal").lowercased() == "command" ? "command" : "normal"
+            let instructions = completionInstructions(for: mode)
 
             var ctxLines: [String] = []
             if let p = req.project_id, !p.isEmpty { ctxLines.append("Project: \(p)") }
@@ -312,34 +342,63 @@ public func pantheon_apple_stream_complete(
                 if let ocr = req.ocr_context, !ocr.isEmpty { ctxLines.append("Attached screenshot text: \(String(ocr.prefix(240)))") }
             }
 
-            let prompt = (ctxLines.isEmpty ? "" : ctxLines.joined(separator: "\n") + "\n\n") + "Input: \(req.prefix)\nContinuation:"
-            let session = await WarmSessionManager.shared.freshCompletionSession(instructions: instructions)
-            let opts = GenerationOptions(sampling: .greedy, maximumResponseTokens: 20)
+            let prefix = req.prefix
+            let lcPrefix = prefix.lowercased()
+            let prompt = (ctxLines.isEmpty ? "" : ctxLines.joined(separator: "\n") + "\n\n") + "Draft: \"\(prefix)\"\nReturn the completed single-line draft starting with \"\(prefix)\" verbatim."
+            let session = await WarmSessionManager.shared.freshCompletionSession(mode: mode, instructions: instructions)
+            let opts = GenerationOptions(sampling: .greedy, maximumResponseTokens: 28)
 
             do {
-                var previous = ""
-                let stream = session.streamResponse(to: prompt, options: opts)
+                var emittedSuffix = ""
+                var finalValidSuffix = ""
+                var anchored = false
+                let stream = session.streamResponse(to: prompt, generating: InlineCompletion.self, options: opts)
                 for try await snapshot in stream {
                     if Task.isCancelled {
                         box.finish(code: 2, output: "cancelled")
                         return
                     }
-                    let current = snapshot.content
-                    if current.count > previous.count, current.hasPrefix(previous) {
-                        let delta = String(current.dropFirst(previous.count))
-                        previous = current
+                    guard let rawText = snapshot.content.text, !rawText.isEmpty else {
+                        continue
+                    }
+                    let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n")
+                    let firstLine = normalized.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+                    let lcCurrent = firstLine.lowercased()
+
+                    if firstLine.count < prefix.count {
+                        if !lcPrefix.hasPrefix(lcCurrent) {
+                            cbBox?.emit("", isFinal: true)
+                            box.finish(code: 0, output: "")
+                            return
+                        }
+                        continue
+                    }
+                    if !lcCurrent.hasPrefix(lcPrefix) {
+                        cbBox?.emit("", isFinal: true)
+                        box.finish(code: 0, output: "")
+                        return
+                    }
+
+                    anchored = true
+                    let suffix = String(firstLine.dropFirst(prefix.count))
+                    finalValidSuffix = suffix
+                    if suffix.count > emittedSuffix.count, suffix.hasPrefix(emittedSuffix) {
+                        let delta = String(suffix.dropFirst(emittedSuffix.count))
+                        emittedSuffix = suffix
                         if !delta.isEmpty {
                             cbBox?.emit(delta, isFinal: false)
                         }
-                    } else if current != previous {
-                        previous = current
                     }
                 }
                 if Task.isCancelled {
                     box.finish(code: 2, output: "cancelled")
                     return
                 }
-                cbBox?.emit(previous, isFinal: true)
+                if anchored && !finalValidSuffix.isEmpty {
+                    cbBox?.emit(finalValidSuffix, isFinal: true)
+                } else {
+                    cbBox?.emit("", isFinal: true)
+                }
                 box.finish(code: 0, output: "")
             } catch {
                 if Task.isCancelled {

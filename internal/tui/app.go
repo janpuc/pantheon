@@ -583,9 +583,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.autocompleteEnabled && msg.seq == m.ghostSeq && m.activeTab == TabStream && !m.streaming &&
 				msg.scope == m.project && msg.mode == m.composerMode && m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
-				if msg.full != "" {
-					m.ghostSuffix = msg.full
-				}
+				m.ghostSuffix = msg.full
 			}
 			return m, nil
 		}

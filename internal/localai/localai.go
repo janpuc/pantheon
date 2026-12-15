@@ -301,19 +301,123 @@ func SanitizeCommandGloss(raw string) string {
 	return out
 }
 
-// CleanCompletionSuffix cleans a model completion string relative to prefix while preserving word boundaries.
-func CleanCompletionSuffix(prefix, raw string) string {
+var ghostMetaBoilerplate = []string{
+	"continue with",
+	"next action",
+	"unfinished",
+	"missing suffix",
+	"missing continuation",
+	"prompt continuation",
+	"user input",
+	"inline completion",
+	"autocomplete",
+	"as an ai",
+	"here is",
+	"output:",
+	"draft:",
+	"continuation:",
+	"completion:",
+}
+
+// isTrailingAllCapsAcronym reports whether prefix ends with at least 2 consecutive uppercase letters
+// (such as "HT" or "SQ"), where continuing immediately with another uppercase letter is legitimate.
+func isTrailingAllCapsAcronym(prefix string) bool {
+	runes := []rune(prefix)
+	if len(runes) < 2 {
+		return false
+	}
+	count := 0
+	for i := len(runes) - 1; i >= 0; i-- {
+		r := runes[i]
+		if !unicode.IsLetter(r) {
+			break
+		}
+		if !unicode.IsUpper(r) {
+			return false
+		}
+		count++
+	}
+	return count >= 2
+}
+
+// isMidWordUppercaseGlue reports whether appending suffix to prefix would glue an uppercase letter
+// directly onto a non-acronym word or single letter (such as "T" + "Continue...").
+func isMidWordUppercaseGlue(prefix, suffix string) bool {
+	pRunes := []rune(prefix)
+	sRunes := []rune(suffix)
+	if len(pRunes) == 0 || len(sRunes) == 0 {
+		return false
+	}
+	lastP := pRunes[len(pRunes)-1]
+	if unicode.IsSpace(lastP) || !unicode.IsLetter(lastP) {
+		return false
+	}
+	if !unicode.IsUpper(sRunes[0]) {
+		return false
+	}
+	return !isTrailingAllCapsAcronym(prefix)
+}
+
+// SanitizeGhostSuffix validates and cleans a model-produced ghost-text suffix relative to prefix.
+// It strips control characters, newlines, and wrapping quotes, strips multi-character echoed prefixes,
+// blocks meta-boilerplate phrases, and rejects mid-word uppercase glue (e.g. "T" + "Continue...").
+func SanitizeGhostSuffix(prefix, raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = s[:idx]
 	}
+	var cleaned strings.Builder
+	cleaned.Grow(len(s))
+	for _, r := range s {
+		if (r < 0x20 && r != '\t') || r == 0x7f {
+			continue
+		}
+		cleaned.WriteRune(r)
+	}
+	s = cleaned.String()
+
+	rawHadLeadSpace := len(s) > 0 && (s[0] == ' ' || s[0] == '\t')
+	trimmed := strings.TrimSpace(s)
+	for _, q := range []string{"\"", "'", "`"} {
+		if len(trimmed) >= 2 && strings.HasPrefix(trimmed, q) && strings.HasSuffix(trimmed, q) {
+			inner := trimmed[1 : len(trimmed)-1]
+			if len(inner) > 0 && (inner[0] == ' ' || inner[0] == '\t') {
+				rawHadLeadSpace = true
+			}
+			s = inner
+			trimmed = strings.TrimSpace(s)
+		}
+	}
 	s = strings.Trim(s, "\"`")
+	if rawHadLeadSpace && len(s) > 0 && s[0] != ' ' && s[0] != '\t' {
+		s = " " + s
+	}
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}
-	if strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix)) {
-		s = s[len(prefix):]
+
+	activePrefix := prefix
+	if idx := strings.LastIndex(prefix, "\n"); idx >= 0 {
+		activePrefix = prefix[idx+1:]
 	}
+	for _, cand := range []string{prefix, activePrefix} {
+		if len([]rune(strings.TrimSpace(cand))) < 2 {
+			continue
+		}
+		lowerCand := strings.ToLower(cand)
+		if strings.HasPrefix(strings.ToLower(s), lowerCand) {
+			s = s[len(cand):]
+			break
+		}
+		if !rawHadLeadSpace {
+			ls := strings.TrimLeft(s, " \t")
+			if strings.HasPrefix(strings.ToLower(ls), lowerCand) {
+				s = ls[len(cand):]
+				break
+			}
+		}
+	}
+
 	pRunes := []rune(prefix)
 	endsSpace := len(pRunes) > 0 && unicode.IsSpace(pRunes[len(pRunes)-1])
 	if endsSpace {
@@ -323,10 +427,27 @@ func CleanCompletionSuffix(prefix, raw string) string {
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}
+
+	lowerS := strings.ToLower(s)
+	for _, phrase := range ghostMetaBoilerplate {
+		if strings.Contains(lowerS, phrase) {
+			return ""
+		}
+	}
+
+	if isMidWordUppercaseGlue(prefix, s) {
+		return ""
+	}
+
 	if r := []rune(s); len(r) > 120 {
 		s = strings.TrimRight(string(r[:120]), " \t")
 	}
 	return s
+}
+
+// CleanCompletionSuffix cleans a model completion string relative to prefix while preserving word boundaries.
+func CleanCompletionSuffix(prefix, raw string) string {
+	return SanitizeGhostSuffix(prefix, raw)
 }
 
 func stripControlAndWrappers(raw string) string {

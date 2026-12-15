@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.20.1"
+    "version": "v1.20.2"
   },
   "openapi": "3.1.0",
   "paths": {

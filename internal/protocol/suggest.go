@@ -251,7 +251,8 @@ func (s *Server) runSuggestCandidate(
 		rawPrompt, stops := buildSuggestRawPrompt(model, hot, sendPrefix)
 		rawRes, rawErr := apiAdapter.CompleteRaw(ctx, model, rawPrompt, suggestMaxTokens, temp, stops)
 		if rawErr == nil {
-			return cleanRawSuggestSuffixForMode(rawRes.Text, rawRes.FinishReason, hot.mode, hadTrailingSpace), nil
+			suffix := cleanRawSuggestSuffixForMode(rawRes.Text, rawRes.FinishReason, hot.mode, hadTrailingSpace)
+			return localai.SanitizeGhostSuffix(prefix, suffix), nil
 		}
 		if !errors.Is(rawErr, engine.ErrCompletionsUnsupported) {
 			return "", rawErr
@@ -264,7 +265,7 @@ func (s *Server) runSuggestCandidate(
 	if chatErr != nil {
 		return "", chatErr
 	}
-	return cleanSuggestSuffix(prefix, chatRaw), nil
+	return localai.SanitizeGhostSuffix(prefix, cleanSuggestSuffix(prefix, chatRaw)), nil
 }
 
 func isChatMLModel(model string) bool {
@@ -360,6 +361,9 @@ func formatSuggestSystemHeader(hot suggestHotContext) string {
 	default:
 		parts = append(parts, "You are Pantheon, a helpful engineering assistant.")
 	}
+	if hot.mode != "command" {
+		parts = append(parts, `Single-letter and prefix completion examples: "T" -> "Tell me what changed on this branch", "c" -> "check the pod logs in the ai namespace", "why is the ingress " -> "why is the ingress returning 502".`)
+	}
 	if hot.projectID != "" {
 		parts = append(parts, "Project: "+truncateRunes(hot.projectID, 48)+".")
 	}
@@ -427,7 +431,7 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 		cmdCtx := formatSuggestCommandContext(hot)
 		if isChatMLModel(model) {
 			b.WriteString("<|im_start|>system\n")
-			b.WriteString("You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after \"$ \" with the most common runnable command continuation, using no <placeholder> tokens, no explanation, and no markdown.")
+			b.WriteString(`You are Pantheon, predicting concise local shell commands for the user's pinned workspace. Complete the unfinished single-line shell command after "$ " with the most common runnable command continuation, using no <placeholder> tokens, no explanation, and no markdown. Examples: "$ g" -> "$ git status -sb", "$ c" -> "$ chezmoi diff", "$ kubectl get p" -> "$ kubectl get pods -A".`)
 			b.WriteString("<|im_end|>\n")
 			b.WriteString("<|im_start|>user\n")
 			if cmdCtx != "" {
@@ -442,6 +446,7 @@ func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix strin
 			return b.String(), []string{"<|im_end|>", "\n", "```"}
 		}
 		b.WriteString("# Shell command autocomplete\n")
+		b.WriteString("# Examples: $ g -> $ git status -sb | $ c -> $ chezmoi diff | $ kubectl get p -> $ kubectl get pods -A\n")
 		if cmdCtx != "" {
 			b.WriteString("# ")
 			b.WriteString(cmdCtx)
@@ -636,10 +641,13 @@ func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 	switch hot.mode {
 	case "command":
 		b.WriteString("/no_think Inline autocomplete for a local shell command composer. Continue the unfinished shell command Input from its exact final character with the most common runnable command continuation. Output ONLY the missing continuation (single line, no <placeholder> tokens, no quotes, no explanation).\n")
+		b.WriteString("Examples:\nInput: g\nOutput: it status -sb\nInput: c\nOutput: hezmoi diff\nInput: kubectl get p\nOutput: ods -A\n")
 	case "question":
 		b.WriteString("/no_think Inline autocomplete for a quick side question about the recent reply. Continue the unfinished Input from its exact final character. Never answer the question, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n")
+		b.WriteString("Examples:\nInput: T\nOutput: ell me what changed on this branch\nInput: c\nOutput: heck the pod logs in the ai namespace\nInput: why is the ingress \nOutput: returning 502\n")
 	default:
 		b.WriteString("/no_think Inline autocomplete for a chat composer. Continue the unfinished Input from its exact final character. Never answer the prompt, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n")
+		b.WriteString("Examples:\nInput: T\nOutput: ell me what changed on this branch\nInput: c\nOutput: heck the pod logs in the ai namespace\nInput: why is the ingress \nOutput: returning 502\n")
 	}
 	b.WriteString("Word-boundary rule: if Input ends mid-word, return only the remaining letters of that word plus next words. If Input ends on a complete word with no trailing space, start Output with a single leading space when continuing with a new word, or start directly with punctuation when continuing with punctuation.\n")
 	if hot.projectID != "" {
