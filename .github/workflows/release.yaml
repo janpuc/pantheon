@@ -194,12 +194,10 @@ jobs:
           go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o "$OUT" ./cmd/pantheon
           otool -L "$OUT"
           otool -L "$OUT" | grep -q "Vision.framework"
+          otool -L "$OUT" | grep "FoundationModels.framework" | grep -q "weak"
           if otool -L "$OUT" | grep -q "/Applications/Xcode"; then
             echo "ERROR: binary references Xcode-only dylib path"
             exit 1
-          fi
-          if otool -L "$OUT" | grep -q "FoundationModels.framework"; then
-            otool -l "$OUT" | grep -B1 -A2 "FoundationModels.framework" | grep -q "LC_LOAD_WEAK_DYLIB"
           fi
           STAGE="$(mktemp -d)"
           cp "$OUT" "${STAGE}/pantheon"

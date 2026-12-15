@@ -81,12 +81,10 @@ jobs:
         run: |
           otool -L ./pantheon
           otool -L ./pantheon | grep -q "Vision.framework"
+          otool -L ./pantheon | grep "FoundationModels.framework" | grep -q "weak"
           if otool -L ./pantheon | grep -q "/Applications/Xcode"; then
             echo "ERROR: binary references Xcode-only dylib path"
             exit 1
-          fi
-          if otool -L ./pantheon | grep -q "FoundationModels.framework"; then
-            otool -l ./pantheon | grep -B1 -A2 "FoundationModels.framework" | grep -q "LC_LOAD_WEAK_DYLIB"
           fi
 
       - name: Smoke test darwin/arm64 CLI
