@@ -16,10 +16,9 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/httpclient"
 )
 
-// runMCP bridges stdio JSON-RPC 2.0 (for Claude Desktop, Cursor, Pi, Codex, and Antigravity)
-// cleanly to a remote Pantheon StreamableHTTP MCP endpoint (/mcp/workspace or /mcp).
 func runMCP(cfg config.Config, args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	endpoint := fs.String("endpoint", "/mcp/workspace", "Remote MCP StreamableHTTP path (/mcp/workspace or /mcp)")
@@ -27,7 +26,6 @@ func runMCP(cfg config.Config, args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
 	if err := bridgeMCPStdio(ctx, cfg.ServerURL, cfg.Token, *endpoint, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "pantheon mcp: %v\n", err)
 		os.Exit(1)
@@ -46,23 +44,25 @@ func bridgeMCPStdio(ctx context.Context, baseURL, token, endpoint string, in io.
 	if !strings.HasPrefix(ep, "/") {
 		ep = "/" + ep
 	}
-	targetURL := base + ep
-
-	httpClient := &http.Client{Timeout: 5 * time.Minute}
+	targetURL, httpClient := base+ep, httpclient.New(5*time.Minute)
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
-	sessionID := ""
+	var sessionID string
 	writeOut := func(payload []byte) error {
-		trimmed := bytes.TrimSpace(payload)
-		if len(trimmed) == 0 {
-			return nil
-		}
-		if _, err := out.Write(trimmed); err != nil {
+		if trimmed := bytes.TrimSpace(payload); len(trimmed) > 0 {
+			_, err := out.Write(append(trimmed, '\n'))
 			return err
 		}
-		_, err := out.Write([]byte("\n"))
-		return err
+		return nil
+	}
+	reportErr := func(hasID bool, id json.RawMessage, code int, msg string) {
+		if hasID {
+			payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+			_, _ = out.Write(append(payload, '\n'))
+		} else if errOut != nil {
+			fmt.Fprintf(errOut, "pantheon mcp %s\n", msg)
+		}
 	}
 
 	for scanner.Scan() {
@@ -73,21 +73,16 @@ func bridgeMCPStdio(ctx context.Context, baseURL, token, endpoint string, in io.
 		if len(line) == 0 {
 			continue
 		}
-
-		// Inspect JSON-RPC id so we can return a well-formed JSON-RPC error if HTTP fails on a request.
-		var envelope struct {
+		var env struct {
 			ID json.RawMessage `json:"id"`
 		}
-		_ = json.Unmarshal(line, &envelope)
-		hasID := len(bytes.TrimSpace(envelope.ID)) > 0 && string(bytes.TrimSpace(envelope.ID)) != "null"
+		_ = json.Unmarshal(line, &env)
+		trimmedID := bytes.TrimSpace(env.ID)
+		hasID := len(trimmedID) > 0 && !bytes.Equal(trimmedID, []byte("null"))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(line))
 		if err != nil {
-			if hasID {
-				_ = writeJSONRPCError(out, envelope.ID, -32603, err.Error())
-			} else if errOut != nil {
-				fmt.Fprintf(errOut, "pantheon mcp request error: %v\n", err)
-			}
+			reportErr(hasID, env.ID, -32603, err.Error())
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -98,102 +93,71 @@ func bridgeMCPStdio(ctx context.Context, baseURL, token, endpoint string, in io.
 		if sessionID != "" {
 			req.Header.Set("Mcp-Session-Id", sessionID)
 		}
-
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			if hasID {
-				_ = writeJSONRPCError(out, envelope.ID, -32000, "remote MCP request failed: "+err.Error())
-			} else if errOut != nil {
-				fmt.Fprintf(errOut, "pantheon mcp transport error: %v\n", err)
-			}
+			reportErr(hasID, env.ID, -32000, "remote MCP request failed: "+err.Error())
 			continue
 		}
-
 		if sid := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); sid != "" {
 			sessionID = sid
 		}
-
 		if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
 			_ = resp.Body.Close()
 			continue
 		}
-
-		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		if resp.StatusCode >= 300 {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 			_ = resp.Body.Close()
-			msg := fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, ep, strings.TrimSpace(string(raw)))
-			if hasID {
-				_ = writeJSONRPCError(out, envelope.ID, -32000, msg)
-			} else if errOut != nil {
-				fmt.Fprintf(errOut, "pantheon mcp %s\n", msg)
-			}
+			reportErr(hasID, env.ID, -32000, fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, ep, strings.TrimSpace(string(raw))))
 			continue
 		}
-
-		if strings.Contains(ct, "text/event-stream") {
-			sseScanner := bufio.NewScanner(resp.Body)
-			sseScanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-			var dataLines [][]byte
-			flushSSE := func() error {
-				if len(dataLines) == 0 {
-					return nil
-				}
-				joined := bytes.Join(dataLines, []byte("\n"))
-				dataLines = nil
-				return writeOut(joined)
-			}
-			for sseScanner.Scan() {
-				sline := sseScanner.Bytes()
-				if len(bytes.TrimSpace(sline)) == 0 {
-					if werr := flushSSE(); werr != nil {
-						_ = resp.Body.Close()
-						return werr
-					}
-					continue
-				}
-				if bytes.HasPrefix(sline, []byte("data:")) {
-					data := bytes.TrimSpace(bytes.TrimPrefix(sline, []byte("data:")))
-					if len(data) > 0 {
-						dataLines = append(dataLines, append([]byte(nil), data...))
-					}
-				}
-			}
-			if werr := flushSSE(); werr != nil {
-				_ = resp.Body.Close()
-				return werr
-			}
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+			err = forwardMCPSSE(resp.Body, writeOut)
 			_ = resp.Body.Close()
+			if err != nil {
+				return err
+			}
 			continue
 		}
-
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		_ = resp.Body.Close()
 		if err != nil {
-			if hasID {
-				_ = writeJSONRPCError(out, envelope.ID, -32000, "read remote MCP response: "+err.Error())
-			}
+			reportErr(hasID, env.ID, -32000, "read remote MCP response: "+err.Error())
 			continue
 		}
-		if werr := writeOut(raw); werr != nil {
-			return werr
+		if err := writeOut(raw); err != nil {
+			return err
 		}
 	}
 	return scanner.Err()
 }
 
-func writeJSONRPCError(out io.Writer, id json.RawMessage, code int, message string) error {
-	payload, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	})
-	_, err := out.Write(append(payload, '\n'))
-	return err
+func forwardMCPSSE(body io.Reader, writeOut func([]byte) error) error {
+	sc := bufio.NewScanner(body)
+	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	var dataLines [][]byte
+	flush := func() error {
+		if len(dataLines) == 0 {
+			return nil
+		}
+		joined := bytes.Join(dataLines, []byte("\n"))
+		dataLines = nil
+		return writeOut(joined)
+	}
+	for sc.Scan() {
+		sline := sc.Bytes()
+		if len(bytes.TrimSpace(sline)) == 0 {
+			if err := flush(); err != nil {
+				return err
+			}
+		} else if data, ok := bytes.CutPrefix(sline, []byte("data:")); ok {
+			if data = bytes.TrimSpace(data); len(data) > 0 {
+				dataLines = append(dataLines, append([]byte(nil), data...))
+			}
+		}
+	}
+	return flush()
 }

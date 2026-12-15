@@ -49,20 +49,14 @@ restate:
       memory: 512Mi
 
 worker:
-  driver: k8s-job # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.29.0
+  driver: k8s-job # k8s-job | local
+  image: ghcr.io/janpuc/pantheon-worker:v1.30.0
   toolCachePvc: ""
   toolCache:
     enabled: false
     storageClass: ""
     size: 5Gi
   maxConcurrentRuns: 4
-  openshell:
-    address: ""
-    tlsSecretName: ""
-    tokenSecretRef:
-      name: ""
-      key: token
 
 subscriptionRunner:
   enabled: false

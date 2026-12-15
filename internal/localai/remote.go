@@ -26,17 +26,29 @@ func (r *remoteProvider) Status() ProviderStatus { return r.status }
 
 func (r *remoteProvider) Prewarm(context.Context, PrewarmRequest) {}
 
-func (r *remoteProvider) StreamComplete(ctx context.Context, req CompleteRequest, onDelta func(delta string)) (string, error) {
+func (r *remoteProvider) remoteText(ctx context.Context, timeout time.Duration, fn func(context.Context) (string, error), sanitize func(string) string) (string, error) {
 	if r.client == nil {
 		return "", nil
 	}
-	suffix, err := r.client.SuggestText(ctx, req)
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	raw, err := fn(ctx)
 	if err != nil {
 		return "", err
 	}
-	suffix = SanitizeGhostSuffix(req.Prefix, suffix)
-	if suffix == "" {
-		return "", nil
+	return sanitize(raw), nil
+}
+
+func (r *remoteProvider) StreamComplete(ctx context.Context, req CompleteRequest, onDelta func(delta string)) (string, error) {
+	suffix, err := r.remoteText(ctx, 0,
+		func(c context.Context) (string, error) { return r.client.SuggestText(c, req) },
+		func(s string) string { return SanitizeGhostSuffix(req.Prefix, s) },
+	)
+	if err != nil || suffix == "" {
+		return "", err
 	}
 	if onDelta != nil {
 		onDelta(suffix)
@@ -45,14 +57,10 @@ func (r *remoteProvider) StreamComplete(ctx context.Context, req CompleteRequest
 }
 
 func (r *remoteProvider) NextStep(ctx context.Context, req NextStepRequest) (string, error) {
-	if r.client == nil {
-		return "", nil
-	}
-	raw, err := r.client.SuggestNextStep(ctx, req)
-	if err != nil {
-		return "", err
-	}
-	return SanitizeNextStep(raw), nil
+	return r.remoteText(ctx, 0,
+		func(c context.Context) (string, error) { return r.client.SuggestNextStep(c, req) },
+		SanitizeNextStep,
+	)
 }
 
 func (r *remoteProvider) ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
@@ -76,30 +84,21 @@ func (r *remoteProvider) ClassifyCommand(ctx context.Context, req ClassifyComman
 }
 
 func (r *remoteProvider) TriageOutput(ctx context.Context, req TriageOutputRequest) (string, error) {
-	if r.client != nil {
-		remoteCtx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
-		summary, err := r.client.TriageOutputRemote(remoteCtx, req)
-		cancel()
-		if err == nil {
-			if clean := SanitizeTriageSummary(summary); clean != "" {
-				return clean, nil
-			}
-		}
+	clean, err := r.remoteText(ctx, 2200*time.Millisecond,
+		func(c context.Context) (string, error) { return r.client.TriageOutputRemote(c, req) },
+		SanitizeTriageSummary,
+	)
+	if err == nil && clean != "" {
+		return clean, nil
 	}
 	return DeterministicTriageOutput(req.Output), nil
 }
 
 func (r *remoteProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error) {
-	if r.client == nil {
-		return "", nil
-	}
-	remoteCtx, cancel := context.WithTimeout(ctx, 2000*time.Millisecond)
-	defer cancel()
-	raw, err := r.client.SummarizeTitleRemote(remoteCtx, req)
-	if err != nil {
-		return "", err
-	}
-	return SanitizeTabTitle(raw), nil
+	return r.remoteText(ctx, 2000*time.Millisecond,
+		func(c context.Context) (string, error) { return r.client.SummarizeTitleRemote(c, req) },
+		SanitizeTabTitle,
+	)
 }
 
 func (r *remoteProvider) OCRImage(ctx context.Context, imagePath string) (string, error) {

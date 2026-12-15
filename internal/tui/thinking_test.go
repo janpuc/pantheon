@@ -171,7 +171,7 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	}
 	m.refreshViewportContent()
 
-	docRaw, zones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, nil, nil, nil, "", "", "todo-demo", "", m.keys)
+	docRaw, zones, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 110, Project: "todo-demo", Keys: m.keys})
 	docClean := stripOSCAndCSI(docRaw)
 
 	// 1. User prompt rendered as full-width tinted band with left ▌ accent edge (no "you" label), with right-aligned "/in todo-demo".
@@ -360,7 +360,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	if !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "go") || !strings.Contains(rendered, `fmt.Println("ok")`) {
 		t.Fatalf("expected fenced code block with ▎ rail and language header, got:\n%s", rendered)
 	}
-	expandedTools := renderToolTraces(th, nil, 80, true, m.keys)
+	expandedTools := renderToolTracesWithHover(th, nil, 80, true, false, m.keys)
 	if strings.Contains(expandedTools, "Ctrl+O") || strings.Contains(expandedTools, "click to collapse") {
 		t.Fatalf("expanded tools must never print tutorial parentheticals, got %q", expandedTools)
 	}

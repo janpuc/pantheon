@@ -29,7 +29,7 @@ For GitOps deployments with Flux v2, pair an `OCIRepository` pointing at `oci://
 | `database.driver` | `sqlite` | Storage backend (`sqlite` or `postgres` via `database.dsnSecretRef`) |
 | `persistence.enabled` | `true` | Persistent volume for SQLite state, artifacts, and workspaces |
 | `restate.enabled` | `true` | Embedded Restate server for durable journaled workflows |
-| `worker.driver` | `k8s-job` | Isolated worker runtime (`k8s-job`, `openshell`, or `local`) |
+| `worker.driver` | `k8s-job` | Isolated worker runtime (`k8s-job` or `local`) |
 | `worker.toolCache.enabled` | `false` | Optional shared `mise` tool-cache PVC co-located with the server |
 | `subscriptionRunner.enabled` | `false` | Optional sidecar for subscription CLIs (`pi`, `claude`, `codex`, `agy`) |
 | `gateway.llmUrl` | `""` | OpenAI-compatible LLM gateway base URL |

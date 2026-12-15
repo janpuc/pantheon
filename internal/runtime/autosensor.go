@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,18 +14,8 @@ import (
 // DetectAutoSensors inspects a generated file map (and optional sandbox workspace) to pick
 // deterministic verification sensors when the caller did not pass explicit sensors.
 func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSpec {
-	if workDir == "" {
-		workDir = "/workspace"
-	}
-	has := func(name string) bool {
-		for k := range files {
-			clean := filepath.Clean(strings.TrimPrefix(k, "/"))
-			if clean == name {
-				return true
-			}
-		}
-		return false
-	}
+	workDir = defaultStr(workDir, "/workspace")
+	has := func(name string) bool { _, ok := findFile(files, name); return ok }
 	hasSuffix := func(ext string) bool {
 		for k := range files {
 			if strings.HasSuffix(strings.ToLower(k), ext) {
@@ -35,132 +26,87 @@ func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSp
 	}
 
 	var sensors []brain.SensorSpec
-
-	// 1. Go project
-	if has("go.mod") || hasSuffix(".go") {
+	add := func(name string, timeout int, cmd ...string) {
 		sensors = append(sensors, brain.SensorSpec{
-			Name:    "go-test",
-			Command: []string{"go", "test", "-v", "./..."},
+			Name:    name,
+			Command: cmd,
 			Workdir: workDir,
-			Timeout: 120,
+			Timeout: timeout,
 		})
 	}
 
-	// 2. Node / TypeScript project
+	if has("go.mod") || hasSuffix(".go") {
+		add("go-test", 120, "go", "test", "-v", "./...")
+	}
 	if pkgRaw, ok := findFile(files, "package.json"); ok {
 		var pkg struct {
 			Scripts map[string]string `json:"scripts"`
 		}
 		_ = json.Unmarshal([]byte(pkgRaw), &pkg)
 		if _, ok := pkg.Scripts["test"]; ok {
-			sensors = append(sensors, brain.SensorSpec{
-				Name:    "npm-test",
-				Command: []string{"sh", "-c", "npm test --if-present"},
-				Workdir: workDir,
-				Timeout: 120,
-			})
+			add("npm-test", 120, "sh", "-c", "npm test --if-present")
 		} else if _, ok := pkg.Scripts["build"]; ok {
-			sensors = append(sensors, brain.SensorSpec{
-				Name:    "npm-build",
-				Command: []string{"sh", "-c", "npm run build"},
-				Workdir: workDir,
-				Timeout: 120,
-			})
+			add("npm-build", 120, "sh", "-c", "npm run build")
 		}
 	}
-
-	// 3. Python project
 	if has("pyproject.toml") || has("pytest.ini") || hasSuffix("_test.py") || hasSuffix("test_.py") || hasPrefixFile(files, "test_") {
-		sensors = append(sensors, brain.SensorSpec{
-			Name:    "python-test",
-			Command: []string{"sh", "-c", "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m unittest discover -v; fi"},
-			Workdir: workDir,
-			Timeout: 120,
-		})
+		add("python-test", 120, "sh", "-c", "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m unittest discover -v; fi")
 	}
-
-	// 4. Rust project
 	if has("Cargo.toml") {
-		sensors = append(sensors, brain.SensorSpec{
-			Name:    "cargo-test",
-			Command: []string{"cargo", "test"},
-			Workdir: workDir,
-			Timeout: 180,
-		})
+		add("cargo-test", 180, "cargo", "test")
 	}
-
-	// 4b. Helm chart
 	if has("Chart.yaml") {
-		sensors = append(sensors, brain.SensorSpec{
-			Name:    "helm-lint",
-			Command: []string{"helm", "lint", "."},
-			Workdir: workDir,
-			Timeout: 60,
-		})
+		add("helm-lint", 60, "helm", "lint", ".")
 	}
-
-	// 4c. mise.toml declarative tasks (if test task declared)
 	if miseRaw, ok := findFile(files, "mise.toml"); ok && (strings.Contains(miseRaw, "[tasks.test]") || strings.Contains(miseRaw, "test =")) {
-		sensors = append(sensors, brain.SensorSpec{
-			Name:    "mise-test",
-			Command: []string{"mise", "run", "test"},
-			Workdir: workDir,
-			Timeout: 120,
-		})
+		add("mise-test", 120, "mise", "run", "test")
 	}
 
-	// 5. Makefile with test target (only if no language sensor matched yet)
+	// Fallback sensors only when no language/framework sensor matched.
 	if len(sensors) == 0 {
-		if mk, ok := findFile(files, "Makefile"); ok && strings.Contains(mk, "\ntest:") || strings.HasPrefix(mk, "test:") {
-			sensors = append(sensors, brain.SensorSpec{
-				Name:    "make-test",
-				Command: []string{"make", "test"},
-				Workdir: workDir,
-				Timeout: 120,
-			})
+		if mk, ok := findFile(files, "Makefile"); ok && (strings.Contains(mk, "\ntest:") || strings.HasPrefix(mk, "test:")) {
+			add("make-test", 120, "make", "test")
 		}
 	}
-
-	// 6. Static web bundle check (index.html without build tool)
 	if len(sensors) == 0 && has("index.html") {
-		sensors = append(sensors, brain.SensorSpec{
-			Name:    "web-bundle-check",
-			Command: []string{"sh", "-c", "test -s index.html && grep -qi '<html\\|<!doctype' index.html"},
-			Workdir: workDir,
-			Timeout: 30,
-		})
+		add("web-bundle-check", 30, "sh", "-c", "test -s index.html && grep -qi '<html\\|<!doctype' index.html")
 	}
-
-	// Default fallback for Go-first sandboxes
 	if len(sensors) == 0 {
-		sensors = []brain.SensorSpec{
-			{Name: "go-test", Command: []string{"go", "test", "-v", "./..."}, Workdir: workDir, Timeout: 120},
-		}
+		add("go-test", 120, "go", "test", "-v", "./...")
 	}
 	return sensors
 }
 
+var probeContentFiles = map[string]bool{
+	"package.json": true,
+	"Makefile":     true,
+	"mise.toml":    true,
+}
+
 // DetectWorkspaceAutoSensors probes a cloned sandbox directory when generated files do not include root manifests.
 func DetectWorkspaceAutoSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, files map[string]string) []brain.SensorSpec {
-	merged := make(map[string]string, len(files)+8)
-	for k, v := range files {
-		merged[k] = v
+	merged := maps.Clone(files)
+	if merged == nil {
+		merged = make(map[string]string, 8)
 	}
 	if rt != nil {
 		probeCmd := []string{"sh", "-c", `for f in go.mod package.json pyproject.toml Cargo.toml Chart.yaml mise.toml Makefile index.html; do if [ -f "$f" ]; then echo "FILE:$f"; fi; done`}
 		if res, err := rt.Exec(ctx, h, probeCmd, ExecOpts{WorkDir: h.WorkDir, Timeout: 10 * time.Second}); err == nil {
 			for _, line := range strings.Split(res.Stdout, "\n") {
-				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE:"); ok && name != "" {
-					if _, exists := merged[name]; !exists {
-						if name == "package.json" || name == "Makefile" || name == "mise.toml" {
-							if contentRes, cerr := rt.Exec(ctx, h, []string{"head", "-c", "8192", name}, ExecOpts{WorkDir: h.WorkDir, Timeout: 5 * time.Second}); cerr == nil {
-								merged[name] = contentRes.Stdout
-								continue
-							}
-						}
-						merged[name] = "present"
+				name, ok := strings.CutPrefix(strings.TrimSpace(line), "FILE:")
+				if !ok || name == "" {
+					continue
+				}
+				if _, exists := merged[name]; exists {
+					continue
+				}
+				if probeContentFiles[name] {
+					if contentRes, cerr := rt.Exec(ctx, h, []string{"head", "-c", "8192", name}, ExecOpts{WorkDir: h.WorkDir, Timeout: 5 * time.Second}); cerr == nil {
+						merged[name] = contentRes.Stdout
+						continue
 					}
 				}
+				merged[name] = "present"
 			}
 		}
 	}

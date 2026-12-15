@@ -2,8 +2,6 @@ package router
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -117,7 +115,7 @@ func TestFiveRolePoliciesAndFailover(t *testing.T) {
 
 	// 6. REVIEW role: enforces cross-family selection avoiding the code model's family.
 	revDec := r.ResolveRole(ctx, RoleReview, "", "", "sub/claude/sonnet-1")
-	if ModelFamily(revDec.Model) == "anthropic" {
+	if modelFamily(revDec.Model) == "anthropic" {
 		t.Fatalf("review role must choose a different model family than anthropic, got %q", revDec.Model)
 	}
 	if !strings.Contains(revDec.Reason, "cross-family") {
@@ -187,8 +185,7 @@ func TestYAMLConfigLoadingAndDynamicFallbackWithoutHardcodedModels(t *testing.T)
 		t.Fatalf("expected dynamic micro-task fallback openai/my-gpt (low), got %+v", micro)
 	}
 
-	// 2. Load declarative YAML config from file (/etc/pantheon/config.yaml format).
-	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	// 2. Parse declarative YAML config (/etc/pantheon/config.yaml format).
 	yamlBody := `roles:
   chat:
     primary: anthropic/my-claude
@@ -206,12 +203,9 @@ func TestYAMLConfigLoadingAndDynamicFallbackWithoutHardcodedModels(t *testing.T)
     primary: openai/my-gpt
   microTask: openai/my-gpt
 `
-	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
-		t.Fatalf("write config.yaml: %v", err)
-	}
-	rc, err := LoadRolesConfig(cfgPath)
+	rc, err := ParseRolesConfigYAML([]byte(yamlBody))
 	if err != nil {
-		t.Fatalf("LoadRolesConfig: %v", err)
+		t.Fatalf("ParseRolesConfigYAML: %v", err)
 	}
 	r.SetRolesConfig(rc)
 	pols, err = r.EffectivePolicies(ctx, "")

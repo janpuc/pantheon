@@ -42,107 +42,71 @@ type KeyBindingSpec struct {
 	Customized bool
 }
 
-// DefaultKeyMap returns the canonical Pantheon TUI keybindings.
-func DefaultKeyMap() KeyMap {
-	return KeyMap{
-		Palette:      "ctrl+k",
-		Shortcuts:    "ctrl+/",
-		Usage:        "ctrl+u",
-		ToggleOut:    "ctrl+o",
-		ForkMode:     "alt+f",
-		ViewStream:   "alt+1",
-		ViewInbox:    "alt+2",
-		ViewProjects: "alt+3",
-		NextTab:      "shift+tab",
-		PrevTab:      "ctrl+shift+tab",
-		Approve:      "a",
-		Iterate:      "i",
-		Park:         "p",
-		Audit:        "u",
-		CancelRun:    "c",
-		ScrollTop:    "home",
-		ScrollBottom: "end",
-		Undo:         "alt+z",
-		Retry:        "alt+r",
-		CopyReply:    "alt+y",
-	}
+type keyFieldDesc struct {
+	category   string
+	action     string
+	alias      string
+	label      string
+	defaultKey string
+	ptr        func(*KeyMap) *string
 }
 
-// DefaultKeyBindings returns the default KeyMap.
-func DefaultKeyBindings() KeyBindings {
-	return DefaultKeyMap()
+var keyDescriptors = []keyFieldDesc{
+	{"Global", "palette", "", "Open Command & Model Picker", "ctrl+k", func(k *KeyMap) *string { return &k.Palette }},
+	{"Global", "help", "shortcuts", "Toggle Keyboard Shortcuts overlay", "ctrl+/", func(k *KeyMap) *string { return &k.Shortcuts }},
+	{"Global", "usage", "", "Open live Quota & Usage overlay", "ctrl+u", func(k *KeyMap) *string { return &k.Usage }},
+	{"Global", "toggle_tools", "", "Expand or collapse tool blocks", "ctrl+o", func(k *KeyMap) *string { return &k.ToggleOut }},
+	{"Global", "fork_mode", "", "Quick Ask (?)", "alt+f", func(k *KeyMap) *string { return &k.ForkMode }},
+	{"Navigation", "view_stream", "", "Switch to Stream view", "alt+1", func(k *KeyMap) *string { return &k.ViewStream }},
+	{"Navigation", "view_inbox", "", "Switch to Inbox triage view", "alt+2", func(k *KeyMap) *string { return &k.ViewInbox }},
+	{"Navigation", "view_projects", "", "Switch to Projects & Brain view", "alt+3", func(k *KeyMap) *string { return &k.ViewProjects }},
+	{"Navigation", "next_tab", "", "Cycle to next top-level view", "shift+tab", func(k *KeyMap) *string { return &k.NextTab }},
+	{"Navigation", "prev_tab", "", "Cycle to previous top-level view", "ctrl+shift+tab", func(k *KeyMap) *string { return &k.PrevTab }},
+	{"Stream", "scroll_top", "", "Scroll Stream to top", "home", func(k *KeyMap) *string { return &k.ScrollTop }},
+	{"Stream", "scroll_bottom", "", "Jump Stream to bottom", "end", func(k *KeyMap) *string { return &k.ScrollBottom }},
+	{"Stream", "undo", "", "Undo last turn into composer", "alt+z", func(k *KeyMap) *string { return &k.Undo }},
+	{"Stream", "retry", "", "Undo and retry last turn", "alt+r", func(k *KeyMap) *string { return &k.Retry }},
+	{"Stream", "copy_reply", "copy", "Copy latest reply to clipboard (OSC 52)", "alt+y", func(k *KeyMap) *string { return &k.CopyReply }},
+	{"Inbox", "approve", "", "Approve selected Inbox card", "a", func(k *KeyMap) *string { return &k.Approve }},
+	{"Inbox", "iterate", "", "Request iteration on Inbox card", "i", func(k *KeyMap) *string { return &k.Iterate }},
+	{"Inbox", "park", "", "Park selected Inbox card", "p", func(k *KeyMap) *string { return &k.Park }},
+	{"Inbox", "audit", "", "Run opt-in cross-family blocker audit", "u", func(k *KeyMap) *string { return &k.Audit }},
+	{"Projects", "cancel_run", "", "Cancel active worker run", "c", func(k *KeyMap) *string { return &k.CancelRun }},
+}
+
+func findKeyDesc(action string) (keyFieldDesc, bool) {
+	a := strings.ToLower(strings.TrimSpace(action))
+	for _, d := range keyDescriptors {
+		if d.action == a || (d.alias != "" && d.alias == a) {
+			return d, true
+		}
+	}
+	return keyFieldDesc{}, false
+}
+
+// DefaultKeyMap returns the canonical Pantheon TUI keybindings.
+func DefaultKeyMap() KeyMap {
+	var k KeyMap
+	for _, d := range keyDescriptors {
+		*d.ptr(&k) = d.defaultKey
+	}
+	return k
 }
 
 // Merge fills any empty binding fields from DefaultKeyMap.
 func (k KeyMap) Merge() KeyMap {
-	def := DefaultKeyMap()
-	if strings.TrimSpace(k.Palette) == "" {
-		k.Palette = def.Palette
-	}
-	if strings.TrimSpace(k.Shortcuts) == "" {
-		k.Shortcuts = def.Shortcuts
-	}
-	if strings.TrimSpace(k.Usage) == "" {
-		k.Usage = def.Usage
-	}
-	if strings.TrimSpace(k.ToggleOut) == "" {
-		k.ToggleOut = def.ToggleOut
-	}
-	if strings.TrimSpace(k.ForkMode) == "" {
-		k.ForkMode = def.ForkMode
-	}
-	if strings.TrimSpace(k.ViewStream) == "" {
-		k.ViewStream = def.ViewStream
-	}
-	if strings.TrimSpace(k.ViewInbox) == "" {
-		k.ViewInbox = def.ViewInbox
-	}
-	if strings.TrimSpace(k.ViewProjects) == "" {
-		k.ViewProjects = def.ViewProjects
-	}
-	if strings.TrimSpace(k.NextTab) == "" {
-		k.NextTab = def.NextTab
-	}
-	if strings.TrimSpace(k.PrevTab) == "" {
-		k.PrevTab = def.PrevTab
-	}
-	if strings.TrimSpace(k.Approve) == "" {
-		k.Approve = def.Approve
-	}
-	if strings.TrimSpace(k.Iterate) == "" {
-		k.Iterate = def.Iterate
-	}
-	if strings.TrimSpace(k.Park) == "" {
-		k.Park = def.Park
-	}
-	if strings.TrimSpace(k.Audit) == "" {
-		k.Audit = def.Audit
-	}
-	if strings.TrimSpace(k.CancelRun) == "" {
-		k.CancelRun = def.CancelRun
-	}
-	if strings.TrimSpace(k.ScrollTop) == "" {
-		k.ScrollTop = def.ScrollTop
-	}
-	if strings.TrimSpace(k.ScrollBottom) == "" {
-		k.ScrollBottom = def.ScrollBottom
-	}
-	if strings.TrimSpace(k.Undo) == "" {
-		k.Undo = def.Undo
-	}
-	if strings.TrimSpace(k.Retry) == "" {
-		k.Retry = def.Retry
-	}
-	if strings.TrimSpace(k.CopyReply) == "" {
-		k.CopyReply = def.CopyReply
+	for _, d := range keyDescriptors {
+		p := d.ptr(&k)
+		if strings.TrimSpace(*p) == "" {
+			*p = d.defaultKey
+		}
 	}
 	return k
 }
 
 // NormalizeKey canonicalizes user keybinding notation for Bubble Tea KeyMsg matching.
 func NormalizeKey(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	switch s {
+	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "ctrl+_", "\x1f":
 		return "ctrl+/"
 	case "ω", "Ω":
@@ -151,70 +115,40 @@ func NormalizeKey(raw string) string {
 		return "alt+r"
 	case "¥":
 		return "alt+y"
+	default:
+		return s
 	}
-	return s
 }
 
 // MatchesKey reports whether a Bubble Tea KeyMsg string matches a configured binding.
 func MatchesKey(pressed, binding string) bool {
-	p := NormalizeKey(pressed)
-	b := NormalizeKey(binding)
-	if p == "" || b == "" {
-		return false
-	}
-	return p == b
+	p, b := NormalizeKey(pressed), NormalizeKey(binding)
+	return p != "" && p == b
+}
+
+var keyDisplayNames = map[string]string{
+	"": "-", "ctrl+_": "Ctrl+/", "ctrl+/": "Ctrl+/",
+	"ctrl+tab": "Ctrl+Tab", "ctrl+shift+tab": "Ctrl+Shift+Tab", "shift+tab": "Shift+Tab",
+	"tab": "Tab", "home": "Home", "end": "End", "pgup": "PgUp", "pgdown": "PgDn",
+	"esc": "Esc", "enter": "Enter", "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
 }
 
 // FormatKeyDisplay renders a keybinding string cleanly for UI hints (e.g. "f1" -> "F1", "ctrl+k" -> "Ctrl+K").
 func FormatKeyDisplay(raw string) string {
 	k := strings.ToLower(strings.TrimSpace(raw))
-	switch k {
-	case "":
-		return "-"
-	case "ctrl+_", "ctrl+/":
-		return "Ctrl+/"
-	case "ctrl+tab":
-		return "Ctrl+Tab"
-	case "ctrl+shift+tab":
-		return "Ctrl+Shift+Tab"
-	case "shift+tab":
-		return "Shift+Tab"
-	case "tab":
-		return "Tab"
-	case "home":
-		return "Home"
-	case "end":
-		return "End"
-	case "pgup":
-		return "PgUp"
-	case "pgdown":
-		return "PgDn"
-	case "esc":
-		return "Esc"
-	case "enter":
-		return "Enter"
+	if name, ok := keyDisplayNames[k]; ok {
+		return name
 	}
-	if strings.HasPrefix(k, "f") && len(k) >= 2 && k[1] >= '1' && k[1] <= '9' {
+	if len(k) >= 2 && k[0] == 'f' && k[1] >= '1' && k[1] <= '9' {
 		return strings.ToUpper(k)
 	}
 	if strings.Contains(k, "+") {
 		parts := strings.Split(k, "+")
 		for i, p := range parts {
-			switch p {
-			case "ctrl":
-				parts[i] = "Ctrl"
-			case "alt":
-				parts[i] = "Alt"
-			case "shift":
-				parts[i] = "Shift"
-			case "tab":
-				parts[i] = "Tab"
-			case "enter":
-				parts[i] = "Enter"
-			default:
-				if len(p) == 1 {
-					parts[i] = strings.ToUpper(p)
-				}
+			if name, ok := keyDisplayNames[p]; ok {
+				parts[i] = name
+			} else if len(p) == 1 {
+				parts[i] = strings.ToUpper(p)
 			}
 		}
 		return strings.Join(parts, "+")
@@ -228,100 +162,22 @@ func (k *KeyMap) Set(action, key string) error {
 	if val == "" {
 		return fmt.Errorf("key cannot be empty")
 	}
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "palette":
-		k.Palette = val
-	case "help", "shortcuts":
-		k.Shortcuts = val
-	case "usage":
-		k.Usage = val
-	case "toggle_tools":
-		k.ToggleOut = val
-	case "fork_mode":
-		k.ForkMode = val
-	case "view_stream":
-		k.ViewStream = val
-	case "view_inbox":
-		k.ViewInbox = val
-	case "view_projects":
-		k.ViewProjects = val
-	case "next_tab":
-		k.NextTab = val
-	case "prev_tab":
-		k.PrevTab = val
-	case "approve":
-		k.Approve = val
-	case "iterate":
-		k.Iterate = val
-	case "park":
-		k.Park = val
-	case "audit":
-		k.Audit = val
-	case "cancel_run":
-		k.CancelRun = val
-	case "scroll_top":
-		k.ScrollTop = val
-	case "scroll_bottom":
-		k.ScrollBottom = val
-	case "undo":
-		k.Undo = val
-	case "retry":
-		k.Retry = val
-	case "copy_reply", "copy":
-		k.CopyReply = val
-	default:
+	d, ok := findKeyDesc(action)
+	if !ok {
 		return fmt.Errorf("unknown keybinding action %q (valid: %s)", action, strings.Join(ValidKeyActions(), ", "))
 	}
+	*d.ptr(k) = val
 	return nil
 }
 
 // Get returns the configured binding for a named action.
 func (k KeyMap) Get(action string) (string, bool) {
-	m := k.Merge()
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "palette":
-		return m.Palette, true
-	case "help", "shortcuts":
-		return m.Shortcuts, true
-	case "usage":
-		return m.Usage, true
-	case "toggle_tools":
-		return m.ToggleOut, true
-	case "fork_mode":
-		return m.ForkMode, true
-	case "view_stream":
-		return m.ViewStream, true
-	case "view_inbox":
-		return m.ViewInbox, true
-	case "view_projects":
-		return m.ViewProjects, true
-	case "next_tab":
-		return m.NextTab, true
-	case "prev_tab":
-		return m.PrevTab, true
-	case "approve":
-		return m.Approve, true
-	case "iterate":
-		return m.Iterate, true
-	case "park":
-		return m.Park, true
-	case "audit":
-		return m.Audit, true
-	case "cancel_run":
-		return m.CancelRun, true
-	case "scroll_top":
-		return m.ScrollTop, true
-	case "scroll_bottom":
-		return m.ScrollBottom, true
-	case "undo":
-		return m.Undo, true
-	case "retry":
-		return m.Retry, true
-	case "copy_reply", "copy":
-		return m.CopyReply, true
-	default:
+	d, ok := findKeyDesc(action)
+	if !ok {
 		return "", false
 	}
+	m := k.Merge()
+	return *d.ptr(&m), true
 }
 
 // IsCustomized reports whether the given action differs from DefaultKeyMap.
@@ -330,59 +186,29 @@ func (k KeyMap) IsCustomized(action string) bool {
 	if !ok {
 		return false
 	}
-	def, _ := DefaultKeyMap().Get(action)
-	return NormalizeKey(cur) != NormalizeKey(def)
+	d, _ := findKeyDesc(action)
+	return NormalizeKey(cur) != NormalizeKey(d.defaultKey)
 }
 
 // ValidKeyActions lists all supported [keybindings] action names in display order.
 func ValidKeyActions() []string {
-	return []string{
-		"palette", "help", "usage", "toggle_tools", "fork_mode",
-		"view_stream", "view_inbox", "view_projects", "next_tab", "prev_tab",
-		"scroll_top", "scroll_bottom", "undo", "retry", "copy_reply",
-		"approve", "iterate", "park", "audit",
-		"cancel_run",
+	out := make([]string, len(keyDescriptors))
+	for i, d := range keyDescriptors {
+		out[i] = d.action
 	}
+	return out
 }
 
 // AllActions returns the full categorized list of configurable keybindings with live and default values.
 func (k KeyMap) AllActions() []KeyBindingSpec {
 	m := k.Merge()
-	def := DefaultKeyMap()
-	add := func(cat, action, label, cur, d string) KeyBindingSpec {
-		return KeyBindingSpec{
-			Category:   cat,
-			Action:     action,
-			Label:      label,
-			Key:        cur,
-			DefaultKey: d,
-			Customized: NormalizeKey(cur) != NormalizeKey(d),
+	out := make([]KeyBindingSpec, len(keyDescriptors))
+	for i, d := range keyDescriptors {
+		cur := *d.ptr(&m)
+		out[i] = KeyBindingSpec{
+			Category: d.category, Action: d.action, Label: d.label,
+			Key: cur, DefaultKey: d.defaultKey, Customized: NormalizeKey(cur) != NormalizeKey(d.defaultKey),
 		}
 	}
-	return []KeyBindingSpec{
-		add("Global", "palette", "Open Command & Model Picker", m.Palette, def.Palette),
-		add("Global", "help", "Toggle Keyboard Shortcuts overlay", m.Shortcuts, def.Shortcuts),
-		add("Global", "usage", "Open live Quota & Usage overlay", m.Usage, def.Usage),
-		add("Global", "toggle_tools", "Expand or collapse tool blocks", m.ToggleOut, def.ToggleOut),
-		add("Global", "fork_mode", "Quick Ask (?)", m.ForkMode, def.ForkMode),
-
-		add("Navigation", "view_stream", "Switch to Stream view", m.ViewStream, def.ViewStream),
-		add("Navigation", "view_inbox", "Switch to Inbox triage view", m.ViewInbox, def.ViewInbox),
-		add("Navigation", "view_projects", "Switch to Projects & Brain view", m.ViewProjects, def.ViewProjects),
-		add("Navigation", "next_tab", "Cycle to next top-level view", m.NextTab, def.NextTab),
-		add("Navigation", "prev_tab", "Cycle to previous top-level view", m.PrevTab, def.PrevTab),
-
-		add("Stream", "scroll_top", "Scroll Stream to top", m.ScrollTop, def.ScrollTop),
-		add("Stream", "scroll_bottom", "Jump Stream to bottom", m.ScrollBottom, def.ScrollBottom),
-		add("Stream", "undo", "Undo last turn into composer", m.Undo, def.Undo),
-		add("Stream", "retry", "Undo and retry last turn", m.Retry, def.Retry),
-		add("Stream", "copy_reply", "Copy latest reply to clipboard (OSC 52)", m.CopyReply, def.CopyReply),
-
-		add("Inbox", "approve", "Approve selected Inbox card", m.Approve, def.Approve),
-		add("Inbox", "iterate", "Request iteration on Inbox card", m.Iterate, def.Iterate),
-		add("Inbox", "park", "Park selected Inbox card", m.Park, def.Park),
-		add("Inbox", "audit", "Run opt-in cross-family blocker audit", m.Audit, def.Audit),
-
-		add("Projects", "cancel_run", "Cancel active worker run", m.CancelRun, def.CancelRun),
-	}
+	return out
 }

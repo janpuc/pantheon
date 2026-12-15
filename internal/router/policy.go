@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -22,31 +23,28 @@ const (
 // WorkRoles defines the canonical display order for the 5 Work Roles.
 var WorkRoles = []Role{RoleChat, RoleCode, RoleFast, RoleDeep, RoleReview}
 
-// ValidWorkRole returns true if r is one of the 5 canonical work roles.
-func ValidWorkRole(r Role) bool {
-	switch NormalizeRole(r) {
-	case RoleChat, RoleCode, RoleFast, RoleDeep, RoleReview:
-		return true
-	default:
-		return false
-	}
+var roleDescriptions = map[Role]string{
+	RoleChat:   "Strictly pinned foreground voice. Never silently swapped on quota.",
+	RoleCode:   "Quota-aware builder. Fails over across configured models when a pool reaches 90% used.",
+	RoleFast:   "Background Sparks, parallel sub-queries, titles, and memory compaction.",
+	RoleDeep:   "Explicit /deep reasoning and automatic Loop-Breaker strike-2 escalation.",
+	RoleReview: "Strictly opt-in cross-family blocker audit (OFF by default). Never blocks Approve & Ship.",
 }
+
+// ValidWorkRole returns true if r is one of the 5 canonical work roles.
+func ValidWorkRole(r Role) bool { _, ok := roleDescriptions[NormalizeRole(r)]; return ok }
 
 // NormalizeRole maps legacy role names to the 5 canonical Work Roles.
 func NormalizeRole(r Role) Role {
-	switch Role(strings.ToLower(strings.TrimSpace(string(r)))) {
-	case RoleChat:
-		return RoleChat
-	case RoleCode, RoleBuilder:
+	switch norm := Role(strings.ToLower(strings.TrimSpace(string(r)))); norm {
+	case RoleBuilder:
 		return RoleCode
-	case RoleFast, RoleLocalInstant, RoleBulkCompiler:
+	case RoleLocalInstant, RoleBulkCompiler:
 		return RoleFast
-	case RoleDeep:
-		return RoleDeep
-	case RoleReview, RoleAdversarialReviewer:
+	case RoleAdversarialReviewer:
 		return RoleReview
 	default:
-		return Role(strings.ToLower(strings.TrimSpace(string(r))))
+		return norm
 	}
 }
 
@@ -61,16 +59,12 @@ type PolicyView struct {
 	Description  string   `json:"description"`
 }
 
-// EffortForRole returns the role-bound reasoning effort level (zero manual /effort UI knob):
-// chat=high, code=high, fast=low, deep=max, review=high.
-// Power users may optionally override per role via PANTHEON_EFFORT_<ROLE>.
+// EffortForRole returns the role-bound reasoning effort level (zero manual /effort UI knob).
 func EffortForRole(r Role) string {
 	norm := NormalizeRole(r)
-	if envVal := strings.ToLower(strings.TrimSpace(os.Getenv("PANTHEON_EFFORT_" + strings.ToUpper(string(norm))))); envVal != "" {
-		switch envVal {
-		case "low", "medium", "high", "max":
-			return envVal
-		}
+	switch envVal := strings.ToLower(strings.TrimSpace(os.Getenv("PANTHEON_EFFORT_" + strings.ToUpper(string(norm))))); envVal {
+	case "low", "medium", "high", "max":
+		return envVal
 	}
 	switch norm {
 	case RoleFast:
@@ -103,54 +97,50 @@ func (d RouteDecision) Badge() string {
 
 func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 	rc := r.RolesConfig()
-
-	// Collect user-configured enabled models in deterministic order (included subs first, then others).
 	var subModels, otherModels, allModels []string
 	seen := make(map[string]bool)
-	addModel := func(m string) {
-		m = strings.TrimSpace(m)
-		if m == "" || seen[m] {
-			return
-		}
-		seen[m] = true
-		allModels = append(allModels, m)
-		if strings.HasPrefix(strings.ToLower(m), "sub/") {
-			subModels = append(subModels, m)
-		} else {
-			otherModels = append(otherModels, m)
-		}
-	}
 	if r.store != nil {
 		if tanks, err := r.store.ListTanks(ctx); err == nil {
 			for _, t := range tanks {
-				if t.Enabled {
-					addModel(t.LogicalModel)
+				m := strings.TrimSpace(t.LogicalModel)
+				if !t.Enabled || m == "" || seen[m] {
+					continue
+				}
+				seen[m] = true
+				allModels = append(allModels, m)
+				if strings.HasPrefix(strings.ToLower(m), "sub/") {
+					subModels = append(subModels, m)
+				} else {
+					otherModels = append(otherModels, m)
 				}
 			}
 		}
 	}
 
-	fg := r.ForegroundModel()
-	if fg == "" {
-		if rc.Chat.Primary != "" {
-			fg = rc.Chat.Primary
-		} else if len(subModels) > 0 {
-			fg = subModels[0]
-		} else if len(allModels) > 0 {
-			fg = allModels[0]
+	firstOr := func(vals ...string) string {
+		for _, v := range vals {
+			if v != "" {
+				return v
+			}
 		}
+		return ""
 	}
-
-	remainingExcept := func(primary string, preferSub bool) []string {
-		var out []string
-		ordered := make([]string, 0, len(allModels))
-		if preferSub {
-			ordered = append(ordered, subModels...)
-			ordered = append(ordered, otherModels...)
-		} else {
-			ordered = append(ordered, otherModels...)
-			ordered = append(ordered, subModels...)
+	head := func(s []string) string {
+		if len(s) > 0 {
+			return s[0]
 		}
+		return ""
+	}
+	fg := firstOr(r.ForegroundModel(), rc.Chat.Primary, head(subModels), head(allModels))
+	pickFB := func(configured []string, primary string, preferSub bool) []string {
+		if len(configured) > 0 {
+			return configured
+		}
+		ordered := append(append([]string(nil), otherModels...), subModels...)
+		if preferSub {
+			ordered = append(append([]string(nil), subModels...), otherModels...)
+		}
+		var out []string
 		for _, m := range ordered {
 			if m != primary {
 				out = append(out, m)
@@ -159,178 +149,67 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 		return out
 	}
 
-	// Chat: declarative roles.chat.primary > ForegroundModel(). Strictly pinned (empty fallbacks by default).
-	chatPrimary := rc.Chat.Primary
-	if chatPrimary == "" {
-		chatPrimary = fg
+	chatPrimary, chatFB := firstOr(rc.Chat.Primary, fg), rc.Chat.Fallbacks
+	if chatFB == nil {
+		chatFB = []string{}
 	}
-	chatFallbacks := rc.Chat.Fallbacks
-	if chatFallbacks == nil {
-		chatFallbacks = []string{}
-	}
-
-	// Code: declarative roles.code.primary > first configured sub/* model > fg.
-	codePrimary := rc.Code.Primary
-	if codePrimary == "" {
-		if len(subModels) > 0 {
-			codePrimary = subModels[0]
-		} else {
-			codePrimary = fg
-		}
-	}
-	codeFallbacks := rc.Code.Fallbacks
-	if len(codeFallbacks) == 0 {
-		codeFallbacks = remainingExcept(codePrimary, true)
-	}
-
-	// Fast: declarative roles.fast.primary > fg.
-	fastPrimary := rc.Fast.Primary
-	if fastPrimary == "" {
-		fastPrimary = fg
-	}
-	fastFallbacks := rc.Fast.Fallbacks
-	if len(fastFallbacks) == 0 {
-		fastFallbacks = remainingExcept(fastPrimary, false)
-	}
-
-	// Deep: declarative roles.deep.primary > first configured sub/* model > fg.
-	deepPrimary := rc.Deep.Primary
-	if deepPrimary == "" {
-		if len(subModels) > 0 {
-			deepPrimary = subModels[0]
-		} else {
-			deepPrimary = fg
-		}
-	}
-	deepFallbacks := rc.Deep.Fallbacks
-	if len(deepFallbacks) == 0 {
-		deepFallbacks = remainingExcept(deepPrimary, true)
-	}
-
-	// Review: strictly opt-in (OFF by default unless roles.review.enabled=true).
-	// Dynamic primary picks the first configured model from a different family than codePrimary.
-	reviewEnabled := false
-	if rc.Review.Enabled != nil {
-		reviewEnabled = *rc.Review.Enabled
-	}
+	codePrimary, fastPrimary, deepPrimary := firstOr(rc.Code.Primary, head(subModels), fg), firstOr(rc.Fast.Primary, fg), firstOr(rc.Deep.Primary, head(subModels), fg)
 	reviewPrimary := rc.Review.Primary
 	if reviewPrimary == "" {
 		codeFam := modelFamily(codePrimary)
-		ordered := append(append([]string(nil), subModels...), otherModels...)
-		for _, m := range ordered {
+		for _, m := range append(append([]string(nil), subModels...), otherModels...) {
 			if m != codePrimary && (codeFam == "" || modelFamily(m) != codeFam) {
 				reviewPrimary = m
 				break
 			}
 		}
-		if reviewPrimary == "" {
-			reviewPrimary = fg
-		}
+		reviewPrimary = firstOr(reviewPrimary, fg)
 	}
-	reviewFallbacks := rc.Review.Fallbacks
-	if len(reviewFallbacks) == 0 {
-		reviewFallbacks = remainingExcept(reviewPrimary, true)
+	mk := func(role Role, primary string, fb []string, enabled bool) PolicyView {
+		return PolicyView{Scope: "global", Role: role, PrimaryModel: primary, Fallbacks: fb, Enabled: enabled, Description: roleDescriptions[role]}
 	}
-
 	return map[Role]PolicyView{
-		RoleChat: {
-			Scope:        "global",
-			Role:         RoleChat,
-			PrimaryModel: chatPrimary,
-			Fallbacks:    chatFallbacks,
-			Enabled:      true,
-			Description:  "Strictly pinned foreground voice. Never silently swapped on quota.",
-		},
-		RoleCode: {
-			Scope:        "global",
-			Role:         RoleCode,
-			PrimaryModel: codePrimary,
-			Fallbacks:    codeFallbacks,
-			Enabled:      true,
-			Description:  "Quota-aware builder. Fails over across configured models when a pool reaches 90% used.",
-		},
-		RoleFast: {
-			Scope:        "global",
-			Role:         RoleFast,
-			PrimaryModel: fastPrimary,
-			Fallbacks:    fastFallbacks,
-			Enabled:      true,
-			Description:  "Background Sparks, parallel sub-queries, titles, and memory compaction.",
-		},
-		RoleDeep: {
-			Scope:        "global",
-			Role:         RoleDeep,
-			PrimaryModel: deepPrimary,
-			Fallbacks:    deepFallbacks,
-			Enabled:      true,
-			Description:  "Explicit /deep reasoning and automatic Loop-Breaker strike-2 escalation.",
-		},
-		RoleReview: {
-			Scope:        "global",
-			Role:         RoleReview,
-			PrimaryModel: reviewPrimary,
-			Fallbacks:    reviewFallbacks,
-			Enabled:      reviewEnabled,
-			Description:  "Strictly opt-in cross-family blocker audit (OFF by default). Never blocks Approve & Ship.",
-		},
+		RoleChat:   mk(RoleChat, chatPrimary, chatFB, true),
+		RoleCode:   mk(RoleCode, codePrimary, pickFB(rc.Code.Fallbacks, codePrimary, true), true),
+		RoleFast:   mk(RoleFast, fastPrimary, pickFB(rc.Fast.Fallbacks, fastPrimary, false), true),
+		RoleDeep:   mk(RoleDeep, deepPrimary, pickFB(rc.Deep.Fallbacks, deepPrimary, true), true),
+		RoleReview: mk(RoleReview, reviewPrimary, pickFB(rc.Review.Fallbacks, reviewPrimary, true), rc.Review.Enabled != nil && *rc.Review.Enabled),
 	}
 }
 
 // EffectivePolicies returns all 5 Work Roles merged from dynamic defaults <- config.yaml <- global DB <- project DB override.
 func (r *Router) EffectivePolicies(ctx context.Context, projectID string) ([]PolicyView, error) {
 	merged := r.defaultWorkPolicies(ctx)
-
-	if r.store != nil {
-		if globals, err := r.store.ListModelPolicies(ctx, "global"); err == nil {
-			for _, gp := range globals {
-				role := NormalizeRole(Role(gp.Role))
-				cur, ok := merged[role]
-				if !ok {
-					continue
-				}
-				if gp.PrimaryModel != "" {
-					cur.PrimaryModel = gp.PrimaryModel
-				}
-				if len(gp.Fallbacks) > 0 || role == RoleChat {
-					cur.Fallbacks = gp.Fallbacks
-				}
-				if role == RoleReview {
-					cur.Enabled = gp.Enabled
-				} else {
-					cur.Enabled = true
-				}
-				cur.Scope = "global"
-				merged[role] = cur
-			}
+	applyScope := func(scope string, isOverride bool) {
+		rows, err := r.store.ListModelPolicies(ctx, scope)
+		if err != nil {
+			return
 		}
-		if projectID = strings.TrimSpace(projectID); projectID != "" {
-			projScope := "project:" + projectID
-			if overrides, err := r.store.ListModelPolicies(ctx, projScope); err == nil {
-				for _, op := range overrides {
-					role := NormalizeRole(Role(op.Role))
-					cur, ok := merged[role]
-					if !ok {
-						continue
-					}
-					if op.PrimaryModel != "" {
-						cur.PrimaryModel = op.PrimaryModel
-					}
-					if len(op.Fallbacks) > 0 || role == RoleChat {
-						cur.Fallbacks = op.Fallbacks
-					}
-					if role == RoleReview {
-						cur.Enabled = op.Enabled
-					} else {
-						cur.Enabled = true
-					}
-					cur.Scope = projScope
-					cur.IsOverride = true
-					merged[role] = cur
-				}
+		for _, row := range rows {
+			role := NormalizeRole(Role(row.Role))
+			cur, ok := merged[role]
+			if !ok {
+				continue
 			}
+			if row.PrimaryModel != "" {
+				cur.PrimaryModel = row.PrimaryModel
+			}
+			if len(row.Fallbacks) > 0 || role == RoleChat {
+				cur.Fallbacks = row.Fallbacks
+			}
+			cur.Enabled, cur.Scope = role != RoleReview || row.Enabled, scope
+			if isOverride {
+				cur.IsOverride = true
+			}
+			merged[role] = cur
 		}
 	}
-
+	if r.store != nil {
+		applyScope("global", false)
+		if pid := strings.TrimSpace(projectID); pid != "" {
+			applyScope("project:"+pid, true)
+		}
+	}
 	out := make([]PolicyView, 0, len(WorkRoles))
 	for _, role := range WorkRoles {
 		p := merged[role]
@@ -351,41 +230,33 @@ func (r *Router) SavePolicy(ctx context.Context, scope string, role Role, primar
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
 		scope = "global"
-	}
-	if scope != "global" && !strings.HasPrefix(scope, "project:") {
+	} else if scope != "global" && !strings.HasPrefix(scope, "project:") {
 		scope = "project:" + scope
 	}
+	primary = strings.TrimSpace(primary)
 	if normRole != RoleReview {
 		enabled = true
 	}
 	if normRole == RoleChat {
-		// Chat is strictly pinned and never auto-swaps.
 		fallbacks = []string{}
-		if scope == "global" && strings.TrimSpace(primary) != "" {
+		if scope == "global" && primary != "" {
 			r.SetForegroundModel(primary)
 		}
 	}
 	cleanFB := make([]string, 0, len(fallbacks))
 	for _, m := range fallbacks {
-		m = strings.TrimSpace(m)
-		if m != "" && m != strings.TrimSpace(primary) {
+		if m = strings.TrimSpace(m); m != "" && m != primary {
 			cleanFB = append(cleanFB, m)
 		}
 	}
 	if r.store != nil {
-		if err := r.store.UpsertModelPolicy(ctx, brain.ModelPolicy{
-			Scope:        scope,
-			Role:         string(normRole),
-			PrimaryModel: strings.TrimSpace(primary),
-			Fallbacks:    cleanFB,
-			Enabled:      enabled,
-		}); err != nil {
+		if err := r.store.UpsertModelPolicy(ctx, brain.ModelPolicy{Scope: scope, Role: string(normRole), PrimaryModel: primary, Fallbacks: cleanFB, Enabled: enabled}); err != nil {
 			return nil, err
 		}
 	}
-	projID := strings.TrimPrefix(scope, "project:")
-	if scope == "global" {
-		projID = ""
+	projID := ""
+	if scope != "global" {
+		projID = strings.TrimPrefix(scope, "project:")
 	}
 	all, err := r.EffectivePolicies(ctx, projID)
 	if err != nil {
@@ -393,44 +264,35 @@ func (r *Router) SavePolicy(ctx context.Context, scope string, role Role, primar
 	}
 	for _, p := range all {
 		if p.Role == normRole {
-			cp := p
-			return &cp, nil
+			return &p, nil
 		}
 	}
 	return nil, fmt.Errorf("policy not found after save")
 }
 
+func pinnedChatDecision(model, reason, effort string, tank *brain.Tank, hint string) RouteDecision {
+	dec := RouteDecision{Role: RoleChat, Model: model, Effort: effort, Tank: tank, Reason: reason}
+	if tank != nil && tank.RemainingPct <= 0 {
+		dec.Reason = "pinned (quota 0%)"
+		dec.QuotaWarning = fmt.Sprintf("%s quota is at 0%% (%s)", shortModelName(model), hint)
+	}
+	return dec
+}
+
 // ResolveRole resolves a Work Role to an exact model + tank + transparent reason string.
-//   - chat: strictly pinned, NEVER silently swapped (emits QuotaWarning if tank remaining_pct <= 0)
-//   - code: quota-aware failover across included subs first when any pool crosses >=90% used (remaining_pct <= 10%)
-//   - fast: routes background sparks, parallel sub-queries, titles, and memory compaction
-//   - deep: explicit /deep or Loop-Breaker strike-2 escalation
-//   - review: cross-family blocker audit avoiding avoidModel's family
 func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicitModel, avoidModel string) RouteDecision {
 	normRole := NormalizeRole(role)
 	if !ValidWorkRole(normRole) {
 		normRole = RoleCode
 	}
+	effort := EffortForRole(normRole)
 
-	// Explicit model override requested directly by caller.
-	if strings.TrimSpace(explicitModel) != "" {
-		m := strings.TrimSpace(explicitModel)
+	if m := strings.TrimSpace(explicitModel); m != "" {
 		tank := r.findBestTankAnyHeadroom(ctx, m)
-		dec := RouteDecision{
-			Role:   normRole,
-			Model:  m,
-			Effort: EffortForRole(normRole),
-			Tank:   tank,
-			Reason: "explicit",
-		}
 		if normRole == RoleChat {
-			dec.Reason = "pinned"
-			if tank != nil && tank.RemainingPct <= 0 {
-				dec.Reason = "pinned (quota 0%)"
-				dec.QuotaWarning = fmt.Sprintf("%s quota is at 0%% (chat is strictly pinned and will not auto-swap)", shortModelName(m))
-			}
+			return pinnedChatDecision(m, "pinned", effort, tank, "chat is strictly pinned and will not auto-swap")
 		}
-		return dec
+		return RouteDecision{Role: normRole, Model: m, Effort: effort, Tank: tank, Reason: "explicit"}
 	}
 
 	policies, _ := r.EffectivePolicies(ctx, projectID)
@@ -442,45 +304,30 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		}
 	}
 
-	// 1. CHAT: Strictly pinned, NEVER silently swapped on quota.
 	if normRole == RoleChat {
-		pinned := pol.PrimaryModel
+		pinned, reason := pol.PrimaryModel, "pinned"
 		if pinned == "" {
 			pinned = r.ForegroundModel()
 		}
-		tank := r.findBestTankAnyHeadroom(ctx, pinned)
-		dec := RouteDecision{
-			Role:   RoleChat,
-			Model:  pinned,
-			Effort: EffortForRole(RoleChat),
-			Tank:   tank,
-			Reason: "pinned",
-		}
 		if pol.IsOverride {
-			dec.Reason = "project pinned"
+			reason = "project pinned"
 		}
-		if tank != nil && tank.RemainingPct <= 0 {
-			dec.Reason = "pinned (quota 0%)"
-			dec.QuotaWarning = fmt.Sprintf("%s quota is at 0%% (chat is strictly pinned and will not silently swap; switch model explicitly with /model)", shortModelName(pinned))
-		}
-		return dec
+		return pinnedChatDecision(pinned, reason, effort, r.findBestTankAnyHeadroom(ctx, pinned), "chat is strictly pinned and will not silently swap; switch model explicitly with /model")
 	}
 
-	// Build candidate list: primary first, then fallbacks.
 	candidates := make([]string, 0, 1+len(pol.Fallbacks))
 	if pol.PrimaryModel != "" {
 		candidates = append(candidates, pol.PrimaryModel)
 	}
 	candidates = append(candidates, pol.Fallbacks...)
 
-	// Check trial override for code role.
 	if normRole == RoleCode && projectID != "" {
 		r.mu.RLock()
 		tw, ok := r.trials[projectID]
 		r.mu.RUnlock()
-		if ok && tw.Model != "" && !tw.ExpiresAt.IsZero() && tw.ExpiresAt.After(nowUTC()) {
+		if ok && tw.Model != "" && tw.ExpiresAt.After(time.Now().UTC()) {
 			if t, err := r.SelectTank(ctx, tw.Model); err == nil && t.RemainingPct > 10 {
-				return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: EffortForRole(RoleCode), Tank: t, Reason: "trial override"}
+				return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: "trial override"}
 			}
 		}
 	}
@@ -489,121 +336,86 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	if normRole == RoleReview && avoidModel != "" {
 		avoidFam = modelFamily(avoidModel)
 	}
-
 	tanks, _ := r.store.ListTanks(ctx)
 	byModel := indexEnabledTanks(tanks)
 
-	// 2. CODE: Quota-aware failover across [included] subs first when a pool crosses >=90% used (remaining <= 10%).
-	if normRole == RoleCode {
-		const reserveHeadroomPct = 10.0 // >= 90% used triggers failover to protect chat headroom
-		var skipReasons []string
-
-		// Pass A: Prefer candidates in configured order with >10% remaining headroom.
-		// Within the chain, prioritize [included] subscriptions that have >10% headroom before metered/flat fallbacks.
-		var includedCands, otherCands []string
-		for _, m := range candidates {
-			if isIncludedModel(m, byModel[m]) {
-				includedCands = append(includedCands, m)
-			} else {
-				otherCands = append(otherCands, m)
-			}
-		}
-		ordered := append(includedCands, otherCands...)
-		primary := pol.PrimaryModel
+	pickCandidate := func(ordered []string, minHeadroom float64, recordUnavailable bool) (RouteDecision, bool) {
+		var skipReason string
 		for idx, m := range ordered {
+			if avoidFam != "" && modelFamily(m) == avoidFam {
+				skipReason = "cross-family vs " + avoidFam
+				continue
+			}
 			t := bestTankFromSlice(byModel[m])
 			if t == nil {
-				if idx == 0 && m == primary {
-					skipReasons = append(skipReasons, shortPoolLabel(m)+" unavailable")
+				if recordUnavailable && idx == 0 && m == pol.PrimaryModel && skipReason == "" {
+					skipReason = shortPoolLabel(m) + " unavailable"
 				}
 				continue
 			}
-			usedPct := math.Round(100.0 - t.RemainingPct)
-			if t.RemainingPct <= reserveHeadroomPct {
-				skipReasons = append(skipReasons, fmt.Sprintf("%s at %.0f%%", shortPoolLabel(m), usedPct))
+			if t.RemainingPct <= minHeadroom {
+				if skipReason == "" {
+					skipReason = fmt.Sprintf("%s at %.0f%%", shortPoolLabel(m), math.Round(100.0-t.RemainingPct))
+				}
 				continue
 			}
 			reason := "policy primary"
-			if pol.IsOverride && m == primary {
+			switch {
+			case normRole == RoleReview && avoidFam != "":
+				reason = "cross-family vs " + avoidFam
+			case normRole == RoleFast && strings.HasPrefix(m, "local/"):
+				reason = "offline local fallback"
+			case pol.IsOverride && m == pol.PrimaryModel:
 				reason = "project policy"
-			} else if len(skipReasons) > 0 {
-				reason = skipReasons[0]
-			} else if m != primary {
+			case skipReason != "":
+				reason = skipReason
+			case m != pol.PrimaryModel:
 				reason = "policy fallback"
 			}
-			return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: EffortForRole(RoleCode), Tank: t, Reason: reason}
+			return RouteDecision{Role: normRole, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: reason}, true
 		}
+		return RouteDecision{}, false
 	}
 
-	// 3. FAST / DEEP / REVIEW (and CODE fallback when all pools >90% used):
-	var skipReason string
-	for _, m := range candidates {
-		if avoidFam != "" && modelFamily(m) == avoidFam {
-			skipReason = fmt.Sprintf("cross-family vs %s", avoidFam)
-			continue
-		}
-		t := bestTankFromSlice(byModel[m])
-		if t == nil {
-			continue
-		}
-		if t.RemainingPct <= 0 {
-			if skipReason == "" {
-				skipReason = fmt.Sprintf("%s at 100%%", shortPoolLabel(m))
+	if normRole == RoleCode {
+		var inc, oth []string
+		for _, m := range candidates {
+			if isIncludedModel(m, byModel[m]) {
+				inc = append(inc, m)
+			} else {
+				oth = append(oth, m)
 			}
-			continue
 		}
-		reason := "policy primary"
-		if normRole == RoleReview && avoidFam != "" {
-			reason = fmt.Sprintf("cross-family vs %s", avoidFam)
-		} else if normRole == RoleFast && strings.HasPrefix(m, "local/") {
-			reason = "offline local fallback"
-		} else if pol.IsOverride && m == pol.PrimaryModel {
-			reason = "project policy"
-		} else if skipReason != "" {
-			reason = skipReason
-		} else if m != pol.PrimaryModel {
-			reason = "policy fallback"
+		if dec, ok := pickCandidate(append(inc, oth...), 10.0, true); ok {
+			return dec
 		}
-		return RouteDecision{Role: normRole, Model: t.LogicalModel, Effort: EffortForRole(normRole), Tank: t, Reason: reason}
+	}
+	if dec, ok := pickCandidate(candidates, 0.0, false); ok {
+		return dec
 	}
 
-	// Final fallback: any enabled tank with remaining headroom (still respecting avoidFam if possible).
 	for _, t := range tanks {
-		if !t.Enabled || t.RemainingPct <= 0 {
-			continue
+		if t.Enabled && t.RemainingPct > 0 && (avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam) {
+			cp := t
+			return RouteDecision{Role: normRole, Model: cp.LogicalModel, Effort: effort, Tank: &cp, Reason: "fallback available"}
 		}
-		if avoidFam != "" && modelFamily(t.LogicalModel) == avoidFam {
-			continue
-		}
-		cp := t
-		return RouteDecision{Role: normRole, Model: cp.LogicalModel, Effort: EffortForRole(normRole), Tank: &cp, Reason: "fallback available"}
 	}
-
 	fallbackModel := pol.PrimaryModel
 	if fallbackModel == "" {
 		fallbackModel = r.ForegroundModel()
 	}
-	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: EffortForRole(normRole), Reason: "default fallback"}
+	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: effort, Reason: "default fallback"}
 }
 
 // ResolveMicroTask uses roles.microTask when configured, falling back to RoleFast with low effort.
 func (r *Router) ResolveMicroTask(ctx context.Context) RouteDecision {
 	if micro := r.RolesConfig().MicroTask; micro != "" {
-		if t := r.findBestTankAnyHeadroom(ctx, micro); t != nil {
-			return RouteDecision{
-				Role:   RoleFast,
-				Model:  t.LogicalModel,
-				Effort: "low",
-				Tank:   t,
-				Reason: "micro-task",
-			}
+		t := r.findBestTankAnyHeadroom(ctx, micro)
+		model := micro
+		if t != nil {
+			model = t.LogicalModel
 		}
-		return RouteDecision{
-			Role:   RoleFast,
-			Model:  micro,
-			Effort: "low",
-			Reason: "micro-task",
-		}
+		return RouteDecision{Role: RoleFast, Model: model, Effort: "low", Tank: t, Reason: "micro-task"}
 	}
 	dec := r.ResolveRole(ctx, RoleFast, "", "", "")
 	dec.Effort = "low"
@@ -618,22 +430,15 @@ func (r *Router) findBestTankAnyHeadroom(ctx context.Context, logicalModel strin
 	if err != nil {
 		return nil
 	}
-	var matching []brain.Tank
-	for _, t := range tanks {
-		if t.Enabled && t.LogicalModel == logicalModel {
-			matching = append(matching, t)
-		}
-	}
-	return bestTankFromSlice(matching)
+	return bestTankFromSlice(indexEnabledTanks(tanks)[logicalModel])
 }
 
 func indexEnabledTanks(tanks []brain.Tank) map[string][]brain.Tank {
 	out := make(map[string][]brain.Tank)
 	for _, t := range tanks {
-		if !t.Enabled {
-			continue
+		if t.Enabled {
+			out[t.LogicalModel] = append(out[t.LogicalModel], t)
 		}
-		out[t.LogicalModel] = append(out[t.LogicalModel], t)
 	}
 	return out
 }
@@ -644,8 +449,7 @@ func bestTankFromSlice(list []brain.Tank) *brain.Tank {
 	}
 	best := list[0]
 	for _, t := range list[1:] {
-		if tierRank(t.CostTier) < tierRank(best.CostTier) ||
-			(tierRank(t.CostTier) == tierRank(best.CostTier) && t.RemainingPct > best.RemainingPct) {
+		if tierRank(t.CostTier) < tierRank(best.CostTier) || (tierRank(t.CostTier) == tierRank(best.CostTier) && t.RemainingPct > best.RemainingPct) {
 			best = t
 		}
 	}
@@ -666,21 +470,10 @@ func isIncludedModel(model string, tanks []brain.Tank) bool {
 
 func shortPoolLabel(model string) string {
 	lower := strings.ToLower(model)
-	switch {
-	case strings.HasPrefix(lower, "sub/agy/"):
-		return "agy"
-	case strings.HasPrefix(lower, "sub/google-ai-ultra/"):
-		return "google-ultra"
-	case strings.HasPrefix(lower, "sub/claude/"):
-		return "claude"
-	case strings.HasPrefix(lower, "sub/codex/"):
-		return "codex"
-	default:
-		return shortModelName(model)
+	for _, p := range [][2]string{{"sub/agy/", "agy"}, {"sub/google-ai-ultra/", "google-ultra"}, {"sub/claude/", "claude"}, {"sub/codex/", "codex"}} {
+		if strings.HasPrefix(lower, p[0]) {
+			return p[1]
+		}
 	}
-}
-
-// ModelFamily exposes family detection for cross-family audit verification.
-func ModelFamily(m string) string {
-	return modelFamily(m)
+	return shortModelName(model)
 }

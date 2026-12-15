@@ -34,23 +34,26 @@ type Match struct {
 var (
 	reGenericDef = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?(function|class|interface|type|def|fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	skipDirs     = map[string]bool{".git": true, "node_modules": true, "vendor": true, "dist": true, ".worktrees": true}
+	sourceExts   = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".py": true, ".rs": true}
 )
+
+func argOr(args []string, idx int, fallback string) string {
+	if idx < len(args) {
+		return args[idx]
+	}
+	return fallback
+}
 
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
 	}
-	sub := os.Args[1]
-	args := os.Args[2:]
+	sub, args := os.Args[1], os.Args[2:]
 
 	switch sub {
 	case "outline":
-		root := "."
-		if len(args) > 0 {
-			root = args[0]
-		}
-		syms, err := collectSymbols(root)
+		syms, err := collectSymbols(argOr(args, 0, "."))
 		if err != nil {
 			fatal(err)
 		}
@@ -61,11 +64,7 @@ func main() {
 			fatal(fmt.Errorf("usage: code-intel def <symbol> [dir]"))
 		}
 		target := args[0]
-		root := "."
-		if len(args) > 1 {
-			root = args[1]
-		}
-		syms, err := collectSymbols(root)
+		syms, err := collectSymbols(argOr(args, 1, "."))
 		if err != nil {
 			fatal(err)
 		}
@@ -82,22 +81,14 @@ func main() {
 			fatal(fmt.Errorf("usage: code-intel refs <symbol> [dir]"))
 		}
 		target := args[0]
-		root := "."
-		if len(args) > 1 {
-			root = args[1]
-		}
-		matches, err := findRefs(root, target)
+		matches, err := findRefs(argOr(args, 1, "."), target)
 		if err != nil {
 			fatal(err)
 		}
 		emitJSON(map[string]any{"symbol": target, "references": matches, "count": len(matches)})
 
 	case "diag":
-		root := "."
-		if len(args) > 0 {
-			root = args[0]
-		}
-		runDiag(root)
+		runDiag(argOr(args, 0, "."))
 
 	default:
 		printUsage()
@@ -105,9 +96,8 @@ func main() {
 	}
 }
 
-func collectSymbols(root string) ([]Symbol, error) {
-	var out []Symbol
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+func walkSourceFiles(root string, fn func(path, ext string) error) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -118,17 +108,37 @@ func collectSymbols(root string) ([]Symbol, error) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
-		switch ext {
-		case ".go":
-			syms, perr := parseGoSymbols(path)
-			if perr == nil {
-				out = append(out, syms...)
-			}
-		case ".ts", ".tsx", ".js", ".jsx", ".py", ".rs":
-			syms, perr := parseGenericSymbols(path)
-			if perr == nil {
-				out = append(out, syms...)
-			}
+		if !sourceExts[ext] {
+			return nil
+		}
+		return fn(path, ext)
+	})
+}
+
+func scanFileLines(path string, fn func(lineNum int, line string) bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for lineNum := 1; sc.Scan(); lineNum++ {
+		if !fn(lineNum, sc.Text()) {
+			break
+		}
+	}
+	return sc.Err()
+}
+
+func collectSymbols(root string) ([]Symbol, error) {
+	var out []Symbol
+	err := walkSourceFiles(root, func(path, ext string) error {
+		parse := parseGenericSymbols
+		if ext == ".go" {
+			parse = parseGoSymbols
+		}
+		if syms, perr := parse(path); perr == nil {
+			out = append(out, syms...)
 		}
 		return nil
 	})
@@ -149,12 +159,7 @@ func parseGoSymbols(path string) ([]Symbol, error) {
 			if d.Recv != nil {
 				kind = "method"
 			}
-			out = append(out, Symbol{
-				File: path,
-				Line: fset.Position(d.Pos()).Line,
-				Kind: kind,
-				Name: d.Name.Name,
-			})
+			out = append(out, Symbol{File: path, Line: fset.Position(d.Pos()).Line, Kind: kind, Name: d.Name.Name})
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
 				if ts, ok := spec.(*ast.TypeSpec); ok {
@@ -162,12 +167,7 @@ func parseGoSymbols(path string) ([]Symbol, error) {
 					if _, isIface := ts.Type.(*ast.InterfaceType); isIface {
 						kind = "interface"
 					}
-					out = append(out, Symbol{
-						File: path,
-						Line: fset.Position(ts.Pos()).Line,
-						Kind: kind,
-						Name: ts.Name.Name,
-					})
+					out = append(out, Symbol{File: path, Line: fset.Position(ts.Pos()).Line, Kind: kind, Name: ts.Name.Name})
 				}
 			}
 		}
@@ -176,27 +176,14 @@ func parseGoSymbols(path string) ([]Symbol, error) {
 }
 
 func parseGenericSymbols(path string) ([]Symbol, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	var out []Symbol
-	sc := bufio.NewScanner(f)
-	lineNum := 0
-	for sc.Scan() {
-		lineNum++
-		line := sc.Text()
+	err := scanFileLines(path, func(lineNum int, line string) bool {
 		if m := reGenericDef.FindStringSubmatch(line); len(m) == 3 {
-			out = append(out, Symbol{
-				File: path,
-				Line: lineNum,
-				Kind: m[1],
-				Name: m[2],
-			})
+			out = append(out, Symbol{File: path, Line: lineNum, Kind: m[1], Name: m[2]})
 		}
-	}
-	return out, sc.Err()
+		return true
+	})
+	return out, err
 }
 
 func findRefs(root, symbol string) ([]Match, error) {
@@ -205,42 +192,18 @@ func findRefs(root, symbol string) ([]Match, error) {
 		return nil, err
 	}
 	var matches []Match
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(path))
-		switch ext {
-		case ".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".rs":
-		default:
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-		sc := bufio.NewScanner(f)
-		lineNum := 0
-		for sc.Scan() {
-			lineNum++
-			txt := sc.Text()
+	err = walkSourceFiles(root, func(path, _ string) error {
+		_ = scanFileLines(path, func(lineNum int, txt string) bool {
 			if re.MatchString(txt) {
-				matches = append(matches, Match{
-					File: path,
-					Line: lineNum,
-					Text: strings.TrimSpace(txt),
-				})
+				matches = append(matches, Match{File: path, Line: lineNum, Text: strings.TrimSpace(txt)})
 				if len(matches) >= 200 {
-					return filepath.SkipAll
+					return false
 				}
 			}
+			return true
+		})
+		if len(matches) >= 200 {
+			return filepath.SkipAll
 		}
 		return nil
 	})

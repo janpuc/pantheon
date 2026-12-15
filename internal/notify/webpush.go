@@ -22,6 +22,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/httpclient"
 )
 
 // PushSubscription represents one browser/iOS PWA Web Push endpoint and encryption keys.
@@ -47,27 +49,28 @@ type VAPIDKeys struct {
 	Subject    string `json:"subject"`
 }
 
+func defaultVAPIDSubject(subject string) string {
+	if strings.TrimSpace(subject) == "" {
+		return "mailto:pantheon@localhost"
+	}
+	return subject
+}
+
 // GenerateVAPIDKeys creates a fresh P-256 keypair suitable for iOS/Safari/Chrome/Firefox Web Push.
 func GenerateVAPIDKeys(subject string) (VAPIDKeys, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return VAPIDKeys{}, fmt.Errorf("generate P-256 key: %w", err)
 	}
-	pubBytes := make([]byte, 65)
+	pubBytes, privBytes := make([]byte, 65), make([]byte, 32)
 	pubBytes[0] = 0x04
 	priv.PublicKey.X.FillBytes(pubBytes[1:33])
 	priv.PublicKey.Y.FillBytes(pubBytes[33:65])
-
-	privBytes := make([]byte, 32)
 	priv.D.FillBytes(privBytes)
-
-	if strings.TrimSpace(subject) == "" {
-		subject = "mailto:pantheon@localhost"
-	}
 	return VAPIDKeys{
 		PublicKey:  base64.RawURLEncoding.EncodeToString(pubBytes),
 		PrivateKey: base64.RawURLEncoding.EncodeToString(privBytes),
-		Subject:    subject,
+		Subject:    defaultVAPIDSubject(subject),
 	}, nil
 }
 
@@ -80,11 +83,7 @@ type WebPushNotifier struct {
 
 // NewWebPushNotifier constructs a pure-Go Web Push notifier.
 func NewWebPushNotifier(keys VAPIDKeys, store PushSubscriptionStore) *WebPushNotifier {
-	return &WebPushNotifier{
-		Keys:       keys,
-		Store:      store,
-		HTTPClient: &http.Client{Timeout: 10 * time.Second},
-	}
+	return &WebPushNotifier{Keys: keys, Store: store, HTTPClient: httpclient.New(10 * time.Second)}
 }
 
 // Notify encrypts and pushes a concise JSON alert to every registered Web Push subscription.
@@ -96,11 +95,7 @@ func (w *WebPushNotifier) Notify(ctx context.Context, title, message, linkURL st
 	if err != nil || len(subs) == 0 {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]string{
-		"title": title,
-		"body":  message,
-		"url":   linkURL,
-	})
+	payload, _ := json.Marshal(map[string]string{"title": title, "body": message, "url": linkURL})
 	var errs []string
 	for _, sub := range subs {
 		status, sendErr := w.SendOne(ctx, sub, payload)
@@ -140,7 +135,7 @@ func (w *WebPushNotifier) SendOne(ctx context.Context, sub PushSubscription, pla
 
 	client := w.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = httpclient.New(10 * time.Second)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -160,11 +155,7 @@ func BuildVAPIDAuthHeader(endpoint, subject, pubB64, privB64 string, exp time.Ti
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", fmt.Errorf("invalid push endpoint %q", endpoint)
 	}
-	aud := u.Scheme + "://" + u.Host
-	if strings.TrimSpace(subject) == "" {
-		subject = "mailto:pantheon@localhost"
-	}
-
+	subject = defaultVAPIDSubject(subject)
 	privRaw, err := decodeBase64Flexible(privB64)
 	if err != nil || len(privRaw) != 32 {
 		return "", fmt.Errorf("invalid VAPID private key")
@@ -173,24 +164,12 @@ func BuildVAPIDAuthHeader(endpoint, subject, pubB64, privB64 string, exp time.Ti
 	if err != nil || len(pubRaw) != 65 || pubRaw[0] != 0x04 {
 		return "", fmt.Errorf("invalid VAPID public key")
 	}
-
-	d := new(big.Int).SetBytes(privRaw)
 	priv := &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(pubRaw[1:33]),
-			Y:     new(big.Int).SetBytes(pubRaw[33:65]),
-		},
-		D: d,
+		PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(pubRaw[1:33]), Y: new(big.Int).SetBytes(pubRaw[33:65])},
+		D:         new(big.Int).SetBytes(privRaw),
 	}
-
-	headerJSON := `{"typ":"JWT","alg":"ES256"}`
-	claimsJSON, _ := json.Marshal(map[string]any{
-		"aud": aud,
-		"exp": exp.Unix(),
-		"sub": subject,
-	})
-	signingInput := base64.RawURLEncoding.EncodeToString([]byte(headerJSON)) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
+	claimsJSON, _ := json.Marshal(map[string]any{"aud": u.Scheme + "://" + u.Host, "exp": exp.Unix(), "sub": subject})
+	signingInput := base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"JWT","alg":"ES256"}`)) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
 	digest := sha256.Sum256([]byte(signingInput))
 	r, s, err := ecdsa.Sign(rand.Reader, priv, digest[:])
 	if err != nil {
@@ -213,7 +192,6 @@ func EncryptRFC8291(p256dhB64, authB64 string, plaintext []byte) ([]byte, error)
 	if err != nil || len(authSecret) != 16 {
 		return nil, fmt.Errorf("invalid auth secret")
 	}
-
 	curve := ecdh.P256()
 	uaPub, err := curve.NewPublicKey(uaPubBytes)
 	if err != nil {
@@ -228,21 +206,13 @@ func EncryptRFC8291(p256dhB64, authB64 string, plaintext []byte) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("ecdh exchange: %w", err)
 	}
-
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return nil, fmt.Errorf("generate salt: %w", err)
 	}
 
-	// RFC 8291 Section 3.3: IKM = HKDF(salt=auth_secret, ikm=ecdh_secret, info="WebPush: info\x00" || ua_public || as_public, L=32)
-	prkKey := hkdfExtract(authSecret, sharedSecret)
-	keyInfo := make([]byte, 0, len("WebPush: info\x00")+len(uaPubBytes)+len(asPubBytes))
-	keyInfo = append(keyInfo, []byte("WebPush: info\x00")...)
-	keyInfo = append(keyInfo, uaPubBytes...)
-	keyInfo = append(keyInfo, asPubBytes...)
-	ikm := hkdfExpand(prkKey, keyInfo, 32)
-
-	// RFC 8188 Section 2.2/2.3: CEK (16 bytes) and Nonce (12 bytes)
+	keyInfo := append(append([]byte("WebPush: info\x00"), uaPubBytes...), asPubBytes...)
+	ikm := hkdfExpand(hkdfExtract(authSecret, sharedSecret), keyInfo, 32)
 	prk := hkdfExtract(salt, ikm)
 	cek := hkdfExpand(prk, []byte("Content-Encoding: aes128gcm\x00"), 16)
 	nonce := hkdfExpand(prk, []byte("Content-Encoding: nonce\x00"), 12)
@@ -255,23 +225,14 @@ func EncryptRFC8291(p256dhB64, authB64 string, plaintext []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	ciphertext := gcm.Seal(nil, nonce, append(append([]byte(nil), plaintext...), 0x02), nil)
 
-	// Final record delimiter 0x02 per RFC 8188.
-	padded := make([]byte, len(plaintext)+1)
-	copy(padded, plaintext)
-	padded[len(plaintext)] = 0x02
-	ciphertext := gcm.Seal(nil, nonce, padded, nil)
-
-	// RFC 8188 header: salt(16) || rs(4, big-endian 4096) || idlen(1, 65) || keyid(asPubBytes, 65)
-	var out bytes.Buffer
-	out.Write(salt)
-	var rs [4]byte
-	binary.BigEndian.PutUint32(rs[:], 4096)
-	out.Write(rs[:])
-	out.WriteByte(byte(len(asPubBytes)))
-	out.Write(asPubBytes)
-	out.Write(ciphertext)
-	return out.Bytes(), nil
+	out := make([]byte, 0, 21+len(asPubBytes)+len(ciphertext))
+	out = append(out, salt...)
+	out = binary.BigEndian.AppendUint32(out, 4096)
+	out = append(out, byte(len(asPubBytes)))
+	out = append(out, asPubBytes...)
+	return append(out, ciphertext...), nil
 }
 
 // MultiNotifier fans out notifications to all configured non-nil Notifier backends (Pushover + Web Push).
@@ -315,17 +276,15 @@ func hkdfExpand(prk, info []byte, length int) []byte {
 	mac := hmac.New(sha256.New, prk)
 	mac.Write(info)
 	mac.Write([]byte{0x01})
-	sum := mac.Sum(nil)
-	return sum[:length]
+	return mac.Sum(nil)[:length]
 }
 
 func decodeBase64Flexible(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
-	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil {
-		return b, nil
-	}
-	if b, err := base64.URLEncoding.DecodeString(s); err == nil {
-		return b, nil
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, nil
+		}
 	}
 	return base64.StdEncoding.DecodeString(s)
 }

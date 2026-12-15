@@ -1,0 +1,409 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
+import { ArrowUp, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
+import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, formatApiError, isTransientStatus, Project, readSSEStream, sleepAbortable, ToolTrace, uploadArtifact } from "../api";
+import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
+import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
+import { Markdown } from "../Markdown";
+import { Button, ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
+import { ChatMessage, extractArtifactRefs, formatFileSize, formatRouteBadge } from "../utils";
+
+function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; statusMsg: string; phase: string }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!sending) { setElapsedSec(0); return; }
+    const started = Date.now();
+    const id = window.setInterval(() => setElapsedSec((Date.now() - started) / 1000), 100);
+    return () => window.clearInterval(id);
+  }, [sending]);
+  if (!sending) return null;
+  const label = statusMsg || (phase === "Recalling" && elapsedSec >= 0.7 ? "Thinking" : phase) || "Thinking";
+  return (
+    <div className="shrink-0 hidden sm:inline-flex items-center gap-2 px-2 text-[11px] font-mono tabular-nums">
+      <OculusBeamText tone={statusMsg ? "amber" : "oculus"}>{label}</OculusBeamText>
+      <span className="text-[var(--ink-muted)]">{elapsedSec < 10 ? `${elapsedSec.toFixed(1)}s` : `${Math.floor(elapsedSec)}s`}</span>
+    </div>
+  );
+}
+
+const StreamMessageRow = memo(function StreamMessageRow({
+  message: m, prevAsstModel, prevAsstRole, isLast, sending, onUndo,
+}: {
+  message: ChatMessage; prevAsstModel?: string; prevAsstRole?: string; isLast: boolean; sending: boolean; onUndo: (retry: boolean) => void;
+}) {
+  const [metaOpen, setMetaOpen] = useState(false);
+  const [errOpen, setErrOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const hasMeta = Boolean(m.input_tokens || m.output_tokens || m.ttft_ms || (m.cost_usd !== undefined && m.cost_usd > 0));
+  const wRole = m.work_role || "chat";
+  const isFailover = Boolean(m.route_reason && !m.route_reason.startsWith("pinned") && m.route_reason !== "explicit" && m.route_reason !== "project pinned");
+  const showRoute = wRole !== "chat" || isFailover || Boolean(prevAsstModel && m.model && m.model !== prevAsstModel) || Boolean(prevAsstRole && prevAsstRole !== wRole);
+  const refs = m.role === "assistant" ? extractArtifactRefs(m.text) : [];
+  const stats = [m.tokens_per_sec && m.tokens_per_sec > 0 ? `${Math.round(m.tokens_per_sec)} tok/s` : "", m.duration_ms && m.duration_ms > 0 ? `${(m.duration_ms / 1000).toFixed(1)}s` : ""].filter(Boolean).join("  ");
+  const metaBtnCls = `text-left ${hasMeta ? "hover:text-[var(--ink-primary)] cursor-pointer" : ""}`;
+
+  return (
+    <div className="cr-card-enter flex flex-col items-stretch">
+      {m.is_error ? (
+        <div className="px-4 py-3 text-sm leading-relaxed border-l-2 border-l-[var(--crimson)] bg-[#ef4444]/[0.06] border-y border-r border-[#ef4444]/25 text-[var(--ink-primary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-[#b91c1c] dark:text-[#f87171]">{m.text || "Model request failed"}</span>
+            {m.error_retryable !== false && !sending && isLast && <Button variant="secondary" size="sm" onClick={() => onUndo(true)} title="Retry failed turn (Alt+R)">Retry</Button>}
+          </div>
+          {m.error_detail && m.error_detail.trim() !== m.text.trim() && (
+            <div className="mt-2">
+              <button type="button" onClick={() => setErrOpen((v) => !v)} className="text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer">
+                {errOpen ? "▾ Technical details" : "▸ Technical details"}
+              </button>
+              {errOpen && <pre className="mt-1.5 p-2 text-[11px] font-mono text-[var(--ink-secondary)] bg-[var(--stone-1)] border border-[var(--hairline)] overflow-x-auto whitespace-pre-wrap break-all">{m.error_detail}</pre>}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className={`px-4 py-3 text-sm leading-relaxed border-l-2 ${m.role === "user" ? "border-l-[#111319]/30 dark:border-l-[#f4f4f6]/30 bg-[#f0f0ed]/60 dark:bg-[#111319] text-[#111319] dark:text-[#f4f4f6]" : "border-l-[var(--oculus)] bg-white dark:bg-[#111319]/60 border-y border-r border-[var(--hairline)] text-[#111319] dark:text-[#e4e6eb]"}`}>
+          {m.fork && <div className="text-[10px] font-mono text-[var(--amber)] mb-1">? quick question</div>}
+          {m.attachments && m.attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {m.attachments.map((art) => (
+                <div key={art.id} className="border border-[var(--hairline)] bg-[var(--stone-0)] p-2 flex items-center gap-2 text-xs">
+                  {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-10 h-10 object-cover border border-[var(--hairline)]" /> : <FileText className="w-4 h-4 shrink-0 opacity-75" />}
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] truncate max-w-44">{art.filename}</div>
+                    <div className="font-mono text-[10px] text-[var(--ink-secondary)]">{formatFileSize(art.size_bytes)}</div>
+                  </div>
+                  <a href={artifactDownloadUrl(art.download_url || art.id)} download={art.filename} className="cr-press p-2 hover:bg-[var(--stone-2)]" title="Download file"><Download className="w-3.5 h-3.5" /></a>
+                </div>
+              ))}
+            </div>
+          )}
+          {m.role === "assistant" && <ThinkingDisclosure thinking={m.thinking} streaming={Boolean(m.streaming && !m.text && !m.tool_traces?.length)} startedAt={m.started_at} thinkDurationMs={m.think_duration_ms} />}
+          {m.role === "assistant" ? <Markdown content={m.text} streaming={m.streaming} /> : <div className="whitespace-pre-wrap">{m.text}</div>}
+          {refs.length > 0 && (
+            <div className="mt-2.5 pt-2 border-t border-[var(--hairline)] flex flex-wrap gap-2">
+              {refs.map((refId) => (
+                <a key={refId} href={artifactDownloadUrl(refId)} download className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-[2px] border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+                  <Download className="w-3.5 h-3.5" /><span>Download artifact</span>
+                </a>
+              ))}
+            </div>
+          )}
+          {m.role === "assistant" && <LiveActionRail traces={m.tool_traces || []} streaming={m.streaming} startedAt={m.started_at} tokensPerSec={m.tokens_per_sec} durationMs={m.duration_ms} hideThinkingPlaceholder />}
+        </div>
+      )}
+
+      {m.role === "assistant" && !m.streaming && !m.is_error && (
+        <div className="flex flex-wrap items-center gap-2 mt-1 px-1 text-[10px] font-mono text-[var(--ink-secondary)]">
+          {showRoute && (m.work_role || m.model) && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={metaBtnCls} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{formatRouteBadge(wRole, m.model, m.route_reason)}</button>}
+          {m.quota_warning && <span className="text-[var(--amber)]">{m.quota_warning}</span>}
+          {stats && <button type="button" onClick={() => hasMeta && setMetaOpen((v) => !v)} className={metaBtnCls} title={hasMeta ? "Tap to inspect token and latency details" : undefined}>{stats}</button>}
+          {m.text.trim() && (
+            <button type="button" onClick={() => { void navigator.clipboard?.writeText(m.text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }} className="inline-flex items-center gap-1 hover:text-[var(--ink-primary)] cursor-pointer" title="Copy response">
+              {copied ? <Check className="w-3 h-3 text-[#059669] dark:text-[#34d399]" /> : <Copy className="w-3 h-3" />}<span>{copied ? "Copied" : "Copy"}</span>
+            </button>
+          )}
+          {metaOpen && (
+            <span className="inline-flex items-center gap-2 text-[var(--ink-secondary)]">
+              {m.ttft_ms && m.ttft_ms > 0 ? <span>{(m.ttft_ms / 1000).toFixed(2)}s TTFT</span> : null}
+              {(m.input_tokens || m.output_tokens) ? <span>{(m.input_tokens || 0) + (m.output_tokens || 0)} tok{m.cached_tokens ? ` (${m.cached_tokens} cached)` : ""}</span> : null}
+              {m.cost_usd !== undefined && m.cost_usd > 0 && <span>${m.cost_usd.toFixed(4)}</span>}
+            </span>
+          )}
+          {!sending && isLast && (
+            <span className="ml-auto inline-flex items-center gap-3">
+              <button onClick={() => onUndo(false)} title="Undo last turn (Alt+Z)" className="cr-press py-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer">Undo</button>
+              <button onClick={() => onUndo(true)} title="Retry last turn (Alt+R)" className="cr-press py-1 text-[var(--oculus)] hover:underline cursor-pointer">Retry</button>
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const RETRY_BACKOFFS = [1000, 2500, 4000];
+const isTransientErr = (err: unknown, aborted: boolean) => !aborted && (err instanceof TypeError || /failed to fetch|network|connection refused|unexpected eof|load failed|502|503|504/i.test(err instanceof Error ? err.message : String(err)));
+
+function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>): ChatMessage {
+  const thinkDur = m.thinking && !m.think_duration_ms && m.started_at ? Math.max(1, Date.now() - m.started_at) : m.think_duration_ms;
+  switch (ev) {
+    case "start":
+      return { ...m, work_role: String(p.role || m.work_role || ""), model: String(p.model || m.model || ""), route_reason: String(p.route_reason || m.route_reason || ""), quota_warning: String(p.quota_warning || m.quota_warning || "") };
+    case "status":
+      return p.model ? { ...m, model: String(p.model) } : m;
+    case "thought":
+      return p.text ? { ...m, thinking: (m.thinking || "") + String(p.text) } : m;
+    case "delta":
+      return { ...m, text: m.text + String(p.text || ""), think_duration_ms: thinkDur, ttft_ms: (p.ttft_ms as number) || m.ttft_ms, tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec };
+    case "tool_start":
+      return { ...m, think_duration_ms: thinkDur, tool_traces: [...(m.tool_traces || []), { name: String(p.tool_name || ""), arguments: p.args, output: "" }] };
+    case "tool_result": {
+      const tcName = String(p.tool_name || "");
+      const traces = [...(m.tool_traces || [])];
+      for (let i = traces.length - 1; i >= 0; i--) if (traces[i].name === tcName && !traces[i].output) { traces[i] = { ...traces[i], output: String(p.result || "done") }; break; }
+      return { ...m, tool_traces: traces };
+    }
+    case "done": {
+      const thinking = typeof p.thinking === "string" && p.thinking ? p.thinking : m.thinking;
+      return {
+        ...m, text: String(p.text || m.text), thinking, streaming: false,
+        think_duration_ms: m.think_duration_ms || (thinking ? ((p.ttft_ms as number | undefined) || (p.duration_ms as number | undefined)) : undefined),
+        work_role: String(p.role || m.work_role || ""), model: String(p.model || m.model || ""),
+        route_reason: String(p.route_reason || m.route_reason || ""), quota_warning: String(p.quota_warning || m.quota_warning || ""),
+        input_tokens: p.input_tokens as number | undefined, cached_tokens: p.cached_tokens as number | undefined,
+        output_tokens: p.output_tokens as number | undefined, cost_usd: p.cost_usd as number | undefined,
+        ttft_ms: p.ttft_ms as number | undefined, duration_ms: p.duration_ms as number | undefined,
+        tokens_per_sec: p.tokens_per_sec as number | undefined, tool_traces: p.tool_traces as ToolTrace[] | undefined,
+      };
+    }
+    case "error":
+      return { ...m, text: String(p.error || "Model request failed"), is_error: true, error_code: typeof p.code === "string" ? p.code : "", error_detail: typeof p.detail === "string" ? p.detail : "", error_retryable: typeof p.retryable === "boolean" ? p.retryable : true, streaming: false };
+    default:
+      return m;
+  }
+}
+
+interface StreamViewProps {
+  messages: ChatMessage[];
+  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  mountedProject: string;
+  projects: Project[];
+  foregroundModel?: string;
+  autocompleteEnabled: boolean;
+  peekOpen: boolean;
+  composerInputRef: RefObject<HTMLInputElement | null>;
+  undoRetryRef: MutableRefObject<(retryAfter?: boolean) => Promise<void>>;
+  onOpenPeek: (question?: string) => void;
+  onRefresh: () => Promise<void>;
+  showToast: (msg: string) => void;
+}
+
+export default function StreamView({
+  messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, showToast,
+}: StreamViewProps) {
+  const [composer, setComposer] = useState("");
+  const [forkMode, setForkMode] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [streamStatusMsg, setStreamStatusMsg] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<ArtifactMeta[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadingNames, setUploadingNames] = useState<string[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const composerHistory = useMemo(() => messages.filter((m) => m.role === "user" && m.text.trim()).map((m) => m.text), [messages]);
+  const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
+
+  const { ghostSuffix, dismissGhost, handleChange, handleKeyDown, acceptFull, syncPrev } = useGhostAutocomplete({
+    enabled: autocompleteEnabled, sending, mountedProject, forkMode, setForkMode, composer, setComposer, composerInputRef, composerHistory, projectIds,
+  });
+
+  useEffect(() => { if (!autocompleteEnabled) dismissGhost(); }, [autocompleteEnabled, dismissGhost]);
+  useEffect(() => { streamEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages.length]);
+
+  const handleUploadFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length) return;
+    setUploadingFiles(true);
+    setUploadingNames(list.map((f) => f.name));
+    try {
+      const uploaded: ArtifactMeta[] = [];
+      for (const file of list) {
+        uploaded.push(await uploadArtifact(file, mountedProject || undefined));
+        setUploadingNames((prev) => { const idx = prev.indexOf(file.name); return idx < 0 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)]; });
+      }
+      setPendingAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) { showToast(`Upload failed: ${formatApiError(err).message}`); }
+    finally { setUploadingFiles(false); setUploadingNames([]); }
+  };
+
+  const sendPrompt = useCallback(async (promptOverride?: string, reuseExistingUser = false) => {
+    const text = (promptOverride !== undefined ? promptOverride : composer).trim();
+    const attachmentsToSend = promptOverride !== undefined ? [] : [...pendingAttachments];
+    if ((!text && !attachmentsToSend.length) || sending) return;
+    if (promptOverride === undefined) { syncPrev(""); setComposer(""); setPendingAttachments([]); }
+    dismissGhost();
+    const effectiveText = text || "Please inspect the attached file(s).";
+    if (!attachmentsToSend.length && (forkMode || effectiveText.startsWith("? ") || effectiveText === "?")) {
+      setForkMode(false);
+      onOpenPeek(effectiveText.replace(/^\?\s*/, "").trim());
+      return;
+    }
+
+    const replyId = `rep-${Date.now()}`;
+    setMessages((prev) => {
+      const base = reuseExistingUser ? prev.filter((m, i) => !(i === prev.length - 1 && m.is_error)) : [...prev, { id: `tmp-${Date.now()}`, role: "user" as const, text: effectiveText, project_id: mountedProject, attachments: attachmentsToSend.length ? attachmentsToSend : undefined }];
+      return [...base, { id: replyId, role: "assistant" as const, text: "", model: foregroundModel, project_id: mountedProject, streaming: true, started_at: Date.now() }];
+    });
+
+    setSending(true);
+    setStreamStatusMsg("");
+    const ac = new AbortController();
+    streamAbortRef.current = ac;
+    const patchReply = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === replyId ? fn(m) : m)));
+    const setReplyErr = (msg: string, code: string, detail: string, retryable: boolean) =>
+      patchReply((m) => ({ ...m, text: msg, is_error: true, error_code: code, error_detail: detail, error_retryable: retryable, streaming: false }));
+
+    const maxAttempts = 1 + RETRY_BACKOFFS.length;
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let received = false;
+        let sawTerminal = false;
+        try {
+          const resp = await fetch("/api/v1/stream/chat", {
+            method: "POST",
+            signal: ac.signal,
+            headers: authHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
+            credentials: "same-origin",
+            body: JSON.stringify({ project_id: mountedProject, message: effectiveText, fork: false, stream: true, attachments: attachmentsToSend.map((a) => a.id) }),
+          });
+          if (!resp.ok || !resp.body) {
+            const rawText = await resp.text().catch(() => "");
+            let parsed: { error?: string; code?: string; detail?: string; retryable?: boolean } = {};
+            try { parsed = JSON.parse(rawText); } catch { /* plain text */ }
+            if (!ac.signal.aborted && isTransientStatus(resp.status) && attempt < maxAttempts - 1) {
+              setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`);
+              await sleepAbortable(RETRY_BACKOFFS[attempt], ac.signal);
+              continue;
+            }
+            setReplyErr(parsed.error || (isTransientStatus(resp.status) ? "Pantheon server temporarily unreachable" : `Request failed (HTTP ${resp.status})`), parsed.code || (isTransientStatus(resp.status) ? "upstream_unavailable" : "provider_error"), parsed.detail || rawText || `HTTP ${resp.status}`, parsed.retryable ?? isTransientStatus(resp.status));
+            sawTerminal = true;
+            break;
+          }
+
+          await readSSEStream(resp.body, (ev, p) => {
+            if (ev === "status" && p.message) setStreamStatusMsg(String(p.message));
+            if (["thought", "delta", "tool_start", "tool_result", "done"].includes(ev)) { received = true; if (ev !== "tool_result") setStreamStatusMsg(""); }
+            if (ev === "done" || ev === "error") { sawTerminal = true; setStreamStatusMsg(""); }
+            patchReply((m) => applyStreamEvent(m, ev, p));
+          });
+
+          if (sawTerminal || received) break;
+          if (!ac.signal.aborted && attempt < maxAttempts - 1) { setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`); await sleepAbortable(RETRY_BACKOFFS[attempt], ac.signal); continue; }
+          setReplyErr("Pantheon server temporarily unreachable", "upstream_unavailable", "Stream closed before receiving a response", true);
+          break;
+        } catch (err) {
+          if (ac.signal.aborted) { patchReply((m) => ({ ...m, streaming: false })); break; }
+          if (!received && isTransientErr(err, false) && attempt < maxAttempts - 1) { setStreamStatusMsg(`Reconnecting to Pantheon (${attempt + 2}/${maxAttempts})`); await sleepAbortable(RETRY_BACKOFFS[attempt], ac.signal); continue; }
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const transient = isTransientErr(err, false);
+          setReplyErr(transient ? "Pantheon server temporarily unreachable" : rawMsg || "Model request failed", transient ? "upstream_unavailable" : "provider_error", rawMsg, transient);
+          break;
+        }
+      }
+    } catch { patchReply((m) => ({ ...m, streaming: false })); }
+    finally { streamAbortRef.current = null; setStreamStatusMsg(""); setSending(false); }
+  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel]);
+
+  const handleUndo = useCallback(async (retryAfter = false) => {
+    if (sending) return;
+    const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text || "";
+    if (!lastUser && !messages.length) return;
+    const trailingErr = Boolean(messages.length && messages[messages.length - 1].is_error);
+    try { await apiFetch("/api/v1/stream/undo", { method: "POST", json: { session_id: "default", project_id: mountedProject } }); }
+    catch (err) { if (!(retryAfter && trailingErr)) { console.error("undo last turn error:", err); return; } }
+    if (retryAfter && trailingErr && lastUser) { dismissGhost(); showToast("Retrying last turn"); await sendPrompt(lastUser, true); return; }
+    await onRefresh();
+    dismissGhost();
+    if (retryAfter && lastUser) { showToast("Retrying last turn"); await sendPrompt(lastUser); }
+    else if (lastUser) {
+      syncPrev(lastUser);
+      setComposer(lastUser);
+      showToast("Undid last turn");
+      window.setTimeout(() => { const el = composerInputRef.current; if (el) { el.focus(); el.setSelectionRange(lastUser.length, lastUser.length); } }, 30);
+    } else showToast("Undid last turn");
+  }, [sending, messages, mountedProject, dismissGhost, showToast, sendPrompt, onRefresh, syncPrev, composerInputRef]);
+
+  undoRetryRef.current = handleUndo;
+
+  const activePhase = useMemo(() => {
+    if (!sending) return "";
+    const last = [...messages].reverse().find((m) => m.role === "assistant");
+    if (!last) return "Thinking";
+    return last.text.trim() ? "Writing" : last.tool_traces?.length ? "Running tools" : last.thinking?.trim() ? "Thinking" : "Recalling";
+  }, [sending, messages]);
+
+  const prevAsstMeta = useMemo(() => {
+    let model: string | undefined;
+    let role: string | undefined;
+    return messages.map((m) => { const prev = { model, role }; if (m.role === "assistant") { model = m.model; role = m.work_role || "chat"; } return prev; });
+  }, [messages]);
+
+  return (
+    <div
+      className="relative max-w-3xl mx-auto h-full flex flex-col px-4 sm:px-6 pt-4"
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
+      onDrop={(e) => { e.preventDefault(); setDragOver(false); if (e.dataTransfer?.files?.length) void handleUploadFiles(e.dataTransfer.files); }}
+    >
+      {dragOver && (
+        <div className="fixed inset-0 z-50 bg-cyan-500/12 border-2 border-dashed border-[var(--oculus)] flex items-center justify-center pointer-events-none">
+          <div className="basalt-rim rounded-none bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1">
+            <Paperclip className="w-6 h-6 mx-auto text-[var(--oculus)]" />
+            <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
+            <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 space-y-4 pb-6">
+        {messages.length === 0 && (
+          <div className="py-16 text-center space-y-2">
+            <Terminal className="w-7 h-7 mx-auto text-zinc-400" />
+            <p className="text-sm font-medium">{mountedProject ? `Mounted /in ${mountedProject}` : "Pantheon Stream"}</p>
+            <p className="text-xs text-[var(--ink-secondary)] max-w-md mx-auto">Ask a question, drop a file, or press ? for a quick question.</p>
+          </div>
+        )}
+        {messages.map((m, idx) => (
+          <StreamMessageRow key={m.id} message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === messages.length - 1} sending={sending} onUndo={handleUndo} />
+        ))}
+        <div ref={streamEndRef} />
+      </div>
+
+      <div className="sticky bottom-2 md:bottom-4 space-y-2">
+        {(pendingAttachments.length > 0 || uploadingFiles) && (
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            {uploadingFiles && (uploadingNames.length ? uploadingNames : ["file"]).map((fname, idx) => (
+              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]">
+                <span>{`[#${pendingAttachments.length + idx + 1}`}</span><ChevronPulse tone="oculus" /><span className="truncate max-w-44">{`${fname}]`}</span>
+              </span>
+            ))}
+            {pendingAttachments.map((art) => (
+              <div key={art.id} className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)]">
+                {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-5 h-5 object-cover rounded-none" /> : <FileText className="w-3.5 h-3.5 text-[var(--oculus)]" />}
+                <span className="truncate max-w-40">{art.filename}</span>
+                <span className="text-[10px] text-zinc-400">{formatFileSize(art.size_bytes)}</span>
+                <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="text-zinc-400 hover:text-red-500 cursor-pointer" title="Remove attachment"><X className="w-3 h-3" /></button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`relative overflow-hidden bg-[var(--stone-1)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
+          {(sending || uploadingFiles) && <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} className="absolute inset-x-0 top-0 z-20" />}
+          <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) { void handleUploadFiles(e.target.files); e.target.value = ""; } }} />
+          <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files (or drag and drop / Cmd+V paste)" className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer"><Paperclip className="w-4 h-4" /></button>
+          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Toggle Question Mode (? on empty input or Alt+F)" className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${forkMode || peekOpen ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
+          <div className="relative flex-1 min-w-0 flex items-center">
+            {ghostSuffix && (
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center px-1.5 py-2 text-[16px] sm:text-sm whitespace-pre overflow-hidden select-none">
+                <span className="invisible">{composer}</span><span className="text-[var(--ink-secondary)] opacity-55 truncate">{ghostSuffix}</span>
+              </div>
+            )}
+            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
+          </div>
+          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
+          <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
+          {sending ? (
+            <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>
+          ) : (
+            <Button type="submit" variant="primary" disabled={!composer.trim() && !pendingAttachments.length} className="min-w-[40px] min-h-[40px] px-0"><ArrowUp className="w-4 h-4" /></Button>
+          )}
+        </form>
+        {ghostSuffix && !sending && <div className="hidden sm:flex items-center justify-end px-2 text-[11px] font-mono text-[var(--ink-secondary)] whitespace-pre">Tab word   → accept   Esc dismiss</div>}
+      </div>
+    </div>
+  );
+}

@@ -141,7 +141,7 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 	topY := m.bodyTopY()
 	footerH := lipglossHeight(m.renderPiFooter(118))
 	bodyH := 34 - topY - footerH
-	vpHeight := maxInt(3, bodyH-lipglossHeight(dockStr))
+	vpHeight := max(3, bodyH-lipglossHeight(dockStr))
 	clickY := topY + vpHeight + hit.workerLine
 	updated, openCmd := m.handleStreamClick(10, clickY, topY)
 	m = updated.(Model)

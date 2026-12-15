@@ -156,3 +156,35 @@ func TestRemoteSubAdapterNoHard300sTimeoutAndIdlePingKeepalive(t *testing.T) {
 		t.Fatalf("expected idle timeout error on stalled stream, got %v", err)
 	}
 }
+
+func TestAPIAdapterNoHard240sTimeoutAndIdleStreamDeadline(t *testing.T) {
+	def := NewAPIAdapter("http://127.0.0.1:9090", "", nil)
+	if def.HTTPClient.Timeout != 0 {
+		t.Fatalf("expected APIAdapter HTTPClient.Timeout == 0, got %s", def.HTTPClient.Timeout)
+	}
+
+	hangDone := make(chan struct{})
+	hangSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-hangDone:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(hangDone)
+		hangSrv.Close()
+	}()
+
+	api := NewAPIAdapter(hangSrv.URL, "", nil)
+	api.IdleReadTimeout = 80 * time.Millisecond
+	api.RetryBackoffs = []time.Duration{}
+	_, err := api.RunTurn(context.Background(), TurnRequest{Model: "demo", UserPrompt: "hung"}, func(StreamEvent) {})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "idle timeout") {
+		t.Fatalf("expected SSE idle timeout error on stalled stream, got %v", err)
+	}
+}

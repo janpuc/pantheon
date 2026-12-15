@@ -75,20 +75,26 @@ type readArtifactArgs struct {
 	ArtifactID string `json:"artifact_id" jsonschema:"Artifact ID or artifact://<id> reference to inspect"`
 }
 
+var mcpImageMIMEs = map[string]string{
+	"image/png":  "image/png",
+	"image/jpeg": "image/jpeg",
+	"image/jpg":  "image/jpeg",
+	"image/webp": "image/webp",
+	"image/gif":  "image/gif",
+}
+
 func normalizeMCPImageMIME(raw string) string {
-	base := strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
-	switch base {
-	case "image/png":
-		return "image/png"
-	case "image/jpeg", "image/jpg":
-		return "image/jpeg"
-	case "image/webp":
-		return "image/webp"
-	case "image/gif":
-		return "image/gif"
-	default:
-		return ""
+	base, _, _ := strings.Cut(raw, ";")
+	return mcpImageMIMEs[strings.ToLower(strings.TrimSpace(base))]
+}
+
+func containsAny(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
 	}
+	return false
 }
 
 func sanitizeMCPError(err error) string {
@@ -97,41 +103,36 @@ func sanitizeMCPError(err error) string {
 	}
 	raw := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(raw)
-	if strings.Contains(lower, "sql: no rows") {
+	switch {
+	case strings.Contains(lower, "sql: no rows"):
 		return "Resource not found"
-	}
-	if strings.Contains(lower, "pq:") || strings.Contains(lower, "pgx:") || strings.Contains(lower, "sqlstate") || strings.Contains(lower, "database is locked") {
+	case containsAny(lower, "pq:", "pgx:", "sqlstate", "database is locked"):
 		return "Database temporarily unavailable"
-	}
-	if strings.Contains(lower, "subscription runner") && (strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host")) {
+	case strings.Contains(lower, "subscription runner") && containsAny(lower, "dial tcp", "connection refused", "no such host"):
 		return "Subscription runner temporarily unreachable"
-	}
-	if strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "no such host") {
+	case containsAny(lower, "dial tcp", "connection refused", "connection reset", "no such host"):
 		return "Upstream service temporarily unreachable"
-	}
-	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "i/o timeout") {
+	case containsAny(lower, "context deadline exceeded", "i/o timeout"):
 		return "Request timed out"
+	default:
+		return raw
 	}
-	return raw
 }
 
-func jsonToolResult(v any, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{
-			IsError: true,
-			Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
-		}, nil, nil
+func registerWorkspaceTool[Args any](srv *mcp.Server, backend WorkspaceBackend, name, desc string, fn func(context.Context, WorkspaceBackend, Args) (any, error)) {
+	registerTool(srv, name, desc, func(ctx context.Context, args Args) (any, error) {
+		if backend == nil {
+			return nil, fmt.Errorf("pantheon workspace backend not configured")
+		}
+		return fn(ctx, backend, args)
+	})
+}
+
+func requireField(val, name string) (string, error) {
+	if s := strings.TrimSpace(val); s != "" {
+		return s, nil
 	}
-	b, merr := json.Marshal(v)
-	if merr != nil {
-		return &mcp.CallToolResult{
-			IsError: true,
-			Content: []mcp.Content{&mcp.TextContent{Text: merr.Error()}},
-		}, nil, nil
-	}
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
-	}, v, nil
+	return "", fmt.Errorf("%s is required", name)
 }
 
 // NewWorkspace builds the external Pantheon Workspace MCP server (/mcp/workspace) exposing typed
@@ -142,208 +143,149 @@ func NewWorkspace(cm *codemode.Engine, backend WorkspaceBackend, version ...stri
 		Version: resolveServerVersion(version...),
 	}, nil)
 
-	requireBackend := func() error {
-		if backend == nil {
-			return fmt.Errorf("pantheon workspace backend not configured")
-		}
-		return nil
-	}
+	registerWorkspaceTool(srv, backend, "pantheon_status",
+		"Return live Pantheon control-plane status: version, namespace, database driver, Restate status, project count, open inbox count, active runs, and quota pools.",
+		func(ctx context.Context, b WorkspaceBackend, _ statusArgs) (any, error) {
+			return b.Status(ctx)
+		})
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_status",
-		Description: "Return live Pantheon control-plane status: version, namespace, database driver, Restate status, project count, open inbox count, active runs, and quota pools.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ statusArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		res, err := backend.Status(ctx)
-		return jsonToolResult(res, err)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_projects",
-		Description: "List all Pantheon projects, or inspect a single project by project_id with its attached repos, resume packet, active claims, tasks, and recent runs.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args projectsArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		if pid := strings.TrimSpace(args.ProjectID); pid != "" {
-			res, err := backend.GetProject(ctx, pid)
-			return jsonToolResult(res, err)
-		}
-		projects, err := backend.ListProjects(ctx)
-		if err != nil {
-			return jsonToolResult(nil, err)
-		}
-		return jsonToolResult(map[string]any{"projects": projects}, nil)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_recall",
-		Description: "Search Pantheon Brain memory using hybrid lexical and vector recall with optional scope filtering.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args recallArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		q := strings.TrimSpace(args.Query)
-		if q == "" {
-			return jsonToolResult(nil, fmt.Errorf("query is required"))
-		}
-		limit := args.Limit
-		if limit <= 0 {
-			limit = 10
-		}
-		if limit > 50 {
-			limit = 50
-		}
-		claims, err := backend.Recall(ctx, strings.TrimSpace(args.Scope), q, limit)
-		if err != nil {
-			return jsonToolResult(nil, err)
-		}
-		return jsonToolResult(map[string]any{"claims": claims}, nil)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_retain",
-		Description: "Persist a durable memory claim into Pantheon Brain with scope, layer, and statement.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args retainArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		stmt := strings.TrimSpace(args.Statement)
-		if stmt == "" {
-			return jsonToolResult(nil, fmt.Errorf("statement is required"))
-		}
-		c, err := backend.Retain(ctx, strings.TrimSpace(args.Scope), strings.TrimSpace(args.Layer), stmt, args.Confidence)
-		return jsonToolResult(c, err)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_spark",
-		Description: "Capture a Spark into Inbox or set build=true to immediately kick off a durable Restate worker run.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args sparkArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		idea := strings.TrimSpace(args.Idea)
-		if idea == "" {
-			return jsonToolResult(nil, fmt.Errorf("idea is required"))
-		}
-		res, err := backend.Spark(ctx, strings.TrimSpace(args.ProjectID), strings.TrimSpace(args.Title), idea, args.Build, strings.TrimSpace(args.RepoURL))
-		return jsonToolResult(res, err)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_inbox",
-		Description: "List pending Human Gate cards in Inbox, or pass task_id to inspect a single card with run steps and artifact diff summary.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args inboxArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		if tid := strings.TrimSpace(args.TaskID); tid != "" {
-			res, err := backend.InspectInboxCard(ctx, tid)
-			return jsonToolResult(res, err)
-		}
-		cards, err := backend.ListInbox(ctx)
-		if err != nil {
-			return jsonToolResult(nil, err)
-		}
-		return jsonToolResult(map[string]any{"cards": cards}, nil)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_steer",
-		Description: "Send a live steering instruction to an active background worker run.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args steerArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		if strings.TrimSpace(args.RunID) == "" || strings.TrimSpace(args.Message) == "" {
-			return jsonToolResult(nil, fmt.Errorf("run_id and message are required"))
-		}
-		res, err := backend.SteerRun(ctx, strings.TrimSpace(args.RunID), strings.TrimSpace(args.Message))
-		return jsonToolResult(res, err)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_ask",
-		Description: "Run a quick ephemeral side-question against Pantheon's Mouth without writing to main Stream history.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args askArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		q := strings.TrimSpace(args.Question)
-		if q == "" {
-			return jsonToolResult(nil, fmt.Errorf("question is required"))
-		}
-		res, err := backend.Ask(ctx, strings.TrimSpace(args.ProjectID), q, strings.TrimSpace(args.Model))
-		return jsonToolResult(res, err)
-	})
-
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "pantheon_read_artifact",
-		Description: "Inspect an uploaded or generated Pantheon artifact by ID. Returns native MCP image content for PNG/JPEG/WebP/GIF images alongside metadata, or UTF-8 text content for text files.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args readArtifactArgs) (*mcp.CallToolResult, any, error) {
-		if err := requireBackend(); err != nil {
-			return jsonToolResult(nil, err)
-		}
-		id := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args.ArtifactID), "artifact://"))
-		if id == "" {
-			return jsonToolResult(nil, fmt.Errorf("artifact_id is required"))
-		}
-		art, data, err := backend.ReadArtifact(ctx, id)
-		if err != nil {
-			return jsonToolResult(nil, err)
-		}
-		meta := map[string]any{
-			"id":           art.ID,
-			"filename":     art.Filename,
-			"content_type": art.ContentType,
-			"size_bytes":   art.SizeBytes,
-			"sha256":       art.SHA256,
-			"download_url": art.DownloadURL,
-		}
-		imgMIME := normalizeMCPImageMIME(art.ContentType)
-		if imgMIME == "" && len(data) > 0 {
-			imgMIME = normalizeMCPImageMIME(http.DetectContentType(data))
-		}
-		if imgMIME != "" && len(data) > 0 && len(data) <= 10<<20 {
-			meta["image_attached"] = true
-			metaJSON, _ := json.Marshal(meta)
-			return &mcp.CallToolResult{
-				Content: []mcp.Content{
-					&mcp.TextContent{Text: string(metaJSON)},
-					&mcp.ImageContent{
-						Data:     data,
-						MIMEType: imgMIME,
-					},
-				},
-			}, nil, nil
-		}
-		const maxTextBytes = 64 << 10
-		if len(data) > 0 && utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
-			txt := string(data)
-			if len(txt) > maxTextBytes {
-				txt = txt[:maxTextBytes]
-				meta["truncated"] = true
+	registerWorkspaceTool(srv, backend, "pantheon_projects",
+		"List all Pantheon projects, or inspect a single project by project_id with its attached repos, resume packet, active claims, tasks, and recent runs.",
+		func(ctx context.Context, b WorkspaceBackend, args projectsArgs) (any, error) {
+			if pid := strings.TrimSpace(args.ProjectID); pid != "" {
+				return b.GetProject(ctx, pid)
 			}
-			meta["text"] = txt
-		}
-		return jsonToolResult(meta, nil)
-	})
+			projects, err := b.ListProjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"projects": projects}, nil
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_recall",
+		"Search Pantheon Brain memory using hybrid lexical and vector recall with optional scope filtering.",
+		func(ctx context.Context, b WorkspaceBackend, args recallArgs) (any, error) {
+			q, err := requireField(args.Query, "query")
+			if err != nil {
+				return nil, err
+			}
+			limit := args.Limit
+			if limit <= 0 {
+				limit = 10
+			} else if limit > 50 {
+				limit = 50
+			}
+			claims, err := b.Recall(ctx, strings.TrimSpace(args.Scope), q, limit)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"claims": claims}, nil
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_retain",
+		"Persist a durable memory claim into Pantheon Brain with scope, layer, and statement.",
+		func(ctx context.Context, b WorkspaceBackend, args retainArgs) (any, error) {
+			stmt, err := requireField(args.Statement, "statement")
+			if err != nil {
+				return nil, err
+			}
+			return b.Retain(ctx, strings.TrimSpace(args.Scope), strings.TrimSpace(args.Layer), stmt, args.Confidence)
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_spark",
+		"Capture a Spark into Inbox or set build=true to immediately kick off a durable Restate worker run.",
+		func(ctx context.Context, b WorkspaceBackend, args sparkArgs) (any, error) {
+			idea, err := requireField(args.Idea, "idea")
+			if err != nil {
+				return nil, err
+			}
+			return b.Spark(ctx, strings.TrimSpace(args.ProjectID), strings.TrimSpace(args.Title), idea, args.Build, strings.TrimSpace(args.RepoURL))
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_inbox",
+		"List pending Human Gate cards in Inbox, or pass task_id to inspect a single card with run steps and artifact diff summary.",
+		func(ctx context.Context, b WorkspaceBackend, args inboxArgs) (any, error) {
+			if tid := strings.TrimSpace(args.TaskID); tid != "" {
+				return b.InspectInboxCard(ctx, tid)
+			}
+			cards, err := b.ListInbox(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"cards": cards}, nil
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_steer",
+		"Send a live steering instruction to an active background worker run.",
+		func(ctx context.Context, b WorkspaceBackend, args steerArgs) (any, error) {
+			runID, msg := strings.TrimSpace(args.RunID), strings.TrimSpace(args.Message)
+			if runID == "" || msg == "" {
+				return nil, fmt.Errorf("run_id and message are required")
+			}
+			return b.SteerRun(ctx, runID, msg)
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_ask",
+		"Run a quick ephemeral side-question against Pantheon's Mouth without writing to main Stream history.",
+		func(ctx context.Context, b WorkspaceBackend, args askArgs) (any, error) {
+			q, err := requireField(args.Question, "question")
+			if err != nil {
+				return nil, err
+			}
+			return b.Ask(ctx, strings.TrimSpace(args.ProjectID), q, strings.TrimSpace(args.Model))
+		})
+
+	registerWorkspaceTool(srv, backend, "pantheon_read_artifact",
+		"Inspect an uploaded or generated Pantheon artifact by ID. Returns native MCP image content for PNG/JPEG/WebP/GIF images alongside metadata, or UTF-8 text content for text files.",
+		func(ctx context.Context, b WorkspaceBackend, args readArtifactArgs) (any, error) {
+			id, err := requireField(strings.TrimPrefix(strings.TrimSpace(args.ArtifactID), "artifact://"), "artifact_id")
+			if err != nil {
+				return nil, err
+			}
+			art, data, err := b.ReadArtifact(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			meta := map[string]any{
+				"id":           art.ID,
+				"filename":     art.Filename,
+				"content_type": art.ContentType,
+				"size_bytes":   art.SizeBytes,
+				"sha256":       art.SHA256,
+				"download_url": art.DownloadURL,
+			}
+			imgMIME := normalizeMCPImageMIME(art.ContentType)
+			if imgMIME == "" && len(data) > 0 {
+				imgMIME = normalizeMCPImageMIME(http.DetectContentType(data))
+			}
+			if imgMIME != "" && len(data) > 0 && len(data) <= 10<<20 {
+				meta["image_attached"] = true
+				metaJSON, _ := json.Marshal(meta)
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{
+						&mcp.TextContent{Text: string(metaJSON)},
+						&mcp.ImageContent{Data: data, MIMEType: imgMIME},
+					},
+				}, nil
+			}
+			const maxTextBytes = 64 << 10
+			if len(data) > 0 && utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+				txt := string(data)
+				if len(txt) > maxTextBytes {
+					txt = txt[:maxTextBytes]
+					meta["truncated"] = true
+				}
+				meta["text"] = txt
+			}
+			return meta, nil
+		})
 
 	// Also include Code Mode discovery & execution tools for power workflows.
 	registerCodeModeTools(srv, cm)
-
 	return srv
 }
 
 // WorkspaceHTTPHandler exposes /mcp/workspace over Stateless MCP StreamableHTTP.
 func WorkspaceHTTPHandler(cm *codemode.Engine, backend WorkspaceBackend, version ...string) http.Handler {
-	srv := NewWorkspace(cm, backend, version...)
-	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
-		return srv
-	}, &mcp.StreamableHTTPOptions{
-		Stateless: true,
-	})
+	return statelessHTTPHandler(NewWorkspace(cm, backend, version...))
 }

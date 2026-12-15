@@ -10,35 +10,51 @@ import (
 
 var agyScopeRe = regexp.MustCompile(`(?i)\b(gemini|claude|gpt)\b`)
 
+func decodeQuotaJSON[T any](raw []byte, label string) (T, error) {
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, fmt.Errorf("%s quota json: %w", label, err)
+	}
+	return v, nil
+}
+
+func newOKQuota(pool, plan string, now time.Time) *PlanQuota {
+	return &PlanQuota{Pool: pool, Label: PoolLabel(pool), Plan: strings.ToLower(strings.TrimSpace(plan)), Status: StatusOK, CheckedAt: now.UTC()}
+}
+
+func makeUsedWindow(label string, usedPct float64, reset any, lengthSec int64, scope string) QuotaWindow {
+	used := clampPct(usedPct)
+	return QuotaWindow{Label: label, RemainingPct: clampPct(100 - used), UsedPct: used, ResetAt: parseFlexibleTimestamp(reset), LengthSec: lengthSec, ModelScope: scope}
+}
+
+func finalizeQuota(q *PlanQuota, now time.Time, emptyMsg string) (*PlanQuota, error) {
+	if len(q.Windows) == 0 {
+		return nil, fmt.Errorf("%s", emptyMsg)
+	}
+	ComputeEffective(q, now)
+	return q, nil
+}
+
 // ParseAgyQuota parses JSON from `agy -p /quota --output-format json`.
 func ParseAgyQuota(raw []byte, now time.Time) (*PlanQuota, error) {
-	var env struct {
-		Status  string `json:"status"`
+	type agyGroup struct {
+		Name    string `json:"name"`
+		Buckets []struct {
+			Window            string   `json:"window"`
+			RemainingFraction *float64 `json:"remaining_fraction"`
+			ResetTime         any      `json:"reset_time"`
+		} `json:"buckets"`
+	}
+	env, err := decodeQuotaJSON[struct {
 		Command struct {
 			Data struct {
-				Status string `json:"status"`
-				Groups []struct {
-					Name    string `json:"name"`
-					Buckets []struct {
-						Window            string   `json:"window"`
-						RemainingFraction *float64 `json:"remaining_fraction"`
-						ResetTime         any      `json:"reset_time"`
-					} `json:"buckets"`
-				} `json:"groups"`
+				Groups []agyGroup `json:"groups"`
 			} `json:"data"`
 		} `json:"command"`
-		// Direct fallback in case agy flattens groups to top-level in future versions.
-		Groups []struct {
-			Name    string `json:"name"`
-			Buckets []struct {
-				Window            string   `json:"window"`
-				RemainingFraction *float64 `json:"remaining_fraction"`
-				ResetTime         any      `json:"reset_time"`
-			} `json:"buckets"`
-		} `json:"groups"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("agy quota json: %w", err)
+		Groups []agyGroup `json:"groups"`
+	}](raw, "agy")
+	if err != nil {
+		return nil, err
 	}
 	groups := env.Command.Data.Groups
 	if len(groups) == 0 {
@@ -47,22 +63,13 @@ func ParseAgyQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 	if len(groups) == 0 {
 		return nil, fmt.Errorf("agy quota missing command.data.groups")
 	}
-
-	q := &PlanQuota{
-		Pool:      "google",
-		Label:     PoolLabel("google"),
-		Plan:      "ultra",
-		Status:    StatusOK,
-		CheckedAt: now.UTC(),
-	}
+	q := newOKQuota("google", "ultra", now)
 	for _, g := range groups {
-		matches := agyScopeRe.FindAllString(g.Name, -1)
-		scopeSet := make(map[string]struct{})
+		seen := make(map[string]bool)
 		var scopes []string
-		for _, m := range matches {
-			low := strings.ToLower(m)
-			if _, ok := scopeSet[low]; !ok {
-				scopeSet[low] = struct{}{}
+		for _, m := range agyScopeRe.FindAllString(g.Name, -1) {
+			if low := strings.ToLower(m); !seen[low] {
+				seen[low] = true
 				scopes = append(scopes, low)
 			}
 		}
@@ -71,23 +78,11 @@ func ParseAgyQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 			if b.RemainingFraction == nil {
 				continue
 			}
-			remPct := clampPct(*b.RemainingFraction * 100.0)
 			label, lengthSec := normalizeWindowLabel(b.Window)
-			q.Windows = append(q.Windows, QuotaWindow{
-				Label:        label,
-				RemainingPct: remPct,
-				UsedPct:      clampPct(100 - remPct),
-				ResetAt:      parseFlexibleTimestamp(b.ResetTime),
-				LengthSec:    lengthSec,
-				ModelScope:   modelScope,
-			})
+			q.Windows = append(q.Windows, makeUsedWindow(label, 100-*b.RemainingFraction*100.0, b.ResetTime, lengthSec, modelScope))
 		}
 	}
-	if len(q.Windows) == 0 {
-		return nil, fmt.Errorf("agy quota contained no valid buckets")
-	}
-	ComputeEffective(q, now)
-	return q, nil
+	return finalizeQuota(q, now, "agy quota contained no valid buckets")
 }
 
 // ParseCodexQuota parses the JSON-RPC result from `codex app-server` `account/rateLimits/read`.
@@ -103,26 +98,24 @@ func ParseCodexQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 		PlanType             string       `json:"planType"`
 		RateLimitReachedType string       `json:"rateLimitReachedType"`
 	}
-	var env struct {
-		Result *struct {
-			OrdinaryUsageAllowed *bool            `json:"ordinaryUsageAllowed"`
-			RateLimits           *codexRateLimits `json:"rateLimits"`
-		} `json:"result"`
-		// Direct result fallback if caller strips the JSON-RPC envelope.
+	type codexPayload struct {
 		OrdinaryUsageAllowed *bool            `json:"ordinaryUsageAllowed"`
 		RateLimits           *codexRateLimits `json:"rateLimits"`
-		Error                *struct {
+	}
+	env, err := decodeQuotaJSON[struct {
+		Result *codexPayload `json:"result"`
+		codexPayload
+		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("codex quota json: %w", err)
+	}](raw, "codex")
+	if err != nil {
+		return nil, err
 	}
 	if env.Error != nil {
 		return nil, fmt.Errorf("codex quota rpc error: %s", env.Error.Message)
 	}
-	rl := env.RateLimits
-	ordinaryAllowed := env.OrdinaryUsageAllowed
+	rl, ordinaryAllowed := env.RateLimits, env.OrdinaryUsageAllowed
 	if env.Result != nil {
 		if env.Result.RateLimits != nil {
 			rl = env.Result.RateLimits
@@ -134,22 +127,12 @@ func ParseCodexQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 	if rl == nil {
 		return nil, fmt.Errorf("codex quota missing rateLimits")
 	}
-
-	q := &PlanQuota{
-		Pool:      "chatgpt",
-		Label:     PoolLabel("chatgpt"),
-		Plan:      strings.ToLower(strings.TrimSpace(rl.PlanType)),
-		Status:    StatusOK,
-		CheckedAt: now.UTC(),
-	}
+	q := newOKQuota("chatgpt", rl.PlanType, now)
 	addBucket := func(b *codexBucket, fallbackLabel string) {
 		if b == nil || b.UsedPercent == nil {
 			return
 		}
-		used := clampPct(*b.UsedPercent)
-		rem := clampPct(100 - used)
-		label := fallbackLabel
-		var lengthSec int64
+		label, lengthSec := fallbackLabel, int64(0)
 		if b.WindowDurationMins != nil && *b.WindowDurationMins > 0 {
 			mins := int64(*b.WindowDurationMins)
 			lengthSec = mins * 60
@@ -166,23 +149,15 @@ func ParseCodexQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 				label = fmt.Sprintf("%dm", mins)
 			}
 		}
-		q.Windows = append(q.Windows, QuotaWindow{
-			Label:        label,
-			RemainingPct: rem,
-			UsedPct:      used,
-			ResetAt:      parseFlexibleTimestamp(b.ResetsAt),
-			LengthSec:    lengthSec,
-		})
+		q.Windows = append(q.Windows, makeUsedWindow(label, *b.UsedPercent, b.ResetsAt, lengthSec, ""))
 	}
 	addBucket(rl.Primary, "5h")
 	addBucket(rl.Secondary, "week")
-	if len(q.Windows) == 0 {
-		return nil, fmt.Errorf("codex quota missing primary and secondary windows")
+	if _, err := finalizeQuota(q, now, "codex quota missing primary and secondary windows"); err != nil {
+		return nil, err
 	}
-	ComputeEffective(q, now)
 	if (ordinaryAllowed != nil && !*ordinaryAllowed) || strings.TrimSpace(rl.RateLimitReachedType) != "" {
-		q.EffectiveRemainingPct = 0
-		q.EffectiveUsedPct = 100
+		q.EffectiveRemainingPct, q.EffectiveUsedPct = 0, 100
 	}
 	return q, nil
 }
@@ -193,7 +168,7 @@ func ParseClaudeQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 		Utilization *float64 `json:"utilization"`
 		ResetsAt    any      `json:"resets_at"`
 	}
-	var env struct {
+	env, err := decodeQuotaJSON[struct {
 		Error               string `json:"error"`
 		SubscriptionType    string `json:"subscription_type"`
 		RateLimitsAvailable *bool  `json:"rate_limits_available"`
@@ -213,80 +188,55 @@ func ParseClaudeQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 			SevenDayOpus   *legacyWindow `json:"seven_day_opus"`
 			SevenDaySonnet *legacyWindow `json:"seven_day_sonnet"`
 		} `json:"rate_limits"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("claude quota json: %w", err)
+	}](raw, "claude")
+	if err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(env.Error) != "" {
 		return nil, fmt.Errorf("claude usage probe: %s", env.Error)
 	}
-	if env.RateLimits == nil {
+	rl := env.RateLimits
+	if rl == nil {
 		return nil, fmt.Errorf("claude quota missing rate_limits")
 	}
-	if env.RateLimitsAvailable != nil && !*env.RateLimitsAvailable && len(env.RateLimits.Limits) == 0 && env.RateLimits.FiveHour == nil && env.RateLimits.SevenDay == nil {
+	if env.RateLimitsAvailable != nil && !*env.RateLimitsAvailable && len(rl.Limits) == 0 && rl.FiveHour == nil && rl.SevenDay == nil {
 		return nil, fmt.Errorf("claude rate_limits_available is false")
 	}
-
-	q := &PlanQuota{
-		Pool:      "claude",
-		Label:     PoolLabel("claude"),
-		Plan:      strings.ToLower(strings.TrimSpace(env.SubscriptionType)),
-		Status:    StatusOK,
-		CheckedAt: now.UTC(),
-	}
-
-	for _, lim := range env.RateLimits.Limits {
+	q := newOKQuota("claude", env.SubscriptionType, now)
+	for _, lim := range rl.Limits {
 		if lim.Percent == nil {
 			continue
 		}
-		used := clampPct(*lim.Percent)
-		rem := clampPct(100 - used)
 		label, lengthSec := normalizeWindowLabel(lim.Group)
-		var modelScope string
+		var scope string
 		if lim.Scope != nil && lim.Scope.Model != nil {
-			modelScope = strings.ToLower(strings.TrimSpace(lim.Scope.Model.DisplayName))
+			scope = strings.ToLower(strings.TrimSpace(lim.Scope.Model.DisplayName))
 		}
-		q.Windows = append(q.Windows, QuotaWindow{
-			Label:        label,
-			RemainingPct: rem,
-			UsedPct:      used,
-			ResetAt:      parseFlexibleTimestamp(lim.ResetsAt),
-			LengthSec:    lengthSec,
-			ModelScope:   modelScope,
-		})
+		q.Windows = append(q.Windows, makeUsedWindow(label, *lim.Percent, lim.ResetsAt, lengthSec, scope))
 	}
-
 	if len(q.Windows) == 0 {
-		addLegacy := func(w *legacyWindow, label string, lengthSec int64, scope string) {
-			if w == nil || w.Utilization == nil {
-				return
+		for _, s := range []struct {
+			w         *legacyWindow
+			label     string
+			lengthSec int64
+			scope     string
+		}{
+			{rl.FiveHour, "5h", 5 * 3600, ""},
+			{rl.SevenDay, "week", 7 * 24 * 3600, ""},
+			{rl.SevenDayOpus, "week", 7 * 24 * 3600, "opus"},
+			{rl.SevenDaySonnet, "week", 7 * 24 * 3600, "sonnet"},
+		} {
+			if s.w != nil && s.w.Utilization != nil {
+				q.Windows = append(q.Windows, makeUsedWindow(s.label, *s.w.Utilization, s.w.ResetsAt, s.lengthSec, s.scope))
 			}
-			used := clampPct(*w.Utilization)
-			q.Windows = append(q.Windows, QuotaWindow{
-				Label:        label,
-				RemainingPct: clampPct(100 - used),
-				UsedPct:      used,
-				ResetAt:      parseFlexibleTimestamp(w.ResetsAt),
-				LengthSec:    lengthSec,
-				ModelScope:   scope,
-			})
 		}
-		addLegacy(env.RateLimits.FiveHour, "5h", 5*3600, "")
-		addLegacy(env.RateLimits.SevenDay, "week", 7*24*3600, "")
-		addLegacy(env.RateLimits.SevenDayOpus, "week", 7*24*3600, "opus")
-		addLegacy(env.RateLimits.SevenDaySonnet, "week", 7*24*3600, "sonnet")
 	}
-
-	if len(q.Windows) == 0 {
-		return nil, fmt.Errorf("claude quota contained no usable windows")
-	}
-	ComputeEffective(q, now)
-	return q, nil
+	return finalizeQuota(q, now, "claude quota contained no usable windows")
 }
 
 // ParseMinimaxQuota parses JSON from GET https://api.minimax.io/v1/token_plan/remains.
 func ParseMinimaxQuota(raw []byte, now time.Time) (*PlanQuota, error) {
-	var env struct {
+	env, err := decodeQuotaJSON[struct {
 		BaseResp *struct {
 			StatusCode int    `json:"status_code"`
 			StatusMsg  string `json:"status_msg"`
@@ -300,9 +250,9 @@ func ParseMinimaxQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 			CurrentWeeklyStatus             int      `json:"current_weekly_status"`
 			WeeklyEndTime                   any      `json:"weekly_end_time"`
 		} `json:"model_remains"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("minimax quota json: %w", err)
+	}](raw, "minimax")
+	if err != nil {
+		return nil, err
 	}
 	if env.BaseResp != nil && env.BaseResp.StatusCode != 0 {
 		return nil, fmt.Errorf("minimax api error %d: %s", env.BaseResp.StatusCode, env.BaseResp.StatusMsg)
@@ -310,7 +260,6 @@ func ParseMinimaxQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 	if len(env.ModelRemains) == 0 {
 		return nil, fmt.Errorf("minimax quota missing model_remains")
 	}
-
 	chosen := env.ModelRemains[0]
 	for _, entry := range env.ModelRemains {
 		if strings.EqualFold(entry.ModelName, "general") {
@@ -318,50 +267,32 @@ func ParseMinimaxQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 			break
 		}
 	}
-
-	usedFrom := func(remPct *float64, status int) (float64, bool) {
-		switch status {
+	q := newOKQuota("minimax", "token-plan", now)
+	for _, spec := range []struct {
+		remPct    *float64
+		status    int
+		endTime   any
+		label     string
+		lengthSec int64
+	}{
+		{chosen.CurrentIntervalRemainingPercent, chosen.CurrentIntervalStatus, chosen.EndTime, "5h", 5 * 3600},
+		{chosen.CurrentWeeklyRemainingPercent, chosen.CurrentWeeklyStatus, chosen.WeeklyEndTime, "week", 7 * 24 * 3600},
+	} {
+		var used float64
+		switch spec.status {
 		case 2:
-			return 100, true
+			used = 100
 		case 3:
-			return 0, true
+			used = 0
+		default:
+			if spec.remPct == nil {
+				continue
+			}
+			used = clampPct(100 - *spec.remPct)
 		}
-		if remPct == nil {
-			return 0, false
-		}
-		return clampPct(100 - *remPct), true
+		q.Windows = append(q.Windows, makeUsedWindow(spec.label, used, spec.endTime, spec.lengthSec, ""))
 	}
-
-	q := &PlanQuota{
-		Pool:      "minimax",
-		Label:     PoolLabel("minimax"),
-		Plan:      "token-plan",
-		Status:    StatusOK,
-		CheckedAt: now.UTC(),
-	}
-	if used, ok := usedFrom(chosen.CurrentIntervalRemainingPercent, chosen.CurrentIntervalStatus); ok {
-		q.Windows = append(q.Windows, QuotaWindow{
-			Label:        "5h",
-			RemainingPct: clampPct(100 - used),
-			UsedPct:      used,
-			ResetAt:      parseFlexibleTimestamp(chosen.EndTime),
-			LengthSec:    5 * 3600,
-		})
-	}
-	if used, ok := usedFrom(chosen.CurrentWeeklyRemainingPercent, chosen.CurrentWeeklyStatus); ok {
-		q.Windows = append(q.Windows, QuotaWindow{
-			Label:        "week",
-			RemainingPct: clampPct(100 - used),
-			UsedPct:      used,
-			ResetAt:      parseFlexibleTimestamp(chosen.WeeklyEndTime),
-			LengthSec:    7 * 24 * 3600,
-		})
-	}
-	if len(q.Windows) == 0 {
-		return nil, fmt.Errorf("minimax quota contained no valid windows")
-	}
-	ComputeEffective(q, now)
-	return q, nil
+	return finalizeQuota(q, now, "minimax quota contained no valid windows")
 }
 
 // ParseOpencodeGoQuota parses JSON from GET https://opencode.ai/zen/go/v1/usage.
@@ -371,71 +302,55 @@ func ParseOpencodeGoQuota(raw []byte, now time.Time) (*PlanQuota, error) {
 		Status   string   `json:"status"`
 		ResetsAt any      `json:"resetsAt"`
 	}
-	var env struct {
+	env, err := decodeQuotaJSON[struct {
 		Plan  string `json:"plan"`
 		Usage *struct {
-			Rolling *bucket `json:"rolling"`
-			Weekly  *bucket `json:"weekly"`
-			Monthly *bucket `json:"monthly"`
+			Rolling, Weekly, Monthly *bucket
 		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("opencode-go quota json: %w", err)
+	}](raw, "opencode-go")
+	if err != nil {
+		return nil, err
 	}
 	if env.Usage == nil {
 		return nil, fmt.Errorf("opencode-go quota missing usage")
 	}
-
-	q := &PlanQuota{
-		Pool:      "opencode-go",
-		Label:     PoolLabel("opencode-go"),
-		Plan:      strings.ToLower(strings.TrimSpace(env.Plan)),
-		Status:    StatusOK,
-		CheckedAt: now.UTC(),
-	}
-	add := func(b *bucket, label string, lengthSec int64) {
-		if b == nil {
-			return
+	q := newOKQuota("opencode-go", env.Plan, now)
+	for _, spec := range []struct {
+		b         *bucket
+		label     string
+		lengthSec int64
+	}{
+		{env.Usage.Rolling, "5h", 5 * 3600},
+		{env.Usage.Weekly, "week", 7 * 24 * 3600},
+		{env.Usage.Monthly, "month", 30 * 24 * 3600},
+	} {
+		if spec.b == nil {
+			continue
 		}
 		var used float64
-		if strings.EqualFold(strings.TrimSpace(b.Status), "rate-limited") {
+		if strings.EqualFold(strings.TrimSpace(spec.b.Status), "rate-limited") {
 			used = 100
-		} else if b.Percent != nil {
-			used = clampPct(*b.Percent)
+		} else if spec.b.Percent != nil {
+			used = *spec.b.Percent
 		} else {
-			return
+			continue
 		}
-		q.Windows = append(q.Windows, QuotaWindow{
-			Label:        label,
-			RemainingPct: clampPct(100 - used),
-			UsedPct:      used,
-			ResetAt:      parseFlexibleTimestamp(b.ResetsAt),
-			LengthSec:    lengthSec,
-		})
+		q.Windows = append(q.Windows, makeUsedWindow(spec.label, used, spec.b.ResetsAt, spec.lengthSec, ""))
 	}
-	add(env.Usage.Rolling, "5h", 5*3600)
-	add(env.Usage.Weekly, "week", 7*24*3600)
-	add(env.Usage.Monthly, "month", 30*24*3600)
-	if len(q.Windows) == 0 {
-		return nil, fmt.Errorf("opencode-go quota contained no valid windows")
-	}
-	ComputeEffective(q, now)
-	return q, nil
+	return finalizeQuota(q, now, "opencode-go quota contained no valid windows")
 }
 
 func normalizeWindowLabel(raw string) (string, int64) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "5h", "session", "five_hour", "rolling":
 		return "5h", 5 * 3600
 	case "week", "weekly", "seven_day", "7d":
 		return "week", 7 * 24 * 3600
 	case "month", "monthly", "30d":
 		return "month", 30 * 24 * 3600
+	case "":
+		return "window", 0
 	default:
-		s := strings.ToLower(strings.TrimSpace(raw))
-		if s == "" {
-			return "window", 0
-		}
 		return s, 0
 	}
 }

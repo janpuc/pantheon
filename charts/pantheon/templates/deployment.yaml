@@ -242,21 +242,6 @@ spec:
                   name: {{ .Values.quotaProbes.opencodeApiKeySecretRef.name }}
                   key: {{ .Values.quotaProbes.opencodeApiKeySecretRef.key }}
             {{- end }}
-            {{- if .Values.worker.openshell.address }}
-            - name: PANTHEON_OPENSHELL_ADDR
-              value: {{ .Values.worker.openshell.address | quote }}
-            {{- end }}
-            {{- if .Values.worker.openshell.tlsSecretName }}
-            - name: PANTHEON_OPENSHELL_TLS_DIR
-              value: /run/secrets/openshell-tls
-            {{- end }}
-            {{- if .Values.worker.openshell.tokenSecretRef.name }}
-            - name: PANTHEON_OPENSHELL_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.worker.openshell.tokenSecretRef.name }}
-                  key: {{ .Values.worker.openshell.tokenSecretRef.key }}
-            {{- end }}
             - name: PANTHEON_AUTH_MODE
               value: {{ .Values.auth.mode | quote }}
             {{- if .Values.auth.tokenSecretRef.name }}
@@ -314,11 +299,6 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.worker.openshell.tlsSecretName }}
-            - name: openshell-tls
-              mountPath: /run/secrets/openshell-tls
-              readOnly: true
-            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -347,11 +327,6 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- if .Values.worker.openshell.tlsSecretName }}
-        - name: openshell-tls
-          secret:
-            secretName: {{ .Values.worker.openshell.tlsSecretName }}
-        {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

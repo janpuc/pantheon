@@ -440,9 +440,9 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 	}
 
 	// 5. Stream document renders transparent "role / model (reason)" badge.
-	doc := RenderStreamDocument(DefaultTheme(), []ChatItem{
+	doc, _, _ := RenderStreamDocument(DefaultTheme(), []ChatItem{
 		{Role: "assistant", WorkRole: "code", Model: "sub/codex/gpt-6.3-astra", RouteReason: "agy at 91%", Text: "Done."},
-	}, 90, false, "", "", "", "")
+	}, StreamRenderOptions{Width: 90})
 	if !strings.Contains(doc, "code / gpt-6.3-astra (agy at 91%)") {
 		t.Fatalf("expected transparent route badge in Stream, got:\n%s", doc)
 	}
@@ -624,7 +624,7 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	}
 
 	// Compute exact X of inline Inspect pill and click it (Y = bodyTopY(2) + actionRow(2) = 4).
-	listW := minInt(38, 120/3)
+	listW := min(38, 120/3)
 	detailX := listW + 2
 	pills := buildInboxActionPills(m.theme, m.keys, m.inbox.Cards[1])
 	px := detailX + 2
@@ -670,7 +670,7 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if m.projects.Cursor != 1 {
 		t.Fatalf("expected clicking project row 1 to select cursor=1, got %d", m.projects.Cursor)
 	}
-	pListW := minInt(34, 120/3)
+	pListW := min(34, 120/3)
 	pDetailX := pListW + 2
 	_, runMeta := renderProjectDetail(m.theme, &m.projects, nil, 120-pListW-3, 25)
 	run1Y := 2 + runMeta.runsStartRow + 1
@@ -715,7 +715,7 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const s1 = pantheon.readState('todo-demo');"}`), DurationMs: 14},
 		{Name: "execute_code", Arguments: json.RawMessage(`{"code":"const s2 = pantheon.readState('other');"}`), DurationMs: 9},
 	}
-	collapsed := renderToolTraces(DefaultTheme(), traces, 90, false, config.DefaultKeyMap())
+	collapsed := renderToolTracesWithHover(DefaultTheme(), traces, 90, false, false, config.DefaultKeyMap())
 	if strings.Contains(collapsed, "\n") {
 		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
 	}
@@ -726,7 +726,7 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
 	}
 
-	expanded := renderToolTraces(DefaultTheme(), traces, 90, true, config.DefaultKeyMap())
+	expanded := renderToolTracesWithHover(DefaultTheme(), traces, 90, true, false, config.DefaultKeyMap())
 	if !strings.Contains(expanded, "const s1") || !strings.Contains(expanded, "✓ execute_code") || strings.Contains(expanded, "[1] execute_code") {
 		t.Fatalf("expanded tool block should show ✓ execute_code and code without [1] numbering, got %q", expanded)
 	}
@@ -958,7 +958,7 @@ func TestStreamUndoAndRetryShortcutsAndSlashCommands(t *testing.T) {
 	// Shortcuts overlay dynamically displays remapped undo/retry bindings.
 	_ = m.keys.Set("undo", "alt+u")
 	_ = m.keys.Set("retry", "alt+t")
-	ov := RenderShortcutsOverlay(m.theme, m.keys, "~/.config/pantheon/config.toml", 120, 40)
+	ov, _ := RenderShortcutsBox(m.theme, m.keys, "~/.config/pantheon/config.toml", 120, 40, 0)
 	if !strings.Contains(ov, "Alt+U") || !strings.Contains(ov, "Alt+T") || !strings.Contains(ov, "Undo last turn") {
 		t.Fatalf("expected Shortcuts overlay to render dynamic undo/retry bindings, got:\n%s", ov)
 	}
@@ -990,8 +990,8 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 	m.composer.SetValue("check ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "flux logs"
-	line := renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, 120)
-	wantTail := renderUnderlinedGhostRune('f', m.theme.Accent) + m.theme.MetaText.Render("lux logs")
+	line := renderComposerWithGhostAndAttachments(m.composer, m.theme, m.ghostSuffix, 120, modeNormal, nil, 0, 0)
+	wantTail := m.theme.fgStyleForColor(m.theme.Accent).Underline(true).Render("f") + m.theme.MetaText.Render("lux logs")
 	if !strings.Contains(line, wantTail) {
 		t.Fatalf("expected zero-shift underlined 'f' + muted 'lux logs', got %q", line)
 	}
@@ -1035,12 +1035,12 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 	if !composerCursorAtEnd(m.composer) {
 		t.Fatalf("expected composerCursorAtEnd=true on multi-line prompt at end")
 	}
-	multiRendered := renderComposerWithGhost(m.composer, m.theme, "flux pods", 120)
+	multiRendered := renderComposerWithGhostAndAttachments(m.composer, m.theme, "flux pods", 120, modeNormal, nil, 0, 0)
 	multiLines := strings.Split(multiRendered, "\n")
 	if len(multiLines) != 2 {
 		t.Fatalf("expected 2 rendered lines for multi-line composer with ghost, got %d: %q", len(multiLines), multiRendered)
 	}
-	if !strings.Contains(multiLines[1], renderUnderlinedGhostRune('f', m.theme.Accent)+m.theme.MetaText.Render("lux pods")) {
+	if !strings.Contains(multiLines[1], m.theme.fgStyleForColor(m.theme.Accent).Underline(true).Render("f")+m.theme.MetaText.Render("lux pods")) {
 		t.Fatalf("expected zero-shift underlined first rune + muted suffix on active last line, got %q", multiLines[1])
 	}
 }
@@ -1087,9 +1087,9 @@ func TestPendingAttachmentsCleanRenderAndRemoval(t *testing.T) {
 	m.resizeLayout()
 	topY := m.bodyTopY()
 	footerH := lipgloss.Height(m.renderPiFooter(m.width))
-	bodyH := maxInt(1, m.height-topY-footerH)
+	bodyH := max(1, m.height-topY-footerH)
 	dockStr, hit := m.streamBottomDockLayout(m.width)
-	vpHeight := maxInt(3, bodyH-lipgloss.Height(dockStr))
+	vpHeight := max(3, bodyH-lipgloss.Height(dockStr))
 	firstAttachY := topY + vpHeight + hit.attachStart
 
 	updated, _ = m.Update(tea.MouseMsg{
@@ -1182,7 +1182,7 @@ func TestStreamGhostFooterTipAndAutocompleteTogglePersistence(t *testing.T) {
 	}
 
 	// 5. Shortcuts overlay includes ghost text and /suggest tips.
-	ov := RenderShortcutsOverlay(m.theme, m.keys, cfgPath, 120, 40)
+	ov, _ := RenderShortcutsBox(m.theme, m.keys, cfgPath, 120, 40, 0)
 	if !strings.Contains(ov, "Tab word") || !strings.Contains(ov, "/suggest") {
 		t.Fatalf("expected Shortcuts overlay to list ghost tips and /suggest, got:\n%s", ov)
 	}
@@ -1249,7 +1249,7 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 		{Role: "user", Text: "Deep check"},
 		{Role: "assistant", WorkRole: "deep", Model: "sub/claude/claude-opus-5-5", RouteReason: "explicit", Text: "Deep answer"},
 	}
-	doc := RenderStreamDocument(DefaultTheme(), items, 100, false, "", "", "", "")
+	doc, _, _ := RenderStreamDocument(DefaultTheme(), items, StreamRenderOptions{Width: 100})
 	if strings.Contains(doc, "(pinned)") || strings.Contains(doc, "chat / gemini-4-neon") {
 		t.Fatalf("expected repetitive default chat header spam removed, got:\n%s", doc)
 	}
@@ -1374,15 +1374,10 @@ func TestStreamMarkdownUsesFullTerminalWidth(t *testing.T) {
 	theme := DefaultTheme()
 	// 125-char plain sentence should NOT wrap at 96 columns when terminal width is 170.
 	longLine := "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango."
-	rendered := RenderStreamDocument(
+	rendered, _, _ := RenderStreamDocument(
 		theme,
 		[]ChatItem{{Role: "assistant", Text: longLine}},
-		170,
-		false,
-		"",
-		"",
-		"",
-		"",
+		StreamRenderOptions{Width: 170},
 	)
 	plain := stripOSCAndCSI(rendered)
 	foundFull := false
@@ -1430,7 +1425,7 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 		t.Fatalf("expected zero-jump identical dock height in modeQuestion (%d == %d)", qDockH, normalDockH)
 	}
 	qFooter := m.renderPiFooter(m.width)
-	if !strings.HasPrefix(qFooter, m.theme.RuleColored(maxInt(20, m.width), m.theme.Warning)+"\n") {
+	if !strings.HasPrefix(qFooter, m.theme.RuleColored(max(20, m.width), m.theme.Warning)+"\n") {
 		t.Fatalf("expected footer top rule tinted Warning in modeQuestion")
 	}
 	vQ := stripOSCAndCSI(m.View())
@@ -1461,7 +1456,7 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 		t.Fatalf("expected zero-jump identical dock height in modeCommand (%d == %d)", cDockH, normalDockH)
 	}
 	cFooter := m.renderPiFooter(m.width)
-	if !strings.HasPrefix(cFooter, m.theme.RuleColored(maxInt(20, m.width), m.theme.Command)+"\n") {
+	if !strings.HasPrefix(cFooter, m.theme.RuleColored(max(20, m.width), m.theme.Command)+"\n") {
 		t.Fatalf("expected footer top rule tinted Command in modeCommand")
 	}
 	vCmd := stripOSCAndCSI(m.View())
@@ -1521,7 +1516,7 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 	}
 
 	// 3. Vibrant live tool step tree during streaming -> collapses cleanly to 1-line summary when finished.
-	liveDoc := stripOSCAndCSI(RenderStreamDocument(DefaultTheme(), []ChatItem{
+	liveRaw, _, _ := RenderStreamDocument(DefaultTheme(), []ChatItem{
 		{Role: "user", Text: "Check local git status"},
 		{
 			Role:      "assistant",
@@ -1534,12 +1529,13 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 			},
 			ToolStarts: []time.Time{time.Now().Add(-500 * time.Millisecond), time.Now().Add(-300 * time.Millisecond)},
 		},
-	}, 100, false, GeometricSpinner(0), "184.0 tok/s", "", ""))
-	if !strings.Contains(liveDoc, "✓ Read local cmd/main.go") || !strings.Contains(liveDoc, "◐ Running local: git diff") {
+	}, StreamRenderOptions{Width: 100, SpinnerView: OculusArcSpinner(0), LiveStats: "184.0 tok/s"})
+	liveDoc := stripOSCAndCSI(liveRaw)
+	if !strings.Contains(liveDoc, "✓ Read local cmd/main.go") || !strings.Contains(liveDoc, "◜ Running local: git diff") {
 		t.Fatalf("expected live step tree with completed + active local steps, got:\n%s", liveDoc)
 	}
 
-	doneDoc := stripOSCAndCSI(RenderStreamDocument(DefaultTheme(), []ChatItem{
+	doneRaw, _, _ := RenderStreamDocument(DefaultTheme(), []ChatItem{
 		{Role: "user", Text: "Check local git status"},
 		{
 			Role:      "assistant",
@@ -1551,8 +1547,9 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 				{Name: "execute_code", Arguments: json.RawMessage(`{"code":"local.exec('git diff')"}`), Output: "clean", DurationMs: 45},
 			},
 		},
-	}, 100, false, GeometricSpinner(0), "", "", ""))
-	if !strings.Contains(doneDoc, "▸ 2 tools") || strings.Contains(doneDoc, "◐ Running local") {
+	}, StreamRenderOptions{Width: 100, SpinnerView: OculusArcSpinner(0)})
+	doneDoc := stripOSCAndCSI(doneRaw)
+	if !strings.Contains(doneDoc, "▸ 2 tools") || strings.Contains(doneDoc, "◜ Running local") {
 		t.Fatalf("expected completed turn to collapse live step tree into 1-line summary, got:\n%s", doneDoc)
 	}
 
@@ -1627,7 +1624,7 @@ func TestComposerSoftWrapZeroShiftCaretAndLookaheadPrefetch(t *testing.T) {
 		t.Fatalf("expected composerCursorAtEnd=true on soft-wrapped 180-char prompt")
 	}
 
-	renderedLong := renderComposerWithGhost(m.composer, m.theme, " errors right now", m.width, modeNormal)
+	renderedLong := renderComposerWithGhostAndAttachments(m.composer, m.theme, " errors right now", m.width, modeNormal, nil, 0, 0)
 	plainLong := stripOSCAndCSI(renderedLong)
 	longLines := strings.Split(plainLong, "\n")
 	if len(longLines) < 3 {
@@ -1648,7 +1645,7 @@ func TestComposerSoftWrapZeroShiftCaretAndLookaheadPrefetch(t *testing.T) {
 	m.composer.SetValue("Give me a list")
 	m.composer.CursorEnd()
 	m.syncComposerHeight()
-	renderedSpace := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, " of all the pods", m.width, modeNormal))
+	renderedSpace := stripOSCAndCSI(renderComposerWithGhostAndAttachments(m.composer, m.theme, " of all the pods", m.width, modeNormal, nil, 0, 0))
 	if renderedSpace != "› Give me a list▏of all the pods" {
 		t.Fatalf("expected exact 1-cell leading-space absorption '› Give me a list▏of all the pods', got %q", renderedSpace)
 	}
@@ -1656,13 +1653,13 @@ func TestComposerSoftWrapZeroShiftCaretAndLookaheadPrefetch(t *testing.T) {
 	// 3. Mid-word and post-space ghost text insert ZERO extra columns (underlined first rune).
 	m.composer.SetValue("Check why the fl")
 	m.composer.CursorEnd()
-	renderedMid := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, "ux deployment", m.width, modeNormal))
+	renderedMid := stripOSCAndCSI(renderComposerWithGhostAndAttachments(m.composer, m.theme, "ux deployment", m.width, modeNormal, nil, 0, 0))
 	if renderedMid != "› Check why the flux deployment" {
 		t.Fatalf("expected 0-shift mid-word render '› Check why the flux deployment', got %q", renderedMid)
 	}
 	m.composer.SetValue("Check why the flux ")
 	m.composer.CursorEnd()
-	renderedPostSpace := stripOSCAndCSI(renderComposerWithGhost(m.composer, m.theme, "deployment", m.width, modeNormal))
+	renderedPostSpace := stripOSCAndCSI(renderComposerWithGhostAndAttachments(m.composer, m.theme, "deployment", m.width, modeNormal, nil, 0, 0))
 	if renderedPostSpace != "› Check why the flux deployment" {
 		t.Fatalf("expected 0-shift post-space render '› Check why the flux deployment', got %q", renderedPostSpace)
 	}
@@ -1929,7 +1926,7 @@ func TestPlatinumErrorUXAmberRetryNotchAndInPlaceRetry(t *testing.T) {
 	if len(m.items) != 2 || m.items[1].Role != "error" {
 		t.Fatalf("expected [user, error] with empty assistant placeholder removed, got %+v", m.items)
 	}
-	docCollapsed, zones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, m.expandedTools, nil, nil, "", "", "", "", m.keys)
+	docCollapsed, zones, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 110, ExpandedTools: m.expandedTools, Keys: m.keys})
 	plainCollapsed := stripOSCAndCSI(docCollapsed)
 	if !strings.Contains(plainCollapsed, "▎ Subscription runner temporarily unreachable") {
 		t.Fatalf("expected crimson-railed clean summary, got:\n%s", plainCollapsed)
@@ -1946,7 +1943,7 @@ func TestPlatinumErrorUXAmberRetryNotchAndInPlaceRetry(t *testing.T) {
 
 	// 3. Expanding via per-item toggle reveals raw technical detail cleanly.
 	m.toggleItemExpanded(1)
-	docExpanded, _ := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, m.expandedTools, nil, nil, "", "", "", "", m.keys)
+	docExpanded, _, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 110, ExpandedTools: m.expandedTools, Keys: m.keys})
 	plainExpanded := stripOSCAndCSI(docExpanded)
 	if !strings.Contains(plainExpanded, "10.43.88.84:9090") {
 		t.Fatalf("expected raw technical detail when expanded, got:\n%s", plainExpanded)
@@ -2018,9 +2015,9 @@ func TestPlatinumPaletteAndInlinePickers(t *testing.T) {
 
 	p := PaletteState{
 		Open:  true,
-		Items: BuildPaletteItems(st),
+		Items: BuildPaletteItemsWithContext(st, true, "", nil),
 	}
-	rendered := stripOSCAndCSI(RenderPalette(th, &p, 110, 32))
+	rendered := stripOSCAndCSI(RenderPaletteBox(th, &p, 110, 32, ""))
 	if !strings.Contains(rendered, BrandGlyph+" Picker") || !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "●") {
 		t.Fatalf("expected Platinum palette header, ▎ focus rail, and active ● model dot, got:\n%s", rendered)
 	}

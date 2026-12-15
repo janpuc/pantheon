@@ -95,37 +95,9 @@ func main() {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		var adapter engine.EngineAdapter
-		switch req.Adapter {
-		case "pi-rpc":
-			bin := req.Command
-			if bin == "" {
-				bin = "pi"
-			}
-			a := engine.NewPiRPCAdapter(bin, req.Args...)
-			a.BaseAgentDir = filepath.Join(homeDir, ".pi", "agent")
-			adapter = a
-		case "claude-cli":
-			bin := req.Command
-			if bin == "" {
-				bin = "claude"
-			}
-			adapter = engine.NewClaudeCLIAdapter(bin, req.Args...)
-		case "codex-cli":
-			bin := req.Command
-			if bin == "" {
-				bin = "codex"
-			}
-			adapter = engine.NewCodexCLIAdapter(bin, homeDir, req.Args...)
-		case "acp":
-			cmd := req.Command
-			args := req.Args
-			if cmd == "" {
-				cmd, args = resolveDefaultACP(req.Model)
-			}
-			adapter = getACPAdapter(cmd, args)
-		default:
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported adapter %q", req.Adapter))
+		adapter, err := resolveAdapter(req, homeDir, getACPAdapter)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 
@@ -213,6 +185,27 @@ func main() {
 	}
 }
 
+func resolveAdapter(req engine.RemoteSubRequest, homeDir string, getACP func(string, []string) *engine.ACPAdapter) (engine.EngineAdapter, error) {
+	switch req.Adapter {
+	case "pi-rpc":
+		a := engine.NewPiRPCAdapter(strOr(req.Command, "pi"), req.Args...)
+		a.BaseAgentDir = filepath.Join(homeDir, ".pi", "agent")
+		return a, nil
+	case "claude-cli":
+		return engine.NewClaudeCLIAdapter(strOr(req.Command, "claude"), req.Args...), nil
+	case "codex-cli":
+		return engine.NewCodexCLIAdapter(strOr(req.Command, "codex"), homeDir, req.Args...), nil
+	case "acp":
+		cmd, args := req.Command, req.Args
+		if cmd == "" {
+			cmd, args = resolveDefaultACP(req.Model)
+		}
+		return getACP(cmd, args), nil
+	default:
+		return nil, fmt.Errorf("unsupported adapter %q", req.Adapter)
+	}
+}
+
 func resolveDefaultACP(model string) (string, []string) {
 	m := strings.ToLower(model)
 	switch {
@@ -229,41 +222,13 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 	specs := []struct {
 		name         string
 		adapter      string
-		authPaths    []string
+		relAuthPaths []string
 		authCheckCmd []string
-		loginCmd     string
 	}{
-		{
-			name:      "pi",
-			adapter:   "pi-rpc",
-			authPaths: []string{filepath.Join(homeDir, ".pi", "agent", "auth.json")},
-			loginCmd:  "pantheon-login pi",
-		},
-		{
-			name:    "claude",
-			adapter: "claude-cli",
-			authPaths: []string{
-				filepath.Join(homeDir, ".claude", ".credentials.json"),
-				filepath.Join(homeDir, ".claude.json"),
-			},
-			loginCmd: "pantheon-login claude",
-		},
-		{
-			name:      "codex",
-			adapter:   "codex-cli",
-			authPaths: []string{filepath.Join(homeDir, ".codex", "auth.json")},
-			loginCmd:  "pantheon-login codex",
-		},
-		{
-			name:         "agy",
-			adapter:      "acp",
-			authCheckCmd: []string{"login", "--status"},
-			authPaths: []string{
-				filepath.Join(homeDir, ".config", "antigravity"),
-				filepath.Join(homeDir, ".antigravity"),
-			},
-			loginCmd: "pantheon-login agy",
-		},
+		{"pi", "pi-rpc", []string{".pi/agent/auth.json"}, nil},
+		{"claude", "claude-cli", []string{".claude/.credentials.json", ".claude.json"}, nil},
+		{"codex", "codex-cli", []string{".codex/auth.json"}, nil},
+		{"agy", "acp", []string{".config/antigravity", ".antigravity"}, []string{"login", "--status"}},
 	}
 
 	out := make([]engine.SubCLIStatus, 0, len(specs))
@@ -271,7 +236,7 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 		st := engine.SubCLIStatus{
 			Name:         s.name,
 			Adapter:      s.adapter,
-			LoginCommand: s.loginCmd,
+			LoginCommand: "pantheon-login " + s.name,
 		}
 		if path, err := exec.LookPath(s.name); err == nil {
 			st.Installed = true
@@ -279,30 +244,34 @@ func probeCLIs(homeDir string) []engine.SubCLIStatus {
 			st.Version = quickVersion(path)
 			if len(s.authCheckCmd) > 0 {
 				sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				if err := exec.CommandContext(sctx, path, s.authCheckCmd...).Run(); err == nil {
-					st.Authenticated = true
-				}
+				st.Authenticated = exec.CommandContext(sctx, path, s.authCheckCmd...).Run() == nil
 				cancel()
 			}
 		}
 		if !st.Authenticated {
-			for _, ap := range s.authPaths {
-				if info, err := os.Stat(ap); err == nil {
-					if info.IsDir() {
-						if entries, derr := os.ReadDir(ap); derr == nil && len(entries) > 0 {
-							st.Authenticated = true
-							break
-						}
-					} else if info.Size() > 2 {
-						st.Authenticated = true
-						break
-					}
-				}
-			}
+			st.Authenticated = hasAuthPath(homeDir, s.relAuthPaths)
 		}
 		out = append(out, st)
 	}
 	return out
+}
+
+func hasAuthPath(homeDir string, relPaths []string) bool {
+	for _, rel := range relPaths {
+		ap := filepath.Join(homeDir, rel)
+		info, err := os.Stat(ap)
+		if err != nil {
+			continue
+		}
+		if info.IsDir() {
+			if entries, derr := os.ReadDir(ap); derr == nil && len(entries) > 0 {
+				return true
+			}
+		} else if info.Size() > 2 {
+			return true
+		}
+	}
+	return false
 }
 
 func quickVersion(bin string) string {
@@ -342,9 +311,13 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]any{"error": err.Error()})
 }
 
-func envOr(k, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+func strOr(v, fallback string) string {
+	if v != "" {
 		return v
 	}
 	return fallback
+}
+
+func envOr(k, fallback string) string {
+	return strOr(strings.TrimSpace(os.Getenv(k)), fallback)
 }

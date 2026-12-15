@@ -168,7 +168,7 @@ func TestFailedLocalCmdTriageRenderedOnHeader(t *testing.T) {
 	nextModel, _ := m.Update(cmdTriageMsg{itemIdx: 0, summary: "nil pointer in auth.go:42"})
 	m = nextModel.(Model)
 
-	doc := RenderStreamDocument(m.theme, m.items, 110, false, "", "", "", "")
+	doc, _, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 110})
 	if !strings.Contains(doc, "exit 1") || !strings.Contains(doc, "nil pointer in auth.go:42") {
 		t.Fatalf("expected collapsed failed ! header to include triage summary, got:\n%s", doc)
 	}
@@ -208,7 +208,7 @@ func TestAttachmentSecretGuardPauseAndDrop(t *testing.T) {
 	m.height = 30
 	m.ready = true
 
-	cmd := m.cmdScanAndUploadFiles([]string{secretFile})
+	cmd := m.cmdScanAndUploadFilesCtx(context.Background(), []string{secretFile})
 	if cmd == nil {
 		t.Fatalf("expected scan command")
 	}

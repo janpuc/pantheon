@@ -99,7 +99,7 @@ func TestInboxArtifactPullKeyAndClick(t *testing.T) {
 	}
 	listW, _, _ := inboxListWindow(&m.inbox, 118, bodyH)
 	detailX := listW + 2
-	detailW := maxInt(24, 118-listW-3)
+	detailW := max(24, 118-listW-3)
 	_, meta := renderInboxCardDetailWithMeta(m.theme, &m.inbox, m.keys, m.inbox.Cards[0], detailW, bodyH, "")
 	if meta.artifactRowStart < 0 || len(meta.artifacts) != 2 {
 		t.Fatalf("expected 2 artifact rows in Inbox card detail, got start=%d count=%d", meta.artifactRowStart, len(meta.artifacts))

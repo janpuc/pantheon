@@ -4,20 +4,6 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-:root {
-  --bg: var(--stone-0);
-  --surface: var(--stone-1);
-  --elevated: var(--stone-2);
-  --border: var(--hairline);
-  --border-strong: var(--hairline-strong);
-  --text: var(--ink-primary);
-  --muted: var(--ink-secondary);
-  --accent: var(--oculus);
-  --accent-ink: var(--oculus-ink);
-  --code-bg: var(--stone-0);
-  --code-text: var(--ink-primary);
-}
-
 html {
   background-color: var(--stone-0);
   color: var(--ink-primary);
@@ -25,180 +11,59 @@ html {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   scroll-behavior: smooth;
 }
+.font-display { font-family: "Space Grotesk", "Inter", sans-serif; }
+.font-mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 
-.font-display {
-  font-family: "Space Grotesk", "Inter", sans-serif;
-}
-
-.font-mono {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-variant-numeric: tabular-nums;
-}
-
-@keyframes pantheonRise {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-rise {
-  animation: pantheonRise 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
+@keyframes pantheonRise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.animate-rise { animation: pantheonRise 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 
 .oculus-camera-img {
-  transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(var(--cam-scale, 1))
-    translate3d(0, var(--cam-shift, 0%), 0);
+  transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(var(--cam-scale, 1)) translate3d(0, var(--cam-shift, 0%), 0);
   opacity: var(--cam-opacity, 0.8);
   will-change: transform, opacity;
 }
-
 .oculus-volumetric-beam {
-  background: radial-gradient(
-    ellipse 34% 68% at 50% 18%,
-    rgba(34, 211, 238, 0.14) 0%,
-    rgba(34, 211, 238, 0.04) 48%,
-    transparent 78%
-  );
+  background: radial-gradient(ellipse 34% 68% at 50% 18%, rgba(34, 211, 238, 0.14) 0%, rgba(34, 211, 238, 0.04) 48%, transparent 78%);
   opacity: var(--beam-opacity, 0.36);
   will-change: opacity;
 }
+.oculus-scroll-cue { opacity: calc(1 - var(--cue-fade, 0)); transform: translate3d(0, calc(var(--cue-fade, 0) * -4px), 0); will-change: opacity, transform; }
 
-.oculus-scroll-cue {
-  opacity: calc(1 - var(--cue-fade, 0));
-  transform: translate3d(0, calc(var(--cue-fade, 0) * -4px), 0);
-  will-change: opacity, transform;
-}
+/* Horizontal scaleX scroll progress bars */
+.oculus-global-progress, .oculus-gauge-fill, .oculus-mobile-seg-fill, .oculus-conduit-fill { transform-origin: left center; will-change: transform; }
+.oculus-global-progress { transform: scaleX(var(--page-p, 0)); }
+.oculus-gauge-fill { transform: scaleX(var(--ch-local, 0)); }
+.oculus-mobile-seg-fill { transform: scaleX(var(--mobile-seg-p, 0)); }
+.oculus-conduit-fill { transform: scaleX(clamp(0, calc((var(--ch-0, 0) - var(--stagger, 0)) / 0.28), 1)); }
 
-.oculus-global-progress {
-  transform: scaleX(var(--page-p, 0));
-  transform-origin: left center;
-  will-change: transform;
-}
+/* Vertical scaleY light threads & spines */
+.oculus-thread-fill, .oculus-descent-thread, .oculus-stratum-connector, .oculus-step-spine, .oculus-climax-thread { transform-origin: top center; will-change: transform; }
+.oculus-thread-fill { transform: scaleY(var(--hero-p, 0)); opacity: var(--beam-opacity, 0.25); will-change: transform, opacity; }
+.oculus-descent-thread { transform: scaleY(var(--descent-p, 0)); }
+.oculus-stratum-connector { transform: scaleY(var(--ch-1, 0)); }
+.oculus-step-spine { transform: scaleY(var(--ch-2, 0)); }
+.oculus-climax-thread { transform: scaleY(var(--climax-p, 1)); }
 
-.oculus-thread-fill {
-  transform: scaleY(var(--hero-p, 0));
-  transform-origin: top center;
-  opacity: var(--beam-opacity, 0.25);
-  will-change: transform, opacity;
-}
+/* Stacked morphing stages (dial panels & phrase transitions) */
+.oculus-dial-stage { display: grid; align-items: center; }
+.oculus-phrase-stage-left { display: grid; align-items: start; justify-items: start; }
+.oculus-dial-panel, .oculus-phrase-item { grid-area: 1 / 1; will-change: opacity, transform; }
+.oculus-dial-panel { transition: opacity 460ms cubic-bezier(0.16, 1, 0.3, 1), transform 460ms cubic-bezier(0.16, 1, 0.3, 1); }
+.oculus-phrase-item { transition: opacity 420ms cubic-bezier(0.16, 1, 0.3, 1), transform 420ms cubic-bezier(0.16, 1, 0.3, 1); }
+.oculus-dial-active { opacity: 1; transform: translate3d(0, 0, 0) scale(1); pointer-events: auto; z-index: 2; }
+.oculus-dial-past { opacity: 0; transform: translate3d(0, -20px, 0) scale(0.975); pointer-events: none; z-index: 1; }
+.oculus-dial-upcoming { opacity: 0; transform: translate3d(0, 20px, 0) scale(0.975); pointer-events: none; z-index: 1; }
+.oculus-phrase-active { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+.oculus-phrase-past { opacity: 0; transform: translate3d(0, -22px, 0) scale(0.98); pointer-events: none; }
+.oculus-phrase-upcoming { opacity: 0; transform: translate3d(0, 22px, 0) scale(0.98); pointer-events: none; }
 
-.oculus-descent-thread {
-  transform: scaleY(var(--descent-p, 0));
-  transform-origin: top center;
-  will-change: transform;
-}
+.oculus-tension-lift { transform: translate3d(0, calc(var(--ch-tension, 0) * -4px), 0); will-change: transform; }
+.oculus-detent-next { opacity: calc(0.28 + var(--ch-tension, 0) * 0.72); will-change: opacity; }
+.oculus-mobile-chapter { transform: translate3d(0, calc((1 - var(--m-ch, 1)) * 16px), 0); opacity: clamp(0.45, calc(0.45 + var(--m-ch, 1) * 0.55), 1); will-change: transform, opacity; }
+.oculus-dial-spotlight { background: radial-gradient(ellipse 52% 58% at 68% 42%, rgba(34, 211, 238, 0.08) 0%, rgba(34, 211, 238, 0.025) 45%, transparent 74%); }
+.oculus-stage-wash { background: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(34, 211, 238, 0.08), transparent 72%); }
 
-.oculus-descent-bar {
-  transform: scaleX(var(--descent-p, 0));
-  transform-origin: left center;
-  will-change: transform;
-}
-
-.oculus-dial-stage {
-  display: grid;
-  align-items: center;
-}
-
-.oculus-dial-panel {
-  grid-area: 1 / 1;
-  transition: opacity 460ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 460ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-
-.oculus-dial-active {
-  opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
-  pointer-events: auto;
-  z-index: 2;
-}
-
-.oculus-dial-past {
-  opacity: 0;
-  transform: translate3d(0, -20px, 0) scale(0.975);
-  pointer-events: none;
-  z-index: 1;
-}
-
-.oculus-dial-upcoming {
-  opacity: 0;
-  transform: translate3d(0, 20px, 0) scale(0.975);
-  pointer-events: none;
-  z-index: 1;
-}
-
-.oculus-tension-lift {
-  transform: translate3d(0, calc(var(--ch-tension, 0) * -4px), 0);
-  will-change: transform;
-}
-
-.oculus-detent-next {
-  opacity: calc(0.28 + var(--ch-tension, 0) * 0.72);
-  will-change: opacity;
-}
-
-.oculus-gauge-fill {
-  transform: scaleX(var(--ch-local, 0));
-  transform-origin: left center;
-  will-change: transform;
-}
-
-.oculus-mobile-seg-fill {
-  transform: scaleX(var(--mobile-seg-p, 0));
-  transform-origin: left center;
-  will-change: transform;
-}
-
-.oculus-mobile-chapter {
-  transform: translate3d(0, calc((1 - var(--m-ch, 1)) * 16px), 0);
-  opacity: clamp(0.45, calc(0.45 + var(--m-ch, 1) * 0.55), 1);
-  will-change: transform, opacity;
-}
-
-.oculus-dial-spotlight {
-  background: radial-gradient(
-    ellipse 52% 58% at 68% 42%,
-    rgba(34, 211, 238, 0.08) 0%,
-    rgba(34, 211, 238, 0.025) 45%,
-    transparent 74%
-  );
-}
-
-.oculus-stage-card {
-  position: relative;
-  transition: opacity 380ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-
-@media (min-width: 1024px) {
-  .oculus-stage-spot {
-    opacity: 1;
-    transform: scale(1);
-  }
-  .oculus-stage-dim {
-    opacity: 0.34;
-    transform: scale(0.985);
-  }
-}
-
-.oculus-stage-wash {
-  background: radial-gradient(
-    ellipse 70% 45% at 50% 0%,
-    rgba(34, 211, 238, 0.08),
-    transparent 72%
-  );
-}
-
-.basalt-sheen {
-  position: relative;
-}
-
+.basalt-sheen { position: relative; }
 .basalt-sheen::after {
   content: "";
   position: absolute;
@@ -206,271 +71,43 @@ html {
   pointer-events: none;
   opacity: 0;
   transition: opacity 220ms ease;
-  background: radial-gradient(
-    360px circle at var(--mx, 50%) var(--my, 0%),
-    rgba(244, 244, 246, 0.05),
-    transparent 70%
-  );
+  background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 0%), rgba(244, 244, 246, 0.05), transparent 70%);
 }
+.basalt-sheen:hover::after { opacity: 1; }
 
-.basalt-sheen:hover::after {
-  opacity: 1;
-}
-
-.oculus-conduit-fill {
-  transform: scaleX(clamp(0, calc((var(--ch-0, 0) - var(--stagger, 0)) / 0.28), 1));
-  transform-origin: left center;
-  will-change: transform;
-}
-
-.oculus-stratum {
-  transform: translate3d(0, calc((1 - var(--ch-1, 0)) * var(--stratum-y, 24px)), 0);
-  opacity: clamp(0.32, calc(0.32 + var(--ch-1, 0) * 0.68), 1);
-  will-change: transform, opacity;
-}
-
-.oculus-stratum-connector {
-  transform: scaleY(var(--ch-1, 0));
-  transform-origin: top center;
-  will-change: transform;
-}
-
-.oculus-step-spine {
-  transform: scaleY(var(--ch-2, 0));
-  transform-origin: top center;
-  will-change: transform;
-}
-
-.oculus-step-node {
-  opacity: clamp(0.28, calc((var(--ch-2, 0) - var(--step-at, 0)) * 4 + 0.28), 1);
-  will-change: opacity;
-}
-
-.oculus-step-content {
-  transform: translate3d(calc((1 - clamp(0, calc((var(--ch-2, 0) - var(--step-at, 0)) * 3.5), 1)) * 6px), 0, 0);
-  will-change: transform;
-}
-
-.oculus-perimeter-stroke {
-  stroke-dasharray: 1000;
-  stroke-dashoffset: calc(1000 * (1 - var(--ch-4, 0)));
-  will-change: stroke-dashoffset;
-}
-
-.oculus-climax-dome {
-  transform: scale(calc(1.08 - var(--climax-p, 1) * 0.08));
-  opacity: calc(0.14 + var(--climax-p, 1) * 0.42);
-  will-change: transform, opacity;
-}
-
-.oculus-climax-thread {
-  transform: scaleY(var(--climax-p, 1));
-  transform-origin: top center;
-  will-change: transform;
-}
-
-.oculus-climax-reveal {
-  transform: scale(calc(0.94 + var(--climax-p, 1) * 0.06));
-  opacity: calc(0.32 + var(--climax-p, 1) * 0.68);
-  letter-spacing: calc(-0.01em - var(--climax-p, 1) * 0.02em);
-  will-change: transform, opacity;
-}
-
-.oculus-phrase-stage {
-  display: grid;
-  place-items: center;
-}
-
-.oculus-phrase-stage-left {
-  display: grid;
-  align-items: start;
-  justify-items: start;
-}
-
-.oculus-phrase-item {
-  grid-area: 1 / 1;
-  transition: opacity 420ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-
-.oculus-phrase-active {
-  opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
-}
-
-.oculus-phrase-past {
-  opacity: 0;
-  transform: translate3d(0, -22px, 0) scale(0.98);
-  pointer-events: none;
-}
-
-.oculus-phrase-upcoming {
-  opacity: 0;
-  transform: translate3d(0, 22px, 0) scale(0.98);
-  pointer-events: none;
-}
+.oculus-stratum { transform: translate3d(0, calc((1 - var(--ch-1, 0)) * var(--stratum-y, 24px)), 0); opacity: clamp(0.32, calc(0.32 + var(--ch-1, 0) * 0.68), 1); will-change: transform, opacity; }
+.oculus-step-node { opacity: clamp(0.28, calc((var(--ch-2, 0) - var(--step-at, 0)) * 4 + 0.28), 1); will-change: opacity; }
+.oculus-step-content { transform: translate3d(calc((1 - clamp(0, calc((var(--ch-2, 0) - var(--step-at, 0)) * 3.5), 1)) * 6px), 0, 0); will-change: transform; }
+.oculus-perimeter-stroke { stroke-dasharray: 1000; stroke-dashoffset: calc(1000 * (1 - var(--ch-4, 0))); will-change: stroke-dashoffset; }
+.oculus-climax-reveal { transform: scale(calc(0.94 + var(--climax-p, 1) * 0.06)); opacity: calc(0.32 + var(--climax-p, 1) * 0.68); letter-spacing: calc(-0.01em - var(--climax-p, 1) * 0.02em); will-change: transform, opacity; }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-rise,
-  .oculus-phrase-item,
-  .oculus-stage-card,
-  .oculus-dial-panel {
-    animation: none !important;
-    transition: none !important;
-  }
-  .oculus-camera-img {
-    transform: none !important;
-    opacity: 0.45 !important;
-  }
-  .oculus-stratum,
-  .oculus-step-node,
-  .oculus-step-content,
-  .oculus-climax-reveal,
-  .oculus-stage-dim,
-  .oculus-tension-lift,
-  .oculus-mobile-chapter {
-    transform: none !important;
-    opacity: 1 !important;
-  }
-  .oculus-descent-thread,
-  .oculus-descent-bar,
-  .oculus-conduit-fill,
-  .oculus-stratum-connector,
-  .oculus-step-spine,
-  .oculus-climax-thread,
-  .oculus-global-progress,
-  .oculus-gauge-fill,
-  .oculus-mobile-seg-fill {
-    transform: scale(1) !important;
-  }
-  .oculus-perimeter-stroke {
-    stroke-dashoffset: 0 !important;
-  }
-  html {
-    scroll-behavior: auto;
-  }
+  .animate-rise, .oculus-phrase-item, .oculus-dial-panel { animation: none !important; transition: none !important; }
+  .oculus-camera-img { transform: none !important; opacity: 0.45 !important; }
+  .oculus-stratum, .oculus-step-node, .oculus-step-content, .oculus-climax-reveal, .oculus-tension-lift, .oculus-mobile-chapter { transform: none !important; opacity: 1 !important; }
+  .oculus-descent-thread, .oculus-conduit-fill, .oculus-stratum-connector, .oculus-step-spine, .oculus-climax-thread, .oculus-global-progress, .oculus-gauge-fill, .oculus-mobile-seg-fill { transform: scale(1) !important; }
+  .oculus-perimeter-stroke { stroke-dashoffset: 0 !important; }
+  html { scroll-behavior: auto; }
 }
 
 /* Documentation prose */
-.pantheon-prose {
-  color: var(--ink-primary);
-  line-height: 1.72;
-  font-size: 0.96875rem;
-}
-
-.pantheon-prose h1 {
-  font-family: "Space Grotesk", "Inter", sans-serif;
-  font-size: 2rem;
-  line-height: 1.18;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  margin-bottom: 1.25rem;
-}
-
-.pantheon-prose h2 {
-  font-family: "Space Grotesk", "Inter", sans-serif;
-  font-size: 1.35rem;
-  line-height: 1.28;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  margin-top: 2.5rem;
-  margin-bottom: 0.9rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--hairline);
-}
-
-.pantheon-prose h3 {
-  font-family: "Space Grotesk", "Inter", sans-serif;
-  font-size: 1.05rem;
-  font-weight: 600;
-  margin-top: 1.75rem;
-  margin-bottom: 0.6rem;
-}
-
-.pantheon-prose p {
-  margin-bottom: 1.05rem;
-  color: var(--ink-primary);
-}
-
-.pantheon-prose ul,
-.pantheon-prose ol {
-  margin-bottom: 1.15rem;
-  padding-left: 1.4rem;
-}
-
-.pantheon-prose ul {
-  list-style-type: disc;
-}
-
-.pantheon-prose ol {
-  list-style-type: decimal;
-}
-
-.pantheon-prose li {
-  margin-bottom: 0.45rem;
-}
-
-.pantheon-prose strong {
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.pantheon-prose a {
-  color: var(--oculus);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.pantheon-prose :not(pre) > code {
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 0.85em;
-  color: var(--oculus);
-  background: var(--stone-2);
-  border: 1px solid var(--hairline);
-  padding: 0.1rem 0.35rem;
-  border-radius: 2px;
-}
-
-.pantheon-prose table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
-}
-
-.pantheon-prose th {
-  text-align: left;
-  font-weight: 600;
-  color: var(--ink-secondary);
-  border-bottom: 1px solid var(--hairline-strong);
-  padding: 0.7rem 0.9rem;
-  background: var(--stone-2);
-}
-
-.pantheon-prose td {
-  border-bottom: 1px solid var(--hairline);
-  padding: 0.7rem 0.9rem;
-  vertical-align: top;
-}
-
-.pantheon-prose tr:last-child td {
-  border-bottom: none;
-}
-
-.pantheon-prose blockquote {
-  margin: 1.25rem 0;
-  padding: 0.75rem 1rem;
-  border-left: 2px solid var(--oculus);
-  background: var(--stone-1);
-  color: var(--ink-primary);
-}
-
-.pantheon-prose blockquote p:last-child {
-  margin-bottom: 0;
-}
-
-.pantheon-prose hr {
-  margin: 2rem 0;
-  border: 0;
-  border-top: 1px solid var(--hairline);
-}
+.pantheon-prose { color: var(--ink-primary); line-height: 1.72; font-size: 0.96875rem; }
+.pantheon-prose h1, .pantheon-prose h2, .pantheon-prose h3 { font-family: "Space Grotesk", "Inter", sans-serif; font-weight: 600; }
+.pantheon-prose h1 { font-size: 2rem; line-height: 1.18; letter-spacing: -0.025em; margin-bottom: 1.25rem; }
+.pantheon-prose h2 { font-size: 1.35rem; line-height: 1.28; letter-spacing: -0.015em; margin: 2.5rem 0 0.9rem; padding-top: 1.25rem; border-top: 1px solid var(--hairline); }
+.pantheon-prose h3 { font-size: 1.05rem; margin: 1.75rem 0 0.6rem; }
+.pantheon-prose p { margin-bottom: 1.05rem; color: var(--ink-primary); }
+.pantheon-prose ul, .pantheon-prose ol { margin-bottom: 1.15rem; padding-left: 1.4rem; }
+.pantheon-prose ul { list-style-type: disc; }
+.pantheon-prose ol { list-style-type: decimal; }
+.pantheon-prose li { margin-bottom: 0.45rem; }
+.pantheon-prose strong { font-weight: 600; color: var(--ink-primary); }
+.pantheon-prose a { color: var(--oculus); text-decoration: underline; text-underline-offset: 3px; }
+.pantheon-prose :not(pre) > code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.85em; color: var(--oculus); background: var(--stone-2); border: 1px solid var(--hairline); padding: 0.1rem 0.35rem; border-radius: 2px; }
+.pantheon-prose table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+.pantheon-prose th { text-align: left; font-weight: 600; color: var(--ink-secondary); border-bottom: 1px solid var(--hairline-strong); padding: 0.7rem 0.9rem; background: var(--stone-2); }
+.pantheon-prose td { border-bottom: 1px solid var(--hairline); padding: 0.7rem 0.9rem; vertical-align: top; }
+.pantheon-prose tr:last-child td { border-bottom: none; }
+.pantheon-prose blockquote { margin: 1.25rem 0; padding: 0.75rem 1rem; border-left: 2px solid var(--oculus); background: var(--stone-1); color: var(--ink-primary); }
+.pantheon-prose blockquote p:last-child { margin-bottom: 0; }
+.pantheon-prose hr { margin: 2rem 0; border: 0; border-top: 1px solid var(--hairline); }

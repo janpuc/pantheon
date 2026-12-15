@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -29,54 +30,66 @@ func resolveServerVersion(version ...string) string {
 	return "dev"
 }
 
-func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "discover_apis",
-		Description: "Search connected MCP tool catalogs and crystallized recipes, returning compact TypeScript declarations.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args discoverArgs) (*mcp.CallToolResult, any, error) {
-		if cm == nil {
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: "code mode engine not configured"}},
-			}, nil, nil
-		}
-		dts, err := cm.DiscoverAPIs(ctx, args.Query, args.Namespaces)
-		if err != nil {
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
-			}, nil, nil
-		}
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: dts}},
-		}, nil, nil
-	})
+func textToolResult(text string, isError bool) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError: isError,
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+	}
+}
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "execute_code",
-		Description: "Execute JavaScript/TypeScript inside a QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs. Inline output is capped at 4 KiB with automatic artifact:// overflow.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args executeArgs) (*mcp.CallToolResult, any, error) {
-		if cm == nil {
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: "code mode engine not configured"}},
-			}, nil, nil
-		}
-		res, err := cm.ExecuteCode(ctx, codemode.ExecRequest{
-			Code:      args.Code,
-			TimeoutMs: args.TimeoutMs,
+func jsonToolResult(v any, err error) (*mcp.CallToolResult, any, error) {
+	if err != nil {
+		return textToolResult(sanitizeMCPError(err), true), nil, nil
+	}
+	b, merr := json.Marshal(v)
+	if merr != nil {
+		return textToolResult(merr.Error(), true), nil, nil
+	}
+	return textToolResult(string(b), false), v, nil
+}
+
+func registerTool[Args any](srv *mcp.Server, name, desc string, fn func(context.Context, Args) (any, error)) {
+	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: desc},
+		func(ctx context.Context, _ *mcp.CallToolRequest, args Args) (*mcp.CallToolResult, any, error) {
+			res, err := fn(ctx, args)
+			if r, ok := res.(*mcp.CallToolResult); ok && err == nil {
+				return r, nil, nil
+			}
+			return jsonToolResult(res, err)
 		})
-		if err != nil {
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
-			}, nil, nil
-		}
-		b, _ := json.Marshal(res)
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
-		}, res, nil
-	})
+}
+
+func statelessHTTPHandler(srv *mcp.Server) http.Handler {
+	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		return srv
+	}, &mcp.StreamableHTTPOptions{Stateless: true})
+}
+
+func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
+	registerTool(srv, "discover_apis",
+		"Search connected MCP tool catalogs and crystallized recipes, returning compact TypeScript declarations.",
+		func(ctx context.Context, args discoverArgs) (any, error) {
+			if cm == nil {
+				return nil, fmt.Errorf("code mode engine not configured")
+			}
+			dts, err := cm.DiscoverAPIs(ctx, args.Query, args.Namespaces)
+			if err != nil {
+				return nil, err
+			}
+			return textToolResult(dts, false), nil
+		})
+
+	registerTool(srv, "execute_code",
+		"Execute JavaScript/TypeScript inside a QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs. Inline output is capped at 4 KiB with automatic artifact:// overflow.",
+		func(ctx context.Context, args executeArgs) (any, error) {
+			if cm == nil {
+				return nil, fmt.Errorf("code mode engine not configured")
+			}
+			return cm.ExecuteCode(ctx, codemode.ExecRequest{
+				Code:      args.Code,
+				TimeoutMs: args.TimeoutMs,
+			})
+		})
 }
 
 // New creates the internal pantheon-codemode MCP server exposing discover_apis and execute_code.
@@ -91,10 +104,5 @@ func New(cm *codemode.Engine, version ...string) *mcp.Server {
 
 // HTTPHandler exposes pantheon-codemode over MCP StreamableHTTP for ACP, pi-rpc, and external MCP clients.
 func HTTPHandler(cm *codemode.Engine, version ...string) http.Handler {
-	srv := New(cm, version...)
-	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
-		return srv
-	}, &mcp.StreamableHTTPOptions{
-		Stateless: true,
-	})
+	return statelessHTTPHandler(New(cm, version...))
 }

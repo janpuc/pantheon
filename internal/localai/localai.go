@@ -142,27 +142,15 @@ func InspectStatus(requested string) ProviderStatus {
 	switch req {
 	case "off":
 		st.Active = "off"
-		st.Available = false
 	case "remote":
-		st.Active = "remote"
+		st.Active, st.Available = "remote", true
+	default: // "apple" or "auto"
 		st.Available = true
-	case "apple":
 		if appleOK {
 			st.Active = "apple"
-			st.Available = true
 		} else {
 			st.Active = "remote"
-			st.Available = true
-			st.FallbackReason = appleReason
-		}
-	default: // auto
-		if appleOK {
-			st.Active = "apple"
-			st.Available = true
-		} else {
-			st.Active = "remote"
-			st.Available = true
-			if nativeCompiled && appleReason != "" {
+			if req == "apple" || nativeCompiled {
 				st.FallbackReason = appleReason
 			}
 		}
@@ -191,9 +179,9 @@ type offProvider struct {
 	status ProviderStatus
 }
 
-func (o *offProvider) Name() string                                                     { return "off" }
-func (o *offProvider) Status() ProviderStatus                                           { return o.status }
-func (o *offProvider) Prewarm(context.Context, PrewarmRequest)                          {}
+func (o *offProvider) Name() string                            { return "off" }
+func (o *offProvider) Status() ProviderStatus                  { return o.status }
+func (o *offProvider) Prewarm(context.Context, PrewarmRequest) {}
 func (o *offProvider) StreamComplete(context.Context, CompleteRequest, func(string)) (string, error) {
 	return "", nil
 }
@@ -210,99 +198,66 @@ func (o *offProvider) SummarizeTitle(context.Context, TabTitleRequest) (string, 
 }
 func (o *offProvider) OCRImage(context.Context, string) (string, error) { return "", nil }
 
-// SanitizeTabTitle enforces 2-5 words, max 36 chars, zero middle dots, dashes, semicolons, ellipses, or quotes.
-func SanitizeTabTitle(raw string) string {
+type phraseSpec struct {
+	badTokens        []string
+	stripPrefixes    []string
+	minWords         int
+	maxWords         int
+	trimRight        string
+	maxRunes         int
+	shrinkWordsToFit bool
+}
+
+var (
+	baseBadPhraseTokens = []string{"—", "–", ";", "…", "...", "\"", "`"}
+	tabTitleSpec        = phraseSpec{append([]string{"·", "'", "*", "#"}, baseBadPhraseTokens...), []string{"Title:", "title:"}, 2, 5, ".,:!?-", 36, true}
+	nextStepSpec        = phraseSpec{append([]string{"'", "*", "- ", "• "}, baseBadPhraseTokens...), []string{"Next:", "next:"}, 2, 5, ".,:!?", 42, false}
+	triageSummarySpec   = phraseSpec{baseBadPhraseTokens, nil, 1, 12, ".,:", 84, false}
+	commandGlossSpec    = phraseSpec{baseBadPhraseTokens, nil, 1, 6, ".,:", 48, false}
+)
+
+func sanitizePhrase(raw string, spec phraseSpec) string {
 	s := stripControlAndWrappers(raw)
-	for _, bad := range []string{"·", "—", "–", ";", "…", "...", "\"", "'", "`", "*", "#"} {
+	for _, bad := range spec.badTokens {
 		s = strings.ReplaceAll(s, bad, " ")
 	}
-	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(s, "Title:"), "title:"))
-	words := strings.Fields(s)
-	if len(words) < 2 {
+	for _, p := range spec.stripPrefixes {
+		s = strings.TrimPrefix(s, p)
+	}
+	words := strings.Fields(strings.TrimSpace(s))
+	if len(words) < spec.minWords {
 		return ""
 	}
-	if len(words) > 5 {
-		words = words[:5]
+	if len(words) > spec.maxWords {
+		words = words[:spec.maxWords]
 	}
-	out := strings.Join(words, " ")
-	out = strings.TrimRight(out, ".,:!?-")
-	for len([]rune(out)) > 36 && len(words) > 2 {
-		words = words[:len(words)-1]
-		out = strings.TrimRight(strings.Join(words, " "), ".,:!?-")
+	out := strings.TrimRight(strings.Join(words, " "), spec.trimRight)
+	if spec.shrinkWordsToFit {
+		for len([]rune(out)) > spec.maxRunes && len(words) > spec.minWords {
+			words = words[:len(words)-1]
+			out = strings.TrimRight(strings.Join(words, " "), spec.trimRight)
+		}
 	}
-	if r := []rune(out); len(r) > 36 {
-		out = strings.TrimSpace(string(r[:36]))
+	if r := []rune(out); len(r) > spec.maxRunes {
+		out = strings.TrimSpace(string(r[:spec.maxRunes]))
 	}
-	if len(strings.Fields(out)) < 2 {
+	if spec.minWords > 1 && len(strings.Fields(out)) < spec.minWords {
 		return ""
 	}
 	return out
 }
+
+// SanitizeTabTitle enforces 2-5 words, max 36 chars, zero middle dots, dashes, semicolons, ellipses, or quotes.
+func SanitizeTabTitle(raw string) string { return sanitizePhrase(raw, tabTitleSpec) }
 
 // SanitizeNextStep normalizes a next-step follow-up chip to 2-5 crisp lowercase words (max 42 chars).
-func SanitizeNextStep(raw string) string {
-	s := stripControlAndWrappers(raw)
-	for _, bad := range []string{"—", "–", ";", "…", "...", "\"", "'", "`", "*", "- ", "• "} {
-		s = strings.ReplaceAll(s, bad, " ")
-	}
-	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(s, "Next:"), "next:"))
-	words := strings.Fields(s)
-	if len(words) < 2 {
-		return ""
-	}
-	if len(words) > 5 {
-		words = words[:5]
-	}
-	out := strings.TrimRight(strings.Join(words, " "), ".,:!?")
-	if r := []rune(out); len(r) > 42 {
-		out = strings.TrimSpace(string(r[:42]))
-	}
-	if len(strings.Fields(out)) < 2 {
-		return ""
-	}
-	return out
-}
+func SanitizeNextStep(raw string) string { return sanitizePhrase(raw, nextStepSpec) }
 
 // SanitizeTriageSummary normalizes a failed command root-cause summary to <= 12 words (max 84 chars).
-func SanitizeTriageSummary(raw string) string {
-	s := stripControlAndWrappers(raw)
-	for _, bad := range []string{"—", "–", ";", "…", "...", "\"", "`"} {
-		s = strings.ReplaceAll(s, bad, " ")
-	}
-	s = strings.TrimSpace(s)
-	words := strings.Fields(s)
-	if len(words) == 0 {
-		return ""
-	}
-	if len(words) > 12 {
-		words = words[:12]
-	}
-	out := strings.TrimRight(strings.Join(words, " "), ".,:")
-	if r := []rune(out); len(r) > 84 {
-		out = strings.TrimSpace(string(r[:84]))
-	}
-	return out
-}
+func SanitizeTriageSummary(raw string) string { return sanitizePhrase(raw, triageSummarySpec) }
 
 // SanitizeCommandGloss normalizes a command risk gloss to <= 6 words (max 48 chars).
-func SanitizeCommandGloss(raw string) string {
-	s := stripControlAndWrappers(raw)
-	for _, bad := range []string{"—", "–", ";", "…", "...", "\"", "`"} {
-		s = strings.ReplaceAll(s, bad, " ")
-	}
-	words := strings.Fields(s)
-	if len(words) == 0 {
-		return ""
-	}
-	if len(words) > 6 {
-		words = words[:6]
-	}
-	out := strings.TrimRight(strings.Join(words, " "), ".,:")
-	if r := []rune(out); len(r) > 48 {
-		out = strings.TrimSpace(string(r[:48]))
-	}
-	return out
-}
+func SanitizeCommandGloss(raw string) string { return sanitizePhrase(raw, commandGlossSpec) }
 
 var ghostMetaBoilerplate = []string{
 	"continue with",
@@ -372,15 +327,7 @@ func SanitizeGhostSuffix(prefix, raw string) string {
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = s[:idx]
 	}
-	var cleaned strings.Builder
-	cleaned.Grow(len(s))
-	for _, r := range s {
-		if (r < 0x20 && r != '\t') || r == 0x7f {
-			continue
-		}
-		cleaned.WriteRune(r)
-	}
-	s = cleaned.String()
+	s = filterControlRunes(s, true)
 
 	rawHadLeadSpace := len(s) > 0 && (s[0] == ' ' || s[0] == '\t')
 	trimmed := strings.TrimSpace(s)
@@ -466,15 +413,26 @@ func SanitizeGhostSuffix(prefix, raw string) string {
 	return s
 }
 
-// CleanCompletionSuffix cleans a model completion string relative to prefix while preserving word boundaries.
-func CleanCompletionSuffix(prefix, raw string) string {
-	return SanitizeGhostSuffix(prefix, raw)
+func filterControlRunes(s string, keepTab bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			if keepTab && r == '\t' {
+				b.WriteRune(r)
+			} else if !keepTab {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func stripControlAndWrappers(raw string) string {
 	s := strings.ReplaceAll(raw, "\r\n", "\n")
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		// Take first non-empty line
+	if strings.IndexByte(s, '\n') >= 0 {
 		for _, ln := range strings.Split(s, "\n") {
 			if strings.TrimSpace(ln) != "" {
 				s = ln
@@ -482,14 +440,5 @@ func stripControlAndWrappers(raw string) string {
 			}
 		}
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			b.WriteByte(' ')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(filterControlRunes(s, false))
 }

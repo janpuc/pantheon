@@ -95,61 +95,43 @@ func main() {
 	listenAddr := envOr("PANTHEON_LISTEN_ADDR", ":8080")
 	restateListenAddr := envOr("PANTHEON_RESTATE_LISTEN_ADDR", ":9080")
 	dbDriver := brain.Driver(envOr("PANTHEON_DB_DRIVER", "sqlite"))
-	dbDSN := envOr("PANTHEON_DB_DSN", "/data/pantheon.db")
-	artifactDir := envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts")
 	podNamespace := envOr("POD_NAMESPACE", "pantheon")
-
-	llmURL := envOr("PANTHEON_LLM_URL", "")
-	mcpBaseURL := envOr("PANTHEON_MCP_BASE_URL", "")
+	llmURL := envTrim("PANTHEON_LLM_URL")
 	gatewayKey := os.Getenv("PANTHEON_GATEWAY_API_KEY")
-	mcpRoutesRaw := os.Getenv("PANTHEON_MCP_ROUTES")
-	foregroundModel := os.Getenv("PANTHEON_DEFAULT_MODEL")
 	configPath := os.Getenv("PANTHEON_CONFIG")
-	rolesJSON := os.Getenv("PANTHEON_ROLES_JSON")
 
 	srvCfg, cfgErr := serverconfig.Load(configPath)
 	if cfgErr != nil {
 		logger.Warn("failed to load PANTHEON_CONFIG", "path", configPath, "err", cfgErr)
 		srvCfg = serverconfig.ApplyEnv(serverconfig.Config{}, os.Getenv)
 	}
-	embedURL := srvCfg.Brain.EmbedURL
-	embedModel := srvCfg.Brain.EmbedModel
-	rerankURL := srvCfg.Brain.RerankURL
-	rerankModel := srvCfg.Brain.RerankModel
 
-	restateIngress := os.Getenv("PANTHEON_RESTATE_INGRESS_URL")
 	restateAdmin := os.Getenv("PANTHEON_RESTATE_ADMIN_URL")
-	restateSelf := envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080")
-
-	workerDriver := envOr("PANTHEON_WORKER_DRIVER", "k8s-job")
 	workerNS := envOr("PANTHEON_WORKER_NAMESPACE", envOr("POD_NAMESPACE", "default"))
 	workerImage := envOr("PANTHEON_WORKER_IMAGE", "ghcr.io/janpuc/pantheon-worker:"+version)
-	openshellAddr := os.Getenv("PANTHEON_OPENSHELL_ADDR")
-	openshellToken := os.Getenv("PANTHEON_OPENSHELL_TOKEN")
-	openshellTLSDir := os.Getenv("PANTHEON_OPENSHELL_TLS_DIR")
 
-	store, err := brain.OpenStore(ctx, dbDriver, dbDSN, artifactDir)
+	store, err := brain.OpenStore(ctx, dbDriver, envOr("PANTHEON_DB_DSN", "/data/pantheon.db"), envOr("PANTHEON_ARTIFACT_DIR", "/data/artifacts"))
 	if err != nil {
 		logger.Error("failed to open brain store", "driver", dbDriver, "err", err)
 		os.Exit(1)
 	}
 	defer store.Close()
 
-	brainEngine := brain.NewEngine(store, embedURL, rerankURL)
-	brainEngine.EmbedModel = embedModel
+	brainEngine := brain.NewEngine(store, srvCfg.Brain.EmbedURL, srvCfg.Brain.RerankURL)
+	brainEngine.EmbedModel = srvCfg.Brain.EmbedModel
 	brainEngine.EmbedAPIKey = srvCfg.Brain.EmbedAPIKey
 	brainEngine.EmbedQueryPrefix = srvCfg.Brain.EmbedQueryPrefix
 	brainEngine.EmbedDocumentPrefix = srvCfg.Brain.EmbedDocumentPrefix
 	brainEngine.EmbedDimensions = srvCfg.Brain.EmbedDimensions
-	brainEngine.RerankModel = rerankModel
+	brainEngine.RerankModel = srvCfg.Brain.RerankModel
 	brainEngine.RerankAPIKey = srvCfg.Brain.RerankAPIKey
-	tankRouter := router.New(store, foregroundModel)
+
+	tankRouter := router.New(store, os.Getenv("PANTHEON_DEFAULT_MODEL"))
 	if configPath != "" && cfgErr == nil {
 		tankRouter.SetRolesConfig(srvCfg.Roles)
-		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "micro_task_fallback", srvCfg.Roles.MicroTaskFallback, "embed_model", embedModel, "rerank_model", rerankModel, "providers", len(srvCfg.Providers))
-	} else if rolesJSON != "" {
-		rc, err := router.LoadRolesConfigJSON(rolesJSON)
-		if err != nil {
+		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "micro_task_fallback", srvCfg.Roles.MicroTaskFallback, "embed_model", srvCfg.Brain.EmbedModel, "rerank_model", srvCfg.Brain.RerankModel, "providers", len(srvCfg.Providers))
+	} else if rolesJSON := os.Getenv("PANTHEON_ROLES_JSON"); rolesJSON != "" {
+		if rc, err := router.LoadRolesConfigJSON(rolesJSON); err != nil {
 			logger.Warn("failed to parse PANTHEON_ROLES_JSON", "err", err)
 		} else {
 			tankRouter.SetRolesConfig(rc)
@@ -161,8 +143,8 @@ func main() {
 	}
 
 	var mcpClient codemode.MCPClient
-	if mcpBaseURL != "" {
-		gwMCP := codemode.NewGatewayMCPClient(mcpBaseURL, gatewayKey, splitCSV(mcpRoutesRaw))
+	if mcpBaseURL := envTrim("PANTHEON_MCP_BASE_URL"); mcpBaseURL != "" {
+		gwMCP := codemode.NewGatewayMCPClient(mcpBaseURL, gatewayKey, splitCSV(os.Getenv("PANTHEON_MCP_ROUTES")))
 		mcpClient = gwMCP
 		go func() {
 			rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -187,81 +169,25 @@ func main() {
 			}
 		}
 	}
-	cmEngine := codemode.NewEngine(brainEngine, mcpClient, &roleLLMCaller{
-		router: tankRouter,
-		api:    apiAdapter,
-	})
+	cmEngine := codemode.NewEngine(brainEngine, mcpClient, &roleLLMCaller{router: tankRouter, api: apiAdapter})
 	cmEngine.WarmPool()
 	defer cmEngine.Close()
 	apiAdapter.CodeMode = cmEngine
 
-	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
-	acpArgs := strings.Fields(os.Getenv("PANTHEON_ACP_ARGS"))
-	piBin := envOr("PANTHEON_PI_BIN", "pi")
-	claudeBin := envOr("PANTHEON_CLAUDE_BIN", "claude")
-	codexBin := envOr("PANTHEON_CODEX_BIN", "codex")
-	subRunnerURL := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_URL"))
-	subRunnerToken := strings.TrimSpace(os.Getenv("PANTHEON_SUB_RUNNER_TOKEN"))
-	var acpAdapter engine.EngineAdapter = engine.NewACPAdapter(acpCmd, acpArgs...)
-	var piAdapter engine.EngineAdapter = engine.NewPiRPCAdapter(piBin)
-	var claudeAdapter engine.EngineAdapter = engine.NewClaudeCLIAdapter(claudeBin)
-	var codexAdapter engine.EngineAdapter = engine.NewCodexCLIAdapter(codexBin, os.Getenv("HOME"))
-	if subRunnerURL != "" {
-		acpAdapter = engine.NewRemoteSubAdapter("acp", subRunnerURL, subRunnerToken, acpCmd, acpArgs...)
-		piAdapter = engine.NewRemoteSubAdapter("pi-rpc", subRunnerURL, subRunnerToken, piBin)
-		claudeAdapter = engine.NewRemoteSubAdapter("claude-cli", subRunnerURL, subRunnerToken, claudeBin)
-		codexAdapter = engine.NewRemoteSubAdapter("codex-cli", subRunnerURL, subRunnerToken, codexBin)
-		if subModels := splitCSV(os.Getenv("PANTHEON_SUB_MODELS")); len(subModels) > 0 {
-			if err := tankRouter.SeedSubscriptionTanks(ctx, subRunnerURL, subModels); err != nil {
-				logger.Warn("failed to seed subscription tanks", "err", err)
-			}
-		}
-	}
-	engines := engine.NewRegistry(
-		apiAdapter,
-		acpAdapter,
-		piAdapter,
-		claudeAdapter,
-		codexAdapter,
-	)
-
-	var workerRT runtime.WorkerRuntime
-	switch workerDriver {
-	case "openshell":
-		osRT, err := runtime.NewOpenShellRuntimeWithTLS(openshellAddr, openshellToken, openshellTLSDir, workerNS, workerImage)
-		if err != nil {
-			logger.Warn("openshell driver init failed, falling back to local runtime", "err", err)
-			workerRT = &runtime.LocalRuntime{}
-		} else {
-			workerRT = osRT
-		}
-	case "k8s-job":
-		kRT, err := runtime.NewK8sJobRuntime(workerNS, workerImage)
-		if err != nil {
-			logger.Warn("k8s-job driver init failed (not in cluster?), falling back to local runtime", "err", err)
-			workerRT = &runtime.LocalRuntime{}
-		} else {
-			kRT.ToolCachePVC = os.Getenv("PANTHEON_WORKER_TOOL_CACHE_PVC")
-			workerRT = kRT
-		}
-	default:
-		workerRT = &runtime.LocalRuntime{}
-	}
+	subRunnerURL := envTrim("PANTHEON_SUB_RUNNER_URL")
+	subRunnerToken := envTrim("PANTHEON_SUB_RUNNER_TOKEN")
+	engines := initEngineRegistry(ctx, apiAdapter, tankRouter, subRunnerURL, subRunnerToken, logger)
+	workerRT := initWorkerRuntime(envOr("PANTHEON_WORKER_DRIVER", "k8s-job"), workerNS, workerImage, logger)
 
 	pushover := notify.NewPushover(os.Getenv("PANTHEON_PUSHOVER_TOKEN"), os.Getenv("PANTHEON_PUSHOVER_USER"))
-	publicURL := strings.TrimSpace(os.Getenv("PANTHEON_PUBLIC_URL"))
+	publicURL := envTrim("PANTHEON_PUBLIC_URL")
 	vapidKeys := loadOrInitVAPIDKeys(ctx, store, publicURL, logger)
 	var webPush *notify.WebPushNotifier
 	if vapidKeys.PublicKey != "" && vapidKeys.PrivateKey != "" {
 		webPush = notify.NewWebPushNotifier(vapidKeys, protocol.StorePushAdapter{Store: store})
 	}
 	notifier := notify.NewMultiNotifier(pushover, webPush)
-	shipper := gitship.NewShipperWithConfig(
-		os.Getenv("PANTHEON_GITHUB_TOKEN"),
-		srvCfg.Git.Provider,
-		srvCfg.Git.Host,
-		srvCfg.Git.APIBase,
-	)
+	shipper := gitship.NewShipperWithConfig(os.Getenv("PANTHEON_GITHUB_TOKEN"), srvCfg.Git.Provider, srvCfg.Git.Host, srvCfg.Git.APIBase)
 
 	broker := protocol.NewBroker()
 	wfManager := workflow.NewManager(workflow.Manager{
@@ -270,9 +196,9 @@ func main() {
 		LLM:            apiAdapter,
 		Engines:        engines,
 		Runtime:        workerRT,
-		RestateIngress: restateIngress,
+		RestateIngress: os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
 		RestateAdmin:   restateAdmin,
-		SelfEndpoint:   restateSelf,
+		SelfEndpoint:   envOr("PANTHEON_RESTATE_SELF_URL", "http://pantheon:9080"),
 		Namespace:      workerNS,
 		WorkerImage:    workerImage,
 		Publish:        broker.Publish,
@@ -338,36 +264,10 @@ func main() {
 	}
 
 	// Background quota probe loop (default every 5 minutes, non-blocking, zero paid prompts).
-	quotaRefreshMins := 5
-	if raw := strings.TrimSpace(os.Getenv("PANTHEON_QUOTA_REFRESH_MINUTES")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			quotaRefreshMins = n
-		}
-	}
-	go func() {
-		// Short initial delay so pantheon-sub-runner is ready on co-deployed rollouts.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(3 * time.Second):
-		}
-		initCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		usageMgr.Refresh(initCtx)
-		cancel()
-
-		ticker := time.NewTicker(time.Duration(quotaRefreshMins) * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				qctx, qcancel := context.WithTimeout(ctx, 40*time.Second)
-				usageMgr.Refresh(qctx)
-				qcancel()
-			}
-		}
-	}()
+	quotaInterval := time.Duration(envIntOr("PANTHEON_QUOTA_REFRESH_MINUTES", 5)) * time.Minute
+	runPeriodic(ctx, quotaInterval, 40*time.Second, 3*time.Second, func(qctx context.Context) {
+		usageMgr.Refresh(qctx)
+	})
 
 	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
 	restateSrv := wfManager.BuildRestateServer()
@@ -382,97 +282,50 @@ func main() {
 	}
 
 	// Reconcile any stale runs left in running/queued across restarts, then periodically every 10 minutes.
-	if n, err := store.ReconcileStaleRuns(ctx, 20*time.Minute); err != nil {
-		logger.Warn("startup stale run reconciliation failed", "err", err)
-	} else if n > 0 {
-		logger.Info("reconciled stale runs on startup", "count", n)
-	}
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				n, err := store.ReconcileStaleRuns(rctx, 20*time.Minute)
-				cancel()
-				if err != nil {
-					logger.Warn("periodic stale run reconciliation failed", "err", err)
-				} else if n > 0 {
-					logger.Info("reconciled stale runs", "count", n)
-				}
-			}
+	reconcileStale := func(rctx context.Context, phase string) {
+		if n, err := store.ReconcileStaleRuns(rctx, 20*time.Minute); err != nil {
+			logger.Warn(phase+" stale run reconciliation failed", "err", err)
+		} else if n > 0 {
+			logger.Info("reconciled stale runs", "phase", phase, "count", n)
 		}
-	}()
+	}
+	reconcileStale(ctx, "startup")
+	runPeriodic(ctx, 10*time.Minute, 15*time.Second, 0, func(rctx context.Context) {
+		reconcileStale(rctx, "periodic")
+	})
 
 	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).
-	go func() {
-		ticker := time.NewTicker(15 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-				res, err := brainEngine.AutoCompact(cctx, brain.DefaultAutoCompactThreshold)
-				cancel()
-				if err != nil {
-					logger.Warn("background brain auto-compact failed", "err", err)
-				} else if res != nil && len(res.ScopesCompacted) > 0 {
-					logger.Info("background brain auto-compacted", "scopes", res.ScopesCompacted, "events", res.EventsCompiled)
-				}
-			}
+	runPeriodic(ctx, 15*time.Minute, 25*time.Second, 0, func(cctx context.Context) {
+		if res, err := brainEngine.AutoCompact(cctx, brain.DefaultAutoCompactThreshold); err != nil {
+			logger.Warn("background brain auto-compact failed", "err", err)
+		} else if res != nil && len(res.ScopesCompacted) > 0 {
+			logger.Info("background brain auto-compacted", "scopes", res.ScopesCompacted, "events", res.EventsCompiled)
 		}
-	}()
+	})
 
 	// Periodic Watch & Wake + opt-in Spare-Quota Harvesting loop (every 10 minutes).
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-				if woken, err := wfManager.EvaluateWakeConditions(wctx, cmEngine.Web); err == nil && len(woken) > 0 {
-					logger.Info("watch and wake triggered projects", "projects", woken)
-				}
-				var quotaList []usage.PlanQuota
-				for _, q := range usageMgr.Snapshot() {
-					quotaList = append(quotaList, q)
-				}
-				if actions, err := wfManager.RunSpareQuotaHarvest(wctx, quotaList, false); err == nil && len(actions) > 0 {
-					logger.Info("spare-quota harvest executed", "count", len(actions))
-				}
-				cancel()
-			}
+	runPeriodic(ctx, 10*time.Minute, 25*time.Second, 0, func(wctx context.Context) {
+		if woken, err := wfManager.EvaluateWakeConditions(wctx, cmEngine.Web); err == nil && len(woken) > 0 {
+			logger.Info("watch and wake triggered projects", "projects", woken)
 		}
-	}()
+		snap := usageMgr.Snapshot()
+		quotaList := make([]usage.PlanQuota, 0, len(snap))
+		for _, q := range snap {
+			quotaList = append(quotaList, q)
+		}
+		if actions, err := wfManager.RunSpareQuotaHarvest(wctx, quotaList, false); err == nil && len(actions) > 0 {
+			logger.Info("spare-quota harvest executed", "count", len(actions))
+		}
+	})
 
 	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
-	go func() {
-		ticker := time.NewTicker(6 * time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				n, err := wfManager.TriggerDecayCheck(dctx)
-				cancel()
-				if err != nil {
-					logger.Warn("periodic decay check failed", "err", err)
-				} else if n > 0 {
-					logger.Info("periodic decay check emitted cards", "count", n)
-				}
-			}
+	runPeriodic(ctx, 6*time.Hour, 30*time.Second, 0, func(dctx context.Context) {
+		if n, err := wfManager.TriggerDecayCheck(dctx); err != nil {
+			logger.Warn("periodic decay check failed", "err", err)
+		} else if n > 0 {
+			logger.Info("periodic decay check emitted cards", "count", n)
 		}
-	}()
+	})
 
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
@@ -501,8 +354,78 @@ func main() {
 	}
 }
 
+func initEngineRegistry(ctx context.Context, apiAdapter *engine.APIAdapter, tankRouter *router.Router, subRunnerURL, subRunnerToken string, logger *slog.Logger) *engine.Registry {
+	acpCmd := os.Getenv("PANTHEON_ACP_CMD")
+	acpArgs := strings.Fields(os.Getenv("PANTHEON_ACP_ARGS"))
+	piBin := envOr("PANTHEON_PI_BIN", "pi")
+	claudeBin := envOr("PANTHEON_CLAUDE_BIN", "claude")
+	codexBin := envOr("PANTHEON_CODEX_BIN", "codex")
+
+	if subRunnerURL != "" {
+		if subModels := splitCSV(os.Getenv("PANTHEON_SUB_MODELS")); len(subModels) > 0 {
+			if err := tankRouter.SeedSubscriptionTanks(ctx, subRunnerURL, subModels); err != nil {
+				logger.Warn("failed to seed subscription tanks", "err", err)
+			}
+		}
+		return engine.NewRegistry(
+			apiAdapter,
+			engine.NewRemoteSubAdapter("acp", subRunnerURL, subRunnerToken, acpCmd, acpArgs...),
+			engine.NewRemoteSubAdapter("pi-rpc", subRunnerURL, subRunnerToken, piBin),
+			engine.NewRemoteSubAdapter("claude-cli", subRunnerURL, subRunnerToken, claudeBin),
+			engine.NewRemoteSubAdapter("codex-cli", subRunnerURL, subRunnerToken, codexBin),
+		)
+	}
+	return engine.NewRegistry(
+		apiAdapter,
+		engine.NewACPAdapter(acpCmd, acpArgs...),
+		engine.NewPiRPCAdapter(piBin),
+		engine.NewClaudeCLIAdapter(claudeBin),
+		engine.NewCodexCLIAdapter(codexBin, os.Getenv("HOME")),
+	)
+}
+
+func initWorkerRuntime(driver, ns, image string, logger *slog.Logger) runtime.WorkerRuntime {
+	if driver == "k8s-job" {
+		if kRT, err := runtime.NewK8sJobRuntime(ns, image); err != nil {
+			logger.Warn("k8s-job driver init failed (not in cluster?), falling back to local runtime", "err", err)
+		} else {
+			kRT.ToolCachePVC = os.Getenv("PANTHEON_WORKER_TOOL_CACHE_PVC")
+			return kRT
+		}
+	}
+	return &runtime.LocalRuntime{}
+}
+
+func runPeriodic(ctx context.Context, interval, timeout, initialDelay time.Duration, fn func(context.Context)) {
+	go func() {
+		runOnce := func() {
+			tctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			fn(tctx)
+		}
+		if initialDelay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(initialDelay):
+			}
+			runOnce()
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runOnce()
+			}
+		}
+	}()
+}
+
 func loadOrInitVAPIDKeys(ctx context.Context, store *brain.Store, publicURL string, logger *slog.Logger) notify.VAPIDKeys {
-	subject := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_SUBJECT"))
+	subject := envTrim("PANTHEON_VAPID_SUBJECT")
 	if subject == "" {
 		if strings.HasPrefix(publicURL, "https://") {
 			subject = publicURL
@@ -510,15 +433,13 @@ func loadOrInitVAPIDKeys(ctx context.Context, store *brain.Store, publicURL stri
 			subject = "mailto:pantheon@localhost"
 		}
 	}
-	if pub := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_PUBLIC_KEY")); pub != "" {
-		if priv := strings.TrimSpace(os.Getenv("PANTHEON_VAPID_PRIVATE_KEY")); priv != "" {
+	if pub, priv := envTrim("PANTHEON_VAPID_PUBLIC_KEY"), envTrim("PANTHEON_VAPID_PRIVATE_KEY"); pub != "" && priv != "" {
+		return notify.VAPIDKeys{PublicKey: pub, PrivateKey: priv, Subject: subject}
+	}
+	if pub, _ := store.GetMeta(ctx, "vapid_public_key"); pub != "" {
+		if priv, _ := store.GetMeta(ctx, "vapid_private_key"); priv != "" {
 			return notify.VAPIDKeys{PublicKey: pub, PrivateKey: priv, Subject: subject}
 		}
-	}
-	pub, _ := store.GetMeta(ctx, "vapid_public_key")
-	priv, _ := store.GetMeta(ctx, "vapid_private_key")
-	if pub != "" && priv != "" {
-		return notify.VAPIDKeys{PublicKey: pub, PrivateKey: priv, Subject: subject}
 	}
 	keys, err := notify.GenerateVAPIDKeys(subject)
 	if err != nil {
@@ -531,9 +452,20 @@ func loadOrInitVAPIDKeys(ctx context.Context, store *brain.Store, publicURL stri
 	return keys
 }
 
+func envTrim(key string) string { return strings.TrimSpace(os.Getenv(key)) }
+
 func envOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	if v := envTrim(key); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envIntOr(key string, fallback int) int {
+	if raw := envTrim(key); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
 	}
 	return fallback
 }

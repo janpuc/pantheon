@@ -21,7 +21,6 @@ func NewID() string {
 	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), ulidEntropy).String()
 }
 
-// ProjectStage tracks the anti-abandonment lifecycle of a project.
 type ProjectStage string
 
 const (
@@ -34,17 +33,14 @@ const (
 	StageArchived    ProjectStage = "archived"
 )
 
-// ValidStage checks whether s is an allowed lifecycle stage.
 func ValidStage(s ProjectStage) bool {
 	switch s {
 	case StageSpark, StageShaping, StageBuilding, StageShipping, StageMaintaining, StageParked, StageArchived:
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
-// SensorSpec defines a deterministic verification command inside a worker sandbox.
 type SensorSpec struct {
 	Name    string   `json:"name"`
 	Command []string `json:"command"`
@@ -52,15 +48,13 @@ type SensorSpec struct {
 	Timeout int      `json:"timeout_sec,omitempty"`
 }
 
-// ProjectRepo describes one Git repository linked to a multi-repo project.
 type ProjectRepo struct {
 	Name          string `json:"name"`
 	URL           string `json:"url"`
 	DefaultBranch string `json:"default_branch,omitempty"`
-	Role          string `json:"role,omitempty"` // primary, service, infra, docs
+	Role          string `json:"role,omitempty"`
 }
 
-// ProjectManifest holds declarative verification sensors, multi-repo links, and defaults for a project.
 type ProjectManifest struct {
 	Repos         []ProjectRepo `json:"repos,omitempty"`
 	Sensors       []SensorSpec  `json:"sensors,omitempty"`
@@ -70,7 +64,6 @@ type ProjectManifest struct {
 	WorkerImage   string        `json:"worker_image,omitempty"`
 }
 
-// ProjectResume captures the 3-bullet "Where we left off" header for fast project re-entry.
 type ProjectResume struct {
 	CurrentState         string    `json:"current_state"`
 	LastVerifiedArtifact string    `json:"last_verified_artifact,omitempty"`
@@ -78,7 +71,6 @@ type ProjectResume struct {
 	UpdatedAt            time.Time `json:"updated_at"`
 }
 
-// Project represents a tracked engineering or personal scope.
 type Project struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
@@ -93,7 +85,6 @@ type Project struct {
 	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
-// TaskKind distinguishes work items, sparks, human gates, and growth cards.
 type TaskKind string
 
 const (
@@ -105,7 +96,6 @@ const (
 	TaskKindMaintenance TaskKind = "maintenance"
 )
 
-// TaskStatus represents the Beads task state machine.
 type TaskStatus string
 
 const (
@@ -117,15 +107,13 @@ const (
 	TaskStatusCancelled    TaskStatus = "cancelled"
 )
 
-// CardOption is a clickable/selectable action on an Inbox decision card.
 type CardOption struct {
 	Key         string `json:"key"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Style       string `json:"style,omitempty"` // primary, secondary, danger
+	Style       string `json:"style,omitempty"`
 }
 
-// SensorVerdict captures the result of one deterministic verification sensor.
 type SensorVerdict struct {
 	Name       string `json:"name"`
 	Passed     bool   `json:"passed"`
@@ -134,7 +122,6 @@ type SensorVerdict struct {
 	Output     string `json:"output,omitempty"`
 }
 
-// AuditReport holds the result of an explicit, opt-in cross-family audit on an Inbox card.
 type AuditReport struct {
 	Model       string    `json:"model"`
 	Role        string    `json:"role"`
@@ -146,7 +133,6 @@ type AuditReport struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// InboxCard is stored in task.card_json for Inbox UI and CLI rendering.
 type InboxCard struct {
 	Summary       string          `json:"summary"`
 	Body          string          `json:"body,omitempty"`
@@ -169,7 +155,6 @@ type InboxCard struct {
 	DecisionNotes string          `json:"decision_notes,omitempty"`
 }
 
-// Task is a unit of work or human decision in the dependency graph.
 type Task struct {
 	ID                 string     `json:"id"`
 	ProjectID          string     `json:"project_id"`
@@ -186,7 +171,6 @@ type Task struct {
 	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
-// EventKind categorizes entries in the append-only WAL.
 type EventKind string
 
 const (
@@ -200,7 +184,6 @@ const (
 	EventForkMerge    EventKind = "fork_merge"
 )
 
-// Event is an append-only WAL record.
 type Event struct {
 	ID            string          `json:"id"`
 	SessionID     string          `json:"session_id"`
@@ -213,7 +196,6 @@ type Event struct {
 	CreatedAt     time.Time       `json:"created_at"`
 }
 
-// ClaimLayer classifies durable memory claims.
 type ClaimLayer string
 
 const (
@@ -226,7 +208,6 @@ const (
 	LayerMentalModel ClaimLayer = "mental_model"
 )
 
-// ClaimStatus tracks claim validity over time.
 type ClaimStatus string
 
 const (
@@ -236,7 +217,6 @@ const (
 	ClaimContradicted ClaimStatus = "contradicted"
 )
 
-// ClaimProvenance records the evidence backing a claim.
 type ClaimProvenance struct {
 	EventID   string `json:"event_id,omitempty"`
 	CommitSHA string `json:"commit_sha,omitempty"`
@@ -245,7 +225,6 @@ type ClaimProvenance struct {
 	SourceURL string `json:"source_url,omitempty"`
 }
 
-// Claim is an atomic piece of durable distilled memory.
 type Claim struct {
 	ID           string          `json:"id"`
 	Scope        string          `json:"scope"`
@@ -263,7 +242,6 @@ type Claim struct {
 	UpdatedAt    time.Time       `json:"updated_at"`
 }
 
-// CompiledContext is a cache-stable pre-compiled prompt prefix packet (<12k tokens).
 type CompiledContext struct {
 	Scope          string    `json:"scope"`
 	Version        int       `json:"version"`
@@ -273,27 +251,18 @@ type CompiledContext struct {
 	CompiledAt     time.Time `json:"compiled_at"`
 }
 
-// RunBudget enforces hard execution guardrails per worker run.
 type RunBudget struct {
-	MaxSteps    int     `json:"max_steps"`
-	MaxWallSec  int     `json:"max_wall_sec"`
-	MaxTokens   int     `json:"max_tokens"`
-	MaxCostUSD  float64 `json:"max_cost_usd"`
-	MaxStrikes  int     `json:"max_strikes"`
+	MaxSteps   int     `json:"max_steps"`
+	MaxWallSec int     `json:"max_wall_sec"`
+	MaxTokens  int     `json:"max_tokens"`
+	MaxCostUSD float64 `json:"max_cost_usd"`
+	MaxStrikes int     `json:"max_strikes"`
 }
 
-// DefaultRunBudget returns safe default limits.
 func DefaultRunBudget() RunBudget {
-	return RunBudget{
-		MaxSteps:   12,
-		MaxWallSec: 600,
-		MaxTokens:  120000,
-		MaxCostUSD: 2.00,
-		MaxStrikes: 3,
-	}
+	return RunBudget{MaxSteps: 12, MaxWallSec: 600, MaxTokens: 120000, MaxCostUSD: 2.00, MaxStrikes: 3}
 }
 
-// RunVerdict summarizes the final outcome of a worker run.
 type RunVerdict struct {
 	Success         bool            `json:"success"`
 	Summary         string          `json:"summary"`
@@ -306,7 +275,6 @@ type RunVerdict struct {
 	Error           string          `json:"error,omitempty"`
 }
 
-// Run tracks one durable background or foreground execution.
 type Run struct {
 	ID                  string      `json:"id"`
 	TaskID              string      `json:"task_id,omitempty"`
@@ -330,17 +298,15 @@ type Run struct {
 	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
 }
 
-// ModelPolicy stores a global or project-scoped work-role routing policy.
 type ModelPolicy struct {
-	Scope        string    `json:"scope"` // "global" or "project:<id>"
-	Role         string    `json:"role"`  // chat, code, fast, deep, review
+	Scope        string    `json:"scope"`
+	Role         string    `json:"role"`
 	PrimaryModel string    `json:"primary_model"`
 	Fallbacks    []string  `json:"fallbacks,omitempty"`
 	Enabled      bool      `json:"enabled"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-// ScoreboardRow aggregates personal execution and quality metrics per (role, model).
 type ScoreboardRow struct {
 	Role           string    `json:"role"`
 	Model          string    `json:"model"`
@@ -359,15 +325,25 @@ type ScoreboardRow struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
-// RunStep represents one live visible step on a background run's vertical Step Rail.
+type ScoreboardSample struct {
+	Role           string
+	Model          string
+	Passed         bool
+	Steps          int
+	TokPerSec      float64
+	TTFTMs         int64
+	ActualSpendUSD float64
+	ListValueUSD   float64
+}
+
 type RunStep struct {
 	ID           string     `json:"id"`
 	RunID        string     `json:"run_id"`
 	ProjectID    string     `json:"project_id"`
 	Seq          int        `json:"seq"`
 	StepName     string     `json:"step_name"`
-	Phase        string     `json:"phase"`  // sandbox, plan, code, verify, audit, steering, finalize, spark
-	Status       string     `json:"status"` // running, done, failed
+	Phase        string     `json:"phase"`
+	Status       string     `json:"status"`
 	Role         string     `json:"role,omitempty"`
 	Model        string     `json:"model,omitempty"`
 	RouteReason  string     `json:"route_reason,omitempty"`
@@ -381,7 +357,6 @@ type RunStep struct {
 	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
-// RunSteer stores an operator mid-run steering note injected before the next workflow iteration.
 type RunSteer struct {
 	ID          string     `json:"id"`
 	RunID       string     `json:"run_id"`
@@ -391,9 +366,8 @@ type RunSteer struct {
 	AppliedStep string     `json:"applied_step,omitempty"`
 }
 
-// Artifact stores uploaded files, overflow outputs, patches, and build bundles outside prompt context.
 type Artifact struct {
-	ID          string    `json:"id"` // artifact://<ulid>
+	ID          string    `json:"id"`
 	ProjectID   string    `json:"project_id,omitempty"`
 	RunID       string    `json:"run_id,omitempty"`
 	Filename    string    `json:"filename,omitempty"`
@@ -406,7 +380,6 @@ type Artifact struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// Recipe is a crystallized deterministic Code Mode JavaScript helper.
 type Recipe struct {
 	ID            string    `json:"id"`
 	Name          string    `json:"name"`
@@ -420,22 +393,30 @@ type Recipe struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// Tank represents one model credential/subscription pool entry.
 type Tank struct {
 	ID                string     `json:"id"`
 	LogicalModel      string     `json:"logical_model"`
-	EngineAdapter     string     `json:"engine_adapter"` // api, acp, pi-rpc
+	EngineAdapter     string     `json:"engine_adapter"`
 	Endpoint          string     `json:"endpoint"`
 	ProviderSecretRef string     `json:"provider_secret_ref,omitempty"`
-	CostTier          string     `json:"cost_tier"`   // local, sub, flat, metered
-	WindowType        string     `json:"window_type"` // 5h, weekly, monthly, unlimited
+	CostTier          string     `json:"cost_tier"`
+	WindowType        string     `json:"window_type"`
 	RemainingPct      float64    `json:"remaining_pct"`
 	ResetAt           *time.Time `json:"reset_at,omitempty"`
 	Priority          int        `json:"priority"`
 	Enabled           bool       `json:"enabled"`
 }
 
-// Evaluation records a Champion vs Challenger run comparison.
+type TankUsage struct {
+	LogicalModel string    `json:"logical_model"`
+	Requests     int64     `json:"requests"`
+	InputTokens  int64     `json:"input_tokens"`
+	CachedTokens int64     `json:"cached_tokens"`
+	OutputTokens int64     `json:"output_tokens"`
+	CostUSD      float64   `json:"cost_usd"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 type Evaluation struct {
 	ID                  string    `json:"id"`
 	TaskID              string    `json:"task_id,omitempty"`
@@ -445,7 +426,32 @@ type Evaluation struct {
 	ChallengerRunID     string    `json:"challenger_run_id"`
 	ChampionSensorsOK   bool      `json:"champion_sensors_ok"`
 	ChallengerSensorsOK bool      `json:"challenger_sensors_ok"`
-	HumanWinner         string    `json:"human_winner,omitempty"` // champion, challenger, tie
+	HumanWinner         string    `json:"human_winner,omitempty"`
 	Notes               string    `json:"notes,omitempty"`
 	CreatedAt           time.Time `json:"created_at"`
+}
+
+type PushSubscriptionRecord struct {
+	ID        string    `json:"id"`
+	Endpoint  string    `json:"endpoint"`
+	P256DH    string    `json:"p256dh"`
+	Auth      string    `json:"auth"`
+	UserAgent string    `json:"user_agent,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type SplitProjectRequest struct {
+	NewProjectID string   `json:"new_project_id"`
+	NewName      string   `json:"new_name"`
+	RepoURLs     []string `json:"repo_urls,omitempty"`
+	TaskIDs      []string `json:"task_ids,omitempty"`
+	ClaimIDs     []string `json:"claim_ids,omitempty"`
+}
+
+type SplitProjectResult struct {
+	SourceProject *Project `json:"source_project"`
+	NewProject    *Project `json:"new_project"`
+	MovedRepos    int      `json:"moved_repos"`
+	MovedTasks    int      `json:"moved_tasks"`
+	MovedClaims   int      `json:"moved_claims"`
 }

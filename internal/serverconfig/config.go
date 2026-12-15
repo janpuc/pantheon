@@ -80,10 +80,7 @@ func ParseYAML(raw []byte) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Roles = roles
-	cfg.Brain = sanitizeBrain(cfg.Brain)
-	cfg.Providers = sanitizeProviders(cfg.Providers)
-	cfg.Git = sanitizeGit(cfg.Git)
-	return cfg, nil
+	return sanitizeConfig(cfg), nil
 }
 
 // ApplyEnv overlays PANTHEON_* environment variables onto cfg when non-empty.
@@ -91,75 +88,74 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 	if getenv == nil {
 		return cfg
 	}
-	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_URL")); v != "" {
-		cfg.Brain.EmbedURL = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_MODEL")); v != "" {
-		cfg.Brain.EmbedModel = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_API_KEY")); v != "" {
-		cfg.Brain.EmbedAPIKey = v
-	}
-	if v := getenv("PANTHEON_EMBED_QUERY_PREFIX"); v != "" {
-		cfg.Brain.EmbedQueryPrefix = v
-	}
-	if v := getenv("PANTHEON_EMBED_DOCUMENT_PREFIX"); v != "" {
-		cfg.Brain.EmbedDocumentPrefix = v
+	for _, ov := range []struct {
+		env  string
+		dst  *string
+		trim bool
+	}{
+		{"PANTHEON_EMBED_URL", &cfg.Brain.EmbedURL, true},
+		{"PANTHEON_EMBED_MODEL", &cfg.Brain.EmbedModel, true},
+		{"PANTHEON_EMBED_API_KEY", &cfg.Brain.EmbedAPIKey, true},
+		{"PANTHEON_EMBED_QUERY_PREFIX", &cfg.Brain.EmbedQueryPrefix, false},
+		{"PANTHEON_EMBED_DOCUMENT_PREFIX", &cfg.Brain.EmbedDocumentPrefix, false},
+		{"PANTHEON_RERANK_URL", &cfg.Brain.RerankURL, true},
+		{"PANTHEON_RERANK_MODEL", &cfg.Brain.RerankModel, true},
+		{"PANTHEON_RERANK_API_KEY", &cfg.Brain.RerankAPIKey, true},
+		{"PANTHEON_GIT_PROVIDER", &cfg.Git.Provider, true},
+		{"PANTHEON_GIT_HOST", &cfg.Git.Host, true},
+		{"PANTHEON_GIT_API_BASE", &cfg.Git.APIBase, true},
+	} {
+		v := getenv(ov.env)
+		if ov.trim {
+			v = strings.TrimSpace(v)
+		}
+		if v != "" {
+			*ov.dst = v
+		}
 	}
 	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_DIMENSIONS")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			cfg.Brain.EmbedDimensions = n
 		}
 	}
-	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_URL")); v != "" {
-		cfg.Brain.RerankURL = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_MODEL")); v != "" {
-		cfg.Brain.RerankModel = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_RERANK_API_KEY")); v != "" {
-		cfg.Brain.RerankAPIKey = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_GIT_PROVIDER")); v != "" {
-		cfg.Git.Provider = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_GIT_HOST")); v != "" {
-		cfg.Git.Host = v
-	}
-	if v := strings.TrimSpace(getenv("PANTHEON_GIT_API_BASE")); v != "" {
-		cfg.Git.APIBase = v
-	}
 
 	// Resolve provider API keys from configured apiKeyEnv or PANTHEON_PROVIDER_<NAME>_API_KEY.
 	for name, p := range cfg.Providers {
-		if p.APIKey == "" && p.APIKeyEnv != "" {
-			if k := strings.TrimSpace(getenv(p.APIKeyEnv)); k != "" {
-				p.APIKey = k
-			}
-		}
 		if p.APIKey == "" {
 			envKey := "PANTHEON_PROVIDER_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_API_KEY"
-			if k := strings.TrimSpace(getenv(envKey)); k != "" {
-				p.APIKey = k
+			for _, candidate := range []string{p.APIKeyEnv, envKey} {
+				if candidate == "" {
+					continue
+				}
+				if k := strings.TrimSpace(getenv(candidate)); k != "" {
+					p.APIKey = k
+					break
+				}
 			}
 		}
 		cfg.Providers[name] = p
 	}
 
+	return sanitizeConfig(cfg)
+}
+
+func sanitizeConfig(cfg Config) Config {
 	cfg.Brain = sanitizeBrain(cfg.Brain)
 	cfg.Providers = sanitizeProviders(cfg.Providers)
 	cfg.Git = sanitizeGit(cfg.Git)
 	return cfg
 }
 
+func trimURL(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
+
 func sanitizeBrain(b BrainConfig) BrainConfig {
-	b.EmbedURL = strings.TrimRight(strings.TrimSpace(b.EmbedURL), "/")
+	b.EmbedURL = trimURL(b.EmbedURL)
 	b.EmbedModel = strings.TrimSpace(b.EmbedModel)
 	b.EmbedAPIKey = strings.TrimSpace(b.EmbedAPIKey)
 	if b.EmbedDimensions < 0 {
 		b.EmbedDimensions = 0
 	}
-	b.RerankURL = strings.TrimRight(strings.TrimSpace(b.RerankURL), "/")
+	b.RerankURL = trimURL(b.RerankURL)
 	b.RerankModel = strings.TrimSpace(b.RerankModel)
 	b.RerankAPIKey = strings.TrimSpace(b.RerankAPIKey)
 	return b
@@ -172,15 +168,12 @@ func sanitizeProviders(in map[string]ProviderConfig) map[string]ProviderConfig {
 	out := make(map[string]ProviderConfig, len(in))
 	for k, v := range in {
 		name := strings.ToLower(strings.TrimSpace(k))
-		if name == "" {
+		v.BaseURL = trimURL(v.BaseURL)
+		if name == "" || v.BaseURL == "" {
 			continue
 		}
-		v.BaseURL = strings.TrimRight(strings.TrimSpace(v.BaseURL), "/")
 		v.APIKey = strings.TrimSpace(v.APIKey)
 		v.APIKeyEnv = strings.TrimSpace(v.APIKeyEnv)
-		if v.BaseURL == "" {
-			continue
-		}
 		out[name] = v
 	}
 	if len(out) == 0 {
@@ -192,6 +185,6 @@ func sanitizeProviders(in map[string]ProviderConfig) map[string]ProviderConfig {
 func sanitizeGit(g GitConfig) GitConfig {
 	g.Provider = strings.ToLower(strings.TrimSpace(g.Provider))
 	g.Host = strings.TrimSpace(g.Host)
-	g.APIBase = strings.TrimRight(strings.TrimSpace(g.APIBase), "/")
+	g.APIBase = trimURL(g.APIBase)
 	return g
 }

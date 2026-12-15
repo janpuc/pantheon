@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Check, ChevronDown } from "lucide-react";
 
 export interface SelectOption {
@@ -46,16 +46,11 @@ export function Select({
   const listId = useId();
 
   const normalizedOptions = useMemo(() => {
-    if (!value) return options;
-    if (options.some((o) => o.value === value)) return options;
-    const short = value.split("/").pop() || value;
-    return [{ value, label: short, title: value }, ...options];
+    if (!value || options.some((o) => o.value === value)) return options;
+    return [{ value, label: value.split("/").pop() || value, title: value }, ...options];
   }, [options, value]);
 
-  const selected = useMemo(
-    () => normalizedOptions.find((o) => o.value === value),
-    [normalizedOptions, value]
-  );
+  const selected = useMemo(() => normalizedOptions.find((o) => o.value === value), [normalizedOptions, value]);
 
   const grouped = useMemo(() => {
     const groups: Array<{ label: string; items: Array<{ opt: SelectOption; idx: number }> }> = [];
@@ -76,9 +71,7 @@ export function Select({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -103,31 +96,31 @@ export function Select({
 
   useEffect(() => {
     if (!open || activeIndex < 0 || !listRef.current) return;
-    const el = listRef.current.querySelector<HTMLElement>(`[data-opt-idx="${activeIndex}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    listRef.current.querySelector<HTMLElement>(`[data-opt-idx="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: ReactKeyboardEvent) => {
     if (disabled) return;
     if (!open) {
-      if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(e.key)) {
         e.preventDefault();
         setOpen(true);
       }
       return;
     }
+    const len = Math.max(1, normalizedOptions.length);
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActiveIndex((i) => (i + 1) % Math.max(1, normalizedOptions.length));
+      setActiveIndex((i) => (i + 1) % len);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActiveIndex((i) => (i <= 0 ? normalizedOptions.length - 1 : i - 1));
+      setActiveIndex((i) => (i <= 0 ? len - 1 : i - 1));
     } else if (e.key === "Home") {
       e.preventDefault();
       setActiveIndex(0);
     } else if (e.key === "End") {
       e.preventDefault();
-      setActiveIndex(Math.max(0, normalizedOptions.length - 1));
+      setActiveIndex(len - 1);
     } else if (e.key === "Enter") {
       e.preventDefault();
       const target = normalizedOptions[activeIndex];
@@ -139,8 +132,6 @@ export function Select({
       setOpen(false);
     }
   };
-
-  const sizeClasses = size === "sm" ? "h-8 px-2.5 text-xs gap-1.5" : "h-9 px-3 text-xs gap-2";
 
   return (
     <div ref={rootRef} className={`relative ${className}`}>
@@ -154,7 +145,9 @@ export function Select({
         disabled={disabled}
         onClick={() => !disabled && setOpen((o) => !o)}
         onKeyDown={handleKeyDown}
-        className={`w-full inline-flex items-center justify-between rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] transition-colors duration-120 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClasses}`}
+        className={`w-full inline-flex items-center justify-between rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] transition-colors duration-120 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+          size === "sm" ? "h-8 px-2.5 text-xs gap-1.5" : "h-9 px-3 text-xs gap-2"
+        }`}
       >
         <span className="flex items-center gap-1.5 min-w-0 truncate">
           {prefix && <span className="text-[var(--ink-secondary)] font-sans shrink-0">{prefix}</span>}
@@ -178,14 +171,9 @@ export function Select({
         >
           {grouped.map((g, gi) => (
             <div key={g.label || gi} className={gi > 0 ? "pt-1 border-t border-[var(--hairline)]" : ""}>
-              {g.label && (
-                <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--ink-muted)] select-none">
-                  {g.label}
-                </div>
-              )}
+              {g.label && <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--ink-muted)] select-none">{g.label}</div>}
               {g.items.map(({ opt, idx }) => {
                 const isSelected = opt.value === value;
-                const isActive = idx === activeIndex;
                 return (
                   <button
                     key={opt.value}
@@ -200,9 +188,7 @@ export function Select({
                       setOpen(false);
                     }}
                     className={`w-full flex items-center justify-between gap-2.5 rounded-[2px] px-2.5 py-1.5 text-left transition-colors duration-100 cursor-pointer ${
-                      isActive
-                        ? "bg-[var(--stone-3)] text-[var(--ink-primary)]"
-                        : "text-[var(--ink-primary)]/90 hover:bg-[var(--stone-3)]"
+                      idx === activeIndex ? "bg-[var(--stone-3)] text-[var(--ink-primary)]" : "text-[var(--ink-primary)]/90 hover:bg-[var(--stone-3)]"
                     }`}
                   >
                     <span className="min-w-0 flex items-center gap-2">
@@ -211,11 +197,7 @@ export function Select({
                       </span>
                       <span className="min-w-0">
                         <span className="block font-mono text-xs truncate">{opt.label}</span>
-                        {opt.sublabel && (
-                          <span className="block font-mono text-[10px] text-[var(--ink-muted)] truncate">
-                            {opt.sublabel}
-                          </span>
-                        )}
+                        {opt.sublabel && <span className="block font-mono text-[10px] text-[var(--ink-muted)] truncate">{opt.sublabel}</span>}
                       </span>
                     </span>
                     {opt.tier && (

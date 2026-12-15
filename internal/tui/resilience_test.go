@@ -113,19 +113,25 @@ type fakeProvider struct {
 	st localai.ProviderStatus
 }
 
-func (f *fakeProvider) Name() string                                                               { return f.st.Active }
-func (f *fakeProvider) Status() localai.ProviderStatus                                             { return f.st }
-func (f *fakeProvider) Prewarm(context.Context, localai.PrewarmRequest)                            {}
+func (f *fakeProvider) Name() string                                    { return f.st.Active }
+func (f *fakeProvider) Status() localai.ProviderStatus                  { return f.st }
+func (f *fakeProvider) Prewarm(context.Context, localai.PrewarmRequest) {}
 func (f *fakeProvider) StreamComplete(context.Context, localai.CompleteRequest, func(string)) (string, error) {
 	return "", nil
 }
-func (f *fakeProvider) NextStep(context.Context, localai.NextStepRequest) (string, error)          { return "", nil }
+func (f *fakeProvider) NextStep(context.Context, localai.NextStepRequest) (string, error) {
+	return "", nil
+}
 func (f *fakeProvider) ClassifyCommand(context.Context, localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
 	return localai.CommandRisk{}, nil
 }
-func (f *fakeProvider) TriageOutput(context.Context, localai.TriageOutputRequest) (string, error)  { return "", nil }
-func (f *fakeProvider) SummarizeTitle(context.Context, localai.TabTitleRequest) (string, error)    { return "", nil }
-func (f *fakeProvider) OCRImage(context.Context, string) (string, error)                           { return "", nil }
+func (f *fakeProvider) TriageOutput(context.Context, localai.TriageOutputRequest) (string, error) {
+	return "", nil
+}
+func (f *fakeProvider) SummarizeTitle(context.Context, localai.TabTitleRequest) (string, error) {
+	return "", nil
+}
+func (f *fakeProvider) OCRImage(context.Context, string) (string, error) { return "", nil }
 
 func TestAppleRecoveryProbeSchedulingGating(t *testing.T) {
 	// 1. Non-native build (Linux/Windows/Intel): strictly zero ticks.

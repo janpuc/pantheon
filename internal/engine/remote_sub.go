@@ -1,25 +1,24 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/httpclient"
 )
 
 const defaultSubStreamIdleTimeout = 180 * time.Second
 
-// SubCLIStatus describes one official subscription CLI inside pantheon-sub-runner.
 type SubCLIStatus struct {
 	Name          string `json:"name"`
-	Adapter       string `json:"adapter"` // pi-rpc or acp
+	Adapter       string `json:"adapter"`
 	Installed     bool   `json:"installed"`
 	BinaryPath    string `json:"binary_path,omitempty"`
 	Version       string `json:"version,omitempty"`
@@ -27,7 +26,6 @@ type SubCLIStatus struct {
 	LoginCommand  string `json:"login_command"`
 }
 
-// SubRunnerStatus reports the health and auth readiness of the optional subscription CLI runner.
 type SubRunnerStatus struct {
 	Enabled   bool           `json:"enabled"`
 	Reachable bool           `json:"reachable"`
@@ -36,65 +34,51 @@ type SubRunnerStatus struct {
 	Error     string         `json:"error,omitempty"`
 }
 
-// RemoteSubRequest is sent from pantheond to pantheon-sub-runner /v1/turn.
 type RemoteSubRequest struct {
-	Adapter           string    `json:"adapter"` // acp | pi-rpc | claude-cli | codex-cli
-	Command           string    `json:"command,omitempty"`
-	Args              []string  `json:"args,omitempty"`
-	Model             string    `json:"model"`
-	Effort            string    `json:"effort,omitempty"` // low | medium | high
-	SystemPrompt      string    `json:"system_prompt,omitempty"`
-	CompiledPacket    string    `json:"compiled_packet,omitempty"`
-	LocalSystemPrompt string    `json:"local_system_prompt,omitempty"`
+	Adapter           string            `json:"adapter"`
+	Command           string            `json:"command,omitempty"`
+	Args              []string          `json:"args,omitempty"`
+	Model             string            `json:"model"`
+	Effort            string            `json:"effort,omitempty"`
+	SystemPrompt      string            `json:"system_prompt,omitempty"`
+	CompiledPacket    string            `json:"compiled_packet,omitempty"`
+	LocalSystemPrompt string            `json:"local_system_prompt,omitempty"`
 	History           []Message         `json:"history,omitempty"`
 	UserPrompt        string            `json:"user_prompt"`
 	Images            []ImageAttachment `json:"images,omitempty"`
 	MCPServerURL      string            `json:"mcp_server_url"`
-	MCPToken          string    `json:"mcp_token,omitempty"`
-	WorkDir           string    `json:"work_dir,omitempty"`
-	Stream            bool      `json:"stream,omitempty"`
+	MCPToken          string            `json:"mcp_token,omitempty"`
+	WorkDir           string            `json:"work_dir,omitempty"`
+	Stream            bool              `json:"stream,omitempty"`
 }
 
-// RemoteSubStreamEvent is one NDJSON line returned by pantheon-sub-runner when Stream is true.
 type RemoteSubStreamEvent struct {
-	Type   string       `json:"type"` // event | result | error | ping
+	Type   string       `json:"type"`
 	Event  *StreamEvent `json:"event,omitempty"`
 	Result *TurnResult  `json:"result,omitempty"`
 	Error  string       `json:"error,omitempty"`
 }
 
-// RemoteSubAdapter proxies acp or pi-rpc turns to the isolated pantheon-sub-runner pod,
-// keeping pantheond distroless while preserving 100% pantheon-codemode MCP parity.
+// RemoteSubAdapter proxies acp/pi-rpc/claude-cli/codex-cli turns to pantheon-sub-runner.
 type RemoteSubAdapter struct {
-	AdapterName     string // "acp" or "pi-rpc"
+	AdapterName     string
 	BaseURL         string
 	Token           string
 	Command         string
 	Args            []string
 	HTTPClient      *http.Client
-	IdleReadTimeout time.Duration // idle read deadline between NDJSON lines/pings (default 180s)
-	RetryBackoffs   []time.Duration // optional override for tests (defaults to 1s, 2.5s, 5s -> 4 total attempts)
+	IdleReadTimeout time.Duration
+	RetryBackoffs   []time.Duration
 }
 
-// NewRemoteSubAdapter creates an EngineAdapter backed by pantheon-sub-runner.
-// Uses Timeout: 0 with Transport dial/header timeouts and an idle stream read deadline so
-// active multi-minute coding turns are never guillotined at a fixed wall-clock cap.
 func NewRemoteSubAdapter(adapterName, baseURL, token, command string, args ...string) *RemoteSubAdapter {
-	tr := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ResponseHeaderTimeout: 45 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-	}
 	return &RemoteSubAdapter{
 		AdapterName:     adapterName,
 		BaseURL:         strings.TrimRight(baseURL, "/"),
 		Token:           token,
 		Command:         command,
 		Args:            args,
-		HTTPClient:      &http.Client{Timeout: 0, Transport: tr},
+		HTTPClient:      httpclient.Stream(45 * time.Second),
 		IdleReadTimeout: defaultSubStreamIdleTimeout,
 	}
 }
@@ -110,76 +94,37 @@ func (r *RemoteSubAdapter) retryBackoffs() []time.Duration {
 
 func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	if r.BaseURL == "" {
-		return nil, &EngineError{
-			Code:      ErrCodeSubRunnerUnreachable,
-			Summary:   "Subscription runner is not configured",
-			Detail:    "subscription runner URL is not configured",
-			Retryable: false,
-		}
+		return nil, &EngineError{Code: ErrCodeSubRunnerUnreachable, Summary: "Subscription runner is not configured", Detail: "subscription runner URL is not configured"}
 	}
-	payload := RemoteSubRequest{
-		Adapter:           r.AdapterName,
-		Command:           r.Command,
-		Args:              r.Args,
-		Model:             req.Model,
-		Effort:            req.Effort,
-		SystemPrompt:      req.SystemPrompt,
-		CompiledPacket:    req.CompiledPacket,
-		LocalSystemPrompt: req.LocalSystemPrompt,
-		History:           req.History,
-		UserPrompt:        req.UserPrompt,
-		Images:            req.Images,
-		MCPServerURL:      req.MCPServerURL,
-		MCPToken:          req.MCPToken,
-		WorkDir:           req.WorkDir,
-		Stream:            onEvent != nil,
-	}
-	body, err := json.Marshal(payload)
+	body, err := json.Marshal(RemoteSubRequest{
+		Adapter: r.AdapterName, Command: r.Command, Args: r.Args, Model: req.Model, Effort: req.Effort,
+		SystemPrompt: req.SystemPrompt, CompiledPacket: req.CompiledPacket, LocalSystemPrompt: req.LocalSystemPrompt,
+		History: req.History, UserPrompt: req.UserPrompt, Images: req.Images,
+		MCPServerURL: req.MCPServerURL, MCPToken: req.MCPToken, WorkDir: req.WorkDir, Stream: onEvent != nil,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	backoffs := r.retryBackoffs()
-	maxAttempts := 1 + len(backoffs)
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	return retryLoop(ctx, "subscription runner", r.retryBackoffs(), func(phase, msg string) {
+		emitEvent(onEvent, StreamEvent{Type: "status", Phase: phase, Message: msg})
+	}, func() (*TurnResult, *EngineError, bool) {
 		emittedOutput := false
-		wrappedOnEvent := onEvent
+		wrapped := onEvent
 		if onEvent != nil {
-			wrappedOnEvent = func(ev StreamEvent) {
+			wrapped = func(ev StreamEvent) {
 				if ev.Type == "text_delta" || ev.Type == "thought_delta" || ev.Type == "tool_start" || ev.Type == "tool_result" {
 					emittedOutput = true
 				}
 				onEvent(ev)
 			}
 		}
-
-		res, statusCode, retryAfter, callErr := r.runTurnOnce(ctx, body, wrappedOnEvent)
+		res, statusCode, retryAfter, callErr := r.runTurnOnce(ctx, body, wrapped)
 		if callErr == nil {
-			return res, nil
+			return res, nil, false
 		}
-
-		ee := ClassifySubRunnerError(callErr, statusCode, retryAfter)
-		if emittedOutput || !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
-			return nil, ee
-		}
-
-		wait := JitteredDelay(backoffs[attempt])
-		if ee.RetryAfter > wait {
-			wait = minDuration(ee.RetryAfter, maxRetryAfterWait)
-		}
-		if onEvent != nil {
-			onEvent(StreamEvent{
-				Type:    "status",
-				Phase:   "retrying",
-				Message: FormatRetryStatus("subscription runner", attempt+2, maxAttempts),
-			})
-		}
-		if sleepErr := SleepContext(ctx, wait); sleepErr != nil {
-			return nil, ClassifyError(sleepErr, 0)
-		}
-	}
-	return nil, ClassifySubRunnerError(fmt.Errorf("subscription runner unavailable"), 0, 0)
+		return nil, ClassifySubRunnerError(callErr, statusCode, retryAfter), emittedOutput
+	})
 }
 
 func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent func(StreamEvent)) (*TurnResult, int, time.Duration, error) {
@@ -199,8 +144,7 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		retryAfter := ParseRetryAfter(resp.Header.Get("Retry-After"))
-		return nil, resp.StatusCode, retryAfter, fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After")), fmt.Errorf("subscription runner status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/x-ndjson") {
@@ -208,44 +152,37 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 		if idleTimeout <= 0 {
 			idleTimeout = defaultSubStreamIdleTimeout
 		}
-		var idleTimedOut atomic.Bool
-		idleTimer := time.AfterFunc(idleTimeout, func() {
-			idleTimedOut.Store(true)
-			_ = resp.Body.Close()
-		})
-		defer idleTimer.Stop()
-
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		var finalRes *TurnResult
-		for scanner.Scan() {
-			idleTimer.Reset(idleTimeout)
-			line := strings.TrimSpace(scanner.Text())
+		var streamErr error
+		timedOut, scanErr := scanLinesWithIdleTimeout(resp.Body, idleTimeout, func(line string) error {
 			if line == "" {
-				continue
+				return nil
 			}
 			var ev RemoteSubStreamEvent
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
-				continue
+			if json.Unmarshal([]byte(line), &ev) != nil {
+				return nil
 			}
 			switch ev.Type {
-			case "ping":
-				// Lightweight keepalive from pantheon-sub-runner: keeps idleTimer fresh during long steps.
 			case "event":
-				if ev.Event != nil && onEvent != nil {
-					onEvent(*ev.Event)
+				if ev.Event != nil {
+					emitEvent(onEvent, *ev.Event)
 				}
 			case "result":
 				finalRes = ev.Result
 			case "error":
-				return nil, 0, 0, fmt.Errorf("subscription runner: %s", ev.Error)
+				streamErr = fmt.Errorf("subscription runner: %s", ev.Error)
+				return errStopScan
 			}
+			return nil
+		})
+		if streamErr != nil {
+			return nil, 0, 0, streamErr
 		}
-		if idleTimedOut.Load() {
+		if timedOut {
 			return nil, 0, 0, fmt.Errorf("subscription runner stream idle timeout after %s", idleTimeout)
 		}
-		if err := scanner.Err(); err != nil && ctx.Err() == nil {
-			return nil, 0, 0, fmt.Errorf("read subscription stream: %w", err)
+		if scanErr != nil && !errors.Is(scanErr, errStopScan) && ctx.Err() == nil {
+			return nil, 0, 0, fmt.Errorf("read subscription stream: %w", scanErr)
 		}
 		if finalRes == nil {
 			return nil, 0, 0, fmt.Errorf("subscription runner stream closed without final result")
@@ -277,34 +214,37 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 	return &out, 0, 0, nil
 }
 
+var errStopScan = errors.New("stop scan")
+
+var statusHTTPClient = httpclient.New(2 * time.Second)
+
 // FetchSubRunnerStatus queries the subscription runner /v1/status endpoint with a short timeout.
 func FetchSubRunnerStatus(ctx context.Context, baseURL, token string) SubRunnerStatus {
 	if strings.TrimSpace(baseURL) == "" {
 		return SubRunnerStatus{Enabled: false}
 	}
+	fail := func(msg string) SubRunnerStatus { return SubRunnerStatus{Enabled: true, Endpoint: baseURL, Error: msg} }
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(sctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/status", nil)
 	if err != nil {
-		return SubRunnerStatus{Enabled: true, Endpoint: baseURL, Error: err.Error()}
+		return fail(err.Error())
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := statusHTTPClient.Do(req)
 	if err != nil {
-		return SubRunnerStatus{Enabled: true, Endpoint: baseURL, Error: err.Error()}
+		return fail(err.Error())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return SubRunnerStatus{Enabled: true, Endpoint: baseURL, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		return fail(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	}
 	var st SubRunnerStatus
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		return SubRunnerStatus{Enabled: true, Endpoint: baseURL, Error: err.Error()}
+		return fail(err.Error())
 	}
-	st.Enabled = true
-	st.Reachable = true
-	st.Endpoint = baseURL
+	st.Enabled, st.Reachable, st.Endpoint = true, true, baseURL
 	return st
 }

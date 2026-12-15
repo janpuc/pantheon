@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash"
+	"hash/fnv"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -15,597 +20,411 @@ import (
 
 // ChatItem represents one message, tool-trace turn, local command, or inline A/B comparison in Stream.
 type ChatItem struct {
-	ID           string
-	Role         string // user | assistant | system | error | compare | local_cmd
-	WorkRole        string // chat | deep | code | fast | review
-	Text            string
-	Thinking        string
-	ThinkDurationMs int64
-	RecalledClaims  []string
-	Command         string
-	Cwd             string
-	ExitCode        int
-	Truncated       bool
-	TriageSummary   string
-	Model        string
-	RouteReason  string
-	QuotaWarning string
-	Engine       string
-	ProjectID    string
-	Fork         bool
-	InputTokens  int
-	CachedTokens int
-	OutputTokens int
-	CostUSD      float64
-	TTFTMs       int64
-	DurationMs   int64
-	TokensPerSec float64
-	ToolTraces   []engine.ToolTrace
-	ToolStarts   []time.Time
-	LocalWrites  []LocalWriteSummary
-	Attachments  []brain.Artifact
-	Compare      *CompareResult
-	Streaming    bool
-	StartedAt    time.Time
-	ErrCode      string
-	ErrDetail    string
-	ErrRetryable bool
+	ID, Role, WorkRole, Text, Thinking, Command, Cwd, TriageSummary string
+	Model, RouteReason, QuotaWarning, Engine, ProjectID             string
+	ErrCode, ErrDetail                                              string
+	ThinkDurationMs, TTFTMs, DurationMs                             int64
+	ExitCode, InputTokens, CachedTokens, OutputTokens               int
+	CostUSD, TokensPerSec                                           float64
+	Truncated, Fork, Streaming, ErrRetryable                        bool
+	StartedAt                                                       time.Time
+	RecalledClaims                                                  []string
+	ToolTraces                                                      []engine.ToolTrace
+	ToolStarts                                                      []time.Time
+	LocalWrites                                                     []LocalWriteSummary
+	Attachments                                                     []brain.Artifact
+	Compare                                                         *CompareResult
 }
 
-// LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document
-// and the owning ChatItem index, optional live tool index, and block kind so clicks toggle only that specific block.
+// LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.
 type LineRange struct {
-	Start   int
-	End     int
-	ItemIdx int
-	ToolIdx int    // >= 0 for individual live streaming tool rows ("live_tool"); -1 otherwise
-	Kind    string // "tools" | "live_tool" | "tools_expand" | "thinking" | "memories" | "error"
+	Start, End, ItemIdx, ToolIdx int
+	Kind                         string
 }
 
-// SlashCommand describes one inline autocomplete entry in the composer.
-type SlashCommand struct {
-	Cmd  string
-	Hint string
+type SlashCommand struct{ Cmd, Hint string }
+
+type StreamRenderOptions struct {
+	Width                                             int
+	DefaultExpanded                                   bool
+	ExpandedTools, ExpandedThinking, ExpandedMemories map[int]bool
+	ExpandedLiveTools                                 map[string]bool
+	SpinnerView, LiveStats, Project                   string
+	BaseURL, PinnedDir, HoveredTarget                 string
+	Keys                                              config.KeyMap
+	Cache                                             *streamItemCache
 }
 
-var slashCommands = []SlashCommand{
-	{Cmd: "/model", Hint: "<model-id> switch foreground voice"},
-	{Cmd: "/in", Hint: "<project> mount remote project context"},
-	{Cmd: "/out", Hint: "return to global stream"},
-	{Cmd: "/local", Hint: "[path|off] toggle ephemeral local session access"},
-	{Cmd: "/workers", Hint: "inspect live and recent cluster worker jobs"},
-	{Cmd: "/sanctuary", Hint: "enter living Ambient Sanctuary view"},
-	{Cmd: "/clear", Hint: "clear visible stream canvas (keeps history)"},
-	{Cmd: "/history", Hint: "reload persisted stream history"},
-	{Cmd: "/revert", Hint: "[path] restore previous local file before Pantheon edit"},
-	{Cmd: "/inbox", Hint: "switch to Inbox triage view"},
-	{Cmd: "/projects", Hint: "switch to Projects and Brain view"},
-	{Cmd: "/run", Hint: "<project> <brief> dispatch durable worker run"},
-	{Cmd: "/steer", Hint: "[run-id] <msg> steer an active run live"},
-	{Cmd: "/steps", Hint: "[run-id] inspect vertical Step Rail"},
-	{Cmd: "/deep", Hint: "<prompt> run explicit deep-role reasoning"},
-	{Cmd: "/policy", Hint: "inspect 5-role model policy"},
-	{Cmd: "/scoreboard", Hint: "show personal model scoreboard"},
-	{Cmd: "/compare", Hint: "<model-a> <model-b> <prompt> side-by-side A/B"},
-	{Cmd: "/spark", Hint: "<idea> capture a new Spark"},
-	{Cmd: "/attach", Hint: "<local-path> upload and attach a file"},
-	{Cmd: "/detach", Hint: "[name|index] remove pending attachments"},
-	{Cmd: "/download", Hint: "<artifact-id> [dest] download artifact to cwd"},
-	{Cmd: "/usage", Hint: "open multi-window subscription quotas overlay"},
-	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
-	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
-	{Cmd: "/suggest", Hint: "[on|off] toggle inline ghost-text autocomplete"},
-	{Cmd: "/intelligence", Hint: "[provider|feature] inspect or configure local intelligence"},
-	{Cmd: "/haptics", Hint: "[on|off|reset|<key> <val>] inspect or tune Force Touch haptics"},
-	{Cmd: "/copy", Hint: "copy latest reply to clipboard (OSC 52)"},
-	{Cmd: "/undo", Hint: "undo last turn back into composer"},
-	{Cmd: "/retry", Hint: "undo and resend last turn"},
-	{Cmd: "/brain", Hint: "<query> hybrid recall from Brain"},
-	{Cmd: "/quit", Hint: "exit Pantheon TUI"},
+type streamCacheEntry struct {
+	block     string
+	lineCount int
+	relZones  []LineRange
+	isUser    bool
 }
 
-var rlmCallRe = regexp.MustCompile(`llm\.(query|map)\s*\(`)
+type streamItemCache struct {
+	mu      sync.Mutex
+	entries map[uint64]streamCacheEntry
+}
 
-// MatchingSlashCommands returns slash commands matching the current composer prefix.
-func MatchingSlashCommands(input string) []SlashCommand {
-	s := strings.TrimSpace(input)
-	if !strings.HasPrefix(s, "/") || strings.Contains(s, "\n") {
-		return nil
+func newStreamItemCache() *streamItemCache {
+	return &streamItemCache{entries: make(map[uint64]streamCacheEntry, 64)}
+}
+
+func (c *streamItemCache) get(k uint64) (streamCacheEntry, bool) {
+	c.mu.Lock()
+	e, ok := c.entries[k]
+	c.mu.Unlock()
+	return e, ok
+}
+
+func (c *streamItemCache) put(k uint64, e streamCacheEntry) {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[uint64]streamCacheEntry, 64)
+	} else if len(c.entries) >= 512 {
+		clear(c.entries)
 	}
-	first := strings.Fields(s)[0]
-	var out []SlashCommand
-	for _, sc := range slashCommands {
-		if strings.HasPrefix(sc.Cmd, strings.ToLower(first)) {
-			out = append(out, sc)
+	c.entries[k] = e
+	c.mu.Unlock()
+}
+
+func hashStrs(h hash.Hash64, vals ...string) {
+	var lb [4]byte
+	for _, s := range vals {
+		binary.LittleEndian.PutUint32(lb[:], uint32(len(s)))
+		_, _ = h.Write(lb[:])
+		if s != "" {
+			_, _ = h.Write([]byte(s))
 		}
 	}
-	return out
 }
 
-// RenderStreamDocument renders the calm, document-like vertical flow of the Stream view.
-func RenderStreamDocument(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) string {
-	doc, _ := RenderStreamDocumentWithToolZones(theme, items, width, toolsExpanded, spinnerView, liveStats, project, baseURL, kbOpt...)
-	return doc
+func hashNums(h hash.Hash64, vals ...int64) {
+	var b [8]byte
+	for _, v := range vals {
+		binary.LittleEndian.PutUint64(b[:], uint64(v))
+		_, _ = h.Write(b[:])
+	}
 }
 
-// RenderStreamDocumentWithToolZones renders the Stream document and returns exact [Start, End) line ranges
-// for every rendered Code Mode tool block so mouse clicks expand or collapse tools cleanly.
-func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int, toolsExpanded bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
-	return RenderStreamDocumentWithItemState(theme, items, width, toolsExpanded, nil, spinnerView, liveStats, project, baseURL, kbOpt...)
-}
+func b2i(b bool) int64 { return pick(b, int64(1), int64(0)) }
 
-// RenderStreamDocumentWithItemState renders the Stream document with per-item tool block expansion overrides.
-func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
-	return RenderStreamDocumentWithFullState(theme, items, width, defaultExpanded, expandedByItem, nil, spinnerView, liveStats, project, baseURL, kbOpt...)
-}
-
-// RenderStreamDocumentWithFullState renders the Stream document with independent per-item expansion overrides
-// for both Code Mode tool blocks and model Thinking blocks.
-func RenderStreamDocumentWithFullState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
-	return RenderStreamDocumentWithPlatinumState(theme, items, width, defaultExpanded, expandedByItem, expandedThinking, nil, spinnerView, liveStats, project, baseURL, kbOpt...)
-}
-
-// RenderStreamDocumentWithPlatinumState renders the Platinum editorial Stream document with independent per-item
-// expansion overrides for tools, thinking prose, and recalled Brain memories.
-func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
-	doc, zones, _ := RenderStreamDocumentWithHover(theme, items, width, defaultExpanded, expandedByItem, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, "", kbOpt...)
-	return doc, zones
-}
-
-// RenderStreamDocumentWithHover renders the Platinum editorial Stream document with paired visible hover
-// highlighting strictly on 1-line clickable toggle headers, returning the document, 1-line header hit zones,
-// and user prompt turn-band start lines for scroll-boundary haptics.
-func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
-	return RenderStreamDocumentWithLinks(theme, items, width, defaultExpanded, expandedByItem, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, "", hoveredTarget, kbOpt...)
-}
-
-// RenderStreamDocumentWithLinks renders the Stream document with OSC 8 hyperlinks for artifacts,
-// HTTP(S) URLs, and existing local workspace files inside pinnedDir, plus paired hover highlights.
-func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, pinnedDir string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
-	return RenderStreamDocumentWithLiveTools(theme, items, width, defaultExpanded, expandedByItem, nil, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, pinnedDir, hoveredTarget, kbOpt...)
-}
-
-// RenderStreamDocumentWithLiveTools renders the Stream document with per-row live streaming tool expansion,
-// individual live tool hit zones, OSC 8 hyperlinks, and paired hover highlights.
-func RenderStreamDocumentWithLiveTools(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedLiveTools map[string]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, pinnedDir string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
-	kb := config.DefaultKeyMap()
-	if len(kbOpt) > 0 {
-		kb = kbOpt[0].Merge()
+func itemCacheKey(it ChatItem, docW int, light bool, baseURL, pinnedDir, toggleOutKey string, flags uint16) uint64 {
+	h := fnv.New64a()
+	hashNums(h, int64(docW), b2i(light), int64(flags), it.ThinkDurationMs, int64(it.ExitCode), it.DurationMs,
+		b2i(it.Truncated), b2i(it.Fork), b2i(it.ErrRetryable),
+		int64(len(it.RecalledClaims)), int64(len(it.ToolTraces)), int64(len(it.LocalWrites)), int64(len(it.Attachments)))
+	hashStrs(h, baseURL, pinnedDir, toggleOutKey, it.Role, it.WorkRole, it.Text, it.Thinking, it.Command,
+		it.Cwd, it.TriageSummary, it.Model, it.RouteReason, it.QuotaWarning, it.ProjectID, it.ErrCode, it.ErrDetail)
+	hashStrs(h, it.RecalledClaims...)
+	for _, tr := range it.ToolTraces {
+		hashStrs(h, tr.Name, tr.Output)
+		_, _ = h.Write(tr.Arguments)
+		hashNums(h, tr.DurationMs, b2i(tr.IsError))
 	}
-	docW := maxInt(30, width-2)
-	if len(items) == 0 {
-		return RenderEmptyCanvasEmblem(theme, docW, 24, 0, project, 0, false, kb), nil, nil
+	for _, w := range it.LocalWrites {
+		hashStrs(h, w.Path)
+		hashNums(h, int64(w.Added), int64(w.Removed))
 	}
-
-	var blocks []string
-	var toolZones []LineRange
-	var turnLines []int
-	lineCursor := 0
-	sep := "\n\n"
-	sepLines := maxInt(0, strings.Count(sep, "\n")-1) // 1 blank line between blocks for "\n\n"
-	prevAsstModel := ""
-	prevAsstRole := ""
-
-	for idx, it := range items {
-		if idx > 0 {
-			lineCursor += sepLines
-		}
-		switch it.Role {
-		case "user":
-			turnLines = append(turnLines, lineCursor)
-			blk := renderUserBand(theme, it, docW, baseURL)
-			blocks = append(blocks, blk)
-			lineCursor += strings.Count(blk, "\n") + 1
-
-		case "assistant":
-			wRole := it.WorkRole
-			if wRole == "" {
-				wRole = "chat"
-			}
-			isNonDefaultRole := wRole != "chat"
-			isFailover := it.RouteReason != "" && !strings.HasPrefix(it.RouteReason, "pinned") && it.RouteReason != "explicit" && it.RouteReason != "project pinned"
-			modelChanged := prevAsstModel != "" && it.Model != "" && it.Model != prevAsstModel
-			roleChanged := prevAsstRole != "" && wRole != prevAsstRole
-			if it.Model != "" {
-				prevAsstModel = it.Model
-			}
-			prevAsstRole = wRole
-
-			var parts []string
-			subLine := lineCursor
-			appendPart := func(s string, blankBefore bool, zoneKind string) {
-				if blankBefore && len(parts) > 0 {
-					parts = append(parts, "")
-					subLine++
-				}
-				lines := strings.Count(s, "\n") + 1
-				if zoneKind != "" {
-					// Strictly restrict hit-testing to the 1-line clickable header row (never multi-line body text).
-					toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + 1, ItemIdx: idx, ToolIdx: -1, Kind: zoneKind})
-				}
-				parts = append(parts, s)
-				subLine += lines
-			}
-
-			// Whisper-quiet 2-col metadata line ONLY on non-default role, failover, model switch, or quota warning.
-			var metaBadges []string
-			if (it.Model != "" || isNonDefaultRole) && (isNonDefaultRole || isFailover || modelChanged || roleChanged) {
-				badge := fmt.Sprintf("%s / %s", wRole, shortName(it.Model))
-				if isFailover {
-					badge += fmt.Sprintf(" (%s)", it.RouteReason)
-				}
-				metaBadges = append(metaBadges, theme.MetaText.Render(badge))
-			}
-			if it.QuotaWarning != "" {
-				metaBadges = append(metaBadges, theme.BadgeWarn.Render(it.QuotaWarning))
-			}
-			if len(metaBadges) > 0 {
-				appendPart("  "+strings.Join(metaBadges, "  "), false, "")
-			}
-
-			itemExpanded := defaultExpanded
-			if expandedByItem != nil {
-				if v, ok := expandedByItem[idx]; ok {
-					itemExpanded = v
-				}
-			}
-			memExpanded := defaultExpanded
-			if expandedMemories != nil {
-				if v, ok := expandedMemories[idx]; ok {
-					memExpanded = v
-				}
-			}
-
-			// Quiet clickable "✓ N memories" line directly above thinking/tools/response.
-			if len(it.RecalledClaims) > 0 {
-				memHovered := hoveredTarget == fmt.Sprintf("stream:memories:%d", idx)
-				mb := renderRecalledMemoriesBlock(theme, it.RecalledClaims, maxInt(20, docW-4), memExpanded, memHovered)
-				appendPart(mb, false, "memories")
-			}
-
-			// Inline muted italic Thinking stream / quiet collapsible Thought block.
-			// When a turn is active with zero thinking/tools/text arrived yet, render NOTHING synthetic in the transcript
-			// (the live status lives cleanly in the embedded Oculus hairline notch above the composer).
-			inThinkingPhase := it.Streaming && strings.TrimSpace(it.Thinking) != "" && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
-			contentW := maxInt(20, docW-4)
-			thinkHovered := hoveredTarget == fmt.Sprintf("stream:thinking:%d", idx)
-			if inThinkingPhase {
-				thinkExpanded := defaultExpanded
-				if expandedThinking != nil {
-					if v, ok := expandedThinking[idx]; ok {
-						thinkExpanded = v
-					}
-				}
-				elapsed := ""
-				if !it.StartedAt.IsZero() {
-					elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
-				} else if strings.TrimSpace(liveStats) != "" {
-					elapsed = "  " + strings.TrimSpace(liveStats)
-				}
-				tb := renderThinkingBlock(theme, it.Thinking, true, elapsed, 0, spinnerView, contentW, thinkExpanded, thinkHovered)
-				appendPart(tb, false, "thinking")
-			} else if strings.TrimSpace(it.Thinking) != "" {
-				concise := len(wrapPlainLines(strings.TrimSpace(it.Thinking), contentW)) <= 6
-				thinkExpanded := defaultExpanded || concise
-				if expandedThinking != nil {
-					if v, ok := expandedThinking[idx]; ok {
-						thinkExpanded = v
-					}
-				}
-				tb := renderThinkingBlock(theme, it.Thinking, false, "", it.ThinkDurationMs, spinnerView, contentW, thinkExpanded, thinkHovered)
-				zoneKind := "thinking"
-				if concise && thinkExpanded {
-					// Concise inline thought renders directly as plain italic prose with no toggle header.
-					zoneKind = ""
-				}
-				appendPart(tb, false, zoneKind)
-			}
-
-			visibleTraces := filterVisibleToolTraces(it.ToolTraces)
-			if len(visibleTraces) > 0 {
-				if it.Streaming {
-					tb, rowOffsets := renderLiveToolStepTree(theme, visibleTraces, it.ToolStarts, spinnerView, contentW, itemExpanded, idx, expandedLiveTools, hoveredTarget)
-					blankBefore := len(parts) > 0 && !it.Streaming && strings.TrimSpace(it.Thinking) != ""
-					if blankBefore {
-						parts = append(parts, "")
-						subLine++
-					}
-					for ti, off := range rowOffsets {
-						toolZones = append(toolZones, LineRange{
-							Start:   subLine + off,
-							End:     subLine + off + 1,
-							ItemIdx: idx,
-							ToolIdx: ti,
-							Kind:    "live_tool",
-						})
-					}
-					parts = append(parts, tb)
-					subLine += strings.Count(tb, "\n") + 1
-				} else {
-					toolsHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-					tb := renderToolTracesWithHover(theme, visibleTraces, contentW, itemExpanded, toolsHovered, kb)
-					appendPart(tb, len(parts) > 0 && strings.TrimSpace(it.Thinking) != "", "tools")
-				}
-			}
-			if len(it.LocalWrites) > 0 {
-				writesHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-				wb := renderLocalWritesSummary(theme, it.LocalWrites, contentW, itemExpanded, writesHovered)
-				zoneKind := ""
-				if len(visibleTraces) == 0 {
-					zoneKind = "tools"
-				}
-				appendPart(wb, false, zoneKind)
-			}
-
-			if strings.TrimSpace(it.Text) != "" {
-				var prose string
-				if it.Streaming {
-					wrapped := strings.Join(wrapPlainLines(it.Text, maxInt(24, docW-4)), "\n")
-					prose = indentBlock(LinkifyStreamContent(wrapped, baseURL, pinnedDir)+theme.BadgeInfo.Render(ghostCaretGlyph), "  ")
-				} else {
-					md := RenderMarkdownWithTheme(it.Text, maxInt(24, docW-4), theme.Light)
-					prose = indentBlock(LinkifyStreamContent(md, baseURL, pinnedDir), "  ")
-				}
-				appendPart(prose, len(parts) > 0, "")
-			}
-
-			if len(parts) == 0 {
-				if idx > 0 {
-					lineCursor -= sepLines
-				}
-				continue
-			}
-			blk := strings.Join(parts, "\n")
-			blocks = append(blocks, blk)
-			lineCursor += strings.Count(blk, "\n") + 1
-
-		case "local_cmd":
-			itemExpanded := defaultExpanded
-			if expandedByItem != nil {
-				if v, ok := expandedByItem[idx]; ok {
-					itemExpanded = v
-				}
-			}
-			cmdHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-			expandHovered := hoveredTarget == fmt.Sprintf("stream:tools_expand:%d", idx)
-			rawCmd, expandOffset := renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, cmdHovered, expandHovered, kb)
-			blk := indentBlock(LinkifyStreamContent(rawCmd, baseURL, pinnedDir), "  ")
-			tbLines := strings.Count(blk, "\n") + 1
-			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + 1, ItemIdx: idx, ToolIdx: -1, Kind: "tools"})
-			if expandOffset >= 0 {
-				toolZones = append(toolZones, LineRange{Start: lineCursor + expandOffset, End: lineCursor + expandOffset + 1, ItemIdx: idx, ToolIdx: -1, Kind: "tools_expand"})
-			}
-			blocks = append(blocks, blk)
-			lineCursor += tbLines
-
-		case "compare":
-			if it.Compare != nil {
-				blk := indentBlock(renderCompareBlock(theme, it.Compare, maxInt(24, docW-4)), "  ")
-				blocks = append(blocks, blk)
-				lineCursor += strings.Count(blk, "\n") + 1
-			}
-
-		case "error":
-			errExpanded := defaultExpanded
-			if expandedByItem != nil {
-				if v, ok := expandedByItem[idx]; ok {
-					errExpanded = v
-				}
-			}
-			errHovered := hoveredTarget == fmt.Sprintf("stream:error:%d", idx)
-			blk, toggleOffset := renderErrorCallout(theme, it, maxInt(24, docW-4), errExpanded, errHovered, kb)
-			errLines := strings.Count(blk, "\n") + 1
-			if toggleOffset >= 0 {
-				toolZones = append(toolZones, LineRange{Start: lineCursor + toggleOffset, End: lineCursor + toggleOffset + 1, ItemIdx: idx, ToolIdx: -1, Kind: "error"})
-			}
-			blocks = append(blocks, blk)
-			lineCursor += errLines
-
-		default:
-			blk := theme.MetaText.Render("  " + it.Text)
-			blocks = append(blocks, blk)
-			lineCursor += strings.Count(blk, "\n") + 1
-		}
+	for _, a := range it.Attachments {
+		hashStrs(h, a.ID, a.Filename, a.DownloadURL)
+		hashNums(h, a.SizeBytes)
 	}
-	return strings.Join(blocks, sep), toolZones, turnLines
-}
-
-var geometricSpinnerFrames = []string{"◐", "◓", "◑", "◒"}
-
-// renderErrorCallout renders a clean crimson-railed error line with human summary, optional
-// Alt+R retry hint, and collapsed technical detail expandable via click or Ctrl+O.
-func renderErrorCallout(theme Theme, it ChatItem, width int, expanded bool, hovered bool, kb config.KeyMap) (string, int) {
-	rail := theme.BadgeErr.Render("▎")
-	summary := strings.TrimSpace(it.Text)
-	if summary == "" {
-		summary = "Model request failed"
+	if it.Compare != nil {
+		hashStrs(h, it.Compare.Prompt, it.Compare.A.Model, it.Compare.A.Text, it.Compare.A.Error, it.Compare.B.Model, it.Compare.B.Text, it.Compare.B.Error)
+		hashNums(h, it.Compare.A.DurationMs, int64(it.Compare.A.Tokens), it.Compare.B.DurationMs, int64(it.Compare.B.Tokens))
 	}
-	summaryStyle := lipgloss.NewStyle().Foreground(theme.Danger).Bold(true)
-	var lines []string
-	wrappedSummary := wrapPlainLines(summary, maxInt(20, width-4))
-	for _, ln := range wrappedSummary {
-		lines = append(lines, "  "+rail+" "+summaryStyle.Render(ln))
-	}
-
-	var hints []string
-	if it.ErrRetryable {
-		hints = append(hints, "Alt+R retry")
-	}
-	detail := strings.TrimSpace(it.ErrDetail)
-	hasDetail := detail != "" && detail != summary
-	toggleOffset := -1
-	if hasDetail {
-		toolsKey := displayKey(kb.Merge().ToggleOut)
-		if toolsKey == "" {
-			toolsKey = "Ctrl+O"
-		}
-		if expanded {
-			hints = append(hints, "▾ details ("+toolsKey+" to hide)")
-		} else {
-			hints = append(hints, "▸ details (click or "+toolsKey+")")
-		}
-	}
-	if len(hints) > 0 {
-		if hasDetail {
-			toggleOffset = len(lines)
-		}
-		hintStyle := theme.MetaText
-		if hasDetail && hovered {
-			hintStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-		}
-		lines = append(lines, "  "+rail+" "+hintStyle.Render(strings.Join(hints, "   ")))
-	}
-	if hasDetail && expanded {
-		for _, dl := range wrapPlainLines(detail, maxInt(20, width-6)) {
-			lines = append(lines, "  "+rail+"   "+theme.MetaText.Render(dl))
-		}
-	}
-	return strings.Join(lines, "\n"), toggleOffset
-}
-
-// GeometricSpinner returns the crisp 10Hz geometric spinner glyph for frame.
-func GeometricSpinner(frame int) string {
-	if frame < 0 {
-		frame = 0
-	}
-	return geometricSpinnerFrames[frame%len(geometricSpinnerFrames)]
+	return h.Sum64()
 }
 
 var (
+	rlmCallRe    = regexp.MustCompile(`llm\.(query|map)\s*\(`)
 	localReadRe  = regexp.MustCompile(`local\.readFile\(\s*["']([^"']+)["']`)
 	localListRe  = regexp.MustCompile(`local\.listDir\(\s*["']([^"']*)["']`)
 	localWriteRe = regexp.MustCompile(`local\.writeFile\(\s*["']([^"']+)["']`)
 	localExecRe  = regexp.MustCompile(`local\.exec\(\s*["']([^"']+)["']`)
 )
 
-func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
-	strippedName := stripMCPToolLabelPrefix(tr.Name)
-	name := strings.ToLower(strippedName)
-	code := extractTraceSnippet(tr)
-	switch {
-	case strings.Contains(code, "local.batchWrite"):
-		if done {
-			return "Wrote local files"
+func lookupBoolOverride(m map[int]bool, idx int, def bool) bool {
+	if v, ok := m[idx]; ok {
+		return v
+	}
+	return def
+}
+
+func hoverOrNormal(theme Theme, hovered bool, hoverPlain, normal string) string {
+	return "  " + pick(hovered, theme.HoverBold.Render(hoverPlain), normal)
+}
+
+// RenderStreamDocument renders the canonical Stream document with per-item caching for completed turns.
+func RenderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOptions) (string, []LineRange, []int) {
+	kb, docW := opts.Keys.Merge(), max(30, opts.Width-2)
+	if len(items) == 0 {
+		return RenderEmptyCanvasEmblem(theme, docW, 24, 0, opts.Project, 0, false, kb), nil, nil
+	}
+	blocks, lineCursor, prevAsstModel, prevAsstRole := make([]string, 0, len(items)), 0, "", ""
+	var toolZones []LineRange
+	var turnLines []int
+
+	for idx, it := range items {
+		if idx > 0 {
+			lineCursor++
 		}
-		return "Writing local files"
-	case strings.Contains(code, "local.batchRead"):
-		if done {
-			return "Read local files"
+		var modelChanged, roleChanged bool
+		if it.Role == "assistant" {
+			wRole := defaultIfEmpty(it.WorkRole, "chat")
+			modelChanged = prevAsstModel != "" && it.Model != "" && it.Model != prevAsstModel
+			roleChanged = prevAsstRole != "" && wRole != prevAsstRole
+			if it.Model != "" {
+				prevAsstModel = it.Model
+			}
+			prevAsstRole = wRole
 		}
-		return "Reading local files"
-	case strings.Contains(code, "local.readFile"):
-		verb := "Reading local"
-		if done {
-			verb = "Read local"
+		itemExp := lookupBoolOverride(opts.ExpandedTools, idx, opts.DefaultExpanded)
+		memExp := lookupBoolOverride(opts.ExpandedMemories, idx, opts.DefaultExpanded)
+		thinkExpOverride, hasThinkOverride := opts.ExpandedThinking[idx]
+
+		var hoverMask uint8
+		if ht := opts.HoveredTarget; strings.HasPrefix(ht, "stream:") {
+			for bit, pfx := range []string{"memories", "thinking", "tools", "tools_expand", "error"} {
+				if ht == fmt.Sprintf("stream:%s:%d", pfx, idx) {
+					hoverMask |= 1 << bit
+					break
+				}
+			}
 		}
-		if m := localReadRe.FindStringSubmatch(code); len(m) > 1 {
-			return verb + " " + m[1]
+
+		var entry streamCacheEntry
+		var ok bool
+		var cKey uint64
+		cacheable := opts.Cache != nil && !it.Streaming
+		if cacheable {
+			flags := uint16(hoverMask) | uint16(b2i(modelChanged))<<5 | uint16(b2i(roleChanged))<<6 |
+				uint16(b2i(itemExp))<<7 | uint16(b2i(memExp))<<8 | uint16(b2i(hasThinkOverride))<<9
+			if (hasThinkOverride && thinkExpOverride) || (!hasThinkOverride && opts.DefaultExpanded) {
+				flags |= 1 << 10
+			}
+			cKey = itemCacheKey(it, docW, theme.Light, opts.BaseURL, opts.PinnedDir, kb.ToggleOut, flags)
+			entry, ok = opts.Cache.get(cKey)
 		}
-		return verb + " file"
-	case strings.Contains(code, "local.listDir"):
-		verb := "Listing local"
-		if done {
-			verb = "Listed local"
+		if !ok {
+			entry = renderSingleChatItem(theme, it, idx, docW, opts, kb, modelChanged, roleChanged, itemExp, memExp, hasThinkOverride, thinkExpOverride, hoverMask)
+			if cacheable {
+				opts.Cache.put(cKey, entry)
+			}
 		}
-		if m := localListRe.FindStringSubmatch(code); len(m) > 1 && m[1] != "" {
-			return verb + " " + m[1]
+		if entry.lineCount == 0 {
+			if idx > 0 {
+				lineCursor--
+			}
+			continue
 		}
-		return verb + " workspace"
-	case strings.Contains(code, "local.writeFile"):
-		verb := "Updating local"
-		if done {
-			verb = "Updated local"
+		if entry.isUser {
+			turnLines = append(turnLines, lineCursor)
 		}
-		if m := localWriteRe.FindStringSubmatch(code); len(m) > 1 {
-			return verb + " " + m[1]
+		for _, rz := range entry.relZones {
+			toolZones = append(toolZones, LineRange{lineCursor + rz.Start, lineCursor + rz.End, idx, rz.ToolIdx, rz.Kind})
 		}
-		return verb + " file"
-	case strings.Contains(code, "local.exec"):
-		verb := "Running local:"
-		if done {
-			verb = "Ran local:"
+		blocks = append(blocks, entry.block)
+		lineCursor += entry.lineCount
+	}
+	return strings.Join(blocks, "\n\n"), toolZones, turnLines
+}
+
+func makeCacheEntry(blk string, zones []LineRange, isUser bool) streamCacheEntry {
+	return streamCacheEntry{blk, strings.Count(blk, "\n") + 1, zones, isUser}
+}
+
+func renderSingleChatItem(
+	theme Theme, it ChatItem, idx, docW int, opts StreamRenderOptions, kb config.KeyMap,
+	modelChanged, roleChanged, itemExp, memExp, hasThinkOverride, thinkExpOverride bool, hoverMask uint8,
+) streamCacheEntry {
+	switch it.Role {
+	case "user":
+		return makeCacheEntry(renderUserBand(theme, it, docW, opts.BaseURL), nil, true)
+	case "assistant":
+		wRole := defaultIfEmpty(it.WorkRole, "chat")
+		isFailover := it.RouteReason != "" && !strings.HasPrefix(it.RouteReason, "pinned") && it.RouteReason != "explicit" && it.RouteReason != "project pinned"
+		var parts []string
+		var relZones []LineRange
+		subLine := 0
+		appendPart := func(s string, blankBefore bool, zoneKind string) {
+			if blankBefore && len(parts) > 0 {
+				parts, subLine = append(parts, ""), subLine+1
+			}
+			if zoneKind != "" {
+				relZones = append(relZones, LineRange{subLine, subLine + 1, 0, -1, zoneKind})
+			}
+			parts = append(parts, s)
+			subLine += strings.Count(s, "\n") + 1
 		}
-		if m := localExecRe.FindStringSubmatch(code); len(m) > 1 {
-			return verb + " " + truncateStr(m[1], 44)
+		var metaBadges []string
+		if (it.Model != "" || wRole != "chat") && (wRole != "chat" || isFailover || modelChanged || roleChanged) {
+			badge := fmt.Sprintf("%s / %s", wRole, shortName(it.Model))
+			if isFailover {
+				badge += fmt.Sprintf(" (%s)", it.RouteReason)
+			}
+			metaBadges = append(metaBadges, theme.MetaText.Render(badge))
 		}
-		return verb + " command"
-	case name == "discover_apis" || name == "discover apis" || strings.HasSuffix(name, "__discover_apis") || strings.HasSuffix(name, ": discover_apis") || strings.HasSuffix(name, "/discover_apis"):
-		if done {
-			return "Discovered available tools"
+		if it.QuotaWarning != "" {
+			metaBadges = append(metaBadges, theme.BadgeWarn.Render(it.QuotaWarning))
 		}
-		return "Discovering tools"
-	case strings.Contains(code, "webFetch") || strings.Contains(code, "web.fetch"):
-		if done {
-			return "Fetched web page"
+		if len(metaBadges) > 0 {
+			appendPart("  "+strings.Join(metaBadges, "  "), false, "")
 		}
-		return "Fetching web page"
-	case strings.Contains(code, "webSearch") || strings.Contains(code, "web.search"):
-		if done {
-			return "Searched the web"
+		contentW := max(20, docW-4)
+		if len(it.RecalledClaims) > 0 {
+			appendPart(renderRecalledMemoriesBlock(theme, it.RecalledClaims, contentW, memExp, hoverMask&(1<<0) != 0), false, "memories")
 		}
-		return "Searching the web"
-	case strings.Contains(code, "mcp."):
-		if done {
-			return "Checked cluster via Code Mode"
+		if strings.TrimSpace(it.Thinking) != "" {
+			inThinking := it.Streaming && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
+			concise := !inThinking && len(wrapPlainLines(strings.TrimSpace(it.Thinking), contentW)) <= 6
+			thinkExp := pick(hasThinkOverride, thinkExpOverride, opts.DefaultExpanded || concise)
+			elapsed := ""
+			if inThinking {
+				if !it.StartedAt.IsZero() {
+					elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
+				} else if s := strings.TrimSpace(opts.LiveStats); s != "" {
+					elapsed = "  " + s
+				}
+			}
+			appendPart(renderThinkingBlock(theme, it.Thinking, inThinking, elapsed, it.ThinkDurationMs, opts.SpinnerView, contentW, thinkExp, hoverMask&(1<<1) != 0), false, pick(concise && thinkExp, "", "thinking"))
 		}
-		return "Checking cluster via Code Mode"
-	case strings.Contains(code, "llm.map"):
-		if done {
-			return "Completed parallel sub-queries"
+		visibleTraces := filterVisibleToolTraces(it.ToolTraces)
+		if len(visibleTraces) > 0 {
+			if it.Streaming {
+				tb, rowOffsets := renderLiveToolStepTree(theme, visibleTraces, it.ToolStarts, opts.SpinnerView, contentW, itemExp, idx, opts.ExpandedLiveTools, opts.HoveredTarget)
+				for ti, off := range rowOffsets {
+					relZones = append(relZones, LineRange{subLine + off, subLine + off + 1, 0, ti, "live_tool"})
+				}
+				parts, subLine = append(parts, tb), subLine+strings.Count(tb, "\n")+1
+			} else {
+				appendPart(renderToolTracesWithHover(theme, visibleTraces, contentW, itemExp, hoverMask&(1<<2) != 0, kb), len(parts) > 0 && strings.TrimSpace(it.Thinking) != "", "tools")
+			}
 		}
-		return "Running parallel sub-queries"
-	case strings.Contains(code, "llm.query"):
-		if done {
-			return "Completed sub-query"
+		if len(it.LocalWrites) > 0 {
+			appendPart(renderLocalWritesSummary(theme, it.LocalWrites, contentW, itemExp, hoverMask&(1<<2) != 0), false, pick(len(visibleTraces) == 0, "tools", ""))
 		}
-		return "Running sub-query"
+		if strings.TrimSpace(it.Text) != "" {
+			var body string
+			if it.Streaming {
+				body = LinkifyStreamContent(strings.Join(wrapPlainLines(it.Text, max(24, docW-4)), "\n"), opts.BaseURL, opts.PinnedDir) + theme.BadgeInfo.Render(ghostCaretGlyph)
+			} else {
+				body = LinkifyStreamContent(RenderMarkdownWithTheme(it.Text, max(24, docW-4), theme.Light), opts.BaseURL, opts.PinnedDir)
+			}
+			appendPart(indentBlock(body, "  "), len(parts) > 0, "")
+		}
+		if len(parts) == 0 {
+			return streamCacheEntry{}
+		}
+		return makeCacheEntry(strings.Join(parts, "\n"), relZones, false)
+	case "local_cmd":
+		rawCmd, expandOffset := renderLocalCmdBlock(theme, it, opts.SpinnerView, max(20, docW-4), itemExp, hoverMask&(1<<2) != 0, hoverMask&(1<<3) != 0)
+		zones := []LineRange{{0, 1, 0, -1, "tools"}}
+		if expandOffset >= 0 {
+			zones = append(zones, LineRange{expandOffset, expandOffset + 1, 0, -1, "tools_expand"})
+		}
+		return makeCacheEntry(indentBlock(LinkifyStreamContent(rawCmd, opts.BaseURL, opts.PinnedDir), "  "), zones, false)
+	case "compare":
+		if it.Compare == nil {
+			return streamCacheEntry{}
+		}
+		cw := max(24, docW-4)
+		hdr := theme.BadgeInfo.Render("A/B Compare") + "  " + theme.MetaText.Render(truncateStr(it.Compare.Prompt, cw-16))
+		if cw >= 92 {
+			colW := (cw - 4) / 2
+			return makeCacheEntry(indentBlock(hdr+"\n"+lipgloss.JoinHorizontal(lipgloss.Top, renderCompareColumn(theme, "A", it.Compare.A, colW), "  ", renderCompareColumn(theme, "B", it.Compare.B, colW)), "  "), nil, false)
+		}
+		return makeCacheEntry(indentBlock(strings.Join([]string{hdr, renderCompareColumn(theme, "A", it.Compare.A, cw-2), renderCompareColumn(theme, "B", it.Compare.B, cw-2)}, "\n"), "  "), nil, false)
+	case "error":
+		blk, toggleOffset := renderErrorCallout(theme, it, max(24, docW-4), itemExp, hoverMask&(1<<4) != 0, kb)
+		return makeCacheEntry(blk, pick(toggleOffset >= 0, []LineRange{{toggleOffset, toggleOffset + 1, 0, -1, "error"}}, nil), false)
 	default:
-		rawName := strippedName
-		lowerName := strings.ToLower(rawName)
-		isGenericCodeMode := rawName == "" ||
-			lowerName == "execute_code" ||
-			lowerName == "execute code" ||
-			strings.HasSuffix(lowerName, "__execute_code") ||
-			strings.HasSuffix(lowerName, ": execute_code") ||
-			strings.HasSuffix(lowerName, "/execute_code")
-		if !isGenericCodeMode {
-			clean := rawName
-			if idx := strings.LastIndex(clean, "__"); idx >= 0 && idx+2 < len(clean) {
-				clean = clean[idx+2:]
-			}
-			clean = strings.TrimSpace(strings.ReplaceAll(clean, "_", " "))
-			if clean != "" {
-				return clean
-			}
-		}
-		if done {
-			return "Completed Code Mode script"
-		}
-		return "Running Code Mode script"
+		return makeCacheEntry(theme.MetaText.Render("  "+it.Text), nil, false)
 	}
 }
 
-func liveStreamPhase(it ChatItem, liveStats string) string {
-	if len(it.ToolTraces) > 0 {
-		last := it.ToolTraces[len(it.ToolTraces)-1]
-		if strings.TrimSpace(last.Output) == "" {
-			lbl := humanizeToolLabel(last, false)
-			if liveStats != "" {
-				return lbl + "  " + liveStats
+func renderErrorCallout(theme Theme, it ChatItem, width int, expanded, hovered bool, kb config.KeyMap) (string, int) {
+	rail, summary := theme.BadgeErr.Render("▎"), defaultIfEmpty(it.Text, "Model request failed")
+	var lines, hints []string
+	for _, ln := range wrapPlainLines(summary, max(20, width-4)) {
+		lines = append(lines, "  "+rail+" "+theme.BadgeErr.Render(ln))
+	}
+	if it.ErrRetryable {
+		hints = append(hints, "Alt+R retry")
+	}
+	detail := strings.TrimSpace(it.ErrDetail)
+	hasDetail, toggleOffset := detail != "" && detail != summary, -1
+	if hasDetail {
+		hints = append(hints, pick(expanded, "▾ details ("+defaultIfEmpty(displayKey(kb.Merge().ToggleOut), "Ctrl+O")+" to hide)", "▸ details (click or "+defaultIfEmpty(displayKey(kb.Merge().ToggleOut), "Ctrl+O")+")"))
+	}
+	if len(hints) > 0 {
+		st := theme.MetaText
+		if hasDetail {
+			toggleOffset, st = len(lines), pick(hovered, theme.HoverBold, theme.MetaText)
+		}
+		lines = append(lines, "  "+rail+" "+st.Render(strings.Join(hints, "   ")))
+	}
+	if hasDetail && expanded {
+		for _, dl := range wrapPlainLines(detail, max(20, width-6)) {
+			lines = append(lines, "  "+rail+"   "+theme.MetaText.Render(dl))
+		}
+	}
+	return strings.Join(lines, "\n"), toggleOffset
+}
+
+func matchesToolName(name, snake, spaced string) bool {
+	return name == snake || name == spaced || strings.HasSuffix(name, "__"+snake) || strings.HasSuffix(name, ": "+snake) || strings.HasSuffix(name, "/"+snake)
+}
+
+func humanizeToolLabel(tr engine.ToolTrace, done bool) string {
+	stripped := stripMCPToolLabelPrefix(tr.Name)
+	name, code := strings.ToLower(stripped), extractTraceSnippet(tr)
+	for _, r := range []struct {
+		needle, act, fin string
+		re               *regexp.Regexp
+		fallback         string
+		trunc            int
+	}{
+		{"local.batchWrite", "Writing local files", "Wrote local files", nil, "", 0},
+		{"local.batchRead", "Reading local files", "Read local files", nil, "", 0},
+		{"local.readFile", "Reading local", "Read local", localReadRe, "file", 0},
+		{"local.listDir", "Listing local", "Listed local", localListRe, "workspace", 0},
+		{"local.writeFile", "Updating local", "Updated local", localWriteRe, "file", 0},
+		{"local.exec", "Running local:", "Ran local:", localExecRe, "command", 44},
+		{"webFetch", "Fetching web page", "Fetched web page", nil, "", 0},
+		{"web.fetch", "Fetching web page", "Fetched web page", nil, "", 0},
+		{"webSearch", "Searching the web", "Searched the web", nil, "", 0},
+		{"web.search", "Searching the web", "Searched the web", nil, "", 0},
+		{"mcp.", "Checking cluster via Code Mode", "Checked cluster via Code Mode", nil, "", 0},
+		{"llm.map", "Running parallel sub-queries", "Completed parallel sub-queries", nil, "", 0},
+		{"llm.query", "Running sub-query", "Completed sub-query", nil, "", 0},
+	} {
+		if strings.Contains(code, r.needle) {
+			verb := pick(done, r.fin, r.act)
+			if r.re == nil {
+				return verb
 			}
-			return lbl
+			if m := r.re.FindStringSubmatch(code); len(m) > 1 && m[1] != "" {
+				return verb + " " + pick(r.trunc > 0, truncateStr(m[1], r.trunc), m[1])
+			}
+			return verb + " " + r.fallback
 		}
 	}
-	if strings.TrimSpace(it.Text) != "" {
-		if liveStats != "" {
-			return "Streaming  " + liveStats
+	if matchesToolName(name, "discover_apis", "discover apis") {
+		return pick(done, "Discovered available tools", "Discovering tools")
+	}
+	if stripped != "" && !matchesToolName(name, "execute_code", "execute code") {
+		clean := stripped
+		if idx := strings.LastIndex(clean, "__"); idx >= 0 && idx+2 < len(clean) {
+			clean = clean[idx+2:]
 		}
-		return "Streaming"
+		if clean = strings.TrimSpace(strings.ReplaceAll(clean, "_", " ")); clean != "" {
+			return clean
+		}
 	}
-	if liveStats != "" {
-		return "Thinking  " + liveStats
-	}
-	return "Thinking"
+	return pick(done, "Completed Code Mode script", "Running Code Mode script")
 }
 
 func indentBlock(s, prefix string) string {
@@ -622,38 +441,27 @@ func indentBlock(s, prefix string) string {
 }
 
 func wrapPlainLines(s string, width int) []string {
-	if width < 12 {
-		width = 12
-	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "")
-	rawLines := strings.Split(s, "\n")
+	width = max(12, width)
 	var out []string
-	for _, rl := range rawLines {
+	for rl := range strings.SplitSeq(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", ""), "\n") {
 		if strings.TrimSpace(rl) == "" {
 			out = append(out, "")
 			continue
 		}
-		words := strings.Fields(rl)
 		cur := ""
-		for _, w := range words {
-			wRunes := []rune(w)
-			for len(wRunes) > width {
+		for _, w := range strings.Fields(rl) {
+			for wRunes := []rune(w); len(wRunes) > width; w = string(wRunes) {
 				if cur != "" {
-					out = append(out, cur)
-					cur = ""
+					out, cur = append(out, cur), ""
 				}
-				out = append(out, string(wRunes[:width]))
-				wRunes = wRunes[width:]
+				out, wRunes = append(out, string(wRunes[:width])), wRunes[width:]
 			}
-			w = string(wRunes)
 			if cur == "" {
 				cur = w
 			} else if lipgloss.Width(cur)+1+lipgloss.Width(w) <= width {
 				cur += " " + w
 			} else {
-				out = append(out, cur)
-				cur = w
+				out, cur = append(out, cur), w
 			}
 		}
 		if cur != "" {
@@ -667,550 +475,255 @@ func wrapPlainLines(s string, width int) []string {
 }
 
 func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
-	bandW := maxInt(16, docW-1)
-	innerW := maxInt(12, bandW-4) // UserBand has Padding(1, 2)
-	textStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Text)
-	metaStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Muted)
-	forkStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Warning).Bold(true)
-	chipStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Accent)
-
+	bandW, innerW := max(16, docW-1), max(12, max(16, docW-1)-4)
 	var bodyParts []string
-	// Render detached attachment chips ONLY for attachments not already embedded inline in promptText.
 	inlineEmbedded := strings.Contains(it.Text, "[Attachment #")
-	if len(it.Attachments) > 0 && !inlineEmbedded {
+	if !inlineEmbedded {
 		for _, a := range it.Attachments {
-			bodyParts = append(bodyParts, chipStyle.Render(RenderArtifactChip(baseURL, a)))
+			bodyParts = append(bodyParts, theme.UserBandChip.Render(RenderArtifactChip(baseURL, a)))
 		}
 	}
-
-	promptText := strings.TrimSpace(it.Text)
-	projTag := ""
-	if it.ProjectID != "" {
-		projTag = "/in " + it.ProjectID
+	promptText, projTag := strings.TrimSpace(it.Text), pick(it.ProjectID != "", "/in "+it.ProjectID, "")
+	prefixStr, prefixW := pick(it.Fork, theme.UserBandFork.Render("? "), ""), pick(it.Fork, 2, 0)
+	rightProj := func() string {
+		return theme.UserBandText.Render(strings.Repeat(" ", max(0, innerW-lipgloss.Width(projTag)))) + theme.UserBandMeta.Render(projTag)
 	}
-
-	prefixStr := ""
-	prefixW := 0
-	if it.Fork {
-		prefixStr = forkStyle.Render("? ")
-		prefixW = 2
-	}
-
 	if promptText != "" {
-		renderedSingleLine := renderUserBandPromptWithAttachmentPills(promptText, baseURL, textStyle, chipStyle)
-		singleW := lipgloss.Width(renderedSingleLine)
-		if projTag != "" && !strings.Contains(promptText, "\n") && prefixW+singleW+2+lipgloss.Width(projTag) <= innerW {
-			gap := maxInt(2, innerW-prefixW-singleW-lipgloss.Width(projTag))
-			bodyParts = append(bodyParts, prefixStr+renderedSingleLine+textStyle.Render(strings.Repeat(" ", gap))+metaStyle.Render(projTag))
-			projTag = ""
+		renderedSingle := renderUserBandPromptWithAttachmentPills(promptText, baseURL, theme.UserBandText, theme.UserBandChip)
+		if projTag != "" && !strings.Contains(promptText, "\n") && prefixW+lipgloss.Width(renderedSingle)+2+lipgloss.Width(projTag) <= innerW {
+			gap := max(2, innerW-prefixW-lipgloss.Width(renderedSingle)-lipgloss.Width(projTag))
+			bodyParts = append(bodyParts, prefixStr+renderedSingle+theme.UserBandText.Render(strings.Repeat(" ", gap))+theme.UserBandMeta.Render(projTag))
 		} else {
 			if projTag != "" {
-				pad := maxInt(0, innerW-lipgloss.Width(projTag))
-				bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", pad))+metaStyle.Render(projTag))
-				projTag = ""
+				bodyParts = append(bodyParts, rightProj())
 			}
 			if inlineEmbedded && !strings.Contains(promptText, "\n") {
-				if prefixStr != "" {
-					bodyParts = append(bodyParts, prefixStr+renderedSingleLine)
-				} else {
-					bodyParts = append(bodyParts, renderedSingleLine)
-				}
+				bodyParts = append(bodyParts, prefixStr+renderedSingle)
 			} else {
-				wrapped := wrapPlainLines(promptText, maxInt(12, innerW-prefixW))
-				for i, wl := range wrapped {
-					renderedLine := renderUserBandPromptWithAttachmentPills(wl, baseURL, textStyle, chipStyle)
-					if i == 0 && prefixStr != "" {
-						bodyParts = append(bodyParts, prefixStr+renderedLine)
-					} else if prefixW > 0 {
-						bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", prefixW))+renderedLine)
-					} else {
-						bodyParts = append(bodyParts, renderedLine)
-					}
+				contPad := pick(prefixW > 0, theme.UserBandText.Render(strings.Repeat(" ", prefixW)), "")
+				for i, wl := range wrapPlainLines(promptText, max(12, innerW-prefixW)) {
+					rl := renderUserBandPromptWithAttachmentPills(wl, baseURL, theme.UserBandText, theme.UserBandChip)
+					bodyParts = append(bodyParts, pick(i == 0 && prefixStr != "", prefixStr, contPad)+rl)
 				}
 			}
 		}
 	} else if projTag != "" {
-		pad := maxInt(0, innerW-lipgloss.Width(projTag))
-		bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", pad))+metaStyle.Render(projTag))
+		bodyParts = append(bodyParts, rightProj())
 	}
-
-	edgeCol := theme.Accent
-	if it.Fork {
-		edgeCol = theme.Warning
-	}
-	edge := lipgloss.NewStyle().Foreground(edgeCol).Render("▌")
-	rendered := theme.UserBand.Width(bandW).Render(strings.Join(bodyParts, "\n"))
-	lines := strings.Split(rendered, "\n")
-	for i, l := range lines {
-		lines[i] = edge + l
-	}
-	return strings.Join(lines, "\n")
+	return prefixLines(theme.UserBand.Width(bandW).Render(strings.Join(bodyParts, "\n")), pick(it.Fork, theme.UserEdgeWarn, theme.UserEdgeAccent))
 }
 
-func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expanded bool, hovered bool) string {
-	label := fmt.Sprintf("%d memories", len(claims))
-	if len(claims) == 1 {
-		label = "1 memory"
-	}
-	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expanded, hovered bool) string {
+	label := pluralize(len(claims), "memory", "memories")
 	if !expanded {
-		if hovered {
-			return "  " + hoverStyle.Render("✓ "+label)
-		}
-		return "  " + theme.MemoryLine.Render("✓") + " " + theme.MetaText.Render(label)
+		return hoverOrNormal(theme, hovered, "✓ "+label, theme.MemoryLine.Render("✓")+" "+theme.MetaText.Render(label))
 	}
-	header := "  " + theme.MemoryLine.Render("▾") + " " + theme.MetaText.Render(label)
-	if hovered {
-		header = "  " + hoverStyle.Render("▾ "+label)
-	}
+	header := hoverOrNormal(theme, hovered, "▾ "+label, theme.MemoryLine.Render("▾")+" "+theme.MetaText.Render(label))
 	var bodyLines []string
-	wrapW := maxInt(16, width-6)
 	for _, c := range claims {
-		wl := wrapPlainLines(strings.TrimSpace(c), wrapW)
-		for i, line := range wl {
-			if i == 0 {
-				bodyLines = append(bodyLines, theme.MetaText.Render("• "+line))
-			} else {
-				bodyLines = append(bodyLines, theme.MetaText.Render("  "+line))
-			}
+		for i, line := range wrapPlainLines(strings.TrimSpace(c), max(16, width-6)) {
+			bodyLines = append(bodyLines, theme.MetaText.Render(pick(i == 0, "• ", "  ")+line))
 		}
 	}
-	return header + "\n" + indentBlock(theme.MemoryBlock.Width(maxInt(20, width)).Render(strings.Join(bodyLines, "\n")), "  ")
+	return header + "\n" + indentBlock(theme.MemoryBlock.Width(max(20, width)).Render(strings.Join(bodyLines, "\n")), "  ")
 }
 
-func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool, hovered bool) string {
+func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded, hovered bool) string {
 	trimmed := strings.TrimSpace(thinking)
 	if trimmed == "" {
 		return ""
 	}
-	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-	wrapW := maxInt(18, width-2) // reserve 2 cols for "┆ " hair-rail
 	rail := "  " + theme.Divider.Render("┆") + " "
+	appendWrapped := func(lines, src []string) []string {
+		for _, wl := range src {
+			lines = append(lines, pick(wl == "", "  "+theme.Divider.Render("┆"), rail+theme.ThinkingText.Render(wl)))
+		}
+		return lines
+	}
+	wrapped := wrapPlainLines(trimmed, max(18, width-2))
 	if live {
-		wrapped := wrapPlainLines(trimmed, wrapW)
-		visible := wrapped
-		headerSuffix := ""
+		visible, suffix := wrapped, ""
 		if !expanded && len(wrapped) > 6 {
-			visible = wrapped[len(wrapped)-6:]
-			headerSuffix = fmt.Sprintf("  %d lines", len(wrapped))
+			visible, suffix = wrapped[len(wrapped)-6:], fmt.Sprintf("  %d lines", len(wrapped))
 		}
-		hdrText := "Thinking" + elapsed + headerSuffix
-		hdrLine := "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render(hdrText)
-		if hovered {
-			hdrLine = "  " + hoverStyle.Render(spinnerView+" "+hdrText)
-		}
-		lines := []string{hdrLine}
-		for _, wl := range visible {
-			if wl == "" {
-				lines = append(lines, "  "+theme.Divider.Render("┆"))
-			} else {
-				lines = append(lines, rail+theme.ThinkingText.Render(wl))
-			}
-		}
-		return strings.Join(lines, "\n")
+		hdrText := "Thinking" + elapsed + suffix
+		return strings.Join(appendWrapped([]string{hoverOrNormal(theme, hovered, spinnerView+" "+hdrText, theme.BadgeInfo.Render(spinnerView)+" "+theme.MetaText.Render(hdrText))}, visible), "\n")
 	}
-
-	wrapped := wrapPlainLines(trimmed, wrapW)
-	var metaParts []string
-	if thinkDurMs > 0 {
-		metaParts = append(metaParts, formatHumanDuration(thinkDurMs))
-	}
-	lineWord := "lines"
-	if len(wrapped) == 1 {
-		lineWord = "line"
-	}
-	metaParts = append(metaParts, fmt.Sprintf("%d %s", len(wrapped), lineWord))
-	summaryText := "Thought  " + strings.Join(metaParts, "  ")
+	summaryText := "Thought  " + strings.Join(appendNonEmpty(nil, pick(thinkDurMs > 0, formatHumanDuration(thinkDurMs), ""), pluralize(len(wrapped), "line", "lines")), "  ")
 	if expanded {
-		lines := make([]string, 0, len(wrapped)+1)
+		var lines []string
 		if len(wrapped) > 6 {
-			hdr := "  " + theme.MetaText.Render("▾ "+summaryText)
-			if hovered {
-				hdr = "  " + hoverStyle.Render("▾ "+summaryText)
-			}
-			lines = append(lines, hdr)
+			lines = append(lines, hoverOrNormal(theme, hovered, "▾ "+summaryText, theme.MetaText.Render("▾ "+summaryText)))
 		}
-		for _, wl := range wrapped {
-			if wl == "" {
-				lines = append(lines, "  "+theme.Divider.Render("┆"))
-			} else {
-				lines = append(lines, rail+theme.ThinkingText.Render(wl))
-			}
-		}
-		return strings.Join(lines, "\n")
+		return strings.Join(appendWrapped(lines, wrapped), "\n")
 	}
-	if hovered {
-		return "  " + hoverStyle.Render("▸ "+summaryText)
-	}
-	return "  " + theme.MetaText.Render("▸ "+summaryText)
+	return hoverOrNormal(theme, hovered, "▸ "+summaryText, theme.MetaText.Render("▸ "+summaryText))
 }
 
 func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, defaultExpanded bool, itemIdx int, expandedLiveTools map[string]bool, hoveredTarget string) (string, []int) {
 	var lines []string
-	rowOffsets := make([]int, 0, len(traces))
-	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-	// Extract frame index from Oculus arc spinner so active tool rails glide in sync with the 10Hz tick.
-	railFrame := 0
-	for fi, g := range oculusArcFrames {
-		if spinnerView == g {
-			railFrame = fi
-			break
-		}
-	}
+	rowOffsets, railFrame := make([]int, 0, len(traces)), max(0, slices.Index(oculusArcFrames, spinnerView))
 	for i, tr := range traces {
 		rowOffsets = append(rowOffsets, len(lines))
 		done := strings.TrimSpace(tr.Output) != "" || tr.DurationMs > 0
-		lbl := humanizeToolLabel(tr, done)
+		lbl := truncateStr(humanizeToolLabel(tr, done), max(20, width-16))
 		rowHovered := hoveredTarget == fmt.Sprintf("stream:live_tool:%d:%d", itemIdx, i) || (i == 0 && hoveredTarget == fmt.Sprintf("stream:tools:%d", itemIdx))
 		rowExpanded := defaultExpanded
-		if expandedLiveTools != nil {
-			if v, ok := expandedLiveTools[fmt.Sprintf("%d:%d", itemIdx, i)]; ok {
-				rowExpanded = v
-			}
+		if v, ok := expandedLiveTools[fmt.Sprintf("%d:%d", itemIdx, i)]; ok {
+			rowExpanded = v
 		}
 		if done {
-			dur := ""
-			if tr.DurationMs > 0 {
-				dur = "  " + formatHumanDuration(tr.DurationMs)
-			}
-			markPlain := "✓"
-			mark := theme.BadgeOK.Render("✓")
-			if tr.IsError {
-				markPlain = "✗"
-				mark = theme.BadgeErr.Render("✗")
-			}
-			if rowHovered {
-				lines = append(lines, "  "+hoverStyle.Render(markPlain+" "+truncateStr(lbl, maxInt(20, width-16))+dur))
-			} else {
-				lines = append(lines, "  "+mark+" "+theme.MetaText.Render(truncateStr(lbl, maxInt(20, width-16))+dur))
-			}
+			dur := formatDurTag(tr.DurationMs)
+			markPlain, mark := pick(tr.IsError, "✗", "✓"), pick(tr.IsError, theme.BadgeErr.Render("✗"), theme.BadgeOK.Render("✓"))
+			lines = append(lines, hoverOrNormal(theme, rowHovered, markPlain+" "+lbl+dur, mark+" "+theme.MetaText.Render(lbl+dur)))
 		} else {
 			elapsed := ""
 			if i < len(starts) && !starts[i].IsZero() {
 				elapsed = fmt.Sprintf("  %.1fs", time.Since(starts[i]).Seconds())
 			}
-			if rowHovered {
-				lines = append(lines, "  "+hoverStyle.Render(spinnerView+" "+truncateStr(lbl, maxInt(20, width-16))+elapsed))
-			} else {
-				lines = append(lines, "  "+theme.BadgeInfo.Render(spinnerView)+" "+lipgloss.NewStyle().Foreground(theme.Text).Render(truncateStr(lbl, maxInt(20, width-16)))+theme.MetaText.Render(elapsed))
-			}
+			lines = append(lines, hoverOrNormal(theme, rowHovered, spinnerView+" "+lbl+elapsed, theme.BadgeInfo.Render(spinnerView)+" "+theme.TextStyle.Render(lbl)+theme.MetaText.Render(elapsed)))
 		}
 		if rowExpanded {
 			var subLines []string
 			if code := extractTraceSnippet(tr); code != "" {
 				codeLines := strings.Split(truncateStr(code, 280), "\n")
-				if len(codeLines) > 4 {
-					codeLines = codeLines[:4]
-				}
-				for _, cl := range codeLines {
-					subLines = append(subLines, theme.CodeText.Render(truncateStr(cl, maxInt(20, width-8))))
+				for _, cl := range codeLines[:min(len(codeLines), 4)] {
+					subLines = append(subLines, theme.CodeText.Render(truncateStr(cl, max(20, width-8))))
 				}
 			}
 			if out := formatCleanToolOutput(tr.Output); out != "" && out != "done" {
-				subLines = append(subLines, theme.MetaText.Render("↳ "+singleLine(out, maxInt(20, width-10))))
+				subLines = append(subLines, theme.MetaText.Render("↳ "+singleLine(out, max(20, width-10))))
 			}
 			for li, sl := range subLines {
-				rail := theme.RenderVerticalRailGlyph(li, len(subLines), railFrame, !done, tr.IsError)
-				lines = append(lines, "  "+rail+" "+sl)
+				lines = append(lines, "  "+theme.RenderVerticalRailGlyph(li, len(subLines), railFrame, !done, tr.IsError)+" "+sl)
 			}
 		}
 	}
 	return strings.Join(lines, "\n"), rowOffsets
 }
 
-func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, hoveredHeader bool, hoveredExpand bool, kb config.KeyMap) (string, int) {
-	_ = kb
-	cmdText := strings.TrimSpace(it.Command)
-	if cmdText == "" {
-		cmdText = strings.TrimSpace(it.Text)
-	}
-	cmdStyle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
-	if hoveredHeader {
-		cmdStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-	}
-	head := theme.BadgeCmd.Render("! ") + cmdStyle.Render(cmdText)
+func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded, hoveredHeader, hoveredExpand bool) (string, int) {
+	head := theme.BadgeCmd.Render("! ") + pick(hoveredHeader, theme.HoverBold, theme.AsstLabel).Render(defaultIfEmpty(it.Command, it.Text))
 	if it.Streaming {
-		elapsed := ""
-		if !it.StartedAt.IsZero() {
-			elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
-		}
+		elapsed := pick(!it.StartedAt.IsZero(), fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds()), "")
 		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed), -1
 	}
-
-	statusBadge := theme.BadgeOK.Render("exit 0")
-	if it.ExitCode != 0 {
-		statusBadge = theme.BadgeErr.Render(fmt.Sprintf("exit %d", it.ExitCode))
-	}
-	dur := ""
-	if it.DurationMs > 0 {
-		dur = "  " + formatHumanDuration(it.DurationMs)
-	}
-	triage := ""
-	if it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "" {
-		triage = "  " + theme.BadgeWarn.Render(truncateStr(strings.TrimSpace(it.TriageSummary), maxInt(20, width/2)))
-	}
-	headerLine := head + "  " + statusBadge + theme.MetaText.Render(dur) + triage
-	outLines := []string{}
+	statusBadge := pick(it.ExitCode == 0, theme.BadgeOK.Render("exit 0"), theme.BadgeErr.Render(fmt.Sprintf("exit %d", it.ExitCode)))
+	triage := pick(it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "", "  "+theme.BadgeWarn.Render(truncateStr(strings.TrimSpace(it.TriageSummary), max(20, width/2))), "")
+	headerLine := head + "  " + statusBadge + theme.MetaText.Render(formatDurTag(it.DurationMs)) + triage
+	var outLines []string
 	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
 		outLines = strings.Split(trimmed, "\n")
 	}
 	if !expanded && len(outLines) > 6 {
-		previewLines := outLines[:4]
-		moreCount := len(outLines) - len(previewLines)
-		moreText := fmt.Sprintf("▸ %d more lines", moreCount)
-		moreStyle := theme.MetaText
-		if hoveredExpand {
-			moreStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-		}
-		body := strings.Join(previewLines, "\n") + "\n" + moreStyle.Render(moreText)
-		renderedBody := theme.ToolBar.Width(maxInt(20, width)).Render(body)
-		// headerLine is line 0; expand row is the last line of renderedBody.
-		expandOffset := 1 + strings.Count(renderedBody, "\n")
-		return headerLine + "\n" + renderedBody, expandOffset
+		renderedBody := theme.ToolBar.Width(max(20, width)).Render(strings.Join(outLines[:4], "\n") + "\n" + pick(hoveredExpand, theme.HoverBold, theme.MetaText).Render(fmt.Sprintf("▸ %d more lines", len(outLines)-4)))
+		return headerLine + "\n" + renderedBody, 1 + strings.Count(renderedBody, "\n")
 	}
 	if len(outLines) == 0 {
 		return headerLine + theme.MetaText.Render("  (no output)"), -1
 	}
-	body := strings.Join(outLines, "\n")
-	if it.Truncated {
-		body += "\n" + theme.MetaText.Render("(output truncated at 32 KiB)")
-	}
-	return headerLine + "\n" +
-		theme.ToolBar.Width(maxInt(20, width)).Render(body), -1
+	body := strings.Join(outLines, "\n") + pick(it.Truncated, "\n"+theme.MetaText.Render("(output truncated at 32 KiB)"), "")
+	return headerLine + "\n" + theme.ToolBar.Width(max(20, width)).Render(body), -1
 }
 
-func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {
-	return renderToolTracesWithHover(theme, traces, width, expanded, false, kb)
-}
-
-func renderToolTracesWithHover(theme Theme, traces []engine.ToolTrace, width int, expanded bool, hovered bool, kb config.KeyMap) string {
-	_ = kb
+func renderToolTracesWithHover(theme Theme, traces []engine.ToolTrace, width int, expanded, hovered bool, _ config.KeyMap) string {
 	rlmCalls := 0
 	var totalMs int64
 	for _, tr := range traces {
 		totalMs += tr.DurationMs
-		code := extractTraceSnippet(tr)
-		rlmCalls += len(rlmCallRe.FindAllString(code, -1))
+		rlmCalls += len(rlmCallRe.FindAllString(extractTraceSnippet(tr), -1))
 	}
-	summary := fmt.Sprintf("%d tool", len(traces))
-	if len(traces) != 1 {
-		summary += "s"
-	}
-	if rlmCalls > 0 {
-		subLabel := "sub-query"
-		if rlmCalls != 1 {
-			subLabel = "sub-queries"
-		}
-		summary += fmt.Sprintf(", %d %s", rlmCalls, subLabel)
-	}
-	if totalMs > 0 {
-		summary += fmt.Sprintf("  %s", formatHumanDuration(totalMs))
-	}
-	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+	summary := pluralize(len(traces), "tool", "tools") + pick(rlmCalls > 0, ", "+pluralize(rlmCalls, "sub-query", "sub-queries"), "") + formatDurTag(totalMs)
 	if !expanded {
-		if hovered {
-			return "  " + hoverStyle.Render("▸ "+summary)
-		}
-		return "  " + theme.MetaText.Render("▸ "+summary)
+		return hoverOrNormal(theme, hovered, "▸ "+summary, theme.MetaText.Render("▸ "+summary))
 	}
-
-	var blocks []string
-	if hovered {
-		blocks = append(blocks, "  "+hoverStyle.Render("▾ "+summary))
-	} else {
-		blocks = append(blocks, "  "+theme.ToolHeader.Render("▾ "+summary))
-	}
-	surfaceBg := lipgloss.Color("#131824")
-	if theme.Light {
-		surfaceBg = lipgloss.Color("#f0f3f7")
-	}
-	innerW := maxInt(20, width-3)
+	blocks, innerW := []string{hoverOrNormal(theme, hovered, "▾ "+summary, theme.ToolHeader.Render("▾ "+summary))}, max(20, width-3)
+	cardStyle := theme.ToolBgCard.Width(innerW)
 	for _, tr := range traces {
 		running := strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0
-		dur := ""
-		if tr.DurationMs > 0 {
-			dur = fmt.Sprintf("  %s", formatHumanDuration(tr.DurationMs))
-		}
-		var statusGlyph string
-		switch {
-		case tr.IsError:
-			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Danger).Bold(true).Render("✕")
-		case running:
-			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Accent).Bold(true).Render("◜")
-		default:
-			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Success).Bold(true).Render("✓")
-		}
-		cleanName := cleanToolDisplayName(tr.Name)
-		var itemLines []string
-		itemLines = append(itemLines,
-			statusGlyph+
-				lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Text).Bold(true).Render(" "+cleanName)+
-				lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(dur),
-		)
+		glyph := pick(tr.IsError, theme.ToolBgErr.Render("✕"), pick(running, theme.ToolBgAccent.Render("◜"), theme.ToolBgOK.Render("✓")))
+		itemLines := []string{glyph + theme.ToolBgTextBold.Render(" "+cleanToolDisplayName(tr.Name)) + theme.ToolBgMuted.Render(formatDurTag(tr.DurationMs))}
 		if code := extractTraceSnippet(tr); code != "" {
-			codeBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.CodeText.GetForeground())
-			maxLines := 10
 			codeLines := strings.Split(code, "\n")
-			for li, cl := range codeLines {
-				if li >= maxLines {
-					itemLines = append(itemLines, lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(fmt.Sprintf("  +%d more lines", len(codeLines)-maxLines)))
-					break
-				}
-				itemLines = append(itemLines, codeBgStyle.Render("  "+truncateStr(strings.ReplaceAll(cl, "\t", "  "), maxInt(16, innerW-4))))
+			for _, cl := range codeLines[:min(len(codeLines), 10)] {
+				itemLines = append(itemLines, theme.ToolBgCode.Render("  "+truncateStr(strings.ReplaceAll(cl, "\t", "  "), max(16, innerW-4))))
+			}
+			if len(codeLines) > 10 {
+				itemLines = append(itemLines, theme.ToolBgMuted.Render(fmt.Sprintf("  +%d more lines", len(codeLines)-10)))
 			}
 		}
 		if out := formatCleanToolOutput(tr.Output); out != "" {
-			outBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted)
-			itemLines = append(itemLines, outBgStyle.Render("  ↳ "+singleLine(out, maxInt(16, innerW-6))))
+			itemLines = append(itemLines, theme.ToolBgMuted.Render("  ↳ "+singleLine(out, max(16, innerW-6))))
 		}
-		card := lipgloss.NewStyle().
-			Background(surfaceBg).
-			Width(innerW).
-			Padding(0, 1).
-			Render(strings.Join(itemLines, "\n"))
-		cardLines := strings.Split(card, "\n")
+		cardLines := strings.Split(cardStyle.Render(strings.Join(itemLines, "\n")), "\n")
 		for li, cl := range cardLines {
-			rail := theme.RenderVerticalRailGlyph(li, len(cardLines), 0, running, tr.IsError)
-			cardLines[li] = "  " + rail + cl
+			cardLines[li] = "  " + theme.RenderVerticalRailGlyph(li, len(cardLines), 0, running, tr.IsError) + cl
 		}
 		blocks = append(blocks, strings.Join(cardLines, "\n"))
 	}
 	return strings.Join(blocks, "\n")
 }
 
-func renderCompareBlock(theme Theme, cmp *CompareResult, width int) string {
-	header := theme.BadgeInfo.Render("A/B Compare") + "  " + theme.MetaText.Render(truncateStr(cmp.Prompt, width-16))
-	if width >= 92 {
-		colW := (width - 4) / 2
-		left := renderCompareColumn(theme, "A", cmp.A, colW)
-		right := renderCompareColumn(theme, "B", cmp.B, colW)
-		return header + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right)
-	}
-	return strings.Join([]string{
-		header,
-		renderCompareColumn(theme, "A", cmp.A, width-2),
-		renderCompareColumn(theme, "B", cmp.B, width-2),
-	}, "\n")
-}
-
 func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) string {
-	meta := fmt.Sprintf("[%s] %s  %dms  %d tok", tag, side.Model, side.DurationMs, side.Tokens)
-	if side.CostUSD > 0 {
-		meta += fmt.Sprintf("  $%.4f", side.CostUSD)
-	}
-	body := side.Text
-	if side.Error != "" {
-		body = theme.BadgeErr.Render("error: " + side.Error)
-	} else {
-		body = RenderMarkdown(body, maxInt(20, width-4))
-	}
+	meta := fmt.Sprintf("[%s] %s  %dms  %d tok", tag, side.Model, side.DurationMs, side.Tokens) + pick(side.CostUSD > 0, fmt.Sprintf("  $%.4f", side.CostUSD), "")
+	body := pick(side.Error != "", theme.BadgeErr.Render("error: "+side.Error), RenderMarkdown(side.Text, max(20, width-4)))
 	return theme.ToolBar.Width(width).Render(theme.AsstLabel.Render(meta) + "\n" + body)
 }
 
 func isInternalHousekeepingTool(name string) bool {
-	s := strings.ToLower(strings.TrimSpace(cleanToolDisplayName(name)))
-	for _, pfx := range []string{"run ", "call "} {
-		s = strings.TrimPrefix(s, pfx)
-	}
-	s = strings.TrimSpace(s)
-	switch s {
-	case "update_steps", "update steps", "task_boundary", "task boundary", "notify_user", "notify user":
-		return true
-	default:
-		return false
-	}
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(cleanToolDisplayName(name))), "run "), "call "))
+	return slices.Contains([]string{"update_steps", "update steps", "task_boundary", "task boundary", "notify_user", "notify user"}, s)
 }
 
 func filterVisibleToolTraces(traces []engine.ToolTrace) []engine.ToolTrace {
-	if len(traces) == 0 {
-		return nil
-	}
-	out := make([]engine.ToolTrace, 0, len(traces))
-	for _, tr := range traces {
-		if isInternalHousekeepingTool(tr.Name) {
-			continue
-		}
-		out = append(out, tr)
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(traces), func(tr engine.ToolTrace) bool { return isInternalHousekeepingTool(tr.Name) })
 }
 
-func renderLocalWritesSummary(theme Theme, writes []LocalWriteSummary, width int, expanded bool, hovered bool) string {
+func renderLocalWritesSummary(theme Theme, writes []LocalWriteSummary, width int, expanded, hovered bool) string {
 	if len(writes) == 0 {
 		return ""
 	}
-	// Aggregate repeated writes to the same path while preserving first-seen order.
-	type agg struct {
-		path    string
-		added   int
-		removed int
-	}
-	var ordered []agg
-	idxByPath := make(map[string]int, len(writes))
-	totalAdded := 0
-	totalRemoved := 0
+	var ordered []LocalWriteSummary
+	idxByPath, totalAdded, totalRemoved := make(map[string]int, len(writes)), 0, 0
 	for _, w := range writes {
-		totalAdded += w.Added
-		totalRemoved += w.Removed
+		totalAdded, totalRemoved = totalAdded+w.Added, totalRemoved+w.Removed
 		if i, ok := idxByPath[w.Path]; ok {
-			ordered[i].added += w.Added
-			ordered[i].removed += w.Removed
+			ordered[i].Added, ordered[i].Removed = ordered[i].Added+w.Added, ordered[i].Removed+w.Removed
 			continue
 		}
 		idxByPath[w.Path] = len(ordered)
-		ordered = append(ordered, agg{path: w.Path, added: w.Added, removed: w.Removed})
+		ordered = append(ordered, w)
 	}
-	var summary string
-	if len(ordered) == 1 {
-		summary = fmt.Sprintf("Wrote %s (+%d -%d)", ordered[0].path, totalAdded, totalRemoved)
-	} else {
-		summary = fmt.Sprintf("Wrote %d files (+%d -%d)", len(ordered), totalAdded, totalRemoved)
-	}
-	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
-	header := "  " + theme.BadgeOK.Render("✓") + " " + theme.MetaText.Render(truncateStr(summary, maxInt(20, width-8)))
-	if hovered {
-		header = "  " + hoverStyle.Render("✓ "+truncateStr(summary, maxInt(20, width-8)))
-	}
+	summary := pick(len(ordered) == 1, fmt.Sprintf("Wrote %s (+%d -%d)", ordered[0].Path, totalAdded, totalRemoved), fmt.Sprintf("Wrote %d files (+%d -%d)", len(ordered), totalAdded, totalRemoved))
+	trunc := truncateStr(summary, max(20, width-8))
+	header := hoverOrNormal(theme, hovered, "✓ "+trunc, theme.BadgeOK.Render("✓")+" "+theme.MetaText.Render(trunc))
 	if !expanded || len(ordered) <= 1 {
 		return header
 	}
-	var lines []string
-	lines = append(lines, header)
-	rail := theme.BadgeOK.Render("▎")
+	lines, rail := []string{header}, theme.BadgeOK.Render("▎")
 	for _, a := range ordered {
-		entry := fmt.Sprintf("%s (+%d -%d)", a.path, a.added, a.removed)
-		lines = append(lines, "  "+rail+" "+theme.MetaText.Render(truncateStr(entry, maxInt(20, width-10))))
+		lines = append(lines, "  "+rail+" "+theme.MetaText.Render(truncateStr(fmt.Sprintf("%s (+%d -%d)", a.Path, a.Added, a.Removed), max(20, width-10))))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func stripMCPToolLabelPrefix(name string) string {
 	s := strings.TrimSpace(name)
-	for {
-		lower := strings.ToLower(s)
-		switch {
-		case strings.HasPrefix(lower, "mcp tool:"):
-			s = strings.TrimSpace(s[len("mcp tool:"):])
-		case strings.HasPrefix(lower, "mcp tool "):
-			s = strings.TrimSpace(s[len("mcp tool "):])
-		default:
-			return s
-		}
+	for strings.HasPrefix(strings.ToLower(s), "mcp tool:") || strings.HasPrefix(strings.ToLower(s), "mcp tool ") {
+		s = strings.TrimSpace(s[9:])
 	}
+	return s
 }
 
 func cleanToolDisplayName(name string) string {
 	s := stripMCPToolLabelPrefix(name)
 	for _, pref := range []string{"mcp__pantheon-codemode__", "mcp__pantheon_codemode__", "pantheon-codemode__", "mcp__pantheon__", "mcp__"} {
-		if strings.HasPrefix(s, pref) {
-			s = strings.TrimPrefix(s, pref)
+		if trimmed, ok := strings.CutPrefix(s, pref); ok {
+			s = trimmed
 			break
 		}
 	}
-	if s == "" {
-		return "tool"
-	}
-	return s
+	return defaultIfEmpty(s, "tool")
 }
 
 func extractTraceSnippet(tr engine.ToolTrace) string {
@@ -1218,61 +731,47 @@ func extractTraceSnippet(tr engine.ToolTrace) string {
 	if raw == "" || raw == "null" || raw == "{}" || raw == "[]" {
 		return ""
 	}
-	// Unwrap both direct arguments and ACP/MCP envelope wrappers:
-	// {"Arguments": {"code": "..."}, "ServerName": "pantheon-codemode", "ToolName": "execute_code"}
-	var generic map[string]any
-	if err := json.Unmarshal(tr.Arguments, &generic); err == nil && len(generic) > 0 {
-		inner := generic
-		for _, wrapKey := range []string{"Arguments", "arguments", "args", "input"} {
-			if sub, ok := generic[wrapKey]; ok {
-				switch v := sub.(type) {
-				case map[string]any:
-					inner = v
-				case string:
-					var parsed map[string]any
-					if json.Unmarshal([]byte(v), &parsed) == nil && len(parsed) > 0 {
-						inner = parsed
-					}
+	var inner map[string]any
+	if json.Unmarshal(tr.Arguments, &inner) != nil || len(inner) == 0 {
+		return unescapeCodeSnippet(raw)
+	}
+	for _, wrapKey := range []string{"Arguments", "arguments", "args", "input"} {
+		if sub, ok := inner[wrapKey]; ok {
+			if m, ok := sub.(map[string]any); ok {
+				inner = m
+			} else if s, ok := sub.(string); ok {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(s), &parsed) == nil && len(parsed) > 0 {
+					inner = parsed
 				}
-				break
 			}
+			break
 		}
-		if code, ok := inner["code"].(string); ok && strings.TrimSpace(code) != "" {
-			return unescapeCodeSnippet(code)
+	}
+	if code, ok := inner["code"].(string); ok && strings.TrimSpace(code) != "" {
+		return unescapeCodeSnippet(code)
+	}
+	for _, k := range []string{"query", "command"} {
+		if v, ok := inner[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
-		if q, ok := inner["query"].(string); ok && strings.TrimSpace(q) != "" {
-			return strings.TrimSpace(q)
+	}
+	var parts []string
+	for k, v := range inner {
+		if slices.Contains([]string{"servername", "server_name", "toolname", "tool_name"}, strings.ToLower(k)) {
+			continue
 		}
-		if cmd, ok := inner["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-			return strings.TrimSpace(cmd)
-		}
-		// Render concise key=value pairs without raw outer wrapper noise.
-		var parts []string
-		for k, v := range inner {
-			kl := strings.ToLower(k)
-			if kl == "servername" || kl == "server_name" || kl == "toolname" || kl == "tool_name" {
-				continue
-			}
-			valStr := strings.TrimSpace(fmt.Sprint(v))
-			if valStr == "" || valStr == "<nil>" {
-				continue
-			}
+		if valStr := strings.TrimSpace(fmt.Sprint(v)); valStr != "" && valStr != "<nil>" {
 			parts = append(parts, fmt.Sprintf("%s=%s", k, truncateStr(singleLine(valStr, 80), 80)))
 		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "  ")
-		}
-		return ""
 	}
-	return unescapeCodeSnippet(raw)
+	return strings.Join(parts, "  ")
 }
 
 func unescapeCodeSnippet(code string) string {
 	s := strings.TrimSpace(code)
 	if !strings.Contains(s, "\n") && strings.Contains(s, `\n`) {
-		s = strings.ReplaceAll(s, `\r\n`, "\n")
-		s = strings.ReplaceAll(s, `\n`, "\n")
-		s = strings.ReplaceAll(s, `\t`, "  ")
+		s = strings.NewReplacer(`\r\n`, "\n", `\n`, "\n", `\t`, "  ").Replace(s)
 	}
 	return strings.TrimSpace(s)
 }
@@ -1283,70 +782,42 @@ func formatCleanToolOutput(raw string) string {
 		return ""
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(s), &obj); err == nil {
-		// MCP content envelope: {"content":[{"type":"text","text":"..."}]}
-		if arr, ok := obj["content"].([]any); ok && len(arr) > 0 {
-			var texts []string
-			for _, elem := range arr {
-				if m, ok := elem.(map[string]any); ok {
-					if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
-						texts = append(texts, strings.TrimSpace(txt))
-					}
+	if json.Unmarshal([]byte(s), &obj) != nil {
+		return s
+	}
+	if arr, ok := obj["content"].([]any); ok && len(arr) > 0 {
+		var texts []string
+		for _, elem := range arr {
+			if m, ok := elem.(map[string]any); ok {
+				if txt, ok := m["text"].(string); ok {
+					texts = appendNonEmpty(texts, strings.TrimSpace(txt))
 				}
-			}
-			if len(texts) > 0 {
-				return formatCleanToolOutput(strings.Join(texts, " "))
 			}
 		}
-		for _, k := range []string{"error", "output", "result", "stdout", "summary", "text", "message"} {
-			if v, ok := obj[k]; ok && v != nil {
-				switch vt := v.(type) {
-				case string:
-					if strings.TrimSpace(vt) != "" {
-						return strings.TrimSpace(vt)
-					}
-				default:
-					if b, merr := json.Marshal(vt); merr == nil && string(b) != "null" && string(b) != `""` {
-						return string(b)
-					}
+		if len(texts) > 0 {
+			return formatCleanToolOutput(strings.Join(texts, " "))
+		}
+	}
+	for _, k := range []string{"error", "output", "result", "stdout", "summary", "text", "message"} {
+		if v := obj[k]; v != nil {
+			if vs, ok := v.(string); ok {
+				if vs = strings.TrimSpace(vs); vs != "" {
+					return vs
 				}
+			} else if b, merr := json.Marshal(v); merr == nil && string(b) != "null" && string(b) != `""` {
+				return string(b)
 			}
 		}
 	}
 	return s
 }
 
-func formatTurnMeta(it ChatItem) string {
-	var parts []string
-	if it.TokensPerSec > 0 {
-		parts = append(parts, fmt.Sprintf("%.0f tok/s", it.TokensPerSec))
-	}
-	if it.DurationMs > 0 {
-		parts = append(parts, fmt.Sprintf("%.1fs", float64(it.DurationMs)/1000.0))
-	}
-	if it.CostUSD >= 0.0001 {
-		parts = append(parts, fmt.Sprintf("$%.4f", it.CostUSD))
-	}
-	return strings.Join(parts, "  ")
-}
-
-// FormatLiveSpeed computes the ticking live speed indicator during an active stream.
 func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok int) string {
 	elapsed := time.Since(start).Seconds()
-	var parts []string
-	if tokSec > 0 {
-		parts = append(parts, fmt.Sprintf("%.1f t/s", tokSec))
-	} else if approxTok > 0 && elapsed > 0.1 {
-		parts = append(parts, fmt.Sprintf("%.1f t/s", float64(approxTok)/elapsed))
-	}
-	if ttftMs > 0 {
-		parts = append(parts, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0))
-	}
-	parts = append(parts, fmt.Sprintf("%.1fs", elapsed))
-	return strings.Join(parts, "  ")
+	rate := pick(tokSec > 0, fmt.Sprintf("%.1f t/s", tokSec), pick(approxTok > 0 && elapsed > 0.1, fmt.Sprintf("%.1f t/s", float64(approxTok)/elapsed), ""))
+	return strings.Join(appendNonEmpty(nil, rate, pick(ttftMs > 0, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0), ""), fmt.Sprintf("%.1fs", elapsed)), "  ")
 }
 
 func singleLine(s string, maxLen int) string {
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", " "))
-	return truncateStr(s, maxLen)
+	return truncateStr(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", " ")), maxLen)
 }

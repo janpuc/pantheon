@@ -2,487 +2,216 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/config"
 )
 
-// Theme defines a calm, static Cyber-Roman palette with zero runtime OSC 11 terminal queries.
+// Theme defines a calm, static Cyber-Roman palette with pre-cached lipgloss styles.
 type Theme struct {
-	Light      bool
-	Accent     lipgloss.Color
-	AccentSoft lipgloss.Color
-	Muted      lipgloss.Color
-	Faint      lipgloss.Color
-	Text       lipgloss.Color
-	Success    lipgloss.Color
-	Warning    lipgloss.Color
-	Command    lipgloss.Color
-	Danger     lipgloss.Color
-	Purple     lipgloss.Color
-	Surface    lipgloss.Color
-	UserBandBg lipgloss.Color
-
-	TabActive    lipgloss.Style
-	TabInactive  lipgloss.Style
-	Divider      lipgloss.Style
-	UserBar      lipgloss.Style
-	UserBand         lipgloss.Style
-	UserLabel        lipgloss.Style
-	AsstLabel        lipgloss.Style
-	ThinkingText     lipgloss.Style
-	MemoryLine       lipgloss.Style
-	MemoryBlock      lipgloss.Style
-	ToolBar          lipgloss.Style
-	ToolBlock        lipgloss.Style
-	ToolHeader       lipgloss.Style
-	CodeText         lipgloss.Style
-	MetaText         lipgloss.Style
-	FooterStyle      lipgloss.Style
-	JumpPill         lipgloss.Style
-	ScopePill        lipgloss.Style
-	ScopePillMounted lipgloss.Style
-	KeyCap           lipgloss.Style
-	AmberPill        lipgloss.Style
-	CyanPill         lipgloss.Style
-	BadgeOK      lipgloss.Style
-	BadgeWarn    lipgloss.Style
-	BadgeCmd     lipgloss.Style
-	BadgeErr     lipgloss.Style
-	BadgeInfo    lipgloss.Style
-	BadgeSub     lipgloss.Style
-	OverlayFrame lipgloss.Style
-	SelectedRow  lipgloss.Style
-	DiffAdd      lipgloss.Style
-	DiffDel      lipgloss.Style
-	DiffHunk     lipgloss.Style
+	Light                                                                                      bool
+	Accent, AccentSoft, Muted, Faint, Text, Success, Warning, Command, Danger, Purple, Surface lipgloss.Color
+	UserBandBg, ToolBg, PeekBg, hoverCol, luminous                                             lipgloss.Color
+	TabActive, TabInactive, Divider, UserBar, UserBand, UserLabel, AsstLabel, ThinkingText     lipgloss.Style
+	MemoryLine, MemoryBlock, ToolBar, ToolBlock, ToolHeader, CodeText, MetaText, FooterStyle   lipgloss.Style
+	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                         lipgloss.Style
+	BadgeOK, BadgeWarn, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow     lipgloss.Style
+	DiffAdd, DiffDel, DiffHunk                                                                 lipgloss.Style
+	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
+	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
+	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
+	ToolBgTextBold, ToolBgMuted, ToolBgCode, ToolBgErr, ToolBgAccent, ToolBgOK, ToolBgCard     lipgloss.Style
+	PeekText, PeekPrefix, PeekCard, PeakBold, ShoulderCyan, ShoulderDanger, ShoulderWarn       lipgloss.Style
+	CodeBlockLine, CodeBlockLang, SubtlePill, FaintItalic, ModalDimText                        lipgloss.Style
+	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
+	RailPeak, RailMid, RailDoneOK, RailDoneErr, RailDim                                        string
+	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
 }
 
-// ThemeByName returns LightTheme when name is "light", otherwise DefaultTheme (dark Cyber-Roman).
+type paletteSpec struct {
+	light                                                                          bool
+	accent, accentSoft, muted, faint, text, success, warning, danger, surface      lipgloss.Color
+	userBandBg, toolBg, modalBg, modalBorder, codeFg, keyCapFg, amberFg, cyanFg    lipgloss.Color
+	hoverCol, luminous, activeTabFg, escFg, dimBackdrop, peekBg                    lipgloss.Color
+	peakFg, shoulderRed, shoulderWarn, microPeakCyan, microPeakWarn, railPeak, cbF lipgloss.Color
+}
+
+var (
+	darkPalette = paletteSpec{
+		false, "#22d3ee", "#171a22", "#8b92a1", "#2a2f3a", "#f4f4f6", "#34d399", "#f59e0b", "#ef4444", "#111319",
+		"#172033", "#131824", "#111827", "#334155", "#7dd3fc", "#cbd5e1", "#f59e0b", "#22d3ee",
+		"#7dd3fc", "#38bdf8", "#f2f4f8", "#e2e8f0", "#475569", "#221b11",
+		"#f2f4f8", "#fca5a5", "#fcd34d", "#e0f2fe", "#fef3c7", "#e0f2fe", "#d9dde5",
+	}
+	lightPalette = paletteSpec{
+		true, "#0891b2", "#ecece8", "#5b6270", "#d4d6dc", "#111319", "#059669", "#d97706", "#dc2626", "#ffffff",
+		"#e6ebf1", "#f0f3f7", "#f8fafc", "#d4d6dc", "#0369a1", "#334155", "#b45309", "#0e7490",
+		"#0284c7", "#0284c7", "#111319", "#111319", "#94a3b8", "#fef7e6",
+		"#0f172a", "#dc2626", "#d97706", "#0891b2", "#d97706", "#0284c7", "#111319",
+	}
+	cachedDarkTheme  = buildTheme(darkPalette)
+	cachedLightTheme = buildTheme(lightPalette)
+)
+
+func buildTheme(p paletteSpec) Theme {
+	fg := func(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c) }
+	fgB := func(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c).Bold(true) }
+	bgFg := func(bg, c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Background(bg).Foreground(c) }
+
+	div, acc, warn, errSt, okSt, hov := fg(p.faint), fg(p.accent), fg(p.warning), fg(p.danger), fg(p.success), fg(p.hoverCol)
+	mountedFg, railMid := pick(p.light, p.luminous, p.accent), pick(p.light, p.accent, p.luminous)
+	return Theme{
+		Light: p.light, Accent: p.accent, AccentSoft: p.accentSoft, Muted: p.muted, Faint: p.faint,
+		Text: p.text, Success: p.success, Warning: p.warning, Command: p.danger, Danger: p.danger,
+		Purple: p.accent, Surface: p.surface, UserBandBg: p.userBandBg, ToolBg: p.toolBg,
+		PeekBg: p.peekBg, hoverCol: p.hoverCol, luminous: p.luminous,
+		TabActive: fgB(p.accent).Padding(0, 1), TabInactive: fg(p.muted).Padding(0, 1), Divider: div,
+		UserBar:  lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.ThickBorder()).BorderForeground(p.accent).PaddingLeft(1),
+		UserBand: bgFg(p.userBandBg, p.text).Padding(1, 2), UserLabel: fgB(p.accent), AsstLabel: fgB(p.text),
+		ThinkingText: fg(p.muted).Italic(true), MemoryLine: okSt,
+		MemoryBlock: lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.success).Background(p.toolBg).Padding(0, 1),
+		ToolBar:     lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).PaddingLeft(1),
+		ToolBlock:   lipgloss.NewStyle().BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(p.faint).Background(p.toolBg).Padding(0, 1),
+		ToolHeader:  fgB(p.muted), CodeText: fg(p.codeFg), MetaText: fg(p.muted), FooterStyle: fg(p.muted).Padding(0, 1),
+		JumpPill: bgFg(p.userBandBg, p.accent).Bold(true).Padding(0, 2), ScopePill: fgB(p.text), ScopePillMounted: fgB(mountedFg),
+		KeyCap: fgB(p.keyCapFg), AmberPill: fgB(p.amberFg), CyanPill: fgB(p.cyanFg),
+		BadgeOK: fgB(p.success), BadgeWarn: fgB(p.warning), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
+		OverlayFrame: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
+		SelectedRow:  fgB(p.text), DiffAdd: okSt, DiffDel: errSt, DiffHunk: acc,
+		TextStyle: fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
+		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
+		ActiveTabStyle: fgB(p.activeTabFg).Underline(true), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
+		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
+		UserBandFork: bgFg(p.userBandBg, p.warning).Bold(true), UserBandChip: bgFg(p.userBandBg, p.accent),
+		ToolBgTextBold: bgFg(p.toolBg, p.text).Bold(true), ToolBgMuted: bgFg(p.toolBg, p.muted),
+		ToolBgCode: bgFg(p.toolBg, p.codeFg), ToolBgErr: bgFg(p.toolBg, p.danger).Bold(true),
+		ToolBgAccent: bgFg(p.toolBg, p.accent).Bold(true), ToolBgOK: bgFg(p.toolBg, p.success).Bold(true),
+		ToolBgCard: lipgloss.NewStyle().Background(p.toolBg).Padding(0, 1),
+		PeekText:   bgFg(p.peekBg, p.text), PeekPrefix: bgFg(p.peekBg, p.warning).Bold(true),
+		PeekCard: lipgloss.NewStyle().Background(p.peekBg).Padding(0, 2), PeakBold: fgB(p.peakFg),
+		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
+		CodeBlockLine: bgFg(p.toolBg, p.cbF).Padding(0, 1), CodeBlockLang: bgFg(p.toolBg, p.muted).Padding(0, 1),
+		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
+		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("▌"), UserEdgeWarn: warn.Render("▌"),
+		CodeRail: acc.Render("▎"), DividerDash2: div.Render("──"),
+		RailPeak: fgB(p.railPeak).Render("▎"), RailMid: fg(railMid).Render("▎"),
+		RailDoneOK: okSt.Render("▎"), RailDoneErr: errSt.Render("▎"), RailDim: div.Render("▎"),
+		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
+		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
+	}
+}
+
+func NewTheme(light bool) Theme { return pick(light, cachedLightTheme, cachedDarkTheme) }
+
 func ThemeByName(name string) Theme {
-	if strings.EqualFold(strings.TrimSpace(name), "light") {
-		return LightTheme()
-	}
-	return DefaultTheme()
+	return NewTheme(strings.EqualFold(strings.TrimSpace(name), "light"))
 }
+func LightTheme() Theme                    { return cachedLightTheme }
+func DefaultTheme() Theme                  { return cachedDarkTheme }
+func (t Theme) HoverColor() lipgloss.Color { return t.hoverCol }
 
-// LightTheme constructs the static Modern Cyber-Roman Light palette matching web/src/index.css.
-func LightTheme() Theme {
-	accent := lipgloss.Color("#0891b2")     // Deep Architectural Cyan
-	accentSoft := lipgloss.Color("#ecece8") // Light Elevated Stone
-	muted := lipgloss.Color("#5b6270")      // Slate Muted
-	faint := lipgloss.Color("#d4d6dc")      // 1px Hairline Divider
-	text := lipgloss.Color("#111319")       // Carved Obsidian Ink
-	success := lipgloss.Color("#059669")    // Emerald
-	warning := lipgloss.Color("#d97706")    // Amber
-	command := lipgloss.Color("#dc2626")    // Crimson Red (Local Command Mode)
-	danger := lipgloss.Color("#dc2626")     // Destructive Red
-	purple := lipgloss.Color("#0891b2")     // Deep Cyan secondary tag
-	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
-	userBandBg := lipgloss.Color("#e6ebf1") // Light Basalt-Oculus User Band
-	toolBg := lipgloss.Color("#f0f3f7")     // Light Subtle Tool Block
-	modalBg := lipgloss.Color("#f8fafc")    // Light Modal Frame Surface
-
-	return Theme{
-		Light:      true,
-		Accent:     accent,
-		AccentSoft: accentSoft,
-		Muted:      muted,
-		Faint:      faint,
-		Text:       text,
-		Success:    success,
-		Warning:    warning,
-		Command:    command,
-		Danger:     danger,
-		Purple:     purple,
-		Surface:    surface,
-		UserBandBg: userBandBg,
-
-		TabActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accent).
-			Padding(0, 1),
-		TabInactive: lipgloss.NewStyle().
-			Foreground(muted).
-			Padding(0, 1),
-		Divider: lipgloss.NewStyle().
-			Foreground(faint),
-		UserBar: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.ThickBorder()).
-			BorderForeground(accent).
-			PaddingLeft(1),
-		UserBand: lipgloss.NewStyle().
-			Background(userBandBg).
-			Foreground(text).
-			Padding(1, 2),
-		UserLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accent),
-		AsstLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(text),
-		ThinkingText: lipgloss.NewStyle().
-			Italic(true).
-			Foreground(muted),
-		MemoryLine: lipgloss.NewStyle().
-			Foreground(success),
-		MemoryBlock: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(success).
-			Background(toolBg).
-			Padding(0, 1),
-		ToolBar: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(faint).
-			PaddingLeft(1),
-		ToolBlock: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(faint).
-			Background(toolBg).
-			Padding(0, 1),
-		ToolHeader: lipgloss.NewStyle().
-			Foreground(muted).
-			Bold(true),
-		CodeText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0369a1")),
-		MetaText: lipgloss.NewStyle().
-			Foreground(muted),
-		FooterStyle: lipgloss.NewStyle().
-			Foreground(muted).
-			Padding(0, 1),
-		JumpPill: lipgloss.NewStyle().
-			Background(userBandBg).
-			Foreground(accent).
-			Bold(true).
-			Padding(0, 2),
-		ScopePill: lipgloss.NewStyle().
-			Foreground(text).
-			Bold(true),
-		ScopePillMounted: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0284c7")).
-			Bold(true),
-		KeyCap: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#334155")).
-			Bold(true),
-		AmberPill: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#b45309")).
-			Bold(true),
-		CyanPill: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0e7490")).
-			Bold(true),
-		BadgeOK: lipgloss.NewStyle().
-			Foreground(success).
-			Bold(true),
-		BadgeWarn: lipgloss.NewStyle().
-			Foreground(warning).
-			Bold(true),
-		BadgeCmd: lipgloss.NewStyle().
-			Foreground(command).
-			Bold(true),
-		BadgeErr: lipgloss.NewStyle().
-			Foreground(danger).
-			Bold(true),
-		BadgeInfo: lipgloss.NewStyle().
-			Foreground(accent).
-			Bold(true),
-		BadgeSub: lipgloss.NewStyle().
-			Foreground(purple).
-			Bold(true),
-		OverlayFrame: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(faint).
-			Background(modalBg).
-			Padding(1, 2),
-		SelectedRow: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(text),
-		DiffAdd: lipgloss.NewStyle().
-			Foreground(success),
-		DiffDel: lipgloss.NewStyle().
-			Foreground(danger),
-		DiffHunk: lipgloss.NewStyle().
-			Foreground(accent),
-	}
-}
-
-// HoverColor returns the bright Oculus cyan/ice highlight used for visibly hovered interactive targets.
-func (t Theme) HoverColor() lipgloss.Color {
-	if t.Light {
-		return lipgloss.Color("#0284c7")
-	}
-	return lipgloss.Color("#7dd3fc")
-}
-
-// DefaultTheme constructs the static Modern Cyber-Roman (1A Obsidian + Cyber Cyan) TUI theme.
-// Never calls lipgloss.HasDarkBackground() or AdaptiveColor at runtime (zero OSC 11 queries).
-func DefaultTheme() Theme {
-	accent := lipgloss.Color("#22d3ee")     // Cyber Cyan
-	accentSoft := lipgloss.Color("#171a22") // Elevated Basalt
-	muted := lipgloss.Color("#8b92a1")      // Muted Slate
-	faint := lipgloss.Color("#2a2f3a")      // 1px Hairline Divider
-	text := lipgloss.Color("#f4f4f6")       // Carved Alabaster
-	success := lipgloss.Color("#34d399")    // Emerald
-	warning := lipgloss.Color("#f59e0b")    // Amber (Waiting/Attention)
-	command := lipgloss.Color("#ef4444")    // Crimson Red (Local Command Mode)
-	danger := lipgloss.Color("#ef4444")     // Destructive Red
-	purple := lipgloss.Color("#22d3ee")     // Cyber Cyan secondary tag
-	surface := lipgloss.Color("#111319")    // Basalt Surface
-	userBandBg := lipgloss.Color("#172033") // Dark Basalt-Oculus User Band
-	toolBg := lipgloss.Color("#131824")     // Dark Subtle Tool Block
-	modalBg := lipgloss.Color("#111827")    // Dark Monolithic Basalt Modal Surface
-
-	return Theme{
-		Accent:     accent,
-		AccentSoft: accentSoft,
-		Muted:      muted,
-		Faint:      faint,
-		Text:       text,
-		Success:    success,
-		Warning:    warning,
-		Command:    command,
-		Danger:     danger,
-		Purple:     purple,
-		Surface:    surface,
-		UserBandBg: userBandBg,
-
-		TabActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accent).
-			Padding(0, 1),
-		TabInactive: lipgloss.NewStyle().
-			Foreground(muted).
-			Padding(0, 1),
-		Divider: lipgloss.NewStyle().
-			Foreground(faint),
-		UserBar: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.ThickBorder()).
-			BorderForeground(accent).
-			PaddingLeft(1),
-		UserBand: lipgloss.NewStyle().
-			Background(userBandBg).
-			Foreground(text).
-			Padding(1, 2),
-		UserLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accent),
-		AsstLabel: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(text),
-		ThinkingText: lipgloss.NewStyle().
-			Italic(true).
-			Foreground(muted),
-		MemoryLine: lipgloss.NewStyle().
-			Foreground(success),
-		MemoryBlock: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(success).
-			Background(toolBg).
-			Padding(0, 1),
-		ToolBar: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(faint).
-			PaddingLeft(1),
-		ToolBlock: lipgloss.NewStyle().
-			BorderLeft(true).
-			BorderStyle(lipgloss.NormalBorder()).
-			BorderForeground(faint).
-			Background(toolBg).
-			Padding(0, 1),
-		ToolHeader: lipgloss.NewStyle().
-			Foreground(muted).
-			Bold(true),
-		CodeText: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#7dd3fc")),
-		MetaText: lipgloss.NewStyle().
-			Foreground(muted),
-		FooterStyle: lipgloss.NewStyle().
-			Foreground(muted).
-			Padding(0, 1),
-		JumpPill: lipgloss.NewStyle().
-			Background(userBandBg).
-			Foreground(accent).
-			Bold(true).
-			Padding(0, 2),
-		ScopePill: lipgloss.NewStyle().
-			Foreground(text).
-			Bold(true),
-		ScopePillMounted: lipgloss.NewStyle().
-			Foreground(accent).
-			Bold(true),
-		KeyCap: lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#cbd5e1")).
-			Bold(true),
-		AmberPill: lipgloss.NewStyle().
-			Foreground(warning).
-			Bold(true),
-		CyanPill: lipgloss.NewStyle().
-			Foreground(accent).
-			Bold(true),
-		BadgeOK: lipgloss.NewStyle().
-			Foreground(success).
-			Bold(true),
-		BadgeWarn: lipgloss.NewStyle().
-			Foreground(warning).
-			Bold(true),
-		BadgeCmd: lipgloss.NewStyle().
-			Foreground(command).
-			Bold(true),
-		BadgeErr: lipgloss.NewStyle().
-			Foreground(danger).
-			Bold(true),
-		BadgeInfo: lipgloss.NewStyle().
-			Foreground(accent).
-			Bold(true),
-		BadgeSub: lipgloss.NewStyle().
-			Foreground(purple).
-			Bold(true),
-		OverlayFrame: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(lipgloss.Color("#334155")).
-			Background(modalBg).
-			Padding(1, 2),
-		SelectedRow: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(text),
-		DiffAdd: lipgloss.NewStyle().
-			Foreground(success),
-		DiffDel: lipgloss.NewStyle().
-			Foreground(danger),
-		DiffHunk: lipgloss.NewStyle().
-			Foreground(accent),
-	}
-}
-
-func strPtr(s string) *string { return &s }
-func boolPtr(b bool) *bool    { return &b }
-func uintPtr(u uint) *uint    { return &u }
-
-// cyberRomanGlamourStyle builds a static editorial glamour stylesheet with ZERO runtime terminal queries
-// and ZERO hardcoded background patches so it adapts cleanly to Catppuccin, Ghostty, and transparent terminals.
-func cyberRomanGlamourStyle() ansi.StyleConfig {
-	return editorialGlamourStyle(false)
-}
+func ptr[T any](v T) *T { return &v }
 
 func editorialGlamourStyle(light bool) ansi.StyleConfig {
 	cfg := styles.DarkStyleConfig
-	textCol := "#f4f4f6"
-	subHeadCol := "#d9dde5"
-	codeCol := "#7dd3fc"
-	linkCol := "#22d3ee"
+	textCol, subHeadCol, codeCol, linkCol, tableTextCol := "#f4f4f6", "#d9dde5", "#7dd3fc", "#22d3ee", "#e2e8f0"
 	if light {
 		cfg = styles.LightStyleConfig
-		textCol = "#111319"
-		subHeadCol = "#333945"
-		codeCol = "#0369a1"
-		linkCol = "#0891b2"
+		textCol, subHeadCol, codeCol, linkCol, tableTextCol = "#111319", "#333945", "#0369a1", "#0891b2", "#1e293b"
 	}
-	cfg.Document.Margin = uintPtr(0)
-	cfg.Document.Color = strPtr(textCol)
-	cfg.Document.BackgroundColor = nil
-
-	cfg.Heading.Color = strPtr(textCol)
-	cfg.Heading.Bold = boolPtr(true)
-	cfg.H1.Prefix = ""
-	cfg.H1.Suffix = ""
-	cfg.H1.BackgroundColor = nil
-	cfg.H1.Color = strPtr(textCol)
-	cfg.H2.Prefix = ""
-	cfg.H2.Color = strPtr(textCol)
-	cfg.H3.Prefix = ""
-	cfg.H3.Color = strPtr(subHeadCol)
-
-	cfg.Code.Prefix = ""
-	cfg.Code.Suffix = ""
-	cfg.Code.Color = strPtr(codeCol)
-	cfg.Code.BackgroundColor = nil
-
-	cfg.CodeBlock.Margin = uintPtr(1)
-	cfg.CodeBlock.Color = strPtr(subHeadCol)
-	cfg.CodeBlock.BackgroundColor = nil
+	cfg.Document.Margin, cfg.Document.Color, cfg.Document.BackgroundColor = ptr(uint(0)), ptr(textCol), nil
+	cfg.Heading.Color, cfg.Heading.Bold = ptr(textCol), ptr(true)
+	cfg.H1.Prefix, cfg.H1.Suffix, cfg.H1.BackgroundColor, cfg.H1.Color = "", "", nil, ptr(textCol)
+	cfg.H2.Prefix, cfg.H2.Color = "", ptr(textCol)
+	cfg.H3.Prefix, cfg.H3.Color = "", ptr(subHeadCol)
+	cfg.Code.Prefix, cfg.Code.Suffix, cfg.Code.Color, cfg.Code.BackgroundColor = "", "", ptr(codeCol), nil
+	cfg.CodeBlock.Margin, cfg.CodeBlock.Color, cfg.CodeBlock.BackgroundColor = ptr(uint(1)), ptr(subHeadCol), nil
 	if cfg.CodeBlock.Chroma != nil {
 		cp := *cfg.CodeBlock.Chroma
-		cp.Background.BackgroundColor = nil
-		cp.Text.Color = strPtr(textCol)
+		cp.Background.BackgroundColor, cp.Text.Color = nil, ptr(textCol)
 		cfg.CodeBlock.Chroma = &cp
 	}
-
-	cfg.Link.Color = strPtr(linkCol)
-	cfg.LinkText.Color = strPtr(linkCol)
-	cfg.Strong.Color = strPtr(textCol)
-	cfg.BlockQuote.IndentToken = strPtr("│ ")
-
-	// Calm editorial Markdown tables: crisp normal text cells (#e2e8f0 dark / #1e293b light) instead of loud cyan code highlights.
-	tableTextCol := "#e2e8f0"
-	if light {
-		tableTextCol = "#1e293b"
-	}
-	cfg.Table.Color = strPtr(tableTextCol)
-	cfg.Table.BackgroundColor = nil
-	cfg.Table.CenterSeparator = strPtr("┼")
-	cfg.Table.ColumnSeparator = strPtr("│")
-	cfg.Table.RowSeparator = strPtr("─")
+	cfg.Link.Color, cfg.LinkText.Color, cfg.Strong.Color = ptr(linkCol), ptr(linkCol), ptr(textCol)
+	cfg.BlockQuote.IndentToken = ptr("│ ")
+	cfg.Table.Color, cfg.Table.BackgroundColor = ptr(tableTextCol), nil
+	cfg.Table.CenterSeparator, cfg.Table.ColumnSeparator, cfg.Table.RowSeparator = ptr("┼"), ptr("│"), ptr("─")
 	return cfg
 }
 
-// RenderMarkdown renders assistant prose and code blocks cleanly via static dark editorial glamour styles.
-func RenderMarkdown(md string, width int) string {
-	return RenderMarkdownWithTheme(md, width, false)
+type glamourPoolKey struct {
+	width int
+	light bool
 }
 
-// RenderMarkdownWithTheme renders assistant prose and code blocks cleanly for dark or light terminals.
-// Prose stays transparent with soft sky-ice inline code, while fenced code blocks get a crisp tinted rail.
+var (
+	glamourPoolMu sync.Mutex
+	glamourPools  = make(map[glamourPoolKey]*sync.Pool)
+)
+
+func getGlamourPool(width int, light bool) *sync.Pool {
+	key := glamourPoolKey{width, light}
+	glamourPoolMu.Lock()
+	defer glamourPoolMu.Unlock()
+	if p, ok := glamourPools[key]; ok {
+		return p
+	}
+	if len(glamourPools) >= 32 {
+		clear(glamourPools)
+	}
+	styleCfg := editorialGlamourStyle(light)
+	p := &sync.Pool{New: func() any {
+		if r, err := glamour.NewTermRenderer(glamour.WithStyles(styleCfg), glamour.WithWordWrap(width)); err == nil {
+			return r
+		}
+		return nil
+	}}
+	glamourPools[key] = p
+	return p
+}
+
+func RenderMarkdown(md string, width int) string { return RenderMarkdownWithTheme(md, width, false) }
+
 func RenderMarkdownWithTheme(md string, width int, light bool) string {
 	md = strings.TrimSpace(md)
 	if md == "" {
 		return ""
 	}
-	if width < 24 {
-		width = 24
-	}
+	width = max(24, width)
 	if !strings.Contains(md, "```") {
 		return renderGlamourProse(md, width, light)
 	}
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
-	var parts []string
-	var proseBuf []string
-	var codeBuf []string
-	inFence := false
-	fenceLang := ""
-
+	var parts, proseBuf, codeBuf []string
+	inFence, fenceLang := false, ""
 	flushProse := func() {
-		if len(proseBuf) == 0 {
-			return
-		}
-		chunk := strings.TrimSpace(strings.Join(proseBuf, "\n"))
-		proseBuf = nil
-		if chunk != "" {
+		if chunk := strings.TrimSpace(strings.Join(proseBuf, "\n")); chunk != "" {
 			parts = append(parts, renderGlamourProse(chunk, width, light))
 		}
+		proseBuf = nil
 	}
 	flushCode := func() {
-		parts = append(parts, renderFencedCodeBlock(strings.Join(codeBuf, "\n"), fenceLang, width, light))
-		codeBuf = nil
-		fenceLang = ""
+		th, w := NewTheme(light), max(16, width-1)
+		codeLineStyle := th.CodeBlockLine.Width(w)
+		var out []string
+		if fenceLang != "" {
+			out = append(out, th.CodeRail+th.CodeBlockLang.Width(w).Render(fenceLang))
+		}
+		for cl := range strings.SplitSeq(strings.TrimRight(strings.Join(codeBuf, "\n"), "\n"), "\n") {
+			out = append(out, th.CodeRail+codeLineStyle.Render(cl))
+		}
+		parts, codeBuf, fenceLang = append(parts, strings.Join(out, "\n")), nil, ""
 	}
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") {
 			if !inFence {
 				flushProse()
-				inFence = true
-				fenceLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+				inFence, fenceLang = true, strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
 			} else {
 				flushCode()
 				inFence = false
@@ -504,77 +233,29 @@ func RenderMarkdownWithTheme(md string, width int, light bool) string {
 }
 
 func renderGlamourProse(md string, width int, light bool) string {
-	md = normalizeMarkdownTableCells(md)
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(editorialGlamourStyle(light)),
-		glamour.WithWordWrap(width),
-	)
-	if err != nil {
-		return md
-	}
-	out, err := r.Render(md)
-	if err != nil {
-		return md
-	}
-	return strings.Trim(out, "\n")
-}
-
-// normalizeMarkdownTableCells strips inline backticks inside markdown pipe-table rows so regular
-// table cells render in calm normal text (#e2e8f0) instead of highlighting entire columns in bright code blue.
-func normalizeMarkdownTableCells(md string) string {
-	if !strings.Contains(md, "|") || !strings.Contains(md, "`") {
-		return md
-	}
-	lines := strings.Split(md, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 3 {
-			lines[i] = strings.ReplaceAll(line, "`", "")
+	if strings.Contains(md, "|") && strings.Contains(md, "`") {
+		lines := strings.Split(md, "\n")
+		for i, line := range lines {
+			if t := strings.TrimSpace(line); strings.HasPrefix(t, "|") && strings.HasSuffix(t, "|") && strings.Count(t, "|") >= 3 {
+				lines[i] = strings.ReplaceAll(line, "`", "")
+			}
 		}
+		md = strings.Join(lines, "\n")
 	}
-	return strings.Join(lines, "\n")
+	pool := getGlamourPool(width, light)
+	r, ok := pool.Get().(*glamour.TermRenderer)
+	if !ok || r == nil {
+		return md
+	}
+	defer pool.Put(r)
+	if out, err := r.Render(md); err == nil {
+		return strings.Trim(out, "\n")
+	}
+	return md
 }
 
-func renderFencedCodeBlock(code, lang string, width int, light bool) string {
-	bg := lipgloss.Color("#131824")
-	fg := lipgloss.Color("#d9dde5")
-	railCol := lipgloss.Color("#22d3ee")
-	langCol := lipgloss.Color("#8b92a1")
-	if light {
-		bg = lipgloss.Color("#f0f3f7")
-		fg = lipgloss.Color("#111319")
-		railCol = lipgloss.Color("#0891b2")
-		langCol = lipgloss.Color("#5b6270")
-	}
-	rail := lipgloss.NewStyle().Foreground(railCol).Render("▎")
-	codeLineStyle := lipgloss.NewStyle().Background(bg).Foreground(fg).Width(maxInt(16, width-1)).Padding(0, 1)
-	langStyle := lipgloss.NewStyle().Background(bg).Foreground(langCol).Width(maxInt(16, width-1)).Padding(0, 1)
-
-	var out []string
-	if lang != "" {
-		out = append(out, rail+langStyle.Render(lang))
-	}
-	for _, cl := range strings.Split(strings.TrimRight(code, "\n"), "\n") {
-		out = append(out, rail+codeLineStyle.Render(cl))
-	}
-	return strings.Join(out, "\n")
-}
-
-// RenderSegmentedGauge draws an N-cell ▰/▱ gauge colored by used percentage (<70 green, 70-84 yellow, >=85 red).
-func (t Theme) RenderSegmentedGauge(usedPct float64, cells int) string {
-	if cells < 4 {
-		cells = 4
-	}
-	if usedPct < 0 {
-		usedPct = 0
-	}
-	if usedPct > 100 {
-		usedPct = 100
-	}
-	filled := int((usedPct/100.0)*float64(cells) + 0.5)
-	if filled > cells {
-		filled = cells
-	}
+func (t Theme) renderGauge(fillPct, usedPct float64, cells int) string {
+	filled := min(cells, int((max(0.0, min(100.0, fillPct))/100.0)*float64(cells)+0.5))
 	bar := strings.Repeat("▰", filled) + strings.Repeat("▱", cells-filled)
 	switch {
 	case usedPct >= 85:
@@ -586,34 +267,16 @@ func (t Theme) RenderSegmentedGauge(usedPct float64, cells int) string {
 	}
 }
 
-// RenderQuotaBar draws a crisp horizontal ▰/▱ bar for remaining quota percentage using the same color bands.
-func (t Theme) RenderQuotaBar(remPct float64, width int) string {
-	if width < 4 {
-		width = 8
-	}
-	if remPct < 0 {
-		remPct = 0
-	}
-	if remPct > 100 {
-		remPct = 100
-	}
-	usedPct := 100 - remPct
-	filled := int((remPct/100.0)*float64(width) + 0.5)
-	if filled > width {
-		filled = width
-	}
-	bar := strings.Repeat("▰", filled) + strings.Repeat("▱", width-filled)
-	switch {
-	case usedPct >= 85:
-		return t.BadgeErr.Render(bar)
-	case usedPct >= 70:
-		return t.BadgeWarn.Render(bar)
-	default:
-		return t.BadgeOK.Render(bar)
-	}
+func (t Theme) RenderSegmentedGauge(usedPct float64, cells int) string {
+	u := max(0.0, min(100.0, usedPct))
+	return t.renderGauge(u, u, max(4, cells))
 }
 
-// FormatCountdown formats a compact human countdown until reset.
+func (t Theme) RenderQuotaBar(remPct float64, width int) string {
+	r := max(0.0, min(100.0, remPct))
+	return t.renderGauge(r, 100-r, pick(width < 4, 8, width))
+}
+
 func FormatCountdown(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return ""
@@ -623,254 +286,128 @@ func FormatCountdown(t *time.Time) string {
 		return "soon"
 	}
 	mins := int(d.Minutes())
-	days := mins / 1440
-	hours := (mins % 1440) / 60
-	rem := mins % 60
-	if days > 0 {
-		return fmt.Sprintf("%dd%dh", days, hours)
+	if days := mins / 1440; days > 0 {
+		return fmt.Sprintf("%dd%dh", days, (mins%1440)/60)
 	}
-	if hours > 0 {
-		return fmt.Sprintf("%dh%dm", hours, rem)
+	if hours := mins / 60; hours > 0 {
+		return fmt.Sprintf("%dh%dm", hours, mins%60)
 	}
-	return fmt.Sprintf("%dm", rem)
+	return fmt.Sprintf("%dm", mins)
 }
 
-// Rule draws a subtle muted horizontal divider matching width.
-func (t Theme) Rule(width int) string {
-	if width < 4 {
-		width = 4
+func (t Theme) fgStyleForColor(col lipgloss.Color) lipgloss.Style {
+	switch col {
+	case t.Warning:
+		return t.WarnStyle
+	case t.Command, t.Danger:
+		return t.DiffDel
+	case t.Accent:
+		return t.DiffHunk
+	case t.Success:
+		return t.DiffAdd
+	case t.luminous:
+		return t.LuminousStyle
+	default:
+		return lipgloss.NewStyle().Foreground(col)
 	}
-	return t.Divider.Render(strings.Repeat("─", width))
 }
 
-// RuleColored draws a horizontal divider tinted with col (used for ? and ! modal composer modes).
+func (t Theme) boldStyleForColor(col lipgloss.Color) lipgloss.Style {
+	switch col {
+	case "", t.Accent, t.luminous:
+		return t.LuminousBold
+	case t.Warning:
+		return t.BadgeWarn
+	case t.Command, t.Danger:
+		return t.BadgeErr
+	case t.Success:
+		return t.BadgeOK
+	default:
+		return lipgloss.NewStyle().Foreground(col).Bold(true)
+	}
+}
+
+func (t Theme) Rule(width int) string { return t.Divider.Render(strings.Repeat("─", max(4, width))) }
 func (t Theme) RuleColored(width int, col lipgloss.Color) string {
-	if width < 4 {
-		width = 4
-	}
-	return lipgloss.NewStyle().Foreground(col).Render(strings.Repeat("─", width))
+	return t.fgStyleForColor(col).Render(strings.Repeat("─", max(4, width)))
 }
 
-// RenderContextMeter draws a 6-cell hairline context micro-meter (▪▪▫▫▫▫) colored by fullness:
-// muted Oculus cyan (<70%), amber (70-87%), crimson (>=88%).
 func (t Theme) RenderContextMeter(pct float64) string {
 	const cells = 6
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	filled := int((pct/100.0)*float64(cells) + 0.5)
-	if filled > cells {
-		filled = cells
-	}
-	var fillCol lipgloss.Color
-	switch {
-	case pct >= 88:
-		fillCol = t.Danger
-	case pct >= 70:
-		fillCol = t.Warning
-	default:
-		if t.Light {
-			fillCol = lipgloss.Color("#0284c7")
-		} else {
-			fillCol = lipgloss.Color("#38bdf8")
-		}
-	}
-	fillStyle := lipgloss.NewStyle().Foreground(fillCol)
-	if pct >= 70 {
-		fillStyle = fillStyle.Bold(true)
-	}
-	emptyStyle := t.Divider
-	var b strings.Builder
-	if filled > 0 {
-		b.WriteString(fillStyle.Render(strings.Repeat("▪", filled)))
-	}
-	if filled < cells {
-		b.WriteString(emptyStyle.Render(strings.Repeat("▫", cells-filled)))
-	}
-	return b.String()
+	pct = max(0.0, min(100.0, pct))
+	filled := min(cells, int((pct/100.0)*float64(cells)+0.5))
+	fillStyle := pick(pct >= 88, t.BadgeErr, pick(pct >= 70, t.BadgeWarn, t.LuminousStyle))
+	return pick(filled > 0, fillStyle.Render(strings.Repeat("▪", filled)), "") +
+		pick(filled < cells, t.Divider.Render(strings.Repeat("▫", cells-filled)), "")
 }
 
 var oculusArcFrames = []string{"◜", "◠", "◝", "◞", "◡", "◟"}
 
-// OculusArcSpinner returns the 6-frame single-cell rotating Oculus arc glyph for frame.
-func OculusArcSpinner(frame int) string {
-	if frame < 0 {
-		frame = 0
-	}
-	return oculusArcFrames[frame%len(oculusArcFrames)]
-}
+func OculusArcSpinner(frame int) string { return oculusArcFrames[max(0, frame)%len(oculusArcFrames)] }
+func ChevronPulse(frame int) string     { return pick((max(0, frame)/4)%2 == 0, "›", "»") }
 
-// ChevronPulse returns the canonical 1-cell calm chevron pulse ("›" <-> "»") for tight inline slots
-// (terminal tab titles, compact uploading attachment tokens, narrow inline badges).
-// Runs at 1.25Hz on the 10Hz TUI tick (400ms per phase) so motion stays calm and readable.
-func ChevronPulse(frame int) string {
-	if frame < 0 {
-		frame = 0
-	}
-	if (frame/4)%2 == 0 {
-		return "›"
-	}
-	return "»"
-}
-
-// RenderChevronPulse renders the 1-cell calm chevron pulse ("›" <-> "»") in luminous Oculus cyan (or col).
-func (t Theme) RenderChevronPulse(frame int, col lipgloss.Color) string {
-	c := col
-	if c == "" || c == t.Accent {
-		if t.Light {
-			c = lipgloss.Color("#0284c7")
-		} else {
-			c = lipgloss.Color("#38bdf8")
-		}
-	}
-	return lipgloss.NewStyle().Foreground(c).Bold(true).Render(ChevronPulse(frame))
-}
-
-// RenderUploadingToken renders a compact inline uploading attachment token:
-// "[#1 › dolomiti.webp]" <-> "[#1 » dolomiti.webp]" pulsing calmly in Oculus cyan.
 func (t Theme) RenderUploadingToken(index int, filename string, frame int) string {
-	if index < 1 {
-		index = 1
-	}
-	name := strings.TrimSpace(filename)
-	if name == "" {
-		name = "file"
-	}
-	accentCol := lipgloss.Color("#38bdf8")
-	if t.Light {
-		accentCol = lipgloss.Color("#0284c7")
-	}
-	st := lipgloss.NewStyle().Foreground(accentCol)
-	chev := lipgloss.NewStyle().Foreground(accentCol).Bold(true).Render(ChevronPulse(frame))
-	return st.Render(fmt.Sprintf("[#%d ", index)) + chev + st.Render(" "+name+"]")
+	return t.LuminousStyle.Render(fmt.Sprintf("[#%d ", max(1, index))) +
+		t.LuminousBold.Render(ChevronPulse(frame)) +
+		t.LuminousStyle.Render(" "+defaultIfEmpty(filename, "file")+"]")
 }
 
-// FormatCompactElapsed formats an active work duration compactly for the embedded hairline notch.
 func FormatCompactElapsed(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := d.Seconds()
-	if secs < 10 {
+	d = max(0, d)
+	if secs := d.Seconds(); secs < 10 {
 		return fmt.Sprintf("%.1fs", secs)
 	}
-	totalSecs := int(secs)
-	if totalSecs < 60 {
+	if totalSecs := int(d.Seconds()); totalSecs < 60 {
 		return fmt.Sprintf("%ds", totalSecs)
+	} else {
+		return fmt.Sprintf("%dm %02ds", totalSecs/60, totalSecs%60)
 	}
-	return fmt.Sprintf("%dm %02ds", totalSecs/60, totalSecs%60)
 }
 
-// RenderSpecularSweep renders label with a smooth 3-character bright specular peak gliding across
-// the word at 10Hz using pure foreground colors (zero background fills).
 func (t Theme) RenderSpecularSweep(label string, frame int, accentCol lipgloss.Color) string {
 	runes := []rune(label)
 	if len(runes) == 0 {
 		return ""
 	}
-	// Smooth sweep across word + 5-frame calm breathing pause between sweeps.
-	cycle := len(runes) + 6
-	pos := (frame % cycle) - 1
-
-	baseCol := t.Muted
-	peakCol := lipgloss.Color("#f2f4f8")
-	shoulderCol := lipgloss.Color("#7dd3fc")
-	if t.Light {
-		peakCol = lipgloss.Color("#0f172a")
-		shoulderCol = lipgloss.Color("#0284c7")
-	}
-	switch accentCol {
-	case t.Command, t.Danger:
-		if t.Light {
-			shoulderCol = lipgloss.Color("#dc2626")
-		} else {
-			shoulderCol = lipgloss.Color("#fca5a5")
-		}
-	case t.Warning:
-		if t.Light {
-			shoulderCol = lipgloss.Color("#d97706")
-		} else {
-			shoulderCol = lipgloss.Color("#fcd34d")
-		}
-	}
-
-	baseStyle := lipgloss.NewStyle().Foreground(baseCol)
-	shoulderStyle := lipgloss.NewStyle().Foreground(shoulderCol)
-	peakStyle := lipgloss.NewStyle().Foreground(peakCol).Bold(true)
-
+	pos := (frame % (len(runes) + 6)) - 1
+	shoulderStyle := pick(accentCol == t.Command || accentCol == t.Danger, t.ShoulderDanger, pick(accentCol == t.Warning, t.ShoulderWarn, t.ShoulderCyan))
 	var b strings.Builder
 	for i, r := range runes {
-		dist := i - pos
-		if dist < 0 {
-			dist = -dist
-		}
-		ch := string(r)
-		switch {
-		case dist == 0:
-			b.WriteString(peakStyle.Render(ch))
-		case dist == 1:
-			b.WriteString(shoulderStyle.Render(ch))
+		d := i - pos
+		switch max(d, -d) {
+		case 0:
+			b.WriteString(t.PeakBold.Render(string(r)))
+		case 1:
+			b.WriteString(shoulderStyle.Render(string(r)))
 		default:
-			b.WriteString(baseStyle.Render(ch))
+			b.WriteString(t.MetaText.Render(string(r)))
 		}
 	}
 	return b.String()
 }
 
-// renderShimmerSpan renders an exact spanW-column hairline with a gliding 10-column gradient light beam.
-func (t Theme) renderShimmerSpan(spanW int, frame int, pulseColor lipgloss.Color) string {
+func (t Theme) renderShimmerSpan(spanW, frame int, pulseColor lipgloss.Color) string {
 	if spanW <= 0 {
 		return ""
 	}
-	if spanW < 4 {
-		return t.Divider.Render(strings.Repeat("─", spanW))
-	}
 	const pulseW = 10
-	cycle := spanW + pulseW
-	if cycle < 1 {
-		cycle = 1
-	}
-	pos := (frame % cycle) - pulseW
-	pStart := maxInt(0, pos)
-	pEnd := minInt(spanW, pos+pulseW)
-	if pEnd <= pStart {
+	pos := (frame % (spanW + pulseW)) - pulseW
+	pStart, pEnd := max(0, pos), min(spanW, pos+pulseW)
+	if spanW < 4 || pEnd <= pStart {
 		return t.Divider.Render(strings.Repeat("─", spanW))
 	}
-
-	leftLen := pStart
-	pulseLen := pEnd - pStart
-	rightLen := spanW - pEnd
-
-	shoulderCol := t.Muted
-	if pulseColor == t.Command {
-		shoulderCol = t.Warning
-	}
-	shoulderStyle := lipgloss.NewStyle().Foreground(shoulderCol)
-	coreStyle := lipgloss.NewStyle().Foreground(pulseColor).Bold(true)
-
+	shoulderStyle, coreStyle := pick(pulseColor == t.Command, t.WarnStyle, t.MetaText), t.boldStyleForColor(pulseColor)
 	var b strings.Builder
-	if leftLen > 0 {
-		b.WriteString(t.Divider.Render(strings.Repeat("─", leftLen)))
+	if pStart > 0 {
+		b.WriteString(t.Divider.Render(strings.Repeat("─", pStart)))
 	}
-	if pulseLen <= 2 {
+	if pulseLen := pEnd - pStart; pulseLen <= 2 {
 		b.WriteString(coreStyle.Render(strings.Repeat("━", pulseLen)))
 	} else {
-		leftS := minInt(2, pulseLen/4)
-		rightS := minInt(2, pulseLen/4)
-		if leftS == 0 {
-			leftS = 1
-		}
-		if rightS == 0 {
-			rightS = 1
-		}
-		coreLen := pulseLen - leftS - rightS
+		leftS := max(1, min(2, pulseLen/4))
+		rightS, coreLen := leftS, pulseLen-2*leftS
 		if coreLen < 1 {
-			coreLen = 1
-			leftS = 0
-			rightS = pulseLen - 1
+			coreLen, leftS, rightS = 1, 0, pulseLen-1
 		}
 		if leftS > 0 {
 			b.WriteString(shoulderStyle.Render(strings.Repeat("─", leftS)))
@@ -880,172 +417,339 @@ func (t Theme) renderShimmerSpan(spanW int, frame int, pulseColor lipgloss.Color
 			b.WriteString(shoulderStyle.Render(strings.Repeat("─", rightS)))
 		}
 	}
-	if rightLen > 0 {
+	if rightLen := spanW - pEnd; rightLen > 0 {
 		b.WriteString(t.Divider.Render(strings.Repeat("─", rightLen)))
 	}
 	return b.String()
 }
 
-// OculusStatusRule renders a single-line zero-height-jump embedded status notch inside the composer
-// top hairline: "── ◜ Thinking ──────[beam]────── 1.2s  Esc ──" at exact display width.
-// Uses pure foreground colors with zero background fills to preserve terminal transparency.
-func (t Theme) OculusStatusRule(width, frame int, phase string, elapsed string, accentCol lipgloss.Color, showEsc bool) string {
+func (t Theme) OculusStatusRule(width, frame int, phase, elapsed string, accentCol lipgloss.Color, showEsc bool) string {
 	if width <= 0 {
 		return ""
 	}
 	if width < 14 {
 		return t.Divider.Render(strings.Repeat("─", width))
 	}
-
 	luminousCol := accentCol
 	if accentCol == t.Accent || accentCol == "" {
-		if t.Light {
-			luminousCol = lipgloss.Color("#0284c7")
-		} else {
-			luminousCol = lipgloss.Color("#38bdf8")
-		}
+		luminousCol = t.luminous
 	}
-	phase = strings.TrimSpace(phase)
-	if phase == "" {
-		phase = "Thinking"
+	phase, elapsed = defaultIfEmpty(phase, "Thinking"), strings.TrimSpace(elapsed)
+	var parts []string
+	if withElapsed := elapsed != ""; withElapsed {
+		parts = append(parts, t.MetaText.Render(elapsed))
 	}
-	elapsed = strings.TrimSpace(elapsed)
-
-	includeEsc := showEsc && width >= 64
-	includeElapsed := elapsed != ""
-
-	buildRight := func(withElapsed, withEsc bool) (string, int) {
-		var parts []string
-		if withElapsed {
-			parts = append(parts, t.MetaText.Render(elapsed))
+	if showEsc && width >= 64 {
+		parts = append(parts, t.EscBold.Render("Esc"))
+	}
+	buildRight := func(n int) (string, int) {
+		if n <= 0 {
+			return t.DividerDash2, 2
 		}
-		if withEsc {
-			escCol := lipgloss.Color("#e2e8f0")
-			if t.Light {
-				escCol = lipgloss.Color("#111319")
-			}
-			parts = append(parts, lipgloss.NewStyle().Foreground(escCol).Bold(true).Render("Esc"))
-		}
-		if len(parts) == 0 {
-			s := t.Divider.Render("──")
-			return s, 2
-		}
-		joined := " " + strings.Join(parts, "  ") + " " + t.Divider.Render("──")
+		joined := " " + strings.Join(parts[:n], "  ") + " " + t.DividerDash2
 		return joined, lipgloss.Width(joined)
 	}
-
-	rightStr, rightW := buildRight(includeElapsed, includeEsc)
-
-	// Lead "── " (3) + arc (1) + " " (1) + phase + " " (1) = 6 + len(phase)
-	const minMid = 2
-	maxPhaseW := width - 6 - rightW - minMid
-	if maxPhaseW < 4 && includeEsc {
-		includeEsc = false
-		rightStr, rightW = buildRight(includeElapsed, false)
-		maxPhaseW = width - 6 - rightW - minMid
+	rightStr, rightW := buildRight(len(parts))
+	for n := len(parts) - 1; n >= 0 && width-8-rightW < 4; n-- {
+		rightStr, rightW = buildRight(n)
 	}
-	if maxPhaseW < 4 && includeElapsed {
-		includeElapsed = false
-		rightStr, rightW = buildRight(false, false)
-		maxPhaseW = width - 6 - rightW - minMid
-	}
+	maxPhaseW := width - 8 - rightW
 	if maxPhaseW < 1 {
 		return t.renderShimmerSpan(width, frame, luminousCol)
 	}
-	if lipgloss.Width(phase) > maxPhaseW {
-		r := []rune(phase)
-		if len(r) > maxPhaseW {
-			phase = string(r[:maxPhaseW])
-		}
+	if r := []rune(phase); lipgloss.Width(phase) > maxPhaseW && len(r) > maxPhaseW {
+		phase = string(r[:maxPhaseW])
 	}
-
-	arcStr := lipgloss.NewStyle().Foreground(luminousCol).Bold(true).Render(OculusArcSpinner(frame))
-	phaseStr := t.RenderSpecularSweep(phase, frame, accentCol)
-	leftStr := t.Divider.Render("──") + " " + arcStr + " " + phaseStr + " "
-	leftW := lipgloss.Width(leftStr)
-
-	midW := width - leftW - rightW
-	if midW < 0 {
-		midW = 0
-	}
-	midStr := t.renderShimmerSpan(midW, frame, luminousCol)
-	return leftStr + midStr + rightStr
+	leftStr := t.DividerDash2 + " " + t.boldStyleForColor(luminousCol).Render(OculusArcSpinner(frame)) + " " + t.RenderSpecularSweep(phase, frame, accentCol) + " "
+	return leftStr + t.renderShimmerSpan(max(0, width-lipgloss.Width(leftStr)-rightW), frame, luminousCol) + rightStr
 }
 
-// RenderMicroBeam renders a crisp 4-cell traveling Oculus micro-beam (┄━┄┄ -> ┄┄━┄ -> ┄┄┄━)
-// for active running rows (cyan) or a calm steady warm amber beam (┄━━┄) for waiting approvals.
 func (t Theme) RenderMicroBeam(frame int, col lipgloss.Color, animated bool) string {
 	if !animated {
-		dim := t.Divider.Render("┄")
-		core := lipgloss.NewStyle().Foreground(col).Bold(true).Render("━━")
-		return dim + core + dim
+		return t.MicroDim + t.boldStyleForColor(col).Render("━━") + t.MicroDim
 	}
-	if frame < 0 {
-		frame = 0
-	}
-	pos := (frame / 2) % 4
-	peakCol := lipgloss.Color("#e0f2fe")
-	if t.Light {
-		peakCol = col
-	}
+	pos, peak, trail := (max(0, frame)/2)%4, t.MicroPeakCyanStr, t.MicroBeamCyan
 	if col == t.Warning {
-		peakCol = lipgloss.Color("#fef3c7")
-		if t.Light {
-			peakCol = col
-		}
+		peak, trail = t.MicroPeakWarnStr, t.MicroBeamWarn
+	} else if col != t.Accent {
+		peak, trail = t.boldStyleForColor(col).Render("━"), t.fgStyleForColor(col).Render("┄")
 	}
 	var b strings.Builder
 	for i := 0; i < 4; i++ {
-		if i == pos {
-			b.WriteString(lipgloss.NewStyle().Foreground(peakCol).Bold(true).Render("━"))
-		} else if i == (pos+3)%4 {
-			b.WriteString(lipgloss.NewStyle().Foreground(col).Render("┄"))
-		} else {
-			b.WriteString(t.Divider.Render("┄"))
+		switch i {
+		case pos:
+			b.WriteString(peak)
+		case (pos + 3) % 4:
+			b.WriteString(trail)
+		default:
+			b.WriteString(t.MicroDim)
 		}
 	}
 	return b.String()
 }
 
-// RenderVerticalRailGlyph renders a 1-cell vertical left rail ("▎") for line idx out of total lines.
-// While running, a bright specular cyan highlight travels vertically down the rail; on completion
-// it locks solid emerald (success) or crimson (error).
 func (t Theme) RenderVerticalRailGlyph(lineIdx, totalLines, frame int, running, isErr bool) string {
 	if !running {
-		col := t.Success
-		if isErr {
-			col = t.Danger
-		}
-		return lipgloss.NewStyle().Foreground(col).Render("▎")
+		return pick(isErr, t.RailDoneErr, t.RailDoneOK)
 	}
-	if totalLines < 1 {
-		totalLines = 1
-	}
-	pos := frame % (totalLines + 2)
-	dist := lineIdx - pos
-	if dist < 0 {
-		dist = -dist
-	}
-	peakCol := lipgloss.Color("#e0f2fe")
-	midCol := lipgloss.Color("#38bdf8")
-	if t.Light {
-		peakCol = lipgloss.Color("#0284c7")
-		midCol = lipgloss.Color("#0891b2")
-	}
-	switch {
-	case dist == 0:
-		return lipgloss.NewStyle().Foreground(peakCol).Bold(true).Render("▎")
-	case dist == 1:
-		return lipgloss.NewStyle().Foreground(midCol).Render("▎")
+	d := lineIdx - (frame % (max(1, totalLines) + 2))
+	switch max(d, -d) {
+	case 0:
+		return t.RailPeak
+	case 1:
+		return t.RailMid
 	default:
-		return t.Divider.Render("▎")
+		return t.RailDim
 	}
 }
 
-// ShimmerRule draws a kinetic hairline divider with a smooth 10-column glowing pulse gliding across width.
-func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) string {
-	if width < 4 {
-		width = 4
+func (t Theme) ShimmerRule(width, frame int, pulseColor lipgloss.Color) string {
+	return t.renderShimmerSpan(max(4, width), frame, pulseColor)
+}
+
+const (
+	BrandGlyph    = "Φ"
+	BrandWordmark = "P A N T H E O N"
+	ansiReset     = "\x1b[0m"
+)
+
+type rgbColor struct{ r, g, b float64 }
+
+type emblemPalette struct {
+	basaltDeep, basaltMid, basaltLight, stoneEdge         rgbColor
+	oculusHalo, oculusDeep, oculusMid, oculusBright, core rgbColor
+	amberHalo, amberDeep, amberMid, amberBright           rgbColor
+}
+
+var (
+	darkEmblemPalette = emblemPalette{
+		basaltDeep: rgbColor{40, 52, 70}, basaltMid: rgbColor{74, 92, 118}, basaltLight: rgbColor{132, 152, 180}, stoneEdge: rgbColor{196, 210, 228},
+		oculusHalo: rgbColor{12, 74, 110}, oculusDeep: rgbColor{2, 132, 199}, oculusMid: rgbColor{56, 189, 248}, oculusBright: rgbColor{186, 230, 253}, core: rgbColor{240, 249, 255},
+		amberHalo: rgbColor{120, 53, 15}, amberDeep: rgbColor{217, 119, 6}, amberMid: rgbColor{245, 158, 11}, amberBright: rgbColor{254, 243, 199},
 	}
-	return t.renderShimmerSpan(width, frame, pulseColor)
+	lightEmblemPalette = emblemPalette{
+		basaltDeep: rgbColor{148, 163, 184}, basaltMid: rgbColor{100, 116, 139}, basaltLight: rgbColor{51, 65, 85}, stoneEdge: rgbColor{15, 23, 42},
+		oculusHalo: rgbColor{125, 211, 252}, oculusDeep: rgbColor{14, 165, 233}, oculusMid: rgbColor{2, 132, 199}, oculusBright: rgbColor{3, 105, 161}, core: rgbColor{12, 74, 110},
+		amberHalo: rgbColor{252, 211, 77}, amberDeep: rgbColor{245, 158, 11}, amberMid: rgbColor{217, 119, 6}, amberBright: rgbColor{180, 83, 9},
+	}
+	sovereignBasilicaArt = []string{
+		"                     ·   ░   ·                     ",
+		"                       ░▒▓▒░                       ",
+		"                      ░▒▓█▓▒░                      ",
+		"                ▄▄▄▄▄▄░▒▓█▓▒░▄▄▄▄▄▄                ",
+		"            ▄▀▀▓▓▒░░░░░▒▓▓▓▒░░░░░▒▓▓▀▀▄            ",
+		"          ▄▀▓▓▒░░░░   ▄▀▀▀▀▀▄   ░░░░▒▓▓▀▄          ",
+		"         █▓▓▒░░░   ▄▀▀   ░   ▀▀▄   ░░░▒▓▓█         ",
+		"        █▓▒░░   ▄▀▀      ▒      ▀▀▄   ░░▒▓█        ",
+		"       ▀▀▀▀▀▀▀▀█████████████████████▀▀▀▀▀▀▀▀       ",
+		"         ▐▌   ▐▌   ▐▌  ░▒▓▒░  ▐▌   ▐▌   ▐▌         ",
+		"         ▐▌   ▐▌   ▐▌  ░▒█▒░  ▐▌   ▐▌   ▐▌         ",
+		"         ▐▌   ▐▌   ▐▌  ░▒▓▒░  ▐▌   ▐▌   ▐▌         ",
+		"      ▄▄▄███████████████████████████████▄▄▄        ",
+		"     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀       ",
+	}
+	compactBasilicaArt = []string{
+		"                 · ░▒▓▒░ ·                 ",
+		"            ▄▄▄▄▄▄░▒▓█▓▒░▄▄▄▄▄▄            ",
+		"         ▄▀▀▓▒░░░░▄▀▀▀▀▀▄░░░░▒▓▀▀▄         ",
+		"       ▄▀▓▒░░  ▄▀▀  ░▒░  ▀▀▄  ░░▒▓▀▄       ",
+		"      ▀▀▀▀▀▀███████████████████▀▀▀▀▀▀      ",
+		"        ▐▌  ▐▌  ▐▌ ░▒█▒░ ▐▌  ▐▌  ▐▌        ",
+		"        ▐▌  ▐▌  ▐▌ ░▒▓▒░ ▐▌  ▐▌  ▐▌        ",
+		"     ▄▄▄███████████████████████████▄▄▄     ",
+		"    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀    ",
+	}
+)
+
+func emblemPaletteFor(light bool) emblemPalette {
+	return pick(light, lightEmblemPalette, darkEmblemPalette)
+}
+func clamp01(v float64) float64 { return max(0.0, min(1.0, v)) }
+
+func ansiFG(c rgbColor) string {
+	clamp := func(v float64) int { return max(0, min(255, int(math.Round(v)))) }
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", clamp(c.r), clamp(c.g), clamp(c.b))
+}
+
+func lerpRGB(c1, c2 rgbColor, t float64) rgbColor {
+	u := clamp01(t)
+	return rgbColor{c1.r + (c2.r-c1.r)*u, c1.g + (c2.g-c1.g)*u, c1.b + (c2.b-c1.b)*u}
+}
+
+func (p emblemPalette) beamColor(intensity float64, amber bool) rgbColor {
+	type stop struct {
+		at  float64
+		col rgbColor
+	}
+	stops := []stop{{0, p.oculusHalo}, {0.30, p.oculusDeep}, {0.65, p.oculusMid}, {0.88, p.oculusBright}, {1, p.core}}
+	if amber {
+		stops = []stop{{0, p.amberHalo}, {0.35, p.amberDeep}, {0.72, p.amberMid}, {1, p.amberBright}}
+	}
+	t := clamp01(intensity)
+	for i := 1; i < len(stops); i++ {
+		if t < stops[i].at || i == len(stops)-1 {
+			return lerpRGB(stops[i-1].col, stops[i].col, (t-stops[i-1].at)/(stops[i].at-stops[i-1].at))
+		}
+	}
+	return stops[len(stops)-1].col
+}
+
+func isBeamGlyph(r rune) bool { return r == '░' || r == '▒' || r == '▓' || r == '█' }
+
+func shadeWeight(r rune, wLight, wMid, wDark, wFull, wDot float64) float64 {
+	if w, ok := map[rune]float64{'░': wLight, '▒': wMid, '▓': wDark, '█': wFull, '·': wDot}[r]; ok {
+		return w
+	}
+	return 0.50
+}
+
+func RenderSovereignBasilica(light bool, t float64, boost, amber bool) []string {
+	return renderBasilica(false, light, t, boost, amber)
+}
+
+func RenderCompactBasilica(light bool, t float64, boost, amber bool) []string {
+	return renderBasilica(true, light, t, boost, amber)
+}
+
+func renderBasilica(compact, light bool, t float64, boost, amber bool) []string {
+	pal := emblemPaletteFor(light)
+	art, cx, maxW, plinthRow := pick(compact, compactBasilicaArt, sovereignBasilicaArt), pick(compact, 21.0, 25.0), pick(compact, 43.0, 51.0), pick(compact, 7, 12)
+	speed, baseBoost, plinthSpeed := pick(boost, 3.2, 1.5), pick(boost, 0.22, 0.0), pick(boost, 18.0, 8.5)
+	plinthPos, accentMid := math.Mod(t*plinthSpeed, maxW+18.0)-9.0, pick(amber, pal.amberMid, pal.oculusMid)
+	out := make([]string, 0, len(art))
+	for y, line := range art {
+		var b strings.Builder
+		for x, ch := range []rune(line) {
+			if ch == ' ' {
+				b.WriteByte(' ')
+				continue
+			}
+			fx, fy := float64(x), float64(y)
+			distX := math.Abs(fx - cx)
+			isMote := !compact && y == 0 && ch == '·'
+			isBeam := ((!compact && y <= 4 && distX <= 4) || (compact && y <= 1 && distX <= 5)) && (isBeamGlyph(ch) || ch == '·')
+			isGlow := (!compact && ((y == 6 || y == 7) && distX <= 2 && (ch == '░' || ch == '▒') || y >= 9 && y <= 11 && distX <= 4 && isBeamGlyph(ch))) ||
+				(compact && y >= 3 && y <= 6 && distX <= 3 && isBeamGlyph(ch))
+			var col rgbColor
+			switch {
+			case isMote:
+				tw := 0.35 + 0.65*(0.5+0.5*math.Sin(t*2.7+fx*0.9))
+				if tw <= 0.35 {
+					b.WriteByte(' ')
+					continue
+				}
+				col = pal.beamColor(tw*0.85+baseBoost, false)
+			case isBeam:
+				waveFreq, speedMul, wL, wM, wD, wDot := 0.85, 1.4, 0.35, 0.60, 0.82, 0.50
+				if compact {
+					waveFreq, speedMul, wL, wM, wD, wDot = 0.9, 1.5, 0.40, 0.66, 0.86, 0.60
+				}
+				wave := 0.5 + 0.5*math.Sin(fy*waveFreq+t*speed*speedMul)
+				col = pal.beamColor(min(1.0, shadeWeight(ch, wL, wM, wD, 1.0, wDot)*(0.65+0.35*wave)+baseBoost), false)
+			case isGlow:
+				pulse, wL, baseW, pulseW := 0.5+0.5*math.Sin(t*speed-fy*0.7), 0.40, 0.70, 0.30
+				if compact {
+					wL, baseW, pulseW = 0.42, 0.72, 0.28
+				}
+				col = pal.beamColor(min(1.0, shadeWeight(ch, wL, 0.68, 0.85, 1.0, 0.50)*(baseW+pulseW*pulse)+baseBoost), amber)
+			case y >= plinthRow:
+				glow := max(0.0, 1.0-math.Abs(fx-plinthPos)/7.5)
+				col = lerpRGB(pick(y == plinthRow, pal.basaltLight, pal.basaltMid), accentMid, glow*(pick(compact, 0.60, 0.55)+pick(boost, 0.30, 0.0)))
+			case !compact && y >= 9 && y <= 11 && (ch == '▐' || ch == '▌'):
+				col = lerpRGB(pal.basaltLight, accentMid, pick(distX <= 7, 0.38, 0.08)*(0.75+0.25*math.Sin(t*speed))+baseBoost*0.3)
+			case !compact && y == 8:
+				col = pick(distX <= 10, pal.stoneEdge, pal.basaltMid)
+			case compact:
+				col = lerpRGB(lerpRGB(pal.basaltDeep, pick(y == 4, pal.stoneEdge, pal.basaltLight), max(0.0, 1.0-distX/18.0)), pal.oculusMid, max(0.0, 1.0-distX/13.0)*0.35)
+			default:
+				rim := max(0.0, 1.0-distX/14.0) * max(0.0, 1.0-max(0.0, fy-3.0)/6.0)
+				col = lerpRGB(lerpRGB(pal.basaltDeep, pal.basaltLight, max(0.0, 1.0-distX/19.0)), pal.oculusMid, rim*(0.45+baseBoost*0.5))
+			}
+			b.WriteString(ansiFG(col))
+			b.WriteRune(ch)
+		}
+		b.WriteString(ansiReset)
+		out = append(out, b.String())
+	}
+	return out
+}
+
+func centerLineSpaces(s string, width int) string {
+	if w := lipgloss.Width(s); w < width {
+		return strings.Repeat(" ", (width-w)/2) + s
+	}
+	return s
+}
+
+func basilicaWordmark(pal emblemPalette, phiIntensity float64, amber bool) string {
+	return ansiFG(pal.beamColor(phiIntensity, amber)) + BrandGlyph + ansiReset + "  " + ansiFG(pal.stoneEdge) + BrandWordmark + ansiReset
+}
+
+func padCenteredContent(content []string, height int) string {
+	if topPad := (height - len(content)) / 2; topPad > 0 {
+		content = append(make([]string, topPad, topPad+len(content)), content...)
+	}
+	return strings.Join(content, "\n")
+}
+
+func appendBasilicaHero(content []string, light bool, width, height, fullMinH, compactMinH int, t float64, boost, amber bool, revealTop int) []string {
+	var raw []string
+	switch {
+	case height >= fullMinH && width >= 54:
+		raw = RenderSovereignBasilica(light, t, boost, amber)
+	case height >= compactMinH && width >= 44:
+		raw = RenderCompactBasilica(light, t, boost, amber)
+		revealTop = min(revealTop, 1)
+	default:
+		return content
+	}
+	for i, ln := range raw {
+		content = append(content, pick(i < revealTop, "", centerLineSpaces(ln, width)))
+	}
+	return append(content, "")
+}
+
+// RenderEmptyCanvasEmblem renders the responsive animated Pantheon empty-canvas hero.
+func RenderEmptyCanvasEmblem(theme Theme, width, height, frame int, project string, inboxCount int, boost bool, kb config.KeyMap) string {
+	width = max(20, width)
+	t, amber, pal := float64(frame)*0.1, inboxCount > 0, emblemPaletteFor(theme.Light)
+	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(boost, 3.0, 1.4)), amber) +
+		pick(strings.TrimSpace(project) != "", "  "+theme.MetaText.Render("/in "+strings.TrimSpace(project)), "")
+	hintText := fmt.Sprintf("? ask   ! run   @ file   %s picker", compactKeyCap(kb.Merge().Palette))
+	if lipgloss.Width(hintText) > width {
+		hintText = truncateStr(hintText, width)
+	}
+	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, boost, amber, 0)
+	content = append(content, centerLineSpaces(wordmark, width), "", centerLineSpaces(theme.MetaText.Render(hintText), width))
+	return padCenteredContent(content, height)
+}
+
+// RenderBootSplashScreen renders the Sovereign Basilica boot arrival with a rising Oculus sky shaft.
+func RenderBootSplashScreen(theme Theme, width, height, frame int, progress float64, statusLine string) string {
+	width, height, progress = max(20, width), max(6, height), clamp01(progress)
+	t, pal := float64(frame)*0.12, emblemPaletteFor(theme.Light)
+	revealTop := pick(progress >= 0.30 && !(height >= 20 && width >= 54), 0, int(math.Round((1.0-progress)*4.0)))
+	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, progress > 0.35, false, revealTop)
+	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.55+0.45*progress, false), width))
+	if s := strings.TrimSpace(statusLine); s != "" {
+		content = append(content, "", centerLineSpaces(theme.MetaText.Render(truncateStr(s, max(16, width-4))), width))
+	}
+	return padCenteredContent(content, height)
+}
+
+// RenderSanctuaryScreen renders the full-screen Living Ambient Sanctuary.
+func RenderSanctuaryScreen(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int) string {
+	width, height = max(20, width), max(8, height)
+	t, hasWorker, amber, pal := float64(frame)*0.1, strings.TrimSpace(activeWorkerLine) != "", inboxCount > 0, emblemPaletteFor(theme.Light)
+	content := appendBasilicaHero(nil, theme.Light, width, height, 22, 15, t, hasWorker, amber, 0)
+	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(hasWorker, 3.0, 1.4)), amber && !hasWorker), width))
+	if hasWorker {
+		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render(truncateStr(strings.TrimSpace(activeWorkerLine), max(20, width-6))), width))
+	}
+	if inboxCount > 0 {
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(inboxCount, "decision", "decisions")+" in Inbox"), width))
+	}
+	topPad := max(0, (max(len(content), height-2)-len(content))/2)
+	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")
+	return strings.Join(append(out, centerLineSpaces(theme.MetaText.Render("Press any key to return"), width)), "\n")
 }

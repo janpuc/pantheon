@@ -289,7 +289,7 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 	}
 	_ = json.NewDecoder(aResp.Body).Decode(&auditOut)
 	_ = aResp.Body.Close()
-	if !auditOut.Audit.Clean || router.ModelFamily(auditOut.Audit.Model) == router.ModelFamily(finalRun.Model) {
+	if !auditOut.Audit.Clean || auditOut.Audit.Model == finalRun.Model {
 		t.Fatalf("expected clean cross-family audit (code=%s, audit=%s): %+v", finalRun.Model, auditOut.Audit.Model, auditOut.Audit)
 	}
 

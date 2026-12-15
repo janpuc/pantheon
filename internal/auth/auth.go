@@ -17,34 +17,26 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const sessionCookieName = "pantheon_session"
+const (
+	sessionCookieName = "pantheon_session"
+	stateCookieName   = "pantheon_oidc_state"
+	loginURL          = "/api/v1/auth/oidc/login"
+)
 
 // Config controls authentication mode (token or oidc) and optional dual bearer fallback.
 type Config struct {
-	Mode         string // token, oidc, none
-	BearerToken  string
-	IssuerURL    string
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	SessionKey   string
+	Mode, BearerToken, IssuerURL, ClientID, ClientSecret, RedirectURL, SessionKey string
 }
 
 // Identity describes an authenticated caller.
 type Identity struct {
-	Subject string   `json:"subject"`
-	Email   string   `json:"email,omitempty"`
-	Name    string   `json:"name,omitempty"`
-	Method  string   `json:"method"` // oidc, token, anonymous
+	Subject string `json:"subject"`
+	Email   string `json:"email,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Method  string `json:"method"` // oidc, token, anonymous
 }
 
 type contextKey struct{}
-
-// FromContext retrieves the authenticated identity from request context.
-func FromContext(ctx context.Context) (*Identity, bool) {
-	id, ok := ctx.Value(contextKey{}).(*Identity)
-	return id, ok
-}
 
 // Authenticator enforces OIDC (Pocket-ID) and/or Bearer token authentication.
 type Authenticator struct {
@@ -59,11 +51,12 @@ type Authenticator struct {
 // New initializes the Authenticator. OIDC discovery runs asynchronously or lazily if the issuer is starting up.
 func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 	if cfg.Mode == "" {
-		if cfg.IssuerURL != "" && cfg.ClientID != "" {
+		switch {
+		case cfg.IssuerURL != "" && cfg.ClientID != "":
 			cfg.Mode = "oidc"
-		} else if cfg.BearerToken != "" {
+		case cfg.BearerToken != "":
 			cfg.Mode = "token"
-		} else {
+		default:
 			cfg.Mode = "none"
 		}
 	}
@@ -72,27 +65,26 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		sum := sha256.Sum256([]byte(cfg.SessionKey + cfg.ClientSecret + cfg.BearerToken + "pantheon-session-key"))
 		key = sum[:]
 	}
-
-	a := &Authenticator{
-		cfg:        cfg,
-		sessionKey: key,
-	}
+	a := &Authenticator{cfg: cfg, sessionKey: key}
 	if cfg.Mode == "oidc" && cfg.IssuerURL != "" {
-		// Try initial discovery; tolerate transient startup delay by allowing lazy init on login.
 		dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		_ = a.initOIDC(dctx)
+		_, _, _ = a.ensureOIDC(dctx)
 	}
 	return a, nil
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+func setCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+	secure := r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: maxAge,
+	})
 }
 
-func (a *Authenticator) initOIDC(ctx context.Context) error {
-	_, _, err := a.ensureOIDC(ctx)
-	return err
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 func (a *Authenticator) ensureOIDC(ctx context.Context) (*oauth2.Config, *oidc.IDTokenVerifier, error) {
@@ -108,11 +100,8 @@ func (a *Authenticator) ensureOIDC(ctx context.Context) (*oauth2.Config, *oidc.I
 	a.provider = provider
 	a.verifier = provider.Verifier(&oidc.Config{ClientID: a.cfg.ClientID})
 	a.oauth2Cfg = &oauth2.Config{
-		ClientID:     a.cfg.ClientID,
-		ClientSecret: a.cfg.ClientSecret,
-		RedirectURL:  a.cfg.RedirectURL,
-		Endpoint:     provider.Endpoint(),
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email"},
+		ClientID: a.cfg.ClientID, ClientSecret: a.cfg.ClientSecret, RedirectURL: a.cfg.RedirectURL,
+		Endpoint: provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID, "profile", "email"},
 	}
 	return a.oauth2Cfg, a.verifier, nil
 }
@@ -120,198 +109,126 @@ func (a *Authenticator) ensureOIDC(ctx context.Context) (*oauth2.Config, *oidc.I
 // Mode returns the active auth mode.
 func (a *Authenticator) Mode() string { return a.cfg.Mode }
 
+func (a *Authenticator) matchToken(tok string) bool {
+	return a.cfg.BearerToken != "" && tok != "" && hmac.Equal([]byte(tok), []byte(a.cfg.BearerToken))
+}
+
+func (a *Authenticator) resolveIdentity(r *http.Request, allowQuery bool) *Identity {
+	if a.cfg.Mode == "none" {
+		return &Identity{Subject: "local", Name: "Operator", Method: "anonymous"}
+	}
+	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && a.matchToken(strings.TrimSpace(tok)) {
+		return &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
+	}
+	if allowQuery && a.matchToken(r.URL.Query().Get("token")) {
+		return &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
+	}
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		if id, ok := a.verifySessionCookie(c.Value); ok {
+			return id
+		}
+	}
+	return nil
+}
+
 // Middleware authenticates API requests using Bearer token or signed OIDC session cookie.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.cfg.Mode == "none" {
-			ctx := context.WithValue(r.Context(), contextKey{}, &Identity{Subject: "local", Name: "Operator", Method: "anonymous"})
-			next.ServeHTTP(w, r.WithContext(ctx))
+		if id := a.resolveIdentity(r, true); id != nil {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextKey{}, id)))
 			return
 		}
-
-		// 1. Check Bearer token header (supports CLI and automation in both token and oidc modes).
-		if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-			tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-			if a.cfg.BearerToken != "" && hmac.Equal([]byte(tok), []byte(a.cfg.BearerToken)) {
-				ctx := context.WithValue(r.Context(), contextKey{}, &Identity{Subject: "token-operator", Name: "Operator", Method: "token"})
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-		}
-		// 2. Check query token for SSE/EventSource clients that cannot set custom headers.
-		if qtok := r.URL.Query().Get("token"); qtok != "" && a.cfg.BearerToken != "" {
-			if hmac.Equal([]byte(qtok), []byte(a.cfg.BearerToken)) {
-				ctx := context.WithValue(r.Context(), contextKey{}, &Identity{Subject: "token-operator", Name: "Operator", Method: "token"})
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-		}
-
-		// 3. Check signed OIDC session cookie.
-		if c, err := r.Cookie(sessionCookieName); err == nil {
-			if id, ok := a.verifySessionCookie(c.Value); ok {
-				ctx := context.WithValue(r.Context(), contextKey{}, id)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"error":     "unauthorized",
-			"auth_mode": a.cfg.Mode,
-			"login_url": "/api/v1/auth/oidc/login",
-		})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "auth_mode": a.cfg.Mode, "login_url": loginURL})
 	})
 }
 
 // HandleAuthInfo reports current authentication status and mode to the PWA.
 func (a *Authenticator) HandleAuthInfo(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	var id *Identity
-	if a.cfg.Mode == "none" {
-		id = &Identity{Subject: "local", Name: "Operator", Method: "anonymous"}
-	} else {
-		if c, err := r.Cookie(sessionCookieName); err == nil {
-			if parsed, ok := a.verifySessionCookie(c.Value); ok {
-				id = parsed
-			}
-		}
-		if id == nil {
-			if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-				tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-				if a.cfg.BearerToken != "" && hmac.Equal([]byte(tok), []byte(a.cfg.BearerToken)) {
-					id = &Identity{Subject: "token-operator", Name: "Operator", Method: "token"}
-				}
-			}
-		}
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"mode":          a.cfg.Mode,
-		"authenticated": id != nil,
-		"identity":      id,
-		"login_url":     "/api/v1/auth/oidc/login",
-	})
+	id := a.resolveIdentity(r, false)
+	writeJSON(w, http.StatusOK, map[string]any{"mode": a.cfg.Mode, "authenticated": id != nil, "identity": id, "login_url": loginURL})
 }
 
-// HandleOIDCLogin redirects browsers to Pocket-ID / OIDC provider with PKCE.
-func (a *Authenticator) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+func (a *Authenticator) requireOIDC(w http.ResponseWriter, r *http.Request) (*oauth2.Config, *oidc.IDTokenVerifier, bool) {
 	if a.cfg.Mode != "oidc" {
 		http.Error(w, "OIDC is not enabled", http.StatusBadRequest)
-		return
-	}
-	oauthCfg, _, err := a.ensureOIDC(r.Context())
-	if err != nil {
-		http.Error(w, fmt.Sprintf("OIDC discovery failed: %v", err), http.StatusServiceUnavailable)
-		return
-	}
-	state, err := randomToken(24)
-	if err != nil {
-		http.Error(w, "failed to generate OIDC state", http.StatusInternalServerError)
-		return
-	}
-	verifier := oauth2.GenerateVerifier()
-	http.SetCookie(w, &http.Cookie{
-		Name:     "pantheon_oidc_state",
-		Value:    state + "|" + verifier,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   600,
-	})
-	url := oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
-	http.Redirect(w, r, url, http.StatusFound)
-}
-
-// HandleOIDCCallback exchanges the authorization code, verifies the ID token, and sets a signed session cookie.
-func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	if a.cfg.Mode != "oidc" {
-		http.Error(w, "OIDC is not enabled", http.StatusBadRequest)
-		return
+		return nil, nil, false
 	}
 	oauthCfg, verifier, err := a.ensureOIDC(r.Context())
 	if err != nil {
 		http.Error(w, fmt.Sprintf("OIDC discovery failed: %v", err), http.StatusServiceUnavailable)
+		return nil, nil, false
+	}
+	return oauthCfg, verifier, true
+}
+
+// HandleOIDCLogin redirects browsers to Pocket-ID / OIDC provider with PKCE.
+func (a *Authenticator) HandleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	oauthCfg, _, ok := a.requireOIDC(w, r)
+	if !ok {
 		return
 	}
-	stateCookie, err := r.Cookie("pantheon_oidc_state")
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		http.Error(w, "failed to generate OIDC state", http.StatusInternalServerError)
+		return
+	}
+	state, verifier := base64.RawURLEncoding.EncodeToString(b), oauth2.GenerateVerifier()
+	setCookie(w, r, stateCookieName, state+"|"+verifier, 600)
+	http.Redirect(w, r, oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+}
+
+// HandleOIDCCallback exchanges the authorization code, verifies the ID token, and sets a signed session cookie.
+func (a *Authenticator) HandleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	oauthCfg, verifier, ok := a.requireOIDC(w, r)
+	if !ok {
+		return
+	}
+	id, status, msg := a.completeOIDCCallback(w, r, oauthCfg, verifier)
+	if status != 0 {
+		http.Error(w, msg, status)
+		return
+	}
+	setCookie(w, r, sessionCookieName, a.signSessionCookie(id), 7*24*3600)
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (a *Authenticator) completeOIDCCallback(w http.ResponseWriter, r *http.Request, oauthCfg *oauth2.Config, verifier *oidc.IDTokenVerifier) (*Identity, int, string) {
+	stateCookie, err := r.Cookie(stateCookieName)
 	if err != nil {
-		http.Error(w, "missing OIDC state cookie", http.StatusBadRequest)
-		return
+		return nil, http.StatusBadRequest, "missing OIDC state cookie"
 	}
-	// Immediately clear the one-time OIDC state cookie so it cannot linger.
-	http.SetCookie(w, &http.Cookie{
-		Name:     "pantheon_oidc_state",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
-	queryState := strings.TrimSpace(r.URL.Query().Get("state"))
-	code := strings.TrimSpace(r.URL.Query().Get("code"))
-	parts := strings.SplitN(stateCookie.Value, "|", 2)
-	if len(parts) != 2 || parts[0] == "" || queryState == "" || !hmac.Equal([]byte(parts[0]), []byte(queryState)) {
-		http.Error(w, "invalid OIDC state", http.StatusBadRequest)
-		return
+	setCookie(w, r, stateCookieName, "", -1)
+	queryState, code := strings.TrimSpace(r.URL.Query().Get("state")), strings.TrimSpace(r.URL.Query().Get("code"))
+	cookieState, pkceVerifier, hasSep := strings.Cut(stateCookie.Value, "|")
+	if !hasSep || cookieState == "" || queryState == "" || !hmac.Equal([]byte(cookieState), []byte(queryState)) {
+		return nil, http.StatusBadRequest, "invalid OIDC state"
 	}
 	if code == "" {
-		http.Error(w, "missing OIDC authorization code", http.StatusBadRequest)
-		return
+		return nil, http.StatusBadRequest, "missing OIDC authorization code"
 	}
-	token, err := oauthCfg.Exchange(r.Context(), code, oauth2.VerifierOption(parts[1]))
+	token, err := oauthCfg.Exchange(r.Context(), code, oauth2.VerifierOption(pkceVerifier))
 	if err != nil {
-		http.Error(w, fmt.Sprintf("OIDC token exchange failed: %v", err), http.StatusUnauthorized)
-		return
+		return nil, http.StatusUnauthorized, fmt.Sprintf("OIDC token exchange failed: %v", err)
 	}
 	rawID, ok := token.Extra("id_token").(string)
 	if !ok {
-		http.Error(w, "missing id_token", http.StatusUnauthorized)
-		return
+		return nil, http.StatusUnauthorized, "missing id_token"
 	}
 	idToken, err := verifier.Verify(r.Context(), rawID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("invalid id_token: %v", err), http.StatusUnauthorized)
-		return
+		return nil, http.StatusUnauthorized, fmt.Sprintf("invalid id_token: %v", err)
 	}
 	var claims struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 	}
 	_ = idToken.Claims(&claims)
-	id := &Identity{
-		Subject: idToken.Subject,
-		Email:   claims.Email,
-		Name:    claims.Name,
-		Method:  "oidc",
-	}
-	signed := a.signSessionCookie(id)
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    signed,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   7 * 24 * 3600,
-	})
-	http.Redirect(w, r, "/", http.StatusFound)
+	return &Identity{Subject: idToken.Subject, Email: claims.Email, Name: claims.Name, Method: "oidc"}, 0, ""
 }
 
 // HandleLogout clears the session cookie.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   isHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	setCookie(w, r, sessionCookieName, "", -1)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -320,47 +237,30 @@ type sessionPayload struct {
 	Exp      int64    `json:"exp"`
 }
 
-func (a *Authenticator) signSessionCookie(id *Identity) string {
-	payload, _ := json.Marshal(sessionPayload{
-		Identity: *id,
-		Exp:      time.Now().UTC().Add(7 * 24 * time.Hour).Unix(),
-	})
-	enc := base64.RawURLEncoding.EncodeToString(payload)
+func (a *Authenticator) cookieMAC(encoded string) string {
 	mac := hmac.New(sha256.New, a.sessionKey)
-	mac.Write([]byte(enc))
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	return enc + "." + sig
+	mac.Write([]byte(encoded))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (a *Authenticator) signSessionCookie(id *Identity) string {
+	payload, _ := json.Marshal(sessionPayload{Identity: *id, Exp: time.Now().UTC().Add(7 * 24 * time.Hour).Unix()})
+	enc := base64.RawURLEncoding.EncodeToString(payload)
+	return enc + "." + a.cookieMAC(enc)
 }
 
 func (a *Authenticator) verifySessionCookie(val string) (*Identity, bool) {
-	parts := strings.SplitN(val, ".", 2)
-	if len(parts) != 2 {
+	enc, sig, ok := strings.Cut(val, ".")
+	if !ok || !hmac.Equal([]byte(sig), []byte(a.cookieMAC(enc))) {
 		return nil, false
 	}
-	mac := hmac.New(sha256.New, a.sessionKey)
-	mac.Write([]byte(parts[0]))
-	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(parts[1]), []byte(expected)) {
-		return nil, false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
 	if err != nil {
 		return nil, false
 	}
 	var sp sessionPayload
-	if err := json.Unmarshal(raw, &sp); err != nil {
-		return nil, false
-	}
-	if time.Now().UTC().Unix() > sp.Exp {
+	if err := json.Unmarshal(raw, &sp); err != nil || time.Now().UTC().Unix() > sp.Exp {
 		return nil, false
 	}
 	return &sp.Identity, true
-}
-
-func randomToken(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }

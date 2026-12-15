@@ -14,7 +14,7 @@ type fakeMCP struct {
 	tools []MCPToolMeta
 }
 
-func (f *fakeMCP) Servers() []string { return []string{"flux", "prometheus"} }
+func (f *fakeMCP) Servers() []string                    { return []string{"flux", "prometheus"} }
 func (f *fakeMCP) RefreshCatalog(context.Context) error { return nil }
 func (f *fakeMCP) ListTools(_ context.Context, namespaces []string) ([]MCPToolMeta, error) {
 	if len(namespaces) == 0 {

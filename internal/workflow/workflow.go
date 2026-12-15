@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/harness"
+	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -95,9 +97,9 @@ type Manager struct {
 	LLM            *engine.APIAdapter
 	Engines        *engine.Registry
 	Runtime        runtime.WorkerRuntime
-	RestateIngress string // e.g. http://pantheon-restate:8080
-	RestateAdmin   string // e.g. http://pantheon-restate:9070
-	SelfEndpoint   string // e.g. http://pantheon:9080
+	RestateIngress string
+	RestateAdmin   string
+	SelfEndpoint   string
 	Namespace      string
 	WorkerImage    string
 	Publish        EventPublisher
@@ -121,112 +123,139 @@ func NewManager(m Manager) *Manager {
 }
 
 // RestateEnabled returns true when an external or bundled Restate runtime is configured.
-func (m *Manager) RestateEnabled() bool {
-	return m.ingressClient != nil
+func (m *Manager) RestateEnabled() bool { return m.ingressClient != nil }
+
+func (m *Manager) driverName() string {
+	if m.Runtime != nil {
+		return m.Runtime.Driver()
+	}
+	return "inline"
 }
 
-// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow,
-// HumanGateWorkflow, and MomentumScheduler bound.
-func (m *Manager) BuildRestateServer() *restateserver.Restate {
-	srv := restateserver.NewRestate()
+func (m *Manager) notifyAsync(title, message string) {
+	if m.Notifier != nil {
+		_ = m.Notifier.Notify(context.Background(), title, message, m.PublicURL)
+	}
+}
 
-	// 1. ProjectObject Virtual Object (single-writer per project_id).
+func (m *Manager) execSh(ctx context.Context, h runtime.SandboxHandle, timeout time.Duration, script string) (runtime.ExecResult, error) {
+	return m.Runtime.Exec(ctx, h, []string{"sh", "-c", script}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: timeout})
+}
+
+func tryRestate[T any](m *Manager, label string, remote func() (T, error), local func() (T, error)) (T, error) {
+	if m.ingressClient != nil {
+		if v, err := remote(); err == nil {
+			return v, nil
+		} else {
+			m.Logger.Warn("restate "+label+" fallback", "err", err)
+		}
+	}
+	return local()
+}
+
+func (m *Manager) resolveProjectRepo(ctx context.Context, projectID, repoURL, branch string) (string, string) {
+	if repoURL != "" && branch != "" {
+		return repoURL, branch
+	}
+	proj, err := m.Brain.Store.GetProject(ctx, projectID)
+	if err != nil || proj == nil {
+		return repoURL, branch
+	}
+	var mURL, mBranch string
+	if len(proj.Manifest.Repos) > 0 {
+		mURL, mBranch = proj.Manifest.Repos[0].URL, proj.Manifest.Repos[0].DefaultBranch
+	}
+	return firstNonEmpty(repoURL, proj.RepoURL, mURL), firstNonEmpty(branch, proj.DefaultBranch, mBranch)
+}
+
+func (m *Manager) resolveEngineForModel(ctx context.Context, role router.Role, projectID, model string) (string, string) {
+	if m.Router != nil {
+		dec := m.Router.ResolveRole(ctx, role, projectID, model, "")
+		if dec.Tank != nil && strings.TrimSpace(dec.Tank.EngineAdapter) != "" {
+			return dec.Tank.EngineAdapter, dec.Tank.ID
+		}
+	}
+	if subAdapter, _, _ := engine.ResolveSubModel(model); subAdapter != "" {
+		return subAdapter, ""
+	}
+	return "api", ""
+}
+
+func (m *Manager) recordModelTelemetry(ctx context.Context, role, model string, passed bool, steps, inTok, cachedTok, outTok int, tokSec float64, ttftMs int64) {
+	if model == "" {
+		return
+	}
+	costUSD := router.EstimateCostUSD(model, inTok, cachedTok, outTok)
+	listUSD := router.EstimateListCostUSD(model, inTok, cachedTok, outTok)
+	if inTok > 0 || outTok > 0 {
+		_ = m.Brain.Store.RecordTankUsage(ctx, model, inTok, cachedTok, outTok, costUSD)
+	}
+	_ = m.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
+		Role: firstNonEmpty(role, string(router.RoleCode)), Model: model, Passed: passed, Steps: steps,
+		TokPerSec: tokSec, TTFTMs: ttftMs, ActualSpendUSD: costUSD, ListValueUSD: listUSD,
+	})
+}
+
+// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, HumanGateWorkflow, and MomentumScheduler bound.
+func (m *Manager) BuildRestateServer() *restateserver.Restate {
 	projectObj := restate.NewObject("ProjectObject").
 		Handler("TransitionStage", restate.NewObjectHandler(func(ctx restate.ObjectContext, in StageInput) (*brain.Project, error) {
-			projectID := restate.Key(ctx)
+			pid := restate.Key(ctx)
 			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Project, error) {
-				if err := m.Brain.Store.UpdateProjectStage(rctx, projectID, in.Stage, in.WakeCondition); err != nil {
+				if err := m.Brain.Store.UpdateProjectStage(rctx, pid, in.Stage, in.WakeCondition); err != nil {
 					return nil, err
 				}
-				return m.Brain.Store.GetProject(rctx, projectID)
+				return m.Brain.Store.GetProject(rctx, pid)
 			})
 		})).
 		Handler("CompileContext", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (*brain.CompiledContext, error) {
-			projectID := restate.Key(ctx)
-			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.CompiledContext, error) {
-				return m.Brain.Reflect(rctx, projectID)
-			})
+			pid := restate.Key(ctx)
+			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.CompiledContext, error) { return m.Brain.Reflect(rctx, pid) })
 		})).
 		Handler("Touch", restate.NewObjectHandler(func(ctx restate.ObjectContext, _ restate.Void) (restate.Void, error) {
-			projectID := restate.Key(ctx)
+			pid := restate.Key(ctx)
 			_, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				return restate.Void{}, m.Brain.Store.TouchProject(rctx, projectID)
+				return restate.Void{}, m.Brain.Store.TouchProject(rctx, pid)
 			})
 			return restate.Void{}, err
 		}))
 
-	// 2. RunWorkflow (durable journaled worker sandbox execution + verification sensors).
-	runWf := restate.NewWorkflow("RunWorkflow",
-		restate.WithInactivityTimeout(5*time.Minute),
-		restate.WithAbortTimeout(5*time.Minute),
-	).
+	runWf := restate.NewWorkflow("RunWorkflow", restate.WithInactivityTimeout(5*time.Minute), restate.WithAbortTimeout(5*time.Minute)).
 		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-			runID := restate.Key(ctx)
 			if in.RunID == "" {
-				in.RunID = runID
+				in.RunID = restate.Key(ctx)
 			}
-			restate.Set(ctx, "status", RunStatus{
-				RunID:     in.RunID,
-				ProjectID: in.ProjectID,
-				Status:    "running",
-			})
-
+			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: "running"})
 			verdict, err := m.executeDurableRun(ctx, in)
-			finalStatus := "succeeded"
+			finalStatus, artID := "succeeded", ""
 			if err != nil || (verdict != nil && !verdict.Success) {
 				finalStatus = "failed"
 			}
-			artID := ""
 			if verdict != nil {
 				artID = verdict.ArtifactID
 			}
-			restate.Set(ctx, "status", RunStatus{
-				RunID:      in.RunID,
-				ProjectID:  in.ProjectID,
-				Status:     finalStatus,
-				ArtifactID: artID,
-				Verdict:    verdict,
-			})
+			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: finalStatus, ArtifactID: artID, Verdict: verdict})
 			return verdict, err
 		})).
 		Handler("Status", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, _ restate.Void) (RunStatus, error) {
 			return restate.Get[RunStatus](ctx, "status")
 		}))
 
-	// 3. HumanGateWorkflow (0-RAM durable Awakeable/Promise waiting for human decision).
 	gateWf := restate.NewWorkflow("HumanGateWorkflow").
 		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in HumanGateInput) (HumanDecision, error) {
 			gateID := restate.Key(ctx)
-			if in.TaskID == "" {
-				in.TaskID = gateID
-			}
-			_, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				t := &brain.Task{
-					ID:                 in.TaskID,
-					ProjectID:          in.ProjectID,
-					Title:              in.Title,
-					Brief:              in.Summary,
-					Kind:               brain.TaskKindHumanGate,
-					Status:             brain.TaskStatusWaitingHuman,
-					Priority:           10,
-					RestateAwakeableID: gateID,
-					Card: &brain.InboxCard{
-						Summary: in.Summary,
-						Body:    in.Body,
-						Options: in.Options,
-					},
-				}
-				return restate.Void{}, m.Brain.Store.CreateTask(rctx, t)
-			})
-			if err != nil {
+			in.TaskID = firstNonEmpty(in.TaskID, gateID)
+			if _, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
+				return restate.Void{}, m.Brain.Store.CreateTask(rctx, &brain.Task{
+					ID: in.TaskID, ProjectID: in.ProjectID, Title: in.Title, Brief: in.Summary,
+					Kind: brain.TaskKindHumanGate, Status: brain.TaskStatusWaitingHuman, Priority: 10, RestateAwakeableID: gateID,
+					Card: &brain.InboxCard{Summary: in.Summary, Body: in.Body, Options: in.Options},
+				})
+			}); err != nil {
 				return HumanDecision{}, err
 			}
 			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "project_id": in.ProjectID})
-			if m.Notifier != nil {
-				_ = m.Notifier.Notify(context.Background(), "Pantheon Gate: "+in.Title, in.Summary, m.PublicURL)
-			}
-
-			// Suspend at 0 MB RAM until Resolve() is invoked by PWA or CLI.
+			m.notifyAsync("Pantheon Gate: "+in.Title, in.Summary)
 			decision, err := restate.Promise[HumanDecision](ctx, "decision").Result()
 			if err != nil {
 				return HumanDecision{}, err
@@ -235,8 +264,7 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 				if t, gerr := m.Brain.Store.GetTask(rctx, in.TaskID); gerr == nil {
 					t.Status = brain.TaskStatusDone
 					if t.Card != nil {
-						t.Card.ChosenOption = decision.Choice
-						t.Card.DecisionNotes = decision.Notes
+						t.Card.ChosenOption, t.Card.DecisionNotes = decision.Choice, decision.Notes
 					}
 					_ = m.Brain.Store.UpdateTask(rctx, t)
 				}
@@ -249,34 +277,27 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Void{}, restate.Promise[HumanDecision](ctx, "decision").Resolve(dec)
 		}))
 
-	// 4. MomentumScheduler (Spark spike + 7-Day Decay Guard).
 	momentum := restate.NewService("MomentumScheduler").
 		Handler("ProcessSpark", restate.NewServiceHandler(func(ctx restate.Context, in SparkInput) (*brain.Task, error) {
-			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) {
-				return m.runSparkSpike(rctx, in)
-			})
+			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) { return m.runSparkSpike(rctx, in) })
 		})).
 		Handler("DecayCheck", restate.NewServiceHandler(func(ctx restate.Context, _ restate.Void) (int, error) {
-			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) {
-				return m.checkProjectDecay(rctx)
-			})
+			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) { return m.checkProjectDecay(rctx) })
 		}))
 
-	return srv.Bind(projectObj).Bind(runWf).Bind(gateWf).Bind(momentum)
+	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(gateWf).Bind(momentum)
 }
 
-// RegisterWithRestate registers this pantheond endpoint with Restate Admin API (with retry).
 // CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
 func (m *Manager) CancelInvocation(ctx context.Context, invocationID string) error {
 	if m.RestateAdmin == "" || strings.TrimSpace(invocationID) == "" {
 		return nil
 	}
-	url := strings.TrimRight(m.RestateAdmin, "/") + "/invocations/" + invocationID + "?mode=cancel"
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(m.RestateAdmin, "/")+"/invocations/"+invocationID+"?mode=cancel", nil)
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := httpclient.New(8 * time.Second).Do(req)
 	if err != nil {
 		return err
 	}
@@ -293,21 +314,13 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 	if m.RestateAdmin == "" || m.SelfEndpoint == "" {
 		return
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
-	url := strings.TrimRight(m.RestateAdmin, "/") + "/deployments"
-	payload, _ := json.Marshal(map[string]any{
-		"uri":   m.SelfEndpoint,
-		"force": true,
-	})
-
-	for attempt := 1; ; attempt++ {
-		if ctx.Err() != nil {
-			return
-		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	client := httpclient.New(8 * time.Second)
+	endpoint := strings.TrimRight(m.RestateAdmin, "/") + "/deployments"
+	payload, _ := json.Marshal(map[string]any{"uri": m.SelfEndpoint, "force": true})
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err == nil {
+		if resp, err := client.Do(req); err == nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -332,117 +345,67 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	if in.RunID == "" {
-		in.RunID = brain.NewID()
-	}
+	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
 	if in.Budget.MaxSteps <= 0 {
 		in.Budget = brain.DefaultRunBudget()
 	}
-	if in.Role == "" {
-		in.Role = string(router.RoleCode)
-	}
+	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
 	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
-	in.Role = string(dec.Role)
-	in.Model = dec.Model
-	if in.RouteReason == "" {
-		in.RouteReason = dec.Reason
-	}
-	runEngine := "api"
-	tankID := ""
-	if dec.Tank != nil {
-		runEngine = dec.Tank.EngineAdapter
-		tankID = dec.Tank.ID
-	} else if subAdapter, _, _ := engine.ResolveSubModel(in.Model); subAdapter != "" {
-		runEngine = subAdapter
-	}
-
-	driver := "inline"
-	if m.Runtime != nil {
-		driver = m.Runtime.Driver()
-	}
-
-	// Ensure project exists.
+	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
+	runEngine, tankID := m.resolveEngineForModel(ctx, dec.Role, in.ProjectID, in.Model)
 	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
-		_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{
-			ID:    in.ProjectID,
-			Name:  in.ProjectID,
-			Stage: brain.StageBuilding,
-		})
+		_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: in.ProjectID, Name: in.ProjectID, Stage: brain.StageBuilding})
 	} else {
 		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageBuilding, "")
 	}
 
 	run := &brain.Run{
-		ID:           in.RunID,
-		TaskID:       in.TaskID,
-		ProjectID:    in.ProjectID,
-		Engine:       runEngine,
-		TankID:       tankID,
-		Role:         in.Role,
-		Model:        in.Model,
-		RouteReason:  in.RouteReason,
-		WorkerDriver: driver,
-		Status:       "queued",
-		Budget:       in.Budget,
-		StartedAt:    time.Now().UTC(),
+		ID: in.RunID, TaskID: in.TaskID, ProjectID: in.ProjectID, Engine: runEngine, TankID: tankID,
+		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, WorkerDriver: m.driverName(),
+		Status: "queued", Budget: in.Budget, StartedAt: time.Now().UTC(),
 	}
 	if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
 		return nil, err
 	}
-
 	if m.ingressClient != nil {
-		resp, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", in.RunID, "Run").Send(ctx, in)
-		if err != nil {
-			m.Logger.Warn("restate RunWorkflow send failed, falling back to async execution", "err", err)
-		} else {
-			run.RestateInvocationID = resp.Id()
-			run.Status = "running"
+		if resp, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", in.RunID, "Run").Send(ctx, in); err == nil {
+			run.RestateInvocationID, run.Status = resp.Id(), "running"
 			_ = m.Brain.Store.UpsertRun(ctx, run)
 			m.emit("RUN_STARTED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "restate_id": run.RestateInvocationID})
 			return run, nil
+		} else {
+			m.Logger.Warn("restate RunWorkflow send failed, falling back to async execution", "err", err)
 		}
 	}
-
-	// Fallback if Restate is disabled or unreachable.
 	run.Status = "running"
 	_ = m.Brain.Store.UpsertRun(ctx, run)
-	go func() {
-		_, _ = m.executeRunSteps(context.Background(), in, nil)
-	}()
+	go func() { _, _ = m.executeRunSteps(context.Background(), in, nil) }()
 	return run, nil
 }
 
 // TransitionProjectStage invokes ProjectObject.TransitionStage via Restate when enabled.
 func (m *Manager) TransitionProjectStage(ctx context.Context, projectID string, stage brain.ProjectStage, wake string) (*brain.Project, error) {
-	if m.ingressClient != nil {
-		proj, err := ingress.Object[StageInput, *brain.Project](m.ingressClient, "ProjectObject", projectID, "TransitionStage").Request(ctx, StageInput{
-			Stage:         stage,
-			WakeCondition: wake,
-		})
-		if err == nil {
-			return proj, nil
-		}
-		m.Logger.Warn("restate ProjectObject fallback", "err", err)
-	}
-	if err := m.Brain.Store.UpdateProjectStage(ctx, projectID, stage, wake); err != nil {
-		return nil, err
-	}
-	return m.Brain.Store.GetProject(ctx, projectID)
+	return tryRestate(m, "ProjectObject",
+		func() (*brain.Project, error) {
+			return ingress.Object[StageInput, *brain.Project](m.ingressClient, "ProjectObject", projectID, "TransitionStage").Request(ctx, StageInput{Stage: stage, WakeCondition: wake})
+		},
+		func() (*brain.Project, error) {
+			if err := m.Brain.Store.UpdateProjectStage(ctx, projectID, stage, wake); err != nil {
+				return nil, err
+			}
+			return m.Brain.Store.GetProject(ctx, projectID)
+		},
+	)
 }
 
 // CompileProjectContext invokes ProjectObject.CompileContext via Restate when enabled.
 func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (*brain.CompiledContext, error) {
-	var cc *brain.CompiledContext
-	var err error
-	if m.ingressClient != nil {
-		cc, err = ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
-		if err != nil {
-			m.Logger.Warn("restate CompileContext fallback", "err", err)
-			cc, err = m.Brain.Reflect(ctx, projectID)
-		}
-	} else {
-		cc, err = m.Brain.Reflect(ctx, projectID)
-	}
+	cc, err := tryRestate(m, "CompileContext",
+		func() (*brain.CompiledContext, error) {
+			return ingress.Object[restate.Void, *brain.CompiledContext](m.ingressClient, "ProjectObject", projectID, "CompileContext").Request(ctx, restate.Void{})
+		},
+		func() (*brain.CompiledContext, error) { return m.Brain.Reflect(ctx, projectID) },
+	)
 	if err == nil && cc != nil {
 		m.RefreshProjectResume(ctx, projectID, fmt.Sprintf("Updated project memory (%d tokens).", cc.TokenCount), "", "")
 	}
@@ -451,26 +414,22 @@ func (m *Manager) CompileProjectContext(ctx context.Context, projectID string) (
 
 // SubmitSpark invokes MomentumScheduler.ProcessSpark via Restate when enabled.
 func (m *Manager) SubmitSpark(ctx context.Context, in SparkInput) (*brain.Task, error) {
-	if m.ingressClient != nil {
-		task, err := ingress.Service[SparkInput, *brain.Task](m.ingressClient, "MomentumScheduler", "ProcessSpark").Request(ctx, in)
-		if err == nil {
-			return task, nil
-		}
-		m.Logger.Warn("restate ProcessSpark fallback", "err", err)
-	}
-	return m.runSparkSpike(ctx, in)
+	return tryRestate(m, "ProcessSpark",
+		func() (*brain.Task, error) {
+			return ingress.Service[SparkInput, *brain.Task](m.ingressClient, "MomentumScheduler", "ProcessSpark").Request(ctx, in)
+		},
+		func() (*brain.Task, error) { return m.runSparkSpike(ctx, in) },
+	)
 }
 
 // TriggerDecayCheck invokes MomentumScheduler.DecayCheck via Restate when enabled.
 func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
-	if m.ingressClient != nil {
-		n, err := ingress.Service[restate.Void, int](m.ingressClient, "MomentumScheduler", "DecayCheck").Request(ctx, restate.Void{})
-		if err == nil {
-			return n, nil
-		}
-		m.Logger.Warn("restate DecayCheck fallback", "err", err)
-	}
-	return m.checkProjectDecay(ctx)
+	return tryRestate(m, "DecayCheck",
+		func() (int, error) {
+			return ingress.Service[restate.Void, int](m.ingressClient, "MomentumScheduler", "DecayCheck").Request(ctx, restate.Void{})
+		},
+		func() (int, error) { return m.checkProjectDecay(ctx) },
+	)
 }
 
 // ResolveHumanGate resolves a waiting decision card (via Restate Promise if bound, plus direct DB update).
@@ -480,36 +439,24 @@ func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes st
 		return nil, err
 	}
 	if m.ingressClient != nil && task.RestateAwakeableID != "" {
-		_, _ = ingress.Workflow[HumanDecision, restate.Void](m.ingressClient, "HumanGateWorkflow", task.RestateAwakeableID, "Resolve").Request(ctx, HumanDecision{
-			Choice: choice,
-			Notes:  notes,
-		})
+		_, _ = ingress.Workflow[HumanDecision, restate.Void](m.ingressClient, "HumanGateWorkflow", task.RestateAwakeableID, "Resolve").Request(ctx, HumanDecision{Choice: choice, Notes: notes})
 	}
 	task.Status = brain.TaskStatusDone
 	if task.Card != nil {
-		task.Card.ChosenOption = choice
-		task.Card.DecisionNotes = notes
+		task.Card.ChosenOption, task.Card.DecisionNotes = choice, notes
 	}
 	if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
 		return nil, err
 	}
 	payload, _ := json.Marshal(map[string]any{"task_id": task.ID, "choice": choice, "notes": notes})
-	_ = m.Brain.Store.AppendEvent(ctx, &brain.Event{
-		SessionID: "default",
-		ProjectID: task.ProjectID,
-		Kind:      brain.EventCardDecision,
-		Payload:   payload,
-	})
+	_ = m.Brain.Store.AppendEvent(ctx, &brain.Event{SessionID: "default", ProjectID: task.ProjectID, Kind: brain.EventCardDecision, Payload: payload})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "choice": choice, "resolved": true})
 	return task, nil
 }
 
-// executeDurableRun wraps each worker phase inside restate.Run so restarts replay completed steps cleanly.
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
 	return m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
-		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
-			return fn(rctx)
-		}, restate.WithName(name))
+		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) { return fn(rctx) }, restate.WithName(name))
 	})
 }
 
@@ -529,14 +476,71 @@ type generatedBundle struct {
 	RouteReason  string             `json:"route_reason,omitempty"`
 }
 
+type sensorStepResult struct {
+	OK        bool                  `json:"ok"`
+	Verdicts  []brain.SensorVerdict `json:"verdicts"`
+	DiffStat  string                `json:"diff_stat,omitempty"`
+	DiffPatch string                `json:"diff_patch,omitempty"`
+}
+
 type runUsage struct {
-	InputTokens  int
-	CachedTokens int
-	OutputTokens int
-	CostUSD      float64
-	ListValueUSD float64
-	TokensPerSec float64
-	TTFTMs       int64
+	InputTokens, CachedTokens, OutputTokens int
+	CostUSD, ListValueUSD, TokensPerSec     float64
+	TTFTMs                                  int64
+}
+
+func (m *Manager) writeFilesToSandbox(ctx context.Context, h runtime.SandboxHandle, files map[string]string) error {
+	for relPath, content := range files {
+		clean := filepath.Clean(relPath)
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		fullPath := filepath.Join(h.WorkDir, clean)
+		script := fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", filepath.Dir(fullPath), base64.StdEncoding.EncodeToString([]byte(content)), fullPath)
+		if res, err := m.execSh(ctx, h, 30*time.Second, script); err != nil {
+			return fmt.Errorf("write %s failed (%w): stdout=%q stderr=%q", relPath, err, res.Stdout, res.Stderr)
+		}
+	}
+	return nil
+}
+
+func runStepJSON[T any](runStep stepRunner, name string, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
+	b, err := runStep(name, func(sctx context.Context) ([]byte, error) {
+		v, err := fn(sctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
+	})
+	if err != nil || len(b) == 0 {
+		return zero, err
+	}
+	var out T
+	_ = json.Unmarshal(b, &out)
+	return out, nil
+}
+
+func (m *Manager) loadInboxCardTask(ctx context.Context, taskID, verb string) (*brain.Task, error) {
+	task, err := m.Brain.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Card == nil {
+		return nil, fmt.Errorf("task %s has no inbox card to %s", taskID, verb)
+	}
+	return task, nil
+}
+
+func formatSensorStatus(v brain.SensorVerdict) string {
+	if v.Passed {
+		return "PASS"
+	}
+	return fmt.Sprintf("FAIL (exit %d)", v.ExitCode)
+}
+
+func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority int, card *brain.InboxCard) *brain.Task {
+	return &brain.Task{ProjectID: projectID, Title: title, Brief: brief, Kind: kind, Status: brain.TaskStatusWaitingHuman, Priority: priority, Card: card}
 }
 
 func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
@@ -546,34 +550,23 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return fn(ctx)
 	}
-
 	stepSeq := 0
-	nextSeq := func() int {
-		stepSeq++
-		return stepSeq
-	}
+	nextSeq := func() int { stepSeq++; return stepSeq }
 
-	// Step 1: Provision isolated worker sandbox.
 	sandboxSeq := nextSeq()
-	handleBytes, err := runStep("create_sandbox", func(sctx context.Context) ([]byte, error) {
+	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, sandboxSeq, "create_sandbox", "sandbox", in.Role, in.Model, in.RouteReason, "Provisioning isolated worker sandbox")
 		if m.Runtime == nil {
 			m.finishVisibleStep(sctx, st, false, "Worker runtime is not configured", nil, "", "worker runtime is not configured", 0)
-			return nil, fmt.Errorf("worker runtime is not configured")
+			return runtime.SandboxHandle{}, fmt.Errorf("worker runtime is not configured")
 		}
-		h, err := m.Runtime.Create(sctx, runtime.SandboxSpec{
-			RunID:      in.RunID,
-			ProjectID:  in.ProjectID,
-			Namespace:  m.Namespace,
-			Image:      m.WorkerImage,
-			MaxWallSec: int64(in.Budget.MaxWallSec),
-		})
-		if err != nil {
-			m.finishVisibleStep(sctx, st, false, "Failed to provision sandbox", nil, "", err.Error(), 0)
-			return nil, err
+		h, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{RunID: in.RunID, ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec)})
+		if cerr != nil {
+			m.finishVisibleStep(sctx, st, false, "Failed to provision sandbox", nil, "", cerr.Error(), 0)
+			return runtime.SandboxHandle{}, cerr
 		}
 		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s)", h.Driver), nil, "", "", 0)
-		return json.Marshal(h)
+		return h, nil
 	})
 	if err != nil {
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
@@ -583,32 +576,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		})
 		return verdict, nil
 	}
-	var handle runtime.SandboxHandle
-	_ = json.Unmarshal(handleBytes, &handle)
 
-	// Optional Git workspace mode: clone repo, sync AGENTS.md/SKILL.md, and gather code-intel outline.
 	var repoOutline string
-	if in.RepoURL == "" {
-		if proj, perr := m.Brain.Store.GetProject(ctx, in.ProjectID); perr == nil && proj != nil {
-			if proj.RepoURL != "" {
-				in.RepoURL = proj.RepoURL
-				if in.Branch == "" {
-					in.Branch = proj.DefaultBranch
-				}
-			} else if len(proj.Manifest.Repos) > 0 {
-				in.RepoURL = proj.Manifest.Repos[0].URL
-				if in.Branch == "" {
-					in.Branch = proj.Manifest.Repos[0].DefaultBranch
-				}
-			}
-		}
-	}
+	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	if in.RepoURL != "" {
-		branch := in.Branch
-		if branch == "" {
-			branch = "main"
-		}
-		cloneSeq := nextSeq()
+		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
 		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "plan", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
 			cloneCmd := []string{"sh", "-c", fmt.Sprintf("git -c safe.directory='*' clone --depth 1 --branch %q %q /workspace 2>&1 || git -c safe.directory='*' clone --depth 1 %q /workspace 2>&1", branch, in.RepoURL, in.RepoURL)}
@@ -616,23 +588,22 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				m.finishVisibleStep(sctx, st, false, "Git clone failed", nil, res.Stdout, res.Stderr, 0)
 				return nil, fmt.Errorf("git clone %s failed (%w): %s %s", in.RepoURL, cerr, res.Stdout, res.Stderr)
 			}
-			outRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second})
+			outRes, _ := m.execSh(sctx, handle, 30*time.Second, "code-intel outline /workspace 2>/dev/null | head -c 2400 || ls -la /workspace")
 			wc := harness.ExtractWorkspaceContext(sctx, m.Runtime, handle)
 			harness.SyncToBrain(sctx, m.Brain, in.ProjectID, wc)
-			combined := strings.TrimSpace(outRes.Stdout)
+			parts := []string{strings.TrimSpace(outRes.Stdout)}
 			if wc.Rules != "" {
-				combined = strings.TrimSpace(combined + "\n\nRepository instructions (AGENTS.md / CLAUDE.md auto-synced):\n" + wc.Rules)
+				parts = append(parts, "Repository instructions (AGENTS.md / CLAUDE.md auto-synced):\n"+wc.Rules)
 			}
 			if idx := wc.SkillIndex(); idx != "" {
-				combined = strings.TrimSpace(combined + "\n\n" + idx)
+				parts = append(parts, idx)
 			}
 			m.finishVisibleStep(sctx, st, true, "Cloned repo, synced workspace rules, and extracted outline", nil, outRes.Stdout, outRes.Stderr, 0)
-			return []byte(combined), nil
+			return []byte(strings.TrimSpace(strings.Join(parts, "\n\n"))), nil
 		})
 		repoOutline = string(outlineBytes)
 	}
 
-	// Materialize any RunInput.Attachments into /workspace/.pantheon/inputs/<filename> and prepare outputs dir.
 	if len(in.Attachments) > 0 {
 		inputListBytes, _ := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
 			var lines []string
@@ -647,9 +618,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					fname = strings.TrimPrefix(art.ID, "artifact://")
 				}
 				dest := filepath.Join(handle.WorkDir, ".pantheon", "inputs", fname)
-				b64 := base64.StdEncoding.EncodeToString(data)
-				cmd := []string{"sh", "-c", fmt.Sprintf("printf '%%s' %q | base64 -d > %q", b64, dest)}
-				if _, eerr := m.Runtime.Exec(sctx, handle, cmd, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 30 * time.Second}); eerr == nil {
+				if _, eerr := m.execSh(sctx, handle, 30*time.Second, fmt.Sprintf("printf '%%s' %q | base64 -d > %q", base64.StdEncoding.EncodeToString(data), dest)); eerr == nil {
 					lines = append(lines, fmt.Sprintf("- %s (%s, %d bytes, %s)", dest, art.ContentType, art.SizeBytes, art.ID))
 				}
 			}
@@ -660,9 +629,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	sensors := in.Sensors
-	autoSensors := len(sensors) == 0
-
+	sensors, autoSensors := in.Sensors, len(in.Sensors) == 0
 	maxIter := in.Budget.MaxSteps
 	if maxIter <= 0 || maxIter > 4 {
 		maxIter = 3
@@ -670,116 +637,72 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	breaker := runtime.NewLoopBreaker(in.Budget.MaxStrikes)
 
 	var (
-		lastError    string
-		lastBundle   generatedBundle
-		lastVerdict  []brain.SensorVerdict
-		diffStat     string
-		diffPatch    string
-		allPassed    bool
-		loopBroken   bool
-		stepsUsed    int
-		totalIn      int
-		totalCached  int
-		totalOut     int
-		lastTokSec   float64
-		lastTTFTMs   int64
-		activeRole   = in.Role
-		activeModel  = in.Model
-		activeReason = in.RouteReason
-		steerHistory []string
+		lastError, diffStat, diffPatch string
+		lastBundle                     generatedBundle
+		lastVerdict                    []brain.SensorVerdict
+		allPassed, loopBroken          bool
+		stepsUsed                      int
+		totalIn, totalCached, totalOut int
+		lastTokSec                     float64
+		lastTTFTMs                     int64
+		activeRole                     = firstNonEmpty(in.Role, string(router.RoleCode))
+		activeModel, activeReason      = in.Model, in.RouteReason
+		steerHistory                   []string
 	)
-	if activeRole == "" {
-		activeRole = string(router.RoleCode)
-	}
 
 	for iter := 1; iter <= maxIter; iter++ {
 		stepsUsed = iter
-
-		// Consume any live mid-run operator steering messages before code generation/retry.
 		steerSeq := nextSeq()
-		steerBytes, _ := runStep(fmt.Sprintf("consume_steers_%d", iter), func(sctx context.Context) ([]byte, error) {
+		if newMsgs, _ := runStepJSON(runStep, fmt.Sprintf("consume_steers_%d", iter), func(sctx context.Context) ([]string, error) {
 			pending, err := m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, fmt.Sprintf("generate_code_%d", iter))
 			if err != nil || len(pending) == 0 {
 				return nil, nil
 			}
-			var msgs []string
-			for _, p := range pending {
-				msgs = append(msgs, p.Message)
+			msgs := make([]string, len(pending))
+			for i, p := range pending {
+				msgs[i] = p.Message
 			}
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, steerSeq, fmt.Sprintf("apply_steer_%d", iter), "steering", activeRole, activeModel, activeReason, fmt.Sprintf("Applying %d operator steering note(s)", len(msgs)))
 			m.finishVisibleStep(sctx, st, true, "Injected operator steering: "+strings.Join(msgs, " | "), nil, strings.Join(msgs, "\n"), "", 0)
-			return json.Marshal(msgs)
-		})
-		if len(steerBytes) > 0 {
-			var newMsgs []string
-			if json.Unmarshal(steerBytes, &newMsgs) == nil && len(newMsgs) > 0 {
-				steerHistory = append(steerHistory, newMsgs...)
-			}
+			return msgs, nil
+		}); len(newMsgs) > 0 {
+			steerHistory = append(steerHistory, newMsgs...)
 		}
 
-		// Automatic Loop-Breaker strike-2 escalation: switch to RoleDeep on retry >= 2.
-		iterRole := activeRole
-		iterModel := activeModel
-		iterReason := activeReason
-		if iter >= 2 && lastError != "" && iterRole != string(router.RoleDeep) {
-			escBytes, _ := runStep(fmt.Sprintf("escalate_deep_%d", iter), func(sctx context.Context) ([]byte, error) {
+		if iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) {
+			if esc, _ := runStepJSON(runStep, fmt.Sprintf("escalate_deep_%d", iter), func(sctx context.Context) (map[string]string, error) {
 				dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-				return json.Marshal(map[string]string{
-					"role":   string(dec.Role),
-					"model":  dec.Model,
-					"reason": "strike-2 escalation (" + dec.Reason + ")",
-				})
-			})
-			var esc map[string]string
-			if json.Unmarshal(escBytes, &esc) == nil && esc["model"] != "" {
-				iterRole = esc["role"]
-				iterModel = esc["model"]
-				iterReason = esc["reason"]
-				activeRole = iterRole
-				activeModel = iterModel
-				activeReason = iterReason
+				return map[string]string{"role": string(dec.Role), "model": dec.Model, "reason": "strike-2 escalation (" + dec.Reason + ")"}, nil
+			}); esc["model"] != "" {
+				activeRole, activeModel, activeReason = esc["role"], esc["model"], esc["reason"]
 			}
 		}
 
-		// Step 2.N: Generate or refine project files via LLM.
 		codeSeq := nextSeq()
-		bundleBytes, berr := runStep(fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) ([]byte, error) {
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, fmt.Sprintf("generate_code_%d", iter), "code", iterRole, iterModel, iterReason, fmt.Sprintf("Generating code (attempt %d)", iter))
+		bundle, berr := runStepJSON(runStep, fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) (generatedBundle, error) {
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, fmt.Sprintf("generate_code_%d", iter), "code", activeRole, activeModel, activeReason, fmt.Sprintf("Generating code (attempt %d)", iter))
 			runCopy := in
-			runCopy.Role = iterRole
-			runCopy.Model = iterModel
-			runCopy.RouteReason = iterReason
+			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
 			b, err := m.generateProjectFiles(sctx, runCopy, repoOutline, lastError, steerHistory)
 			if err != nil {
 				m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
-				return nil, err
+				return generatedBundle{}, err
 			}
-			b.Role = iterRole
-			b.Model = iterModel
-			b.RouteReason = iterReason
-			files := mapKeys(b.Files)
-			m.finishVisibleStep(sctx, st, true, b.Summary, files, "", "", b.TokensPerSec)
-			return json.Marshal(b)
+			b.Role, b.Model, b.RouteReason = activeRole, activeModel, activeReason
+			m.finishVisibleStep(sctx, st, true, b.Summary, mapKeys(b.Files), "", "", b.TokensPerSec)
+			return *b, nil
 		})
 		if berr != nil {
 			ee := engine.ClassifyError(berr, 0)
 			lastError = ee.Summary
-			// Fail fast on non-retryable terminal errors (expired login, invalid request, canceled)
-			// so the Inbox card gets a crisp human summary instead of burning retry loops.
-			if !ee.Retryable && (ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest || ee.Code == engine.ErrCodeCancelled) {
-				loopBroken = true
-				break
-			}
-			if tripped, _ := breaker.Record(lastError, ""); tripped {
+			if tripped, _ := breaker.Record(lastError, ""); tripped || (!ee.Retryable && (ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest || ee.Code == engine.ErrCodeCancelled)) {
 				loopBroken = true
 				break
 			}
 			continue
 		}
-		_ = json.Unmarshal(bundleBytes, &lastBundle)
-		totalIn += lastBundle.InputTokens
-		totalCached += lastBundle.CachedTokens
-		totalOut += lastBundle.OutputTokens
+		lastBundle = bundle
+		totalIn, totalCached, totalOut = totalIn+lastBundle.InputTokens, totalCached+lastBundle.CachedTokens, totalOut+lastBundle.OutputTokens
 		if lastBundle.TokensPerSec > 0 {
 			lastTokSec = lastBundle.TokensPerSec
 		}
@@ -787,55 +710,28 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			lastTTFTMs = lastBundle.TTFTMs
 		}
 		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
-			sensors = lastBundle.Sensors
-			autoSensors = false
+			sensors, autoSensors = lastBundle.Sensors, false
 		}
 
-		// Step 3.N: Materialize files inside sandbox and execute deterministic verification sensors.
 		verifySeq := nextSeq()
-		sensorBytes, serr := runStep(fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) ([]byte, error) {
-			files := mapKeys(lastBundle.Files)
-			activeSensors := sensors
+		sr, serr := runStepJSON(runStep, fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) (sensorStepResult, error) {
+			files, activeSensors := mapKeys(lastBundle.Files), sensors
 			if autoSensors || len(activeSensors) == 0 {
 				activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
 			}
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", iterRole, iterModel, iterReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors)))
-			writeFiles := func(h runtime.SandboxHandle) error {
-				for relPath, content := range lastBundle.Files {
-					clean := filepath.Clean(relPath)
-					if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-						continue
-					}
-					fullPath := filepath.Join(h.WorkDir, clean)
-					dir := filepath.Dir(fullPath)
-					b64 := base64.StdEncoding.EncodeToString([]byte(content))
-					cmd := []string{"sh", "-c", fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", dir, b64, fullPath)}
-					if res, eerr := m.Runtime.Exec(sctx, h, cmd, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second}); eerr != nil {
-						return fmt.Errorf("write %s failed (%w): stdout=%q stderr=%q", relPath, eerr, res.Stdout, res.Stderr)
-					}
-				}
-				return nil
-			}
-			if err := writeFiles(handle); err != nil {
-				// If the worker pod was evicted or terminated across replay, recreate a fresh sandbox once.
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", activeRole, activeModel, activeReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors)))
+			if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files); err != nil {
 				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
-					RunID:      in.RunID + fmt.Sprintf("-r%d", iter),
-					ProjectID:  in.ProjectID,
-					Namespace:  m.Namespace,
-					Image:      m.WorkerImage,
-					MaxWallSec: int64(in.Budget.MaxWallSec),
+					RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
 				}); cerr == nil {
 					handle = recreated
-					if err2 := writeFiles(handle); err2 != nil {
-						m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err2.Error(), 0)
-						return nil, err2
-					}
-				} else {
+					err = m.writeFilesToSandbox(sctx, handle, lastBundle.Files)
+				}
+				if err != nil {
 					m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err.Error(), 0)
-					return nil, err
+					return sensorStepResult{}, err
 				}
 			}
-			// Run go mod tidy if go.mod exists and go.sum is absent.
 			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
 				m.progressVisibleStep(sctx, st, "Running go mod tidy and verification sensors", files, "", "")
 				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
@@ -843,36 +739,22 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, activeSensors)
 			var dStat, dPatch string
 			if in.RepoURL != "" {
-				_, _ = m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' add -N . 2>/dev/null || true"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
-				stRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' diff --stat; git -c safe.directory='*' status -s"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
-				dStat = strings.TrimSpace(stRes.Stdout)
-				ptRes, _ := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", "git -c safe.directory='*' diff | head -c 32768"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
-				dPatch = ptRes.Stdout
+				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N . 2>/dev/null || true")
+				stRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff --stat; git -c safe.directory='*' status -s")
+				ptRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff | head -c 32768")
+				dStat, dPatch = strings.TrimSpace(stRes.Stdout), ptRes.Stdout
 			}
 			var outParts []string
 			for _, v := range verdicts {
-				statusLabel := "PASS"
-				if !v.Passed {
-					statusLabel = fmt.Sprintf("FAIL (exit %d)", v.ExitCode)
-				}
-				outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", statusLabel, v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
+				outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
 			}
 			tail := strings.Join(outParts, "\n")
-			summary := fmt.Sprintf("All %d verification sensor(s) passed", len(verdicts))
-			if !ok {
-				summary = "Verification sensor(s) failed"
-			}
 			if ok {
-				m.finishVisibleStep(sctx, st, true, summary, files, tail, "", 0)
+				m.finishVisibleStep(sctx, st, true, fmt.Sprintf("All %d verification sensor(s) passed", len(verdicts)), files, tail, "", 0)
 			} else {
-				m.finishVisibleStep(sctx, st, false, summary, files, "", tail, 0)
+				m.finishVisibleStep(sctx, st, false, "Verification sensor(s) failed", files, "", tail, 0)
 			}
-			return json.Marshal(struct {
-				OK        bool                  `json:"ok"`
-				Verdicts  []brain.SensorVerdict `json:"verdicts"`
-				DiffStat  string                `json:"diff_stat,omitempty"`
-				DiffPatch string                `json:"diff_patch,omitempty"`
-			}{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch})
+			return sensorStepResult{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch}, nil
 		})
 		if serr != nil {
 			lastError = serr.Error()
@@ -882,16 +764,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			continue
 		}
-		var sr struct {
-			OK        bool                  `json:"ok"`
-			Verdicts  []brain.SensorVerdict `json:"verdicts"`
-			DiffStat  string                `json:"diff_stat,omitempty"`
-			DiffPatch string                `json:"diff_patch,omitempty"`
-		}
-		_ = json.Unmarshal(sensorBytes, &sr)
-		lastVerdict = sr.Verdicts
-		diffStat = sr.DiffStat
-		diffPatch = sr.DiffPatch
+		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
 		if sr.OK {
 			allPassed = true
 			break
@@ -909,55 +782,20 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	// Step 4: Collect any output files written to /workspace/.pantheon/outputs/, persist verified bundle, emit card, then destroy sandbox.
 	finSeq := nextSeq()
-	verdictBytes, _ := runStep("finalize_and_emit_card", func(sctx context.Context) ([]byte, error) {
+	finalVerdict, _ := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finalize", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
-		var outputArtifacts []brain.Artifact
-		outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
-		if listRes, lerr := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir)}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second}); lerr == nil {
-			for _, fpath := range strings.Split(strings.TrimSpace(listRes.Stdout), "\n") {
-				fpath = strings.TrimSpace(fpath)
-				if fpath == "" {
-					continue
-				}
-				b64Res, rerr := m.Runtime.Exec(sctx, handle, []string{"sh", "-c", fmt.Sprintf("base64 %q | tr -d '\\n'", fpath)}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 20 * time.Second})
-				if rerr != nil || strings.TrimSpace(b64Res.Stdout) == "" {
-					continue
-				}
-				rawData, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Res.Stdout))
-				if derr != nil {
-					continue
-				}
-				fname := filepath.Base(fpath)
-				ctype := mime.TypeByExtension(filepath.Ext(fname))
-				if ctype == "" {
-					ctype = http.DetectContentType(rawData)
-				}
-				if art, aerr := m.Brain.Store.SaveFileArtifact(sctx, in.ProjectID, in.RunID, fname, ctype, rawData); aerr == nil {
-					outputArtifacts = append(outputArtifacts, *art)
-				}
-			}
-		}
-
+		outputArtifacts := m.collectSandboxOutputs(sctx, handle, in.ProjectID, in.RunID)
 		var artID string
 		if len(lastBundle.Files) > 0 {
 			bundleDump, _ := json.MarshalIndent(map[string]any{
-				"run_id":     in.RunID,
-				"project_id": in.ProjectID,
-				"repo_url":   in.RepoURL,
-				"branch":     in.Branch,
-				"summary":    lastBundle.Summary,
-				"diff_stat":  diffStat,
-				"diff_patch": diffPatch,
-				"files":      lastBundle.Files,
-				"sensors":    lastVerdict,
+				"run_id": in.RunID, "project_id": in.ProjectID, "repo_url": in.RepoURL, "branch": in.Branch,
+				"summary": lastBundle.Summary, "diff_stat": diffStat, "diff_patch": diffPatch, "files": lastBundle.Files, "sensors": lastVerdict,
 			}, "", "  ")
 			if art, aerr := m.Brain.Store.SaveFileArtifact(sctx, in.ProjectID, in.RunID, in.ProjectID+"-bundle.json", "application/json", bundleDump); aerr == nil {
 				artID = art.ID
 			}
 		}
-
 		summary := lastBundle.Summary
 		if summary == "" {
 			if allPassed {
@@ -966,232 +804,142 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				summary = fmt.Sprintf("Worker build failed verification for %s", in.ProjectID)
 			}
 		}
-
-		verdict := &brain.RunVerdict{
-			Success:         allPassed,
-			Summary:         summary,
-			ArtifactID:      artID,
-			OutputArtifacts: outputArtifacts,
-			FilesCreated:    mapKeys(lastBundle.Files),
-			Sensors:         lastVerdict,
-			LoopBroken:      loopBroken,
-			Error:           lastError,
+		verdict := brain.RunVerdict{
+			Success: allPassed, Summary: summary, ArtifactID: artID, OutputArtifacts: outputArtifacts,
+			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken, Error: lastError,
 		}
 		inFinal := in
-		inFinal.Role = activeRole
-		inFinal.Model = activeModel
-		inFinal.RouteReason = activeReason
-		usage := runUsage{
-			InputTokens:  totalIn,
-			CachedTokens: totalCached,
-			OutputTokens: totalOut,
+		inFinal.Role, inFinal.Model, inFinal.RouteReason = activeRole, activeModel, activeReason
+		u := runUsage{
+			InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut,
 			CostUSD:      router.EstimateCostUSD(activeModel, totalIn, totalCached, totalOut),
 			ListValueUSD: router.EstimateListCostUSD(activeModel, totalIn, totalCached, totalOut),
-			TokensPerSec: lastTokSec,
-			TTFTMs:       lastTTFTMs,
+			TokensPerSec: lastTokSec, TTFTMs: lastTTFTMs,
 		}
-		cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, usage, verdict)
-		if in.RequestAudit && cardID != "" {
+		if cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, u, &verdict); in.RequestAudit && cardID != "" {
 			_, _, _ = m.AuditInboxCard(sctx, cardID)
 		}
 		m.finishVisibleStep(sctx, st, allPassed, summary, verdict.FilesCreated, "", lastError, lastTokSec)
-		return json.Marshal(verdict)
+		return verdict, nil
 	})
-
-	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) {
-		return nil, m.Runtime.Destroy(sctx, handle)
-	})
-
-	var finalVerdict brain.RunVerdict
-	_ = json.Unmarshal(verdictBytes, &finalVerdict)
+	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
 	return &finalVerdict, nil
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, usage runUsage, verdict *brain.RunVerdict) string {
-	now := time.Now().UTC()
-	status := "succeeded"
-	if !verdict.Success {
-		status = "failed"
+func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.SandboxHandle, projectID, runID string) []brain.Artifact {
+	outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
+	listRes, lerr := m.execSh(ctx, handle, 15*time.Second, fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir))
+	if lerr != nil {
+		return nil
+	}
+	var out []brain.Artifact
+	for fpath := range strings.SplitSeq(strings.TrimSpace(listRes.Stdout), "\n") {
+		if fpath = strings.TrimSpace(fpath); fpath == "" {
+			continue
+		}
+		b64Res, rerr := m.execSh(ctx, handle, 20*time.Second, fmt.Sprintf("base64 %q | tr -d '\\n'", fpath))
+		rawData, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(b64Res.Stdout))
+		if rerr != nil || derr != nil || len(rawData) == 0 {
+			continue
+		}
+		fname := filepath.Base(fpath)
+		ctype := firstNonEmpty(mime.TypeByExtension(filepath.Ext(fname)), http.DetectContentType(rawData))
+		if art, aerr := m.Brain.Store.SaveFileArtifact(ctx, projectID, runID, fname, ctype, rawData); aerr == nil {
+			out = append(out, *art)
+		}
+	}
+	return out
+}
+
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat string, u runUsage, verdict *brain.RunVerdict) string {
+	now, status := time.Now().UTC(), "failed"
+	if verdict.Success {
+		status = "succeeded"
 	}
 	if run, err := m.Brain.Store.GetRun(ctx, in.RunID); err == nil {
-		run.Role = in.Role
-		run.Model = in.Model
-		run.RouteReason = in.RouteReason
-		run.Status = status
-		run.Steps = steps
-		run.InputTokens = usage.InputTokens
-		run.CachedTokens = usage.CachedTokens
-		run.OutputTokens = usage.OutputTokens
-		run.CostUSD = usage.CostUSD
-		run.Verdict = verdict
-		run.FinishedAt = &now
+		run.Role, run.Model, run.RouteReason, run.Status, run.Steps = in.Role, in.Model, in.RouteReason, status, steps
+		run.InputTokens, run.CachedTokens, run.OutputTokens, run.CostUSD = u.InputTokens, u.CachedTokens, u.OutputTokens, u.CostUSD
+		run.Verdict, run.FinishedAt = verdict, &now
 		_ = m.Brain.Store.UpsertRun(ctx, run)
 	}
-	if in.Model != "" && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
-		_ = m.Brain.Store.RecordTankUsage(ctx, in.Model, usage.InputTokens, usage.CachedTokens, usage.OutputTokens, usage.CostUSD)
-	}
-	if in.Model != "" {
-		role := in.Role
-		if role == "" {
-			role = string(router.RoleCode)
-		}
-		listUSD := usage.ListValueUSD
-		if listUSD == 0 && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
-			listUSD = router.EstimateListCostUSD(in.Model, usage.InputTokens, usage.CachedTokens, usage.OutputTokens)
-		}
-		_ = m.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
-			Role:           role,
-			Model:          in.Model,
-			Passed:         verdict.Success,
-			Steps:          steps,
-			TokPerSec:      usage.TokensPerSec,
-			TTFTMs:         usage.TTFTMs,
-			ActualSpendUSD: usage.CostUSD,
-			ListValueUSD:   listUSD,
-		})
-	}
+	m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
 
-	// Emit Artifact Card or Blocker Card to Inbox.
 	title := in.Title
-	if title == "" {
-		if verdict.Success {
-			title = fmt.Sprintf("Verified build ready: %s", in.ProjectID)
-		} else {
-			title = fmt.Sprintf("Build blocked: %s", in.ProjectID)
-		}
+	options := []brain.CardOption{{Key: "retry", Label: "Retry Run", Style: "primary"}, {Key: "park", Label: "Park", Style: "secondary"}}
+	if verdict.Success {
+		title = firstNonEmpty(title, "Verified build ready: "+in.ProjectID)
+		options = []brain.CardOption{{Key: "approve", Label: "Approve & Ship", Style: "primary"}, {Key: "iterate", Label: "Request Changes", Style: "secondary"}, {Key: "park", Label: "Park Project", Style: "secondary"}}
+	} else {
+		title = firstNonEmpty(title, "Build blocked: "+in.ProjectID)
 	}
-	options := []brain.CardOption{
-		{Key: "approve", Label: "Approve & Ship", Style: "primary"},
-		{Key: "iterate", Label: "Request Changes", Style: "secondary"},
-		{Key: "park", Label: "Park Project", Style: "secondary"},
-	}
-	if !verdict.Success {
-		options = []brain.CardOption{
-			{Key: "retry", Label: "Retry Run", Style: "primary"},
-			{Key: "park", Label: "Park", Style: "secondary"},
-		}
-	}
-	diffSummary := ""
-	if diffStat != "" {
-		diffSummary = diffStat
-	} else if len(verdict.FilesCreated) > 0 {
+	diffSummary := diffStat
+	if diffSummary == "" && len(verdict.FilesCreated) > 0 {
 		if len(verdict.FilesCreated) == 1 {
 			diffSummary = "1 file updated"
 		} else {
 			diffSummary = fmt.Sprintf("%d files updated", len(verdict.FilesCreated))
 		}
 	}
-	cardTask := &brain.Task{
-		ProjectID: in.ProjectID,
-		Title:     title,
-		Brief:     verdict.Summary,
-		Kind:      brain.TaskKindHumanGate,
-		Status:    brain.TaskStatusWaitingHuman,
-		Priority:  15,
-		Card: &brain.InboxCard{
-			Summary:      verdict.Summary,
-			FilesCreated: verdict.FilesCreated,
-			RunID:        in.RunID,
-			ArtifactID:   verdict.ArtifactID,
-			Artifacts:    verdict.OutputArtifacts,
-			DiffSummary:  diffSummary,
-			Role:         in.Role,
-			Model:        in.Model,
-			RouteReason:  in.RouteReason,
-			Sensors:      verdict.Sensors,
-			Options:      options,
-		},
-	}
+	cardTask := newInboxTask(in.ProjectID, title, verdict.Summary, brain.TaskKindHumanGate, 15, &brain.InboxCard{
+		Summary: verdict.Summary, FilesCreated: verdict.FilesCreated, RunID: in.RunID,
+		ArtifactID: verdict.ArtifactID, Artifacts: verdict.OutputArtifacts, DiffSummary: diffSummary,
+		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, Sensors: verdict.Sensors, Options: options,
+	})
 	_ = m.Brain.Store.CreateTask(ctx, cardTask)
 	if verdict.Success {
 		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
-		projLabel := in.ProjectID
-		if p, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err == nil && p != nil && strings.TrimSpace(p.Name) != "" {
-			projLabel = p.Name
-		}
-		var checkNames []string
-		for _, s := range verdict.Sensors {
-			if s.Name != "" {
-				checkNames = append(checkNames, s.Name)
-			}
-		}
-		checkDesc := "all checks"
-		if len(checkNames) > 0 {
-			checkDesc = strings.Join(checkNames, ", ")
-		}
-		fileDesc := ""
-		if len(verdict.FilesCreated) > 0 {
-			shown := verdict.FilesCreated
-			if len(shown) > 5 {
-				shown = shown[:5]
-			}
-			fileDesc = fmt.Sprintf(" (%d files: %s)", len(verdict.FilesCreated), strings.Join(shown, ", "))
-		}
-		summaryClean := strings.TrimSpace(verdict.Summary)
-		var outcomeStatement string
-		if summaryClean != "" && !strings.HasPrefix(summaryClean, "Verified worker build for ") {
-			if len(summaryClean) > 180 {
-				summaryClean = strings.TrimSpace(summaryClean[:180])
-			}
-			summaryClean = strings.TrimRight(summaryClean, ".")
-			outcomeStatement = fmt.Sprintf("%s: %s (verified via %s%s).", projLabel, summaryClean, checkDesc, fileDesc)
-		} else {
-			outcomeStatement = fmt.Sprintf("%s verified via %s%s.", projLabel, checkDesc, fileDesc)
-		}
-		scope := "project:" + in.ProjectID
-		if existingClaims, err := m.Brain.Store.ListClaims(ctx, scope, true); err == nil {
-			for _, ex := range existingClaims {
-				if ex.Layer != brain.LayerExperience {
-					continue
-				}
-				if strings.EqualFold(strings.TrimSpace(ex.Statement), outcomeStatement) {
-					continue
-				}
-				lower := strings.ToLower(ex.Statement)
-				if strings.Contains(lower, "verification sensors") ||
-					strings.Contains(lower, " passed ") ||
-					strings.Contains(lower, "verified via ") {
-					_ = m.Brain.Store.UpdateClaimStatus(ctx, ex.ID, brain.ClaimSuperseded)
-				}
-			}
-		}
-		_ = m.Brain.Retain(ctx, &brain.Claim{
-			Scope:      scope,
-			Layer:      brain.LayerExperience,
-			Statement:  outcomeStatement,
-			Confidence: 0.95,
-		})
-		m.RefreshProjectResume(ctx, in.ProjectID,
-			fmt.Sprintf("Build verified (%d/%d checks passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model),
-			verdict.ArtifactID,
-			"Approve & Ship the open Inbox card or run an optional cross-family Audit.",
-		)
+		m.retainVerifiedClaim(ctx, in.ProjectID, verdict)
+		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Build verified (%d/%d checks passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model), verdict.ArtifactID, "Approve & Ship the open Inbox card or run an optional cross-family Audit.")
 	} else {
-		m.RefreshProjectResume(ctx, in.ProjectID,
-			fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary),
-			verdict.ArtifactID,
-			"Inspect the Step Rail logs and retry or steer the next build.",
-		)
+		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary), verdict.ArtifactID, "Inspect the Step Rail logs and retry or steer the next build.")
 	}
-	m.emit("RUN_FINISHED", map[string]any{
-		"run_id":       in.RunID,
-		"project_id":   in.ProjectID,
-		"role":         in.Role,
-		"model":        in.Model,
-		"route_reason": in.RouteReason,
-		"success":      verdict.Success,
-		"artifact_id":  verdict.ArtifactID,
-		"card_id":      cardTask.ID,
-	})
+	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
-	if m.Notifier != nil {
-		_ = m.Notifier.Notify(context.Background(), title, verdict.Summary, m.PublicURL)
-	}
+	m.notifyAsync(title, verdict.Summary)
 	return cardTask.ID
 }
 
+func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, verdict *brain.RunVerdict) {
+	projLabel := projectID
+	if p, err := m.Brain.Store.GetProject(ctx, projectID); err == nil && p != nil {
+		projLabel = firstNonEmpty(p.Name, projLabel)
+	}
+	var checkNames []string
+	for _, s := range verdict.Sensors {
+		if s.Name != "" {
+			checkNames = append(checkNames, s.Name)
+		}
+	}
+	checkDesc := firstNonEmpty(strings.Join(checkNames, ", "), "all checks")
+	fileDesc := ""
+	if n := len(verdict.FilesCreated); n > 0 {
+		fileDesc = fmt.Sprintf(" (%d files: %s)", n, strings.Join(verdict.FilesCreated[:min(n, 5)], ", "))
+	}
+	summaryClean := strings.TrimRight(strings.TrimSpace(verdict.Summary), ".")
+	stmt := fmt.Sprintf("%s verified via %s%s.", projLabel, checkDesc, fileDesc)
+	if summaryClean != "" && !strings.HasPrefix(summaryClean, "Verified worker build for ") {
+		if len(summaryClean) > 180 {
+			summaryClean = strings.TrimSpace(summaryClean[:180])
+		}
+		stmt = fmt.Sprintf("%s: %s (verified via %s%s).", projLabel, summaryClean, checkDesc, fileDesc)
+	}
+	scope := "project:" + projectID
+	if existing, err := m.Brain.Store.ListClaims(ctx, scope, true); err == nil {
+		for _, ex := range existing {
+			if ex.Layer != brain.LayerExperience || strings.EqualFold(strings.TrimSpace(ex.Statement), stmt) {
+				continue
+			}
+			low := strings.ToLower(ex.Statement)
+			if strings.Contains(low, "verification sensors") || strings.Contains(low, " passed ") || strings.Contains(low, "verified via ") {
+				_ = m.Brain.Store.UpdateClaimStatus(ctx, ex.ID, brain.ClaimSuperseded)
+			}
+		}
+	}
+	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
+}
+
 func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
-	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
+	const sysPrompt = `You are a senior Go software engineer inside an isolated build sandbox.
 Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
 {
   "summary": "one sentence summary of what was built",
@@ -1206,37 +954,32 @@ Important sandbox constraints:
 - Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
 - Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
 
-	userPrompt := fmt.Sprintf("Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
+	var up strings.Builder
+	fmt.Fprintf(&up, "Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
 	if repoOutline != "" {
-		userPrompt += fmt.Sprintf("\nExisting repository outline from code-intel:\n%s\n", repoOutline)
+		fmt.Fprintf(&up, "\nExisting repository outline from code-intel:\n%s\n", repoOutline)
 	}
 	if len(steers) > 0 {
-		userPrompt += "\nHigh-priority live operator steering instructions (must be followed):\n"
+		up.WriteString("\nHigh-priority live operator steering instructions (must be followed):\n")
 		for i, s := range steers {
-			userPrompt += fmt.Sprintf("%d. %s\n", i+1, s)
+			fmt.Fprintf(&up, "%d. %s\n", i+1, s)
 		}
 	}
 	if previousError != "" {
-		userPrompt += fmt.Sprintf("\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
+		fmt.Fprintf(&up, "\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}
-
-	comp, err := m.completeForWorkflow(ctx, in.Model, in.Role, sysPrompt, userPrompt)
+	comp, err := m.completeForWorkflow(ctx, in.Model, in.Role, sysPrompt, up.String())
 	if err != nil {
 		return nil, err
 	}
-	cleaned := extractJSONObject(comp.Text)
 	var bundle generatedBundle
-	if err := json.Unmarshal([]byte(cleaned), &bundle); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &bundle); err != nil {
 		return nil, fmt.Errorf("parse generated file bundle JSON: %w", err)
 	}
 	if len(bundle.Files) == 0 {
 		return nil, fmt.Errorf("model returned zero files in bundle")
 	}
-	bundle.InputTokens = comp.InputTokens
-	bundle.CachedTokens = comp.CachedTokens
-	bundle.OutputTokens = comp.OutputTokens
-	bundle.TokensPerSec = comp.TokensPerSec
-	bundle.TTFTMs = comp.TTFTMs
+	bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	return &bundle, nil
 }
 
@@ -1244,60 +987,30 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 	title := strings.TrimSpace(in.Title)
 	if title == "" && strings.TrimSpace(in.Idea) != "" && m.Router != nil && (m.LLM != nil || m.Engines != nil) {
 		micro := m.Router.ResolveMicroTask(ctx)
-		microCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		comp, err := m.completeForWorkflow(microCtx, micro.Model, string(router.RoleFast),
-			"Generate a plain 2 to 5 word project title for this idea. Return only the title with no punctuation or quotes.",
-			in.Idea,
-		)
+		mctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		comp, err := m.completeForWorkflow(mctx, micro.Model, string(router.RoleFast),
+			"Generate a plain 2 to 5 word project title for this idea. Return only the title with no punctuation or quotes.", in.Idea)
 		cancel()
 		if err == nil {
-			cand := strings.TrimSpace(strings.Split(strings.Trim(comp.Text, "\"'` \n\r"), "\n")[0])
-			if cand != "" && len(cand) <= 64 {
+			if cand := strings.TrimSpace(strings.Split(strings.Trim(comp.Text, "\"'` \n\r"), "\n")[0]); cand != "" && len(cand) <= 64 {
 				title = cand
 			}
 		}
 	}
-	projID := in.ProjectID
-	if projID == "" {
-		projID = slugify(title)
-	}
-	if projID == "" {
-		projID = "spark-" + strings.ToLower(brain.NewID()[:8])
-	}
-	if title == "" {
-		title = projID
-	}
-	_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{
-		ID:    projID,
-		Name:  title,
-		Stage: brain.StageSpark,
-	})
+	projID := firstNonEmpty(in.ProjectID, slugify(title), "spark-"+strings.ToLower(brain.NewID()[:8]))
+	title = firstNonEmpty(title, projID)
+	_ = m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: projID, Name: title, Stage: brain.StageSpark})
 
-	sparkRunID := "spark-" + brain.NewID()
 	dec := m.Router.ResolveRole(ctx, router.RoleFast, projID, "", "")
-	st := m.beginVisibleStep(ctx, sparkRunID, projID, 1, "spark_spike", "spark", string(dec.Role), dec.Model, dec.Reason, "Drafting 4-bullet technical spark spike")
-
-	spikeSummary := fmt.Sprintf("Spark captured: %s", in.Idea)
+	st := m.beginVisibleStep(ctx, "spark-"+brain.NewID(), projID, 1, "spark_spike", "spark", string(dec.Role), dec.Model, dec.Reason, "Drafting 4-bullet technical spark spike")
+	spikeSummary := "Spark captured: " + in.Idea
 	if m.LLM != nil || m.Engines != nil {
 		comp, err := m.completeForWorkflow(ctx, dec.Model, string(router.RoleFast),
 			"Write a crisp 4-bullet technical spike (scope, existing OSS check, MVP architecture, verification sensor) in plain prose without em dashes or semicolons.",
-			fmt.Sprintf("Project: %s\nIdea: %s", title, in.Idea),
-		)
+			fmt.Sprintf("Project: %s\nIdea: %s", title, in.Idea))
 		if err == nil && strings.TrimSpace(comp.Text) != "" {
 			spikeSummary = strings.TrimSpace(comp.Text)
-			costUSD := router.EstimateCostUSD(dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
-			listUSD := router.EstimateListCostUSD(dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
-			_ = m.Brain.Store.RecordTankUsage(ctx, dec.Model, comp.InputTokens, comp.CachedTokens, comp.OutputTokens, costUSD)
-			_ = m.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
-				Role:           string(router.RoleFast),
-				Model:          dec.Model,
-				Passed:         true,
-				Steps:          1,
-				TokPerSec:      comp.TokensPerSec,
-				TTFTMs:         comp.TTFTMs,
-				ActualSpendUSD: costUSD,
-				ListValueUSD:   listUSD,
-			})
+			m.recordModelTelemetry(ctx, string(router.RoleFast), dec.Model, true, 1, comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs)
 			m.finishVisibleStep(ctx, st, true, "Spark spike drafted", nil, spikeSummary, "", comp.TokensPerSec)
 		} else {
 			errText := ""
@@ -1310,34 +1023,14 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 		m.finishVisibleStep(ctx, st, true, "Spark captured", nil, "", "", 0)
 	}
 
-	task := &brain.Task{
-		ProjectID: projID,
-		Title:     "Spark: " + title,
-		Brief:     in.Idea,
-		Kind:      brain.TaskKindSpark,
-		Status:    brain.TaskStatusWaitingHuman,
-		Priority:  20,
-		Card: &brain.InboxCard{
-			Summary:     in.Idea,
-			Body:        spikeSummary,
-			Role:        string(dec.Role),
-			Model:       dec.Model,
-			RouteReason: dec.Reason,
-			Options: []brain.CardOption{
-				{Key: "build", Label: "Build MVP", Style: "primary"},
-				{Key: "park", Label: "Park", Style: "secondary"},
-				{Key: "kill", Label: "Kill", Style: "danger"},
-			},
-		},
-	}
+	task := newInboxTask(projID, "Spark: "+title, in.Idea, brain.TaskKindSpark, 20, &brain.InboxCard{
+		Summary: in.Idea, Body: spikeSummary, Role: string(dec.Role), Model: dec.Model, RouteReason: dec.Reason,
+		Options: []brain.CardOption{{Key: "build", Label: "Build MVP", Style: "primary"}, {Key: "park", Label: "Park", Style: "secondary"}, {Key: "kill", Label: "Kill", Style: "danger"}},
+	})
 	if err := m.Brain.Store.CreateTask(ctx, task); err != nil {
 		return nil, err
 	}
-	m.RefreshProjectResume(ctx, projID,
-		fmt.Sprintf("Spark captured: %s", in.Idea),
-		"",
-		"Review the Spark card in Inbox and click Build MVP or Park.",
-	)
+	m.RefreshProjectResume(ctx, projID, "Spark captured: "+in.Idea, "", "Review the Spark card in Inbox and click Build MVP or Park.")
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": projID, "kind": "spark"})
 	return task, nil
 }
@@ -1347,32 +1040,18 @@ func (m *Manager) checkProjectDecay(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cutoff := time.Now().UTC().Add(-7 * 24 * time.Hour)
-	created := 0
+	cutoff, created := time.Now().UTC().Add(-7*24*time.Hour), 0
 	for _, p := range projects {
-		if p.Stage == brain.StageParked || p.Stage == brain.StageArchived || p.Stage == brain.StageMaintaining {
+		if p.Stage == brain.StageParked || p.Stage == brain.StageArchived || p.Stage == brain.StageMaintaining || !p.LastTouchedAt.Before(cutoff) {
 			continue
 		}
-		if p.LastTouchedAt.Before(cutoff) {
-			t := &brain.Task{
-				ProjectID: p.ID,
-				Title:     fmt.Sprintf("7-Day Decay Guard: %s", p.Name),
-				Brief:     fmt.Sprintf("Project %s has been idle since %s.", p.Name, p.LastTouchedAt.Format(time.DateOnly)),
-				Kind:      brain.TaskKindMaintenance,
-				Status:    brain.TaskStatusWaitingHuman,
-				Priority:  30,
-				Card: &brain.InboxCard{
-					Summary: fmt.Sprintf("No activity for 7+ days on %s (%s).", p.Name, p.Stage),
-					Options: []brain.CardOption{
-						{Key: "resume", Label: "Resume", Style: "primary"},
-						{Key: "park", Label: "Park with Wake Condition", Style: "secondary"},
-						{Key: "archive", Label: "Archive", Style: "danger"},
-					},
-				},
-			}
-			if err := m.Brain.Store.CreateTask(ctx, t); err == nil {
-				created++
-			}
+		if m.Brain.Store.CreateTask(ctx, newInboxTask(p.ID, "7-Day Decay Guard: "+p.Name,
+			fmt.Sprintf("Project %s has been idle since %s.", p.Name, p.LastTouchedAt.Format(time.DateOnly)),
+			brain.TaskKindMaintenance, 30, &brain.InboxCard{
+				Summary: fmt.Sprintf("No activity for 7+ days on %s (%s).", p.Name, p.Stage),
+				Options: []brain.CardOption{{Key: "resume", Label: "Resume", Style: "primary"}, {Key: "park", Label: "Park with Wake Condition", Style: "secondary"}, {Key: "archive", Label: "Archive", Style: "danger"}},
+			})) == nil {
+			created++
 		}
 	}
 	return created, nil
@@ -1384,40 +1063,32 @@ func (m *Manager) emit(eventType string, payload map[string]any) {
 	}
 }
 
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 func extractJSONObject(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "```json")
-	s = strings.TrimPrefix(s, "```")
-	s = strings.TrimSuffix(s, "```")
-	s = strings.TrimSpace(s)
-	start := strings.IndexByte(s, '{')
-	end := strings.LastIndexByte(s, '}')
-	if start >= 0 && end > start {
+	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "```json"), "```"), "```"))
+	if start, end := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}'); start >= 0 && end > start {
 		return s[start : end+1]
 	}
 	return s
 }
 
-func mapKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
+func mapKeys(m map[string]string) []string { return slices.Sorted(maps.Keys(m)) }
 
 func slugify(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
 	var b strings.Builder
-	for _, r := range s {
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
-		} else if b.Len() > 0 {
-			last := b.String()[b.Len()-1]
-			if last != '-' {
-				b.WriteByte('-')
-			}
+		} else if b.Len() > 0 && b.String()[b.Len()-1] != '-' {
+			b.WriteByte('-')
 		}
 	}
 	out := strings.Trim(b.String(), "-")

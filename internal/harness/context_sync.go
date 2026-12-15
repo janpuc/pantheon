@@ -5,8 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,13 +29,20 @@ func (w WorkspaceContext) SkillIndex() string {
 	if len(w.Skills) == 0 {
 		return ""
 	}
-	names := make([]string, 0, len(w.Skills))
-	for k := range w.Skills {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	return "Available skills (call pantheon.readSkill(name) on demand): " + strings.Join(names, ", ")
+	return "Available skills (call pantheon.readSkill(name) on demand): " + strings.Join(slices.Sorted(maps.Keys(w.Skills)), ", ")
 }
+
+const extractScript = `
+for f in AGENTS.md CLAUDE.md .github/AGENTS.md; do
+  [ -f "$f" ] && { echo "===RULE:$f==="; head -c 2500 "$f"; echo ""; }
+done
+for dir in .agents/skills skills /data/skills; do
+  [ -d "$dir" ] || continue
+  for f in "$dir"/*/SKILL.md; do
+    [ -f "$f" ] && { echo "===SKILL:$(basename "$(dirname "$f")")==="; head -c 4096 "$f"; echo ""; }
+  done
+done
+`
 
 // ExtractWorkspaceContext detects AGENTS.md, CLAUDE.md, .github/AGENTS.md, and SKILL.md files
 // under skills/*, .agents/skills/*, and /data/skills/* inside a worker sandbox.
@@ -42,28 +50,7 @@ func ExtractWorkspaceContext(ctx context.Context, rt runtime.WorkerRuntime, h ru
 	if rt == nil {
 		return WorkspaceContext{}
 	}
-	script := `
-for f in AGENTS.md CLAUDE.md .github/AGENTS.md; do
-  if [ -f "$f" ]; then
-    echo "===RULE:$f==="
-    head -c 2500 "$f"
-    echo ""
-  fi
-done
-for dir in .agents/skills skills /data/skills; do
-  if [ -d "$dir" ]; then
-    for f in "$dir"/*/SKILL.md; do
-      if [ -f "$f" ]; then
-        sname="$(basename "$(dirname "$f")")"
-        echo "===SKILL:$sname==="
-        head -c 4096 "$f"
-        echo ""
-      fi
-    done
-  fi
-done
-`
-	res, err := rt.Exec(ctx, h, []string{"sh", "-c", script}, runtime.ExecOpts{
+	res, err := rt.Exec(ctx, h, []string{"sh", "-c", extractScript}, runtime.ExecOpts{
 		WorkDir: h.WorkDir,
 		Timeout: 10 * time.Second,
 	})
@@ -73,62 +60,43 @@ done
 	return ParseWorkspaceExtract(res.Stdout)
 }
 
-// ExtractWorkspaceInstructions preserves backward-compatible string output combining rules and 1-line skill index.
-func ExtractWorkspaceInstructions(ctx context.Context, rt runtime.WorkerRuntime, h runtime.SandboxHandle) string {
-	wc := ExtractWorkspaceContext(ctx, rt, h)
-	var parts []string
-	if wc.Rules != "" {
-		parts = append(parts, wc.Rules)
-	}
-	if idx := wc.SkillIndex(); idx != "" {
-		parts = append(parts, idx)
-	}
-	return FormatInstructions(strings.Join(parts, "\n\n"), maxSyncedBytes)
-}
-
 // ParseWorkspaceExtract parses delimited ===RULE:...=== and ===SKILL:...=== output into WorkspaceContext.
 func ParseWorkspaceExtract(raw string) WorkspaceContext {
-	var ruleBuf strings.Builder
+	var ruleBuf, curBody strings.Builder
 	skills := make(map[string]string)
-
-	var mode string // "rule" or "skill"
-	var curName string
-	var curBody strings.Builder
+	var mode, curName string
 
 	flush := func() {
 		body := strings.TrimSpace(curBody.String())
+		curBody.Reset()
 		if body == "" {
 			return
 		}
-		switch mode {
-		case "rule":
+		if mode == "rule" {
 			if ruleBuf.Len() > 0 {
 				ruleBuf.WriteString("\n\n")
 			}
-			ruleBuf.WriteString("===FILE:" + curName + "===\n")
-			ruleBuf.WriteString(body)
-		case "skill":
-			cleanName := filepath.Base(strings.TrimSpace(curName))
-			if cleanName != "" && cleanName != "." && cleanName != "/" {
-				skills[cleanName] = body
+			ruleBuf.WriteString("===FILE:" + curName + "===\n" + body)
+		} else if mode == "skill" {
+			if name := filepath.Base(strings.TrimSpace(curName)); name != "" && name != "." && name != "/" {
+				skills[name] = body
 			}
 		}
-		curBody.Reset()
 	}
 
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "===RULE:") && strings.HasSuffix(trim, "===") {
-			flush()
-			mode = "rule"
-			curName = strings.TrimSuffix(strings.TrimPrefix(trim, "===RULE:"), "===")
-			continue
-		}
-		if strings.HasPrefix(trim, "===SKILL:") && strings.HasSuffix(trim, "===") {
-			flush()
-			mode = "skill"
-			curName = strings.TrimSuffix(strings.TrimPrefix(trim, "===SKILL:"), "===")
-			continue
+		if inner, ok := strings.CutSuffix(trim, "==="); ok {
+			if name, ok := strings.CutPrefix(inner, "===RULE:"); ok {
+				flush()
+				mode, curName = "rule", name
+				continue
+			}
+			if name, ok := strings.CutPrefix(inner, "===SKILL:"); ok {
+				flush()
+				mode, curName = "skill", name
+				continue
+			}
 		}
 		if mode != "" {
 			curBody.WriteString(line)
@@ -138,16 +106,12 @@ func ParseWorkspaceExtract(raw string) WorkspaceContext {
 	flush()
 
 	rules := FormatInstructions(ruleBuf.String(), maxSyncedBytes)
-	hash := ""
+	var hash string
 	if rules != "" {
 		sum := sha256.Sum256([]byte(rules))
 		hash = hex.EncodeToString(sum[:8])
 	}
-	return WorkspaceContext{
-		Rules:     rules,
-		RulesHash: hash,
-		Skills:    skills,
-	}
+	return WorkspaceContext{Rules: rules, RulesHash: hash, Skills: skills}
 }
 
 // SyncToBrain stores a hashed reference for AGENTS.md/CLAUDE.md in the project Brain when changed,
@@ -158,8 +122,7 @@ func SyncToBrain(ctx context.Context, eng *brain.Engine, projectID string, wc Wo
 	}
 	if wc.Rules != "" && wc.RulesHash != "" {
 		hashKey := "repo_rules_hash:" + projectID
-		prev, _ := eng.Store.GetMeta(ctx, hashKey)
-		if prev != wc.RulesHash {
+		if prev, _ := eng.Store.GetMeta(ctx, hashKey); prev != wc.RulesHash {
 			_ = eng.Store.SetMeta(ctx, hashKey, wc.RulesHash)
 			_ = eng.Store.SetMeta(ctx, "repo_rules_body:"+projectID, wc.Rules)
 			stmt := fmt.Sprintf("Synced repository instructions for %s (hash %s).", projectID, wc.RulesHash)
@@ -175,13 +138,10 @@ func SyncToBrain(ctx context.Context, eng *brain.Engine, projectID string, wc Wo
 		}
 	}
 	if len(wc.Skills) > 0 {
-		names := make([]string, 0, len(wc.Skills))
 		for name, body := range wc.Skills {
-			names = append(names, name)
 			_ = eng.Store.SetMeta(ctx, "skill:"+projectID+":"+name, body)
 		}
-		sort.Strings(names)
-		_ = eng.Store.SetMeta(ctx, "skill_index:"+projectID, strings.Join(names, ","))
+		_ = eng.Store.SetMeta(ctx, "skill_index:"+projectID, strings.Join(slices.Sorted(maps.Keys(wc.Skills)), ","))
 	}
 }
 

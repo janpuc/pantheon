@@ -124,7 +124,7 @@ func TestV125SevenPolishItems(t *testing.T) {
 	// 2. Zero-jump empty-composer ghost/placeholder sits at exact column 2 (after "› ").
 	m.composer.Reset()
 	m.ghostSuffix = "Run tests"
-	emptyLine := ansi.Strip(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, 80, modeNormal))
+	emptyLine := ansi.Strip(renderComposerWithGhostAndAttachments(m.composer, m.theme, m.ghostSuffix, 80, modeNormal, nil, 0, 0))
 	if emptyLine != "› Run tests" {
 		t.Fatalf("expected zero-jump empty composer ghost '› Run tests' with no extra space, got %q", emptyLine)
 	}
@@ -156,7 +156,7 @@ func TestV125SevenPolishItems(t *testing.T) {
 			DurationMs: 42,
 		},
 	}
-	expanded := ansi.Strip(renderToolTraces(DefaultTheme(), traces, 100, true, config.DefaultKeyMap()))
+	expanded := ansi.Strip(renderToolTracesWithHover(DefaultTheme(), traces, 100, true, false, config.DefaultKeyMap()))
 	if strings.Contains(expanded, "[1]") || strings.Contains(expanded, "ServerName") || strings.Contains(expanded, "->") {
 		t.Fatalf("expanded tool block leaked raw wrapper or [1]/-> formatting:\n%s", expanded)
 	}

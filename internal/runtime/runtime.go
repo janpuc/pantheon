@@ -17,15 +17,15 @@ import (
 
 // SandboxSpec describes an isolated worker sandbox.
 type SandboxSpec struct {
-	RunID         string
-	ProjectID     string
-	Image         string
-	Namespace     string
-	RepoURL       string
-	Branch        string
-	TTLSeconds    int32
-	MaxWallSec    int64
-	Env           map[string]string
+	RunID      string
+	ProjectID  string
+	Image      string
+	Namespace  string
+	RepoURL    string
+	Branch     string
+	TTLSeconds int32
+	MaxWallSec int64
+	Env        map[string]string
 }
 
 // SandboxHandle identifies a live worker sandbox instance.
@@ -140,37 +140,23 @@ type LocalRuntime struct {
 func (l *LocalRuntime) Driver() string { return "local" }
 
 func (l *LocalRuntime) Create(_ context.Context, spec SandboxSpec) (SandboxHandle, error) {
-	dir := l.BaseDir
-	if dir == "" {
-		dir = "/tmp/pantheon-local-" + spec.RunID
-	}
 	return SandboxHandle{
 		ID:      "local-" + spec.RunID,
 		Driver:  "local",
-		WorkDir: dir,
+		WorkDir: defaultStr(l.BaseDir, "/tmp/pantheon-local-"+spec.RunID),
 	}, nil
 }
 
 func (l *LocalRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, opts ExecOpts) (ExecResult, error) {
-	if len(cmd) == 0 {
-		return ExecResult{}, fmt.Errorf("empty command")
+	if res, err := validateExecCmd(cmd); err != nil {
+		return res, err
 	}
-	if err := router.CheckCommand(strings.Join(cmd, " ")); err != nil {
-		return ExecResult{ExitCode: 126, Stderr: err.Error()}, err
-	}
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if opts.Timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
-		defer cancel()
-	}
+	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
+	defer cancel()
+
 	start := time.Now()
 	c := exec.CommandContext(runCtx, cmd[0], cmd[1:]...)
-	if opts.WorkDir != "" {
-		c.Dir = opts.WorkDir
-	} else if h.WorkDir != "" {
-		c.Dir = h.WorkDir
-	}
+	c.Dir = defaultStr(opts.WorkDir, h.WorkDir)
 	if opts.Stdin != nil {
 		c.Stdin = opts.Stdin
 	}
@@ -195,13 +181,39 @@ func (l *LocalRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, 
 }
 
 func (l *LocalRuntime) StreamExec(ctx context.Context, h SandboxHandle, cmd []string, out io.Writer) error {
-	res, err := l.Exec(ctx, h, cmd, ExecOpts{})
+	return streamExec(ctx, l, h, cmd, out)
+}
+
+func (l *LocalRuntime) Destroy(_ context.Context, _ SandboxHandle) error { return nil }
+
+func defaultStr(v, fallback string) string {
+	if v != "" {
+		return v
+	}
+	return fallback
+}
+
+func validateExecCmd(cmd []string) (ExecResult, error) {
+	if len(cmd) == 0 {
+		return ExecResult{}, fmt.Errorf("empty command")
+	}
+	if err := router.CheckCommand(strings.Join(cmd, " ")); err != nil {
+		return ExecResult{ExitCode: 126, Stderr: err.Error()}, err
+	}
+	return ExecResult{}, nil
+}
+
+func withOptionalTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d > 0 {
+		return context.WithTimeout(ctx, d)
+	}
+	return ctx, func() {}
+}
+
+func streamExec(ctx context.Context, rt WorkerRuntime, h SandboxHandle, cmd []string, out io.Writer) error {
+	res, err := rt.Exec(ctx, h, cmd, ExecOpts{})
 	if out != nil {
 		_, _ = io.WriteString(out, res.Stdout+res.Stderr)
 	}
 	return err
-}
-
-func (l *LocalRuntime) Destroy(_ context.Context, _ SandboxHandle) error {
-	return nil
 }

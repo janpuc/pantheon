@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/janpuc/pantheon/internal/router"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -39,17 +38,11 @@ func NewK8sJobRuntime(namespace, defaultImage string) (*K8sJobRuntime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create kube client: %w", err)
 	}
-	if namespace == "" {
-		namespace = "default"
-	}
-	if defaultImage == "" {
-		defaultImage = "ghcr.io/janpuc/pantheon-worker:latest"
-	}
 	return &K8sJobRuntime{
 		Client:       client,
 		RESTConfig:   cfg,
-		Namespace:    namespace,
-		DefaultImage: defaultImage,
+		Namespace:    defaultStr(namespace, "default"),
+		DefaultImage: defaultStr(defaultImage, "ghcr.io/janpuc/pantheon-worker:latest"),
 	}, nil
 }
 
@@ -57,10 +50,7 @@ func (k *K8sJobRuntime) Driver() string { return "k8s-job" }
 
 // Create provisions a hardened non-root Kubernetes Job pod with emptyDir /workspace and waits until Running.
 func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHandle, error) {
-	ns := spec.Namespace
-	if ns == "" {
-		ns = k.Namespace
-	}
+	ns := defaultStr(spec.Namespace, k.Namespace)
 	jobName := sanitizeK8sName("pantheon-w-" + strings.ToLower(spec.RunID))
 	job := k.buildWorkerJob(ns, jobName, spec)
 
@@ -86,10 +76,7 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 }
 
 func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *batchv1.Job {
-	img := spec.Image
-	if img == "" {
-		img = k.DefaultImage
-	}
+	img := defaultStr(spec.Image, k.DefaultImage)
 	ttl := spec.TTLSeconds
 	if ttl <= 0 {
 		ttl = 300
@@ -98,31 +85,21 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 	if deadline <= 0 {
 		deadline = 900
 	}
-	backoff := int32(0)
-	runAsNonRoot := true
-	runAsUser := int64(1000)
-	runAsGroup := int64(1000)
-	readOnlyRoot := true
-	allowPrivEsc := false
 
-	goModCache := "/tmp/gomodcache"
-	goCache := "/tmp/gocache"
-	miseDataDir := "/tmp/mise"
+	cacheBase := "/tmp"
 	startupScript := fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache /tmp/mise && cp -rn /opt/gomodcache/. /tmp/gomodcache/ 2>/dev/null || true; sleep %d", deadline)
 	if k.ToolCachePVC != "" {
-		goModCache = "/opt/tool-cache/gomodcache"
-		goCache = "/opt/tool-cache/gocache"
-		miseDataDir = "/opt/tool-cache/mise"
+		cacheBase = "/opt/tool-cache"
 		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ] && mkdir /opt/tool-cache/.seed-lock 2>/dev/null; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; rmdir /opt/tool-cache/.seed-lock 2>/dev/null || true; fi; sleep %d", deadline)
 	}
 
 	envVars := []corev1.EnvVar{
 		{Name: "HOME", Value: "/tmp"},
-		{Name: "GOCACHE", Value: goCache},
+		{Name: "GOCACHE", Value: cacheBase + "/gocache"},
 		{Name: "GOPATH", Value: "/tmp/gopath"},
-		{Name: "GOMODCACHE", Value: goModCache},
-		{Name: "MISE_DATA_DIR", Value: miseDataDir},
-		{Name: "MISE_CACHE_DIR", Value: miseDataDir + "/cache"},
+		{Name: "GOMODCACHE", Value: cacheBase + "/gomodcache"},
+		{Name: "MISE_DATA_DIR", Value: cacheBase + "/mise"},
+		{Name: "MISE_CACHE_DIR", Value: cacheBase + "/mise/cache"},
 		{Name: "TMPDIR", Value: "/tmp"},
 	}
 	for ek, ev := range spec.Env {
@@ -133,6 +110,14 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		"app.kubernetes.io/name": "pantheon-worker",
 		"pantheon.io/job":        jobName,
 	}
+	vms := []corev1.VolumeMount{
+		{Name: "workspace", MountPath: "/workspace"},
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	vols := []corev1.Volume{
+		emptyDirVolume("workspace", "1Gi"),
+		emptyDirVolume("tmp", "1Gi"),
+	}
 	var affinity *corev1.Affinity
 	if k.ToolCachePVC != "" {
 		cacheLabel := sanitizeK8sName(k.ToolCachePVC)
@@ -140,65 +125,16 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		affinity = &corev1.Affinity{
 			PodAffinity: &corev1.PodAffinity{
 				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
-					{
-						Weight: 100,
-						PodAffinityTerm: corev1.PodAffinityTerm{
-							TopologyKey: "kubernetes.io/hostname",
-							LabelSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									"pantheon.io/tool-cache-pvc": cacheLabel,
-								},
-							},
-						},
-					},
-					{
-						Weight: 80,
-						PodAffinityTerm: corev1.PodAffinityTerm{
-							TopologyKey: "kubernetes.io/hostname",
-							LabelSelector: &metav1.LabelSelector{
-								MatchLabels: map[string]string{
-									"app.kubernetes.io/name":      "pantheon",
-									"app.kubernetes.io/component": "server",
-								},
-							},
-						},
-					},
+					podAffinityTerm(100, map[string]string{"pantheon.io/tool-cache-pvc": cacheLabel}),
+					podAffinityTerm(80, map[string]string{"app.kubernetes.io/name": "pantheon", "app.kubernetes.io/component": "server"}),
 				},
 			},
 		}
-	}
-
-	vms := []corev1.VolumeMount{
-		{Name: "workspace", MountPath: "/workspace"},
-		{Name: "tmp", MountPath: "/tmp"},
-	}
-	vols := []corev1.Volume{
-		{
-			Name: "workspace",
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{
-					SizeLimit: resourcePtr("1Gi"),
-				},
-			},
-		},
-		{
-			Name: "tmp",
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{
-					SizeLimit: resourcePtr("1Gi"),
-				},
-			},
-		},
-	}
-	if k.ToolCachePVC != "" {
 		vms = append(vms, corev1.VolumeMount{Name: "tool-cache", MountPath: "/opt/tool-cache", ReadOnly: false})
 		vols = append(vols, corev1.Volume{
 			Name: "tool-cache",
 			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: k.ToolCachePVC,
-					ReadOnly:  false,
-				},
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: k.ToolCachePVC},
 			},
 		})
 	}
@@ -215,25 +151,21 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 			},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit:            &backoff,
+			BackoffLimit:            ptr(int32(0)),
 			TTLSecondsAfterFinished: &ttl,
 			ActiveDeadlineSeconds:   &deadline,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: podLabels,
-				},
+				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
 				Spec: corev1.PodSpec{
 					RestartPolicy:                corev1.RestartPolicyNever,
-					AutomountServiceAccountToken: boolPtr(false),
+					AutomountServiceAccountToken: ptr(false),
 					Affinity:                     affinity,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &runAsNonRoot,
-						RunAsUser:    &runAsUser,
-						RunAsGroup:   &runAsGroup,
-						FSGroup:      &runAsGroup,
-						SeccompProfile: &corev1.SeccompProfile{
-							Type: corev1.SeccompProfileTypeRuntimeDefault,
-						},
+						RunAsNonRoot:   ptr(true),
+						RunAsUser:      ptr(int64(1000)),
+						RunAsGroup:     ptr(int64(1000)),
+						FSGroup:        ptr(int64(1000)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []corev1.Container{
 						{
@@ -244,11 +176,9 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 							WorkingDir:      "/workspace",
 							Env:             envVars,
 							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: &allowPrivEsc,
-								ReadOnlyRootFilesystem:   &readOnlyRoot,
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
+								AllowPrivilegeEscalation: ptr(false),
+								ReadOnlyRootFilesystem:   ptr(true),
+								Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 							},
 							Resources: corev1.ResourceRequirements{
 								Requests: corev1.ResourceList{
@@ -298,25 +228,17 @@ func (k *K8sJobRuntime) waitForJobPod(ctx context.Context, ns, jobName string, t
 
 // Exec runs a command inside the isolated Job pod via Kubernetes Pod exec.
 func (k *K8sJobRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, opts ExecOpts) (ExecResult, error) {
-	if len(cmd) == 0 {
-		return ExecResult{}, fmt.Errorf("empty command")
-	}
-	if err := router.CheckCommand(strings.Join(cmd, " ")); err != nil {
-		return ExecResult{ExitCode: 126, Stderr: err.Error()}, err
+	if res, err := validateExecCmd(cmd); err != nil {
+		return res, err
 	}
 
 	execCmd := cmd
 	if opts.WorkDir != "" && opts.WorkDir != "/workspace" {
-		execCmd = []string{"sh", "-c", fmt.Sprintf("cd %q && exec \"$@\"", opts.WorkDir), "--"}
-		execCmd = append(execCmd, cmd...)
+		execCmd = append([]string{"sh", "-c", fmt.Sprintf("cd %q && exec \"$@\"", opts.WorkDir), "--"}, cmd...)
 	}
 
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if opts.Timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
-		defer cancel()
-	}
+	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
+	defer cancel()
 
 	start := time.Now()
 	req := k.Client.CoreV1().RESTClient().Post().
@@ -359,11 +281,7 @@ func (k *K8sJobRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string,
 }
 
 func (k *K8sJobRuntime) StreamExec(ctx context.Context, h SandboxHandle, cmd []string, out io.Writer) error {
-	res, err := k.Exec(ctx, h, cmd, ExecOpts{})
-	if out != nil {
-		_, _ = io.WriteString(out, res.Stdout+res.Stderr)
-	}
-	return err
+	return streamExec(ctx, k, h, cmd, out)
 }
 
 // Destroy deletes the ephemeral Kubernetes Job and its Pod cleanly.
@@ -371,20 +289,14 @@ func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
 	if h.JobName == "" {
 		return nil
 	}
-	ns := h.Namespace
-	if ns == "" {
-		ns = k.Namespace
-	}
-	policy := metav1.DeletePropagationBackground
-	return k.Client.BatchV1().Jobs(ns).Delete(ctx, h.JobName, metav1.DeleteOptions{
-		PropagationPolicy: &policy,
+	return k.Client.BatchV1().Jobs(defaultStr(h.Namespace, k.Namespace)).Delete(ctx, h.JobName, metav1.DeleteOptions{
+		PropagationPolicy: ptr(metav1.DeletePropagationBackground),
 	})
 }
 
 func sanitizeK8sName(s string) string {
-	s = strings.ToLower(s)
 	var b strings.Builder
-	for _, r := range s {
+	for _, r := range strings.ToLower(s) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
 			b.WriteRune(r)
 		} else {
@@ -393,18 +305,28 @@ func sanitizeK8sName(s string) string {
 	}
 	out := strings.Trim(b.String(), "-")
 	if len(out) > 52 {
-		out = out[:52]
-		out = strings.TrimRight(out, "-")
+		out = strings.TrimRight(out[:52], "-")
 	}
-	if out == "" {
-		return "worker"
-	}
-	return out
+	return defaultStr(out, "worker")
 }
 
-func boolPtr(v bool) *bool { return &v }
+func ptr[T any](v T) *T { return &v }
 
-func resourcePtr(s string) *resource.Quantity {
-	q := resource.MustParse(s)
-	return &q
+func emptyDirVolume(name, sizeLimit string) corev1.Volume {
+	return corev1.Volume{
+		Name: name,
+		VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr(resource.MustParse(sizeLimit))},
+		},
+	}
+}
+
+func podAffinityTerm(weight int32, labels map[string]string) corev1.WeightedPodAffinityTerm {
+	return corev1.WeightedPodAffinityTerm{
+		Weight: weight,
+		PodAffinityTerm: corev1.PodAffinityTerm{
+			TopologyKey:   "kubernetes.io/hostname",
+			LabelSelector: &metav1.LabelSelector{MatchLabels: labels},
+		},
+	}
 }

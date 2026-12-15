@@ -1,40 +1,7 @@
 import type { SelectOption } from "@pantheon/ui";
 import type { Tank } from "./api";
 
-export {
-  Button,
-  ChevronPulse,
-  CodeBlock,
-  Dialog,
-  Kbd,
-  OculusBeam,
-  OculusBeamText,
-  SegmentedTabs,
-  Select,
-  SlideDrawer,
-  Switch,
-  Toast,
-} from "@pantheon/ui";
-export type {
-  ButtonProps,
-  ButtonSize,
-  ButtonVariant,
-  ChevronPulseProps,
-  CodeBlockProps,
-  DialogProps,
-  KbdProps,
-  OculusBeamProps,
-  OculusBeamTextProps,
-  OculusBeamTone,
-  OculusBeamVariant,
-  SegmentedTabOption,
-  SegmentedTabsProps,
-  SelectOption,
-  SelectProps,
-  SlideDrawerProps,
-  SwitchProps,
-  ToastProps,
-} from "@pantheon/ui";
+export * from "@pantheon/ui";
 
 export function shortModelName(model?: string): string {
   if (!model) return "";
@@ -44,51 +11,28 @@ export function shortModelName(model?: string): string {
 
 export function formatTTFT(ms?: number): string {
   if (!ms || ms <= 0) return "-";
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.round(ms)}ms`;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
+
+const MODEL_GROUP_ORDER: Record<string, number> = { "Included Subscriptions": 0, "Gateway API": 1, Local: 2 };
 
 export function buildGroupedModelOptions(models: string[], tanks?: Tank[]): SelectOption[] {
   const tankByModel = new Map<string, Tank>();
-  for (const t of tanks || []) {
-    if (!tankByModel.has(t.logical_model)) {
-      tankByModel.set(t.logical_model, t);
-    }
-  }
+  for (const t of tanks || []) if (!tankByModel.has(t.logical_model)) tankByModel.set(t.logical_model, t);
 
-  const groupOrder: Record<string, number> = {
-    "Included Subscriptions": 0,
-    "Gateway API": 1,
-    Local: 2,
-  };
-
-  const items: SelectOption[] = models.map((m) => {
-    const tank = tankByModel.get(m);
-    const tier =
-      tank?.cost_tier || (m.startsWith("sub/") ? "included" : m.startsWith("local/") ? "local" : "gateway");
-    let group = "Gateway API";
-    if (m.startsWith("sub/") || tier === "included") {
-      group = "Included Subscriptions";
-    } else if (m.startsWith("local/") || tier === "local") {
-      group = "Local";
-    }
-    const parts = m.split("/");
-    const provider = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
-    return {
-      value: m,
-      label: shortModelName(m),
-      sublabel: provider || undefined,
-      group,
-      tier: tier === "included" ? "included" : tier === "flat" ? "flat" : tier === "local" ? "local" : undefined,
-      title: m,
-    };
-  });
-
-  items.sort((a, b) => {
-    const ga = groupOrder[a.group || "Gateway API"] ?? 9;
-    const gb = groupOrder[b.group || "Gateway API"] ?? 9;
-    if (ga !== gb) return ga - gb;
-    return a.value.localeCompare(b.value);
-  });
-  return items;
+  return models
+    .map((m): SelectOption => {
+      const tier = tankByModel.get(m)?.cost_tier || (m.startsWith("sub/") ? "included" : m.startsWith("local/") ? "local" : "gateway");
+      const group = m.startsWith("sub/") || tier === "included" ? "Included Subscriptions" : m.startsWith("local/") || tier === "local" ? "Local" : "Gateway API";
+      const parts = m.split("/");
+      return {
+        value: m,
+        label: shortModelName(m),
+        sublabel: parts.length > 1 ? parts.slice(0, -1).join("/") : undefined,
+        group,
+        tier: tier === "included" || tier === "flat" || tier === "local" ? tier : undefined,
+        title: m,
+      };
+    })
+    .sort((a, b) => (MODEL_GROUP_ORDER[a.group || "Gateway API"] ?? 9) - (MODEL_GROUP_ORDER[b.group || "Gateway API"] ?? 9) || a.value.localeCompare(b.value));
 }

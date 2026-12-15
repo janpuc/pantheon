@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/janpuc/pantheon/internal/redact"
 )
 
 // GuardRule defines one deterministic hard-deny pattern enforced in Go.
@@ -51,12 +53,6 @@ var hardDenyRules = []GuardRule{
 	},
 }
 
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[A-Za-z0-9._\-]{12,}`),
-	regexp.MustCompile(`\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z\-_]{20,})\b`),
-	regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*["']?)([A-Za-z0-9._\-+/=]{16,})`),
-}
-
 // CheckCommand enforces the deterministic Go hard-deny list before executing any command.
 func CheckCommand(cmd string) error {
 	trimmed := strings.TrimSpace(cmd)
@@ -73,9 +69,5 @@ func CheckCommand(cmd string) error {
 
 // RedactSecrets scrubs credentials and bearer tokens from text before storing or displaying it.
 func RedactSecrets(text string) string {
-	out := text
-	out = secretPatterns[0].ReplaceAllString(out, "${1}[REDACTED]")
-	out = secretPatterns[1].ReplaceAllString(out, "[REDACTED_TOKEN]")
-	out = secretPatterns[2].ReplaceAllString(out, "${1}[REDACTED]")
-	return out
+	return redact.RedactText(text)
 }

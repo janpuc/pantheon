@@ -127,7 +127,7 @@ func TestCycle2BridgeSecurityContainmentSizeAndProcessGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, _ = RunLocalShellCommand(ctx, "sleep 10 & wait", pinned)
+	_, _ = RunLocalShellCommandWithShell(ctx, "sleep 10 & wait", pinned, "")
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("expected cancelled process group to exit promptly, took %s", elapsed)
 	}
@@ -200,7 +200,8 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 			},
 		})
 	}
-	usageOut := stripOSCAndCSI(RenderUsageOverlay(DefaultTheme(), manyQuotas, []TankUsageLedger{{SavedUSD: 1.25, CostUSD: 0.12}}, true, 80, 24))
+	usageBox, _ := RenderUsageBox(DefaultTheme(), manyQuotas, []TankUsageLedger{{SavedUSD: 1.25, CostUSD: 0.12}}, true, 80, 24, 0)
+	usageOut := stripOSCAndCSI(usageBox)
 	if !strings.Contains(usageOut, "Φ Quotas") || !strings.Contains(usageOut, "Included saved:") {
 		t.Fatalf("expected Usage overlay header and footer visible on 80x24 terminal, got:\n%s", usageOut)
 	}
@@ -227,7 +228,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	topY := m.bodyTopY()
 	// Click row 0 of the windowed Inbox list (which corresponds to start > 0, not index 0).
 	footerH := lipgloss.Height(m.renderPiFooter(80))
-	_, startInbox, _ := inboxListWindow(&m.inbox, 80, maxInt(1, 24-topY-footerH))
+	_, startInbox, _ := inboxListWindow(&m.inbox, 80, max(1, 24-topY-footerH))
 	if startInbox <= 0 {
 		t.Fatalf("expected Inbox list window to shift for cursor=10 at 80x24, got start=%d", startInbox)
 	}
@@ -240,7 +241,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	m.projects.Projects = manyProjects
 	m.projects.Cursor = 10
 	m.activeTab = TabProjects
-	_, startProj, _ := projectListWindow(&m.projects, 70, maxInt(1, 24-topY-footerH))
+	_, startProj, _ := projectListWindow(&m.projects, 70, max(1, 24-topY-footerH))
 	if startProj <= 0 {
 		t.Fatalf("expected narrow stacked Projects list window to shift for cursor=10 at 70x24, got start=%d", startProj)
 	}
@@ -277,7 +278,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	if !hasOut {
 		t.Fatalf("expected util:picker to populate context items including /out when project is mounted")
 	}
-	palOut := stripOSCAndCSI(RenderPalette(DefaultTheme(), &m.palette, 100, 28))
+	palOut := stripOSCAndCSI(RenderPaletteBox(DefaultTheme(), &m.palette, 100, 28, ""))
 	if strings.Contains(palOut, "█") || !strings.Contains(palOut, "› ") || !strings.Contains(palOut, ghostCaretGlyph) {
 		t.Fatalf("expected Palette to use '› ' + thin beam caret without block cursor, got:\n%s", palOut)
 	}
@@ -298,7 +299,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	if m.activeTab != TabStream {
 		t.Fatalf("expected clicks while Side-Peek is open never to leak to topbar tabs underneath")
 	}
-	peekOut := stripOSCAndCSI(RenderPeekOverlay(DefaultTheme(), &m.peek, "◐", "demo", 80, 24))
+	peekOut := stripOSCAndCSI(RenderPeekDockedSheet(DefaultTheme(), &m.peek, "demo", 80, 10, 0))
 	if strings.Contains(peekOut, "▍") || !strings.Contains(peekOut, "? ") || !strings.Contains(peekOut, ghostCaretGlyph) {
 		t.Fatalf("expected Side-Peek to use '? ' + thin beam caret without '▍', got:\n%s", peekOut)
 	}

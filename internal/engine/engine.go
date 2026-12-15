@@ -1,10 +1,20 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/procgroup"
 )
 
 // StaticDoctrine is the immutable top-of-prompt prefix guaranteeing prompt-cache stability.
@@ -33,7 +43,6 @@ Rules:
 - Combine multiple MCP queries and llm.map fan-outs in one execute_code script rather than chaining separate tool calls.
 - Return clear, concise, grounded answers citing live results. Never invent tool outputs or claim unchecked work.`
 
-// ImageAttachment carries one hydrated base64-encoded image passed natively to multimodal engines.
 type ImageAttachment struct {
 	Filename   string `json:"filename,omitempty"`
 	MimeType   string `json:"mime_type"`
@@ -41,9 +50,8 @@ type ImageAttachment struct {
 	ArtifactID string `json:"artifact_id,omitempty"`
 }
 
-// Message represents one conversation turn in append-only order.
 type Message struct {
-	Role       string            `json:"role"` // system, user, assistant, tool
+	Role       string            `json:"role"`
 	Content    string            `json:"content,omitempty"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	Name       string            `json:"name,omitempty"`
@@ -51,22 +59,19 @@ type Message struct {
 	Images     []ImageAttachment `json:"-"`
 }
 
-// ToolCall represents a structured model tool invocation.
 type ToolCall struct {
 	ID       string       `json:"id"`
 	Type     string       `json:"type"`
 	Function ToolFunction `json:"function"`
 }
 
-// ToolFunction holds the tool name and JSON arguments string.
 type ToolFunction struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
-// StreamEvent carries incremental AG-UI / CLI updates from an engine turn.
 type StreamEvent struct {
-	Type       string `json:"type"` // text_delta, thought_delta, tool_start, tool_result, status, usage
+	Type       string `json:"type"`
 	Phase      string `json:"phase,omitempty"`
 	Message    string `json:"message,omitempty"`
 	Text       string `json:"text,omitempty"`
@@ -76,25 +81,23 @@ type StreamEvent struct {
 	ToolResult string `json:"tool_result,omitempty"`
 }
 
-// TurnRequest defines the cache-stable inputs to an EngineAdapter.
 type TurnRequest struct {
 	Model             string
-	Effort            string // low | medium | high (role-bound effort hint)
-	SystemPrompt      string // Optional override for CLI/Mouth harness guidance
-	CompiledPacket    string // Frozen compiled_contexts.packet_markdown
-	LocalSystemPrompt string // Optional ephemeral remote-vs-local boundary note when local bridge is active
+	Effort            string
+	SystemPrompt      string
+	CompiledPacket    string
+	LocalSystemPrompt string
 	History           []Message
 	UserPrompt        string
 	Images            []ImageAttachment
 	MaxSteps          int
 	ProjectID         string
 	RunID             string
-	MCPServerURL      string // Internal pantheon-codemode StreamableHTTP URL for acp/pi-rpc
-	MCPToken          string // Optional Bearer token for authenticating to pantheon-codemode MCP
+	MCPServerURL      string
+	MCPToken          string
 	WorkDir           string
 }
 
-// ToolTrace records one tool invocation performed during a turn.
 type ToolTrace struct {
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name"`
@@ -104,7 +107,6 @@ type ToolTrace struct {
 	IsError    bool            `json:"is_error,omitempty"`
 }
 
-// TurnResult holds the final output, token accounting, timing, routing badge, and tool traces of a turn.
 type TurnResult struct {
 	Engine         string      `json:"engine"`
 	Role           string      `json:"role,omitempty"`
@@ -116,17 +118,16 @@ type TurnResult struct {
 	Thinking       string      `json:"thinking,omitempty"`
 	RecalledClaims []string    `json:"recalled_claims,omitempty"`
 	ToolTraces     []ToolTrace `json:"tool_traces,omitempty"`
-	Steps        int         `json:"steps"`
-	InputTokens  int         `json:"input_tokens"`
-	CachedTokens int         `json:"cached_tokens"`
-	OutputTokens int         `json:"output_tokens"`
-	CostUSD      float64     `json:"cost_usd,omitempty"`
-	TTFTMs       int64       `json:"ttft_ms,omitempty"`
-	DurationMs   int64       `json:"duration_ms,omitempty"`
-	TokensPerSec float64     `json:"tokens_per_sec,omitempty"`
+	Steps          int         `json:"steps"`
+	InputTokens    int         `json:"input_tokens"`
+	CachedTokens   int         `json:"cached_tokens"`
+	OutputTokens   int         `json:"output_tokens"`
+	CostUSD        float64     `json:"cost_usd,omitempty"`
+	TTFTMs         int64       `json:"ttft_ms,omitempty"`
+	DurationMs     int64       `json:"duration_ms,omitempty"`
+	TokensPerSec   float64     `json:"tokens_per_sec,omitempty"`
 }
 
-// EngineAdapter unifies API, ACP, and pi-rpc model backends with identical pantheon-codemode access.
 type EngineAdapter interface {
 	Name() string
 	RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error)
@@ -136,32 +137,19 @@ const DefaultMouthCLIGuidance = `You are Pantheon's foreground conversational vo
 Answer conversational replies and follow-ups directly from <recent_conversation> and context without calling tools unless the user asks to inspect or modify cluster, project, web, or pinned local workspace state.
 Never inspect the runner container's own filesystem (/home/pantheon, /tmp, ~/.gemini, ~/.config, or container env/process state).`
 
-// BuildCLIPrompt assembles a continuity-preserving prompt for all subscription CLI adapters
-// (acp, pi-rpc, claude-cli, codex-cli), forwarding Mouth boundary guidance, CompiledPacket,
-// LocalSystemPrompt, bounded recent conversation history, and the current UserPrompt.
+// BuildCLIPrompt assembles a continuity-preserving prompt for all subscription CLI adapters.
 func BuildCLIPrompt(req TurnRequest) string {
-	var sections []string
-
-	sys := strings.TrimSpace(req.SystemPrompt)
-	if sys == "" {
-		sys = DefaultMouthCLIGuidance
-	}
-	sections = append(sections, sys)
-
+	sections := []string{firstNonEmpty(strings.TrimSpace(req.SystemPrompt), DefaultMouthCLIGuidance)}
 	if lp := strings.TrimSpace(req.LocalSystemPrompt); lp != "" {
 		sections = append(sections, lp)
 	}
 	if pkt := strings.TrimSpace(req.CompiledPacket); pkt != "" {
 		sections = append(sections, pkt)
 	}
-
 	if len(req.History) > 0 {
-		start := 0
-		if len(req.History) > 16 {
-			start = len(req.History) - 16
-		}
+		hist := req.History[max(len(req.History)-16, 0):]
 		var histLines []string
-		for _, m := range req.History[start:] {
+		for _, m := range hist {
 			txt := strings.TrimSpace(m.Content)
 			if txt == "" {
 				continue
@@ -169,60 +157,40 @@ func BuildCLIPrompt(req TurnRequest) string {
 			if r := []rune(txt); len(r) > 3000 {
 				txt = string(r[:3000])
 			}
-			roleLabel := "User"
+			label := "User"
 			switch strings.ToLower(strings.TrimSpace(m.Role)) {
 			case "assistant":
-				roleLabel = "Assistant"
+				label = "Assistant"
 			case "system":
-				roleLabel = "System"
+				label = "System"
 			case "tool":
-				roleLabel = "Tool"
+				label = "Tool"
 			}
-			histLines = append(histLines, roleLabel+": "+txt)
+			histLines = append(histLines, label+": "+txt)
 		}
 		if len(histLines) > 0 {
 			sections = append(sections, "<recent_conversation>\n"+strings.Join(histLines, "\n")+"\n</recent_conversation>")
 		}
 	}
-
-	sections = append(sections, strings.TrimSpace(req.UserPrompt))
-	return strings.Join(sections, "\n\n---\n\n")
+	return strings.Join(append(sections, strings.TrimSpace(req.UserPrompt)), "\n\n---\n\n")
 }
 
-// AssembleMessages builds the strict prompt-cache-stable message layout:
-// 1. Static Pantheon doctrine
-// 2. Frozen Compiled Context Packet
-// 3. Append-only history + user prompt
+// AssembleMessages builds the strict prompt-cache-stable message layout.
 func AssembleMessages(req TurnRequest) []Message {
-	msgs := make([]Message, 0, len(req.History)+3)
-	msgs = append(msgs, Message{
-		Role:    "system",
-		Content: StaticDoctrine,
-	})
-	if strings.TrimSpace(req.CompiledPacket) != "" {
-		msgs = append(msgs, Message{
-			Role:    "system",
-			Content: req.CompiledPacket,
-		})
-	}
-	if strings.TrimSpace(req.LocalSystemPrompt) != "" {
-		msgs = append(msgs, Message{
-			Role:    "system",
-			Content: req.LocalSystemPrompt,
-		})
+	msgs := make([]Message, 0, len(req.History)+4)
+	msgs = append(msgs, Message{Role: "system", Content: StaticDoctrine})
+	for _, sys := range []string{req.CompiledPacket, req.LocalSystemPrompt} {
+		if strings.TrimSpace(sys) != "" {
+			msgs = append(msgs, Message{Role: "system", Content: sys})
+		}
 	}
 	msgs = append(msgs, req.History...)
 	if strings.TrimSpace(req.UserPrompt) != "" || len(req.Images) > 0 {
-		msgs = append(msgs, Message{
-			Role:    "user",
-			Content: req.UserPrompt,
-			Images:  req.Images,
-		})
+		msgs = append(msgs, Message{Role: "user", Content: req.UserPrompt, Images: req.Images})
 	}
 	return msgs
 }
 
-// Registry maps engine adapter names ("api", "acp", "pi-rpc") to implementations.
 type Registry struct {
 	adapters map[string]EngineAdapter
 }
@@ -243,4 +211,107 @@ func (r *Registry) Get(name string) (EngineAdapter, error) {
 		return nil, fmt.Errorf("engine adapter %q not registered", name)
 	}
 	return a, nil
+}
+
+// --- Shared Adapter Helpers ---
+
+var scannerBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 64*1024)
+		return &b
+	},
+}
+
+func scanLines(r io.Reader, onLine func(string) error) error {
+	bp := scannerBufPool.Get().(*[]byte)
+	defer scannerBufPool.Put(bp)
+	sc := bufio.NewScanner(r)
+	sc.Buffer((*bp)[:0], 4*1024*1024)
+	for sc.Scan() {
+		if err := onLine(strings.TrimSpace(sc.Text())); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+func scanLinesWithIdleTimeout(rc io.ReadCloser, idleTimeout time.Duration, onLine func(string) error) (bool, error) {
+	var timedOut atomic.Bool
+	var timer *time.Timer
+	if idleTimeout > 0 {
+		timer = time.AfterFunc(idleTimeout, func() {
+			timedOut.Store(true)
+			_ = rc.Close()
+		})
+		defer timer.Stop()
+	}
+	err := scanLines(rc, func(line string) error {
+		if timer != nil {
+			timer.Reset(idleTimeout)
+		}
+		return onLine(line)
+	})
+	return timedOut.Load(), err
+}
+
+func newSubprocessCmd(ctx context.Context, bin string, args []string, workDir string, extraEnv ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	procgroup.Configure(cmd)
+	cmd.Cancel = func() error {
+		procgroup.Kill(cmd)
+		return nil
+	}
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	return cmd
+}
+
+func writeMCPJSON(dir string, serverCfg map[string]any, token string) (string, error) {
+	if token != "" {
+		serverCfg["headers"] = map[string]string{"Authorization": "Bearer " + token}
+	}
+	b, err := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{"pantheon-codemode": serverCfg}}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, "mcp.json")
+	return p, os.WriteFile(p, b, 0o600)
+}
+
+func normalizeEffort(effort string) string {
+	switch eff := strings.ToLower(strings.TrimSpace(effort)); eff {
+	case "low", "medium", "high", "max":
+		return eff
+	default:
+		return ""
+	}
+}
+
+func validImages(images []ImageAttachment) []ImageAttachment {
+	out := make([]ImageAttachment, 0, len(images))
+	for _, img := range images {
+		if strings.TrimSpace(img.DataBase64) != "" && strings.TrimSpace(img.MimeType) != "" {
+			out = append(out, img)
+		}
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func emitEvent(onEvent func(StreamEvent), ev StreamEvent) {
+	if onEvent != nil {
+		onEvent(ev)
+	}
 }

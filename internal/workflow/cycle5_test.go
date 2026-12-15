@@ -50,9 +50,9 @@ func TestCycle5RunBestOf2RaceValidationFailureAndEngines(t *testing.T) {
 		"openai/gpt-6.2-sol":               "api",
 	}
 	for model, want := range engineCases {
-		got, _ := mgr.resolveRaceArmEngine(ctx, "p1", model)
+		got, _ := mgr.resolveEngineForModel(ctx, router.RoleCode, "p1", model)
 		if got != want {
-			t.Fatalf("resolveRaceArmEngine(%q) = %q, want %q", model, got, want)
+			t.Fatalf("resolveEngineForModel(%q) = %q, want %q", model, got, want)
 		}
 	}
 

@@ -112,9 +112,9 @@ func TestCleanRawSuggestSuffix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := cleanRawSuggestSuffix(tc.text, tc.finishReason, tc.hadTrailingSpace)
+			got := cleanRawSuggestSuffixForMode(tc.text, tc.finishReason, "normal", tc.hadTrailingSpace)
 			if got != tc.want {
-				t.Fatalf("cleanRawSuggestSuffix(%q, %q, %v) = %q, want %q", tc.text, tc.finishReason, tc.hadTrailingSpace, got, tc.want)
+				t.Fatalf("cleanRawSuggestSuffixForMode(%q, %q, normal, %v) = %q, want %q", tc.text, tc.finishReason, tc.hadTrailingSpace, got, tc.want)
 			}
 		})
 	}

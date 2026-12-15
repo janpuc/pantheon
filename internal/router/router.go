@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -39,15 +40,10 @@ type Router struct {
 
 // New creates a Tank Router backed by the Pantheon store.
 func New(store *brain.Store, defaultForeground string) *Router {
-	return &Router{
-		store:           store,
-		foregroundModel: strings.TrimSpace(defaultForeground),
-		trials:          make(map[string]TrialWindow),
-	}
+	return &Router{store: store, foregroundModel: strings.TrimSpace(defaultForeground), trials: make(map[string]TrialWindow)}
 }
 
 // SetRolesConfig applies declarative role defaults (loaded from /etc/pantheon/config.yaml or PANTHEON_ROLES_JSON).
-// Precedence: runtime DB override > config.yaml > dynamic default derived from configured models.
 func (r *Router) SetRolesConfig(cfg RolesConfig) {
 	cfg = sanitizeRolesConfig(cfg)
 	r.mu.Lock()
@@ -65,8 +61,20 @@ func (r *Router) RolesConfig() RolesConfig {
 	return r.rolesConfig
 }
 
+func (r *Router) seedTanks(ctx context.Context, models []string, build func(i int, m string) brain.Tank) error {
+	for i, raw := range models {
+		if m := strings.TrimSpace(raw); m != "" {
+			t := build(i, m)
+			t.LogicalModel, t.RemainingPct, t.Enabled = m, 100.0, true
+			if err := r.store.UpsertTank(ctx, &t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // SeedDefaultTanks upserts API tanks for all user-configured models.
-// When models is empty, only the configured foreground model (if any) is seeded (zero hardcoded vendor models).
 func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, models []string) error {
 	if len(models) == 0 {
 		if fg := r.ForegroundModel(); fg != "" && !strings.HasPrefix(fg, "sub/") {
@@ -75,51 +83,25 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 			return nil
 		}
 	}
-	for i, m := range models {
-		m = strings.TrimSpace(m)
-		if m == "" {
-			continue
-		}
+	return r.seedTanks(ctx, models, func(i int, m string) brain.Tank {
 		if r.ForegroundModel() == "" {
 			r.SetForegroundModel(m)
 		}
-		tier := "metered"
-		window := "unlimited"
-		lowerM := strings.ToLower(m)
+		tier, window, lowerM := "metered", "unlimited", strings.ToLower(m)
 		switch {
-		case strings.HasPrefix(lowerM, "local/"), strings.HasPrefix(lowerM, "ollama/"):
+		case hasAnyPrefix(lowerM, "local/", "ollama/"):
 			tier = "local"
-		case strings.HasPrefix(lowerM, "alibaba/"), strings.HasPrefix(lowerM, "minimax/"), strings.HasPrefix(lowerM, "opencode-go/"):
-			tier = "flat"
-			window = "monthly"
+		case hasAnyPrefix(lowerM, "alibaba/", "minimax/", "opencode-go/"):
+			tier, window = "flat", "monthly"
 		}
-		t := &brain.Tank{
-			ID:            "api-" + sanitizeID(m),
-			LogicalModel:  m,
-			EngineAdapter: "api",
-			Endpoint:      llmEndpoint,
-			CostTier:      tier,
-			WindowType:    window,
-			RemainingPct:  100.0,
-			Priority:      10 + i,
-			Enabled:       true,
-		}
-		if err := r.store.UpsertTank(ctx, t); err != nil {
-			return err
-		}
-	}
-	return nil
+		return brain.Tank{ID: "api-" + sanitizeID(m), EngineAdapter: "api", Endpoint: llmEndpoint, CostTier: tier, WindowType: window, Priority: 10 + i}
+	})
 }
 
 // SeedSubscriptionTanks upserts included-tier tanks for configured sub/* models.
 func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
-	for i, raw := range models {
-		m := strings.TrimSpace(raw)
-		if m == "" {
-			continue
-		}
-		adapter := "pi-rpc"
-		lower := strings.ToLower(m)
+	return r.seedTanks(ctx, models, func(i int, m string) brain.Tank {
+		adapter, lower := "pi-rpc", strings.ToLower(m)
 		switch {
 		case strings.HasPrefix(lower, "sub/claude/"):
 			adapter = "claude-cli"
@@ -128,28 +110,13 @@ func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, 
 		case strings.HasPrefix(lower, "sub/agy/"):
 			adapter = "acp"
 		}
-		t := &brain.Tank{
-			ID:            "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")),
-			LogicalModel:  m,
-			EngineAdapter: adapter,
-			Endpoint:      subEndpoint,
-			CostTier:      "included",
-			WindowType:    "subscription",
-			RemainingPct:  100.0,
-			Priority:      1 + i,
-			Enabled:       true,
-		}
-		if err := r.store.UpsertTank(ctx, t); err != nil {
-			return err
-		}
-	}
-	return nil
+		return brain.Tank{ID: "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")), EngineAdapter: adapter, Endpoint: subEndpoint, CostTier: "included", WindowType: "subscription", Priority: 1 + i}
+	})
 }
 
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
 func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
-	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "ollama/") || strings.HasPrefix(m, "sub/") || strings.HasPrefix(m, "alibaba/") || strings.HasPrefix(m, "minimax/") || strings.HasPrefix(m, "opencode-go/") {
+	if hasAnyPrefix(strings.ToLower(model), "local/", "ollama/", "sub/", "alibaba/", "minimax/", "opencode-go/") {
 		return 0
 	}
 	return EstimateListCostUSD(model, inputTok, cachedTok, outputTok)
@@ -158,25 +125,21 @@ func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 // EstimateListCostUSD estimates equivalent public API list-price USD value regardless of subscription or flat tier.
 func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 	m := strings.ToLower(model)
-	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "ollama/") {
+	if hasAnyPrefix(m, "local/", "ollama/") {
 		return 0
 	}
-	inRate, outRate := 2.0, 8.0 // USD per 1M tokens default
+	inRate, outRate := 2.0, 8.0
 	switch {
 	case strings.Contains(m, "opus"):
 		inRate, outRate = 15.0, 75.0
-	case strings.Contains(m, "flash-lite"), strings.Contains(m, "haiku"), strings.Contains(m, "minimax"), strings.Contains(m, "deepseek"):
+	case containsAny(m, "flash-lite", "haiku", "minimax", "deepseek"):
 		inRate, outRate = 0.25, 1.25
-	case strings.Contains(m, "hydrogen"), strings.Contains(m, "carbon"), strings.Contains(m, "qwen3.8-flash"):
+	case containsAny(m, "hydrogen", "carbon", "qwen3.8-flash"):
 		inRate, outRate = 0.50, 2.50
-	case strings.Contains(m, "sonnet"), strings.Contains(m, "neon"), strings.Contains(m, "sol"), strings.Contains(m, "astra"), strings.Contains(m, "qwen3.8-max"):
+	case containsAny(m, "sonnet", "neon", "sol", "astra", "qwen3.8-max"):
 		inRate, outRate = 3.0, 15.0
 	}
-	billableIn := inputTok - cachedTok
-	if billableIn < 0 {
-		billableIn = 0
-	}
-	return (float64(billableIn)*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
+	return (float64(max(inputTok-cachedTok, 0))*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.
@@ -189,8 +152,8 @@ func (r *Router) ForegroundModel() string {
 // SetForegroundModel switches the explicit foreground voice (never done silently).
 func (r *Router) SetForegroundModel(model string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.foregroundModel = strings.TrimSpace(model)
+	r.mu.Unlock()
 }
 
 // StartTrial registers a timed model evaluation trial on a scope.
@@ -198,11 +161,7 @@ func (r *Router) StartTrial(scope, model string, days int) TrialWindow {
 	if days <= 0 {
 		days = 3
 	}
-	tw := TrialWindow{
-		Scope:     scope,
-		Model:     model,
-		ExpiresAt: time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour),
-	}
+	tw := TrialWindow{Scope: scope, Model: model, ExpiresAt: time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour)}
 	r.mu.Lock()
 	r.trials[scope] = tw
 	r.mu.Unlock()
@@ -217,10 +176,7 @@ func (r *Router) SelectTank(ctx context.Context, logicalModel string) (*brain.Ta
 	}
 	var matching []brain.Tank
 	for _, t := range tanks {
-		if !t.Enabled || t.RemainingPct <= 0 {
-			continue
-		}
-		if t.LogicalModel == logicalModel {
+		if t.Enabled && t.RemainingPct > 0 && t.LogicalModel == logicalModel {
 			matching = append(matching, t)
 		}
 	}
@@ -228,11 +184,9 @@ func (r *Router) SelectTank(ctx context.Context, logicalModel string) (*brain.Ta
 		return nil, fmt.Errorf("no tank with remaining headroom for model %q", logicalModel)
 	}
 	sort.Slice(matching, func(i, j int) bool {
-		ri, rj := tierRank(matching[i].CostTier), tierRank(matching[j].CostTier)
-		if ri != rj {
+		if ri, rj := tierRank(matching[i].CostTier), tierRank(matching[j].CostTier); ri != rj {
 			return ri < rj
 		}
-		// Prefer expiring windows sooner.
 		if matching[i].ResetAt != nil && matching[j].ResetAt != nil && !matching[i].ResetAt.Equal(*matching[j].ResetAt) {
 			return matching[i].ResetAt.Before(*matching[j].ResetAt)
 		}
@@ -245,9 +199,8 @@ func (r *Router) SelectTank(ctx context.Context, logicalModel string) (*brain.Ta
 	return &chosen, nil
 }
 
-// SelectForRole selects the best tank for a background capability role, respecting cross-family review when avoidFamily is set.
-func (r *Router) SelectForRole(ctx context.Context, role Role, scope string, avoidModel string) (*brain.Tank, error) {
-	// Check active trial override for builder role.
+// SelectForRole selects the best tank for a background capability role, respecting cross-family review when avoidModel is set.
+func (r *Router) SelectForRole(ctx context.Context, role Role, scope, avoidModel string) (*brain.Tank, error) {
 	if role == RoleBuilder && scope != "" {
 		r.mu.RLock()
 		tw, ok := r.trials[scope]
@@ -258,33 +211,33 @@ func (r *Router) SelectForRole(ctx context.Context, role Role, scope string, avo
 			}
 		}
 	}
-
 	if dec := r.ResolveRole(ctx, role, strings.TrimPrefix(scope, "project:"), "", avoidModel); dec.Tank != nil {
 		return dec.Tank, nil
 	}
-	// Fallback to any enabled tank with headroom.
 	tanks, err := r.store.ListTanks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	avoidFam := modelFamily(avoidModel)
-	for _, t := range tanks {
-		if t.Enabled && t.RemainingPct > 0 && (avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam) {
-			cp := t
+	var fallback *brain.Tank
+	for i := range tanks {
+		t := &tanks[i]
+		if !t.Enabled || t.RemainingPct <= 0 {
+			continue
+		}
+		if avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam {
+			cp := *t
 			return &cp, nil
+		}
+		if fallback == nil {
+			cp := *t
+			fallback = &cp
 		}
 	}
-	for _, t := range tanks {
-		if t.Enabled && t.RemainingPct > 0 {
-			cp := t
-			return &cp, nil
-		}
+	if fallback != nil {
+		return fallback, nil
 	}
 	return nil, fmt.Errorf("no enabled tanks available for role %q", role)
-}
-
-func nowUTC() time.Time {
-	return time.Now().UTC()
 }
 
 // StatusLine builds a compact human-readable model and tank headroom summary.
@@ -311,18 +264,17 @@ func (r *Router) StatusLine(ctx context.Context) string {
 		if !ok {
 			return
 		}
-		var sub []string
-		for _, t := range list {
-			sub = append(sub, fmt.Sprintf("%s %.0f%%", t.CostTier, t.RemainingPct))
+		sub := make([]string, len(list))
+		for i, t := range list {
+			sub[i] = fmt.Sprintf("%s %.0f%%", t.CostTier, t.RemainingPct)
 		}
 		parts = append(parts, fmt.Sprintf("%s [%s]", shortModelName(m), strings.Join(sub, " + ")))
 	}
 	addModel(fg)
 	for _, m := range order {
-		if m == fg || len(parts) >= 4 {
-			continue
+		if m != fg && len(parts) < 4 {
+			addModel(m)
 		}
-		addModel(m)
 	}
 	return strings.Join(parts, " | ")
 }
@@ -342,22 +294,15 @@ func tierRank(tier string) int {
 
 func modelFamily(m string) string {
 	m = strings.ToLower(m)
-	switch {
-	case strings.Contains(m, "gemini"):
-		return "gemini"
-	case strings.Contains(m, "claude"), strings.Contains(m, "anthropic"):
-		return "anthropic"
-	case strings.Contains(m, "gpt"), strings.Contains(m, "openai"):
-		return "openai"
-	case strings.Contains(m, "deepseek"):
-		return "deepseek"
-	case strings.Contains(m, "qwen"):
-		return "qwen"
-	case strings.Contains(m, "minimax"):
-		return "minimax"
-	default:
-		return ""
+	for _, e := range [][2]string{
+		{"gemini", "gemini"}, {"claude", "anthropic"}, {"anthropic", "anthropic"},
+		{"gpt", "openai"}, {"openai", "openai"}, {"deepseek", "deepseek"}, {"qwen", "qwen"}, {"minimax", "minimax"},
+	} {
+		if strings.Contains(m, e[0]) {
+			return e[1]
+		}
 	}
+	return ""
 }
 
 func shortModelName(m string) string {
@@ -367,7 +312,14 @@ func shortModelName(m string) string {
 	return m
 }
 
-func sanitizeID(s string) string {
-	r := strings.NewReplacer("/", "-", ".", "-", ":", "-", " ", "-")
-	return strings.ToLower(r.Replace(s))
+var idReplacer = strings.NewReplacer("/", "-", ".", "-", ":", "-", " ", "-")
+
+func sanitizeID(s string) string { return strings.ToLower(idReplacer.Replace(s)) }
+
+func hasAnyPrefix(s string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
+}
+
+func containsAny(s string, subs ...string) bool {
+	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
 }

@@ -359,7 +359,7 @@ func TestCompositeOverlayQuarterScreenAndScrollableModals(t *testing.T) {
 
 	// 3. Picker overlay at 60x18 fits strictly inside 60x18 with clean copy.
 	m.palette.Open = true
-	m.palette.Items = BuildPaletteItems(m.status, m.keys)
+	m.palette.Items = BuildPaletteItemsWithContext(m.status, true, "", nil, m.keys)
 	pv := ansi.Strip(m.View())
 	if strings.Contains(pv, "POST /api/v1/tanks/refresh") || strings.Contains(pv, "Side-Fork") {
 		t.Fatalf("picker leaked internal endpoint or legacy Side-Fork copy:\n%s", pv)

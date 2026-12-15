@@ -5,11 +5,22 @@ import (
 	"strings"
 )
 
+type regexRule struct {
+	re   *regexp.Regexp
+	desc string
+}
+
+func matchRegexRule(rules []regexRule, s string) (string, bool) {
+	for _, r := range rules {
+		if r.re.MatchString(s) {
+			return r.desc, true
+		}
+	}
+	return "", false
+}
+
 var (
-	hardDenyPatterns = []struct {
-		re     *regexp.Regexp
-		reason string
-	}{
+	hardDenyPatterns = []regexRule{
 		{regexp.MustCompile(`(?i)\brm\s+-[a-z]*[rf][a-z]*[rf]?\s+(/(\*|\s|$)|~(/|\s|$)|\$home(/|\s|$)|\$\{home\}(/|\s|$))`), "catastrophic root or home deletion"},
 		{regexp.MustCompile(`(?i)\brm\s+--no-preserve-root\b`), "catastrophic root deletion"},
 		{regexp.MustCompile(`(?i)\b(mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted)\b`), "formats or wipes disk"},
@@ -20,10 +31,7 @@ var (
 		{regexp.MustCompile(`(?i)(~/\.ssh|\$home/\.ssh|/\.ssh/|~/\.aws|\$home/\.aws|/\.aws/|~/\.gnupg|\$home/\.gnupg|/\.gnupg/|/etc/shadow|/etc/gshadow)`), "accesses sensitive credential store"},
 	}
 
-	destructivePatterns = []struct {
-		re    *regexp.Regexp
-		gloss string
-	}{
+	destructivePatterns = []regexRule{
 		{regexp.MustCompile(`(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brm\s+--recursive\b`), "recursively force deletes files"},
 		{regexp.MustCompile(`(?i)\bgit\s+reset\s+--hard\b`), "discards uncommitted git changes"},
 		{regexp.MustCompile(`(?i)\bgit\s+push\b.*(\s--force\b|\s-f\b|\s--force-with-lease\b)`), "force pushes git history"},
@@ -33,17 +41,12 @@ var (
 		{regexp.MustCompile(`(?i)\bflux\s+delete\b`), "deletes Flux resources"},
 		{regexp.MustCompile(`(?i)\bhelm\s+(uninstall|delete)\b`), "uninstalls Helm release"},
 		{regexp.MustCompile(`(?i)\b(drop\s+table|drop\s+database|truncate\s+table)\b`), "drops database objects"},
-		{regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`), "writes raw bytes to disk"},
-		{regexp.MustCompile(`(?i)\b(mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted)\b`), "formats or wipes disk"},
 		{regexp.MustCompile(`(?i)\b(shutdown|reboot|poweroff|halt)\b`), "reboots or powers off host"},
 		{regexp.MustCompile(`(?i)\bchmod\s+-R\s+777\s+/`), "opens recursive root permissions"},
 		{regexp.MustCompile(`(?i)\bfind\b.*\s-delete\b`), "deletes matching files"},
 	}
 
-	mutatingPatterns = []struct {
-		re    *regexp.Regexp
-		gloss string
-	}{
+	mutatingPatterns = []regexRule{
 		{regexp.MustCompile(`(?i)\bgit\s+commit\b`), "commits staged git changes"},
 		{regexp.MustCompile(`(?i)\bgit\s+push\b`), "pushes commits to remote"},
 		{regexp.MustCompile(`(?i)\bgit\s+(checkout|switch|merge|rebase|cherry-pick|stash|pull|apply|add)\b`), "updates git working tree"},
@@ -129,18 +132,12 @@ func CheckHardDeny(command string, extraDeny []string) (bool, string) {
 	if trimmed == "" {
 		return false, ""
 	}
-	for _, pat := range hardDenyPatterns {
-		if pat.re.MatchString(trimmed) {
-			return true, pat.reason
-		}
+	if reason, ok := matchRegexRule(hardDenyPatterns, trimmed); ok {
+		return true, reason
 	}
 	lower := strings.ToLower(trimmed)
 	for _, raw := range extraDeny {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
-		}
-		if strings.Contains(lower, strings.ToLower(p)) {
+		if p := strings.TrimSpace(raw); p != "" && strings.Contains(lower, strings.ToLower(p)) {
 			return true, "matches configured hard_deny rule " + p
 		}
 	}
@@ -175,32 +172,25 @@ func ClassifyCommandFast(command string) (CommandRisk, bool) {
 	if blocked, reason := CheckHardDeny(trimmed, nil); blocked {
 		return CommandRisk{Risk: RiskDestructive, Gloss: reason, Authoritative: true}, true
 	}
-	for _, pat := range destructivePatterns {
-		if pat.re.MatchString(trimmed) {
-			return CommandRisk{Risk: RiskDestructive, Gloss: pat.gloss, Authoritative: true}, true
-		}
+	if gloss, ok := matchRegexRule(destructivePatterns, trimmed); ok {
+		return CommandRisk{Risk: RiskDestructive, Gloss: gloss, Authoritative: true}, true
 	}
 
 	hasCompound := strings.ContainsAny(trimmed, "|;&`") || strings.Contains(trimmed, "$(")
 	hasRedirect := strings.Contains(trimmed, ">")
 
 	// 2. Check mutating patterns.
-	for _, pat := range mutatingPatterns {
-		if pat.re.MatchString(trimmed) {
-			auth := !hasCompound
-			return CommandRisk{Risk: RiskMutating, Gloss: pat.gloss, Authoritative: auth}, auth
-		}
+	if gloss, ok := matchRegexRule(mutatingPatterns, trimmed); ok {
+		return CommandRisk{Risk: RiskMutating, Gloss: gloss, Authoritative: !hasCompound}, !hasCompound
 	}
 	if hasRedirect {
 		return CommandRisk{Risk: RiskMutating, Gloss: "writes output to file", Authoritative: !hasCompound}, !hasCompound
 	}
 
 	// 3. Check safe read-only commands (including pure read-only chains like "which eza; eza -la" or pipes).
-	if hasCompound {
-		if !strings.ContainsAny(trimmed, "`") && !strings.Contains(trimmed, "$(") {
-			if gloss, ok := classifyPureReadOnlyCompound(trimmed); ok {
-				return CommandRisk{Risk: RiskReadOnly, Gloss: gloss, Authoritative: true}, true
-			}
+	if hasCompound && !strings.ContainsAny(trimmed, "`") && !strings.Contains(trimmed, "$(") {
+		if gloss, ok := classifyPureReadOnlyCompound(trimmed); ok {
+			return CommandRisk{Risk: RiskReadOnly, Gloss: gloss, Authoritative: true}, true
 		}
 	}
 	if gloss, ok := matchReadOnlySegment(trimmed); ok {
@@ -214,18 +204,22 @@ func ClassifyCommandFast(command string) (CommandRisk, bool) {
 	return CommandRisk{Risk: RiskMutating, Gloss: "runs local shell command", Authoritative: false}, false
 }
 
+func hasCmdPrefix(lower, prefix string) bool {
+	return lower == prefix || strings.HasPrefix(lower, prefix+" ") || strings.HasPrefix(lower, prefix+"\t")
+}
+
 func matchReadOnlySegment(seg string) (string, bool) {
 	lower := strings.ToLower(strings.TrimSpace(seg))
 	if lower == "" {
 		return "", false
 	}
 	for _, rp := range readOnlyPrefixes {
-		if lower == rp.prefix || strings.HasPrefix(lower, rp.prefix+" ") || strings.HasPrefix(lower, rp.prefix+"\t") {
+		if hasCmdPrefix(lower, rp.prefix) {
 			return rp.gloss, true
 		}
 	}
 	for _, safeFilter := range []string{"sort", "uniq", "cut", "awk", "tr", "less"} {
-		if lower == safeFilter || strings.HasPrefix(lower, safeFilter+" ") || strings.HasPrefix(lower, safeFilter+"\t") {
+		if hasCmdPrefix(lower, safeFilter) {
 			return "filters command output", true
 		}
 	}

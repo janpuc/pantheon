@@ -32,7 +32,7 @@ func TestScanFilesDetectsSecrets(t *testing.T) {
 	}
 }
 
-func TestParseGitHubRepo(t *testing.T) {
+func TestParseRepoURLGitHub(t *testing.T) {
 	cases := []struct {
 		in    string
 		owner string
@@ -44,12 +44,12 @@ func TestParseGitHubRepo(t *testing.T) {
 		{"octocat/hello-world", "octocat", "hello-world"},
 	}
 	for _, tc := range cases {
-		owner, repo, err := ParseGitHubRepo(tc.in)
+		owner, repo, _, err := ParseRepoURL(tc.in, "github.com")
 		if err != nil {
-			t.Fatalf("ParseGitHubRepo(%q) error: %v", tc.in, err)
+			t.Fatalf("ParseRepoURL(%q) error: %v", tc.in, err)
 		}
 		if owner != tc.owner || repo != tc.repo {
-			t.Fatalf("ParseGitHubRepo(%q) = %s/%s, want %s/%s", tc.in, owner, repo, tc.owner, tc.repo)
+			t.Fatalf("ParseRepoURL(%q) = %s/%s, want %s/%s", tc.in, owner, repo, tc.owner, tc.repo)
 		}
 	}
 }

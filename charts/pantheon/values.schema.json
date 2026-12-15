@@ -115,21 +115,12 @@
       "properties": {
         "driver": {
           "type": "string",
-          "enum": ["k8s-job", "openshell", "local"]
+          "enum": ["k8s-job", "local"]
         },
         "image": { "type": "string" },
         "toolCachePvc": { "type": "string" },
         "toolCache": { "$ref": "#/definitions/pvcSpec" },
-        "maxConcurrentRuns": { "type": "integer", "minimum": 1 },
-        "openshell": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "address": { "type": "string" },
-            "tlsSecretName": { "type": "string" },
-            "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" }
-          }
-        }
+        "maxConcurrentRuns": { "type": "integer", "minimum": 1 }
       }
     },
     "subscriptionRunner": {

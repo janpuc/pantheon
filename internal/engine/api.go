@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,9 +14,11 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/codemode"
+	"github.com/janpuc/pantheon/internal/httpclient"
 )
 
-// ProviderEndpoint configures one direct upstream OpenAI-compatible provider (for example openai, openrouter, anthropic, ollama).
+const defaultAPIStreamIdleTimeout = 180 * time.Second
+
 type ProviderEndpoint struct {
 	BaseURL     string
 	APIKey      string
@@ -25,15 +26,43 @@ type ProviderEndpoint struct {
 	StripPrefix *bool
 }
 
-// APIAdapter speaks OpenAI-compatible HTTP (via gateway.llmUrl and/or direct providers:) with native 2-tool Code Mode loop.
+// APIAdapter speaks OpenAI-compatible HTTP (gateway.llmUrl and/or direct providers) with native 2-tool Code Mode loop.
 type APIAdapter struct {
-	BaseURL       string
-	APIKey        string
-	Providers     map[string]ProviderEndpoint
-	CodeMode      *codemode.Engine
-	HTTPClient    *http.Client
-	RetryBackoffs []time.Duration // optional override for tests (defaults to 1s, 2.5s -> 3 total attempts)
+	BaseURL         string
+	APIKey          string
+	Providers       map[string]ProviderEndpoint
+	CodeMode        *codemode.Engine
+	HTTPClient      *http.Client
+	IdleReadTimeout time.Duration
+	RetryBackoffs   []time.Duration
 }
+
+type CompletionUsage struct {
+	InputTokens  int `json:"input_tokens"`
+	CachedTokens int `json:"cached_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
+var ErrCompletionsUnsupported = errors.New("completions endpoint unsupported")
+
+type RawCompletionResult struct {
+	Text         string
+	FinishReason string
+}
+
+// NewAPIAdapter creates an OpenAI-compatible engine adapter with Timeout: 0 + tuned dial/header timeouts
+// and an idle stream read deadline so long direct-API turns are never guillotined at a fixed cap.
+func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
+	return &APIAdapter{
+		BaseURL:         strings.TrimRight(baseURL, "/"),
+		APIKey:          apiKey,
+		CodeMode:        cm,
+		HTTPClient:      httpclient.Stream(45 * time.Second),
+		IdleReadTimeout: defaultAPIStreamIdleTimeout,
+	}
+}
+
+func (a *APIAdapter) Name() string { return "api" }
 
 func (a *APIAdapter) retryBackoffs() []time.Duration {
 	if a.RetryBackoffs != nil {
@@ -42,14 +71,11 @@ func (a *APIAdapter) retryBackoffs() []time.Duration {
 	return defaultAPIBackoffs
 }
 
-// NewAPIAdapter creates an OpenAI-compatible engine adapter.
-func NewAPIAdapter(baseURL, apiKey string, cm *codemode.Engine) *APIAdapter {
-	return &APIAdapter{
-		BaseURL:    strings.TrimRight(baseURL, "/"),
-		APIKey:     apiKey,
-		CodeMode:   cm,
-		HTTPClient: &http.Client{Timeout: 240 * time.Second},
+func (a *APIAdapter) client() *http.Client {
+	if a.HTTPClient != nil {
+		return a.HTTPClient
 	}
+	return httpclient.Stream(45 * time.Second)
 }
 
 func defaultStripProviderPrefix(provider string) bool {
@@ -61,15 +87,12 @@ func defaultStripProviderPrefix(provider string) bool {
 	}
 }
 
-// ResolveEndpoint returns the target base URL, bearer key, and wire model ID for model.
-// Direct providers matching "<provider>/<model>" take precedence over gateway.llmUrl.
 func (a *APIAdapter) ResolveEndpoint(model string) (baseURL, apiKey, wireModel string) {
 	m := strings.TrimSpace(model)
 	if len(a.Providers) > 0 {
 		if prefix, rest, ok := strings.Cut(m, "/"); ok {
 			key := strings.ToLower(strings.TrimSpace(prefix))
 			if prov, found := a.Providers[key]; found && strings.TrimSpace(prov.BaseURL) != "" {
-				base := strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/")
 				tok := strings.TrimSpace(prov.APIKey)
 				if tok == "" && strings.TrimSpace(prov.APIKeyEnv) != "" {
 					tok = strings.TrimSpace(os.Getenv(strings.TrimSpace(prov.APIKeyEnv)))
@@ -82,14 +105,13 @@ func (a *APIAdapter) ResolveEndpoint(model string) (baseURL, apiKey, wireModel s
 				if strip && strings.TrimSpace(rest) != "" {
 					outModel = strings.TrimSpace(rest)
 				}
-				return base, tok, outModel
+				return strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/"), tok, outModel
 			}
 		}
 	}
 	return strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), strings.TrimSpace(a.APIKey), m
 }
 
-// CanRoute reports whether model can be routed to either a direct provider or gateway.llmUrl.
 func (a *APIAdapter) CanRoute(model string) bool {
 	if a == nil {
 		return false
@@ -98,14 +120,14 @@ func (a *APIAdapter) CanRoute(model string) bool {
 	return base != ""
 }
 
-func (a *APIAdapter) Name() string { return "api" }
+func IsAnthropicModel(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lm, "anthropic/") || strings.Contains(lm, "claude")
+}
 
-// Complete performs a single non-tool chat completion call (used by RLM llm.query / llm.map).
-// CompletionUsage holds token counts returned by a single gateway completion call.
-type CompletionUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	CachedTokens int `json:"cached_tokens"`
-	OutputTokens int `json:"output_tokens"`
+func modelOmitsTemperature(model string) bool {
+	lm := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5"))
 }
 
 func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userPrompt string) (string, error) {
@@ -113,12 +135,11 @@ func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userProm
 	return text, err
 }
 
-// CompleteWithUsage performs a single chat completion and returns both text and token usage.
 func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt, userPrompt string) (string, CompletionUsage, error) {
 	if !a.CanRoute(model) {
 		return "", CompletionUsage{}, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
 	}
-	msgs := []Message{}
+	var msgs []Message
 	if strings.TrimSpace(systemPrompt) != "" {
 		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
 	}
@@ -130,38 +151,33 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 	if len(resp.Choices) == 0 {
 		return "", CompletionUsage{}, fmt.Errorf("empty completion choices from model %s", model)
 	}
-	usage := CompletionUsage{
-		InputTokens:  resp.Usage.PromptTokens,
-		CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens,
-		OutputTokens: resp.Usage.CompletionTokens,
+	return resp.Choices[0].Message.Content, CompletionUsage{
+		InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
+	}, nil
+}
+
+func (a *APIAdapter) postOnce(ctx context.Context, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return 0, nil, err
 	}
-	return resp.Choices[0].Message.Content, usage, nil
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := a.client().Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	return resp.StatusCode, raw, err
 }
 
-// ErrCompletionsUnsupported indicates the upstream gateway does not expose /v1/completions (404/405/501).
-var ErrCompletionsUnsupported = errors.New("completions endpoint unsupported")
-
-// RawCompletionResult holds the text and finish reason from POST /v1/completions.
-type RawCompletionResult struct {
-	Text         string
-	FinishReason string
-}
-
-// IsAnthropicModel reports whether model targets Anthropic Claude.
-func IsAnthropicModel(model string) bool {
-	lm := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(lm, "anthropic/") || strings.Contains(lm, "claude")
-}
-
-// modelOmitsTemperature reports whether the upstream provider deprecates/rejects temperature
-// (Anthropic Claude 5.5 family models reject the legacy temperature field).
-func modelOmitsTemperature(model string) bool {
-	lm := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5"))
-}
-
-// CompleteRaw calls POST <BaseURL>/completions for token-continuous inline prompt completion.
-// Returns ErrCompletionsUnsupported on HTTP 404, 405, or 501 so callers can fall back cleanly.
 func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxTokens int, temperature float64, stop []string) (RawCompletionResult, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
@@ -170,45 +186,22 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 	if maxTokens <= 0 {
 		maxTokens = 24
 	}
-	payload := map[string]any{
-		"model":      wireModel,
-		"prompt":     prompt,
-		"max_tokens": maxTokens,
-	}
+	payload := map[string]any{"model": wireModel, "prompt": prompt, "max_tokens": maxTokens}
 	if !modelOmitsTemperature(model) {
 		payload["temperature"] = temperature
 	}
 	if len(stop) > 0 {
 		payload["stop"] = stop
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return RawCompletionResult{}, err
-	}
-	endpoint := baseURL + "/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return RawCompletionResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := a.HTTPClient.Do(req)
+	status, raw, err := a.postOnce(ctx, baseURL+"/completions", apiKey, payload, 256<<10)
 	if err != nil {
 		return RawCompletionResult{}, fmt.Errorf("raw completion request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented {
 		return RawCompletionResult{}, ErrCompletionsUnsupported
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil {
-		return RawCompletionResult{}, err
-	}
-	if resp.StatusCode >= 300 {
-		return RawCompletionResult{}, fmt.Errorf("completions gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if status >= 300 {
+		return RawCompletionResult{}, fmt.Errorf("completions gateway status %d: %s", status, strings.TrimSpace(string(raw)))
 	}
 	var out struct {
 		Choices []struct {
@@ -222,13 +215,9 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 	if len(out.Choices) == 0 {
 		return RawCompletionResult{}, nil
 	}
-	return RawCompletionResult{
-		Text:         out.Choices[0].Text,
-		FinishReason: out.Choices[0].FinishReason,
-	}, nil
+	return RawCompletionResult{Text: out.Choices[0].Text, FinishReason: out.Choices[0].FinishReason}, nil
 }
 
-// CompleteSuggest performs a low-latency, non-thinking completion call for inline ghost-text autocomplete.
 func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, userPrompt string, maxTokens int, temperature float64) (string, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
@@ -237,50 +226,24 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	if maxTokens <= 0 {
 		maxTokens = 20
 	}
-	msgs := []Message{}
+	var msgs []Message
 	if strings.TrimSpace(systemPrompt) != "" {
 		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
 	}
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
-
-	payload := map[string]any{
-		"model":      wireModel,
-		"messages":   msgs,
-		"max_tokens": maxTokens,
-	}
+	payload := map[string]any{"model": wireModel, "messages": msgs, "max_tokens": maxTokens}
 	if !modelOmitsTemperature(model) {
 		payload["temperature"] = temperature
 	}
 	if !IsAnthropicModel(model) {
-		payload["chat_template_kwargs"] = map[string]any{
-			"enable_thinking": false,
-		}
+		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	endpoint := baseURL + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	resp, err := a.HTTPClient.Do(req)
+	status, raw, err := a.postOnce(ctx, baseURL+"/chat/completions", apiKey, payload, 256<<10)
 	if err != nil {
 		return "", fmt.Errorf("suggest request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("suggest gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if status >= 300 {
+		return "", fmt.Errorf("suggest gateway status %d: %s", status, strings.TrimSpace(string(raw)))
 	}
 	var out chatCompletionResp
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -302,127 +265,70 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		maxSteps = 8
 	}
 	msgs := AssembleMessages(req)
-	res := &TurnResult{
-		Engine: a.Name(),
-		Model:  req.Model,
-	}
-
+	res := &TurnResult{Engine: a.Name(), Model: req.Model}
 	var thinkingBuf strings.Builder
+
+	callStep := func(includeTools bool) (*chatCompletionResp, bool, bool, error) {
+		if onEvent == nil {
+			comp, err := a.chatCompletion(ctx, req.Model, msgs, includeTools)
+			return comp, false, false, err
+		}
+		return a.chatCompletionStream(ctx, req.Model, msgs, includeTools,
+			func(d string) { onEvent(StreamEvent{Type: "text_delta", Text: d}) },
+			func(t string) { thinkingBuf.WriteString(t); onEvent(StreamEvent{Type: "thought_delta", Text: t}) },
+			func(ph, m string) { onEvent(StreamEvent{Type: "status", Phase: ph, Message: m}) },
+		)
+	}
+	recordUsageAndThought := func(comp *chatCompletionResp, streamedThought bool) {
+		res.InputTokens += comp.Usage.PromptTokens
+		res.OutputTokens += comp.Usage.CompletionTokens
+		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
+		if len(comp.Choices) > 0 {
+			if thought := comp.Choices[0].Message.thinkingText(); thought != "" && !streamedThought {
+				thinkingBuf.WriteString(thought)
+				emitEvent(onEvent, StreamEvent{Type: "thought_delta", Text: thought})
+			}
+		}
+	}
 
 	for step := 1; step <= maxSteps; step++ {
 		res.Steps = step
-		var streamedText bool
-		var streamedThought bool
-		var comp *chatCompletionResp
-		var err error
-		if onEvent != nil {
-			comp, streamedText, streamedThought, err = a.chatCompletionStream(ctx, req.Model, msgs, a.CodeMode != nil, func(delta string) {
-				onEvent(StreamEvent{Type: "text_delta", Text: delta})
-			}, func(thought string) {
-				thinkingBuf.WriteString(thought)
-				onEvent(StreamEvent{Type: "thought_delta", Text: thought})
-			}, func(phase, msg string) {
-				onEvent(StreamEvent{Type: "status", Phase: phase, Message: msg})
-			})
-		} else {
-			comp, err = a.chatCompletion(ctx, req.Model, msgs, a.CodeMode != nil)
-		}
+		comp, streamedText, streamedThought, err := callStep(a.CodeMode != nil)
 		if err != nil {
 			return res, err
 		}
-		res.InputTokens += comp.Usage.PromptTokens
-		res.OutputTokens += comp.Usage.CompletionTokens
-		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
-
 		if len(comp.Choices) == 0 {
 			return res, fmt.Errorf("model %s returned zero choices", req.Model)
 		}
-		rawChoice := comp.Choices[0].Message
-		if thought := rawChoice.thinkingText(); thought != "" && !streamedThought {
-			thinkingBuf.WriteString(thought)
-			if onEvent != nil {
-				onEvent(StreamEvent{Type: "thought_delta", Text: thought})
-			}
-		}
-		choice := rawChoice.toMessage()
+		recordUsageAndThought(comp, streamedThought)
+		choice := comp.Choices[0].Message.toMessage()
 		msgs = append(msgs, choice)
 
 		if len(choice.ToolCalls) == 0 {
-			res.Text = choice.Content
-			res.Thinking = thinkingBuf.String()
-			if onEvent != nil && choice.Content != "" && !streamedText {
-				onEvent(StreamEvent{Type: "text_delta", Text: choice.Content})
+			res.Text, res.Thinking = choice.Content, thinkingBuf.String()
+			if choice.Content != "" && !streamedText {
+				emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: choice.Content})
 			}
 			return res, nil
 		}
-
 		for _, tc := range choice.ToolCalls {
-			if onEvent != nil {
-				onEvent(StreamEvent{
-					Type:       "tool_start",
-					ToolCallID: tc.ID,
-					ToolName:   tc.Function.Name,
-					ToolArgs:   tc.Function.Arguments,
-				})
-			}
-
+			emitEvent(onEvent, StreamEvent{Type: "tool_start", ToolCallID: tc.ID, ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
 			tStart := time.Now()
 			out, isErr := a.dispatchTool(ctx, req, tc)
-			durMs := time.Since(tStart).Milliseconds()
 			res.ToolTraces = append(res.ToolTraces, ToolTrace{
-				Name:       tc.Function.Name,
-				Arguments:  json.RawMessage(tc.Function.Arguments),
-				Output:     out,
-				DurationMs: durMs,
-				IsError:    isErr,
+				Name: tc.Function.Name, Arguments: json.RawMessage(tc.Function.Arguments),
+				Output: out, DurationMs: time.Since(tStart).Milliseconds(), IsError: isErr,
 			})
-			if onEvent != nil {
-				onEvent(StreamEvent{
-					Type:       "tool_result",
-					ToolCallID: tc.ID,
-					ToolName:   tc.Function.Name,
-					ToolResult: out,
-				})
-			}
-			msgs = append(msgs, Message{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				Name:       tc.Function.Name,
-				Content:    out,
-			})
+			emitEvent(onEvent, StreamEvent{Type: "tool_result", ToolCallID: tc.ID, ToolName: tc.Function.Name, ToolResult: out})
+			msgs = append(msgs, Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: out})
 		}
 	}
 
-	// If maxSteps was reached after tool calls, ask for a final summary without tools.
-	var comp *chatCompletionResp
-	var streamedFinal bool
-	var streamedFinalThought bool
-	var err error
-	if onEvent != nil {
-		comp, streamedFinal, streamedFinalThought, err = a.chatCompletionStream(ctx, req.Model, msgs, false, func(delta string) {
-			onEvent(StreamEvent{Type: "text_delta", Text: delta})
-		}, func(thought string) {
-			thinkingBuf.WriteString(thought)
-			onEvent(StreamEvent{Type: "thought_delta", Text: thought})
-		}, func(phase, msg string) {
-			onEvent(StreamEvent{Type: "status", Phase: phase, Message: msg})
-		})
-	} else {
-		comp, err = a.chatCompletion(ctx, req.Model, msgs, false)
-	}
-	if err == nil && len(comp.Choices) > 0 {
-		res.InputTokens += comp.Usage.PromptTokens
-		res.OutputTokens += comp.Usage.CompletionTokens
-		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
-		if thought := comp.Choices[0].Message.thinkingText(); thought != "" && !streamedFinalThought {
-			thinkingBuf.WriteString(thought)
-			if onEvent != nil {
-				onEvent(StreamEvent{Type: "thought_delta", Text: thought})
-			}
-		}
+	if comp, streamedFinal, streamedThought, err := callStep(false); err == nil && len(comp.Choices) > 0 {
+		recordUsageAndThought(comp, streamedThought)
 		res.Text = comp.Choices[0].Message.Content
-		if onEvent != nil && res.Text != "" && !streamedFinal {
-			onEvent(StreamEvent{Type: "text_delta", Text: res.Text})
+		if res.Text != "" && !streamedFinal {
+			emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
 		}
 	}
 	res.Thinking = thinkingBuf.String()
@@ -447,7 +353,6 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 			return err.Error(), true
 		}
 		return dts, false
-
 	case "execute_code":
 		var args struct {
 			Code      string `json:"code"`
@@ -456,18 +361,12 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
 			return fmt.Sprintf("invalid execute_code arguments: %v", err), true
 		}
-		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{
-			Code:      args.Code,
-			TimeoutMs: args.TimeoutMs,
-			ProjectID: req.ProjectID,
-			RunID:     req.RunID,
-		})
+		out, err := a.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs, ProjectID: req.ProjectID, RunID: req.RunID})
 		if err != nil {
 			return err.Error(), true
 		}
 		b, _ := json.Marshal(out)
 		return string(b), false
-
 	default:
 		return fmt.Sprintf("unknown tool %q: only discover_apis and execute_code exist", tc.Function.Name), true
 	}
@@ -484,33 +383,26 @@ type apiChoiceMessage struct {
 }
 
 func (m apiChoiceMessage) toMessage() Message {
-	return Message{
-		Role:       m.Role,
-		Content:    m.Content,
-		ToolCallID: m.ToolCallID,
-		Name:       m.Name,
-		ToolCalls:  m.ToolCalls,
-	}
+	return Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, Name: m.Name, ToolCalls: m.ToolCalls}
 }
 
 func (m apiChoiceMessage) thinkingText() string {
-	if m.ReasoningContent != "" {
-		return m.ReasoningContent
-	}
-	return m.Reasoning
+	return firstNonEmpty(m.ReasoningContent, m.Reasoning)
+}
+
+type chatUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokensDetails struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 }
 
 type chatCompletionResp struct {
 	Choices []struct {
 		Message apiChoiceMessage `json:"message"`
 	} `json:"choices"`
-	Usage struct {
-		PromptTokens        int `json:"prompt_tokens"`
-		CompletionTokens    int `json:"completion_tokens"`
-		PromptTokensDetails struct {
-			CachedTokens int `json:"cached_tokens"`
-		} `json:"prompt_tokens_details"`
-	} `json:"usage"`
+	Usage chatUsage `json:"usage"`
 }
 
 func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
@@ -521,60 +413,34 @@ func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
 		}
 	}
 	return []map[string]any{
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "discover_apis",
-				"description": "Search connected MCP tool catalogs and crystallized recipes. Returns compact TypeScript .d.ts signatures.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"query": map[string]any{
-							"type":        "string",
-							"description": "Natural language search query for tools or recipes",
-						},
-						"namespaces": map[string]any{
-							"type":        "array",
-							"items":       map[string]any{"type": "string"},
-							"description": nsDesc,
-						},
-					},
-					"required": []string{"query"},
+		{"type": "function", "function": map[string]any{
+			"name": "discover_apis", "description": "Search connected MCP tool catalogs and crystallized recipes. Returns compact TypeScript .d.ts signatures.",
+			"parameters": map[string]any{
+				"type": "object", "required": []string{"query"},
+				"properties": map[string]any{
+					"query":      map[string]any{"type": "string", "description": "Natural language search query for tools or recipes"},
+					"namespaces": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": nsDesc},
 				},
 			},
-		},
-		{
-			"type": "function",
-			"function": map[string]any{
-				"name":        "execute_code",
-				"description": "Execute JavaScript or TypeScript inside an isolated QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs.",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"code": map[string]any{
-							"type":        "string",
-							"description": "JavaScript or TypeScript source code to run. Return a value or use console.log.",
-						},
-						"timeout_ms": map[string]any{
-							"type":        "integer",
-							"description": "Execution timeout in milliseconds (default 30000)",
-						},
-					},
-					"required": []string{"code"},
+		}},
+		{"type": "function", "function": map[string]any{
+			"name": "execute_code", "description": "Execute JavaScript or TypeScript inside an isolated QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs.",
+			"parameters": map[string]any{
+				"type": "object", "required": []string{"code"},
+				"properties": map[string]any{
+					"code":       map[string]any{"type": "string", "description": "JavaScript or TypeScript source code to run. Return a value or use console.log."},
+					"timeout_ms": map[string]any{"type": "integer", "description": "Execution timeout in milliseconds (default 30000)"},
 				},
 			},
-		},
+		}},
 	}
 }
 
 func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKey string, body []byte, accept string, onStatus func(phase, msg string)) (*http.Response, error) {
-	backoffs := a.retryBackoffs()
-	maxAttempts := 1 + len(backoffs)
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	return retryLoop(ctx, "model provider", a.retryBackoffs(), onStatus, func() (*http.Response, *EngineError, bool) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
-			return nil, err
+			return nil, ClassifyError(err, 0), true
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if accept != "" {
@@ -583,76 +449,39 @@ func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKe
 		if apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
-		resp, err := a.HTTPClient.Do(req)
+		resp, err := a.client().Do(req)
 		if err == nil && resp.StatusCode < 300 {
-			return resp, nil
+			return resp, nil, false
 		}
-
-		var statusCode int
-		var retryAfter time.Duration
-		var callErr error
 		if err != nil {
-			callErr = fmt.Errorf("llm request failed: %w", err)
-		} else {
-			statusCode = resp.StatusCode
-			retryAfter = ParseRetryAfter(resp.Header.Get("Retry-After"))
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			callErr = fmt.Errorf("llm gateway status %d: %s", statusCode, strings.TrimSpace(string(raw)))
+			return nil, classifyErrorInternal(fmt.Errorf("llm request failed: %w", err), 0, 0, false), false
 		}
-
-		ee := classifyErrorInternal(callErr, statusCode, retryAfter, false)
-		if !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
-			return nil, ee
-		}
-
-		wait := JitteredDelay(backoffs[attempt])
-		if ee.RetryAfter > wait {
-			wait = minDuration(ee.RetryAfter, maxRetryAfterWait)
-		}
-		if onStatus != nil {
-			onStatus("retrying", FormatRetryStatus("model provider", attempt+2, maxAttempts))
-		}
-		if sleepErr := SleepContext(ctx, wait); sleepErr != nil {
-			return nil, ClassifyError(sleepErr, 0)
-		}
-	}
-	return nil, ClassifyError(fmt.Errorf("model provider unavailable"), http.StatusServiceUnavailable)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		callErr := fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, classifyErrorInternal(callErr, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After")), false), false
+	})
 }
 
 func buildOpenAIWireMessages(msgs []Message) []any {
 	out := make([]any, 0, len(msgs))
 	for _, m := range msgs {
-		if len(m.Images) == 0 {
+		imgs := validImages(m.Images)
+		if len(imgs) == 0 {
 			out = append(out, m)
 			continue
 		}
-		parts := make([]map[string]any, 0, 1+len(m.Images))
+		parts := make([]map[string]any, 0, 1+len(imgs))
 		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, img := range imgs {
 			parts = append(parts, map[string]any{
-				"type": "text",
-				"text": m.Content,
+				"type":      "image_url",
+				"image_url": map[string]string{"url": fmt.Sprintf("data:%s;base64,%s", img.MimeType, img.DataBase64)},
 			})
 		}
-		for _, img := range m.Images {
-			if strings.TrimSpace(img.DataBase64) == "" || strings.TrimSpace(img.MimeType) == "" {
-				continue
-			}
-			parts = append(parts, map[string]any{
-				"type": "image_url",
-				"image_url": map[string]string{
-					"url": fmt.Sprintf("data:%s;base64,%s", img.MimeType, img.DataBase64),
-				},
-			})
-		}
-		if len(parts) == 0 {
-			out = append(out, m)
-			continue
-		}
-		wire := map[string]any{
-			"role":    m.Role,
-			"content": parts,
-		}
+		wire := map[string]any{"role": m.Role, "content": parts}
 		if m.Name != "" {
 			wire["name"] = m.Name
 		}
@@ -661,30 +490,33 @@ func buildOpenAIWireMessages(msgs []Message) []any {
 	return out
 }
 
-func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
-	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
-	if baseURL == "" {
-		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
-	}
-	payload := map[string]any{
-		"model":    wireModel,
-		"messages": buildOpenAIWireMessages(msgs),
+func (a *APIAdapter) buildChatPayload(wireModel string, msgs []Message, includeTools, stream bool) ([]byte, error) {
+	payload := map[string]any{"model": wireModel, "messages": buildOpenAIWireMessages(msgs)}
+	if stream {
+		payload["stream"] = true
+		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if includeTools {
 		payload["tools"] = a.codeModeToolsSchema()
 		payload["tool_choice"] = "auto"
 	}
-	body, err := json.Marshal(payload)
+	return json.Marshal(payload)
+}
+
+func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
+	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
+	if baseURL == "" {
+		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
+	}
+	body, err := a.buildChatPayload(wireModel, msgs, includeTools, false)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := baseURL + "/chat/completions"
-	resp, err := a.doChatRequestWithRetry(ctx, endpoint, apiKey, body, "", nil)
+	resp, err := a.doChatRequestWithRetry(ctx, baseURL+"/chat/completions", apiKey, body, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, ClassifyError(err, 0)
@@ -696,36 +528,22 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 	return &out, nil
 }
 
-// chatCompletionStream requests an OpenAI SSE stream and emits live text and thought deltas as tokens arrive,
-// falling back transparently to JSON decoding if the upstream returns application/json.
-func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta func(string), onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
+func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta, onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
 		return nil, false, false, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
 	}
-	payload := map[string]any{
-		"model":          wireModel,
-		"messages":       buildOpenAIWireMessages(msgs),
-		"stream":         true,
-		"stream_options": map[string]any{"include_usage": true},
-	}
-	if includeTools {
-		payload["tools"] = a.codeModeToolsSchema()
-		payload["tool_choice"] = "auto"
-	}
-	body, err := json.Marshal(payload)
+	body, err := a.buildChatPayload(wireModel, msgs, includeTools, true)
 	if err != nil {
 		return nil, false, false, err
 	}
-	endpoint := baseURL + "/chat/completions"
-	resp, err := a.doChatRequestWithRetry(ctx, endpoint, apiKey, body, "text/event-stream, application/json", onStatus)
+	resp, err := a.doChatRequestWithRetry(ctx, baseURL+"/chat/completions", apiKey, body, "text/event-stream, application/json", onStatus)
 	if err != nil {
 		return nil, false, false, err
 	}
 	defer resp.Body.Close()
 
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.Contains(ct, "text/event-stream") {
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return nil, false, false, err
@@ -737,23 +555,22 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		return &out, false, false, nil
 	}
 
-	var textBuf strings.Builder
-	var thoughtBuf strings.Builder
-	toolMap := make(map[int]*ToolCall)
+	var textBuf, thoughtBuf strings.Builder
+	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
-	emittedAny := false
-	emittedThought := false
+	emittedAny, emittedThought := false, false
+	idleTimeout := a.IdleReadTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultAPIStreamIdleTimeout
+	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	timedOut, scanErr := scanLinesWithIdleTimeout(resp.Body, idleTimeout, func(line string) error {
 		if !strings.HasPrefix(line, "data:") {
-			continue
+			return nil
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "" || data == "[DONE]" {
-			continue
+			return nil
 		}
 		var chunk struct {
 			Choices []struct {
@@ -772,28 +589,16 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens        int `json:"prompt_tokens"`
-				CompletionTokens    int `json:"completion_tokens"`
-				PromptTokensDetails struct {
-					CachedTokens int `json:"cached_tokens"`
-				} `json:"prompt_tokens_details"`
-			} `json:"usage"`
+			Usage *chatUsage `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			return nil
 		}
 		if chunk.Usage != nil {
-			out.Usage.PromptTokens = chunk.Usage.PromptTokens
-			out.Usage.CompletionTokens = chunk.Usage.CompletionTokens
-			out.Usage.PromptTokensDetails.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			out.Usage = *chunk.Usage
 		}
 		for _, ch := range chunk.Choices {
-			td := ch.Delta.ReasoningContent
-			if td == "" {
-				td = ch.Delta.Reasoning
-			}
-			if td != "" {
+			if td := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning); td != "" {
 				thoughtBuf.WriteString(td)
 				if onThought != nil {
 					onThought(td)
@@ -819,24 +624,20 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 				if tc.Type != "" {
 					acc.Type = tc.Type
 				}
-				if tc.Function.Name != "" {
-					acc.Function.Name += tc.Function.Name
-				}
-				if tc.Function.Arguments != "" {
-					acc.Function.Arguments += tc.Function.Arguments
-				}
+				acc.Function.Name += tc.Function.Name
+				acc.Function.Arguments += tc.Function.Arguments
 			}
 		}
+		return nil
+	})
+	if timedOut {
+		return nil, emittedAny, emittedThought, fmt.Errorf("llm stream idle timeout after %s", idleTimeout)
 	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return nil, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", err)
+	if scanErr != nil && ctx.Err() == nil {
+		return nil, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
 	}
 
-	msg := apiChoiceMessage{
-		Role:             "assistant",
-		Content:          textBuf.String(),
-		ReasoningContent: thoughtBuf.String(),
-	}
+	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), ReasoningContent: thoughtBuf.String()}
 	if len(toolMap) > 0 {
 		idxs := make([]int, 0, len(toolMap))
 		for idx := range toolMap {
@@ -845,9 +646,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		sort.Ints(idxs)
 		for _, idx := range idxs {
 			tc := toolMap[idx]
-			if tc.ID == "" {
-				tc.ID = fmt.Sprintf("call_%d", idx+1)
-			}
+			tc.ID = firstNonEmpty(tc.ID, fmt.Sprintf("call_%d", idx+1))
 			msg.ToolCalls = append(msg.ToolCalls, *tc)
 		}
 	}

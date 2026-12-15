@@ -3,7 +3,6 @@ package router
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -32,23 +31,9 @@ type ServerConfig struct {
 	Roles RolesConfig `yaml:"roles" json:"roles"`
 }
 
-// LoadRolesConfig reads roles configuration from a YAML file (such as /etc/pantheon/config.yaml).
-// Returns an empty RolesConfig without error when path is empty.
-func LoadRolesConfig(path string) (RolesConfig, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return RolesConfig{}, nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return RolesConfig{}, fmt.Errorf("read pantheon config %s: %w", path, err)
-	}
-	return ParseRolesConfigYAML(raw)
-}
-
 // ParseRolesConfigYAML parses YAML bytes representing either {roles: {...}} or a bare RolesConfig.
 func ParseRolesConfigYAML(raw []byte) (RolesConfig, error) {
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	if strings.TrimSpace(string(raw)) == "" {
 		return RolesConfig{}, nil
 	}
 	var sc ServerConfig
@@ -64,7 +49,6 @@ func LoadRolesConfigJSON(raw string) (RolesConfig, error) {
 	if raw == "" {
 		return RolesConfig{}, nil
 	}
-	// Accept either {"roles": {...}} or bare RolesConfig JSON.
 	var wrapper struct {
 		Roles *RolesConfig `json:"roles"`
 	}
@@ -79,7 +63,7 @@ func LoadRolesConfigJSON(raw string) (RolesConfig, error) {
 }
 
 func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
-	clean := func(c RoleConfig) RoleConfig {
+	for _, c := range []*RoleConfig{&rc.Chat, &rc.Code, &rc.Fast, &rc.Deep, &rc.Review} {
 		c.Primary = strings.TrimSpace(c.Primary)
 		var fb []string
 		for _, m := range c.Fallbacks {
@@ -88,13 +72,7 @@ func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
 			}
 		}
 		c.Fallbacks = fb
-		return c
 	}
-	rc.Chat = clean(rc.Chat)
-	rc.Code = clean(rc.Code)
-	rc.Fast = clean(rc.Fast)
-	rc.Deep = clean(rc.Deep)
-	rc.Review = clean(rc.Review)
 	rc.MicroTask = strings.TrimSpace(rc.MicroTask)
 	rc.MicroTaskFallback = strings.TrimSpace(rc.MicroTaskFallback)
 	return rc

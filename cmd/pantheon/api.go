@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,12 +23,9 @@ import (
 const openAPICacheTTL = 10 * time.Minute
 
 type openAPIDoc struct {
-	OpenAPI string                                `json:"openapi"`
-	Info    struct {
-		Title   string `json:"title"`
-		Version string `json:"version"`
-	} `json:"info"`
-	Paths map[string]map[string]openAPIOperation `json:"paths"`
+	OpenAPI string                                 `json:"openapi"`
+	Info    struct{ Title, Version string }        `json:"info"`
+	Paths   map[string]map[string]openAPIOperation `json:"paths"`
 }
 
 type openAPIOperation struct {
@@ -60,38 +59,22 @@ type openAPISchema struct {
 }
 
 type resolvedOp struct {
-	Resource    string
-	Action      string
-	OperationID string
-	Method      string
-	Path        string
-	Summary     string
-	PathParams  []openAPIParameter
-	QueryParams []openAPIParameter
-	BodyProps   map[string]openAPISchema
-	BodyReq     map[string]bool
+	Resource, Action, OperationID, Method, Path, Summary string
+	PathParams, QueryParams                              []openAPIParameter
+	BodyProps                                            map[string]openAPISchema
+	BodyReq                                              map[string]bool
 }
 
 type opFlagToken struct {
-	Name   string
-	HasVal bool
-	Value  string
+	Name, Value string
+	HasVal      bool
 }
 
 type apiInvocation struct {
-	Positional   []string
-	OpFlags      []opFlagToken
-	Method       string
-	ExplicitMeth bool
-	RawFields    []string
-	TypedFields  []string
-	Headers      []string
-	InputFile    string
-	RawOutput    bool
-	DryRun       bool
-	Refresh      bool
-	List         bool
-	Help         bool
+	Positional, RawFields, TypedFields, Headers          []string
+	OpFlags                                              []opFlagToken
+	Method, InputFile                                    string
+	ExplicitMeth, RawOutput, DryRun, Refresh, List, Help bool
 }
 
 var openAPIPathParamRe = regexp.MustCompile(`\{([^}]+)\}`)
@@ -101,7 +84,7 @@ func runAPI(client *apiClient, args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	if err := executeOpenAPI(client, inv, os.Stdin, os.Stdout, isStdoutTTY(), defaultOpenAPICacheDir()); err != nil {
+	if err := executeOpenAPI(client, inv, os.Stdin, os.Stdout, isTTY(os.Stdout), defaultOpenAPICacheDir()); err != nil {
 		fatal(err)
 	}
 }
@@ -110,9 +93,8 @@ func isHTTPMethod(s string) bool {
 	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions:
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 func normalizeAPIPath(raw string) string {
@@ -123,7 +105,7 @@ func normalizeAPIPath(raw string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	if strings.HasPrefix(p, "/api/") || p == "/healthz" || p == "/readyz" || p == "/metrics" || strings.HasPrefix(p, "/preview/") || strings.HasPrefix(p, "/mcp") {
+	if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/preview/") || strings.HasPrefix(p, "/mcp") || p == "/healthz" || p == "/readyz" || p == "/metrics" {
 		return p
 	}
 	return "/api/v1" + p
@@ -131,75 +113,63 @@ func normalizeAPIPath(raw string) string {
 
 func parseAPIInvocation(args []string) (apiInvocation, error) {
 	var inv apiInvocation
+	valSpecs := []struct {
+		names []string
+		hint  string
+		set   func(string)
+	}{
+		{[]string{"-X", "--method"}, "an HTTP method", func(v string) { inv.Method, inv.ExplicitMeth = strings.ToUpper(strings.TrimSpace(v)), true }},
+		{[]string{"-f", "--raw-field"}, "key=value", func(v string) { inv.RawFields = append(inv.RawFields, v) }},
+		{[]string{"-F", "--field"}, "key=value", func(v string) { inv.TypedFields = append(inv.TypedFields, v) }},
+		{[]string{"--input"}, "a file path or -", func(v string) { inv.InputFile = v }},
+		{[]string{"-H", "--header"}, "'Name: Value'", func(v string) { inv.Headers = append(inv.Headers, v) }},
+	}
+	boolFlags := map[string]*bool{
+		"-h": &inv.Help, "--help": &inv.Help, "-l": &inv.List, "--list": &inv.List,
+		"--raw": &inv.RawOutput, "--dry-run": &inv.DryRun, "--refresh": &inv.Refresh,
+	}
+
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if bp, ok := boolFlags[a]; ok {
+			*bp = true
+			continue
+		}
+		matched := false
+		for _, sp := range valSpecs {
+			for _, name := range sp.names {
+				if a == name {
+					if i+1 >= len(args) {
+						return inv, fmt.Errorf("%s requires %s", a, sp.hint)
+					}
+					i++
+					sp.set(args[i])
+					matched = true
+					break
+				}
+				if v, ok := strings.CutPrefix(a, name+"="); ok {
+					sp.set(v)
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			continue
+		}
 		switch {
-		case a == "-h" || a == "--help":
-			inv.Help = true
-		case a == "--list" || a == "-l":
-			inv.List = true
-		case a == "--raw":
-			inv.RawOutput = true
-		case a == "--dry-run":
-			inv.DryRun = true
-		case a == "--refresh":
-			inv.Refresh = true
-		case a == "-X" || a == "--method":
-			if i+1 >= len(args) {
-				return inv, fmt.Errorf("%s requires an HTTP method", a)
-			}
-			i++
-			inv.Method = strings.ToUpper(strings.TrimSpace(args[i]))
-			inv.ExplicitMeth = true
-		case strings.HasPrefix(a, "--method="):
-			inv.Method = strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(a, "--method=")))
-			inv.ExplicitMeth = true
-		case a == "-f" || a == "--raw-field":
-			if i+1 >= len(args) {
-				return inv, fmt.Errorf("%s requires key=value", a)
-			}
-			i++
-			inv.RawFields = append(inv.RawFields, args[i])
-		case strings.HasPrefix(a, "-f="):
-			inv.RawFields = append(inv.RawFields, strings.TrimPrefix(a, "-f="))
-		case strings.HasPrefix(a, "--raw-field="):
-			inv.RawFields = append(inv.RawFields, strings.TrimPrefix(a, "--raw-field="))
-		case a == "-F" || a == "--field":
-			if i+1 >= len(args) {
-				return inv, fmt.Errorf("%s requires key=value", a)
-			}
-			i++
-			inv.TypedFields = append(inv.TypedFields, args[i])
-		case strings.HasPrefix(a, "-F="):
-			inv.TypedFields = append(inv.TypedFields, strings.TrimPrefix(a, "-F="))
-		case strings.HasPrefix(a, "--field="):
-			inv.TypedFields = append(inv.TypedFields, strings.TrimPrefix(a, "--field="))
-		case a == "--input":
-			if i+1 >= len(args) {
-				return inv, fmt.Errorf("--input requires a file path or -")
-			}
-			i++
-			inv.InputFile = args[i]
-		case strings.HasPrefix(a, "--input="):
-			inv.InputFile = strings.TrimPrefix(a, "--input=")
-		case a == "-H" || a == "--header":
-			if i+1 >= len(args) {
-				return inv, fmt.Errorf("%s requires 'Name: Value'", a)
-			}
-			i++
-			inv.Headers = append(inv.Headers, args[i])
-		case strings.HasPrefix(a, "--header="):
-			inv.Headers = append(inv.Headers, strings.TrimPrefix(a, "--header="))
 		case strings.HasPrefix(a, "--") && len(a) > 2:
-			flagBody := strings.TrimPrefix(a, "--")
-			if k, v, ok := strings.Cut(flagBody, "="); ok {
+			body := a[2:]
+			if k, v, ok := strings.Cut(body, "="); ok {
 				inv.OpFlags = append(inv.OpFlags, opFlagToken{Name: k, HasVal: true, Value: v})
 			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				// Provisionally capture next token as value; boolean schema checks decide later if needed.
 				i++
-				inv.OpFlags = append(inv.OpFlags, opFlagToken{Name: flagBody, HasVal: true, Value: args[i]})
+				inv.OpFlags = append(inv.OpFlags, opFlagToken{Name: body, HasVal: true, Value: args[i]})
 			} else {
-				inv.OpFlags = append(inv.OpFlags, opFlagToken{Name: flagBody, HasVal: false})
+				inv.OpFlags = append(inv.OpFlags, opFlagToken{Name: body})
 			}
 		case strings.HasPrefix(a, "-") && a != "-":
 			return inv, fmt.Errorf("unknown flag %q (run 'pantheon api --help')", a)
@@ -227,7 +197,7 @@ func openAPICacheFile(cacheDir, baseURL string) string {
 }
 
 func loadOpenAPIDoc(client *apiClient, cacheDir string, refresh bool) (*openAPIDoc, error) {
-	cachePath := ""
+	var cachePath string
 	if cacheDir != "" {
 		cachePath = openAPICacheFile(cacheDir, client.baseURL)
 		if !refresh {
@@ -241,25 +211,9 @@ func loadOpenAPIDoc(client *apiClient, cacheDir string, refresh bool) (*openAPID
 			}
 		}
 	}
-
-	req, err := http.NewRequest(http.MethodGet, client.baseURL+"/api/v1/openapi.json", nil)
+	raw, err := client.doRaw(http.MethodGet, client.baseURL+"/api/v1/openapi.json", nil, "", nil, 8<<20)
 	if err != nil {
-		return nil, err
-	}
-	if client.token != "" {
-		req.Header.Set("Authorization", "Bearer "+client.token)
-	}
-	resp, err := client.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d fetching /api/v1/openapi.json: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("fetching /api/v1/openapi.json: %w", err)
 	}
 	var doc openAPIDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -278,48 +232,32 @@ func indexOpenAPIOperations(doc *openAPIDoc) []resolvedOp {
 		for m, def := range methods {
 			res, act, ok := strings.Cut(def.OperationID, ".")
 			if !ok {
+				res, act = "api", strings.ToLower(m)
 				if len(def.Tags) > 0 {
 					res = def.Tags[0]
-				} else {
-					res = "api"
 				}
-				act = strings.ToLower(m)
 			}
 			op := resolvedOp{
-				Resource:    res,
-				Action:      act,
-				OperationID: def.OperationID,
-				Method:      strings.ToUpper(m),
-				Path:        p,
-				Summary:     def.Summary,
-				BodyProps:   make(map[string]openAPISchema),
-				BodyReq:     make(map[string]bool),
+				Resource: res, Action: act, OperationID: def.OperationID, Method: strings.ToUpper(m),
+				Path: p, Summary: def.Summary, BodyProps: make(map[string]openAPISchema), BodyReq: make(map[string]bool),
 			}
 			for _, prm := range def.Parameters {
-				switch prm.In {
-				case "path":
+				if prm.In == "path" {
 					op.PathParams = append(op.PathParams, prm)
-				case "query":
+				} else if prm.In == "query" {
 					op.QueryParams = append(op.QueryParams, prm)
 				}
 			}
-			// Preserve exact left-to-right path param order from path template.
 			if len(op.PathParams) > 1 {
 				order := make(map[string]int)
 				for idx, match := range openAPIPathParamRe.FindAllStringSubmatch(p, -1) {
-					if len(match) >= 2 {
-						order[strings.TrimSuffix(match[1], "...")] = idx
-					}
+					order[strings.TrimSuffix(match[1], "...")] = idx
 				}
-				sort.Slice(op.PathParams, func(i, j int) bool {
-					return order[op.PathParams[i].Name] < order[op.PathParams[j].Name]
-				})
+				sort.Slice(op.PathParams, func(i, j int) bool { return order[op.PathParams[i].Name] < order[op.PathParams[j].Name] })
 			}
 			if def.RequestBody != nil {
 				if ct, ok := def.RequestBody.Content["application/json"]; ok {
-					for k, v := range ct.Schema.Properties {
-						op.BodyProps[k] = v
-					}
+					maps.Copy(op.BodyProps, ct.Schema.Properties)
 					for _, r := range ct.Schema.Required {
 						op.BodyReq[r] = true
 					}
@@ -338,26 +276,11 @@ func indexOpenAPIOperations(doc *openAPIDoc) []resolvedOp {
 }
 
 func isRawPathMode(inv apiInvocation) bool {
-	if inv.List {
-		return false
-	}
-	if len(inv.Positional) == 0 {
+	if inv.List || len(inv.Positional) == 0 {
 		return false
 	}
 	first := inv.Positional[0]
-	if strings.HasPrefix(first, "/") {
-		return true
-	}
-	if inv.ExplicitMeth {
-		return true
-	}
-	if len(inv.Positional) >= 2 && isHTTPMethod(first) {
-		return true
-	}
-	if strings.Contains(first, "/") {
-		return true
-	}
-	return false
+	return strings.HasPrefix(first, "/") || inv.ExplicitMeth || (len(inv.Positional) >= 2 && isHTTPMethod(first)) || strings.Contains(first, "/")
 }
 
 func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdout io.Writer, prettyTTY bool, cacheDir string) error {
@@ -365,40 +288,32 @@ func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdou
 		printAPIHelpTo(stdout)
 		return nil
 	}
-
 	if isRawPathMode(inv) {
 		return executeRawPath(client, inv, stdin, stdout, prettyTTY)
 	}
-
 	doc, err := loadOpenAPIDoc(client, cacheDir, inv.Refresh)
 	if err != nil {
 		return err
 	}
 	ops := indexOpenAPIOperations(doc)
-
-	// 1. 'pantheon api' or 'pantheon api --list': print grouped operations.
 	if len(inv.Positional) == 0 || inv.List {
 		return renderOperationCatalog(ops, stdout, prettyTTY && !inv.RawOutput)
 	}
-
-	// 2. 'pantheon api describe <resource> <action>'
 	if strings.EqualFold(inv.Positional[0], "describe") {
 		if len(inv.Positional) < 2 {
 			return fmt.Errorf("usage: pantheon api describe <resource> [action]")
 		}
-		resName := inv.Positional[1]
-		actName := ""
+		act := ""
 		if len(inv.Positional) >= 3 {
-			actName = inv.Positional[2]
+			act = inv.Positional[2]
 		}
-		op, ok := findOperation(ops, resName, actName)
+		op, ok := findOperation(ops, inv.Positional[1], act)
 		if !ok {
-			return fmt.Errorf("operation %q not found (run 'pantheon api' to list operations)", strings.TrimSpace(resName+" "+actName))
+			return fmt.Errorf("operation %q not found (run 'pantheon api' to list operations)", strings.TrimSpace(inv.Positional[1]+" "+act))
 		}
 		renderOperationHelp(op, stdout)
 		return nil
 	}
-
 	resource := inv.Positional[0]
 	var resOps []resolvedOp
 	for _, op := range ops {
@@ -409,8 +324,6 @@ func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdou
 	if len(resOps) == 0 {
 		return fmt.Errorf("unknown resource %q (run 'pantheon api' to list operations, or pass a path like '/api/v1/...')", resource)
 	}
-
-	// 3. 'pantheon api <resource>'
 	if len(inv.Positional) == 1 {
 		if len(resOps) == 1 && resOps[0].Method == http.MethodGet && len(resOps[0].PathParams) == 0 {
 			if inv.Help {
@@ -421,12 +334,9 @@ func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdou
 		}
 		return renderResourceActions(resource, resOps, stdout, prettyTTY && !inv.RawOutput)
 	}
-
-	// 4. 'pantheon api <resource> <action> [path-args...] [--flag value]'
-	action := inv.Positional[1]
-	op, ok := findOperation(resOps, resource, action)
+	op, ok := findOperation(resOps, resource, inv.Positional[1])
 	if !ok {
-		return fmt.Errorf("unknown action %q for resource %q (run 'pantheon api %s' to list actions)", action, resource, resource)
+		return fmt.Errorf("unknown action %q for resource %q (run 'pantheon api %s' to list actions)", inv.Positional[1], resource, resource)
 	}
 	if inv.Help {
 		renderOperationHelp(op, stdout)
@@ -436,24 +346,41 @@ func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdou
 }
 
 func findOperation(ops []resolvedOp, resource, action string) (resolvedOp, bool) {
-	if action == "" {
-		var matches []resolvedOp
-		for _, op := range ops {
-			if op.Resource == resource {
-				matches = append(matches, op)
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0], true
-		}
-		return resolvedOp{}, false
-	}
+	var matches []resolvedOp
 	for _, op := range ops {
-		if op.Resource == resource && op.Action == action {
-			return op, true
+		if op.Resource == resource && (action == "" || op.Action == action) {
+			matches = append(matches, op)
 		}
+	}
+	if (action == "" && len(matches) == 1) || (action != "" && len(matches) > 0) {
+		return matches[0], true
 	}
 	return resolvedOp{}, false
+}
+
+func encodeRequestBody(inputFile string, bodyMap map[string]any, stdin io.Reader) ([]byte, string, error) {
+	if inputFile == "-" {
+		b, err := io.ReadAll(io.LimitReader(stdin, 16<<20))
+		return b, "application/json", err
+	}
+	if inputFile != "" {
+		b, err := os.ReadFile(inputFile)
+		return b, "application/json", err
+	}
+	if len(bodyMap) == 0 {
+		return nil, "", nil
+	}
+	b, err := json.Marshal(bodyMap)
+	return b, "application/json", err
+}
+
+func applyUnmatchedOpFlag(bodyMap map[string]any, tok opFlagToken) {
+	key := strings.ReplaceAll(tok.Name, "-", "_")
+	if !tok.HasVal {
+		bodyMap[key] = true
+	} else {
+		bodyMap[key] = parseTypedJSONValue(tok.Value)
+	}
 }
 
 func executeResolvedOp(client *apiClient, op resolvedOp, pathArgs []string, inv apiInvocation, stdin io.Reader, stdout io.Writer, prettyTTY bool) error {
@@ -465,43 +392,28 @@ func executeResolvedOp(client *apiClient, op resolvedOp, pathArgs []string, inv 
 	for k := range op.BodyProps {
 		bodyIndex[normalizeFieldKey(k)] = k
 	}
-
-	// If a bare boolean flag appeared right before a positional path argument (e.g. '--draft task-42'),
-	// recover the non-boolean token back into pathArgs cleanly.
-	resolvedFlags := make([]opFlagToken, 0, len(inv.OpFlags))
-	for _, tok := range inv.OpFlags {
+	resolvedFlags := make([]opFlagToken, len(inv.OpFlags))
+	for i, tok := range inv.OpFlags {
 		norm := normalizeFieldKey(tok.Name)
-		isBool := false
-		if qp, ok := queryIndex[norm]; ok && qp.Schema.Type == "boolean" {
-			isBool = true
-		} else if bk, ok := bodyIndex[norm]; ok && op.BodyProps[bk].Type == "boolean" {
-			isBool = true
-		}
-		if isBool && tok.HasVal {
+		qp, isQ := queryIndex[norm]
+		bk, isB := bodyIndex[norm]
+		if ((isQ && qp.Schema.Type == "boolean") || (isB && op.BodyProps[bk].Type == "boolean")) && tok.HasVal {
 			if _, err := strconv.ParseBool(strings.TrimSpace(tok.Value)); err != nil && len(pathArgs) < len(op.PathParams) {
 				pathArgs = append(pathArgs, tok.Value)
-				tok.HasVal = false
-				tok.Value = ""
+				tok.HasVal, tok.Value = false, ""
 			}
 		}
-		resolvedFlags = append(resolvedFlags, tok)
+		resolvedFlags[i] = tok
 	}
-
 	resolvedPath := op.Path
 	for idx, pp := range op.PathParams {
 		if idx < len(pathArgs) {
 			resolvedPath = strings.Replace(resolvedPath, "{"+pp.Name+"}", url.PathEscape(pathArgs[idx]), 1)
-		} else if inv.DryRun {
-			// Keep {id} placeholder visible during --dry-run preview.
-			continue
-		} else {
+		} else if !inv.DryRun {
 			return fmt.Errorf("missing required path argument <%s> (run 'pantheon api %s %s --help')", pp.Name, op.Resource, op.Action)
 		}
 	}
-
-	queryVals := url.Values{}
-	bodyMap := make(map[string]any)
-
+	queryVals, bodyMap := url.Values{}, make(map[string]any)
 	for _, tok := range resolvedFlags {
 		norm := normalizeFieldKey(tok.Name)
 		if qp, ok := queryIndex[norm]; ok {
@@ -510,185 +422,90 @@ func executeResolvedOp(client *apiClient, op resolvedOp, pathArgs []string, inv 
 				val = "true"
 			}
 			queryVals.Set(qp.Name, val)
-			continue
-		}
-		if bodyKey, ok := bodyIndex[norm]; ok {
-			schema := op.BodyProps[bodyKey]
-			val, err := coerceFlagValue(tok, schema.Type)
+		} else if bodyKey, ok := bodyIndex[norm]; ok {
+			val, err := coerceFlagValue(tok, op.BodyProps[bodyKey].Type)
 			if err != nil {
 				return fmt.Errorf("invalid --%s: %w", tok.Name, err)
 			}
 			bodyMap[bodyKey] = val
-			continue
-		}
-		// Allow arbitrary body flag even if schema is open-ended.
-		if !tok.HasVal {
-			bodyMap[strings.ReplaceAll(tok.Name, "-", "_")] = true
 		} else {
-			bodyMap[strings.ReplaceAll(tok.Name, "-", "_")] = parseTypedJSONValue(tok.Value)
+			applyUnmatchedOpFlag(bodyMap, tok)
 		}
 	}
-
-	// Merge any explicit -f / -F overrides.
 	if err := applyManualFields(bodyMap, inv.RawFields, inv.TypedFields); err != nil {
 		return err
 	}
-
-	var reqBody []byte
-	contentType := ""
-	if inv.InputFile != "" {
-		var err error
-		reqBody, contentType, err = readInputBody(inv.InputFile, stdin)
-		if err != nil {
-			return err
-		}
-	} else if len(bodyMap) > 0 {
-		var err error
-		reqBody, err = json.Marshal(bodyMap)
-		if err != nil {
-			return err
-		}
-		contentType = "application/json"
+	reqBody, contentType, err := encodeRequestBody(inv.InputFile, bodyMap, stdin)
+	if err != nil {
+		return err
 	}
-
 	fullURL := client.baseURL + resolvedPath
-	if encoded := queryVals.Encode(); encoded != "" {
-		fullURL += "?" + encoded
+	if enc := queryVals.Encode(); enc != "" {
+		fullURL += "?" + enc
 	}
 	return sendOrDryRun(client, op.Method, fullURL, reqBody, contentType, inv, stdout, prettyTTY)
 }
 
 func executeRawPath(client *apiClient, inv apiInvocation, stdin io.Reader, stdout io.Writer, prettyTTY bool) error {
-	method := inv.Method
-	pathArg := ""
+	method, pathArg := inv.Method, inv.Positional[0]
 	if len(inv.Positional) >= 2 && isHTTPMethod(inv.Positional[0]) && !inv.ExplicitMeth {
-		method = strings.ToUpper(inv.Positional[0])
-		inv.ExplicitMeth = true
-		pathArg = inv.Positional[1]
-	} else {
-		pathArg = inv.Positional[0]
+		method, inv.ExplicitMeth, pathArg = strings.ToUpper(inv.Positional[0]), true, inv.Positional[1]
 	}
-
 	bodyMap := make(map[string]any)
 	if err := applyManualFields(bodyMap, inv.RawFields, inv.TypedFields); err != nil {
 		return err
 	}
 	for _, tok := range inv.OpFlags {
-		key := strings.ReplaceAll(tok.Name, "-", "_")
-		if !tok.HasVal {
-			bodyMap[key] = true
-		} else {
-			bodyMap[key] = parseTypedJSONValue(tok.Value)
-		}
+		applyUnmatchedOpFlag(bodyMap, tok)
 	}
-
-	var reqBody []byte
-	contentType := ""
-	if inv.InputFile != "" {
-		var err error
-		reqBody, contentType, err = readInputBody(inv.InputFile, stdin)
-		if err != nil {
-			return err
-		}
-	} else if len(bodyMap) > 0 {
-		var err error
-		reqBody, err = json.Marshal(bodyMap)
-		if err != nil {
-			return err
-		}
-		contentType = "application/json"
+	reqBody, contentType, err := encodeRequestBody(inv.InputFile, bodyMap, stdin)
+	if err != nil {
+		return err
 	}
-
 	if !inv.ExplicitMeth {
+		method = http.MethodGet
 		if len(reqBody) > 0 {
 			method = http.MethodPost
-		} else {
-			method = http.MethodGet
 		}
 	}
-	fullURL := client.baseURL + normalizeAPIPath(pathArg)
-	return sendOrDryRun(client, method, fullURL, reqBody, contentType, inv, stdout, prettyTTY)
+	return sendOrDryRun(client, method, client.baseURL+normalizeAPIPath(pathArg), reqBody, contentType, inv, stdout, prettyTTY)
 }
 
 func sendOrDryRun(client *apiClient, method, fullURL string, reqBody []byte, contentType string, inv apiInvocation, stdout io.Writer, prettyTTY bool) error {
 	if inv.DryRun {
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", method, fullURL)
+		fmt.Fprintf(stdout, "%s %s\n", method, fullURL)
 		if contentType != "" {
-			_, _ = fmt.Fprintf(stdout, "Content-Type: %s\n", contentType)
+			fmt.Fprintf(stdout, "Content-Type: %s\n", contentType)
 		}
 		if client.token != "" {
-			_, _ = fmt.Fprintln(stdout, "Authorization: Bearer <redacted>")
+			fmt.Fprintln(stdout, "Authorization: Bearer <redacted>")
 		}
 		if len(reqBody) > 0 {
 			var buf bytes.Buffer
 			if json.Indent(&buf, reqBody, "", "  ") == nil {
-				_, _ = fmt.Fprintf(stdout, "\n%s\n", buf.String())
+				fmt.Fprintf(stdout, "\n%s\n", buf.String())
 			} else {
-				_, _ = fmt.Fprintf(stdout, "\n%s\n", string(reqBody))
+				fmt.Fprintf(stdout, "\n%s\n", string(reqBody))
 			}
 		}
 		return nil
 	}
-
-	var bodyReader io.Reader
-	if len(reqBody) > 0 {
-		bodyReader = bytes.NewReader(reqBody)
-	}
-	req, err := http.NewRequest(method, fullURL, bodyReader)
-	if err != nil {
+	raw, err := client.doRaw(method, fullURL, reqBody, contentType, inv.Headers, 16<<20)
+	if err != nil || len(raw) == 0 {
 		return err
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	if client.token != "" {
-		req.Header.Set("Authorization", "Bearer "+client.token)
-	}
-	for _, h := range inv.Headers {
-		k, v, ok := strings.Cut(h, ":")
-		if !ok || strings.TrimSpace(k) == "" {
-			return fmt.Errorf("invalid header %q (expected 'Name: Value')", h)
-		}
-		req.Header.Add(strings.TrimSpace(k), strings.TrimSpace(v))
-	}
-
-	resp, err := client.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if len(raw) == 0 {
-		return nil
 	}
 	if inv.RawOutput {
 		_, err = stdout.Write(raw)
 		return err
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if json.Valid(trimmed) {
+	if trimmed := bytes.TrimSpace(raw); json.Valid(trimmed) {
 		var buf bytes.Buffer
-		if prettyTTY {
-			if err := json.Indent(&buf, trimmed, "", "  "); err == nil {
-				_, err = fmt.Fprintln(stdout, buf.String())
-				return err
-			}
-		} else {
-			if err := json.Compact(&buf, trimmed); err == nil {
-				_, err = fmt.Fprintln(stdout, buf.String())
-				return err
-			}
+		if (prettyTTY && json.Indent(&buf, trimmed, "", "  ") == nil) || (!prettyTTY && json.Compact(&buf, trimmed) == nil) {
+			_, err = fmt.Fprintln(stdout, buf.String())
+			return err
 		}
 	}
-	_, err = stdout.Write(raw)
-	if err == nil && raw[len(raw)-1] != '\n' {
+	if _, err = stdout.Write(raw); err == nil && raw[len(raw)-1] != '\n' {
 		_, err = fmt.Fprintln(stdout)
 	}
 	return err
@@ -696,16 +513,9 @@ func sendOrDryRun(client *apiClient, method, fullURL string, reqBody []byte, con
 
 func renderOperationCatalog(ops []resolvedOp, stdout io.Writer, human bool) error {
 	if !human {
-		type item struct {
-			Resource string `json:"resource"`
-			Action   string `json:"action"`
-			Method   string `json:"method"`
-			Path     string `json:"path"`
-			Summary  string `json:"summary"`
-		}
-		out := make([]item, 0, len(ops))
-		for _, o := range ops {
-			out = append(out, item{Resource: o.Resource, Action: o.Action, Method: o.Method, Path: o.Path, Summary: o.Summary})
+		out := make([]map[string]string, len(ops))
+		for i, o := range ops {
+			out[i] = map[string]string{"resource": o.Resource, "action": o.Action, "method": o.Method, "path": o.Path, "summary": o.Summary}
 		}
 		b, err := json.Marshal(map[string]any{"operations": out})
 		if err != nil {
@@ -718,15 +528,14 @@ func renderOperationCatalog(ops []resolvedOp, stdout io.Writer, human bool) erro
 	for _, op := range ops {
 		if op.Resource != curRes {
 			if curRes != "" {
-				_, _ = fmt.Fprintln(stdout)
+				fmt.Fprintln(stdout)
 			}
-			_, _ = fmt.Fprintf(stdout, "%s\n", op.Resource)
+			fmt.Fprintln(stdout, op.Resource)
 			curRes = op.Resource
 		}
-		cmd := op.Resource + " " + op.Action
-		_, _ = fmt.Fprintf(stdout, "  %-24s  %-6s  %s\n", cmd, op.Method, op.Summary)
+		fmt.Fprintf(stdout, "  %-24s  %-6s  %s\n", op.Resource+" "+op.Action, op.Method, op.Summary)
 	}
-	_, _ = fmt.Fprintln(stdout, "\nRun 'pantheon api <resource> <action> --help' for flags and examples.")
+	fmt.Fprintln(stdout, "\nRun 'pantheon api <resource> <action> --help' for flags and examples.")
 	return nil
 }
 
@@ -734,86 +543,68 @@ func renderResourceActions(resource string, ops []resolvedOp, stdout io.Writer, 
 	if !human {
 		return renderOperationCatalog(ops, stdout, false)
 	}
-	_, _ = fmt.Fprintf(stdout, "%s operations:\n", resource)
+	fmt.Fprintf(stdout, "%s operations:\n", resource)
 	for _, op := range ops {
-		_, _ = fmt.Fprintf(stdout, "  %-16s  %-6s  %-34s  %s\n", op.Action, op.Method, op.Path, op.Summary)
+		fmt.Fprintf(stdout, "  %-16s  %-6s  %-34s  %s\n", op.Action, op.Method, op.Path, op.Summary)
 	}
-	_, _ = fmt.Fprintf(stdout, "\nRun 'pantheon api %s <action> --help' for flags and examples.\n", resource)
+	fmt.Fprintf(stdout, "\nRun 'pantheon api %s <action> --help' for flags and examples.\n", resource)
 	return nil
 }
 
 func renderOperationHelp(op resolvedOp, stdout io.Writer) {
-	_, _ = fmt.Fprintf(stdout, "%s %s (%s %s)\n", op.Resource, op.Action, op.Method, op.Path)
+	fmt.Fprintf(stdout, "%s %s (%s %s)\n", op.Resource, op.Action, op.Method, op.Path)
 	if op.Summary != "" {
-		_, _ = fmt.Fprintf(stdout, "  %s\n", op.Summary)
+		fmt.Fprintf(stdout, "  %s\n", op.Summary)
 	}
-	usage := fmt.Sprintf("pantheon api %s %s", op.Resource, op.Action)
+	baseCmd := fmt.Sprintf("pantheon api %s %s", op.Resource, op.Action)
 	for _, pp := range op.PathParams {
-		usage += fmt.Sprintf(" <%s>", pp.Name)
+		baseCmd += " <" + pp.Name + ">"
 	}
+	usageLine := baseCmd
 	if len(op.QueryParams) > 0 || len(op.BodyProps) > 0 {
-		usage += " [flags]"
+		usageLine += " [flags]"
 	}
-	_, _ = fmt.Fprintf(stdout, "\nUsage:\n  %s\n", usage)
-
+	fmt.Fprintf(stdout, "\nUsage:\n  %s\n", usageLine)
 	if len(op.PathParams) > 0 {
-		_, _ = fmt.Fprintln(stdout, "\nPositional Arguments:")
+		fmt.Fprintln(stdout, "\nPositional Arguments:")
 		for _, pp := range op.PathParams {
-			_, _ = fmt.Fprintf(stdout, "  <%-12s>  %s\n", pp.Name, pp.Description)
+			fmt.Fprintf(stdout, "  <%-12s>  %s\n", pp.Name, pp.Description)
 		}
+	}
+	printFlag := func(name, typ, desc string, req bool) {
+		if typ == "" {
+			typ = "string"
+		}
+		suffix := ""
+		if req {
+			suffix = " (required)"
+		}
+		fmt.Fprintf(stdout, "  --%-20s  %-8s  %s%s\n", strings.ReplaceAll(name, "_", "-"), typ, desc, suffix)
 	}
 	if len(op.QueryParams) > 0 {
-		_, _ = fmt.Fprintln(stdout, "\nQuery Flags:")
+		fmt.Fprintln(stdout, "\nQuery Flags:")
 		for _, qp := range op.QueryParams {
-			req := ""
-			if qp.Required {
-				req = " (required)"
-			}
-			_, _ = fmt.Fprintf(stdout, "  --%-20s  %-8s  %s%s\n", strings.ReplaceAll(qp.Name, "_", "-"), nonEmptyType(qp.Schema.Type), qp.Description, req)
+			printFlag(qp.Name, qp.Schema.Type, qp.Description, qp.Required)
 		}
 	}
-	if len(op.BodyProps) > 0 {
-		_, _ = fmt.Fprintln(stdout, "\nBody Flags:")
-		keys := make([]string, 0, len(op.BodyProps))
-		for k := range op.BodyProps {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(op.BodyProps))
+	if len(keys) > 0 {
+		fmt.Fprintln(stdout, "\nBody Flags:")
 		for _, k := range keys {
-			sc := op.BodyProps[k]
-			req := ""
-			if op.BodyReq[k] {
-				req = " (required)"
-			}
-			_, _ = fmt.Fprintf(stdout, "  --%-20s  %-8s  %s%s\n", strings.ReplaceAll(k, "_", "-"), nonEmptyType(sc.Type), sc.Description, req)
+			printFlag(k, op.BodyProps[k].Type, op.BodyProps[k].Description, op.BodyReq[k])
 		}
 	}
-
-	// Build a crisp concrete example.
-	ex := fmt.Sprintf("pantheon api %s %s", op.Resource, op.Action)
-	for _, pp := range op.PathParams {
-		ex += fmt.Sprintf(" <%s>", pp.Name)
-	}
-	keys := make([]string, 0, len(op.BodyProps))
-	for k := range op.BodyProps {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	shown := 0
+	ex, shown := baseCmd, 0
 	for _, k := range keys {
-		if shown >= 2 {
-			break
+		if shown < 2 && (len(op.BodyReq) == 0 || op.BodyReq[k]) {
+			ex += exampleFlag(k, op.BodyProps[k].Type)
+			shown++
 		}
-		if len(op.BodyReq) > 0 && !op.BodyReq[k] {
-			continue
-		}
-		ex += exampleFlag(k, op.BodyProps[k].Type)
-		shown++
 	}
 	if shown == 0 && len(keys) > 0 {
 		ex += exampleFlag(keys[0], op.BodyProps[keys[0]].Type)
 	}
-	_, _ = fmt.Fprintf(stdout, "\nExample:\n  %s\n", ex)
+	fmt.Fprintf(stdout, "\nExample:\n  %s\n", ex)
 }
 
 func exampleFlag(name, typ string) string {
@@ -828,24 +619,18 @@ func exampleFlag(name, typ string) string {
 	}
 }
 
-func nonEmptyType(t string) string {
-	if t == "" {
-		return "string"
-	}
-	return t
-}
-
 func normalizeFieldKey(s string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), "-", "_"))
 }
 
 func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
+	v := strings.TrimSpace(tok.Value)
 	switch typ {
 	case "boolean":
 		if !tok.HasVal {
 			return true, nil
 		}
-		b, err := strconv.ParseBool(strings.TrimSpace(tok.Value))
+		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return nil, fmt.Errorf("expected boolean (true or false), got %q", tok.Value)
 		}
@@ -854,7 +639,7 @@ func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
 		if !tok.HasVal {
 			return nil, fmt.Errorf("expected integer value")
 		}
-		n, err := strconv.ParseInt(strings.TrimSpace(tok.Value), 10, 64)
+		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("expected integer, got %q", tok.Value)
 		}
@@ -863,7 +648,7 @@ func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
 		if !tok.HasVal {
 			return nil, fmt.Errorf("expected number value")
 		}
-		f, err := strconv.ParseFloat(strings.TrimSpace(tok.Value), 64)
+		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
 			return nil, fmt.Errorf("expected number, got %q", tok.Value)
 		}
@@ -872,16 +657,14 @@ func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
 		if !tok.HasVal {
 			return []string{}, nil
 		}
-		trimmed := strings.TrimSpace(tok.Value)
-		if strings.HasPrefix(trimmed, "[") {
+		if strings.HasPrefix(v, "[") {
 			var arr any
-			if err := json.Unmarshal([]byte(trimmed), &arr); err == nil {
+			if json.Unmarshal([]byte(v), &arr) == nil {
 				return arr, nil
 			}
 		}
-		parts := strings.Split(trimmed, ",")
-		out := make([]string, 0, len(parts))
-		for _, p := range parts {
+		var out []string
+		for p := range strings.SplitSeq(v, ",") {
 			if s := strings.TrimSpace(p); s != "" {
 				out = append(out, s)
 			}
@@ -895,72 +678,43 @@ func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
 	}
 }
 
-func readInputBody(inputFile string, stdin io.Reader) ([]byte, string, error) {
-	var data []byte
-	var err error
-	if inputFile == "-" {
-		data, err = io.ReadAll(io.LimitReader(stdin, 16<<20))
-	} else {
-		data, err = os.ReadFile(inputFile)
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	return data, "application/json", nil
-}
-
 func applyManualFields(payload map[string]any, rawFields, typedFields []string) error {
-	for _, kv := range rawFields {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok || strings.TrimSpace(k) == "" {
-			return fmt.Errorf("invalid -f field %q (expected key=value)", kv)
-		}
-		if strings.HasPrefix(v, "@") && len(v) > 1 {
-			fileBytes, err := os.ReadFile(v[1:])
+	apply := func(fields []string, flagName string, parse func(string) (any, error)) error {
+		for _, kv := range fields {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return fmt.Errorf("invalid %s field %q (expected key=value)", flagName, kv)
+			}
+			val, err := parse(v)
 			if err != nil {
 				return err
 			}
-			v = string(fileBytes)
+			payload[k] = val
 		}
-		payload[k] = v
+		return nil
 	}
-	for _, kv := range typedFields {
-		k, rawVal, ok := strings.Cut(kv, "=")
-		if !ok || strings.TrimSpace(k) == "" {
-			return fmt.Errorf("invalid -F field %q (expected key=value)", kv)
+	if err := apply(rawFields, "-f", func(v string) (any, error) {
+		if strings.HasPrefix(v, "@") && len(v) > 1 {
+			b, err := os.ReadFile(v[1:])
+			return string(b), err
 		}
-		payload[k] = parseTypedJSONValue(rawVal)
+		return v, nil
+	}); err != nil {
+		return err
 	}
-	return nil
+	return apply(typedFields, "-F", func(v string) (any, error) { return parseTypedJSONValue(v), nil })
 }
 
 func parseTypedJSONValue(raw string) any {
-	trimmed := strings.TrimSpace(raw)
-	switch trimmed {
-	case "true":
-		return true
-	case "false":
-		return false
-	case "null":
-		return nil
-	}
 	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed) == nil {
 		return parsed
 	}
 	return raw
 }
 
-func isStdoutTTY() bool {
-	fi, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
-}
-
 func printAPIHelpTo(w io.Writer) {
-	_, _ = fmt.Fprint(w, `Call any Pantheon API operation dynamically from OpenAPI 3.1.
+	fmt.Fprint(w, `Call any Pantheon API operation dynamically from OpenAPI 3.1.
 
 Usage:
   pantheon api                              List grouped operations from OpenAPI 3.1
@@ -983,10 +737,8 @@ Flags:
 Examples:
   pantheon api
   pantheon api status
-  pantheon api runs steer <id> --message "Keep it minimal"
-  pantheon api inbox ship <id> --draft
-  pantheon api harvest set --enabled true
-  pantheon api inbox ship --dry-run
-  pantheon api POST /inbox/<id>/ship -F draft=true
+  pantheon api projects create --id demo --name "Demo App"
+  pantheon api inbox decide <id> --choice approve --ship-pr
+  pantheon api POST /sparks -f idea="Build a CLI" -F auto_build=true
 `)
 }
