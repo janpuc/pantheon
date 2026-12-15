@@ -587,7 +587,8 @@ func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) s
 }
 
 func extractTraceSnippet(tr engine.ToolTrace) string {
-	if len(tr.Arguments) == 0 {
+	raw := strings.TrimSpace(string(tr.Arguments))
+	if raw == "" || raw == "null" || raw == "{}" || raw == "[]" {
 		return ""
 	}
 	var obj struct {
@@ -602,7 +603,7 @@ func extractTraceSnippet(tr engine.ToolTrace) string {
 			return strings.TrimSpace(obj.Query)
 		}
 	}
-	return strings.TrimSpace(string(tr.Arguments))
+	return raw
 }
 
 func formatTurnMeta(it ChatItem) string {

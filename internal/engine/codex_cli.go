@@ -38,10 +38,7 @@ func NewCodexCLIAdapter(binary, baseHome string, extraArgs ...string) *CodexCLIA
 func (c *CodexCLIAdapter) Name() string { return "codex-cli" }
 
 func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
-	promptText := req.UserPrompt
-	if strings.TrimSpace(req.CompiledPacket) != "" {
-		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
-	}
+	promptText := BuildCLIPrompt(req)
 
 	// Create temp CODEX_HOME under BaseHome (outside /tmp) so Codex helper binaries and symlinks work cleanly.
 	parentDir := c.BaseHome

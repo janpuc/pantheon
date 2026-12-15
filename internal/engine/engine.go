@@ -69,6 +69,7 @@ type StreamEvent struct {
 type TurnRequest struct {
 	Model             string
 	Effort            string // low | medium | high (role-bound effort hint)
+	SystemPrompt      string // Optional override for CLI/Mouth harness guidance
 	CompiledPacket    string // Frozen compiled_contexts.packet_markdown
 	LocalSystemPrompt string // Optional ephemeral remote-vs-local boundary note when local bridge is active
 	History           []Message
@@ -114,6 +115,63 @@ type TurnResult struct {
 type EngineAdapter interface {
 	Name() string
 	RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error)
+}
+
+const DefaultMouthCLIGuidance = `You are Pantheon's foreground conversational voice (Mouth).
+Answer conversational replies and follow-ups directly from <recent_conversation> and context without calling tools unless the user asks to inspect or modify cluster, project, web, or pinned local workspace state.
+Never inspect the runner container's own filesystem (/home/pantheon, /tmp, ~/.gemini, ~/.config, or container env/process state).`
+
+// BuildCLIPrompt assembles a continuity-preserving prompt for all subscription CLI adapters
+// (acp, pi-rpc, claude-cli, codex-cli), forwarding Mouth boundary guidance, CompiledPacket,
+// LocalSystemPrompt, bounded recent conversation history, and the current UserPrompt.
+func BuildCLIPrompt(req TurnRequest) string {
+	var sections []string
+
+	sys := strings.TrimSpace(req.SystemPrompt)
+	if sys == "" {
+		sys = DefaultMouthCLIGuidance
+	}
+	sections = append(sections, sys)
+
+	if lp := strings.TrimSpace(req.LocalSystemPrompt); lp != "" {
+		sections = append(sections, lp)
+	}
+	if pkt := strings.TrimSpace(req.CompiledPacket); pkt != "" {
+		sections = append(sections, pkt)
+	}
+
+	if len(req.History) > 0 {
+		start := 0
+		if len(req.History) > 16 {
+			start = len(req.History) - 16
+		}
+		var histLines []string
+		for _, m := range req.History[start:] {
+			txt := strings.TrimSpace(m.Content)
+			if txt == "" {
+				continue
+			}
+			if r := []rune(txt); len(r) > 3000 {
+				txt = string(r[:3000])
+			}
+			roleLabel := "User"
+			switch strings.ToLower(strings.TrimSpace(m.Role)) {
+			case "assistant":
+				roleLabel = "Assistant"
+			case "system":
+				roleLabel = "System"
+			case "tool":
+				roleLabel = "Tool"
+			}
+			histLines = append(histLines, roleLabel+": "+txt)
+		}
+		if len(histLines) > 0 {
+			sections = append(sections, "<recent_conversation>\n"+strings.Join(histLines, "\n")+"\n</recent_conversation>")
+		}
+	}
+
+	sections = append(sections, strings.TrimSpace(req.UserPrompt))
+	return strings.Join(sections, "\n\n---\n\n")
 }
 
 // AssembleMessages builds the strict prompt-cache-stable message layout:

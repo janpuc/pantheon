@@ -135,4 +135,14 @@ func TestLiveToolStartDeduplicationResultCheckmarkAndHumanizeLabels(t *testing.T
 	if got := humanizeToolLabel(engine.ToolTrace{Name: "pantheon__execute_code"}, false); got != "Running Code Mode script" {
 		t.Fatalf("expected generic execute_code fallback, got %q", got)
 	}
+
+	// extractTraceSnippet suppresses literal null / {} / [] so expanded tool blocks stay clean.
+	for _, raw := range []string{"", "null", " null ", "{}", "[]"} {
+		if got := extractTraceSnippet(engine.ToolTrace{Arguments: json.RawMessage(raw)}); got != "" {
+			t.Fatalf("extractTraceSnippet(%q) = %q, want empty string", raw, got)
+		}
+	}
+	if got := extractTraceSnippet(engine.ToolTrace{Arguments: json.RawMessage(`{"code":"return 1;"}`)}); got != "return 1;" {
+		t.Fatalf("extractTraceSnippet code = %q, want 'return 1;'", got)
+	}
 }

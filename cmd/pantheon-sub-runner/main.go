@@ -98,13 +98,16 @@ func main() {
 		}
 
 		turnReq := engine.TurnRequest{
-			Model:          req.Model,
-			Effort:         req.Effort,
-			CompiledPacket: req.CompiledPacket,
-			UserPrompt:     req.UserPrompt,
-			MCPServerURL:   req.MCPServerURL,
-			MCPToken:       req.MCPToken,
-			WorkDir:        req.WorkDir,
+			Model:             req.Model,
+			Effort:            req.Effort,
+			SystemPrompt:      req.SystemPrompt,
+			CompiledPacket:    req.CompiledPacket,
+			LocalSystemPrompt: req.LocalSystemPrompt,
+			History:           req.History,
+			UserPrompt:        req.UserPrompt,
+			MCPServerURL:      req.MCPServerURL,
+			MCPToken:          req.MCPToken,
+			WorkDir:           req.WorkDir,
 		}
 		if req.Stream {
 			w.Header().Set("Content-Type", "application/x-ndjson")

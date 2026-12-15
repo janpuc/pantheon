@@ -32,10 +32,7 @@ func NewClaudeCLIAdapter(binary string, extraArgs ...string) *ClaudeCLIAdapter {
 func (c *ClaudeCLIAdapter) Name() string { return "claude-cli" }
 
 func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
-	promptText := req.UserPrompt
-	if strings.TrimSpace(req.CompiledPacket) != "" {
-		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
-	}
+	promptText := BuildCLIPrompt(req)
 
 	tmpDir, err := os.MkdirTemp("", "pantheon-claude-*")
 	if err != nil {

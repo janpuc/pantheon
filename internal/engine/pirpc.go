@@ -148,10 +148,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		_ = cmd.Wait()
 	}()
 
-	promptText := req.UserPrompt
-	if strings.TrimSpace(req.CompiledPacket) != "" {
-		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
-	}
+	promptText := BuildCLIPrompt(req)
 	rpcReq := map[string]any{
 		"type":    "prompt",
 		"message": promptText,

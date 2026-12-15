@@ -34,17 +34,20 @@ type SubRunnerStatus struct {
 
 // RemoteSubRequest is sent from pantheond to pantheon-sub-runner /v1/turn.
 type RemoteSubRequest struct {
-	Adapter        string   `json:"adapter"` // acp | pi-rpc | claude-cli | codex-cli
-	Command        string   `json:"command,omitempty"`
-	Args           []string `json:"args,omitempty"`
-	Model          string   `json:"model"`
-	Effort         string   `json:"effort,omitempty"` // low | medium | high
-	CompiledPacket string   `json:"compiled_packet,omitempty"`
-	UserPrompt     string   `json:"user_prompt"`
-	MCPServerURL   string   `json:"mcp_server_url"`
-	MCPToken       string   `json:"mcp_token,omitempty"`
-	WorkDir        string   `json:"work_dir,omitempty"`
-	Stream         bool     `json:"stream,omitempty"`
+	Adapter           string    `json:"adapter"` // acp | pi-rpc | claude-cli | codex-cli
+	Command           string    `json:"command,omitempty"`
+	Args              []string  `json:"args,omitempty"`
+	Model             string    `json:"model"`
+	Effort            string    `json:"effort,omitempty"` // low | medium | high
+	SystemPrompt      string    `json:"system_prompt,omitempty"`
+	CompiledPacket    string    `json:"compiled_packet,omitempty"`
+	LocalSystemPrompt string    `json:"local_system_prompt,omitempty"`
+	History           []Message `json:"history,omitempty"`
+	UserPrompt        string    `json:"user_prompt"`
+	MCPServerURL      string    `json:"mcp_server_url"`
+	MCPToken          string    `json:"mcp_token,omitempty"`
+	WorkDir           string    `json:"work_dir,omitempty"`
+	Stream            bool      `json:"stream,omitempty"`
 }
 
 // RemoteSubStreamEvent is one NDJSON line returned by pantheon-sub-runner when Stream is true.
@@ -85,17 +88,20 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		return nil, fmt.Errorf("subscription runner URL is not configured")
 	}
 	payload := RemoteSubRequest{
-		Adapter:        r.AdapterName,
-		Command:        r.Command,
-		Args:           r.Args,
-		Model:          req.Model,
-		Effort:         req.Effort,
-		CompiledPacket: req.CompiledPacket,
-		UserPrompt:     req.UserPrompt,
-		MCPServerURL:   req.MCPServerURL,
-		MCPToken:       req.MCPToken,
-		WorkDir:        req.WorkDir,
-		Stream:         onEvent != nil,
+		Adapter:           r.AdapterName,
+		Command:           r.Command,
+		Args:              r.Args,
+		Model:             req.Model,
+		Effort:            req.Effort,
+		SystemPrompt:      req.SystemPrompt,
+		CompiledPacket:    req.CompiledPacket,
+		LocalSystemPrompt: req.LocalSystemPrompt,
+		History:           req.History,
+		UserPrompt:        req.UserPrompt,
+		MCPServerURL:      req.MCPServerURL,
+		MCPToken:          req.MCPToken,
+		WorkDir:           req.WorkDir,
+		Stream:            onEvent != nil,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

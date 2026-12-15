@@ -363,10 +363,7 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		}
 	}
 
-	promptText := req.UserPrompt
-	if strings.TrimSpace(req.CompiledPacket) != "" {
-		promptText = req.CompiledPacket + "\n\n---\n\n" + req.UserPrompt
-	}
+	promptText := BuildCLIPrompt(req)
 
 	promptResp, err := conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: sess.SessionId,
