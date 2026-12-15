@@ -361,12 +361,28 @@ func renderUnderlinedGhostRune(r rune, col lipgloss.Color) string {
 // vertical beam caret and zero-shift inline ghost text, never falling back to a block cursor
 // when the cursor is at the end of a long or wrapped prompt.
 func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width int, modeOpt ...ComposerMode) string {
-	if !ta.Focused() {
-		return ta.View()
-	}
 	mode := modeNormal
 	if len(modeOpt) > 0 {
 		mode = modeOpt[0]
+	}
+	return renderComposerWithGhostAndAttachments(ta, theme, ghost, width, mode, nil, 0, 0)
+}
+
+// renderComposerWithGhostAndAttachments renders the composer with zero-jump empty-composer ghost/placeholder,
+// thin beam caret, and inline atomic attachment chips ([ #1 dolomiti.webp ] / pulsing chevron while uploading /
+// crimson armed-delete highlight on first Backspace).
+func renderComposerWithGhostAndAttachments(
+	ta textarea.Model,
+	theme Theme,
+	ghost string,
+	width int,
+	mode ComposerMode,
+	atts []ComposerAttachment,
+	armedDeleteID int,
+	frame int,
+) string {
+	if !ta.Focused() {
+		return ta.View()
 	}
 	marker, markerColor := composerModePromptAndColor(mode, theme)
 	promptStyle := lipgloss.NewStyle().Foreground(markerColor).Bold(true)
@@ -376,11 +392,17 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 	if val == "" {
 		prompt := promptStyle.Render(marker)
 		if ghost != "" && mode == modeNormal {
-			chip := clipToWidth(ghost, maxInt(0, contentW-1))
-			return prompt + renderColoredCaret(markerColor) + theme.MetaText.Render(chip)
+			chip := clipToWidth(strings.TrimLeft(ghost, " "), maxInt(0, contentW))
+			if chipRunes := []rune(chip); len(chipRunes) > 0 {
+				return prompt + renderUnderlinedGhostRune(chipRunes[0], markerColor) + theme.MetaText.Render(string(chipRunes[1:]))
+			}
+			return prompt + renderColoredCaret(markerColor)
 		}
-		ph := clipToWidth(ta.Placeholder, maxInt(0, contentW-1))
-		return prompt + renderColoredCaret(markerColor) + ta.FocusedStyle.Placeholder.Render(ph)
+		ph := clipToWidth(strings.TrimLeft(ta.Placeholder, " "), maxInt(0, contentW))
+		if phRunes := []rune(ph); len(phRunes) > 0 {
+			return prompt + renderUnderlinedGhostRune(phRunes[0], markerColor) + ta.FocusedStyle.Placeholder.Render(string(phRunes[1:]))
+		}
+		return prompt + renderColoredCaret(markerColor)
 	}
 
 	if !composerCursorAtEnd(ta) {
@@ -404,7 +426,7 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 			prefix = marker
 		}
 		prompt := promptStyle.Render(prefix)
-		typed := ta.FocusedStyle.Text.Render(ln)
+		typed := styleComposerLineWithAttachments(ln, ta.FocusedStyle.Text, theme, atts, armedDeleteID, frame)
 		if i < len(visible)-1 {
 			rendered = append(rendered, prompt+typed)
 			continue

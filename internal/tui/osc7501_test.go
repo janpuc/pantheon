@@ -197,11 +197,11 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	}
 	m.syncProgramStatus()
 	out := buf.String()
-	if !strings.Contains(out, "\x1b]0;Pantheon (1) / todo-demo\x1b\\") {
+	if !strings.Contains(out, "\x1b]0;Φ (1) Pantheon › todo-demo\x1b\\") {
 		t.Fatalf("expected OSC 0 title with waiting count and project, got %q", out)
 	}
-	if strings.Contains(out, "⌶") || strings.Contains(out, "·") {
-		t.Fatalf("expected plain zero-dot OSC 0 title, got %q", out)
+	if strings.Contains(out, "⌶") || strings.Contains(out, "·") || strings.Contains(out, "/") {
+		t.Fatalf("expected clean Φ Pantheon › title without slashes or dots, got %q", out)
 	}
 	if !strings.Contains(out, "\x1b]9;4;1;80\x1b\\") {
 		t.Fatalf("expected OSC 9;4;1;80 progress bar for verify phase, got %q", out)
@@ -212,20 +212,20 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	m.project = ""
 	m.activeTab = TabInbox
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon (1) / Inbox\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon (1) / Inbox, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Inbox\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Inbox, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabProjects
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon (1) / Projects\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon (1) / Projects, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Projects\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Projects, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabStream
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon (1)\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon (1), got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon, got %q", buf.String())
 	}
 
 	// Clear waiting inbox cards -> zero-count titles.
@@ -233,27 +233,27 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	buf.Reset()
 	m.activeTab = TabStream
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ Pantheon, got %q", buf.String())
 	}
 	buf.Reset()
 	m.project = "payments-api"
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon / payments-api\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon / payments-api, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › payments-api\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ Pantheon › payments-api, got %q", buf.String())
 	}
 	buf.Reset()
 	m.project = ""
 	m.activeTab = TabInbox
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon / Inbox\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon / Inbox, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Inbox\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ Pantheon › Inbox, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabProjects
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Pantheon / Projects\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Pantheon / Projects, got %q", buf.String())
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Projects\x1b\\") {
+		t.Fatalf("expected OSC 0 title for Φ Pantheon › Projects, got %q", buf.String())
 	}
 
 	// 7. Disabled reporter emits nothing.

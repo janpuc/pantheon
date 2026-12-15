@@ -858,23 +858,43 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 		surfaceBg = lipgloss.Color("#f0f3f7")
 	}
 	innerW := maxInt(20, width-3)
-	for i, tr := range traces {
+	for _, tr := range traces {
 		running := strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0
 		dur := ""
 		if tr.DurationMs > 0 {
 			dur = fmt.Sprintf("  %s", formatHumanDuration(tr.DurationMs))
 		}
+		var statusGlyph string
+		switch {
+		case tr.IsError:
+			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Danger).Bold(true).Render("✕")
+		case running:
+			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Accent).Bold(true).Render("◜")
+		default:
+			statusGlyph = lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Success).Bold(true).Render("✓")
+		}
+		cleanName := cleanToolDisplayName(tr.Name)
 		var itemLines []string
-		itemLines = append(itemLines, lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Text).Bold(true).Render(fmt.Sprintf("[%d] %s", i+1, tr.Name))+lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(dur))
+		itemLines = append(itemLines,
+			statusGlyph+
+				lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Text).Bold(true).Render(" "+cleanName)+
+				lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(dur),
+		)
 		if code := extractTraceSnippet(tr); code != "" {
 			codeBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.CodeText.GetForeground())
-			for _, cl := range strings.Split(truncateStr(code, 500), "\n") {
-				itemLines = append(itemLines, codeBgStyle.Render("  "+truncateStr(cl, maxInt(16, innerW-2))))
+			maxLines := 10
+			codeLines := strings.Split(code, "\n")
+			for li, cl := range codeLines {
+				if li >= maxLines {
+					itemLines = append(itemLines, lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(fmt.Sprintf("  +%d more lines", len(codeLines)-maxLines)))
+					break
+				}
+				itemLines = append(itemLines, codeBgStyle.Render("  "+truncateStr(strings.ReplaceAll(cl, "\t", "  "), maxInt(16, innerW-4))))
 			}
 		}
-		if out := strings.TrimSpace(tr.Output); out != "" {
+		if out := formatCleanToolOutput(tr.Output); out != "" {
 			outBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted)
-			itemLines = append(itemLines, outBgStyle.Render("  -> "+singleLine(out, maxInt(16, innerW-5))))
+			itemLines = append(itemLines, outBgStyle.Render("  ↳ "+singleLine(out, maxInt(16, innerW-6))))
 		}
 		card := lipgloss.NewStyle().
 			Background(surfaceBg).
@@ -920,24 +940,121 @@ func renderCompareColumn(theme Theme, tag string, side CompareSide, width int) s
 	return theme.ToolBar.Width(width).Render(theme.AsstLabel.Render(meta) + "\n" + body)
 }
 
+func cleanToolDisplayName(name string) string {
+	s := strings.TrimSpace(name)
+	for _, pref := range []string{"mcp__pantheon-codemode__", "pantheon-codemode__", "mcp__pantheon__", "mcp__"} {
+		if strings.HasPrefix(s, pref) {
+			s = strings.TrimPrefix(s, pref)
+			break
+		}
+	}
+	if s == "" {
+		return "tool"
+	}
+	return s
+}
+
 func extractTraceSnippet(tr engine.ToolTrace) string {
 	raw := strings.TrimSpace(string(tr.Arguments))
 	if raw == "" || raw == "null" || raw == "{}" || raw == "[]" {
 		return ""
 	}
-	var obj struct {
-		Code  string `json:"code"`
-		Query string `json:"query"`
-	}
-	if err := json.Unmarshal(tr.Arguments, &obj); err == nil {
-		if obj.Code != "" {
-			return strings.TrimSpace(obj.Code)
+	// Unwrap both direct arguments and ACP/MCP envelope wrappers:
+	// {"Arguments": {"code": "..."}, "ServerName": "pantheon-codemode", "ToolName": "execute_code"}
+	var generic map[string]any
+	if err := json.Unmarshal(tr.Arguments, &generic); err == nil && len(generic) > 0 {
+		inner := generic
+		for _, wrapKey := range []string{"Arguments", "arguments", "args", "input"} {
+			if sub, ok := generic[wrapKey]; ok {
+				switch v := sub.(type) {
+				case map[string]any:
+					inner = v
+				case string:
+					var parsed map[string]any
+					if json.Unmarshal([]byte(v), &parsed) == nil && len(parsed) > 0 {
+						inner = parsed
+					}
+				}
+				break
+			}
 		}
-		if obj.Query != "" {
-			return strings.TrimSpace(obj.Query)
+		if code, ok := inner["code"].(string); ok && strings.TrimSpace(code) != "" {
+			return unescapeCodeSnippet(code)
+		}
+		if q, ok := inner["query"].(string); ok && strings.TrimSpace(q) != "" {
+			return strings.TrimSpace(q)
+		}
+		if cmd, ok := inner["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			return strings.TrimSpace(cmd)
+		}
+		// Render concise key=value pairs without raw outer wrapper noise.
+		var parts []string
+		for k, v := range inner {
+			kl := strings.ToLower(k)
+			if kl == "servername" || kl == "server_name" || kl == "toolname" || kl == "tool_name" {
+				continue
+			}
+			valStr := strings.TrimSpace(fmt.Sprint(v))
+			if valStr == "" || valStr == "<nil>" {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%s=%s", k, truncateStr(singleLine(valStr, 80), 80)))
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "  ")
+		}
+		return ""
+	}
+	return unescapeCodeSnippet(raw)
+}
+
+func unescapeCodeSnippet(code string) string {
+	s := strings.TrimSpace(code)
+	if !strings.Contains(s, "\n") && strings.Contains(s, `\n`) {
+		s = strings.ReplaceAll(s, `\r\n`, "\n")
+		s = strings.ReplaceAll(s, `\n`, "\n")
+		s = strings.ReplaceAll(s, `\t`, "  ")
+	}
+	return strings.TrimSpace(s)
+}
+
+func formatCleanToolOutput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "null" || s == "{}" {
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(s), &obj); err == nil {
+		// MCP content envelope: {"content":[{"type":"text","text":"..."}]}
+		if arr, ok := obj["content"].([]any); ok && len(arr) > 0 {
+			var texts []string
+			for _, elem := range arr {
+				if m, ok := elem.(map[string]any); ok {
+					if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
+						texts = append(texts, strings.TrimSpace(txt))
+					}
+				}
+			}
+			if len(texts) > 0 {
+				return formatCleanToolOutput(strings.Join(texts, " "))
+			}
+		}
+		for _, k := range []string{"error", "output", "result", "stdout", "summary", "text", "message"} {
+			if v, ok := obj[k]; ok && v != nil {
+				switch vt := v.(type) {
+				case string:
+					if strings.TrimSpace(vt) != "" {
+						return strings.TrimSpace(vt)
+					}
+				default:
+					if b, merr := json.Marshal(vt); merr == nil && string(b) != "null" && string(b) != `""` {
+						return string(b)
+					}
+				}
+			}
 		}
 	}
-	return raw
+	return s
 }
 
 func formatTurnMeta(it ChatItem) string {

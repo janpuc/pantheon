@@ -262,13 +262,16 @@ type Model struct {
 	streamToolLines    []LineRange
 	usageOpen          bool
 	shortcutsOpen      bool
-	refreshingQ        bool
-	bgFetching         int
-	uploadingFiles     int
-	uploadingNames     []string
-	uploadStart        time.Time
-	uploadCancel       context.CancelFunc
-	pendingAttachments []brain.Artifact
+	refreshingQ         bool
+	bgFetching          int
+	uploadingFiles      int
+	uploadingNames      []string
+	uploadStart         time.Time
+	uploadCancel        context.CancelFunc
+	pendingAttachments  []brain.Artifact
+	composerAttachments []ComposerAttachment
+	nextAttachID        int
+	armedDeleteAttID    int
 	exitArmed          bool
 	exitSeq            int
 	exitHint           string
@@ -494,7 +497,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.streaming || m.localCmdRunning || m.emptyCanvasVisible() {
 				m.refreshViewportContent()
 			}
-			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%4 == 0 {
+			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%5 == 0 {
 				m.syncProgramStatus()
 			}
 			return m, tickEvery100ms()
@@ -705,8 +708,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if len(msg.uploaded) > 0 {
 			m.pendingAttachments = append(m.pendingAttachments, msg.uploaded...)
+			m.attachArtifactsToInlineTokens(msg.uploaded)
 		}
 		if msg.flagged != nil {
+			m.removeUploadingInlineTokens(msg.flagged.Filename)
 			m.clearUploadState()
 			m.pendingSecret = msg.flagged
 			m.notice = fmt.Sprintf("possible secret in %s", msg.flagged.Filename)
@@ -716,6 +721,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
+			m.removeUploadingInlineTokens("")
 			m.clearUploadState()
 			if errors.Is(msg.err, context.Canceled) {
 				m.resizeLayout()
@@ -988,6 +994,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filesUploadedMsg:
 		m.clearUploadState()
 		if msg.err != nil {
+			m.removeUploadingInlineTokens("")
 			clean := FormatUserErrorSummary(msg.err)
 			m.notice = "upload error: " + clean
 			m.lastOutcome = ProgramStateError
@@ -996,6 +1003,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pendingAttachments = append(m.pendingAttachments, msg.artifacts...)
+		m.attachArtifactsToInlineTokens(msg.artifacts)
 		m.resizeLayout()
 		if len(msg.artifacts) == 1 {
 			m.notice = fmt.Sprintf("attached %s (%s)", msg.artifacts[0].Filename, FormatBytes(msg.artifacts[0].SizeBytes))
@@ -1511,6 +1519,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.uploadCancel != nil {
 				m.uploadCancel()
 			}
+			m.removeUploadingInlineTokens("")
 			m.clearUploadState()
 			m.notice = "upload cancelled"
 			m.resizeLayout()
@@ -1728,6 +1737,9 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.String()
+	if key != "backspace" {
+		m.armedDeleteAttID = 0
+	}
 	kb := m.keys.Merge()
 	if config.MatchesKey(key, kb.ScrollTop) {
 		m.viewport.GotoTop()
@@ -1771,13 +1783,15 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
-			nextVal := m.ghostSuffix
-			m.composer.SetValue(nextVal)
-			m.composer.CursorEnd()
-			m.syncComposerHeight()
-			m.clearGhost()
-			m.haptics.TriggerTabAccept()
-			return m, nil
+			accepted, rest := nextWordFromSuffix(strings.TrimLeft(m.ghostSuffix, " "))
+			if accepted != "" {
+				m.composer.SetValue(accepted)
+				m.composer.CursorEnd()
+				m.syncComposerHeight()
+				m.ghostSuffix = rest
+				m.haptics.TriggerTabAccept()
+				return m, nil
+			}
 		}
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
 			accepted, rest := nextWordFromSuffix(m.ghostSuffix)
@@ -1842,6 +1856,25 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.composer.Value() == "" && m.composerMode != modeNormal {
 			m.setComposerMode(modeNormal)
 			return m, nil
+		}
+		if composerCursorAtEnd(m.composer) {
+			if att, _, ok := trailingInlineAttachmentAtEnd(m.composer.Value(), m.composerAttachments); ok {
+				if m.armedDeleteAttID == att.ID {
+					nextVal := removeInlineToken(m.composer.Value(), att.Token())
+					m.composer.SetValue(nextVal)
+					m.composer.CursorEnd()
+					m.syncComposerHeight()
+					m.removeComposerAttachmentByID(att.ID)
+					m.armedDeleteAttID = 0
+					m.haptics.TriggerClick()
+					m.notice = fmt.Sprintf("removed %s", att.Filename)
+					m.resizeLayout()
+					return m, nil
+				}
+				m.armedDeleteAttID = att.ID
+				m.notice = fmt.Sprintf("Backspace again to remove %s", att.Filename)
+				return m, nil
+			}
 		}
 		if m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
 			removed := m.pendingAttachments[len(m.pendingAttachments)-1]
@@ -2144,7 +2177,28 @@ func (m *Model) startFileUpload(paths []string) tea.Cmd {
 	}
 	m.uploadingFiles += len(paths)
 	for _, p := range paths {
-		m.uploadingNames = append(m.uploadingNames, filepath.Base(p))
+		base := filepath.Base(p)
+		m.uploadingNames = append(m.uploadingNames, base)
+		m.nextAttachID++
+		att := ComposerAttachment{
+			ID:        m.nextAttachID,
+			LocalPath: p,
+			Filename:  base,
+			Uploading: true,
+		}
+		m.composerAttachments = append(m.composerAttachments, att)
+		curVal := m.composer.Value()
+		tok := att.Token()
+		switch {
+		case curVal == "":
+			m.composer.SetValue(tok + " ")
+		case strings.HasSuffix(curVal, " ") || strings.HasSuffix(curVal, "\n"):
+			m.composer.SetValue(curVal + tok + " ")
+		default:
+			m.composer.SetValue(curVal + " " + tok + " ")
+		}
+		m.composer.CursorEnd()
+		m.syncComposerHeight()
 	}
 	if m.uploadStart.IsZero() {
 		m.uploadStart = time.Now()
@@ -2161,6 +2215,79 @@ func (m *Model) startFileUpload(paths []string) tea.Cmd {
 	return tea.Batch(m.cmdScanAndUploadFilesCtx(uploadCtx, paths), tickEvery100ms())
 }
 
+func (m *Model) attachArtifactsToInlineTokens(uploaded []brain.Artifact) {
+	for _, art := range uploaded {
+		artCopy := art
+		matched := false
+		for i := range m.composerAttachments {
+			if m.composerAttachments[i].Uploading && strings.EqualFold(m.composerAttachments[i].Filename, artCopy.Filename) {
+				m.composerAttachments[i].Uploading = false
+				m.composerAttachments[i].Artifact = &artCopy
+				m.composerAttachments[i].SizeBytes = artCopy.SizeBytes
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			for i := range m.composerAttachments {
+				if m.composerAttachments[i].Uploading {
+					m.composerAttachments[i].Uploading = false
+					m.composerAttachments[i].Artifact = &artCopy
+					m.composerAttachments[i].SizeBytes = artCopy.SizeBytes
+					break
+				}
+			}
+		}
+	}
+}
+
+func (m *Model) removeUploadingInlineTokens(onlyFilename string) {
+	var kept []ComposerAttachment
+	curVal := m.composer.Value()
+	changed := false
+	for _, a := range m.composerAttachments {
+		if a.Uploading && (onlyFilename == "" || strings.EqualFold(a.Filename, onlyFilename)) {
+			curVal = removeInlineToken(curVal, a.Token())
+			changed = true
+			continue
+		}
+		kept = append(kept, a)
+	}
+	m.composerAttachments = kept
+	if changed {
+		m.composer.SetValue(curVal)
+		m.composer.CursorEnd()
+		m.syncComposerHeight()
+	}
+}
+
+func (m *Model) removeComposerAttachmentByID(id int) {
+	var kept []ComposerAttachment
+	var removedArtID string
+	var removedName string
+	for _, a := range m.composerAttachments {
+		if a.ID == id {
+			removedName = a.Filename
+			if a.Artifact != nil {
+				removedArtID = a.Artifact.ID
+			}
+			continue
+		}
+		kept = append(kept, a)
+	}
+	m.composerAttachments = kept
+	var keptPending []brain.Artifact
+	removedPending := false
+	for _, p := range m.pendingAttachments {
+		if !removedPending && ((removedArtID != "" && p.ID == removedArtID) || (removedArtID == "" && strings.EqualFold(p.Filename, removedName))) {
+			removedPending = true
+			continue
+		}
+		keptPending = append(keptPending, p)
+	}
+	m.pendingAttachments = keptPending
+}
+
 func (m *Model) clearUploadState() {
 	m.uploadingFiles = 0
 	m.uploadingNames = nil
@@ -2173,31 +2300,39 @@ func (m Model) terminalTitleContext() string {
 	if m.status != nil && m.status.InboxOpenCount > inboxN {
 		inboxN = m.status.InboxOpenCount
 	}
-	base := "Pantheon"
+	base := BrandGlyph + " Pantheon"
 	if inboxN > 0 {
-		base = fmt.Sprintf("Pantheon (%d)", inboxN)
+		base = fmt.Sprintf("%s (%d) Pantheon", BrandGlyph, inboxN)
 	}
-	title := base
+	topic := ""
 	if m.activeTab == TabStream {
 		if st := strings.TrimSpace(m.semanticTitle); st != "" {
-			title = base + " / " + st
+			topic = st
 		} else if proj := strings.TrimSpace(m.project); proj != "" {
-			title = base + " / " + proj
+			topic = proj
 		}
 	} else if proj := strings.TrimSpace(m.project); proj != "" {
-		title = base + " / " + proj
+		topic = proj
 	} else {
 		switch m.activeTab {
 		case TabInbox:
-			title = base + " / Inbox"
+			topic = "Inbox"
 		case TabProjects:
-			title = base + " / Projects"
+			topic = "Projects"
 		}
 	}
-	if m.streaming || m.localCmdRunning || m.uploadingFiles > 0 {
-		return ChevronPulse(m.animFrame) + " " + title
+	working := m.streaming || m.localCmdRunning || m.uploadingFiles > 0
+	sep := "›"
+	if working && (m.animFrame/5)%2 == 1 {
+		sep = "»"
 	}
-	return title
+	if topic != "" {
+		return base + " " + sep + " " + topic
+	}
+	if working {
+		return base + " " + sep
+	}
+	return base
 }
 
 func (m *Model) syncProgramStatus() {
@@ -2481,8 +2616,13 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 
 	fork := false
 
-	attached := append([]brain.Artifact(nil), m.pendingAttachments...)
+	llmText, _, attached := expandInlineComposerAttachments(text, m.composerAttachments, m.pendingAttachments)
+	if llmText != "" {
+		text = llmText
+	}
 	m.pendingAttachments = nil
+	m.composerAttachments = nil
+	m.armedDeleteAttID = 0
 	if len(attached) > 0 {
 		m.resizeLayout()
 	}
@@ -2778,6 +2918,9 @@ func (m Model) triggerInboxAction(actionID string) (tea.Model, tea.Cmd) {
 
 func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if key != "backspace" {
+		m.armedDeleteAttID = 0
+	}
 	kb := m.keys.Merge()
 	if m.inbox.Inspecting != nil {
 		switch key {
@@ -2828,6 +2971,9 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if key != "backspace" {
+		m.armedDeleteAttID = 0
+	}
 	kb := m.keys.Merge()
 	switch {
 	case key == "j" || key == "down":
@@ -3033,25 +3179,41 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		appendBlock(strings.Join(ac, "\n"))
 	}
 	attachStartLine := -1
-	if len(m.pendingAttachments) > 0 {
+	// Show stacked legacy rows ONLY for pending attachments not already represented by inline composer tokens.
+	inlineArtIDs := make(map[string]bool, len(m.composerAttachments))
+	inlineNames := make(map[string]bool, len(m.composerAttachments))
+	for _, ca := range m.composerAttachments {
+		if ca.Artifact != nil && ca.Artifact.ID != "" {
+			inlineArtIDs[ca.Artifact.ID] = true
+		}
+		inlineNames[strings.ToLower(ca.Filename)] = true
+	}
+	var nonInlinePending []brain.Artifact
+	for _, a := range m.pendingAttachments {
+		if (a.ID != "" && inlineArtIDs[a.ID]) || inlineNames[strings.ToLower(a.Filename)] {
+			continue
+		}
+		nonInlinePending = append(nonInlinePending, a)
+	}
+	if len(nonInlinePending) > 0 {
 		attachStartLine = lineOffset
 		baseURL := ""
 		if m.client != nil {
 			baseURL = m.client.BaseURL
 		}
 		var rows []string
-		for i, a := range m.pendingAttachments {
+		for i, a := range nonInlinePending {
 			chip := m.theme.BadgeInfo.Render(RenderArtifactChip(baseURL, a))
 			removeBtn := m.theme.MetaText.Render("  ×")
 			hint := ""
-			if i == len(m.pendingAttachments)-1 && m.composer.Value() == "" {
+			if i == len(nonInlinePending)-1 && m.composer.Value() == "" {
 				hint = m.theme.MetaText.Render("  Backspace to remove")
 			}
 			rows = append(rows, "  "+chip+removeBtn+hint)
 		}
 		appendBlock(strings.Join(rows, "\n"))
 	}
-	if m.uploadingFiles > 0 {
+	if m.uploadingFiles > 0 && len(m.composerAttachments) == 0 {
 		names := m.uploadingNames
 		if len(names) == 0 {
 			for i := 0; i < m.uploadingFiles; i++ {
@@ -3109,7 +3271,7 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 			appendBlock(m.theme.Rule(ruleW))
 		}
 	}
-	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
+	appendBlock(renderComposerWithGhostAndAttachments(m.composer, m.theme, m.ghostSuffix, width, m.composerMode, m.composerAttachments, m.armedDeleteAttID, m.animFrame))
 	if m.composerMode == modeCommand && m.cmdRiskPreview != nil && strings.TrimSpace(m.composer.Value()) != "" {
 		if badge := renderRiskBadge(m.theme, m.cmdRiskPreview); badge != "" {
 			appendBlock("  " + badge)
@@ -3235,9 +3397,6 @@ func (m Model) View() string {
 	if m.palette.Open {
 		return RenderPalette(m.theme, &m.palette, w, h)
 	}
-	if m.peek.Open {
-		return RenderPeekOverlay(m.theme, &m.peek, OculusArcSpinner(m.animFrame), m.project, w, h, m.animFrame)
-	}
 	if m.shortcutsOpen {
 		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
 	}
@@ -3261,6 +3420,18 @@ func (m Model) View() string {
 	bodyH := maxInt(1, h-topBarH-footerH)
 	clampBody := func(s string) string {
 		return lipgloss.NewStyle().Width(w).Height(bodyH).MaxHeight(bodyH).Render(s)
+	}
+
+	if m.peek.Open {
+		peekH := maxInt(8, minInt(maxInt(8, bodyH-4), (bodyH*38)/100))
+		vp := m.viewport
+		vp.Height = maxInt(3, bodyH-peekH)
+		if m.autoScroll {
+			vp.GotoBottom()
+		}
+		sheet := RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekH, m.animFrame)
+		body := vp.View() + "\n" + sheet
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 	}
 
 	switch m.activeTab {
@@ -3369,10 +3540,10 @@ func (m Model) renderNowRunningBar(width int) string {
 func (m Model) renderPiFooter(width int) string {
 	innerW := maxInt(24, width-2)
 
-	// --- Line 1: left = architectural scope pill + pinned dir/branch, right = waiting + runs + brain scope ---
-	scopeName := "global"
+	// --- Line 1: left = mounted project (foreground-only bold cyan, omitted when global) + pinned dir/branch ---
+	scopeName := ""
 	scopeBranch := ""
-	brainScope := "global"
+	brainScope := ""
 	if m.project != "" {
 		scopeName = m.project
 		if m.projects.Detail != nil && m.projects.Detail.Project.ID == m.project && m.projects.Detail.Project.DefaultBranch != "" {
@@ -3407,7 +3578,11 @@ func (m Model) renderPiFooter(width int) string {
 	if m.status != nil {
 		connDot = m.theme.MemoryLine.Render("●")
 	}
-	brainLabel := connDot + " " + m.theme.MetaText.Render("brain "+brainScope)
+	brainText := "brain"
+	if brainScope != "" {
+		brainText = "brain " + brainScope
+	}
+	brainLabel := connDot + " " + m.theme.MetaText.Render(brainText)
 	if m.activeTab == TabStream && m.ghostSuffix != "" && !m.exitArmed {
 		brainLabel = m.theme.KeyCap.Render("Tab") + " " + m.theme.MetaText.Render("word") + "  " +
 			m.theme.KeyCap.Render("→") + " " + m.theme.MetaText.Render("all") + "  " +
@@ -3416,11 +3591,6 @@ func (m Model) renderPiFooter(width int) string {
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
-	scopeStyle := m.theme.ScopePill
-	if m.project != "" {
-		scopeStyle = m.theme.ScopePillMounted
-	}
-	line1Left := scopeStyle.Render(scopeName)
 	pinnedShort := ShortenLocalPath(m.pinnedDir)
 	var extraParts []string
 	if pinnedShort != "" {
@@ -3429,22 +3599,25 @@ func (m Model) renderPiFooter(width int) string {
 	if scopeBranch != "" {
 		extraParts = append(extraParts, "⎇ "+scopeBranch)
 	}
-	line1LeftWithPin := line1Left
-	if len(extraParts) > 0 {
-		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(strings.Join(extraParts, "  "))
+	var leftSegments []string
+	if scopeName != "" {
+		leftSegments = append(leftSegments, m.theme.ScopePillMounted.Render(scopeName))
 	}
+	if len(extraParts) > 0 {
+		leftSegments = append(leftSegments, m.theme.MetaText.Render(strings.Join(extraParts, "  ")))
+	}
+	line1Left := strings.Join(leftSegments, "  ")
 	right1 := right1Full
-	if len(extraParts) > 0 && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
-		line1Left = line1LeftWithPin
-	} else if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
+	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		right1 = right1Compact
-		if len(extraParts) > 0 && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
-			line1Left = line1LeftWithPin
-		}
 	}
 	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		maxLeft := maxInt(10, innerW-lipgloss.Width(right1)-2)
-		line1Left = scopeStyle.Render(truncateStr(scopeName, maxLeft))
+		if scopeName != "" {
+			line1Left = m.theme.ScopePillMounted.Render(truncateStr(scopeName, maxLeft))
+		} else if len(extraParts) > 0 {
+			line1Left = m.theme.MetaText.Render(truncateStr(strings.Join(extraParts, "  "), maxLeft))
+		}
 	}
 	pad1 := maxInt(1, innerW-lipgloss.Width(line1Left)-lipgloss.Width(right1))
 	line1 := line1Left + strings.Repeat(" ", pad1) + right1

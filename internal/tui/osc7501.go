@@ -164,18 +164,21 @@ func stdoutIsTTY() bool {
 	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
-// FormatTerminalTitle builds an OSC 0 (icon + window title) sequence with zero middle dots.
-// Examples: "Pantheon", "Pantheon (2)", "Pantheon / my-app", "Pantheon (2) / Inbox".
+// FormatTerminalTitle builds an OSC 0 (icon + window title) sequence using the canonical
+// "Φ Pantheon › <topic>" / "Φ (N) Pantheon › <topic>" brand motif with zero slashes or middle dots.
+// While working, active callers pulse "›" <-> "»" cleanly without replacing "Pantheon".
 func FormatTerminalTitle(contextLabel string) string {
 	clean := sanitizeProgramStatusMessage(contextLabel)
 	var title string
 	switch {
-	case clean == "" || strings.EqualFold(clean, "Pantheon"):
-		title = "Pantheon"
-	case strings.HasPrefix(clean, "Pantheon") || strings.HasPrefix(clean, "› ") || strings.HasPrefix(clean, "» "):
+	case clean == "" || strings.EqualFold(clean, "Pantheon") || clean == BrandGlyph+" Pantheon":
+		title = BrandGlyph + " Pantheon"
+	case strings.HasPrefix(clean, BrandGlyph+" "):
 		title = truncateStr(clean, 72)
+	case strings.HasPrefix(clean, "Pantheon"):
+		title = truncateStr(BrandGlyph+" "+clean, 72)
 	default:
-		title = "Pantheon / " + truncateStr(clean, 64)
+		title = BrandGlyph + " Pantheon › " + truncateStr(clean, 58)
 	}
 	return "\x1b]0;" + title + "\x1b\\"
 }

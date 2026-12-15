@@ -164,15 +164,11 @@ func LightTheme() Theme {
 			Bold(true).
 			Padding(0, 2),
 		ScopePill: lipgloss.NewStyle().
-			Background(scopeBg).
 			Foreground(text).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		ScopePillMounted: lipgloss.NewStyle().
-			Background(lipgloss.Color("#cfeef5")).
-			Foreground(lipgloss.Color("#0e7490")).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(lipgloss.Color("#0284c7")).
+			Bold(true),
 		KeyCap: lipgloss.NewStyle().
 			Background(scopeBg).
 			Foreground(text).
@@ -316,15 +312,11 @@ func DefaultTheme() Theme {
 			Bold(true).
 			Padding(0, 2),
 		ScopePill: lipgloss.NewStyle().
-			Background(scopeBg).
 			Foreground(text).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		ScopePillMounted: lipgloss.NewStyle().
-			Background(lipgloss.Color("#0e3442")).
 			Foreground(accent).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		KeyCap: lipgloss.NewStyle().
 			Background(scopeBg).
 			Foreground(lipgloss.Color("#d9dde5")).

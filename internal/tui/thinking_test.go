@@ -321,11 +321,11 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "? ask   ! run   @ file   ^K picker") {
 		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
 	}
-	if strings.Contains(emptyView, "2 Inbox (0)") {
+	if strings.Contains(emptyView, "Inbox (0)") {
 		t.Fatalf("top bar must hide (0) when Inbox has zero cards, got:\n%s", emptyView)
 	}
-	if !strings.Contains(emptyView, "▎ 1 Stream") {
-		t.Fatalf("active tab must show crisp ▎ indicator, got:\n%s", emptyView)
+	if !strings.Contains(emptyView, "▎ ") || !strings.Contains(emptyView, "Stream") {
+		t.Fatalf("active tab must show crisp ▎ indicator with Stream tab, got:\n%s", emptyView)
 	}
 
 	// 4. Amber waiting badge pill appears ONLY when inbox > 0, and topbar hitboxes remain exact.
@@ -337,8 +337,8 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	topL, topR, zones := m.topBarLayout(110)
 	topLine := stripOSCAndCSI(topL + " " + topR)
-	if !strings.Contains(topLine, "2 Inbox") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
-		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside 2 Inbox without parens, got %q", topLine)
+	if !strings.Contains(topLine, "Inbox") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
+		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside Inbox without parens, got %q", topLine)
 	}
 	if len(zones) != 6 {
 		t.Fatalf("expected 6 exact topbar hitzones (3 tabs + 3 triggers), got %+v", zones)

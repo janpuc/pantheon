@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -31,9 +32,16 @@ type topBarTrigger struct {
 }
 
 func compactKeyCap(k string) string {
+	return compactKeyCapForOS(k, runtime.GOOS)
+}
+
+func compactKeyCapForOS(k, goos string) string {
 	disp := displayKey(k)
 	if strings.HasPrefix(disp, "Ctrl+") {
 		return "^" + strings.TrimPrefix(disp, "Ctrl+")
+	}
+	if strings.HasPrefix(disp, "Alt+") && goos == "darwin" {
+		return "⌥" + strings.TrimPrefix(disp, "Alt+")
 	}
 	return disp
 }
@@ -46,15 +54,17 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	if m.status != nil && m.status.InboxOpenCount > inboxN {
 		inboxN = m.status.InboxOpenCount
 	}
+	kb := m.keys.Merge()
 	tabs := []struct {
 		id    string
 		tab   ViewTab
+		key   string
 		label string
 		badge int
 	}{
-		{"tab:stream", TabStream, "1 Stream", 0},
-		{"tab:inbox", TabInbox, "2 Inbox", inboxN},
-		{"tab:projects", TabProjects, "3 Projects", 0},
+		{"tab:stream", TabStream, compactKeyCap(kb.ViewStream), "Stream", 0},
+		{"tab:inbox", TabInbox, compactKeyCap(kb.ViewInbox), "Inbox", inboxN},
+		{"tab:projects", TabProjects, compactKeyCap(kb.ViewProjects), "Projects", 0},
 	}
 
 	phiCol := lipgloss.Color("#38bdf8")
@@ -74,12 +84,18 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	var pills []string
 	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandSep)
 	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text)
+	inactiveTextStyle := lipgloss.NewStyle().Foreground(m.theme.Muted)
+	showTabCaps := width >= 72
 	for i, tb := range tabs {
+		capStr := ""
+		if showTabCaps && tb.key != "" {
+			capStr = m.theme.KeyCap.Render(tb.key) + " "
+		}
 		var rendered string
 		if m.activeTab == tb.tab {
-			rendered = m.theme.BadgeInfo.Render("▎") + " " + activeTextStyle.Render(tb.label)
+			rendered = m.theme.BadgeInfo.Render("▎") + " " + capStr + activeTextStyle.Render(tb.label)
 		} else {
-			rendered = m.theme.TabInactive.Render(tb.label)
+			rendered = capStr + inactiveTextStyle.Render(tb.label)
 		}
 		if tb.badge > 0 {
 			rendered += " " + m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge))
@@ -94,7 +110,6 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	}
 	left = brand + brandSep + strings.Join(pills, "  ")
 
-	kb := m.keys.Merge()
 	compact := width < 96
 	triggers := []topBarTrigger{
 		{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "picker"},

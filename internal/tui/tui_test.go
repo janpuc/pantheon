@@ -727,8 +727,8 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 	}
 
 	expanded := renderToolTraces(DefaultTheme(), traces, 90, true, config.DefaultKeyMap())
-	if !strings.Contains(expanded, "const s1") || !strings.Contains(expanded, "[1] execute_code") {
-		t.Fatalf("expanded tool block should show code and labels, got %q", expanded)
+	if !strings.Contains(expanded, "const s1") || !strings.Contains(expanded, "✓ execute_code") || strings.Contains(expanded, "[1] execute_code") {
+		t.Fatalf("expanded tool block should show ✓ execute_code and code without [1] numbering, got %q", expanded)
 	}
 }
 

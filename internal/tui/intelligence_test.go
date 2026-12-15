@@ -95,13 +95,23 @@ func TestNextStepChipEmptyComposerAndTabAccept(t *testing.T) {
 		t.Fatalf("empty composer dock should render next-step chip, got:\n%s", dock)
 	}
 
+	// Tab always accepts 1 word even on empty-composer next-step chips; Right Arrow / Shift+Tab accepts all.
 	nextModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = nextModel.(Model)
+	if m.composer.Value() != "Run" {
+		t.Fatalf("Tab should accept 1 word from empty-composer chip, got %q", m.composer.Value())
+	}
+	if m.ghostSuffix != " the unit tests" {
+		t.Fatalf("remaining ghostSuffix after 1-word Tab = %q, want %q", m.ghostSuffix, " the unit tests")
+	}
+
+	nextModel, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = nextModel.(Model)
 	if m.composer.Value() != "Run the unit tests" {
-		t.Fatalf("Tab did not accept next-step chip: got %q", m.composer.Value())
+		t.Fatalf("Right Arrow should accept full remaining chip, got %q", m.composer.Value())
 	}
 	if m.ghostSuffix != "" {
-		t.Fatalf("ghostSuffix should clear after accepting chip, got %q", m.ghostSuffix)
+		t.Fatalf("ghostSuffix should clear after accepting full chip, got %q", m.ghostSuffix)
 	}
 }
 
@@ -167,22 +177,22 @@ func TestFailedLocalCmdTriageRenderedOnHeader(t *testing.T) {
 func TestSemanticTabTitleUpdateAndReset(t *testing.T) {
 	m := NewModel(nil, "")
 	m.activeTab = TabStream
-	if got := m.terminalTitleContext(); got != "Pantheon" {
-		t.Fatalf("initial title = %q, want Pantheon", got)
+	if got := m.terminalTitleContext(); got != "Φ Pantheon" {
+		t.Fatalf("initial title = %q, want Φ Pantheon", got)
 	}
 
 	nextModel, _ := m.Update(semanticTitleMsg{scope: "", title: "Fix SQLite Lock"})
 	m = nextModel.(Model)
-	if got := m.terminalTitleContext(); got != "Pantheon / Fix SQLite Lock" {
-		t.Fatalf("semantic title = %q, want %q", got, "Pantheon / Fix SQLite Lock")
+	if got := m.terminalTitleContext(); got != "Φ Pantheon › Fix SQLite Lock" {
+		t.Fatalf("semantic title = %q, want %q", got, "Φ Pantheon › Fix SQLite Lock")
 	}
 
 	m.status = &StatusPayload{InboxOpenCount: 2}
-	if got := m.terminalTitleContext(); got != "Pantheon (2) / Fix SQLite Lock" {
-		t.Fatalf("semantic title with inbox count = %q, want %q", got, "Pantheon (2) / Fix SQLite Lock")
+	if got := m.terminalTitleContext(); got != "Φ (2) Pantheon › Fix SQLite Lock" {
+		t.Fatalf("semantic title with inbox count = %q, want %q", got, "Φ (2) Pantheon › Fix SQLite Lock")
 	}
-	if strings.ContainsAny(m.terminalTitleContext(), "·—–\"") {
-		t.Fatalf("title must not contain middle dots, dashes, or quotes: %q", m.terminalTitleContext())
+	if strings.ContainsAny(m.terminalTitleContext(), "/·—–\"") {
+		t.Fatalf("title must not contain slashes, middle dots, dashes, or quotes: %q", m.terminalTitleContext())
 	}
 }
 
