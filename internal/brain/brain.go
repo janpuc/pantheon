@@ -340,27 +340,49 @@ func (e *Engine) embed(ctx context.Context, text string, isQuery bool) ([]float3
 		payload["dimensions"] = e.EmbedDimensions
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if key := strings.TrimSpace(e.EmbedAPIKey); key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := e.HTTPClient.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			continue
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		if resp.StatusCode >= 500 && attempt == 0 {
+			lastErr = fmt.Errorf("embed status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			continue
+		}
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("embed status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		return decodeEmbeddingResponse(raw)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if key := strings.TrimSpace(e.EmbedAPIKey); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	resp, err := e.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("embed status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	return decodeEmbeddingResponse(raw)
+	return nil, lastErr
 }
 
 func decodeEmbeddingResponse(raw []byte) ([]float32, error) {
@@ -406,21 +428,48 @@ func (e *Engine) rerank(ctx context.Context, query string, claims []Claim) ([]Cl
 	endpoint := e.rerankEndpoint()
 	doRerank := func(payload map[string]any) (int, []byte, error) {
 		body, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return 0, nil, err
+		var lastStatus int
+		var lastRaw []byte
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				timer := time.NewTimer(150 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return 0, nil, ctx.Err()
+				case <-timer.C:
+				}
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return 0, nil, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if key := strings.TrimSpace(e.RerankAPIKey); key != "" {
+				req.Header.Set("Authorization", "Bearer "+key)
+			}
+			resp, err := e.HTTPClient.Do(req)
+			if err != nil {
+				lastErr = err
+				if ctx.Err() != nil {
+					return 0, nil, err
+				}
+				continue
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+			_ = resp.Body.Close()
+			if rerr != nil {
+				lastErr = rerr
+				continue
+			}
+			lastStatus, lastRaw, lastErr = resp.StatusCode, raw, nil
+			if resp.StatusCode >= 500 && attempt == 0 {
+				continue
+			}
+			return resp.StatusCode, raw, nil
 		}
-		req.Header.Set("Content-Type", "application/json")
-		if key := strings.TrimSpace(e.RerankAPIKey); key != "" {
-			req.Header.Set("Authorization", "Bearer "+key)
-		}
-		resp, err := e.HTTPClient.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		return resp.StatusCode, raw, err
+		return lastStatus, lastRaw, lastErr
 	}
 
 	status, raw, err := doRerank(map[string]any{

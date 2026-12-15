@@ -379,7 +379,7 @@ func RunWithOptions(baseURL, token, initialProject string, kb config.KeyBindings
 }
 
 // RunWithConfig starts the Pantheon TUI with full workspace, keybinding, theme, and autocomplete options.
-func RunWithConfig(opts RunOptions) error {
+func RunWithConfig(opts RunOptions) (retErr error) {
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 
@@ -423,6 +423,12 @@ func RunWithConfig(opts RunOptions) error {
 	m.statusReporter = reporter
 	reporter.SetTitle(m.terminalTitleContext())
 	reporter.Report(ProgramStatus{State: ProgramStateIdle, App: defaultProgramStatusApp})
+
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = fmt.Errorf("terminal UI recovered from an unexpected error: %v", r)
+		}
+	}()
 
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
@@ -687,9 +693,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.uploadingFiles = 0
-			m.notice = "upload error: " + msg.err.Error()
+			clean := FormatUserErrorSummary(msg.err)
+			m.notice = "upload error: " + clean
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.lastOutcomeMsg = FirstLine(clean)
 			m.resizeLayout()
 			m.syncProgramStatus()
 			return m, nil
@@ -739,7 +746,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case undoDoneMsg:
 		trailingErr := len(m.items) > 0 && m.items[len(m.items)-1].Role == "error"
 		if msg.err != nil && !(msg.retry && trailingErr) {
-			m.notice = "undo failed: " + msg.err.Error()
+			m.notice = "undo failed: " + FormatUserErrorSummary(msg.err)
 			return m, nil
 		}
 		m.popLastTurnLocally()
@@ -759,9 +766,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case statusMsg:
 		if msg.err != nil {
-			m.notice = "offline: " + msg.err.Error()
+			clean := FormatUserErrorSummary(msg.err)
+			m.notice = "offline: " + clean
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine("offline: " + msg.err.Error())
+			m.lastOutcomeMsg = FirstLine("offline: " + clean)
 		} else {
 			wasRunning := m.hadActiveRun
 			m.status = msg.status
@@ -832,7 +840,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case artifactMsg:
 		if msg.err != nil {
-			m.inbox.StatusNote = "artifact error: " + msg.err.Error()
+			m.inbox.StatusNote = "artifact error: " + FormatUserErrorSummary(msg.err)
 			return m, nil
 		}
 		if m.inbox.PreviewBundles == nil {
@@ -874,7 +882,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runStepsMsg:
 		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err != nil {
-			m.projects.StatusNote = "steps error: " + msg.err.Error()
+			m.projects.StatusNote = "steps error: " + FormatUserErrorSummary(msg.err)
 		} else {
 			m.projects.SelectedRunID = msg.runID
 			m.projects.StepRail = msg.steps
@@ -885,7 +893,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case systemDumpMsg:
 		m.bgFetching = maxInt(0, m.bgFetching-1)
 		if msg.err != nil {
-			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
+			summary, detail, retryable := FormatUserError(msg.err)
+			m.items = append(m.items, ChatItem{Role: "error", Text: summary, ErrDetail: detail, ErrRetryable: retryable})
 		} else if msg.text != "" {
 			m.items = append(m.items, ChatItem{Role: "system", Text: msg.text})
 		}
@@ -901,14 +910,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.uploadedFileCache[k] = v
 		}
 		if msg.err != nil {
-			m.notice = "upload warning: " + msg.err.Error()
+			m.notice = "upload warning: " + FormatUserErrorSummary(msg.err)
 		}
 		return m.launchStreamTurn(msg.prompt, msg.projectID, msg.modelName, msg.fork, msg.attached, msg.attachIDs, msg.ctxFiles)
 
 	case quotasRefreshedMsg:
 		m.refreshingQ = false
 		if msg.err != nil {
-			m.notice = "quota refresh failed: " + msg.err.Error()
+			m.notice = "quota refresh failed: " + FormatUserErrorSummary(msg.err)
 		} else if m.status != nil {
 			m.status.Quotas = msg.quotas
 			m.notice = "quotas refreshed"
@@ -918,9 +927,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case compareDoneMsg:
 		m.streaming = false
 		if msg.err != nil {
-			m.items = append(m.items, ChatItem{Role: "error", Text: msg.err.Error()})
+			summary, detail, retryable := FormatUserError(msg.err)
+			m.items = append(m.items, ChatItem{Role: "error", Text: summary, ErrDetail: detail, ErrRetryable: retryable})
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.lastOutcomeMsg = FirstLine(summary)
 		} else if msg.res != nil {
 			m.items = append(m.items, ChatItem{Role: "compare", Compare: msg.res})
 			m.lastOutcome = ProgramStateDone
@@ -932,9 +942,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case actionNoteMsg:
 		if msg.err != nil {
-			m.notice = "error: " + msg.err.Error()
+			clean := FormatUserErrorSummary(msg.err)
+			m.notice = "error: " + clean
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.lastOutcomeMsg = FirstLine(clean)
 		} else {
 			m.notice = msg.note
 			if m.lastOutcome == ProgramStateError {
@@ -948,9 +959,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filesUploadedMsg:
 		m.uploadingFiles = 0
 		if msg.err != nil {
-			m.notice = "upload error: " + msg.err.Error()
+			clean := FormatUserErrorSummary(msg.err)
+			m.notice = "upload error: " + clean
 			m.lastOutcome = ProgramStateError
-			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.lastOutcomeMsg = FirstLine(clean)
 			m.syncProgramStatus()
 			return m, nil
 		}
@@ -972,7 +984,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case peekActionMsg:
 		if msg.err != nil {
-			m.notice = "error: " + msg.err.Error()
+			m.notice = "error: " + FormatUserErrorSummary(msg.err)
 		} else {
 			m.notice = msg.note
 		}
@@ -3959,7 +3971,7 @@ func (m Model) handlePeekChunk(msg peekChunkMsg) (tea.Model, tea.Cmd) {
 		m.peek.Cancel = nil
 		cur.Streaming = false
 		if ch.Err != nil {
-			cur.Answer = "error: " + ch.Err.Error()
+			cur.Answer = "Error: " + FormatUserErrorSummary(ch.Err)
 		}
 		return m, nil
 	}

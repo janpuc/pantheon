@@ -762,7 +762,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return json.Marshal(b)
 		})
 		if berr != nil {
-			lastError = berr.Error()
+			ee := engine.ClassifyError(berr, 0)
+			lastError = ee.Summary
+			// Fail fast on non-retryable terminal errors (expired login, invalid request, canceled)
+			// so the Inbox card gets a crisp human summary instead of burning retry loops.
+			if !ee.Retryable && (ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest || ee.Code == engine.ErrCodeCancelled) {
+				loopBroken = true
+				break
+			}
 			if tripped, _ := breaker.Record(lastError, ""); tripped {
 				loopBroken = true
 				break

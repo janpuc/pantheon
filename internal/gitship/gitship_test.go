@@ -307,3 +307,39 @@ func TestCycle7NormalizedPathsSlashedBranchesAndSanitizeBranch(t *testing.T) {
 		t.Fatalf("sanitizeBranch('feat///foo...bar') = %q (must have no '..' or '//')", got)
 	}
 }
+
+func TestClassifyForgeHTTPStatus(t *testing.T) {
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		wantCode  string
+		wantRetry bool
+		wantSub   string
+	}{
+		{"401 unauthorized", http.StatusUnauthorized, `{"message":"Bad credentials"}`, "forge_auth_failed", false, "token invalid"},
+		{"403 forbidden", http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, "forge_forbidden", false, "lacks repository access"},
+		{"403 rate limit", http.StatusForbidden, `{"message":"API rate limit exceeded for user"}`, "forge_rate_limited", true, "rate-limited"},
+		{"404 not found", http.StatusNotFound, `{"message":"Not Found"}`, "forge_not_found", false, "not found"},
+		{"409 conflict", http.StatusConflict, `{"message":"Reference already exists"}`, "forge_conflict", false, "Branch already exists"},
+		{"422 branch exists", http.StatusUnprocessableEntity, `{"message":"Reference already exists"}`, "forge_unprocessable", false, "Branch already exists"},
+		{"422 validation", http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`, "forge_unprocessable", false, "rejected"},
+		{"429 rate limited", http.StatusTooManyRequests, `{"message":"Too many requests"}`, "forge_rate_limited", true, "rate-limited"},
+		{"503 unavailable", http.StatusServiceUnavailable, `upstream unavailable`, "forge_error", true, "temporarily unavailable"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fe := classifyForgeHTTPStatus("github", tc.status, "/repos/acme/app/git/refs", tc.body)
+			if fe.Code != tc.wantCode {
+				t.Fatalf("expected code %q, got %q (summary=%q)", tc.wantCode, fe.Code, fe.Summary)
+			}
+			if fe.Retryable != tc.wantRetry {
+				t.Fatalf("expected retryable=%v, got %v", tc.wantRetry, fe.Retryable)
+			}
+			if !strings.Contains(strings.ToLower(fe.Summary), strings.ToLower(tc.wantSub)) {
+				t.Fatalf("expected summary %q to contain %q", fe.Summary, tc.wantSub)
+			}
+		})
+	}
+}

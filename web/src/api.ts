@@ -371,6 +371,177 @@ export interface ProjectDetail {
 }
 
 const TOKEN_KEY = "pantheon_bearer_token";
+const GET_RETRY_DELAYS_MS = [350, 1000];
+
+export class ApiError extends Error {
+  code: string;
+  detail?: string;
+  retryable: boolean;
+  status: number;
+
+  constructor(
+    message: string,
+    opts?: { code?: string; detail?: string; retryable?: boolean; status?: number }
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.code = opts?.code || "request_failed";
+    this.detail = opts?.detail;
+    this.retryable = Boolean(opts?.retryable);
+    this.status = opts?.status || 0;
+  }
+}
+
+type UnauthorizedListener = () => void;
+type ConnectivityListener = (reconnecting: boolean) => void;
+
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+const connectivityListeners = new Set<ConnectivityListener>();
+let connectivityReconnecting = false;
+
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+export function onConnectivityChange(listener: ConnectivityListener): () => void {
+  connectivityListeners.add(listener);
+  listener(connectivityReconnecting);
+  return () => {
+    connectivityListeners.delete(listener);
+  };
+}
+
+function emitUnauthorized(): void {
+  unauthorizedListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function setConnectivityReconnecting(reconnecting: boolean): void {
+  if (connectivityReconnecting === reconnecting) return;
+  connectivityReconnecting = reconnecting;
+  connectivityListeners.forEach((fn) => {
+    try {
+      fn(reconnecting);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+function defaultStatusMessage(status: number): { message: string; code: string; retryable: boolean } {
+  switch (status) {
+    case 401:
+      return { message: "Authentication required", code: "auth_expired", retryable: false };
+    case 403:
+      return { message: "Permission denied", code: "forbidden", retryable: false };
+    case 404:
+      return { message: "Requested resource not found", code: "not_found", retryable: false };
+    case 409:
+      return { message: "Request conflicted with current state", code: "conflict", retryable: false };
+    case 429:
+      return { message: "Rate limit reached. Try again shortly", code: "rate_limited", retryable: true };
+    case 502:
+    case 503:
+    case 504:
+      return { message: "Pantheon server is temporarily unavailable", code: "server_unavailable", retryable: true };
+    default:
+      if (status >= 500) {
+        return { message: "Server encountered an internal error", code: "internal_error", retryable: true };
+      }
+      return { message: `Request failed (HTTP ${status})`, code: "request_failed", retryable: false };
+  }
+}
+
+export function parseApiErrorResponse(status: number, rawText: string): ApiError {
+  const trimmed = (rawText || "").trim();
+  const fallback = defaultStatusMessage(status);
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: string;
+        code?: string;
+        detail?: string;
+        retryable?: boolean;
+      };
+      if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+        return new ApiError(parsed.error.trim(), {
+          code: parsed.code || fallback.code,
+          detail: parsed.detail,
+          retryable: typeof parsed.retryable === "boolean" ? parsed.retryable : fallback.retryable,
+          status,
+        });
+      }
+    } catch {
+      // fall through to plain text handling
+    }
+  }
+  const looksLikeHTML = /^<!doctype html|^<html/i.test(trimmed);
+  const message = !trimmed || looksLikeHTML || trimmed.length > 220 ? fallback.message : trimmed;
+  return new ApiError(message, {
+    code: fallback.code,
+    detail: trimmed && trimmed !== message ? trimmed : undefined,
+    retryable: fallback.retryable,
+    status,
+  });
+}
+
+export function formatApiError(
+  err: unknown,
+  fallback = "Request failed"
+): { message: string; detail?: string; retryable: boolean; code?: string; status?: number } {
+  if (err instanceof ApiError) {
+    return {
+      message: err.message || fallback,
+      detail: err.detail,
+      retryable: err.retryable,
+      code: err.code,
+      status: err.status,
+    };
+  }
+  if (err instanceof Error) {
+    const msg = err.message || fallback;
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+      return {
+        message: "Cannot reach Pantheon server. Retrying connection",
+        detail: msg,
+        retryable: true,
+        code: "network_error",
+      };
+    }
+    return { message: msg, retryable: false };
+  }
+  return { message: fallback, retryable: false };
+}
+
+function sleepMs(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
 
 export function getSavedToken(): string {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -390,13 +561,59 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const resp = await fetch(path, { ...init, headers, credentials: "same-origin" });
-  if (!resp.ok) {
-    const text = await resp.text();
-    throw new Error(text || `HTTP ${resp.status}`);
+  const method = (init?.method || "GET").toUpperCase();
+  const isIdempotent = method === "GET" || method === "HEAD";
+  const maxAttempts = isIdempotent ? GET_RETRY_DELAYS_MS.length + 1 : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let resp: Response;
+    try {
+      resp = await fetch(path, { ...init, headers, credentials: "same-origin" });
+    } catch (err) {
+      if (init?.signal?.aborted) throw err;
+      setConnectivityReconnecting(true);
+      if (attempt < maxAttempts - 1) {
+        await sleepMs(GET_RETRY_DELAYS_MS[attempt], init?.signal);
+        continue;
+      }
+      const raw = err instanceof Error ? err.message : String(err);
+      throw new ApiError("Cannot reach Pantheon server. Check your connection", {
+        code: "network_error",
+        detail: raw,
+        retryable: true,
+        status: 0,
+      });
+    }
+
+    if (isTransientStatus(resp.status)) {
+      setConnectivityReconnecting(true);
+      if (attempt < maxAttempts - 1) {
+        await sleepMs(GET_RETRY_DELAYS_MS[attempt], init?.signal);
+        continue;
+      }
+      const text = await resp.text();
+      throw parseApiErrorResponse(resp.status, text);
+    }
+
+    setConnectivityReconnecting(false);
+
+    if (!resp.ok) {
+      const text = await resp.text();
+      if (resp.status === 401 && !path.startsWith("/api/v1/auth/me")) {
+        emitUnauthorized();
+      }
+      throw parseApiErrorResponse(resp.status, text);
+    }
+
+    if (resp.status === 204) return undefined as T;
+    return resp.json() as Promise<T>;
   }
-  if (resp.status === 204) return undefined as T;
-  return resp.json() as Promise<T>;
+
+  throw new ApiError("Pantheon server is temporarily unavailable", {
+    code: "server_unavailable",
+    retryable: true,
+    status: 503,
+  });
 }
 
 export async function uploadArtifact(file: File, projectId?: string): Promise<ArtifactMeta> {
@@ -406,14 +623,33 @@ export async function uploadArtifact(file: File, projectId?: string): Promise<Ar
   const token = getSavedToken();
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const resp = await fetch("/api/v1/artifacts", {
-    method: "POST",
-    headers,
-    body: form,
-    credentials: "same-origin",
-  });
+  let resp: Response;
+  try {
+    resp = await fetch("/api/v1/artifacts", {
+      method: "POST",
+      headers,
+      body: form,
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    setConnectivityReconnecting(true);
+    throw new ApiError("Upload interrupted. Server unreachable", {
+      code: "network_error",
+      detail: err instanceof Error ? err.message : String(err),
+      retryable: true,
+    });
+  }
+  if (isTransientStatus(resp.status)) {
+    setConnectivityReconnecting(true);
+  } else {
+    setConnectivityReconnecting(false);
+  }
   if (!resp.ok) {
-    throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+    const text = await resp.text();
+    if (resp.status === 401) {
+      emitUnauthorized();
+    }
+    throw parseApiErrorResponse(resp.status, text);
   }
   return resp.json() as Promise<ArtifactMeta>;
 }

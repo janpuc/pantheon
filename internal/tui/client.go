@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -27,6 +28,7 @@ type Client struct {
 	Token               string
 	HTTP                *http.Client
 	Stream              *http.Client
+	GETRetryBackoffs    []time.Duration // optional test override (defaults to 350ms, 1s -> 3 total attempts)
 	StreamRetryBackoffs []time.Duration // optional test override (defaults to 1s, 2.5s, 4s -> 4 total attempts)
 }
 
@@ -203,41 +205,154 @@ type SSEChunk struct {
 	ErrRetryable   bool
 }
 
+var defaultClientGETBackoffs = []time.Duration{
+	350 * time.Millisecond,
+	1 * time.Second,
+}
+
+func (c *Client) getRetryBackoffs() []time.Duration {
+	if c.GETRetryBackoffs != nil {
+		return c.GETRetryBackoffs
+	}
+	return defaultClientGETBackoffs
+}
+
+// FormatUserError normalizes any TUI/CLI error into a clean human summary, optional raw technical detail,
+// and retryability flag so no view ever flashes raw Go dial errors, ClusterIPs, or SQL internals.
+func FormatUserError(err error) (summary, detail string, retryable bool) {
+	if err == nil {
+		return "", "", false
+	}
+	var ee *engine.EngineError
+	if errors.As(err, &ee) && strings.TrimSpace(ee.Summary) != "" {
+		return strings.TrimSpace(ee.Summary), strings.TrimSpace(ee.Detail), ee.Retryable
+	}
+	summary, _, detail, retryable = classifyClientStreamFailure(err, 0)
+	if summary == "" {
+		summary = strings.TrimSpace(err.Error())
+	}
+	return summary, detail, retryable
+}
+
+// FormatUserErrorSummary returns just the clean human-facing summary from FormatUserError.
+func FormatUserErrorSummary(err error) string {
+	summary, _, _ := FormatUserError(err)
+	return summary
+}
+
+func parseStructuredHTTPError(statusCode int, raw []byte) *engine.EngineError {
+	rawStr := strings.TrimSpace(string(raw))
+	var parsed struct {
+		Error     string `json:"error"`
+		Code      string `json:"code"`
+		Detail    string `json:"detail"`
+		Retryable *bool  `json:"retryable"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	httpErr := fmt.Errorf("HTTP %d: %s", statusCode, rawStr)
+	summary, code, detail, retryable := classifyClientStreamFailure(httpErr, statusCode)
+	if strings.TrimSpace(parsed.Error) != "" {
+		summary = strings.TrimSpace(parsed.Error)
+	}
+	if strings.TrimSpace(parsed.Code) != "" {
+		code = strings.TrimSpace(parsed.Code)
+	}
+	if strings.TrimSpace(parsed.Detail) != "" {
+		detail = strings.TrimSpace(parsed.Detail)
+	}
+	if parsed.Retryable != nil {
+		retryable = *parsed.Retryable
+	}
+	return &engine.EngineError{
+		Code:       code,
+		Summary:    summary,
+		Detail:     detail,
+		Retryable:  retryable,
+		StatusCode: statusCode,
+		Cause:      httpErr,
+	}
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respOut any) error {
-	var body io.Reader
+	var bodyBytes []byte
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(b)
+		bodyBytes = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
-	if err != nil {
-		return err
+
+	maxAttempts := 1
+	var backoffs []time.Duration
+	if method == http.MethodGet {
+		backoffs = c.getRetryBackoffs()
+		maxAttempts = 1 + len(backoffs)
 	}
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var body io.Reader
+		if bodyBytes != nil {
+			body = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
+		if err != nil {
+			return err
+		}
+		if reqBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if c.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.Token)
+		}
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			if method == http.MethodGet && ctx.Err() == nil && isTransientClientStreamErr(err, 0) && attempt < maxAttempts-1 {
+				if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+			summary, code, detail, retryable := classifyClientStreamFailure(err, 0)
+			return &engine.EngineError{
+				Code:      code,
+				Summary:   summary,
+				Detail:    detail,
+				Retryable: retryable,
+				Cause:     err,
+			}
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		_ = resp.Body.Close()
+		if rerr != nil {
+			if method == http.MethodGet && ctx.Err() == nil && isTransientClientStreamErr(rerr, 0) && attempt < maxAttempts-1 {
+				if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+			summary, code, detail, retryable := classifyClientStreamFailure(rerr, 0)
+			return &engine.EngineError{Code: code, Summary: summary, Detail: detail, Retryable: retryable, Cause: rerr}
+		}
+		if resp.StatusCode >= 300 {
+			if method == http.MethodGet && ctx.Err() == nil && isTransientClientStreamErr(nil, resp.StatusCode) && attempt < maxAttempts-1 {
+				if engine.SleepContext(ctx, engine.JitteredDelay(backoffs[attempt])) != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+			return parseStructuredHTTPError(resp.StatusCode, raw)
+		}
+		if respOut != nil && len(raw) > 0 {
+			return json.Unmarshal(raw, respOut)
+		}
+		return nil
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	return &engine.EngineError{
+		Code:      engine.ErrCodeUpstreamUnavailable,
+		Summary:   "Pantheon server temporarily unreachable",
+		Retryable: true,
 	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if respOut != nil && len(raw) > 0 {
-		return json.Unmarshal(raw, respOut)
-	}
-	return nil
 }
 
 func (c *Client) FetchStatus(ctx context.Context) (*StatusPayload, error) {
@@ -743,6 +858,17 @@ func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, 
 	ch := make(chan SSEChunk, 64)
 	go func() {
 		defer close(ch)
+		defer func() {
+			if r := recover(); r != nil {
+				ch <- SSEChunk{
+					Event:        "error",
+					Err:          fmt.Errorf("Stream interrupted unexpectedly"),
+					ErrCode:      engine.ErrCodeProviderError,
+					ErrDetail:    fmt.Sprintf("stream panic recovered: %v", r),
+					ErrRetryable: true,
+				}
+			}
+		}()
 		payload := map[string]any{
 			"project_id":  projectID,
 			"message":     message,

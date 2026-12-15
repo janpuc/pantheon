@@ -44,7 +44,7 @@ func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
 		if err != nil {
 			return &mcp.CallToolResult{
 				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+				Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
 			}, nil, nil
 		}
 		return &mcp.CallToolResult{
@@ -69,7 +69,7 @@ func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
 		if err != nil {
 			return &mcp.CallToolResult{
 				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+				Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
 			}, nil, nil
 		}
 		b, _ := json.Marshal(res)

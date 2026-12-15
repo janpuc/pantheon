@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Bell, ChevronDown, ChevronRight, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun } from "lucide-react";
-import { apiFetch, AuthInfo, getSavedToken, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
+import { apiFetch, AuthInfo, formatApiError, getSavedToken, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
 import { Button, SegmentedTabs, shortModelName, SlideDrawer, Switch } from "./ui";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -115,7 +115,7 @@ export function SettingsDrawer({
       }
       await loadPushState();
     } catch (err) {
-      setNotice(`Web Push error: ${String(err)}`);
+      setNotice(`Web Push error: ${formatApiError(err).message}`);
     } finally {
       setPushBusy(false);
     }
@@ -128,7 +128,7 @@ export function SettingsDrawer({
       await apiFetch("/api/v1/push/test", { method: "POST", body: JSON.stringify({}) });
       setNotice("Sent test notification.");
     } catch (err) {
-      setNotice(`Test notification failed: ${String(err)}`);
+      setNotice(`Test notification failed: ${formatApiError(err).message}`);
     } finally {
       setPushBusy(false);
     }

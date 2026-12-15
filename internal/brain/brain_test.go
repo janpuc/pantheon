@@ -289,3 +289,76 @@ func TestBrainAuthPrefixesOllamaTEIRerankAndReindex(t *testing.T) {
 		t.Fatalf("expected bge-m3 to send raw text without prefix, got %+v", seenInputs)
 	}
 }
+
+func TestEmbedAndRerankTransientRetryAndGracefulDegradation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := OpenStore(ctx, DriverSQLite, filepath.Join(tmp, "brain-retry.db"), filepath.Join(tmp, "artifacts"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	var embedHits, rerankHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			embedHits++
+			if embedHits == 1 {
+				http.Error(w, "temporary overload", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{{"embedding": []float64{0.6, 0.8}}},
+			})
+		case "/rerank":
+			rerankHits++
+			if rerankHits == 1 {
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{{"index": 0, "relevance_score": 0.91}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(store, srv.URL+"/v1/embeddings", srv.URL)
+	eng.EmbedModel = "bge-m3"
+	eng.RerankModel = "bge-reranker"
+
+	vec, err := eng.embed(ctx, "hello world", false)
+	if err != nil || len(vec) != 2 {
+		t.Fatalf("expected embed to succeed on retry 2, got vec=%v err=%v hits=%d", vec, err, embedHits)
+	}
+	if embedHits != 2 {
+		t.Fatalf("expected exactly 2 embed attempts, got %d", embedHits)
+	}
+
+	claims := []Claim{{ID: "c1", Statement: "Restate durable workflow"}}
+	reranked, err := eng.rerank(ctx, "durable workflow", claims)
+	if err != nil || len(reranked) != 1 || reranked[0].Score < 0.9 {
+		t.Fatalf("expected rerank to succeed on retry 2, got %+v err=%v hits=%d", reranked, err, rerankHits)
+	}
+	if rerankHits != 2 {
+		t.Fatalf("expected exactly 2 rerank attempts, got %d", rerankHits)
+	}
+
+	// Now point both at an always-503 server and verify Retain + Recall degrade cleanly to lexical FTS.
+	alwaysFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "still down", http.StatusServiceUnavailable)
+	}))
+	defer alwaysFail.Close()
+
+	degraded := NewEngine(store, alwaysFail.URL+"/v1/embeddings", alwaysFail.URL)
+	if err := degraded.Retain(ctx, &Claim{Scope: "global", Layer: LayerDecision, Statement: "Use lexical fallback when embedder fails"}); err != nil {
+		t.Fatalf("Retain should degrade cleanly without failing: %v", err)
+	}
+	got, err := degraded.Recall(ctx, "global", "lexical fallback", 5)
+	if err != nil || len(got) == 0 {
+		t.Fatalf("Recall should return lexical hits even when embed/rerank return 503, got=%+v err=%v", got, err)
+	}
+}

@@ -68,11 +68,35 @@ type askArgs struct {
 	Model     string `json:"model,omitempty" jsonschema:"Optional explicit model override"`
 }
 
+func sanitizeMCPError(err error) string {
+	if err == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "sql: no rows") {
+		return "Resource not found"
+	}
+	if strings.Contains(lower, "pq:") || strings.Contains(lower, "pgx:") || strings.Contains(lower, "sqlstate") || strings.Contains(lower, "database is locked") {
+		return "Database temporarily unavailable"
+	}
+	if strings.Contains(lower, "subscription runner") && (strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host")) {
+		return "Subscription runner temporarily unreachable"
+	}
+	if strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "no such host") {
+		return "Upstream service temporarily unreachable"
+	}
+	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "i/o timeout") {
+		return "Request timed out"
+	}
+	return raw
+}
+
 func jsonToolResult(v any, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
 		return &mcp.CallToolResult{
 			IsError: true,
-			Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+			Content: []mcp.Content{&mcp.TextContent{Text: sanitizeMCPError(err)}},
 		}, nil, nil
 	}
 	b, merr := json.Marshal(v)

@@ -307,8 +307,19 @@ func (c *LocalBridgeClient) bridgeWSURL() (string, error) {
 	return u.String(), nil
 }
 
+var bridgeReconnectLadder = []time.Duration{
+	1 * time.Second,
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	30 * time.Second,
+}
+
 func (c *LocalBridgeClient) runLoop() {
-	backoff := time.Second
+	defer func() {
+		_ = recover()
+	}()
+	backoffIdx := 0
 	for {
 		c.mu.Lock()
 		stopped := c.stopped
@@ -328,18 +339,20 @@ func (c *LocalBridgeClient) runLoop() {
 		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 		conn, _, err := dialer.Dial(wsURL, hdr)
 		if err != nil {
+			wait := bridgeReconnectLadder[backoffIdx]
+			if backoffIdx < len(bridgeReconnectLadder)-1 {
+				backoffIdx++
+			}
 			select {
 			case <-c.stopCh:
 				return
-			case <-time.After(backoff):
-				if backoff < 5*time.Second {
-					backoff *= 2
-				}
+			case <-time.After(wait):
 				continue
 			}
 		}
 
-		backoff = time.Second
+		// Connected cleanly: reset backoff ladder immediately while preserving pinned directory.
+		backoffIdx = 0
 		c.mu.Lock()
 		if c.stopped {
 			c.mu.Unlock()
@@ -365,10 +378,14 @@ func (c *LocalBridgeClient) runLoop() {
 			c.emitConnected(false)
 		}
 
+		wait := bridgeReconnectLadder[backoffIdx]
+		if backoffIdx < len(bridgeReconnectLadder)-1 {
+			backoffIdx++
+		}
 		select {
 		case <-c.stopCh:
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 	}
 }

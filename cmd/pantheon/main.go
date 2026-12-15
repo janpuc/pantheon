@@ -391,6 +391,16 @@ Config & Environment:
 }
 
 func fatal(err error) {
-	fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	if err == nil {
+		os.Exit(1)
+	}
+	summary, detail, _ := tui.FormatUserError(err)
+	if summary == "" {
+		summary = strings.TrimSpace(err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "error: %s\n", summary)
+	if debug := strings.TrimSpace(os.Getenv("PANTHEON_DEBUG")); (debug == "1" || strings.EqualFold(debug, "true")) && detail != "" && detail != summary {
+		fmt.Fprintf(os.Stderr, "detail: %s\n", detail)
+	}
 	os.Exit(1)
 }

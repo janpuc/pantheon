@@ -48,12 +48,17 @@ import {
   AuthInfo,
   ClaimItem,
   CompareResponse,
+  formatApiError,
   getSavedToken,
+  onConnectivityChange,
+  onUnauthorized,
+  parseApiErrorResponse,
   Project,
   ProjectDetail,
   RunItem,
   RunSteer,
   RunStep,
+  setConnectivityReconnecting,
   setSavedToken,
   StatusResponse,
   StreamEventRecord,
@@ -337,6 +342,10 @@ export default function App() {
   const [streamStatusMsg, setStreamStatusMsg] = useState("");
   const [expandedErrorDetails, setExpandedErrorDetails] = useState<Record<string, boolean>>({});
   const [sseConnected, setSseConnected] = useState(false);
+  const [apiReconnecting, setApiReconnecting] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
 
   const [drawerRunsOpen, setDrawerRunsOpen] = useState(false);
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false);
@@ -508,6 +517,36 @@ export default function App() {
   useEffect(() => {
     void loadAuth();
   }, [loadAuth]);
+
+  useEffect(() => {
+    const offUnauth = onUnauthorized(() => {
+      setAuth((prev) => {
+        if (prev && !prev.authenticated) return prev;
+        return {
+          mode: prev?.mode || "token",
+          authenticated: false,
+          login_url: prev?.login_url || "/api/v1/auth/oidc/login",
+        };
+      });
+      setAuthError("Session expired. Sign in again.");
+    });
+    const offConn = onConnectivityChange((reconnecting) => {
+      setApiReconnecting(reconnecting);
+    });
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => {
+      setBrowserOffline(false);
+      setConnectivityReconnecting(false);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      offUnauth();
+      offConn();
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -1290,7 +1329,7 @@ export default function App() {
           }),
         });
         if (!resp.ok || !resp.body) {
-          throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+          throw parseApiErrorResponse(resp.status, await resp.text());
         }
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
@@ -1360,10 +1399,11 @@ export default function App() {
         }
       } catch (err) {
         if (!ac.signal.aborted) {
+          const parsed = formatApiError(err, "Side-peek request failed");
           setPeekTurns((prev) =>
             prev.map((t) =>
               t.id === turnId
-                ? { ...t, answer: `Error: ${err instanceof Error ? err.message : String(err)}`, streaming: false }
+                ? { ...t, answer: `Error: ${parsed.message}`, streaming: false }
                 : t
             )
           );
@@ -1398,7 +1438,7 @@ export default function App() {
       await refreshAll();
       showToast("Promoted to Stream");
     } catch (err) {
-      showToast(`Promote failed: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Promote failed: ${formatApiError(err).message}`);
     }
   };
 
@@ -1415,7 +1455,7 @@ export default function App() {
       closePeek();
       showToast("Saved to Brain");
     } catch (err) {
-      showToast(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Save failed: ${formatApiError(err).message}`);
     }
   };
 
@@ -1863,6 +1903,8 @@ export default function App() {
         });
         setCompareResult(res);
       }
+    } catch (err) {
+      showToast(`Compare failed: ${formatApiError(err).message}`);
     } finally {
       setCompareBusy(false);
     }
@@ -1870,27 +1912,31 @@ export default function App() {
 
   const handleVoteCompare = async (winner: "champion" | "challenger" | "tie") => {
     if (!compareResult) return;
-    await apiFetch("/api/v1/evaluations", {
-      method: "POST",
-      body: JSON.stringify({
-        project_id: mountedProject || "global",
-        category: "stream-compare",
-        champion_run_id: compareResult.a.model,
-        challenger_run_id: compareResult.b.model,
-        champion_sensors_ok: !compareResult.a.error,
-        challenger_sensors_ok: !compareResult.b.error,
-        human_winner: winner,
-        notes: compareResult.prompt.slice(0, 140),
-      }),
-    });
-    if (winner === "champion" || winner === "challenger") {
-      const winModel = winner === "champion" ? compareResult.a.model : compareResult.b.model;
-      await apiFetch("/api/v1/compare/vote", {
+    try {
+      await apiFetch("/api/v1/evaluations", {
         method: "POST",
-        body: JSON.stringify({ role: "chat", model: winModel }),
+        body: JSON.stringify({
+          project_id: mountedProject || "global",
+          category: "stream-compare",
+          champion_run_id: compareResult.a.model,
+          challenger_run_id: compareResult.b.model,
+          champion_sensors_ok: !compareResult.a.error,
+          challenger_sensors_ok: !compareResult.b.error,
+          human_winner: winner,
+          notes: compareResult.prompt.slice(0, 140),
+        }),
       });
+      if (winner === "champion" || winner === "challenger") {
+        const winModel = winner === "champion" ? compareResult.a.model : compareResult.b.model;
+        await apiFetch("/api/v1/compare/vote", {
+          method: "POST",
+          body: JSON.stringify({ role: "chat", model: winModel }),
+        });
+      }
+      setCompareVoted(winner);
+    } catch (err) {
+      showToast(`Vote failed: ${formatApiError(err).message}`);
     }
-    setCompareVoted(winner);
   };
 
   const handleUndoLastTurn = async (retryAfter = false) => {
@@ -1942,6 +1988,8 @@ export default function App() {
     try {
       await apiFetch(`/api/v1/inbox/${encodeURIComponent(taskId)}/audit`, { method: "POST", body: JSON.stringify({}) });
       await refreshAll();
+    } catch (err) {
+      showToast(`Audit failed: ${formatApiError(err).message}`);
     } finally {
       setAuditingId("");
     }
@@ -1961,7 +2009,9 @@ export default function App() {
       }
       await refreshAll();
     } catch (err) {
-      setShipBanner((prev) => ({ ...prev, [taskId]: String(err) }));
+      const msg = formatApiError(err, "Ship failed").message;
+      setShipBanner((prev) => ({ ...prev, [taskId]: msg }));
+      showToast(msg);
     } finally {
       setShippingId("");
     }
@@ -1983,29 +2033,37 @@ export default function App() {
   };
 
   const handleSteerRun = async (runId: string, message: string) => {
-    await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, {
-      method: "POST",
-      body: JSON.stringify({ message }),
-    });
-    if (inspectedRun && inspectedRun.id === runId) {
-      const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(
-        `/api/v1/runs/${encodeURIComponent(runId)}/steps`
-      );
-      setInspectedSteps(res.steps || []);
-      setInspectedSteers(res.steers || []);
+    try {
+      await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      if (inspectedRun && inspectedRun.id === runId) {
+        const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(
+          `/api/v1/runs/${encodeURIComponent(runId)}/steps`
+        );
+        setInspectedSteps(res.steps || []);
+        setInspectedSteers(res.steers || []);
+      }
+      await refreshAll();
+    } catch (err) {
+      showToast(`Steer failed: ${formatApiError(err).message}`);
     }
-    await refreshAll();
   };
 
   const handleCancelRun = async (runId: string) => {
-    await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: "POST",
-      body: JSON.stringify({ reason: "cancelled from PWA" }),
-    });
-    if (inspectedRun && inspectedRun.id === runId) {
-      setInspectedRun({ ...inspectedRun, status: "cancelled" });
+    try {
+      await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "cancelled from PWA" }),
+      });
+      if (inspectedRun && inspectedRun.id === runId) {
+        setInspectedRun({ ...inspectedRun, status: "cancelled" });
+      }
+      await refreshAll();
+    } catch (err) {
+      showToast(`Cancel failed: ${formatApiError(err).message}`);
     }
-    await refreshAll();
   };
 
   const handleBrainRecall = async (e: React.FormEvent) => {
@@ -2014,11 +2072,15 @@ export default function App() {
       await loadClaims();
       return;
     }
-    const res = await apiFetch<{ claims: ClaimItem[] }>("/api/v1/brain/recall", {
-      method: "POST",
-      body: JSON.stringify({ query: recallQuery.trim(), limit: 15 }),
-    });
-    setClaims(res.claims || []);
+    try {
+      const res = await apiFetch<{ claims: ClaimItem[] }>("/api/v1/brain/recall", {
+        method: "POST",
+        body: JSON.stringify({ query: recallQuery.trim(), limit: 15 }),
+      });
+      setClaims(res.claims || []);
+    } catch (err) {
+      showToast(`Recall failed: ${formatApiError(err).message}`);
+    }
   };
 
   const handleBrainRetain = async (e: React.FormEvent) => {
@@ -2030,27 +2092,35 @@ export default function App() {
         : mountedProject
         ? `project:${mountedProject}`
         : "global";
-    await apiFetch("/api/v1/brain/retain", {
-      method: "POST",
-      body: JSON.stringify({
-        scope,
-        layer: newClaimLayer,
-        statement: newClaimText.trim(),
-        confidence: 0.95,
-      }),
-    });
-    setNewClaimText("");
-    setBrainAddOpen(false);
-    await loadClaims();
-    showToast("Saved memory");
+    try {
+      await apiFetch("/api/v1/brain/retain", {
+        method: "POST",
+        body: JSON.stringify({
+          scope,
+          layer: newClaimLayer,
+          statement: newClaimText.trim(),
+          confidence: 0.95,
+        }),
+      });
+      setNewClaimText("");
+      setBrainAddOpen(false);
+      await loadClaims();
+      showToast("Saved memory");
+    } catch (err) {
+      showToast(`Save failed: ${formatApiError(err).message}`);
+    }
   };
 
   const handlePruneClaim = async (id: string) => {
-    await apiFetch(`/api/v1/brain/claims/${encodeURIComponent(id)}/status`, {
-      method: "POST",
-      body: JSON.stringify({ status: "superseded" }),
-    });
-    await loadClaims();
+    try {
+      await apiFetch(`/api/v1/brain/claims/${encodeURIComponent(id)}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: "superseded" }),
+      });
+      await loadClaims();
+    } catch (err) {
+      showToast(`Update failed: ${formatApiError(err).message}`);
+    }
   };
 
   const handleDecide = async (taskId: string, choice: string) => {
@@ -2061,6 +2131,8 @@ export default function App() {
         body: JSON.stringify({ choice }),
       });
       await refreshAll();
+    } catch (err) {
+      showToast(`Action failed: ${formatApiError(err).message}`);
     } finally {
       setBusyId("");
     }
@@ -2085,17 +2157,23 @@ export default function App() {
       setSparkModalOpen(false);
       setView("inbox");
       await refreshAll();
+    } catch (err) {
+      showToast(`Spark failed: ${formatApiError(err).message}`);
     } finally {
       setBusyId("");
     }
   };
 
   const handleSelectModel = async (model: string) => {
-    await apiFetch("/api/v1/tanks/select", {
-      method: "POST",
-      body: JSON.stringify({ model }),
-    });
-    await refreshAll();
+    try {
+      await apiFetch("/api/v1/tanks/select", {
+        method: "POST",
+        body: JSON.stringify({ model }),
+      });
+      await refreshAll();
+    } catch (err) {
+      showToast(`Model switch failed: ${formatApiError(err).message}`);
+    }
   };
 
   const handleRefreshQuotas = async () => {
@@ -2105,25 +2183,29 @@ export default function App() {
       await apiFetch("/api/v1/tanks/refresh", { method: "POST" });
       await refreshAll();
     } catch (err) {
-      console.error("refresh quotas error:", err);
+      showToast(`Quota refresh failed: ${formatApiError(err).message}`);
     } finally {
       setRefreshingQuotas(false);
     }
   };
 
   const openProjectDetail = async (id: string) => {
-    const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`);
-    setSelectedProject(detail);
-    setWakeInput(detail.project.wake_condition || "");
-    setNewRepoAlias("");
-    setNewRepoUrl("");
-    setNewRepoBranch("main");
-    setSplitId("");
-    setSplitName("");
-    setProjectAddRepoOpen(false);
-    setProjectWakeOpen(Boolean(detail.project.wake_condition));
-    setProjectManageOpen(false);
-    setConfirmDeleteProjectId("");
+    try {
+      const detail = await apiFetch<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`);
+      setSelectedProject(detail);
+      setWakeInput(detail.project.wake_condition || "");
+      setNewRepoAlias("");
+      setNewRepoUrl("");
+      setNewRepoBranch("main");
+      setSplitId("");
+      setSplitName("");
+      setProjectAddRepoOpen(false);
+      setProjectWakeOpen(Boolean(detail.project.wake_condition));
+      setProjectManageOpen(false);
+      setConfirmDeleteProjectId("");
+    } catch (err) {
+      showToast(`Failed to load project: ${formatApiError(err).message}`);
+    }
   };
 
   const handleSaveWakeCondition = async (e: React.FormEvent) => {
@@ -2140,6 +2222,8 @@ export default function App() {
       await openProjectDetail(pid);
       await refreshAll();
       showToast(wakeInput.trim() ? `Parked with wake: ${wakeInput.trim()}` : "Cleared wake condition");
+    } catch (err) {
+      showToast(`Update failed: ${formatApiError(err).message}`);
     } finally {
       setProjectActionBusy(false);
     }
@@ -2161,6 +2245,8 @@ export default function App() {
       await openProjectDetail(pid);
       await refreshAll();
       showToast(`Added repo ${name}`);
+    } catch (err) {
+      showToast(`Add repo failed: ${formatApiError(err).message}`);
     } finally {
       setProjectActionBusy(false);
     }
@@ -2180,6 +2266,8 @@ export default function App() {
       await openProjectDetail(pid);
       await refreshAll();
       showToast(`Removed repo ${repoName}`);
+    } catch (err) {
+      showToast(`Remove repo failed: ${formatApiError(err).message}`);
     } finally {
       setProjectActionBusy(false);
     }
@@ -2201,6 +2289,8 @@ export default function App() {
       await openProjectDetail(splitId.trim());
       await refreshAll();
       showToast(`Split into ${splitId.trim()}`);
+    } catch (err) {
+      showToast(`Split failed: ${formatApiError(err).message}`);
     } finally {
       setProjectActionBusy(false);
     }
@@ -2662,6 +2752,22 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {(browserOffline || apiReconnecting) && (
+          <div className="shrink-0 bg-[var(--stone-1)] border-b border-[var(--hairline)]">
+            <OculusBeam variant="hairline" tone="amber" />
+            <div className="px-4 py-1.5 flex items-center justify-between gap-2 text-xs font-mono text-[var(--amber)]">
+              <span>{browserOffline ? "Offline. Waiting for network" : "Reconnecting to Pantheon"}</span>
+              <button
+                type="button"
+                onClick={() => void refreshAll()}
+                className="text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer"
+              >
+                Retry now
+              </button>
+            </div>
+          </div>
+        )}
 
         <NowRunningBar
           runs={status?.recent_runs || []}

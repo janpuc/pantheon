@@ -2398,7 +2398,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, code int, err error) {
-	writeJSON(w, code, map[string]any{"error": err.Error()})
+	writeDomainError(w, code, err)
 }
 
 func normalizeMetricPath(p string) string {

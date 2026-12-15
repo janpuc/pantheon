@@ -440,6 +440,113 @@ func escapeRepoFilePath(p string) string {
 	return strings.Join(segs, "/")
 }
 
+// ForgeError represents a structured GitHub/Gitea/Forgejo API error with actionable user copy.
+type ForgeError struct {
+	StatusCode int
+	Code       string
+	Summary    string
+	Detail     string
+	Retryable  bool
+}
+
+func (e *ForgeError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Summary != "" {
+		return e.Summary
+	}
+	return e.Detail
+}
+
+func classifyForgeHTTPStatus(provider string, statusCode int, endpoint, rawBody string) *ForgeError {
+	forgeLabel := "GitHub"
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "gitea":
+		forgeLabel = "Gitea"
+	case "forgejo":
+		forgeLabel = "Forgejo"
+	}
+	detail := strings.TrimSpace(rawBody)
+	lower := strings.ToLower(detail)
+	switch statusCode {
+	case http.StatusUnauthorized:
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_auth_failed",
+			Summary:    forgeLabel + " token invalid or expired",
+			Detail:     detail,
+			Retryable:  false,
+		}
+	case http.StatusForbidden:
+		if strings.Contains(lower, "rate limit") || strings.Contains(lower, "secondary rate") {
+			return &ForgeError{
+				StatusCode: http.StatusTooManyRequests,
+				Code:       "forge_rate_limited",
+				Summary:    forgeLabel + " API rate-limited",
+				Detail:     detail,
+				Retryable:  true,
+			}
+		}
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_forbidden",
+			Summary:    forgeLabel + " token lacks repository access",
+			Detail:     detail,
+			Retryable:  false,
+		}
+	case http.StatusNotFound:
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_not_found",
+			Summary:    "Repository not found or missing access",
+			Detail:     detail,
+			Retryable:  false,
+		}
+	case http.StatusConflict:
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_conflict",
+			Summary:    "Branch already exists",
+			Detail:     detail,
+			Retryable:  false,
+		}
+	case http.StatusUnprocessableEntity:
+		summary := "Forge rejected branch or pull request"
+		if strings.Contains(lower, "already exists") || strings.Contains(lower, "reference already exists") {
+			summary = "Branch already exists"
+		}
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_unprocessable",
+			Summary:    summary,
+			Detail:     detail,
+			Retryable:  false,
+		}
+	case http.StatusTooManyRequests:
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_rate_limited",
+			Summary:    forgeLabel + " API rate-limited",
+			Detail:     detail,
+			Retryable:  true,
+		}
+	default:
+		retryable := statusCode >= 500
+		summary := fmt.Sprintf("%s API error (HTTP %d)", forgeLabel, statusCode)
+		if retryable {
+			summary = forgeLabel + " temporarily unavailable"
+		}
+		return &ForgeError{
+			StatusCode: statusCode,
+			Code:       "forge_error",
+			Summary:    summary,
+			Detail:     fmt.Sprintf("%s %s: %s", endpoint, http.StatusText(statusCode), detail),
+			Retryable:  retryable,
+		}
+	}
+}
+
 func (s *Shipper) doJSON(ctx context.Context, base, method, endpoint string, body any, out any) error {
 	base = strings.TrimRight(base, "/")
 	if base == "" {
@@ -481,7 +588,7 @@ func (s *Shipper) doJSON(ctx context.Context, base, method, endpoint string, bod
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s %s returned HTTP %d: %s", prov, method, endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return classifyForgeHTTPStatus(prov, resp.StatusCode, endpoint, string(raw))
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
