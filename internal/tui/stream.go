@@ -143,22 +143,20 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 	}
 	docW := maxInt(30, width-2)
 	if len(items) == 0 {
-		scope := "Unified Pantheon Stream"
+		mark := theme.BadgeInfo.Render("◎") + "  " + theme.AsstLabel.Render("Pantheon")
 		if project != "" {
-			scope = "Mounted /in " + project
+			mark += "  " + theme.MetaText.Render("/in "+project)
 		}
+		hint := theme.MetaText.Render(fmt.Sprintf(
+			"? ask   ! run   @ file   %s picker",
+			compactKeyCap(kb.Palette),
+		))
 		return strings.Join([]string{
 			"",
-			"  " + theme.AsstLabel.Render(scope),
 			"",
-			theme.MetaText.Render(fmt.Sprintf(
-				"  Enter send   Shift+Enter newline   %s quick question   %s actions   %s picker   %s keys",
-				displayKey(kb.ForkMode), displayKey(kb.ToggleOut), displayKey(kb.Palette), displayKey(kb.Shortcuts),
-			)),
-			theme.MetaText.Render(fmt.Sprintf(
-				"  %s Stream   %s Inbox   %s Projects   %s quotas   /bind <action> <key>",
-				displayKey(kb.ViewStream), displayKey(kb.ViewInbox), displayKey(kb.ViewProjects), displayKey(kb.Usage),
-			)),
+			lipgloss.PlaceHorizontal(docW, lipgloss.Center, mark),
+			"",
+			lipgloss.PlaceHorizontal(docW, lipgloss.Center, hint),
 		}, "\n"), nil
 	}
 
@@ -531,7 +529,8 @@ func wrapPlainLines(s string, width int) []string {
 }
 
 func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
-	innerW := maxInt(16, docW-4) // UserBand has Padding(1, 2)
+	bandW := maxInt(16, docW-1)
+	innerW := maxInt(12, bandW-4) // UserBand has Padding(1, 2)
 	textStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Text)
 	metaStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Muted)
 	forkStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Warning).Bold(true)
@@ -584,37 +583,47 @@ func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
 		bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", pad))+metaStyle.Render(projTag))
 	}
 
-	return theme.UserBand.Width(docW).Render(strings.Join(bodyParts, "\n"))
+	edgeCol := theme.Accent
+	if it.Fork {
+		edgeCol = theme.Warning
+	}
+	edge := lipgloss.NewStyle().Foreground(edgeCol).Render("▌")
+	rendered := theme.UserBand.Width(bandW).Render(strings.Join(bodyParts, "\n"))
+	lines := strings.Split(rendered, "\n")
+	for i, l := range lines {
+		lines[i] = edge + l
+	}
+	return strings.Join(lines, "\n")
 }
 
 func renderRecalledMemoriesBlock(theme Theme, claims []string, width int, expanded bool) string {
-	label := fmt.Sprintf("%d memories recalled", len(claims))
+	label := fmt.Sprintf("%d memories", len(claims))
 	if len(claims) == 1 {
-		label = "1 memory recalled"
+		label = "1 memory"
 	}
 	if !expanded {
-		return "  " + theme.MemoryLine.Render("✓ "+label)
+		return "  " + theme.MemoryLine.Render("✓") + " " + theme.MetaText.Render(label)
 	}
-	lines := []string{
-		"  " + theme.MemoryLine.Render("▾ "+label) + "  " + theme.MetaText.Render("(click to collapse)"),
-	}
+	header := "  " + theme.MemoryLine.Render("▾") + " " + theme.MetaText.Render(label)
+	var bodyLines []string
 	wrapW := maxInt(16, width-6)
 	for _, c := range claims {
 		wl := wrapPlainLines(strings.TrimSpace(c), wrapW)
 		for i, line := range wl {
 			if i == 0 {
-				lines = append(lines, theme.MetaText.Render("    - "+line))
+				bodyLines = append(bodyLines, theme.MetaText.Render("• "+line))
 			} else {
-				lines = append(lines, theme.MetaText.Render("      "+line))
+				bodyLines = append(bodyLines, theme.MetaText.Render("  "+line))
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	return header + "\n" + indentBlock(theme.MemoryBlock.Width(maxInt(20, width)).Render(strings.Join(bodyLines, "\n")), "  ")
 }
 
 func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool) string {
 	trimmed := strings.TrimSpace(thinking)
-	wrapW := maxInt(20, width)
+	wrapW := maxInt(18, width-2) // reserve 2 cols for "┆ " hair-rail
+	rail := "  " + theme.Divider.Render("┆") + " "
 	if live {
 		if trimmed == "" {
 			return "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed)
@@ -624,18 +633,16 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 		headerSuffix := ""
 		if !expanded && len(wrapped) > 6 {
 			visible = wrapped[len(wrapped)-6:]
-			headerSuffix = fmt.Sprintf("  (%d lines, click to expand)", len(wrapped))
-		} else if expanded && len(wrapped) > 6 {
-			headerSuffix = "  (click to compact)"
+			headerSuffix = fmt.Sprintf("  %d lines", len(wrapped))
 		}
 		lines := []string{
 			"  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed+headerSuffix),
 		}
 		for _, wl := range visible {
 			if wl == "" {
-				lines = append(lines, "")
+				lines = append(lines, "  "+theme.Divider.Render("┆"))
 			} else {
-				lines = append(lines, "  "+theme.ThinkingText.Render(wl))
+				lines = append(lines, rail+theme.ThinkingText.Render(wl))
 			}
 		}
 		return strings.Join(lines, "\n")
@@ -646,9 +653,9 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 		lines := make([]string, 0, len(wrapped))
 		for _, wl := range wrapped {
 			if wl == "" {
-				lines = append(lines, "")
+				lines = append(lines, "  "+theme.Divider.Render("┆"))
 			} else {
-				lines = append(lines, "  "+theme.ThinkingText.Render(wl))
+				lines = append(lines, rail+theme.ThinkingText.Render(wl))
 			}
 		}
 		return strings.Join(lines, "\n")
@@ -662,7 +669,7 @@ func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string
 		lineWord = "line"
 	}
 	metaParts = append(metaParts, fmt.Sprintf("%d %s", len(wrapped), lineWord))
-	return "  " + theme.MetaText.Render("▸ Thought ("+strings.Join(metaParts, ", ")+")")
+	return "  " + theme.MetaText.Render("▸ Thought  "+strings.Join(metaParts, "  "))
 }
 
 func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool) string {
@@ -746,6 +753,7 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 }
 
 func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {
+	_ = kb
 	rlmCalls := 0
 	var totalMs int64
 	for _, tr := range traces {
@@ -753,7 +761,7 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 		code := extractTraceSnippet(tr)
 		rlmCalls += len(rlmCallRe.FindAllString(code, -1))
 	}
-	summary := fmt.Sprintf("%d action", len(traces))
+	summary := fmt.Sprintf("%d tool", len(traces))
 	if len(traces) != 1 {
 		summary += "s"
 	}
@@ -767,29 +775,53 @@ func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expande
 	if totalMs > 0 {
 		summary += fmt.Sprintf("  %s", formatHumanDuration(totalMs))
 	}
-	toggleKey := displayKey(kb.Merge().ToggleOut)
 	if !expanded {
-		return "  " + theme.MemoryLine.Render("✓") + " " + theme.MetaText.Render(summary)
+		return "  " + theme.MetaText.Render("▸ "+summary)
 	}
 
-	var lines []string
-	lines = append(lines, theme.ToolHeader.Render("▾ "+summary)+"  "+theme.MetaText.Render("("+toggleKey+" or click to collapse)"))
+	var blocks []string
+	blocks = append(blocks, "  "+theme.ToolHeader.Render("▾ "+summary))
+	surfaceBg := lipgloss.Color("#131824")
+	if theme.Light {
+		surfaceBg = lipgloss.Color("#f0f3f7")
+	}
+	innerW := maxInt(20, width-3)
 	for i, tr := range traces {
+		railCol := theme.Success
+		if tr.IsError {
+			railCol = theme.Danger
+		} else if strings.TrimSpace(tr.Output) == "" && tr.DurationMs == 0 {
+			railCol = theme.Accent
+		}
 		dur := ""
 		if tr.DurationMs > 0 {
-			dur = fmt.Sprintf(" (%s)", formatHumanDuration(tr.DurationMs))
+			dur = fmt.Sprintf("  %s", formatHumanDuration(tr.DurationMs))
 		}
-		lines = append(lines, theme.AsstLabel.Render(fmt.Sprintf("  [%d] %s%s", i+1, tr.Name, dur)))
+		var itemLines []string
+		itemLines = append(itemLines, lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Text).Bold(true).Render(fmt.Sprintf("[%d] %s", i+1, tr.Name))+lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted).Render(dur))
 		if code := extractTraceSnippet(tr); code != "" {
+			codeBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.CodeText.GetForeground())
 			for _, cl := range strings.Split(truncateStr(code, 500), "\n") {
-				lines = append(lines, "    "+theme.CodeText.Render(cl))
+				itemLines = append(itemLines, codeBgStyle.Render("  "+truncateStr(cl, maxInt(16, innerW-2))))
 			}
 		}
 		if out := strings.TrimSpace(tr.Output); out != "" {
-			lines = append(lines, theme.MetaText.Render("    -> "+singleLine(out, maxInt(24, width-8))))
+			outBgStyle := lipgloss.NewStyle().Background(surfaceBg).Foreground(theme.Muted)
+			itemLines = append(itemLines, outBgStyle.Render("  -> "+singleLine(out, maxInt(16, innerW-5))))
 		}
+		card := lipgloss.NewStyle().
+			Background(surfaceBg).
+			Width(innerW).
+			Padding(0, 1).
+			Render(strings.Join(itemLines, "\n"))
+		rail := lipgloss.NewStyle().Foreground(railCol).Render("▎")
+		cardLines := strings.Split(card, "\n")
+		for li, cl := range cardLines {
+			cardLines[li] = "  " + rail + cl
+		}
+		blocks = append(blocks, strings.Join(cardLines, "\n"))
 	}
-	return indentBlock(theme.ToolBlock.Width(maxInt(20, width)).Render(strings.Join(lines, "\n")), "  ")
+	return strings.Join(blocks, "\n")
 }
 
 func renderCompareBlock(theme Theme, cmp *CompareResult, width int) string {
@@ -860,9 +892,9 @@ func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok in
 	elapsed := time.Since(start).Seconds()
 	var parts []string
 	if tokSec > 0 {
-		parts = append(parts, fmt.Sprintf("%.1f tok/s", tokSec))
+		parts = append(parts, fmt.Sprintf("%.1f t/s", tokSec))
 	} else if approxTok > 0 && elapsed > 0.1 {
-		parts = append(parts, fmt.Sprintf("%.1f tok/s", float64(approxTok)/elapsed))
+		parts = append(parts, fmt.Sprintf("%.1f t/s", float64(approxTok)/elapsed))
 	}
 	if ttftMs > 0 {
 		parts = append(parts, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0))

@@ -53,7 +53,7 @@ func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
 	if got := strings.Count(vpBefore, "Thinking"); got != 1 {
 		t.Fatalf("expected 'Thinking' exactly once in viewport, got %d:\n%s", got, vpBefore)
 	}
-	if !strings.Contains(vpBefore, "▸ Thought (2.1s, 8 lines)") {
+	if !strings.Contains(vpBefore, "▸ Thought  2.1s  8 lines") {
 		t.Fatalf("expected long (>6 line) completed thought on item #0 to start collapsed with duration + line count, got:\n%s", vpBefore)
 	}
 
@@ -169,12 +169,15 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	docRaw, zones := RenderStreamDocumentWithPlatinumState(m.theme, m.items, 110, false, nil, nil, nil, "", "", "todo-demo", "", m.keys)
 	docClean := stripOSCAndCSI(docRaw)
 
-	// 1. User prompt rendered as full-width tinted band (no "you" label, no "|" pipe), with right-aligned "/in todo-demo".
+	// 1. User prompt rendered as full-width tinted band with left ▌ accent edge (no "you" label), with right-aligned "/in todo-demo".
 	if gotBg := m.theme.UserBand.GetBackground(); gotBg != lipgloss.Color("#172033") {
 		t.Fatalf("expected dark Basalt-Oculus #172033 UserBand background, got %v", gotBg)
 	}
 	if gotLightBg := LightTheme().UserBand.GetBackground(); gotLightBg != lipgloss.Color("#e6ebf1") {
 		t.Fatalf("expected light #e6ebf1 UserBand background, got %v", gotLightBg)
+	}
+	if !strings.Contains(docClean, "▌") {
+		t.Fatalf("expected crisp ▌ Oculus accent edge on user band, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "\nyou\n") || strings.Contains(docClean, "pantheon") {
 		t.Fatalf("expected zero 'you' or 'pantheon' labels in Platinum Stream, got:\n%s", docClean)
@@ -183,9 +186,9 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 		t.Fatalf("expected right-aligned /in todo-demo inside user band, got:\n%s", docClean)
 	}
 
-	// 2. Concise (<=6 line) completed thought renders inline in italic directly above answer.
-	if !strings.Contains(docClean, "  Short concise reasoning directly above the answer.") {
-		t.Fatalf("expected concise completed thought rendered inline with 2-space indent, got:\n%s", docClean)
+	// 2. Concise (<=6 line) completed thought renders inline in italic with subtle ┆ hair-rail directly above answer.
+	if !strings.Contains(docClean, "  ┆ Short concise reasoning directly above the answer.") {
+		t.Fatalf("expected concise completed thought rendered inline with ┆ hair-rail, got:\n%s", docClean)
 	}
 	if !m.theme.ThinkingText.GetItalic() {
 		t.Fatalf("expected ThinkingText style to be italic")
@@ -195,9 +198,9 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 		t.Fatalf("expected soft sky-ice #7dd3fc inline code in glamour output, got:\n%q", docRaw)
 	}
 
-	// 3. Quiet clickable "✓ 2 memories recalled" line expands ONLY when clicked.
-	if !strings.Contains(docClean, "  ✓ 2 memories recalled") {
-		t.Fatalf("expected quiet '✓ 2 memories recalled' line, got:\n%s", docClean)
+	// 3. Ultra-quiet clickable "✓ 2 memories" line (no redundant "recalled") expands ONLY when clicked.
+	if !strings.Contains(docClean, "  ✓ 2 memories") || strings.Contains(docClean, "memories recalled") {
+		t.Fatalf("expected ultra-quiet '✓ 2 memories' line without redundant word, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "Cluster uses Flux GitOps") {
 		t.Fatalf("expected recalled memory statements hidden until clicked, got:\n%s", docClean)
@@ -275,5 +278,85 @@ func TestClientStreamChatDecodesThoughtAndRecalledClaimsSSE(t *testing.T) {
 	}
 	if len(gotStartClaims) != 1 || gotStartClaims[0] != "Use Flux GitOps." || len(gotFinalClaims) != 1 {
 		t.Fatalf("unexpected recalled_claims: start=%+v final=%+v", gotStartClaims, gotFinalClaims)
+	}
+}
+
+func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
+	th := DefaultTheme()
+
+	// 1. Kinetic Oculus shimmer rule advances smoothly across animFrame.
+	s0 := th.ShimmerRule(60, 0, th.Accent)
+	s5 := th.ShimmerRule(60, 5, th.Accent)
+	s15 := th.ShimmerRule(60, 15, th.Accent)
+	if s0 == s5 || s5 == s15 {
+		t.Fatalf("expected ShimmerRule to animate across frames: f0=%q f5=%q f15=%q", s0, s5, s15)
+	}
+	if !strings.Contains(s5, "━") || !strings.Contains(s15, "━") {
+		t.Fatalf("expected bright traveling pulse bar ━ in ShimmerRule, got %q", s5)
+	}
+
+	// 2. Streaming model animates composer top divider line across animFrame.
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
+	m = updated.(Model)
+	m.streaming = true
+	m.animFrame = 4
+	dockA, _ := m.streamBottomDockLayout(110)
+	m.animFrame = 14
+	dockB, _ := m.streamBottomDockLayout(110)
+	if dockA == dockB {
+		t.Fatalf("expected composer top divider shimmer to move between animFrame 4 and 14")
+	}
+
+	// 3. Monumental empty state (◎ Pantheon + single spare hint line) and zero (0) Inbox clutter.
+	m.streaming = false
+	m.items = nil
+	m.refreshViewportContent()
+	emptyView := stripOSCAndCSI(m.View())
+	if !strings.Contains(emptyView, "◎  Pantheon") || !strings.Contains(emptyView, "? ask   ! run   @ file   ^K picker") {
+		t.Fatalf("expected monumental empty state with single hint line, got:\n%s", emptyView)
+	}
+	if strings.Contains(emptyView, "2 Inbox (0)") {
+		t.Fatalf("top bar must hide (0) when Inbox has zero cards, got:\n%s", emptyView)
+	}
+	if !strings.Contains(emptyView, "▎ 1 Stream") {
+		t.Fatalf("active tab must show crisp ▎ indicator, got:\n%s", emptyView)
+	}
+
+	// 4. Amber waiting badge pill appears ONLY when inbox > 0, and topbar hitboxes remain exact.
+	m.status = &StatusPayload{
+		ForegroundModel: "sub/agy/gemini-4-neon",
+		InboxOpenCount:  2,
+		ActiveRuns:      1,
+		Tanks:           []EnrichedTank{{LogicalModel: "sub/agy/gemini-4-neon", CostTier: "included", RemainingPct: 75}},
+	}
+	topL, topR, zones := m.topBarLayout(110)
+	topLine := stripOSCAndCSI(topL + " " + topR)
+	if !strings.Contains(topLine, "2 Inbox") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
+		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside 2 Inbox without parens, got %q", topLine)
+	}
+	if len(zones) != 6 {
+		t.Fatalf("expected 6 exact topbar hitzones (3 tabs + 3 triggers), got %+v", zones)
+	}
+	for _, z := range zones {
+		if z.ID == "util:keys" {
+			updated, _ = m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			m = updated.(Model)
+			if !m.shortcutsOpen {
+				t.Fatalf("expected clicking util:keys key-cap zone %+v to open shortcuts", z)
+			}
+			m.shortcutsOpen = false
+		}
+	}
+
+	// 5. Fenced code block gets crisp ▎ rail + language header; zero tutorial parentheticals on expanded tools.
+	md := "Summary prose with `inline`.\n\n```go\nfmt.Println(\"ok\")\n```"
+	rendered := stripOSCAndCSI(RenderMarkdownWithTheme(md, 80, false))
+	if !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "go") || !strings.Contains(rendered, `fmt.Println("ok")`) {
+		t.Fatalf("expected fenced code block with ▎ rail and language header, got:\n%s", rendered)
+	}
+	expandedTools := renderToolTraces(th, nil, 80, true, m.keys)
+	if strings.Contains(expandedTools, "Ctrl+O") || strings.Contains(expandedTools, "click to collapse") {
+		t.Fatalf("expanded tools must never print tutorial parentheticals, got %q", expandedTools)
 	}
 }

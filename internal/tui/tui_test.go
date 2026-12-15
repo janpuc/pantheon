@@ -76,7 +76,7 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 	}})
 	m = updated.(Model)
 	v := m.View()
-	if !strings.Contains(v, "gemini-4-neon [included]") || !strings.Contains(v, "2 waiting") || !strings.Contains(v, "1 running") || !strings.Contains(v, "brain demo") || !strings.Contains(v, "▰") || !strings.Contains(v, "ctx ") {
+	if !strings.Contains(v, "gemini-4-neon  included") || !strings.Contains(v, "2 waiting") || !strings.Contains(v, "1 running") || !strings.Contains(v, "brain demo") || !strings.Contains(v, "▰") || !strings.Contains(v, "ctx ") {
 		t.Fatalf("2-line pi-footer missing expected fields: %s", v)
 	}
 
@@ -128,8 +128,8 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 		t.Fatalf("expected finished stream with 68.4 tok/s and 380ms TTFT, got streaming=%v tok/s=%v ttft=%v", m.streaming, m.lastTokSec, m.lastTTFTMs)
 	}
 	v = m.View()
-	if !strings.Contains(v, "68.4 tok/s") || !strings.Contains(v, "1 action, 1 sub-query") {
-		t.Fatalf("expected tok/s and action/sub-query summary in rendered stream: %s", v)
+	if !strings.Contains(v, "68.4 t/s") || !strings.Contains(v, "1 tool, 1 sub-query") {
+		t.Fatalf("expected compact t/s and tool/sub-query summary in rendered stream: %s", v)
 	}
 
 	// 4. Ctrl+O toggles tool block expand/collapse.
@@ -458,14 +458,14 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	m = updated.(Model)
 
 	// 1. Verify top-right clickable utility triggers (Picker, Usage, Keys) via exact layout zones.
-	_, _, zones := m.topBarLayout(120)
 	findZone := func(id string) HitZone {
-		for _, z := range zones {
+		_, _, curZones := m.topBarLayout(120)
+		for _, z := range curZones {
 			if z.ID == id {
 				return z
 			}
 		}
-		t.Fatalf("missing topbar hit zone %q in %+v", id, zones)
+		t.Fatalf("missing topbar hit zone %q in %+v", id, curZones)
 		return HitZone{}
 	}
 
@@ -543,9 +543,9 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if loaded.KeyBindings.Approve != "y" || loaded.KeyBindings.ToggleOut != "ctrl+t" || loaded.KeyBindings.Palette != "ctrl+p" {
 		t.Fatalf("expected /bind changes persisted to config.toml, got %+v", loaded.KeyBindings)
 	}
-	topRendered := m.renderTopBar(120)
-	if !strings.Contains(topRendered, "Ctrl+P Picker") {
-		t.Fatalf("expected topbar to dynamically show remapped Ctrl+P Picker, got %q", topRendered)
+	topRendered := stripOSCAndCSI(m.renderTopBar(120))
+	if !strings.Contains(topRendered, "^P") || !strings.Contains(topRendered, "picker") {
+		t.Fatalf("expected topbar to dynamically show remapped ^P picker, got %q", topRendered)
 	}
 	m.shortcutsOpen = true
 	sv = m.View()
@@ -574,8 +574,20 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 	if !m.isItemExpanded(0) {
 		t.Fatal("expected clicking Code Mode tool block in Stream to expand that item's tools")
 	}
-	if !strings.Contains(m.viewport.View(), "Ctrl+T or click to collapse") {
-		t.Fatalf("expected tool block hint to reflect remapped Ctrl+T, got:\n%s", m.viewport.View())
+	vpTools := stripOSCAndCSI(m.viewport.View())
+	if !strings.Contains(vpTools, "▾ 1 tool") || !strings.Contains(vpTools, "▎") || strings.Contains(vpTools, "click to collapse") {
+		t.Fatalf("expected spare expanded tool block with ▎ rail and zero tutorial noise, got:\n%s", vpTools)
+	}
+	// Pressing remapped Ctrl+T toggles global toolsExpanded cleanly.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m = updated.(Model)
+	if !m.toolsExpanded {
+		t.Fatal("expected remapped Ctrl+T to toggle toolsExpanded")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	m = updated.(Model)
+	if m.toolsExpanded {
+		t.Fatal("expected second remapped Ctrl+T to collapse toolsExpanded")
 	}
 	m.composer.Blur()
 	updated, _ = m.Update(tea.MouseMsg{X: 10, Y: m.bodyTopY() + m.viewport.Height + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
@@ -707,8 +719,8 @@ func TestTransparentThemeAndCollapsedTools(t *testing.T) {
 	if strings.Contains(collapsed, "\n") {
 		t.Fatalf("expected single collapsed line, got multi-line: %q", collapsed)
 	}
-	if !strings.Contains(collapsed, "✓ 2 actions") {
-		t.Fatalf("expected quiet collapsed summary '✓ 2 actions', got %q", collapsed)
+	if !strings.Contains(collapsed, "▸ 2 tools") || strings.Contains(collapsed, "(Ctrl+O)") {
+		t.Fatalf("expected spare collapsed summary '▸ 2 tools' without tutorial parentheticals, got %q", collapsed)
 	}
 	if strings.Contains(collapsed, "const s1") || strings.Contains(collapsed, "execute_code") {
 		t.Fatalf("collapsed tool block must not dump raw JS code, got %q", collapsed)
@@ -769,7 +781,7 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 	findActionRows := func(rendered string) []int {
 		var rows []int
 		for i, line := range strings.Split(rendered, "\n") {
-			if strings.Contains(line, "✓ 3 actions") || strings.Contains(line, "▾ 3 actions") {
+			if strings.Contains(line, "▸ 3 tools") || strings.Contains(line, "▾ 3 tools") {
 				rows = append(rows, i)
 			}
 		}
@@ -778,7 +790,7 @@ func TestMultiTurnStreamToolClickTogglesExpand(t *testing.T) {
 
 	rows := findActionRows(m.View())
 	if len(rows) != 2 {
-		t.Fatalf("expected 2 collapsed '✓ 3 actions' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
+		t.Fatalf("expected 2 collapsed '▸ 3 tools' rows (turn 2 and turn 4), got %v\nview:\n%s", rows, m.View())
 	}
 
 	// Click exact rendered line of turn 2 (idx=1) -> expands ONLY turn 2, leaving turn 4 collapsed.
@@ -1133,9 +1145,9 @@ func TestStreamGhostFooterTipAndAutocompleteTogglePersistence(t *testing.T) {
 	m.composer.SetValue("check ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "cluster pods right now"
-	activeView := m.View()
-	if !strings.Contains(activeView, "Tab word   → accept   Esc dismiss") {
-		t.Fatalf("expected contextual ghost accept tip in footer when ghostSuffix is active, got:\n%s", activeView)
+	activeView := stripOSCAndCSI(m.View())
+	if !strings.Contains(activeView, "Tab") || !strings.Contains(activeView, "word") || !strings.Contains(activeView, "→") || !strings.Contains(activeView, "all") || !strings.Contains(activeView, "Esc") {
+		t.Fatalf("expected contrast key-cap ghost accept tip in footer when ghostSuffix is active, got:\n%s", activeView)
 	}
 	if len(strings.Split(activeView, "\n")) != 30 {
 		t.Fatalf("expected zero vertical shift (height 30) with ghost footer tip, got %d", len(strings.Split(activeView, "\n")))
@@ -1330,9 +1342,12 @@ func TestMountedProjectOrientationAndPaletteSwitch(t *testing.T) {
 	if m.project != "todo-demo" {
 		t.Fatalf("expected palette mount_project to set m.project='todo-demo', got %q", m.project)
 	}
-	vMounted := m.View()
-	if !strings.Contains(vMounted, "in todo-demo") || !strings.Contains(vMounted, "/out for global") {
-		t.Fatalf("expected mounted project tag above composer, got: %s", vMounted)
+	vMounted := stripOSCAndCSI(m.View())
+	if !strings.Contains(vMounted, "todo-demo") || !strings.Contains(vMounted, "brain todo-demo") {
+		t.Fatalf("expected mounted project scope pill in footer, got: %s", vMounted)
+	}
+	if strings.Contains(vMounted, "/out for global") {
+		t.Fatalf("redundant /out for global row above composer must be removed, got: %s", vMounted)
 	}
 	if len(strings.Split(vMounted, "\n")) != 30 {
 		t.Fatalf("expected exact height 30 with mounted project banner")
@@ -1535,7 +1550,7 @@ func TestModalComposerModesAnimatedToolTreeAndAutoScrollLock(t *testing.T) {
 			},
 		},
 	}, 100, false, GeometricSpinner(0), "", "", ""))
-	if !strings.Contains(doneDoc, "✓ 2 actions") || strings.Contains(doneDoc, "◐ Running local") {
+	if !strings.Contains(doneDoc, "▸ 2 tools") || strings.Contains(doneDoc, "◐ Running local") {
 		t.Fatalf("expected completed turn to collapse live step tree into 1-line summary, got:\n%s", doneDoc)
 	}
 

@@ -2562,17 +2562,20 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		}
 		appendBlock(strings.Join(rows, "\n"))
 	}
-	if mounted := strings.TrimSpace(m.project); mounted != "" {
-		appendBlock(m.theme.BadgeInfo.Render("  in "+mounted) + m.theme.MetaText.Render("  (/out for global)"))
-	}
 	ruleW := maxInt(20, width-1)
-	switch m.composerMode {
-	case modeQuestion:
-		appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
-	case modeCommand:
-		appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
-	default:
-		appendBlock(m.theme.Rule(ruleW))
+	if m.localCmdRunning {
+		appendBlock(m.theme.ShimmerRule(ruleW, m.animFrame, m.theme.Command))
+	} else if m.streaming {
+		appendBlock(m.theme.ShimmerRule(ruleW, m.animFrame, m.theme.Accent))
+	} else {
+		switch m.composerMode {
+		case modeQuestion:
+			appendBlock(m.theme.RuleColored(ruleW, m.theme.Warning))
+		case modeCommand:
+			appendBlock(m.theme.RuleColored(ruleW, m.theme.Command))
+		default:
+			appendBlock(m.theme.Rule(ruleW))
+		}
 	}
 	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
 	return strings.Join(dock, "\n"), attachStartLine
@@ -2812,31 +2815,41 @@ func (m Model) renderPiFooter(width int) string {
 		right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(m.exitHint))
 	} else {
 		if inboxN > 0 {
-			right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(fmt.Sprintf("%d waiting", inboxN)))
+			right1Parts = append(right1Parts, m.theme.AmberPill.Render(fmt.Sprintf("%d waiting", inboxN)))
 		}
 		if runsN > 0 {
-			right1Parts = append(right1Parts, m.theme.BadgeInfo.Render(fmt.Sprintf("%d running", runsN)))
+			right1Parts = append(right1Parts, m.theme.CyanPill.Render(fmt.Sprintf("%d running", runsN)))
 		}
 	}
-	brainLabel := m.theme.MetaText.Render("brain " + brainScope)
+	connDot := m.theme.MetaText.Render("○")
+	if m.status != nil {
+		connDot = m.theme.MemoryLine.Render("●")
+	}
+	brainLabel := connDot + " " + m.theme.MetaText.Render("brain "+brainScope)
 	if m.activeTab == TabStream && m.ghostSuffix != "" && !m.exitArmed {
-		brainLabel = m.theme.MetaText.Render("Tab word   → accept   Esc dismiss")
+		brainLabel = m.theme.KeyCap.Render("Tab") + " " + m.theme.MetaText.Render("word") + "  " +
+			m.theme.KeyCap.Render("→") + " " + m.theme.MetaText.Render("all") + "  " +
+			m.theme.KeyCap.Render("Esc")
 	}
 	right1Full := strings.Join(append(append([]string(nil), right1Parts...), brainLabel), "  ")
 	right1Compact := strings.Join(right1Parts, "  ")
 
-	line1Left := m.theme.ScopePill.Render(scopeName)
+	scopeStyle := m.theme.ScopePill
+	if m.project != "" {
+		scopeStyle = m.theme.ScopePillMounted
+	}
+	line1Left := scopeStyle.Render(scopeName)
 	pinnedShort := ShortenLocalPath(m.pinnedDir)
 	var extraParts []string
 	if pinnedShort != "" {
 		extraParts = append(extraParts, pinnedShort)
 	}
 	if scopeBranch != "" {
-		extraParts = append(extraParts, "("+scopeBranch+")")
+		extraParts = append(extraParts, "⎇ "+scopeBranch)
 	}
 	line1LeftWithPin := line1Left
 	if len(extraParts) > 0 {
-		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(strings.Join(extraParts, " "))
+		line1LeftWithPin = line1Left + "  " + m.theme.MetaText.Render(strings.Join(extraParts, "  "))
 	}
 	right1 := right1Full
 	if len(extraParts) > 0 && lipgloss.Width(line1LeftWithPin)+lipgloss.Width(right1)+2 <= innerW {
@@ -2849,7 +2862,7 @@ func (m Model) renderPiFooter(width int) string {
 	}
 	if lipgloss.Width(line1Left)+lipgloss.Width(right1)+2 > innerW {
 		maxLeft := maxInt(10, innerW-lipgloss.Width(right1)-2)
-		line1Left = m.theme.ScopePill.Render(truncateStr(scopeName, maxLeft))
+		line1Left = scopeStyle.Render(truncateStr(scopeName, maxLeft))
 	}
 	pad1 := maxInt(1, innerW-lipgloss.Width(line1Left)-lipgloss.Width(right1))
 	line1 := line1Left + strings.Repeat(" ", pad1) + right1
@@ -2907,7 +2920,7 @@ func (m Model) renderPiFooter(width int) string {
 	if m.streaming {
 		speedStr = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
 	} else if m.lastTokSec > 0 {
-		speedStr = fmt.Sprintf("%.1f tok/s  %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
+		speedStr = fmt.Sprintf("%.1f t/s  %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
 	}
 
 	// Context gauge from last turn input tokens or compiled context packet against 128k window.
@@ -2929,7 +2942,7 @@ func (m Model) renderPiFooter(width int) string {
 	buildLine2 := func(gaugeCells int, showCtx bool, showReset bool) (string, string) {
 		mPart := m.theme.AsstLabel.Render(modelLabel)
 		if tier != "" {
-			mPart += " " + m.theme.MetaText.Render("["+tier+"]")
+			mPart += "  " + m.theme.MetaText.Render(tier)
 		}
 		if showQuota {
 			g := m.theme.RenderSegmentedGauge(quotaUsedPct, gaugeCells)

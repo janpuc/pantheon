@@ -31,19 +31,24 @@ type Theme struct {
 	TabInactive  lipgloss.Style
 	Divider      lipgloss.Style
 	UserBar      lipgloss.Style
-	UserBand     lipgloss.Style
-	UserLabel    lipgloss.Style
-	AsstLabel    lipgloss.Style
-	ThinkingText lipgloss.Style
-	MemoryLine   lipgloss.Style
-	ToolBar      lipgloss.Style
-	ToolBlock    lipgloss.Style
-	ToolHeader   lipgloss.Style
-	CodeText     lipgloss.Style
-	MetaText     lipgloss.Style
-	FooterStyle  lipgloss.Style
-	JumpPill     lipgloss.Style
-	ScopePill    lipgloss.Style
+	UserBand         lipgloss.Style
+	UserLabel        lipgloss.Style
+	AsstLabel        lipgloss.Style
+	ThinkingText     lipgloss.Style
+	MemoryLine       lipgloss.Style
+	MemoryBlock      lipgloss.Style
+	ToolBar          lipgloss.Style
+	ToolBlock        lipgloss.Style
+	ToolHeader       lipgloss.Style
+	CodeText         lipgloss.Style
+	MetaText         lipgloss.Style
+	FooterStyle      lipgloss.Style
+	JumpPill         lipgloss.Style
+	ScopePill        lipgloss.Style
+	ScopePillMounted lipgloss.Style
+	KeyCap           lipgloss.Style
+	AmberPill        lipgloss.Style
+	CyanPill         lipgloss.Style
 	BadgeOK      lipgloss.Style
 	BadgeWarn    lipgloss.Style
 	BadgeCmd     lipgloss.Style
@@ -126,6 +131,12 @@ func LightTheme() Theme {
 			Foreground(muted),
 		MemoryLine: lipgloss.NewStyle().
 			Foreground(success),
+		MemoryBlock: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderForeground(success).
+			Background(toolBg).
+			Padding(0, 1),
 		ToolBar: lipgloss.NewStyle().
 			BorderLeft(true).
 			BorderStyle(lipgloss.NormalBorder()).
@@ -155,6 +166,26 @@ func LightTheme() Theme {
 		ScopePill: lipgloss.NewStyle().
 			Background(scopeBg).
 			Foreground(text).
+			Bold(true).
+			Padding(0, 1),
+		ScopePillMounted: lipgloss.NewStyle().
+			Background(lipgloss.Color("#cfeef5")).
+			Foreground(lipgloss.Color("#0e7490")).
+			Bold(true).
+			Padding(0, 1),
+		KeyCap: lipgloss.NewStyle().
+			Background(scopeBg).
+			Foreground(text).
+			Bold(true).
+			Padding(0, 1),
+		AmberPill: lipgloss.NewStyle().
+			Background(lipgloss.Color("#fef3c7")).
+			Foreground(lipgloss.Color("#b45309")).
+			Bold(true).
+			Padding(0, 1),
+		CyanPill: lipgloss.NewStyle().
+			Background(lipgloss.Color("#cffafe")).
+			Foreground(lipgloss.Color("#0e7490")).
 			Bold(true).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
@@ -252,6 +283,12 @@ func DefaultTheme() Theme {
 			Foreground(muted),
 		MemoryLine: lipgloss.NewStyle().
 			Foreground(success),
+		MemoryBlock: lipgloss.NewStyle().
+			BorderLeft(true).
+			BorderStyle(lipgloss.NormalBorder()).
+			BorderForeground(success).
+			Background(toolBg).
+			Padding(0, 1),
 		ToolBar: lipgloss.NewStyle().
 			BorderLeft(true).
 			BorderStyle(lipgloss.NormalBorder()).
@@ -281,6 +318,26 @@ func DefaultTheme() Theme {
 		ScopePill: lipgloss.NewStyle().
 			Background(scopeBg).
 			Foreground(text).
+			Bold(true).
+			Padding(0, 1),
+		ScopePillMounted: lipgloss.NewStyle().
+			Background(lipgloss.Color("#0e3442")).
+			Foreground(accent).
+			Bold(true).
+			Padding(0, 1),
+		KeyCap: lipgloss.NewStyle().
+			Background(scopeBg).
+			Foreground(lipgloss.Color("#d9dde5")).
+			Bold(true).
+			Padding(0, 1),
+		AmberPill: lipgloss.NewStyle().
+			Background(lipgloss.Color("#3b2708")).
+			Foreground(warning).
+			Bold(true).
+			Padding(0, 1),
+		CyanPill: lipgloss.NewStyle().
+			Background(lipgloss.Color("#0e3442")).
+			Foreground(accent).
 			Bold(true).
 			Padding(0, 1),
 		BadgeOK: lipgloss.NewStyle().
@@ -383,6 +440,7 @@ func RenderMarkdown(md string, width int) string {
 }
 
 // RenderMarkdownWithTheme renders assistant prose and code blocks cleanly for dark or light terminals.
+// Prose stays transparent with soft sky-ice inline code, while fenced code blocks get a crisp tinted rail.
 func RenderMarkdownWithTheme(md string, width int, light bool) string {
 	md = strings.TrimSpace(md)
 	if md == "" {
@@ -391,6 +449,60 @@ func RenderMarkdownWithTheme(md string, width int, light bool) string {
 	if width < 24 {
 		width = 24
 	}
+	if !strings.Contains(md, "```") {
+		return renderGlamourProse(md, width, light)
+	}
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	var parts []string
+	var proseBuf []string
+	var codeBuf []string
+	inFence := false
+	fenceLang := ""
+
+	flushProse := func() {
+		if len(proseBuf) == 0 {
+			return
+		}
+		chunk := strings.TrimSpace(strings.Join(proseBuf, "\n"))
+		proseBuf = nil
+		if chunk != "" {
+			parts = append(parts, renderGlamourProse(chunk, width, light))
+		}
+	}
+	flushCode := func() {
+		parts = append(parts, renderFencedCodeBlock(strings.Join(codeBuf, "\n"), fenceLang, width, light))
+		codeBuf = nil
+		fenceLang = ""
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if !inFence {
+				flushProse()
+				inFence = true
+				fenceLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+			} else {
+				flushCode()
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			codeBuf = append(codeBuf, line)
+		} else {
+			proseBuf = append(proseBuf, line)
+		}
+	}
+	if inFence {
+		flushCode()
+	} else {
+		flushProse()
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func renderGlamourProse(md string, width int, light bool) string {
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(editorialGlamourStyle(light)),
 		glamour.WithWordWrap(width),
@@ -403,6 +515,31 @@ func RenderMarkdownWithTheme(md string, width int, light bool) string {
 		return md
 	}
 	return strings.Trim(out, "\n")
+}
+
+func renderFencedCodeBlock(code, lang string, width int, light bool) string {
+	bg := lipgloss.Color("#131824")
+	fg := lipgloss.Color("#d9dde5")
+	railCol := lipgloss.Color("#22d3ee")
+	langCol := lipgloss.Color("#8b92a1")
+	if light {
+		bg = lipgloss.Color("#f0f3f7")
+		fg = lipgloss.Color("#111319")
+		railCol = lipgloss.Color("#0891b2")
+		langCol = lipgloss.Color("#5b6270")
+	}
+	rail := lipgloss.NewStyle().Foreground(railCol).Render("▎")
+	codeLineStyle := lipgloss.NewStyle().Background(bg).Foreground(fg).Width(maxInt(16, width-1)).Padding(0, 1)
+	langStyle := lipgloss.NewStyle().Background(bg).Foreground(langCol).Width(maxInt(16, width-1)).Padding(0, 1)
+
+	var out []string
+	if lang != "" {
+		out = append(out, rail+langStyle.Render(lang))
+	}
+	for _, cl := range strings.Split(strings.TrimRight(code, "\n"), "\n") {
+		out = append(out, rail+codeLineStyle.Render(cl))
+	}
+	return strings.Join(out, "\n")
 }
 
 // RenderSegmentedGauge draws an N-cell ▰/▱ gauge colored by used percentage (<70 green, 70-84 yellow, >=85 red).
@@ -494,4 +631,67 @@ func (t Theme) RuleColored(width int, col lipgloss.Color) string {
 		width = 4
 	}
 	return lipgloss.NewStyle().Foreground(col).Render(strings.Repeat("─", width))
+}
+
+// ShimmerRule draws a kinetic hairline divider with a smooth 10-column glowing pulse gliding across width.
+func (t Theme) ShimmerRule(width int, frame int, pulseColor lipgloss.Color) string {
+	if width < 4 {
+		width = 4
+	}
+	const pulseW = 10
+	cycle := width + pulseW
+	if cycle < 1 {
+		cycle = 1
+	}
+	pos := ((frame * 2) % cycle) - pulseW
+	pStart := maxInt(0, pos)
+	pEnd := minInt(width, pos+pulseW)
+	if pEnd <= pStart {
+		return t.Rule(width)
+	}
+
+	leftLen := pStart
+	pulseLen := pEnd - pStart
+	rightLen := width - pEnd
+
+	shoulderCol := t.Muted
+	if pulseColor == t.Command {
+		shoulderCol = t.Warning
+	}
+	shoulderStyle := lipgloss.NewStyle().Foreground(shoulderCol)
+	coreStyle := lipgloss.NewStyle().Foreground(pulseColor).Bold(true)
+
+	var b strings.Builder
+	if leftLen > 0 {
+		b.WriteString(t.Divider.Render(strings.Repeat("─", leftLen)))
+	}
+	if pulseLen <= 2 {
+		b.WriteString(coreStyle.Render(strings.Repeat("━", pulseLen)))
+	} else {
+		leftS := minInt(2, pulseLen/4)
+		rightS := minInt(2, pulseLen/4)
+		if leftS == 0 {
+			leftS = 1
+		}
+		if rightS == 0 {
+			rightS = 1
+		}
+		coreLen := pulseLen - leftS - rightS
+		if coreLen < 1 {
+			coreLen = 1
+			leftS = 0
+			rightS = pulseLen - 1
+		}
+		if leftS > 0 {
+			b.WriteString(shoulderStyle.Render(strings.Repeat("─", leftS)))
+		}
+		b.WriteString(coreStyle.Render(strings.Repeat("━", coreLen)))
+		if rightS > 0 {
+			b.WriteString(shoulderStyle.Render(strings.Repeat("─", rightS)))
+		}
+	}
+	if rightLen > 0 {
+		b.WriteString(t.Divider.Render(strings.Repeat("─", rightLen)))
+	}
+	return b.String()
 }

@@ -26,7 +26,16 @@ func (z HitZone) Contains(x, y int) bool {
 
 type topBarTrigger struct {
 	ID    string // util:picker | util:usage | util:keys
+	Cap   string
 	Label string
+}
+
+func compactKeyCap(k string) string {
+	disp := displayKey(k)
+	if strings.HasPrefix(disp, "Ctrl+") {
+		return "^" + strings.TrimPrefix(disp, "Ctrl+")
+	}
+	return disp
 }
 
 func (m Model) topBarLayout(width int) (left string, right string, zones []HitZone) {
@@ -41,54 +50,58 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 		id    string
 		tab   ViewTab
 		label string
+		badge int
 	}{
-		{"tab:stream", TabStream, "1 Stream"},
-		{"tab:inbox", TabInbox, fmt.Sprintf("2 Inbox (%d)", inboxN)},
-		{"tab:projects", TabProjects, "3 Projects & Brain"},
+		{"tab:stream", TabStream, "1 Stream", 0},
+		{"tab:inbox", TabInbox, "2 Inbox", inboxN},
+		{"tab:projects", TabProjects, "3 Projects", 0},
 	}
 
 	var pills []string
 	cursorX := 0
+	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text)
 	for i, tb := range tabs {
 		var rendered string
 		if m.activeTab == tb.tab {
-			rendered = m.theme.TabActive.Render(tb.label)
+			rendered = m.theme.BadgeInfo.Render("▎") + " " + activeTextStyle.Render(tb.label)
 		} else {
 			rendered = m.theme.TabInactive.Render(tb.label)
+		}
+		if tb.badge > 0 {
+			rendered += " " + m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge))
 		}
 		w := lipgloss.Width(rendered)
 		zones = append(zones, HitZone{ID: tb.id, X1: cursorX, Y1: 0, X2: cursorX + w, Y2: 1})
 		pills = append(pills, rendered)
 		cursorX += w
 		if i < len(tabs)-1 {
-			cursorX++ // single space separator
+			cursorX += 2 // two-space separator
 		}
 	}
-	left = strings.Join(pills, " ")
+	left = strings.Join(pills, "  ")
 
 	kb := m.keys.Merge()
 	compact := width < 96
-	var triggers []topBarTrigger
-	if compact {
-		triggers = []topBarTrigger{
-			{ID: "util:picker", Label: "Picker"},
-			{ID: "util:usage", Label: "Usage"},
-			{ID: "util:keys", Label: "Keys"},
-		}
-	} else {
-		triggers = []topBarTrigger{
-			{ID: "util:picker", Label: displayKey(kb.Palette) + " Picker"},
-			{ID: "util:usage", Label: displayKey(kb.Usage) + " Usage"},
-			{ID: "util:keys", Label: displayKey(kb.Shortcuts) + " Keys"},
-		}
+	triggers := []topBarTrigger{
+		{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "picker"},
+		{ID: "util:usage", Cap: compactKeyCap(kb.Usage), Label: "quotas"},
+		{ID: "util:keys", Cap: compactKeyCap(kb.Shortcuts), Label: "keys"},
 	}
 
 	var rParts []string
 	var rWidths []int
-	sep := "   "
+	sep := "  "
+	if compact {
+		sep = " "
+	}
 	sepW := lipgloss.Width(sep)
 	for _, tr := range triggers {
-		r := m.theme.MetaText.Render(tr.Label)
+		var r string
+		if compact {
+			r = m.theme.KeyCap.Render(tr.Cap)
+		} else {
+			r = m.theme.KeyCap.Render(tr.Cap) + " " + m.theme.MetaText.Render(tr.Label)
+		}
 		rParts = append(rParts, r)
 		rWidths = append(rWidths, lipgloss.Width(r))
 	}
