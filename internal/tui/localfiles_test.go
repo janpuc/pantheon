@@ -163,41 +163,60 @@ func TestAtTokenExtractionSkipsEmailsAndPopupKeepsComposerVisible(t *testing.T) 
 	}
 }
 
-func TestPinUnpinAndProjectDirAutoAdopt(t *testing.T) {
+func TestLocalToggleAndRemoteProjectNeverMountsLocalDir(t *testing.T) {
 	dirA := t.TempDir()
-	dirB := t.TempDir()
 
 	m := NewModel(nil, "")
-	m.projectDirs = map[string]string{"payments-api": dirB}
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
 	m = updated.(Model)
 
-	// /pin <dirA>
-	updated, _ = m.submitComposerText("/pin " + dirA)
+	// /in payments-api in pure remote mode NEVER attaches a local directory.
+	updated, _ = m.submitComposerText("/in payments-api")
+	m = updated.(Model)
+	if m.project != "payments-api" {
+		t.Fatalf("expected mounted project payments-api, got %q", m.project)
+	}
+	if m.pinnedDir != "" {
+		t.Fatalf("expected /in payments-api to stay pure remote with empty pinnedDir, got %q", m.pinnedDir)
+	}
+
+	// /local <dirA> grants ephemeral session access and shows crisp local: badge in footer.
+	updated, _ = m.submitComposerText("/local " + dirA)
 	m = updated.(Model)
 	if m.pinnedDir != dirA {
-		t.Fatalf("expected pinnedDir=%q, got %q", dirA, m.pinnedDir)
+		t.Fatalf("expected pinnedDir=%q after /local, got %q", dirA, m.pinnedDir)
 	}
 	footer := m.renderPiFooter(110)
 	if strings.Contains(footer, "·") {
 		t.Fatalf("expected zero middle dots in footer, got %q", footer)
 	}
-	if !strings.Contains(footer, ShortenLocalPath(dirA)) {
-		t.Fatalf("expected shortened local path %q in footer, got %q", ShortenLocalPath(dirA), footer)
+	if !strings.Contains(footer, "local: "+ShortenLocalPath(dirA)) {
+		t.Fatalf("expected 'local: %s' badge in footer, got %q", ShortenLocalPath(dirA), footer)
 	}
 
-	// /in payments-api adopts dirB automatically from [project_dirs].
-	updated, _ = m.submitComposerText("/in payments-api")
+	// Switching to another remote project via /in never swaps or overrides local dir.
+	updated, _ = m.submitComposerText("/in billing-svc")
 	m = updated.(Model)
-	if m.pinnedDir != dirB {
-		t.Fatalf("expected /in payments-api to auto-adopt %q, got %q", dirB, m.pinnedDir)
+	if m.project != "billing-svc" || m.pinnedDir != dirA {
+		t.Fatalf("expected /in billing-svc to keep session dir %q untouched, got project=%q pinnedDir=%q", dirA, m.project, m.pinnedDir)
 	}
 
-	// /unpin clears pinned dir and hides path from footer.
+	// /local off revokes ephemeral access cleanly and hides local path from footer.
+	updated, _ = m.submitComposerText("/local off")
+	m = updated.(Model)
+	if m.pinnedDir != "" {
+		t.Fatalf("expected empty pinnedDir after /local off, got %q", m.pinnedDir)
+	}
+	// Legacy /pin and /unpin aliases continue working silently.
+	updated, _ = m.submitComposerText("/pin " + dirA)
+	m = updated.(Model)
+	if m.pinnedDir != dirA {
+		t.Fatalf("expected /pin alias to set pinnedDir=%q, got %q", dirA, m.pinnedDir)
+	}
 	updated, _ = m.submitComposerText("/unpin")
 	m = updated.(Model)
 	if m.pinnedDir != "" {
-		t.Fatalf("expected empty pinnedDir after /unpin, got %q", m.pinnedDir)
+		t.Fatalf("expected /unpin alias to clear pinnedDir, got %q", m.pinnedDir)
 	}
 }
 

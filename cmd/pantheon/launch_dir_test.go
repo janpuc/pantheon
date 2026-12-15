@@ -6,17 +6,17 @@ import (
 	"testing"
 )
 
-func TestResolveLaunchDirClusterFirstDefaultAndOptIn(t *testing.T) {
-	// 1. Plain pantheon (no --dir, no matching [project_dirs]) starts pure Cluster-First ("").
-	got, err := resolveLaunchDir("", "", nil)
+func TestResolveLaunchDirPureRemoteFirstAndSessionOptIn(t *testing.T) {
+	// 1. Plain pantheon (no --local, no --dir) starts pure remote-first ("").
+	got, err := resolveLaunchDir(false, "")
 	if err != nil {
 		t.Fatalf("resolveLaunchDir empty: %v", err)
 	}
 	if got != "" {
-		t.Fatalf("expected pure cluster mode (empty pinnedDir) by default, got %q", got)
+		t.Fatalf("expected pure remote mode (empty pinnedDir) by default, got %q", got)
 	}
 
-	// 2. Explicit --dir "." opts in and resolves to absolute cwd.
+	// 2. Explicit --local opts in to os.Getwd() for this session only.
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("Getwd: %v", err)
@@ -25,30 +25,21 @@ func TestResolveLaunchDirClusterFirstDefaultAndOptIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Abs: %v", err)
 	}
-	gotDot, err := resolveLaunchDir(".", "", nil)
+	gotLocal, err := resolveLaunchDir(true, "")
 	if err != nil {
-		t.Fatalf("resolveLaunchDir(.): %v", err)
+		t.Fatalf("resolveLaunchDir(--local): %v", err)
 	}
-	if gotDot != absCwd {
-		t.Fatalf("resolveLaunchDir('.') = %q, want %q", gotDot, absCwd)
+	if gotLocal != absCwd {
+		t.Fatalf("resolveLaunchDir(--local) = %q, want %q", gotLocal, absCwd)
 	}
 
-	// 3. Explicit [project_dirs] entry for mounted project opts in cleanly.
+	// 3. Explicit --dir <path> opts in to a specific directory for this session only.
 	tmpDir := t.TempDir()
-	gotProj, err := resolveLaunchDir("", "myproj", map[string]string{"myproj": tmpDir})
+	gotDir, err := resolveLaunchDir(false, tmpDir)
 	if err != nil {
-		t.Fatalf("resolveLaunchDir(myproj): %v", err)
+		t.Fatalf("resolveLaunchDir(--dir): %v", err)
 	}
-	if gotProj != tmpDir {
-		t.Fatalf("resolveLaunchDir(myproj) = %q, want %q", gotProj, tmpDir)
-	}
-
-	// 4. Project with no [project_dirs] match stays pure cluster mode ("").
-	gotUnmapped, err := resolveLaunchDir("", "otherproj", map[string]string{"myproj": tmpDir})
-	if err != nil {
-		t.Fatalf("resolveLaunchDir(otherproj): %v", err)
-	}
-	if gotUnmapped != "" {
-		t.Fatalf("expected unmapped project to stay pure cluster mode, got %q", gotUnmapped)
+	if gotDir != tmpDir {
+		t.Fatalf("resolveLaunchDir(--dir) = %q, want %q", gotDir, tmpDir)
 	}
 }

@@ -298,7 +298,25 @@ func (h *HapticsEngine) PreviewPattern(patternName string) bool {
 }
 
 func (m Model) hoverTargetAt(x, y, w, h int) string {
-	if m.shortcutsOpen || m.usageOpen || m.peek.Open {
+	if m.bootSplashActive || m.sanctuaryActive || m.shortcutsOpen || m.usageOpen || m.peek.Open {
+		return ""
+	}
+	if m.workers.Open {
+		g := computeWorkersGeometry(&m.workers, w, h)
+		if x >= g.startX && x < g.startX+g.boxW && y >= g.startY && y < g.startY+g.boxH {
+			bodyY := y - (g.startY + 4)
+			innerX := x - (g.startX + 3)
+			inLeftRail := innerX >= 0 && innerX < g.leftW
+			if !g.split {
+				inLeftRail = innerX >= 0 && innerX < g.innerW
+			}
+			if inLeftRail && bodyY >= 0 && bodyY < (g.listEndIdx-g.listStartIdx) {
+				idx := g.listStartIdx + bodyY
+				if idx >= 0 && idx < len(m.workers.Runs) {
+					return fmt.Sprintf("workers:run:%d", idx)
+				}
+			}
+		}
 		return ""
 	}
 	if m.palette.Open {
@@ -363,6 +381,62 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		}
 		if hit.attachStart >= 0 && y >= vpEndY+hit.attachStart && y < vpEndY+hit.attachStart+hit.attachCount {
 			return fmt.Sprintf("stream:attach:%d", y-(vpEndY+hit.attachStart))
+		}
+		if hit.workerLine >= 0 && y == vpEndY+hit.workerLine {
+			return "stream:worker-strip"
+		}
+		return ""
+	}
+
+	if m.activeTab == TabInbox && m.inbox.Inspecting == nil && len(m.inbox.Cards) > 0 {
+		footerH := lipgloss.Height(m.renderPiFooter(w))
+		bodyH := maxInt(1, h-topY-footerH)
+		listStartY := topY
+		if m.inbox.StatusNote != "" {
+			listStartY++
+		}
+		listW, start, end := inboxListWindow(&m.inbox, w, bodyH)
+		visibleRows := end - start
+		var clickListW, detailX, detailStartY, detailW, detailMaxLines int
+		if w >= 96 {
+			clickListW = listW
+			detailX = listW + 2
+			detailStartY = listStartY
+			detailW = maxInt(24, w-listW-3)
+			detailMaxLines = maxInt(4, bodyH)
+		} else {
+			clickListW = w
+			detailX = 0
+			detailStartY = listStartY + visibleRows + 1
+			detailW = w - 2
+			detailMaxLines = maxInt(4, bodyH-visibleRows-1)
+		}
+		if x < clickListW && y >= listStartY && y < listStartY+visibleRows {
+			idx := start + (y - listStartY)
+			if idx >= 0 && idx < len(m.inbox.Cards) {
+				return fmt.Sprintf("inbox:card:%d", idx)
+			}
+		}
+		card := m.inbox.Cards[minInt(maxInt(0, m.inbox.Cursor), len(m.inbox.Cards)-1)]
+		actionRowY := detailStartY + 2
+		if y == actionRowY && x >= detailX {
+			pills := buildInboxActionPills(m.theme, m.keys, card)
+			px := detailX + 2
+			for _, p := range pills {
+				if x >= px && x < px+p.Width {
+					return "inbox:pill:" + p.ID
+				}
+				px += p.Width + 2
+			}
+		}
+		if x >= detailX && y > actionRowY {
+			_, meta := renderInboxCardDetailWithMeta(m.theme, &m.inbox, m.keys, card, detailW, detailMaxLines, "")
+			if meta.artifactRowStart >= 0 {
+				artIdx := y - (detailStartY + meta.artifactRowStart)
+				if artIdx >= 0 && artIdx < len(meta.artifacts) {
+					return fmt.Sprintf("inbox:artifact:%d", artIdx)
+				}
+			}
 		}
 		return ""
 	}

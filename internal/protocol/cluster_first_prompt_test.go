@@ -59,8 +59,8 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		t.Fatalf("expected empty LocalSystemPrompt when no local bridge is connected, got %q", capEng.lastReq.LocalSystemPrompt)
 	}
 	for _, want := range []string{
-		"Cluster-First Law",
-		"Kubernetes-native cluster-first workspace",
+		"Remote-First & Cluster-First Law",
+		"100% remote-first, device-agnostic Kubernetes-native workspace",
 		"pantheon.createProject",
 		"pantheon.startRun",
 	} {
@@ -69,7 +69,7 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		}
 	}
 
-	// 2. Opt-in pinned local workspace: prompt reinforces that local.* is secondary to cluster worker runs.
+	// 2. Opt-in ephemeral /local staging shelf: prompt reinforces that local.* is a temporary local staging shelf, never the project's canonical home.
 	pinnedPrompt := buildRemoteVsLocalSystemPrompt(&localContext{
 		OS:        "darwin",
 		Arch:      "arm64",
@@ -79,8 +79,9 @@ func TestClusterFirstLawInWorkspaceSystemPrompt(t *testing.T) {
 		GitBranch: "main",
 	})
 	for _, want := range []string{
-		"Cluster-First Law",
-		"Local workstation tools (local.*) are secondary",
+		"Remote-First & Cluster-First Law",
+		"ephemeral session staging shelf",
+		"never the project's canonical home",
 		"pantheon.startRun",
 	} {
 		if !strings.Contains(pinnedPrompt, want) {

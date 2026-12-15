@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,36 +118,64 @@ func TestConfigMultiProfileSelectionAndPrecedence(t *testing.T) {
 	}
 }
 
-func TestConfigProjectDirsRoundTrip(t *testing.T) {
+func TestConfigLegacyProjectDirsIgnoredAndUIRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
 
-	in := Config{
-		ServerURL: "https://pantheon.example.com",
-		Theme:     "dark",
-		ProjectDirs: map[string]string{
-			"payments-api": "~/Dev/payments-api",
-			"pantheon":     "/workspace/pantheon",
-		},
-		KeyBindings: DefaultKeyMap(),
-	}
-	if err := SaveTOML(path, in); err != nil {
-		t.Fatalf("SaveTOML: %v", err)
-	}
+	// Legacy [project_dirs] parses cleanly without error and is omitted on save.
+	legacyTOML := `server_url = "https://pantheon.example.com"
+theme = "dark"
 
-	loaded := LoadFromDir(dir)
-	if loaded.ProjectDirs["payments-api"] != "~/Dev/payments-api" || loaded.ProjectDirs["pantheon"] != "/workspace/pantheon" {
-		t.Fatalf("unexpected project_dirs after load: %+v", loaded.ProjectDirs)
+[project_dirs]
+payments-api = "~/Dev/payments-api"
+pantheon = "/workspace/pantheon"
+
+[ui]
+boot_splash = false
+boot_splash_ms = 900
+sanctuary_idle_seconds = 180
+`
+	if err := os.WriteFile(path, []byte(legacyTOML), 0o600); err != nil {
+		t.Fatalf("write legacy toml: %v", err)
 	}
-	if err := loaded.SetField("project_dirs.web-app", "~/Dev/web-app"); err != nil {
-		t.Fatalf("SetField project_dirs: %v", err)
+	loaded := LoadFromDir(dir)
+	if loaded.ServerURL != "https://pantheon.example.com" {
+		t.Fatalf("expected server_url preserved, got %q", loaded.ServerURL)
+	}
+	if loaded.UI.BootSplashEnabled() {
+		t.Fatalf("expected ui.boot_splash=false")
+	}
+	if loaded.UI.EffectiveBootSplashMs() != 900 {
+		t.Fatalf("expected ui.boot_splash_ms=900, got %d", loaded.UI.EffectiveBootSplashMs())
+	}
+	if loaded.UI.EffectiveSanctuaryIdleSeconds() != 180 {
+		t.Fatalf("expected ui.sanctuary_idle_seconds=180, got %d", loaded.UI.EffectiveSanctuaryIdleSeconds())
+	}
+	if err := loaded.SetField("project_dirs.web-app", "~/Dev/web-app"); err == nil {
+		t.Fatalf("expected SetField project_dirs.* to be rejected")
+	}
+	if err := loaded.SetField("ui.boot_splash", "true"); err != nil {
+		t.Fatalf("SetField ui.boot_splash: %v", err)
+	}
+	if err := loaded.SetField("ui.boot_splash_ms", "1200"); err != nil {
+		t.Fatalf("SetField ui.boot_splash_ms: %v", err)
+	}
+	if err := loaded.SetField("ui.sanctuary_idle_seconds", "0"); err != nil {
+		t.Fatalf("SetField ui.sanctuary_idle_seconds: %v", err)
 	}
 	if err := SaveTOML(path, loaded); err != nil {
-		t.Fatalf("SaveTOML after SetField: %v", err)
+		t.Fatalf("SaveTOML: %v", err)
+	}
+	rawSaved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(string(rawSaved), "[project_dirs]") || strings.Contains(string(rawSaved), "payments-api") {
+		t.Fatalf("expected legacy [project_dirs] omitted on save, got:\n%s", string(rawSaved))
 	}
 	reloaded := LoadFromDir(dir)
-	if reloaded.ProjectDirs["web-app"] != "~/Dev/web-app" {
-		t.Fatalf("expected web-app project dir persisted, got %+v", reloaded.ProjectDirs)
+	if !reloaded.UI.BootSplashEnabled() || reloaded.UI.EffectiveBootSplashMs() != 1200 || reloaded.UI.EffectiveSanctuaryIdleSeconds() != 0 {
+		t.Fatalf("unexpected [ui] roundtrip: %+v", reloaded.UI)
 	}
 }
 

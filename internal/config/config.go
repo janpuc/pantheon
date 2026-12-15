@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -110,6 +111,68 @@ func (ic IntelligenceConfig) CommandTriageEnabled() bool    { return boolOrDefau
 func (ic IntelligenceConfig) SemanticTabTitleEnabled() bool { return boolOrDefault(ic.SemanticTabTitle, true) }
 func (ic IntelligenceConfig) ScreenshotOCREnabled() bool    { return boolOrDefault(ic.ScreenshotOCR, true) }
 
+// UIConfig controls TUI visual presence settings in ~/.config/pantheon/config.toml under [ui].
+type UIConfig struct {
+	BootSplash           *bool `json:"boot_splash,omitempty"`
+	BootSplashMs         *int  `json:"boot_splash_ms,omitempty"`
+	SanctuaryIdleSeconds *int  `json:"sanctuary_idle_seconds,omitempty"`
+}
+
+// DefaultUIConfig returns the calibrated defaults for [ui].
+func DefaultUIConfig() UIConfig {
+	bs := true
+	ms := 1150
+	idle := 300
+	return UIConfig{
+		BootSplash:           &bs,
+		BootSplashMs:         &ms,
+		SanctuaryIdleSeconds: &idle,
+	}
+}
+
+// BootSplashEnabled reports whether the Sovereign Basilica boot arrival is shown on launch (default true).
+func (u UIConfig) BootSplashEnabled() bool {
+	return boolOrDefault(u.BootSplash, true)
+}
+
+// EffectiveBootSplashMs returns the minimum hold duration in milliseconds for the boot splash (default 1150).
+func (u UIConfig) EffectiveBootSplashMs() int {
+	if u.BootSplashMs == nil {
+		return 1150
+	}
+	v := *u.BootSplashMs
+	if v < 0 {
+		return 0
+	}
+	if v > 10000 {
+		return 10000
+	}
+	return v
+}
+
+// EffectiveSanctuaryIdleSeconds returns idle timeout seconds before entering Ambient Sanctuary (default 300, 0 disables).
+func (u UIConfig) EffectiveSanctuaryIdleSeconds() int {
+	if u.SanctuaryIdleSeconds == nil {
+		return 300
+	}
+	if *u.SanctuaryIdleSeconds <= 0 {
+		return 0
+	}
+	return *u.SanctuaryIdleSeconds
+}
+
+// Merge returns a UIConfig with unset fields filled from calibrated defaults.
+func (u UIConfig) Merge() UIConfig {
+	bs := u.BootSplashEnabled()
+	ms := u.EffectiveBootSplashMs()
+	idle := u.EffectiveSanctuaryIdleSeconds()
+	return UIConfig{
+		BootSplash:           &bs,
+		BootSplashMs:         &ms,
+		SanctuaryIdleSeconds: &idle,
+	}
+}
+
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
 type Config struct {
 	ServerURL      string             `json:"server_url"`
@@ -119,8 +182,8 @@ type Config struct {
 	DefaultProfile string             `json:"default_profile,omitempty"`
 	ActiveProfile  string             `json:"active_profile,omitempty"`
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
-	ProjectDirs    map[string]string  `json:"project_dirs,omitempty"`
 	Local          LocalConfig        `json:"local,omitempty"`
+	UI             UIConfig           `json:"ui,omitempty"`
 	Intelligence   IntelligenceConfig `json:"intelligence,omitempty"`
 	Haptics        HapticsConfig      `json:"haptics,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
@@ -170,7 +233,7 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	cfg := Config{
 		Theme:       "dark",
 		Profiles:    make(map[string]Profile),
-		ProjectDirs: make(map[string]string),
+		UI:          DefaultUIConfig(),
 		Haptics:     DefaultHapticsConfig(),
 		KeyBindings: DefaultKeyMap(),
 	}
@@ -246,6 +309,7 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = "http://127.0.0.1:8080"
 	}
+	cfg.UI = cfg.UI.Merge()
 	cfg.Haptics = cfg.Haptics.Merge()
 	cfg.KeyBindings = cfg.KeyBindings.Merge()
 	return cfg
@@ -294,21 +358,17 @@ func SaveTOML(path string, cfg Config) error {
 		}
 	}
 
-	if len(cfg.ProjectDirs) > 0 {
-		pnames := make([]string, 0, len(cfg.ProjectDirs))
-		for name, dirPath := range cfg.ProjectDirs {
-			if strings.TrimSpace(name) != "" && strings.TrimSpace(dirPath) != "" {
-				pnames = append(pnames, name)
-			}
-		}
-		sort.Strings(pnames)
-		if len(pnames) > 0 {
-			b.WriteString("\n[project_dirs]\n")
-			for _, name := range pnames {
-				fmt.Fprintf(&b, "%s = %q\n", name, strings.TrimSpace(cfg.ProjectDirs[name]))
-			}
-		}
-	}
+	ui := cfg.UI.Merge()
+	fmt.Fprintf(&b, `
+[ui]
+boot_splash = %t
+boot_splash_ms = %d
+sanctuary_idle_seconds = %d
+`,
+		ui.BootSplashEnabled(),
+		ui.EffectiveBootSplashMs(),
+		ui.EffectiveSanctuaryIdleSeconds(),
+	)
 
 	allowCmds := cfg.Local.EffectiveAutoAllow()
 	quotedCmds := make([]string, 0, len(allowCmds))
@@ -428,19 +488,35 @@ func (c *Config) SetField(key, value string) error {
 		return c.KeyBindings.Set(action, v)
 	}
 	if strings.HasPrefix(k, "project_dirs.") {
-		proj := strings.TrimSpace(key[len("project_dirs."):])
-		if proj == "" {
-			return fmt.Errorf("project_dirs key requires a project name")
+		return fmt.Errorf("project_dirs has been removed; Pantheon is remote-first and uses ephemeral /local per session")
+	}
+	if strings.HasPrefix(k, "ui.") {
+		sub := strings.TrimPrefix(k, "ui.")
+		switch sub {
+		case "boot_splash":
+			bv, ok := parseConfigBool(v)
+			if !ok {
+				return fmt.Errorf("ui.boot_splash must be true or false")
+			}
+			c.UI.BootSplash = &bv
+			return nil
+		case "boot_splash_ms":
+			iv, err := strconv.Atoi(v)
+			if err != nil || iv < 0 || iv > 10000 {
+				return fmt.Errorf("ui.boot_splash_ms must be an integer between 0 and 10000")
+			}
+			c.UI.BootSplashMs = &iv
+			return nil
+		case "sanctuary_idle_seconds":
+			iv, err := strconv.Atoi(v)
+			if err != nil || iv < 0 {
+				return fmt.Errorf("ui.sanctuary_idle_seconds must be a non-negative integer (0 disables)")
+			}
+			c.UI.SanctuaryIdleSeconds = &iv
+			return nil
+		default:
+			return fmt.Errorf("unknown ui setting %q (use ui.boot_splash, ui.boot_splash_ms, or ui.sanctuary_idle_seconds)", sub)
 		}
-		if c.ProjectDirs == nil {
-			c.ProjectDirs = make(map[string]string)
-		}
-		if v == "" {
-			delete(c.ProjectDirs, proj)
-		} else {
-			c.ProjectDirs[proj] = v
-		}
-		return nil
 	}
 	if strings.HasPrefix(k, "local.") {
 		sub := strings.TrimPrefix(k, "local.")
@@ -520,7 +596,7 @@ func (c *Config) SetField(key, value string) error {
 	case "default_profile":
 		c.DefaultProfile = v
 	default:
-		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, intelligence.<key>, haptics.<key>, or keybindings.<action>)", key)
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, ui.<key>, local.<key>, intelligence.<key>, haptics.<key>, or keybindings.<action>)", key)
 	}
 	return nil
 }
@@ -540,9 +616,6 @@ func parseTOML(raw string, cfg *Config) {
 	section := ""
 	if cfg.Profiles == nil {
 		cfg.Profiles = make(map[string]Profile)
-	}
-	if cfg.ProjectDirs == nil {
-		cfg.ProjectDirs = make(map[string]string)
 	}
 	sc := bufio.NewScanner(strings.NewReader(raw))
 	for sc.Scan() {
@@ -597,11 +670,23 @@ func parseTOML(raw string, cfg *Config) {
 			}
 			_ = cfg.KeyBindings.Set(key, val)
 		case secLower == "project_dirs":
-			rawKey := strings.TrimSpace(k)
-			if rawKey == "" || val == "" {
-				continue
+			// Gracefully ignore legacy [project_dirs] entries; Pantheon is pure remote-first.
+			continue
+		case secLower == "ui":
+			switch key {
+			case "boot_splash":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.UI.BootSplash = &bv
+				}
+			case "boot_splash_ms":
+				if iv, err := strconv.Atoi(val); err == nil {
+					cfg.UI.BootSplashMs = &iv
+				}
+			case "sanctuary_idle_seconds":
+				if iv, err := strconv.Atoi(val); err == nil {
+					cfg.UI.SanctuaryIdleSeconds = &iv
+				}
 			}
-			cfg.ProjectDirs[rawKey] = val
 		case secLower == "local":
 			switch key {
 			case "guard_mode":

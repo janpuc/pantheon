@@ -186,6 +186,47 @@ type localRefsUploadedMsg struct {
 	err         error
 }
 
+type bootSplashDoneMsg struct{}
+
+type sanctuaryIdleCheckMsg struct {
+	gen int
+}
+
+type workerRunsPollMsg struct {
+	gen int
+}
+
+type workerRunsLoadedMsg struct {
+	runs []brain.Run
+	err  error
+}
+
+type workerStepsPollMsg struct {
+	gen   int
+	runID string
+}
+
+type workerDetailLoadedMsg struct {
+	runID  string
+	steps  []brain.RunStep
+	steers []brain.RunSteer
+	err    error
+}
+
+type workerActionDoneMsg struct {
+	note         string
+	err          error
+	refreshRuns  bool
+	refreshSteps bool
+	runID        string
+}
+
+type artifactPulledMsg struct {
+	filenames []string
+	err       error
+	target    string // inbox | workers | stream
+}
+
 // Model is the top-level Bubble Tea model for the Pantheon Pi-inspired TUI.
 type Model struct {
 	client *Client
@@ -244,7 +285,6 @@ type Model struct {
 	pickerWheelLast   time.Time
 	nowFn             func() time.Time
 	pinnedDir         string
-	projectDirs       map[string]string
 	localCfg          config.LocalConfig
 	localAutoAllow    []string
 	localFiles        []string
@@ -257,6 +297,19 @@ type Model struct {
 	bridge            *LocalBridgeClient
 	bridgeConnected   bool
 	pendingApproval   *LocalApprovalRequest
+
+	// Sovereign Basilica presence (Boot Arrival & Living Ambient Sanctuary)
+	uiCfg            config.UIConfig
+	bootSplashActive bool
+	bootSplashStart  time.Time
+	sanctuaryActive  bool
+	lastInputAt      time.Time
+	idleCheckGen     int
+
+	// Live Cluster Worker Strip & Worker Inspector overlay
+	workers            WorkerInspectorState
+	workerPollGen      int
+	workerStepsPollGen int
 
 	// Local Intelligence Layer (Apple Neural Engine + remote roles.microTask parity)
 	intelCfg           config.IntelligenceConfig
@@ -366,9 +419,10 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		autoScroll:          true,
 		autocompleteEnabled: true,
 		historyIdx:          -1,
-		projectDirs:         make(map[string]string),
 		localAutoAllow:      config.DefaultLocalAutoAllowCommands(),
 		uploadedFileCache:   make(map[string]brain.Artifact),
+		uiCfg:               config.DefaultUIConfig(),
+		lastInputAt:         time.Now(),
 		intelCfg:            config.DefaultIntelligenceConfig(),
 		haptics:             NewHapticsEngine(config.DefaultHapticsConfig()),
 		inbox: InboxState{
@@ -395,9 +449,9 @@ type RunOptions struct {
 	Token          string
 	InitialProject string
 	PinnedDir      string
-	ProjectDirs    map[string]string
 	Local          config.LocalConfig
 	LocalAutoAllow []string
+	UI             config.UIConfig
 	KeyBindings    config.KeyBindings
 	Theme          string
 	Autocomplete   bool
@@ -437,10 +491,9 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 	m.initLocalAI(intelCfg)
 	m.haptics = NewHapticsEngine(opts.Haptics)
 	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
-	if len(opts.ProjectDirs) > 0 {
-		for k, v := range opts.ProjectDirs {
-			m.projectDirs[k] = v
-		}
+	m.uiCfg = opts.UI.Merge()
+	if m.uiCfg.BootSplashEnabled() && m.uiCfg.EffectiveBootSplashMs() > 0 {
+		m.startBootSplash()
 	}
 	m.localCfg = opts.Local
 	if opts.LocalAutoAllow != nil {
@@ -494,6 +547,13 @@ func (m Model) Init() tea.Cmd {
 		m.cmdFetchInbox(),
 		m.cmdFetchProjects(),
 	}
+	if m.bootSplashActive {
+		ms := m.uiCfg.EffectiveBootSplashMs()
+		cmds = append(cmds, bootSplashDoneAfter(time.Duration(ms)*time.Millisecond))
+	}
+	if idleCmd := m.scheduleSanctuaryIdleCheck(); idleCmd != nil {
+		cmds = append(cmds, idleCmd)
+	}
 	if m.bridge != nil {
 		cmds = append(cmds, waitBridgeEvent(m.bridge.Events))
 	}
@@ -526,12 +586,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.tickGen {
 			return m, nil
 		}
-		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() || m.emptyCanvasVisible() {
+		emptyInboxAnim := m.activeTab == TabInbox && len(m.inbox.Cards) == 0
+		if m.bootSplashActive || m.sanctuaryActive || m.workers.Open || m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() || m.emptyCanvasVisible() || emptyInboxAnim {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
 			m.inbox.AnimFrame = m.animFrame
 			m.projects.AnimFrame = m.animFrame
-			if m.streaming || m.localCmdRunning || m.emptyCanvasVisible() {
+			if !m.bootSplashActive && !m.sanctuaryActive && (m.streaming || m.localCmdRunning || m.emptyCanvasVisible()) {
 				m.refreshViewportContent()
 			}
 			if (m.streaming || m.localCmdRunning || m.uploadingFiles > 0) && m.animFrame%4 == 0 {
@@ -541,6 +602,134 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.tickActive = false
 		return m, nil
+
+	case bootSplashDoneMsg:
+		if m.bootSplashActive {
+			m.bootSplashActive = false
+			m.refreshViewportContent()
+		}
+		return m, nil
+
+	case sanctuaryIdleCheckMsg:
+		if msg.gen != m.idleCheckGen {
+			return m, nil
+		}
+		idleSec := m.uiCfg.EffectiveSanctuaryIdleSeconds()
+		if idleSec <= 0 {
+			return m, nil
+		}
+		if m.sanctuaryActive || m.bootSplashActive {
+			return m, nil
+		}
+		if m.canAutoEnterSanctuary() && m.now().Sub(m.lastInputAt) >= time.Duration(idleSec)*time.Second {
+			m.sanctuaryActive = true
+			return m, m.ensureAnimTick()
+		}
+		return m, m.scheduleSanctuaryIdleCheck()
+
+	case workerRunsPollMsg:
+		if msg.gen != m.workerPollGen {
+			return m, nil
+		}
+		if !m.workers.Open && !m.hasActiveRuns() {
+			return m, nil
+		}
+		return m, m.cmdFetchWorkerRuns()
+
+	case workerRunsLoadedMsg:
+		m.workers.Loading = false
+		if msg.err != nil {
+			if m.workers.Open {
+				m.workers.StatusNote = FormatUserErrorSummary(msg.err)
+			}
+			return m, nil
+		}
+		m.mergeWorkerRuns(msg.runs)
+		var cmds []tea.Cmd
+		if m.workers.Open {
+			if sel := m.workers.selectedRun(); sel != nil && sel.ID != m.workers.SelectedRunID {
+				m.workers.SelectedRunID = sel.ID
+				cmds = append(cmds, m.cmdFetchWorkerDetail(sel.ID))
+			}
+		}
+		if m.hasActiveRuns() || m.workers.Open {
+			cmds = append(cmds, m.scheduleWorkerPoll())
+			if tc := m.ensureAnimTick(); tc != nil {
+				cmds = append(cmds, tc)
+			}
+		}
+		return m, batchNonNil(cmds...)
+
+	case workerStepsPollMsg:
+		if msg.gen != m.workerStepsPollGen || !m.workers.Open {
+			return m, nil
+		}
+		sel := m.workers.selectedRun()
+		if sel == nil || sel.ID != msg.runID || !isRunActiveStatus(sel.Status) {
+			return m, nil
+		}
+		return m, m.cmdFetchWorkerDetail(sel.ID)
+
+	case workerDetailLoadedMsg:
+		if msg.err != nil {
+			if m.workers.Open {
+				m.workers.StatusNote = FormatUserErrorSummary(msg.err)
+			}
+			return m, nil
+		}
+		if sel := m.workers.selectedRun(); sel != nil && sel.ID == msg.runID {
+			m.workers.Steps = msg.steps
+			m.workers.Steers = msg.steers
+			if m.workers.Open && isRunActiveStatus(sel.Status) {
+				return m, m.scheduleWorkerStepsPoll(sel.ID)
+			}
+		}
+		return m, nil
+
+	case workerActionDoneMsg:
+		if msg.err != nil {
+			clean := FormatUserErrorSummary(msg.err)
+			m.workers.StatusNote = "error: " + clean
+			m.notice = "error: " + clean
+			return m, nil
+		}
+		m.workers.StatusNote = msg.note
+		m.notice = msg.note
+		var cmds []tea.Cmd
+		if msg.refreshRuns {
+			cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus())
+		}
+		if msg.refreshSteps && msg.runID != "" {
+			cmds = append(cmds, m.cmdFetchWorkerDetail(msg.runID))
+		}
+		return m, batchNonNil(cmds...)
+
+	case artifactPulledMsg:
+		m.noticeSeq++
+		if msg.err != nil {
+			clean := FormatUserErrorSummary(msg.err)
+			m.notice = "pull error: " + clean
+			if msg.target == "inbox" {
+				m.inbox.StatusNote = "pull error: " + clean
+			} else if msg.target == "workers" {
+				m.workers.StatusNote = "pull error: " + clean
+			}
+			return m, clearNoticeAfter(m.noticeSeq, 4*time.Second)
+		}
+		var savedNote string
+		if len(msg.filenames) == 1 {
+			savedNote = "✓ Saved " + msg.filenames[0]
+		} else {
+			savedNote = fmt.Sprintf("✓ Saved %d files (%s)", len(msg.filenames), strings.Join(msg.filenames, ", "))
+		}
+		m.notice = savedNote
+		if msg.target == "inbox" {
+			m.inbox.StatusNote = savedNote
+		} else if msg.target == "workers" {
+			m.workers.StatusNote = savedNote
+		}
+		m.haptics.PreviewPattern("light")
+		return m, clearNoticeAfter(m.noticeSeq, 4*time.Second)
 
 	case bridgeEventMsg:
 		ev := msg.ev
@@ -887,6 +1076,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case statusMsg:
+		var cmds []tea.Cmd
 		if msg.err != nil {
 			clean := FormatUserErrorSummary(msg.err)
 			m.notice = "offline: " + clean
@@ -897,10 +1087,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = msg.status
 			m.notice = ""
 			m.refreshPaletteItems()
+			if msg.status != nil && len(msg.status.RecentRuns) > 0 {
+				m.mergeWorkerRuns(msg.status.RecentRuns)
+			}
 			if msg.status != nil && msg.status.ActiveRuns > 0 {
 				m.hadActiveRun = true
 				m.lastOutcome = ""
 				m.lastOutcomeMsg = ""
+				cmds = append(cmds, m.scheduleWorkerPoll())
+				if tc := m.ensureAnimTick(); tc != nil {
+					cmds = append(cmds, tc)
+				}
 			} else if wasRunning && msg.status != nil && msg.status.ActiveRuns == 0 {
 				m.hadActiveRun = false
 				m.lastOutcome = ProgramStateDone
@@ -917,7 +1114,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.syncProgramStatus()
-		return m, nil
+		return m, batchNonNil(cmds...)
 
 	case eventsMsg:
 		if msg.err == nil && !m.streaming {
@@ -1128,13 +1325,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
+		m.lastInputAt = m.now()
+		if m.bootSplashActive {
+			if msg.Action == tea.MouseActionPress {
+				m.bootSplashActive = false
+				m.refreshViewportContent()
+			}
+			return m, nil
+		}
+		if m.sanctuaryActive {
+			if msg.Action == tea.MouseActionPress {
+				m.sanctuaryActive = false
+				m.refreshViewportContent()
+				return m, m.scheduleSanctuaryIdleCheck()
+			}
+			return m, nil
+		}
 		return m.handleMouseMsg(msg)
 
 	case tea.KeyMsg:
+		m.lastInputAt = m.now()
+		if m.bootSplashActive {
+			m.bootSplashActive = false
+			m.refreshViewportContent()
+			k := msg.String()
+			if k == "esc" || k == "enter" || k == " " || k == "space" {
+				return m, nil
+			}
+		}
+		if m.sanctuaryActive {
+			if len(msg.Runes) > 0 && (isLeakedMouseSequence(msg.Runes) || isStrayTerminalReply(string(msg.Runes))) {
+				return m, nil
+			}
+			// Consume wake key cleanly so nothing gets typed accidentally into composer.
+			m.sanctuaryActive = false
+			m.refreshViewportContent()
+			return m, m.scheduleSanctuaryIdleCheck()
+		}
 		return m.handleKeyMsg(msg)
 	}
 
-	if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen {
+	if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.workers.Open && !m.bootSplashActive && !m.sanctuaryActive {
 		var cmd tea.Cmd
 		m.composer, cmd = m.composer.Update(msg)
 		return m, cmd
@@ -1393,10 +1624,15 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		}
 		m.syncProgramStatus()
 		m.refreshViewportContent()
-		if postCmd := m.cmdPostTurnIntelligence(m.lastUserPrompt(), cur.Text); postCmd != nil {
-			return m, tea.Batch(m.cmdFetchStatus(), postCmd)
+		var postCmds []tea.Cmd
+		postCmds = append(postCmds, m.cmdFetchStatus())
+		if len(cur.ToolTraces) > 0 {
+			postCmds = append(postCmds, m.cmdFetchWorkerRuns())
 		}
-		return m, m.cmdFetchStatus()
+		if postCmd := m.cmdPostTurnIntelligence(m.lastUserPrompt(), cur.Text); postCmd != nil {
+			postCmds = append(postCmds, postCmd)
+		}
+		return m, batchNonNil(postCmds...)
 	case "error":
 		m.streaming = false
 		m.streamCancel = nil
@@ -1642,6 +1878,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if config.MatchesKey(key, kb.Palette) {
 		m.usageOpen = false
 		m.shortcutsOpen = false
+		m.workers.Open = false
 		m.palette.Open = !m.palette.Open
 		if m.palette.Open {
 			m.palette.Query = ""
@@ -1655,6 +1892,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if config.MatchesKey(key, kb.Usage) {
 		m.palette.Open = false
 		m.shortcutsOpen = false
+		m.workers.Open = false
 		m.usageOpen = !m.usageOpen
 		return m, nil
 	}
@@ -1663,6 +1901,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if config.MatchesKey(key, kb.Shortcuts) {
 		m.palette.Open = false
 		m.usageOpen = false
+		m.workers.Open = false
 		m.shortcutsOpen = !m.shortcutsOpen
 		return m, nil
 	}
@@ -1694,6 +1933,9 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Overlays intercept keys first.
+	if m.workers.Open {
+		return m.handleWorkersKey(msg)
+	}
 	if m.peek.Open {
 		return m.handlePeekKey(msg)
 	}
@@ -1969,6 +2211,12 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		m.activeTab = TabStream
 		m.composer.Focus()
 		return m, nil
+	case "workers":
+		return m.openWorkersOverlay("")
+	case "sanctuary":
+		return m.enterSanctuary()
+	case "clear_canvas":
+		return m.clearStreamCanvas()
 	case "shortcuts":
 		m.shortcutsOpen = true
 		return m, nil
@@ -1998,13 +2246,12 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	case "mount_project":
 		m.project = chosen.Payload
 		m.activeTab = TabStream
-		bridgeCmd := m.adoptProjectDir(m.project)
 		m.composer.Focus()
 		m.syncProgramStatus()
 		m.refreshPaletteItems()
-		m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted remote project /in " + m.project})
 		m.refreshViewportContent()
-		return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
+		return m, m.cmdFetchEvents()
 	case "toggle_autocomplete":
 		m.setAutocomplete(!m.autocompleteEnabled)
 		return m, nil
@@ -2803,25 +3050,26 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			}
 			m.project = rest
 			m.semanticTitle = ""
-			bridgeCmd := m.adoptProjectDir(m.project)
 			m.syncProgramStatus()
 			m.refreshPaletteItems()
-			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted project /in " + m.project})
+			m.items = append(m.items, ChatItem{Role: "system", Text: "Mounted remote project /in " + m.project})
 			m.refreshViewportContent()
-			return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
+			return m, m.cmdFetchEvents()
+		case "/local":
+			return m.handleLocalCommand(rest)
 		case "/pin":
-			return m.handlePinCommand(rest)
+			return m.handleLocalCommand(rest)
 		case "/unpin":
-			m.stopBridge()
-			m.pinnedDir = ""
-			m.localFiles = nil
-			m.localFilesRoot = ""
-			m.atIdx = 0
-			m.atDismissedToken = ""
-			m.notice = "unpinned local workspace"
-			m.items = append(m.items, ChatItem{Role: "system", Text: "Unpinned local workspace (remote-only mode)."})
-			m.refreshViewportContent()
-			return m, nil
+			return m.handleLocalCommand("off")
+		case "/workers":
+			return m.openWorkersOverlay(strings.TrimSpace(rest))
+		case "/sanctuary":
+			return m.enterSanctuary()
+		case "/clear":
+			return m.clearStreamCanvas()
+		case "/history":
+			m.notice = "reloading stream history"
+			return m, m.cmdFetchEvents()
 		case "/revert":
 			if m.bridge == nil {
 				m.items = append(m.items, ChatItem{Role: "system", Text: "No local edits to revert."})
@@ -2914,7 +3162,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				m.refreshViewportContent()
 				return m, nil
 			}
-			return m, m.cmdStartRun(parts[0], parts[1])
+			return m, tea.Batch(m.cmdStartRun(parts[0], parts[1]), m.scheduleWorkerPoll())
 		case "/steer":
 			runID, steerMsg := parseSteerArgs(rest, m.status)
 			if runID == "" || steerMsg == "" {
@@ -3114,8 +3362,24 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 }
 
 func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
+	return m.handleLocalCommand(rest)
+}
+
+func (m Model) handleLocalCommand(rest string) (tea.Model, tea.Cmd) {
 	fields := strings.Fields(rest)
-	if len(fields) == 0 {
+	if len(fields) == 1 && (strings.EqualFold(fields[0], "off") || strings.EqualFold(fields[0], "clear") || strings.EqualFold(fields[0], "stop")) {
+		m.stopBridge()
+		m.pinnedDir = ""
+		m.localFiles = nil
+		m.localFilesRoot = ""
+		m.atIdx = 0
+		m.atDismissedToken = ""
+		m.notice = "local access off"
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Local session access revoked (pure remote mode)."})
+		m.refreshViewportContent()
+		return m, nil
+	}
+	if len(fields) == 0 || (len(fields) == 1 && strings.EqualFold(fields[0], "on")) {
 		wd, err := os.Getwd()
 		if err != nil || strings.TrimSpace(wd) == "" {
 			m.items = append(m.items, ChatItem{Role: "error", Text: "cannot resolve current directory: " + fmt.Sprint(err)})
@@ -3124,60 +3388,29 @@ func (m Model) handlePinCommand(rest string) (tea.Model, tea.Cmd) {
 		}
 		absDir, err := ExpandAndValidateDir(wd, "")
 		if err != nil {
-			m.items = append(m.items, ChatItem{Role: "error", Text: "cannot pin directory: " + err.Error()})
+			m.items = append(m.items, ChatItem{Role: "error", Text: "cannot enable local access: " + err.Error()})
 			m.refreshViewportContent()
 			return m, nil
 		}
 		m.setPinnedDir(absDir)
 		bridgeCmd := m.ensureBridgeStarted()
-		m.notice = "pinned " + ShortenLocalPath(absDir)
-		m.items = append(m.items, ChatItem{Role: "system", Text: "Pinned local workspace: " + absDir})
+		m.notice = "local: " + ShortenLocalPath(absDir)
+		m.items = append(m.items, ChatItem{Role: "system", Text: "Local session shelf enabled: " + absDir + " (session-only, run /local off to revoke)"})
 		m.refreshViewportContent()
 		return m, bridgeCmd
 	}
 
-	saveMapping := false
-	var pathTokens []string
-	for _, f := range fields {
-		if f == "--save" {
-			saveMapping = true
-			continue
-		}
-		pathTokens = append(pathTokens, f)
-	}
-
-	if len(pathTokens) == 1 && strings.EqualFold(pathTokens[0], "save") {
-		if m.pinnedDir == "" || strings.TrimSpace(m.project) == "" {
-			m.items = append(m.items, ChatItem{Role: "system", Text: "Mount a project (/in <project>) and pin a directory first, then run /pin save."})
-			m.refreshViewportContent()
-			return m, nil
-		}
-		if err := m.persistProjectDir(m.project, m.pinnedDir); err != nil {
-			m.items = append(m.items, ChatItem{Role: "error", Text: "failed to save project dir: " + err.Error()})
-		} else {
-			m.items = append(m.items, ChatItem{Role: "system", Text: fmt.Sprintf("Saved [project_dirs] %s = %s", m.project, ShortenLocalPath(m.pinnedDir))})
-		}
-		m.refreshViewportContent()
-		return m, nil
-	}
-
-	rawPath := strings.Join(pathTokens, " ")
+	rawPath := strings.TrimSpace(rest)
 	absDir, err := ExpandAndValidateDir(rawPath, m.pinnedDir)
 	if err != nil {
-		m.items = append(m.items, ChatItem{Role: "error", Text: "cannot pin directory: " + err.Error()})
+		m.items = append(m.items, ChatItem{Role: "error", Text: "cannot enable local access: " + err.Error()})
 		m.refreshViewportContent()
 		return m, nil
 	}
 	m.setPinnedDir(absDir)
 	bridgeCmd := m.ensureBridgeStarted()
-	m.notice = "pinned " + ShortenLocalPath(absDir)
-	note := "Pinned local workspace: " + absDir
-	if saveMapping && strings.TrimSpace(m.project) != "" {
-		if err := m.persistProjectDir(m.project, absDir); err == nil {
-			note += fmt.Sprintf(" (saved for %s)", m.project)
-		}
-	}
-	m.items = append(m.items, ChatItem{Role: "system", Text: note})
+	m.notice = "local: " + ShortenLocalPath(absDir)
+	m.items = append(m.items, ChatItem{Role: "system", Text: "Local session shelf enabled: " + absDir + " (session-only, run /local off to revoke)"})
 	m.refreshViewportContent()
 	return m, bridgeCmd
 }
@@ -3257,6 +3490,20 @@ func (m Model) triggerInboxAction(actionID string) (tea.Model, tea.Cmd) {
 	case "audit":
 		m.inbox.StatusNote = "Running opt-in cross-family blocker audit"
 		return m, m.cmdAuditInbox(c.ID)
+	case "pull":
+		arts := inboxCardArtifacts(c.Card, c.ProjectID)
+		if len(arts) == 0 {
+			m.inbox.StatusNote = "No downloadable artifacts on this card"
+			return m, nil
+		}
+		m.inbox.StatusNote = fmt.Sprintf("Pulling %s to current directory", arts[0].Filename)
+		return m, m.cmdPullArtifactsToCwd(arts, "inbox")
+	case "worker":
+		runID := ""
+		if c.Card != nil {
+			runID = c.Card.RunID
+		}
+		return m.openWorkersOverlay(runID)
 	case "preview":
 		if c.Card != nil && c.Card.RunID != "" && m.client != nil && m.client.BaseURL != "" {
 			previewURL := strings.TrimRight(m.client.BaseURL, "/") + "/preview/" + c.Card.RunID + "/"
@@ -3303,6 +3550,11 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.inbox.InspectScroll > 0 {
 				m.inbox.InspectScroll--
 			}
+		case "d":
+			if m.inbox.InspectArtifact != "" {
+				fname := fmt.Sprintf("%s-bundle.json", defaultIfEmpty(m.inbox.Inspecting.ProjectID, "pantheon"))
+				return m, m.cmdPullArtifactsToCwd([]brain.Artifact{{ID: m.inbox.InspectArtifact, Filename: fname}}, "inbox")
+			}
 		case "q":
 			m.inbox.Inspecting = nil
 		}
@@ -3322,6 +3574,10 @@ func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case key == "r":
 		return m, m.cmdFetchInbox()
+	case key == "d":
+		return m.triggerInboxAction("pull")
+	case key == "w":
+		return m.triggerInboxAction("worker")
 	case config.MatchesKey(key, kb.Approve):
 		return m.triggerInboxAction("approve")
 	case config.MatchesKey(key, kb.Iterate):
@@ -3357,14 +3613,15 @@ func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case key == "r":
 		return m, m.cmdFetchProjects()
+	case key == "w":
+		return m.openWorkersOverlay(m.projects.SelectedRunID)
 	case key == "enter":
 		if len(m.projects.Projects) > 0 {
 			m.project = m.projects.Projects[m.projects.Cursor].ID
-			bridgeCmd := m.adoptProjectDir(m.project)
 			m.activeTab = TabStream
 			m.composer.Focus()
 			m.syncProgramStatus()
-			return m, batchNonNil(m.cmdFetchEvents(), bridgeCmd)
+			return m, m.cmdFetchEvents()
 		}
 	case config.MatchesKey(key, kb.CancelRun):
 		if m.projects.Detail != nil {
@@ -3405,8 +3662,10 @@ func (m *Model) resizeLayout() {
 	}
 	m.composer.SetWidth(maxInt(24, m.width-2))
 	topBar := m.renderTopBar(m.width)
-	if nowBar := m.renderNowRunningBar(m.width); nowBar != "" {
-		topBar = topBar + "\n" + nowBar
+	if m.activeTab != TabStream {
+		if nowBar := m.renderNowRunningBar(m.width); nowBar != "" {
+			topBar = topBar + "\n" + nowBar
+		}
 	}
 	footer := m.renderPiFooter(m.width)
 	bodyH := maxInt(1, m.height-lipgloss.Height(topBar)-lipgloss.Height(footer))
@@ -3453,6 +3712,7 @@ type streamDockHitMap struct {
 	atCount     int
 	attachStart int
 	attachCount int
+	workerLine  int
 }
 
 func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
@@ -3463,6 +3723,7 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 		slashStart:  -1,
 		atStart:     -1,
 		attachStart: -1,
+		workerLine:  -1,
 	}
 	hoverCol := m.theme.HoverColor()
 	hoverText := lipgloss.NewStyle().Foreground(hoverCol).Bold(true)
@@ -3645,6 +3906,16 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 			tokens = append(tokens, m.theme.RenderUploadingToken(baseIdx+i, name, m.animFrame))
 		}
 		appendBlock("  " + strings.Join(tokens, "  "))
+	}
+	if activeRuns := m.activeWorkerRuns(); len(activeRuns) > 0 {
+		var stepMap map[string]brain.RunStep
+		if m.status != nil {
+			stepMap = m.status.ActiveRunSteps
+		}
+		if strip := RenderStreamWorkerStrip(m.theme, activeRuns, stepMap, m.animFrame, width, m.hoveredTarget == "stream:worker-strip", m.now()); strip != "" {
+			hit.workerLine = lineOffset
+			appendBlock(strip)
+		}
 	}
 	ruleW := maxInt(20, width-1)
 	if m.localCmdRunning {
@@ -3957,8 +4228,10 @@ func (m Model) openClickedLink(lh LinkHit) (tea.Model, tea.Cmd) {
 // so overlays can composite centered Monolithic Basalt modals over a dimmed live backdrop.
 func (m Model) renderBaseView(w, h int) string {
 	topBar := m.renderTopBar(w)
-	if nowBar := m.renderNowRunningBar(w); nowBar != "" {
-		topBar = topBar + "\n" + nowBar
+	if m.activeTab != TabStream {
+		if nowBar := m.renderNowRunningBar(w); nowBar != "" {
+			topBar = topBar + "\n" + nowBar
+		}
 	}
 	footer := m.renderPiFooter(w)
 	topBarH := lipgloss.Height(topBar)
@@ -3985,7 +4258,7 @@ func (m Model) renderBaseView(w, h int) string {
 
 	switch m.activeTab {
 	case TabInbox:
-		body := RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys)
+		body := RenderInboxViewWithHover(m.theme, &m.inbox, w, bodyH, m.hoveredTarget, m.keys)
 		if m.selection.IsNonEmpty() && m.selection.View == "inbox" {
 			body = ApplySelectionHighlight(body, 0, m.selection, m.theme.Light)
 		}
@@ -4019,7 +4292,7 @@ func (m Model) renderBaseView(w, h int) string {
 	}
 }
 
-// View renders the complete Pantheon Pi-inspired interface.
+// View renders the complete Pantheon interface.
 func (m Model) View() string {
 	w := m.width
 	h := m.height
@@ -4030,7 +4303,18 @@ func (m Model) View() string {
 		h = 24
 	}
 
+	if m.bootSplashActive {
+		return RenderBootSplashScreen(m.theme, w, h, m.animFrame, m.bootSplashProgress(), m.bootSplashStatusLine())
+	}
+	if m.sanctuaryActive {
+		return RenderSanctuaryScreen(m.theme, w, h, m.animFrame, m.sanctuaryWorkerLine(), m.inboxWaitingCount())
+	}
+
 	base := m.renderBaseView(w, h)
+	if m.workers.Open {
+		box, _ := RenderWorkersBox(m.theme, &m.workers, m.animFrame, w, h, m.hoveredTarget, m.now())
+		return CompositeOverlay(base, box, w, h, m.theme.Light)
+	}
 	if m.palette.Open {
 		box := RenderPaletteBox(m.theme, &m.palette, w, h, m.hoveredTarget)
 		return CompositeOverlay(base, box, w, h, m.theme.Light)
@@ -4053,6 +4337,9 @@ func (m Model) View() string {
 }
 
 func (m Model) hasActiveRuns() bool {
+	if len(m.activeWorkerRuns()) > 0 {
+		return true
+	}
 	return m.status != nil && m.status.ActiveRuns > 0
 }
 
@@ -4065,7 +4352,7 @@ func (m Model) inboxWaitingCount() int {
 }
 
 func (m Model) emptyCanvasVisible() bool {
-	return m.activeTab == TabStream && len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open
+	return m.activeTab == TabStream && len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open && !m.workers.Open && !m.bootSplashActive && !m.sanctuaryActive
 }
 
 func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {
@@ -4186,7 +4473,7 @@ func (m Model) renderPiFooter(width int) string {
 	pinnedShort := ShortenLocalPath(m.pinnedDir)
 	var extraParts []string
 	if pinnedShort != "" {
-		extraParts = append(extraParts, pinnedShort)
+		extraParts = append(extraParts, "local: "+pinnedShort)
 	}
 	if scopeBranch != "" {
 		extraParts = append(extraParts, "⎇ "+scopeBranch)
@@ -5060,7 +5347,7 @@ func waitBridgeEvent(ch <-chan LocalBridgeEvent) tea.Cmd {
 
 func isZeroArgSlashCmd(cmd string) bool {
 	switch cmd {
-	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/revert", "/undo", "/retry", "/copy", "/suggest", "/intelligence", "/policy", "/scoreboard", "/detach", "/quit":
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/local", "/unpin", "/workers", "/sanctuary", "/clear", "/history", "/revert", "/undo", "/retry", "/copy", "/suggest", "/intelligence", "/policy", "/scoreboard", "/detach", "/quit":
 		return true
 	}
 	return false
@@ -5079,38 +5366,6 @@ func (m *Model) setPinnedDir(absDir string) {
 	}
 	m.localFiles = ScanWorkspaceFiles(cleaned, 4000)
 	m.localFilesRoot = cleaned
-}
-
-func (m *Model) adoptProjectDir(projectID string) tea.Cmd {
-	if projectID == "" || len(m.projectDirs) == 0 {
-		return nil
-	}
-	raw, ok := m.projectDirs[projectID]
-	if !ok || strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	if abs, err := ExpandAndValidateDir(raw, ""); err == nil {
-		m.setPinnedDir(abs)
-		return m.ensureBridgeStarted()
-	}
-	return nil
-}
-
-func (m *Model) persistProjectDir(projectID, absDir string) error {
-	if m.projectDirs == nil {
-		m.projectDirs = make(map[string]string)
-	}
-	m.projectDirs[projectID] = absDir
-	path := m.configPath
-	if path == "" {
-		path = config.DefaultTOMLPath()
-	}
-	cfg := config.LoadFromDir(filepath.Dir(path))
-	if cfg.ProjectDirs == nil {
-		cfg.ProjectDirs = make(map[string]string)
-	}
-	cfg.ProjectDirs[projectID] = absDir
-	return config.SaveTOML(path, cfg)
 }
 
 func (m Model) composerCursorByte() int {

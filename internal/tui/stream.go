@@ -70,10 +70,13 @@ type SlashCommand struct {
 
 var slashCommands = []SlashCommand{
 	{Cmd: "/model", Hint: "<model-id> switch foreground voice"},
-	{Cmd: "/in", Hint: "<project> mount project context"},
+	{Cmd: "/in", Hint: "<project> mount remote project context"},
 	{Cmd: "/out", Hint: "return to global stream"},
-	{Cmd: "/pin", Hint: "[path] pin local workspace directory (or /pin save)"},
-	{Cmd: "/unpin", Hint: "clear pinned local directory for remote-only chat"},
+	{Cmd: "/local", Hint: "[path|off] toggle ephemeral local session access"},
+	{Cmd: "/workers", Hint: "inspect live and recent cluster worker jobs"},
+	{Cmd: "/sanctuary", Hint: "enter living Ambient Sanctuary view"},
+	{Cmd: "/clear", Hint: "clear visible stream canvas (keeps history)"},
+	{Cmd: "/history", Hint: "reload persisted stream history"},
 	{Cmd: "/revert", Hint: "[path] restore previous local file before Pantheon edit"},
 	{Cmd: "/inbox", Hint: "switch to Inbox triage view"},
 	{Cmd: "/projects", Hint: "switch to Projects and Brain view"},

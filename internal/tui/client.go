@@ -151,6 +151,13 @@ type ArtifactBundle struct {
 	Sensors   []brain.SensorVerdict `json:"sensors,omitempty"`
 }
 
+// RunDetail matches GET /api/v1/runs/{id}.
+type RunDetail struct {
+	brain.Run
+	RunSteps  []brain.RunStep  `json:"run_steps"`
+	RunSteers []brain.RunSteer `json:"run_steers"`
+}
+
 // ProjectDetail matches GET /api/v1/projects/{id}.
 type ProjectDetail struct {
 	Project         brain.Project          `json:"project"`
@@ -576,6 +583,32 @@ func (c *Client) AuditInbox(ctx context.Context, taskID string) (*brain.AuditRep
 		return nil, err
 	}
 	return &out.Audit, nil
+}
+
+func (c *Client) ListRuns(ctx context.Context, projectID string) ([]brain.Run, error) {
+	path := "/api/v1/runs"
+	if strings.TrimSpace(projectID) != "" {
+		path += "?project_id=" + url.QueryEscape(strings.TrimSpace(projectID))
+	}
+	var out struct {
+		Runs []brain.Run `json:"runs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+func (c *Client) GetRun(ctx context.Context, runID string) (*RunDetail, error) {
+	var out RunDetail
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(strings.TrimSpace(runID)), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) GetRunSteps(ctx context.Context, runID string) ([]brain.RunStep, []brain.RunSteer, error) {
+	return c.FetchRunSteps(ctx, runID)
 }
 
 func (c *Client) FetchRunSteps(ctx context.Context, runID string) ([]brain.RunStep, []brain.RunSteer, error) {

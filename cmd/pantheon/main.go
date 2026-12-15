@@ -117,6 +117,7 @@ func main() {
 	rawArgs := os.Args[1:]
 	profileFlag := ""
 	dirFlag := ""
+	localFlag := false
 	var cliArgs []string
 	for i := 0; i < len(rawArgs); i++ {
 		arg := rawArgs[i]
@@ -128,6 +129,9 @@ func main() {
 			}
 		} else if strings.HasPrefix(arg, "--profile=") {
 			profileFlag = strings.TrimPrefix(arg, "--profile=")
+			continue
+		} else if arg == "--local" || arg == "-local" {
+			localFlag = true
 			continue
 		} else if arg == "--dir" || arg == "-dir" {
 			if i+1 < len(rawArgs) {
@@ -149,7 +153,7 @@ func main() {
 		if !cfg.ConfigExists && strings.TrimSpace(os.Getenv("PANTHEON_URL")) == "" && isInteractiveTTY() {
 			cfg = runFirstTimeOnboarding(cfg)
 		}
-		pinnedDir, err := resolveLaunchDir(dirFlag, "", cfg.ProjectDirs)
+		pinnedDir, err := resolveLaunchDir(localFlag, dirFlag)
 		if err != nil {
 			fatal(err)
 		}
@@ -157,9 +161,9 @@ func main() {
 			BaseURL:        cfg.ServerURL,
 			Token:          cfg.Token,
 			PinnedDir:      pinnedDir,
-			ProjectDirs:    cfg.ProjectDirs,
 			Local:          cfg.Local,
 			LocalAutoAllow: cfg.Local.EffectiveAutoAllow(),
+			UI:             cfg.UI,
 			KeyBindings:    cfg.KeyBindings,
 			Theme:          cfg.Theme,
 			Autocomplete:   cfg.AutocompleteEnabled(),
@@ -180,7 +184,7 @@ func main() {
 	case "help", "--help", "-h":
 		printHelp()
 	case "in":
-		runIn(cfg, client, args, dirFlag)
+		runIn(cfg, client, args, localFlag, dirFlag)
 	case "spark":
 		runSpark(client, args)
 	case "push":
@@ -208,7 +212,7 @@ func main() {
 	}
 }
 
-func resolveLaunchDir(dirFlag, project string, projectDirs map[string]string) (string, error) {
+func resolveLaunchDir(localFlag bool, dirFlag string) (string, error) {
 	if raw := strings.TrimSpace(dirFlag); raw != "" {
 		abs, err := expandDirPath(raw)
 		if err != nil {
@@ -216,15 +220,15 @@ func resolveLaunchDir(dirFlag, project string, projectDirs map[string]string) (s
 		}
 		return abs, nil
 	}
-	if project != "" && len(projectDirs) > 0 {
-		if raw, ok := projectDirs[project]; ok && strings.TrimSpace(raw) != "" {
-			if abs, err := expandDirPath(raw); err == nil {
-				return abs, nil
-			}
+	if localFlag {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("--local: %w", err)
 		}
+		return expandDirPath(wd)
 	}
-	// Cluster-first default: plain pantheon starts unpinned (pure remote Kubernetes cluster mode).
-	// Local workspace pinning is strictly opt-in via --dir, /pin [path], or [project_dirs].
+	// Pure remote-first default: plain pantheon and pantheon in <project> always start with zero local directory attached.
+	// Local access is strictly ephemeral per session via --local, --dir <path>, or /local inside the TUI.
 	return "", nil
 }
 
@@ -253,15 +257,16 @@ func expandDirPath(raw string) (string, error) {
 	return abs, nil
 }
 
-func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) {
+func runIn(cfg config.Config, client *apiClient, args []string, localFlag bool, dirFlag string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon in <project> [-p \"prompt\"] [--model m] [--dir path]"))
+		fatal(fmt.Errorf("usage: pantheon in <project> [-p \"prompt\"] [--model m] [--local] [--dir path]"))
 	}
 	project := args[0]
 	fs := flag.NewFlagSet("in", flag.ExitOnError)
 	prompt := fs.String("p", "", "Run one prompt non-interactively in this project")
 	model := fs.String("model", "", "Optional explicit model override")
-	localDir := fs.String("dir", dirFlag, "Pin a local workspace directory")
+	localOpt := fs.Bool("local", localFlag, "Opt-in: grant ephemeral local access to the current directory for this session")
+	localDir := fs.String("dir", dirFlag, "Opt-in: grant ephemeral local access to a directory for this session")
 	_ = fs.Parse(args[1:])
 	if *prompt != "" {
 		var res chatResp
@@ -275,7 +280,7 @@ func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) 
 		fmt.Printf("[%s | %s | steps=%d]\n%s\n", project, res.Model, res.Steps, res.Text)
 		return
 	}
-	pinnedDir, err := resolveLaunchDir(*localDir, project, cfg.ProjectDirs)
+	pinnedDir, err := resolveLaunchDir(*localOpt, *localDir)
 	if err != nil {
 		fatal(err)
 	}
@@ -284,9 +289,9 @@ func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) 
 		Token:          cfg.Token,
 		InitialProject: project,
 		PinnedDir:      pinnedDir,
-		ProjectDirs:    cfg.ProjectDirs,
 		Local:          cfg.Local,
 		LocalAutoAllow: cfg.Local.EffectiveAutoAllow(),
+		UI:             cfg.UI,
 		KeyBindings:    cfg.KeyBindings,
 		Theme:          cfg.Theme,
 		Autocomplete:   cfg.AutocompleteEnabled(),
@@ -377,10 +382,11 @@ func printHelp() {
 
 Global Flags:
   --profile <name>                  Select a named server profile from config.toml
-  --dir <path>                      Opt-in: pin a local workspace directory (cluster-first by default)
+  --local                           Opt-in: grant ephemeral local access to current dir (remote-first by default)
+  --dir <path>                      Opt-in: grant ephemeral local access to a directory for this session
 
 Config & Environment:
-  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [project_dirs], [keybindings])
+  ~/.config/pantheon/config.toml    XDG config (server_url, token, theme, profiles, [ui], [local], [keybindings])
   PANTHEON_URL                      Base URL override (default http://127.0.0.1:8080)
   PANTHEON_TOKEN                    API token override
 `)

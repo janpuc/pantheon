@@ -59,25 +59,25 @@ func TestUnpinnedClusterFirstNoBridgeLocalBangStillWorksAndPinOptIn(t *testing.T
 		}
 	}
 
-	// 3. Bare /pin opts in cleanly to os.Getwd() and starts LocalBridgeClient.
-	updated, pinCmd := m.handlePinCommand("")
+	// 3. Bare /local opts in cleanly to os.Getwd() for this session and starts LocalBridgeClient.
+	updated, pinCmd := m.handleLocalCommand("")
 	m = updated.(Model)
 	defer m.stopBridge()
 	if m.pinnedDir != absCwd {
-		t.Fatalf("expected bare /pin to pin abs cwd %q, got %q", absCwd, m.pinnedDir)
+		t.Fatalf("expected bare /local to attach abs cwd %q, got %q", absCwd, m.pinnedDir)
 	}
 	if m.bridge == nil || pinCmd == nil {
-		t.Fatalf("expected /pin to opt in and start LocalBridgeClient")
+		t.Fatalf("expected /local to opt in and start LocalBridgeClient")
 	}
 	pinnedFooter := stripOSCAndCSI(m.renderPiFooter(110))
-	if !strings.Contains(pinnedFooter, ShortenLocalPath(absCwd)) {
-		t.Fatalf("expected pinned path %q in footer after /pin, got:\n%s", ShortenLocalPath(absCwd), pinnedFooter)
+	if !strings.Contains(pinnedFooter, "local: "+ShortenLocalPath(absCwd)) {
+		t.Fatalf("expected 'local: %s' badge in footer after /local, got:\n%s", ShortenLocalPath(absCwd), pinnedFooter)
 	}
 
-	// 4. /unpin cleanly stops the bridge and returns to pure cluster mode.
-	m.stopBridge()
-	m.setPinnedDir("")
+	// 4. /local off cleanly stops the bridge and returns to pure remote mode.
+	updated, _ = m.handleLocalCommand("off")
+	m = updated.(Model)
 	if m.bridge != nil || m.pinnedDir != "" {
-		t.Fatalf("expected clean unpinned cluster state after stopBridge/setPinnedDir('')")
+		t.Fatalf("expected clean remote state after /local off")
 	}
 }

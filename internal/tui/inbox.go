@@ -24,15 +24,56 @@ type InboxState struct {
 }
 
 type inboxActionPill struct {
-	ID       string // approve | iterate | park | audit | preview | inspect
+	ID       string // approve | iterate | park | audit | pull | worker | preview | inspect
 	Label    string
 	Rendered string
 	Width    int
 }
 
-func buildInboxActionPills(theme Theme, kb config.KeyMap, card brain.Task) []inboxActionPill {
+type inboxDetailMeta struct {
+	artifactRowStart int // -1 if no artifact rows rendered
+	artifacts        []brain.Artifact
+}
+
+// inboxCardArtifacts returns all downloadable artifacts on an Inbox card in display order.
+func inboxCardArtifacts(card *brain.InboxCard, projectID string) []brain.Artifact {
+	if card == nil {
+		return nil
+	}
+	var out []brain.Artifact
+	seen := make(map[string]bool)
+	for _, a := range card.Artifacts {
+		id := strings.TrimSpace(a.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if strings.TrimSpace(a.Filename) == "" {
+			a.Filename = fmt.Sprintf("%s-artifact-%s", defaultIfEmpty(projectID, "pantheon"), truncateStr(strings.TrimPrefix(id, "artifact://"), 8))
+		}
+		out = append(out, a)
+	}
+	if aid := strings.TrimSpace(card.ArtifactID); aid != "" && !seen[aid] {
+		seen[aid] = true
+		out = append(out, brain.Artifact{
+			ID:       aid,
+			Filename: fmt.Sprintf("%s-bundle.json", defaultIfEmpty(projectID, "pantheon")),
+		})
+	}
+	return out
+}
+
+func buildInboxActionPills(theme Theme, kb config.KeyMap, card brain.Task, hoveredTarget ...string) []inboxActionPill {
+	hovered := ""
+	if len(hoveredTarget) > 0 {
+		hovered = hoveredTarget[0]
+	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	k := kb.Merge()
 	makePill := func(id, label string, style lipgloss.Style) inboxActionPill {
+		if hovered == "inbox:pill:"+id {
+			style = hoverStyle
+		}
 		r := style.Render(label)
 		return inboxActionPill{ID: id, Label: label, Rendered: r, Width: lipgloss.Width(r)}
 	}
@@ -42,19 +83,27 @@ func buildInboxActionPills(theme Theme, kb config.KeyMap, card brain.Task) []inb
 		makePill("park", fmt.Sprintf("[%s] Park", displayKey(k.Park)), theme.BadgeWarn),
 		makePill("audit", fmt.Sprintf("[%s] Audit", displayKey(k.Audit)), theme.BadgeSub),
 	}
-	hasArtifact := card.Card != nil && card.Card.ArtifactID != ""
+	arts := inboxCardArtifacts(card.Card, card.ProjectID)
+	hasArtifact := len(arts) > 0
+	hasPrimaryBundle := card.Card != nil && card.Card.ArtifactID != ""
 	hasRun := card.Card != nil && card.Card.RunID != ""
-	if hasRun || hasArtifact {
+	if hasArtifact {
+		pills = append(pills, makePill("pull", "[d] Pull", theme.BadgeInfo))
+	}
+	if hasRun {
+		pills = append(pills, makePill("worker", "[w] Worker", theme.MetaText))
+	}
+	if hasRun || hasPrimaryBundle {
 		pills = append(pills, makePill("preview", "[Preview]", theme.MetaText))
 	}
-	if hasArtifact {
+	if hasPrimaryBundle {
 		pills = append(pills, makePill("inspect", "[Enter] Inspect", theme.AsstLabel))
 	}
 	return pills
 }
 
-func renderInboxActionBar(theme Theme, kb config.KeyMap, card brain.Task) string {
-	pills := buildInboxActionPills(theme, kb, card)
+func renderInboxActionBar(theme Theme, kb config.KeyMap, card brain.Task, hoveredTarget string) string {
+	pills := buildInboxActionPills(theme, kb, card, hoveredTarget)
 	parts := make([]string, 0, len(pills))
 	for _, p := range pills {
 		parts = append(parts, p.Rendered)
@@ -80,6 +129,11 @@ func inboxListWindow(st *InboxState, width, bodyHeight int) (listW, start, end i
 
 // RenderInboxView renders the Inbox triage queue cleanly clamped to height with zero raw ULIDs.
 func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...config.KeyMap) string {
+	return RenderInboxViewWithHover(theme, st, width, height, "", kbOpt...)
+}
+
+// RenderInboxViewWithHover renders the Inbox triage queue with paired Oculus ice hover highlights.
+func RenderInboxViewWithHover(theme Theme, st *InboxState, width, height int, hoveredTarget string, kbOpt ...config.KeyMap) string {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
@@ -94,20 +148,38 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 	}
 
 	if len(st.Cards) == 0 {
-		phiCol := lipgloss.Color("#38bdf8")
-		if theme.Light {
-			phiCol = lipgloss.Color("#0284c7")
-		}
+		availW := maxInt(20, width)
+		availH := maxInt(6, height-len(lines))
 		nextKey := compactKeyCap(kb.NextTab)
-		block := strings.Join([]string{
-			lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph),
+		var emptyLines []string
+		if availW >= 44 && availH >= 15 {
+			t := float64(st.AnimFrame) * 0.1
+			for _, ln := range RenderCompactBasilica(theme.Light, t, false, false) {
+				emptyLines = append(emptyLines, centerLineSpaces(ln, availW))
+			}
+			emptyLines = append(emptyLines, "")
+		} else {
+			phiCol := lipgloss.Color("#38bdf8")
+			if theme.Light {
+				phiCol = lipgloss.Color("#0284c7")
+			}
+			emptyLines = append(emptyLines, centerLineSpaces(lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph), availW), "")
+		}
+		emptyLines = append(emptyLines,
+			centerLineSpaces(theme.AsstLabel.Render("Inbox clear"), availW),
+			centerLineSpaces(theme.MetaText.Render("No decisions waiting"), availW),
 			"",
-			theme.AsstLabel.Render("Inbox clear"),
-			theme.MetaText.Render("No decisions waiting"),
-			"",
-			theme.KeyCap.Render(nextKey) + " " + theme.MetaText.Render("to Stream"),
-		}, "\n")
-		centered := lipgloss.Place(maxInt(20, width), maxInt(6, height-len(lines)), lipgloss.Center, lipgloss.Center, block)
+			centerLineSpaces(theme.KeyCap.Render(nextKey)+" "+theme.MetaText.Render("to Stream"), availW),
+		)
+		if availH > len(emptyLines) {
+			topPad := (availH - len(emptyLines)) / 2
+			padded := make([]string, 0, topPad+len(emptyLines))
+			for i := 0; i < topPad; i++ {
+				padded = append(padded, "")
+			}
+			emptyLines = append(padded, emptyLines...)
+		}
+		centered := strings.Join(emptyLines, "\n")
 		if len(lines) > 0 {
 			return strings.Join(lines, "\n") + "\n" + centered
 		}
@@ -125,19 +197,22 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 	listW, start, end := inboxListWindow(st, width, height)
 	if width >= 96 {
 		detailW := maxInt(24, width-listW-3)
-		left := renderInboxListWindow(theme, st, listW, start, end)
-		right := renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], detailW, availH)
+		left := renderInboxListWindow(theme, st, listW, start, end, hoveredTarget)
+		right, _ := renderInboxCardDetailWithMeta(theme, st, kb, st.Cards[st.Cursor], detailW, availH, hoveredTarget)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
 	} else {
 		listRows := end - start
-		lines = append(lines, renderInboxListWindow(theme, st, listW, start, end))
+		lines = append(lines, renderInboxListWindow(theme, st, listW, start, end, hoveredTarget))
 		lines = append(lines, theme.Rule(maxInt(20, width-2)))
-		lines = append(lines, renderInboxCardDetail(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(4, availH-listRows-1)))
+		right, _ := renderInboxCardDetailWithMeta(theme, st, kb, st.Cards[st.Cursor], width-2, maxInt(4, availH-listRows-1), hoveredTarget)
+		lines = append(lines, right)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func renderInboxListWindow(theme Theme, st *InboxState, width, start, end int) string {
+func renderInboxListWindow(theme Theme, st *InboxState, width, start, end int, hoveredTarget string) string {
+	hoverCol := theme.HoverColor()
+	hoverStyle := lipgloss.NewStyle().Foreground(hoverCol).Bold(true)
 	var rows []string
 	for i := start; i < end; i++ {
 		c := st.Cards[i]
@@ -147,8 +222,16 @@ func renderInboxListWindow(theme Theme, st *InboxState, width, start, end int) s
 			beam = theme.RenderMicroBeam(st.AnimFrame, theme.Accent, true)
 		}
 		title := truncateStr(c.Title, maxInt(10, width-len(c.ProjectID)-11))
+		isHovered := hoveredTarget == fmt.Sprintf("inbox:card:%d", i)
 		if i == st.Cursor {
-			row := theme.BadgeInfo.Render("▸ ") + beam + " " + theme.MetaText.Render("["+c.ProjectID+"] ") + theme.AsstLabel.Render(title)
+			titleStyle := theme.AsstLabel
+			if isHovered {
+				titleStyle = hoverStyle
+			}
+			row := theme.BadgeInfo.Render("▸ ") + beam + " " + theme.MetaText.Render("["+c.ProjectID+"] ") + titleStyle.Render(title)
+			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
+		} else if isHovered {
+			row := lipgloss.NewStyle().Foreground(hoverCol).Render("▏ ") + beam + " " + hoverStyle.Render("["+c.ProjectID+"] "+title)
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		} else {
 			row := "  " + beam + " " + theme.MetaText.Render("["+c.ProjectID+"] "+title)
@@ -181,6 +264,13 @@ func extractInboxCardFiles(card *brain.InboxCard) []string {
 }
 
 func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card brain.Task, width, maxLines int) string {
+	out, _ := renderInboxCardDetailWithMeta(theme, st, kb, card, width, maxLines, "")
+	return out
+}
+
+func renderInboxCardDetailWithMeta(theme Theme, st *InboxState, kb config.KeyMap, card brain.Task, width, maxLines int, hoveredTarget string) (string, inboxDetailMeta) {
+	meta := inboxDetailMeta{artifactRowStart: -1}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	var parts []string
 	// Row 0: title + project badge
 	parts = append(parts, theme.AsstLabel.Render(card.Title)+"  "+theme.BadgeInfo.Render(card.ProjectID))
@@ -198,7 +288,7 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 	}
 	parts = append(parts, theme.MetaText.Render(strings.Join(metaItems, "  ")))
 	// Row 2: clickable inline action pills (deterministic fixed row offset = 2 inside detail pane)
-	parts = append(parts, renderInboxActionBar(theme, kb, card))
+	parts = append(parts, renderInboxActionBar(theme, kb, card, hoveredTarget))
 
 	if card.Card != nil {
 		if card.Card.Summary != "" {
@@ -215,6 +305,24 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 				}
 			}
 			parts = append(parts, "", strings.Join(badges, "   "))
+		}
+		if arts := inboxCardArtifacts(card.Card, card.ProjectID); len(arts) > 0 {
+			parts = append(parts, "", theme.ToolHeader.Render("Artifacts (click or press d to pull to cwd)"))
+			// Count exact line offset before first artifact row.
+			meta.artifactRowStart = strings.Count(strings.Join(parts, "\n"), "\n") + 1
+			meta.artifacts = arts
+			for i, a := range arts {
+				sz := ""
+				if a.SizeBytes > 0 {
+					sz = "  " + FormatBytes(a.SizeBytes)
+				}
+				label := truncateStr(a.Filename, maxInt(16, width-18))
+				if hoveredTarget == fmt.Sprintf("inbox:artifact:%d", i) {
+					parts = append(parts, "  "+hoverStyle.Render("↓ "+label+sz+"   [pull]"))
+				} else {
+					parts = append(parts, "  "+theme.BadgeInfo.Render("↓")+" "+theme.AsstLabel.Render(label)+theme.MetaText.Render(sz))
+				}
+			}
 		}
 		if files := extractInboxCardFiles(card.Card); len(files) > 0 {
 			chips := make([]string, 0, len(files))
@@ -256,7 +364,7 @@ func renderInboxCardDetail(theme Theme, st *InboxState, kb config.KeyMap, card b
 			out = strings.Join(ls, "\n")
 		}
 	}
-	return theme.ToolBar.Width(width).Render(out)
+	return theme.ToolBar.Width(width).Render(out), meta
 }
 
 func inspectorTabs(b *ArtifactBundle) ([]string, []string) {
@@ -340,7 +448,7 @@ func renderArtifactInspector(theme Theme, st *InboxState, width, height int) str
 		title = "Verified Bundle / " + b.ProjectID
 	}
 	lines := []string{
-		theme.AsstLabel.Render(title) + "  " + theme.MetaText.Render("h/l or click tab   j/k or wheel scroll   Esc back"),
+		theme.AsstLabel.Render(title) + "  " + theme.MetaText.Render("h/l or click tab   j/k scroll   d pull   Esc back"),
 		strings.Join(tabBar, " "),
 		theme.Rule(maxInt(20, width-2)),
 		visible,

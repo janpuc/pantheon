@@ -133,11 +133,23 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	left = brand + brandDivider + strings.Join(pills, tabSep)
 
 	compact := width < 92
-	triggers := []topBarTrigger{
-		{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "Picker"},
-		{ID: "util:usage", Cap: compactKeyCap(kb.Usage), Label: "Quotas"},
-		{ID: "util:keys", Cap: compactKeyCap(kb.Shortcuts), Label: "Keys"},
+	activeRunsN := len(m.activeWorkerRuns())
+	if activeRunsN == 0 && m.status != nil && m.status.ActiveRuns > 0 {
+		activeRunsN = m.status.ActiveRuns
 	}
+	var triggers []topBarTrigger
+	if activeRunsN > 0 {
+		triggers = append(triggers, topBarTrigger{
+			ID:    "util:workers",
+			Cap:   ChevronPulse(m.animFrame),
+			Label: fmt.Sprintf("%d active", activeRunsN),
+		})
+	}
+	triggers = append(triggers,
+		topBarTrigger{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "Picker"},
+		topBarTrigger{ID: "util:usage", Cap: compactKeyCap(kb.Usage), Label: "Quotas"},
+		topBarTrigger{ID: "util:keys", Cap: compactKeyCap(kb.Shortcuts), Label: "Keys"},
+	)
 
 	var rParts []string
 	var rWidths []int
@@ -149,7 +161,13 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	for _, tr := range triggers {
 		isHovered := m.hoveredTarget == tr.ID
 		var r string
-		if compact {
+		if tr.ID == "util:workers" {
+			if isHovered {
+				r = hoverTextStyle.Render(tr.Cap + " " + tr.Label)
+			} else {
+				r = m.theme.BadgeInfo.Render(tr.Cap) + " " + m.theme.CyanPill.Render(tr.Label)
+			}
+		} else if compact {
 			if isHovered {
 				r = hoverCapStyle.Render(tr.Cap)
 			} else {
@@ -191,6 +209,9 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 
 func (m Model) bodyTopY() int {
 	y := 2 // topbar line 0 + hairline rule line 1
+	if m.activeTab == TabStream {
+		return y
+	}
 	w := m.width
 	if w <= 0 {
 		w = 80
@@ -291,6 +312,42 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		dir := 1
 		if msg.Button == tea.MouseButtonWheelUp {
 			dir = -1
+		}
+		if m.workers.Open {
+			g := computeWorkersGeometry(&m.workers, w, h)
+			innerX := msg.X - (g.startX + 3)
+			inLeftRail := g.split && innerX >= 0 && innerX < g.leftW
+			if inLeftRail {
+				if !m.pickerWheelAllowed() {
+					return m, nil
+				}
+				prev := m.workers.Cursor
+				if dir < 0 {
+					m.workers.Cursor = maxInt(0, m.workers.Cursor-1)
+				} else if len(m.workers.Runs) > 0 {
+					m.workers.Cursor = minInt(len(m.workers.Runs)-1, m.workers.Cursor+1)
+				}
+				if m.workers.Cursor != prev {
+					m.workers.StepScroll = 0
+					landed := m.workers.Cursor == 0 || m.workers.Cursor == len(m.workers.Runs)-1
+					m.haptics.TriggerOverlayScroll(dir, landed)
+					if sel := m.workers.selectedRun(); sel != nil {
+						m.workers.SelectedRunID = sel.ID
+						m.workers.Steps = nil
+						m.workers.Steers = nil
+						return m, m.cmdFetchWorkerDetail(sel.ID)
+					}
+				}
+				return m, nil
+			}
+			_, maxS := RenderWorkersBox(m.theme, &m.workers, m.animFrame, w, h, m.hoveredTarget, m.now())
+			prev := m.workers.StepScroll
+			m.workers.StepScroll = maxInt(0, minInt(maxS, m.workers.StepScroll+dir*3))
+			if m.workers.StepScroll != prev {
+				landed := m.workers.StepScroll == 0 || m.workers.StepScroll == maxS
+				m.haptics.TriggerOverlayScroll(dir, landed)
+			}
+			return m, nil
 		}
 		if m.palette.Open {
 			if !m.pickerWheelAllowed() {
@@ -432,6 +489,9 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// 1. Active overlays intercept clicks so clicks never leak through to hidden UI underneath.
+	if m.workers.Open {
+		return m.handleWorkersClick(msg.X, msg.Y, w, h)
+	}
 	if m.shortcutsOpen {
 		m.shortcutsOpen = false
 		return m, nil
@@ -479,6 +539,8 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					m.activeTab = TabProjects
 					m.syncProgramStatus()
 					return m, m.cmdFetchProjects()
+				case "util:workers":
+					return m.openWorkersOverlay("")
 				case "util:picker":
 					m.usageOpen = false
 					m.shortcutsOpen = false
@@ -652,6 +714,16 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// Click on Live Cluster Worker Strip opens the Worker Inspector directly on the active run.
+	if hit.workerLine >= 0 && y == vpEndY+hit.workerLine {
+		m.haptics.TriggerClick()
+		focusID := ""
+		if active := m.activeWorkerRuns(); len(active) > 0 {
+			focusID = active[0].ID
+		}
+		return m.openWorkersOverlay(focusID)
+	}
+
 	// Click on composer region focuses the composer.
 	if y >= vpEndY {
 		m.composer.Focus()
@@ -722,16 +794,36 @@ func (m Model) handleInboxClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 	// Inline action pills row inside detail pane:
 	// ToolBar has BorderLeft(1) + PaddingLeft(1) = +2 horizontal offset, 0 vertical offset.
 	// Action bar is on Row 2 inside renderInboxCardDetail (after title + meta).
+	card := m.inbox.Cards[minInt(maxInt(0, m.inbox.Cursor), len(m.inbox.Cards)-1)]
 	actionRowY := detailStartY + 2
 	if y == actionRowY && x >= detailX {
-		card := m.inbox.Cards[minInt(maxInt(0, m.inbox.Cursor), len(m.inbox.Cards)-1)]
 		pills := buildInboxActionPills(m.theme, m.keys, card)
 		px := detailX + 2 // ToolBar left border + padding
 		for _, p := range pills {
 			if x >= px && x < px+p.Width {
+				m.haptics.TriggerClick()
 				return m.triggerInboxAction(p.ID)
 			}
 			px += p.Width + 2 // "  " separator
+		}
+	}
+	// Click on a listed artifact row inside the Inbox card downloads that exact artifact straight to cwd.
+	if x >= detailX && y > actionRowY {
+		detailW := w - 2
+		detailMaxLines := maxInt(4, bodyH-visibleRows-1)
+		if w >= 96 {
+			detailW = maxInt(24, w-listW-3)
+			detailMaxLines = maxInt(4, bodyH)
+		}
+		_, meta := renderInboxCardDetailWithMeta(m.theme, &m.inbox, m.keys, card, detailW, detailMaxLines, "")
+		if meta.artifactRowStart >= 0 {
+			artIdx := y - (detailStartY + meta.artifactRowStart)
+			if artIdx >= 0 && artIdx < len(meta.artifacts) {
+				m.haptics.TriggerClick()
+				art := meta.artifacts[artIdx]
+				m.inbox.StatusNote = "Pulling " + art.Filename
+				return m, m.cmdPullArtifactsToCwd([]brain.Artifact{art}, "inbox")
+			}
 		}
 	}
 	if x >= detailX && y >= detailStartY {

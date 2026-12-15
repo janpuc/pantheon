@@ -551,9 +551,9 @@ func TestInlineAttachmentAtomicCursorPendingSubmitAndUserBandPills(t *testing.T)
 func TestDeepAuditViewsCopyAndMarkdownTables(t *testing.T) {
 	th := DefaultTheme()
 
-	// 1. Centered Inbox empty state.
+	// 1. Centered Inbox empty state with compact 9-line Monolithic Temple Basilica.
 	emptyInbox := ansi.Strip(RenderInboxView(th, &InboxState{}, 100, 20))
-	for _, want := range []string{"Φ", "Inbox clear", "No decisions waiting", "⇧Tab to Stream"} {
+	for _, want := range []string{"▐▌", "Inbox clear", "No decisions waiting", "⇧Tab to Stream"} {
 		if !strings.Contains(emptyInbox, want) {
 			t.Fatalf("Inbox empty state missing %q:\n%s", want, emptyInbox)
 		}

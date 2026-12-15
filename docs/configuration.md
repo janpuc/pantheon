@@ -216,9 +216,11 @@ hover_cooldown_ms = 80
 scroll_cooldown_ms = 90
 edge_cooldown_ms = 160
 
-# Opt-in per-project local workspace directories (plain `pantheon` starts pure cluster-first with no auto-pinned cwd)
-[project_dirs]
-# my-app = "~/Development/my-app"
+# Visual presence settings (Boot Arrival & Living Ambient Sanctuary)
+[ui]
+boot_splash = true
+boot_splash_ms = 1150
+sanctuary_idle_seconds = 300 # 0 disables automatic idle Sanctuary
 
 [keybindings]
 palette = "ctrl+k"

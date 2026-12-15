@@ -460,3 +460,151 @@ func RenderEmptyCanvasEmblem(theme Theme, width, height, frame int, project stri
 	}
 	return strings.Join(content, "\n")
 }
+
+// RenderBootSplashScreen renders the Sovereign Basilica boot arrival with a smoothly rising
+// Oculus sky shaft and a quiet single-line connection status beneath.
+func RenderBootSplashScreen(theme Theme, width, height, frame int, progress float64, statusLine string) string {
+	if width < 20 {
+		width = 20
+	}
+	if height < 6 {
+		height = 6
+	}
+	if progress < 0 {
+		progress = 0
+	}
+	if progress > 1 {
+		progress = 1
+	}
+	t := float64(frame) * 0.12
+	pal := darkEmblemPalette
+	if theme.Light {
+		pal = lightEmblemPalette
+	}
+
+	phiInten := 0.55 + 0.45*progress
+	phiCol := pal.beamColor(phiInten, false)
+	wordmark := ansiFG(phiCol) + BrandGlyph + ansiReset + "  " + ansiFG(pal.stoneEdge) + BrandWordmark + ansiReset
+	statusRendered := theme.MetaText.Render(truncateStr(strings.TrimSpace(statusLine), maxInt(16, width-4)))
+
+	var art []string
+	switch {
+	case height >= 20 && width >= 54:
+		raw := RenderSovereignBasilica(theme.Light, t, progress > 0.35, false)
+		// Progressively reveal the sky shaft rows (0..4) upward from the dome oculus during arrival.
+		revealTop := int(math.Round((1.0 - progress) * 4.0))
+		for i, ln := range raw {
+			if i < revealTop {
+				art = append(art, "")
+			} else {
+				art = append(art, centerLineSpaces(ln, width))
+			}
+		}
+	case height >= 14 && width >= 44:
+		raw := RenderCompactBasilica(theme.Light, t, progress > 0.35, false)
+		for i, ln := range raw {
+			if i == 0 && progress < 0.30 {
+				art = append(art, "")
+			} else {
+				art = append(art, centerLineSpaces(ln, width))
+			}
+		}
+	}
+
+	var content []string
+	content = append(content, art...)
+	if len(art) > 0 {
+		content = append(content, "")
+	}
+	content = append(content, centerLineSpaces(wordmark, width))
+	if strings.TrimSpace(statusLine) != "" {
+		content = append(content, "", centerLineSpaces(statusRendered, width))
+	}
+
+	if height > len(content) {
+		topPad := (height - len(content)) / 2
+		padded := make([]string, 0, height)
+		for i := 0; i < topPad; i++ {
+			padded = append(padded, "")
+		}
+		padded = append(padded, content...)
+		content = padded
+	}
+	return strings.Join(content, "\n")
+}
+
+// RenderSanctuaryScreen renders the full-screen Living Ambient Sanctuary with the animated Sovereign
+// Basilica centered on a transparent terminal background:
+//   - Calm cyan Oculus sky shaft when idle
+//   - Luminous cyan beam + live cluster worker status line when any cluster worker is active
+//   - Warm amber sanctuary reflection + Inbox cue when inboxCount > 0
+func RenderSanctuaryScreen(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int) string {
+	if width < 20 {
+		width = 20
+	}
+	if height < 8 {
+		height = 8
+	}
+	t := float64(frame) * 0.1
+	hasWorker := strings.TrimSpace(activeWorkerLine) != ""
+	amber := inboxCount > 0 && !hasWorker
+	if inboxCount > 0 && hasWorker {
+		// Keep amber sanctuary reflection while boosting Oculus beam for active worker.
+		amber = true
+	}
+	pal := darkEmblemPalette
+	if theme.Light {
+		pal = lightEmblemPalette
+	}
+
+	phiRate := 1.4
+	if hasWorker {
+		phiRate = 3.0
+	}
+	phiCol := pal.beamColor(0.78+0.22*math.Sin(t*phiRate), amber && !hasWorker)
+	wordmark := ansiFG(phiCol) + BrandGlyph + ansiReset + "  " + ansiFG(pal.stoneEdge) + BrandWordmark + ansiReset
+
+	var content []string
+	switch {
+	case height >= 22 && width >= 54:
+		for _, ln := range RenderSovereignBasilica(theme.Light, t, hasWorker, amber) {
+			content = append(content, centerLineSpaces(ln, width))
+		}
+		content = append(content, "", centerLineSpaces(wordmark, width))
+	case height >= 15 && width >= 44:
+		for _, ln := range RenderCompactBasilica(theme.Light, t, hasWorker, amber) {
+			content = append(content, centerLineSpaces(ln, width))
+		}
+		content = append(content, "", centerLineSpaces(wordmark, width))
+	default:
+		content = append(content, centerLineSpaces(wordmark, width))
+	}
+
+	if hasWorker {
+		workerRendered := theme.BadgeInfo.Render(truncateStr(strings.TrimSpace(activeWorkerLine), maxInt(20, width-6)))
+		content = append(content, "", centerLineSpaces(workerRendered, width))
+	}
+	if inboxCount > 0 {
+		noun := "decisions"
+		if inboxCount == 1 {
+			noun = "decision"
+		}
+		cue := theme.BadgeWarn.Render(fmt.Sprintf("%d %s in Inbox", inboxCount, noun))
+		content = append(content, "", centerLineSpaces(cue, width))
+	}
+
+	wakeHint := centerLineSpaces(theme.MetaText.Render("Press any key to return"), width)
+	// Reserve 2 rows at bottom for wakeHint with breathing room.
+	usableH := maxInt(len(content), height-2)
+	topPad := maxInt(0, (usableH-len(content))/2)
+	out := make([]string, 0, height)
+	for i := 0; i < topPad; i++ {
+		out = append(out, "")
+	}
+	out = append(out, content...)
+	for len(out) < height-2 {
+		out = append(out, "")
+	}
+	out = append(out, wakeHint)
+	return strings.Join(out, "\n")
+}

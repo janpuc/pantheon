@@ -376,11 +376,10 @@ func classifyLinkTarget(target, baseURL, pinnedDir string) (kind string, resolve
 	return "", ""
 }
 
-// UniqueDownloadDest chooses a sanitized, non-clobbering destination path in ~/Downloads
-// (falling back to os.TempDir() if ~/Downloads is unavailable).
-func UniqueDownloadDest(filename string) string {
-	clean := filepath.Base(strings.TrimSpace(filename))
-	if clean == "" || clean == "." || clean == "/" {
+// sanitizeDownloadFilename strips path separators and control chars from a downloaded artifact filename.
+func sanitizeDownloadFilename(filename string) string {
+	clean := filepath.Base(strings.TrimSpace(strings.ReplaceAll(filename, `\`, "/")))
+	if clean == "" || clean == "." || clean == ".." || clean == "/" {
 		clean = "pantheon-artifact"
 	}
 	clean = strings.Map(func(r rune) rune {
@@ -389,13 +388,11 @@ func UniqueDownloadDest(filename string) string {
 		}
 		return r
 	}, clean)
-	dir := os.TempDir()
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dl := filepath.Join(home, "Downloads")
-		if err := os.MkdirAll(dl, 0o755); err == nil {
-			dir = dl
-		}
-	}
+	return clean
+}
+
+func uniqueDestInDir(dir, filename string) string {
+	clean := sanitizeDownloadFilename(filename)
 	cand := filepath.Join(dir, clean)
 	if _, err := os.Stat(cand); os.IsNotExist(err) {
 		return cand
@@ -409,6 +406,29 @@ func UniqueDownloadDest(filename string) string {
 		}
 	}
 	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().Unix(), ext))
+}
+
+// UniqueDownloadDest chooses a sanitized, non-clobbering destination path in ~/Downloads
+// (falling back to os.TempDir() if ~/Downloads is unavailable).
+func UniqueDownloadDest(filename string) string {
+	dir := os.TempDir()
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dl := filepath.Join(home, "Downloads")
+		if err := os.MkdirAll(dl, 0o755); err == nil {
+			dir = dl
+		}
+	}
+	return uniqueDestInDir(dir, filename)
+}
+
+// UniqueCwdDownloadDest chooses a sanitized, non-clobbering destination path directly in os.Getwd()
+// (falling back to UniqueDownloadDest if cwd cannot be resolved).
+func UniqueCwdDownloadDest(filename string) string {
+	wd, err := os.Getwd()
+	if err != nil || strings.TrimSpace(wd) == "" {
+		return UniqueDownloadDest(filename)
+	}
+	return uniqueDestInDir(wd, filename)
 }
 
 // openLocalTargetFn is a package hook allowing tests to intercept OS file/URL launches.
