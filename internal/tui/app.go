@@ -237,9 +237,10 @@ type Model struct {
 	pendingApproval   *LocalApprovalRequest
 
 	// Local Intelligence Layer (Apple Neural Engine + remote roles.microTask parity)
-	intelCfg       config.IntelligenceConfig
-	localAI        localai.Provider
-	nextStepSeq    int
+	intelCfg           config.IntelligenceConfig
+	localAI            localai.Provider
+	appleRecoveryArmed bool
+	nextStepSeq        int
 	cmdRiskSeq     int
 	cmdRiskPreview *localai.CommandRisk
 	cmdRiskCmd     string
@@ -452,6 +453,9 @@ func (m Model) Init() tea.Cmd {
 	if m.bridge != nil {
 		cmds = append(cmds, waitBridgeEvent(m.bridge.Events))
 	}
+	if cmd := m.maybeArmAppleRecoveryProbe(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	return tea.Batch(cmds...)
 }
 
@@ -606,6 +610,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ghostCancel = cancel
 		return m, m.cmdStreamGhostLocalAI(ctx, msg.seq, msg.scope, msg.mode, m.buildCompleteRequest(msg.prefix))
 
+	case appleRecoveryTickMsg:
+		return m.handleAppleRecoveryTick()
+
 	case ghostStreamDeltaMsg:
 		if msg.done {
 			if msg.full != "" {
@@ -614,6 +621,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.autocompleteEnabled && msg.seq == m.ghostSeq && m.activeTab == TabStream && !m.streaming &&
 				msg.scope == m.project && msg.mode == m.composerMode && m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
 				m.ghostSuffix = msg.full
+			}
+			if cmd := m.maybeArmAppleRecoveryProbe(); cmd != nil {
+				return m, cmd
 			}
 			return m, nil
 		}

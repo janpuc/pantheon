@@ -138,6 +138,8 @@ interface StepRailModalProps {
   run: RunItem;
   steps: RunStep[];
   steers: RunSteer[];
+  loadError?: { message: string; detail?: string } | null;
+  onRetryLoad?: () => void;
   onClose: () => void;
   onSteer: (runId: string, message: string) => Promise<void>;
   onCancel: (runId: string) => Promise<void>;
@@ -149,6 +151,8 @@ export function StepRailModal({
   run,
   steps,
   steers,
+  loadError,
+  onRetryLoad,
   onClose,
   onSteer,
   onCancel,
@@ -235,6 +239,32 @@ export function StepRailModal({
         ) : undefined
       }
     >
+      {loadError && (
+        <div className="mb-3 border-l-2 border-[var(--crimson)] bg-[var(--stone-0)] px-3 py-2 text-xs font-mono text-[var(--crimson)] space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span>{loadError.message}</span>
+            {onRetryLoad && (
+              <button
+                type="button"
+                onClick={onRetryLoad}
+                className="shrink-0 underline underline-offset-2 text-[11px] hover:opacity-80 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+          {loadError.detail && (
+            <details className="text-[11px] text-[var(--ink-secondary)]">
+              <summary className="cursor-pointer select-none hover:text-[var(--ink-primary)]">
+                Technical details
+              </summary>
+              <pre className="mt-1.5 max-h-36 overflow-auto bg-[var(--stone-1)] border border-[var(--hairline)] p-2 whitespace-pre-wrap break-all">
+                {loadError.detail}
+              </pre>
+            </details>
+          )}
+        </div>
+      )}
       {steps.length === 0 ? (
         isActive ? (
           <OculusBeam variant="shaft" tone="oculus" label="Waiting for first step" />

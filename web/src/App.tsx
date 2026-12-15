@@ -353,6 +353,7 @@ export default function App() {
   const [inspectedRun, setInspectedRun] = useState<RunItem | null>(null);
   const [inspectedSteps, setInspectedSteps] = useState<RunStep[]>([]);
   const [inspectedSteers, setInspectedSteers] = useState<RunSteer[]>([]);
+  const [inspectedLoadErr, setInspectedLoadErr] = useState<{ message: string; detail?: string } | null>(null);
   const [liveActiveSteps, setLiveActiveSteps] = useState<Record<string, RunStep>>({});
   const [auditingId, setAuditingId] = useState("");
   const [shippingId, setShippingId] = useState("");
@@ -2021,6 +2022,7 @@ export default function App() {
     setInspectedRun(run);
     setInspectedSteps([]);
     setInspectedSteers([]);
+    setInspectedLoadErr(null);
     try {
       const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(
         `/api/v1/runs/${encodeURIComponent(run.id)}/steps`
@@ -2028,7 +2030,8 @@ export default function App() {
       setInspectedSteps(res.steps || []);
       setInspectedSteers(res.steers || []);
     } catch (err) {
-      console.error("load run steps error:", err);
+      const parsed = formatApiError(err, "Failed to load run steps");
+      setInspectedLoadErr({ message: parsed.message, detail: parsed.detail });
     }
   };
 
@@ -5094,9 +5097,14 @@ export default function App() {
           run={inspectedRun}
           steps={inspectedSteps}
           steers={inspectedSteers}
+          loadError={inspectedLoadErr}
+          onRetryLoad={() => void openStepRail(inspectedRun)}
           zIndexClass="z-[55]"
           closeOnEscape={false}
-          onClose={() => setInspectedRun(null)}
+          onClose={() => {
+            setInspectedRun(null);
+            setInspectedLoadErr(null);
+          }}
           onSteer={handleSteerRun}
           onCancel={handleCancelRun}
         />

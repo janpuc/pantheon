@@ -125,10 +125,13 @@ func NormalizeProviderMode(raw string) string {
 	}
 }
 
+// probePlatform is a package hook defaulting to probeApplePlatform so tests can simulate Apple ANE availability transitions.
+var probePlatform = probeApplePlatform
+
 // InspectStatus probes the local platform capabilities and computes the effective provider without network calls.
 func InspectStatus(requested string) ProviderStatus {
 	req := NormalizeProviderMode(requested)
-	nativeCompiled, appleOK, appleReason, visionOK := probeApplePlatform()
+	nativeCompiled, appleOK, appleReason, visionOK := probePlatform()
 	st := ProviderStatus{
 		Requested:       req,
 		NativeCompiled:  nativeCompiled,

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Award, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
-import { apiFetch, ModelPolicyView, Project, ScoreboardResponse, Tank } from "./api";
+import { apiFetch, formatApiError, ModelPolicyView, Project, ScoreboardResponse, Tank } from "./api";
 import {
   buildGroupedModelOptions,
   Button,
@@ -43,6 +43,7 @@ export function PolicyDrawer({
   const [savingRole, setSavingRole] = useState("");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeDetail, setNoticeDetail] = useState("");
   const [noticeTone, setNoticeTone] = useState<"info" | "error">("info");
   const [expandedFallbacks, setExpandedFallbacks] = useState<Record<string, boolean>>({});
   const prevOpenRef = useRef(false);
@@ -77,9 +78,14 @@ export function PolicyDrawer({
       setPolicies(polRes.policies || []);
       setScoreboard(sbRes);
       setHarvestEnabled(Boolean(harvestRes?.policy?.enabled));
+      setNotice("");
+      setNoticeDetail("");
+      setNoticeTone("info");
     } catch (err) {
+      const parsed = formatApiError(err, "Failed to load model policy");
       setNoticeTone("error");
-      setNotice(`Failed to load model policy: ${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`Failed to load model policy: ${parsed.message}`);
+      setNoticeDetail(parsed.detail || "");
     } finally {
       setLoading(false);
     }
@@ -98,8 +104,10 @@ export function PolicyDrawer({
       setNoticeTone("info");
       setNotice(enabled ? "Enabled opt-in spare-quota harvesting." : "Disabled spare-quota harvesting.");
     } catch (err) {
+      const parsed = formatApiError(err, "Harvest update failed");
       setNoticeTone("error");
-      setNotice(`Harvest update failed: ${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`Harvest update failed: ${parsed.message}`);
+      setNoticeDetail(parsed.detail || "");
     } finally {
       setHarvestBusy(false);
     }
@@ -118,8 +126,10 @@ export function PolicyDrawer({
       setNoticeTone("info");
       setNotice(count > 0 ? `Harvest ran ${count} maintenance action(s).` : "Harvest check complete: no expiring pools.");
     } catch (err) {
+      const parsed = formatApiError(err, "Harvest check failed");
       setNoticeTone("error");
-      setNotice(`Harvest check failed: ${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`Harvest check failed: ${parsed.message}`);
+      setNoticeDetail(parsed.detail || "");
     } finally {
       setHarvestBusy(false);
     }
@@ -163,8 +173,10 @@ export function PolicyDrawer({
       setNoticeTone("info");
       setNotice(`Saved ${pol.role} policy`);
     } catch (err) {
+      const parsed = formatApiError(err, `Failed to save ${pol.role} policy`);
       setNoticeTone("error");
-      setNotice(`Failed to save ${pol.role} policy: ${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`Failed to save ${pol.role} policy: ${parsed.message}`);
+      setNoticeDetail(parsed.detail || "");
     } finally {
       setSavingRole("");
     }
@@ -184,8 +196,10 @@ export function PolicyDrawer({
       setNoticeTone("info");
       setNotice(`Reset ${role} override to global default`);
     } catch (err) {
+      const parsed = formatApiError(err, `Failed to reset ${role} override`);
       setNoticeTone("error");
-      setNotice(`Failed to reset ${role} override: ${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`Failed to reset ${role} override: ${parsed.message}`);
+      setNoticeDetail(parsed.detail || "");
     } finally {
       setSavingRole("");
     }
@@ -211,13 +225,34 @@ export function PolicyDrawer({
     >
       {notice && (
         <div
-          className={`border-l-2 bg-[var(--stone-0)] px-3 py-2 text-xs font-mono ${
+          className={`border-l-2 bg-[var(--stone-0)] px-3 py-2 text-xs font-mono space-y-1.5 ${
             noticeTone === "error"
               ? "border-[var(--crimson)] text-[var(--crimson)]"
               : "border-[var(--oculus)] text-[var(--oculus)]"
           }`}
         >
-          {notice}
+          <div className="flex items-center justify-between gap-2">
+            <span>{notice}</span>
+            {noticeTone === "error" && (
+              <button
+                type="button"
+                onClick={() => void load(scopeProject)}
+                className="shrink-0 underline underline-offset-2 text-[11px] hover:opacity-80 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+          {noticeTone === "error" && noticeDetail && (
+            <details className="text-[11px] text-[var(--ink-secondary)]">
+              <summary className="cursor-pointer select-none hover:text-[var(--ink-primary)]">
+                Technical details
+              </summary>
+              <pre className="mt-1.5 max-h-36 overflow-auto bg-[var(--stone-1)] border border-[var(--hairline)] p-2 whitespace-pre-wrap break-all">
+                {noticeDetail}
+              </pre>
+            </details>
+          )}
         </div>
       )}
 

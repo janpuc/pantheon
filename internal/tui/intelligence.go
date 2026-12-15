@@ -65,6 +65,10 @@ type semanticTitleMsg struct {
 	title string
 }
 
+type appleRecoveryTickMsg struct{}
+
+const appleRecoveryProbeInterval = 2 * time.Minute
+
 type attachmentScanDoneMsg struct {
 	uploaded  []brain.Artifact
 	ocrText   string
@@ -105,6 +109,63 @@ func (m Model) effectiveLocalAI() localai.Provider {
 		remote = m.client
 	}
 	return localai.NewProvider(m.intelCfg.EffectiveProvider(), remote)
+}
+
+// shouldScheduleAppleRecoveryProbe reports whether the 2-minute silent Apple ANE recovery tick should run.
+// Strictly zero ticks on Linux/Windows/Intel (NativeCompiled == false) or when provider is "remote" or "off".
+func (m Model) shouldScheduleAppleRecoveryProbe() bool {
+	req := localai.NormalizeProviderMode(m.intelCfg.EffectiveProvider())
+	if req != "auto" && req != "apple" {
+		return false
+	}
+	prov := m.effectiveLocalAI()
+	if prov == nil {
+		return false
+	}
+	st := prov.Status()
+	return st.NativeCompiled && st.Active != "apple"
+}
+
+func (m *Model) maybeArmAppleRecoveryProbe() tea.Cmd {
+	if m.appleRecoveryArmed || !m.shouldScheduleAppleRecoveryProbe() {
+		return nil
+	}
+	m.appleRecoveryArmed = true
+	return tea.Tick(appleRecoveryProbeInterval, func(time.Time) tea.Msg {
+		return appleRecoveryTickMsg{}
+	})
+}
+
+func (m Model) handleAppleRecoveryTick() (tea.Model, tea.Cmd) {
+	m.appleRecoveryArmed = false
+	if !m.shouldScheduleAppleRecoveryProbe() {
+		return m, nil
+	}
+	reqMode := m.intelCfg.EffectiveProvider()
+	st := localai.InspectStatus(reqMode)
+	if st.Active == "apple" && st.AppleAvailable {
+		var remote localai.RemoteClient
+		if m.client != nil {
+			remote = m.client
+		}
+		promoted := localai.NewProvider(reqMode, remote)
+		m.localAI = promoted
+		if m.bridge != nil && promoted != nil && promoted.Name() != "off" {
+			m.bridge.SetCommandClassifier(func(ctx context.Context, command, cwd string) localai.CommandRisk {
+				risk, _ := promoted.ClassifyCommand(ctx, localai.ClassifyCommandRequest{Command: command, Cwd: cwd})
+				return risk
+			})
+		}
+		m.notice = "Apple Neural Engine ready"
+		prewarmReq := m.buildPrewarmRequest(m.latestAssistantReplySnippet())
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			promoted.Prewarm(ctx, prewarmReq)
+			return nil
+		}
+	}
+	return m, m.maybeArmAppleRecoveryProbe()
 }
 
 func (m Model) ghostTypingDebounce() time.Duration {

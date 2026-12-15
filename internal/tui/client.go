@@ -227,9 +227,29 @@ func FormatUserError(err error) (summary, detail string, retryable bool) {
 	if errors.As(err, &ee) && strings.TrimSpace(ee.Summary) != "" {
 		return strings.TrimSpace(ee.Summary), strings.TrimSpace(ee.Detail), ee.Retryable
 	}
+	// Unwrap structured JSON domain errors embedded in HTTP error strings (e.g. from `pantheon api`).
+	raw := strings.TrimSpace(err.Error())
+	if idx := strings.IndexByte(raw, '{'); idx >= 0 {
+		var parsed struct {
+			Error     string `json:"error"`
+			Detail    string `json:"detail"`
+			Retryable *bool  `json:"retryable"`
+		}
+		if json.Unmarshal([]byte(raw[idx:]), &parsed) == nil && strings.TrimSpace(parsed.Error) != "" {
+			d := strings.TrimSpace(parsed.Detail)
+			if d == "" {
+				d = raw
+			}
+			r := false
+			if parsed.Retryable != nil {
+				r = *parsed.Retryable
+			}
+			return strings.TrimSpace(parsed.Error), d, r
+		}
+	}
 	summary, _, detail, retryable = classifyClientStreamFailure(err, 0)
 	if summary == "" {
-		summary = strings.TrimSpace(err.Error())
+		summary = raw
 	}
 	return summary, detail, retryable
 }

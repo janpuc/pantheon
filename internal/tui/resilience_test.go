@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/localai"
 )
 
 func TestClientIdempotentGETRetryAndNonRetriedPOST(t *testing.T) {
@@ -92,6 +94,79 @@ func TestBridgeReconnectBackoffLadder(t *testing.T) {
 	for i := range want {
 		if bridgeReconnectLadder[i] != want[i] {
 			t.Fatalf("step %d: expected %v, got %v", i, want[i], bridgeReconnectLadder[i])
+		}
+	}
+}
+
+func TestFormatUserErrorUnwrapsEmbeddedJSON(t *testing.T) {
+	raw := errors.New(`HTTP 404: {"error":"project \"demo\" not found","code":"not_found","detail":"project \"demo\" not found","retryable":false}`)
+	summary, detail, retryable := FormatUserError(raw)
+	if summary != `project "demo" not found` {
+		t.Fatalf("expected unwrapped server summary, got %q", summary)
+	}
+	if detail == "" || retryable {
+		t.Fatalf("expected non-empty detail and retryable=false, got detail=%q retryable=%v", detail, retryable)
+	}
+}
+
+type fakeProvider struct {
+	st localai.ProviderStatus
+}
+
+func (f *fakeProvider) Name() string                                                               { return f.st.Active }
+func (f *fakeProvider) Status() localai.ProviderStatus                                             { return f.st }
+func (f *fakeProvider) Prewarm(context.Context, localai.PrewarmRequest)                            {}
+func (f *fakeProvider) StreamComplete(context.Context, localai.CompleteRequest, func(string)) (string, error) {
+	return "", nil
+}
+func (f *fakeProvider) NextStep(context.Context, localai.NextStepRequest) (string, error)          { return "", nil }
+func (f *fakeProvider) ClassifyCommand(context.Context, localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
+	return localai.CommandRisk{}, nil
+}
+func (f *fakeProvider) TriageOutput(context.Context, localai.TriageOutputRequest) (string, error)  { return "", nil }
+func (f *fakeProvider) SummarizeTitle(context.Context, localai.TabTitleRequest) (string, error)    { return "", nil }
+func (f *fakeProvider) OCRImage(context.Context, string) (string, error)                           { return "", nil }
+
+func TestAppleRecoveryProbeSchedulingGating(t *testing.T) {
+	// 1. Non-native build (Linux/Windows/Intel): strictly zero ticks.
+	mLinux := NewModel(nil, "")
+	mLinux.intelCfg.Provider = "auto"
+	mLinux.localAI = &fakeProvider{st: localai.ProviderStatus{Requested: "auto", Active: "remote", NativeCompiled: false}}
+	if mLinux.shouldScheduleAppleRecoveryProbe() || mLinux.maybeArmAppleRecoveryProbe() != nil {
+		t.Fatalf("expected zero Apple recovery probes on non-native build")
+	}
+
+	// 2. Native macOS build with provider=remote or off: strictly zero ticks.
+	for _, mode := range []string{"remote", "off"} {
+		m := NewModel(nil, "")
+		m.intelCfg.Provider = mode
+		m.localAI = &fakeProvider{st: localai.ProviderStatus{Requested: mode, Active: mode, NativeCompiled: true}}
+		if m.shouldScheduleAppleRecoveryProbe() || m.maybeArmAppleRecoveryProbe() != nil {
+			t.Fatalf("expected zero Apple recovery probes when provider=%q", mode)
+		}
+	}
+
+	// 3. Native macOS build already active on apple: strictly zero ticks.
+	mActive := NewModel(nil, "")
+	mActive.intelCfg.Provider = "auto"
+	mActive.localAI = &fakeProvider{st: localai.ProviderStatus{Requested: "auto", Active: "apple", NativeCompiled: true, AppleAvailable: true}}
+	if mActive.shouldScheduleAppleRecoveryProbe() || mActive.maybeArmAppleRecoveryProbe() != nil {
+		t.Fatalf("expected zero Apple recovery probes when Apple ANE is already active")
+	}
+
+	// 4. Native macOS build fallen back to remote under auto/apple: arms exactly once.
+	for _, mode := range []string{"auto", "apple"} {
+		mFallback := NewModel(nil, "")
+		mFallback.intelCfg.Provider = mode
+		mFallback.localAI = &fakeProvider{st: localai.ProviderStatus{Requested: mode, Active: "remote", NativeCompiled: true, AppleAvailable: false}}
+		if !mFallback.shouldScheduleAppleRecoveryProbe() {
+			t.Fatalf("expected recovery probe eligible when NativeCompiled=true and Active=remote (mode=%q)", mode)
+		}
+		if cmd := mFallback.maybeArmAppleRecoveryProbe(); cmd == nil {
+			t.Fatalf("expected non-nil tick command on first arm (mode=%q)", mode)
+		}
+		if cmd := mFallback.maybeArmAppleRecoveryProbe(); cmd != nil {
+			t.Fatalf("expected second arm while already armed to return nil (mode=%q)", mode)
 		}
 	}
 }
