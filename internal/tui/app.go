@@ -422,6 +422,7 @@ func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		textarea.Blink,
 		m.spinner.Tick,
+		tickEvery100ms(),
 		m.cmdFetchStatus(),
 		m.cmdFetchEvents(),
 		m.cmdFetchInbox(),
@@ -453,11 +454,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case tickMsg:
-		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.hasActiveRuns() {
+		if m.streaming || m.localCmdRunning || m.peek.Streaming || m.bgFetching > 0 || m.refreshingQ || m.hasActiveRuns() || m.emptyCanvasVisible() {
 			m.animFrame = (m.animFrame + 1) % 100000
 			m.inbox.AnimFrame = m.animFrame
 			m.projects.AnimFrame = m.animFrame
-			if m.streaming || m.localCmdRunning {
+			if m.streaming || m.localCmdRunning || m.emptyCanvasVisible() {
 				m.refreshViewportContent()
 			}
 			return m, tickEvery100ms()
@@ -786,6 +787,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.refreshViewportContent()
+			if m.emptyCanvasVisible() {
+				return m, tickEvery100ms()
+			}
 		}
 		return m, nil
 
@@ -1422,6 +1426,10 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.activeTab = TabStream
 		m.composer.Focus()
 		m.syncProgramStatus()
+		if m.emptyCanvasVisible() {
+			m.refreshViewportContent()
+			return m, tickEvery100ms()
+		}
 		return m, nil
 	case config.MatchesKey(key, kb.ViewInbox):
 		m.activeTab = TabInbox
@@ -2939,6 +2947,18 @@ func (m *Model) refreshViewportContent() {
 	if w <= 0 {
 		w = 80
 	}
+	if len(m.items) == 0 {
+		docW := maxInt(24, w-2)
+		vpH := m.viewport.Height
+		if vpH <= 0 {
+			vpH = maxInt(12, m.height-6)
+		}
+		doc := RenderEmptyCanvasEmblem(m.theme, docW, vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys)
+		m.streamToolLines = nil
+		m.viewport.SetContent(doc)
+		m.viewport.GotoTop()
+		return
+	}
 	liveStats := ""
 	if m.streaming {
 		liveStats = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
@@ -3026,6 +3046,18 @@ func (m Model) View() string {
 
 func (m Model) hasActiveRuns() bool {
 	return m.status != nil && m.status.ActiveRuns > 0
+}
+
+func (m Model) inboxWaitingCount() int {
+	n := len(m.inbox.Cards)
+	if m.status != nil && m.status.InboxOpenCount > n {
+		n = m.status.InboxOpenCount
+	}
+	return n
+}
+
+func (m Model) emptyCanvasVisible() bool {
+	return m.activeTab == TabStream && len(m.items) == 0 && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen && !m.peek.Open
 }
 
 func (m *Model) trackBgFetch(cmd tea.Cmd) tea.Cmd {

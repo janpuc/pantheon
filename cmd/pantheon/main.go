@@ -364,9 +364,8 @@ func runPull(cfg config.Config, args []string) {
 }
 
 func printHelp() {
-	fmt.Print(`Pantheon CLI
-
-Usage:
+	fmt.Printf("Φ Pantheon CLI (%s)\n\n", resolvedVersion())
+	fmt.Print(`Usage:
   pantheon                          Open interactive TUI
   pantheon in <project> [-p "..."]  Open a project in TUI (or run one prompt)
   pantheon spark [--build] "<idea>" Capture a spark

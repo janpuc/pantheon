@@ -313,13 +313,13 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 		t.Fatalf("expected composer top divider shimmer to move between animFrame 4 and 14")
 	}
 
-	// 3. Monumental empty state (◎ Pantheon + single spare hint line) and zero (0) Inbox clutter.
+	// 3. Monumental empty state (Sovereign Basilica + Φ  P A N T H E O N + single spare hint line) and zero (0) Inbox clutter.
 	m.streaming = false
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "◎  Pantheon") || !strings.Contains(emptyView, "? ask   ! run   @ file   ^K picker") {
-		t.Fatalf("expected monumental empty state with single hint line, got:\n%s", emptyView)
+	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "? ask   ! run   @ file   ^K picker") {
+		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
 	}
 	if strings.Contains(emptyView, "2 Inbox (0)") {
 		t.Fatalf("top bar must hide (0) when Inbox has zero cards, got:\n%s", emptyView)

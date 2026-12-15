@@ -53,10 +53,18 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 		{ID: "t1", ProjectID: "p1", Title: "Card One"},
 		{ID: "t2", ProjectID: "p2", Title: "Card Two"},
 	}
-	next, _ = m.Update(tea.MouseMsg{X: 16, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	_, _, topZones := m.topBarLayout(m.width)
+	inboxX := 16
+	for _, z := range topZones {
+		if z.ID == "tab:inbox" {
+			inboxX = z.X1 + 1
+			break
+		}
+	}
+	next, _ = m.Update(tea.MouseMsg{X: inboxX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)
 	if m.activeTab != TabInbox {
-		t.Fatalf("expected topbar click at X=16 to switch to TabInbox, got %v", m.activeTab)
+		t.Fatalf("expected topbar click at X=%d to switch to TabInbox, got %v", inboxX, m.activeTab)
 	}
 	next, _ = m.Update(tea.MouseMsg{X: 10, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = next.(Model)

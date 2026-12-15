@@ -72,7 +72,7 @@ func runInit(cur config.Config, args []string) {
 }
 
 func runDoctor(cfg config.Config, client *apiClient) {
-	fmt.Printf("Pantheon Doctor (%s)\n", resolvedVersion())
+	fmt.Printf("Φ Pantheon Doctor (%s)\n", resolvedVersion())
 	fmt.Printf("  Config:      %s (url=%s, token=%v)\n", config.DefaultTOMLPath(), cfg.ServerURL, cfg.Token != "")
 
 	okAll := true
@@ -171,7 +171,7 @@ func isInteractiveTTY() bool {
 }
 
 func runFirstTimeOnboarding(cur config.Config) config.Config {
-	fmt.Println("Welcome to Pantheon. No config file found at " + config.DefaultTOMLPath())
+	fmt.Println("Φ Welcome to Pantheon. No config file found at " + config.DefaultTOMLPath())
 	fmt.Print("Run interactive setup now? [Y/n]: ")
 	reader := bufio.NewReader(os.Stdin)
 	ans, _ := reader.ReadString('\n')

@@ -57,8 +57,22 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 		{"tab:projects", TabProjects, "3 Projects", 0},
 	}
 
+	phiCol := lipgloss.Color("#38bdf8")
+	if m.theme.Light {
+		phiCol = lipgloss.Color("#0284c7")
+	}
+	phiMark := lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph)
+	brand := phiMark + " " + lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text).Render("Pantheon")
+	if width < 76 {
+		brand = phiMark
+	}
+	brandSep := "   "
+	if width < 76 {
+		brandSep = "  "
+	}
+
 	var pills []string
-	cursorX := 0
+	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandSep)
 	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text)
 	for i, tb := range tabs {
 		var rendered string
@@ -78,7 +92,7 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 			cursorX += 2 // two-space separator
 		}
 	}
-	left = strings.Join(pills, "  ")
+	left = brand + brandSep + strings.Join(pills, "  ")
 
 	kb := m.keys.Merge()
 	compact := width < 96

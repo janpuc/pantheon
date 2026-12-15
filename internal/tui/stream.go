@@ -145,21 +145,7 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 	}
 	docW := maxInt(30, width-2)
 	if len(items) == 0 {
-		mark := theme.BadgeInfo.Render("◎") + "  " + theme.AsstLabel.Render("Pantheon")
-		if project != "" {
-			mark += "  " + theme.MetaText.Render("/in "+project)
-		}
-		hint := theme.MetaText.Render(fmt.Sprintf(
-			"? ask   ! run   @ file   %s picker",
-			compactKeyCap(kb.Palette),
-		))
-		return strings.Join([]string{
-			"",
-			"",
-			lipgloss.PlaceHorizontal(docW, lipgloss.Center, mark),
-			"",
-			lipgloss.PlaceHorizontal(docW, lipgloss.Center, hint),
-		}, "\n"), nil
+		return RenderEmptyCanvasEmblem(theme, docW, 24, 0, project, 0, false, kb), nil
 	}
 
 	var blocks []string
