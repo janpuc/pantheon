@@ -163,6 +163,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 
 	var (
 		text          strings.Builder
+		thinking      strings.Builder
 		traces        []ToolTrace
 		traceIdxByID  = map[string]int{}
 		toolArgsByID  = map[string]json.RawMessage{}
@@ -182,6 +183,8 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			Type                  string          `json:"type"`
 			Delta                 string          `json:"delta"`
 			Text                  string          `json:"text"`
+			Thinking              string          `json:"thinking"`
+			Reasoning             string          `json:"reasoning"`
 			ToolCallID            string          `json:"tool_call_id"`
 			ToolCallIDCamel       string          `json:"toolCallId"`
 			ToolName              string          `json:"tool_name"`
@@ -192,8 +195,9 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			IsErrorCamel          bool            `json:"isError"`
 			Error                 string          `json:"error"`
 			AssistantMessageEvent *struct {
-				Type  string `json:"type"`
-				Delta string `json:"delta"`
+				Type     string `json:"type"`
+				Delta    string `json:"delta"`
+				Thinking string `json:"thinking"`
 			} `json:"assistantMessageEvent"`
 			Message *struct {
 				Role       string          `json:"role"`
@@ -218,6 +222,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		type contentBlock struct {
 			Type      string          `json:"type"`
 			Text      string          `json:"text"`
+			Thinking  string          `json:"thinking"`
 			ID        string          `json:"id"`
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
@@ -274,7 +279,37 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 			})
 		}
 		switch ev.Type {
+		case "thinking_delta", "thought_delta", "reasoning_delta":
+			chunk := ev.Delta
+			if chunk == "" {
+				chunk = ev.Thinking
+			}
+			if chunk == "" {
+				chunk = ev.Reasoning
+			}
+			if chunk == "" {
+				chunk = ev.Text
+			}
+			if chunk != "" {
+				thinking.WriteString(chunk)
+				if onEvent != nil {
+					onEvent(StreamEvent{Type: "thought_delta", Text: chunk})
+				}
+			}
 		case "message_update", "text_delta":
+			if ev.AssistantMessageEvent != nil && (ev.AssistantMessageEvent.Type == "thinking_delta" || ev.AssistantMessageEvent.Type == "thought_delta" || ev.AssistantMessageEvent.Type == "reasoning_delta") {
+				tchunk := ev.AssistantMessageEvent.Delta
+				if tchunk == "" {
+					tchunk = ev.AssistantMessageEvent.Thinking
+				}
+				if tchunk != "" {
+					thinking.WriteString(tchunk)
+					if onEvent != nil {
+						onEvent(StreamEvent{Type: "thought_delta", Text: tchunk})
+					}
+				}
+				break
+			}
 			chunk := ev.Delta
 			if chunk == "" {
 				chunk = ev.Text
@@ -350,6 +385,18 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 					outputTokens += ev.Message.Usage.Output
 				}
 				for _, c := range parseBlocks(ev.Message.Content) {
+					if thinking.Len() == 0 && (c.Type == "thinking" || c.Type == "reasoning") {
+						tc := c.Thinking
+						if tc == "" {
+							tc = c.Text
+						}
+						if tc != "" {
+							thinking.WriteString(tc)
+							if onEvent != nil {
+								onEvent(StreamEvent{Type: "thought_delta", Text: tc})
+							}
+						}
+					}
 					if c.Type == "toolCall" && c.ID != "" && len(c.Arguments) > 0 {
 						toolArgsByID[c.ID] = c.Arguments
 						// Backfill already recorded trace if message_end arrived before turn_end.
@@ -364,12 +411,23 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		case "error":
 			return nil, fmt.Errorf("pi-rpc error: %s", ev.Error)
 		case "agent_end", "agent_settled":
-			if text.Len() == 0 {
+			if text.Len() == 0 || thinking.Len() == 0 {
 				for i := len(ev.Messages) - 1; i >= 0; i-- {
 					if ev.Messages[i].Role == "assistant" {
+						needText := text.Len() == 0
+						needThink := thinking.Len() == 0
 						for _, c := range parseBlocks(ev.Messages[i].Content) {
-							if c.Type == "text" && c.Text != "" {
+							if needText && c.Type == "text" && c.Text != "" {
 								text.WriteString(c.Text)
+							}
+							if needThink && (c.Type == "thinking" || c.Type == "reasoning") {
+								tc := c.Thinking
+								if tc == "" {
+									tc = c.Text
+								}
+								if tc != "" {
+									thinking.WriteString(tc)
+								}
 							}
 						}
 						if text.Len() > 0 {
@@ -382,6 +440,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 				Engine:       p.Name(),
 				Model:        req.Model,
 				Text:         text.String(),
+				Thinking:     thinking.String(),
 				ToolTraces:   traces,
 				InputTokens:  inputTokens,
 				CachedTokens: cachedTokens,
@@ -400,6 +459,7 @@ func (p *PiRPCAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent fun
 		Engine:       p.Name(),
 		Model:        req.Model,
 		Text:         text.String(),
+		Thinking:     thinking.String(),
 		ToolTraces:   traces,
 		InputTokens:  inputTokens,
 		CachedTokens: cachedTokens,

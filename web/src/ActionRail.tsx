@@ -68,17 +68,96 @@ function extractCodeFromTrace(tr: ToolTrace): string {
   return "";
 }
 
+function latestThoughtLine(text: string): string {
+  const lines = text.replace(/\r/g, "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+interface ThinkingDisclosureProps {
+  thinking?: string;
+  streaming?: boolean;
+  startedAt?: number;
+  thinkDurationMs?: number;
+}
+
+export function ThinkingDisclosure({ thinking, streaming, startedAt, thinkDurationMs }: ThinkingDisclosureProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!streaming) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [streaming]);
+
+  const trimmed = (thinking || "").trim();
+  if (!streaming && !trimmed) return null;
+
+  const elapsedSec =
+    streaming && startedAt
+      ? Math.max(0.1, (nowMs - startedAt) / 1000)
+      : thinkDurationMs && thinkDurationMs > 0
+      ? thinkDurationMs / 1000
+      : 0;
+
+  const preview = !expanded && streaming && trimmed ? latestThoughtLine(trimmed) : "";
+
+  return (
+    <div className="mb-2">
+      <button
+        type="button"
+        onClick={() => trimmed && setExpanded((prev) => !prev)}
+        className={`w-full flex items-center justify-between gap-2 text-left text-[11px] font-mono py-1 ${
+          trimmed ? "cursor-pointer hover:text-[var(--oculus)]" : "cursor-default"
+        } text-[var(--ink-secondary)]`}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          {streaming ? (
+            <RefreshCw className="w-3 h-3 text-[var(--oculus)] animate-spin shrink-0" />
+          ) : expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className={streaming ? "text-[var(--oculus)]" : "text-[var(--ink-secondary)]"}>
+            {streaming ? "Thinking" : "Thought"}
+          </span>
+          {preview && (
+            <span className="truncate text-[var(--ink-muted)] font-normal">{preview}</span>
+          )}
+        </span>
+        <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums shrink-0">
+          {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
+          {streaming && trimmed && (
+            <span>{expanded ? "hide" : "inspect"}</span>
+          )}
+        </span>
+      </button>
+      {expanded && trimmed && (
+        <pre className="mt-1.5 text-[11px] leading-relaxed font-mono text-[var(--ink-secondary)] bg-[var(--stone-0)] border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)]/50 p-2.5 whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
+          {trimmed}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 interface LiveActionRailProps {
   traces: ToolTrace[];
   streaming?: boolean;
   startedAt?: number;
   tokensPerSec?: number;
   durationMs?: number;
+  hideThinkingPlaceholder?: boolean;
 }
 
 // LiveActionRail renders a vivid, fluid left-border Action Rail while an agent is acting,
 // then collapses cleanly to a crisp 1-line expandable summary pill once finished.
-export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, durationMs }: LiveActionRailProps) {
+export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, durationMs, hideThinkingPlaceholder }: LiveActionRailProps) {
   const [expanded, setExpanded] = useState(false);
   const [openStep, setOpenStep] = useState<Record<number, boolean>>({});
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -101,6 +180,7 @@ export function LiveActionRail({ traces, streaming, startedAt, tokensPerSec, dur
 
   const hasTraces = traces && traces.length > 0;
   if (!streaming && !hasTraces) return null;
+  if (streaming && hideThinkingPlaceholder && !hasTraces && !(tokensPerSec && tokensPerSec > 0)) return null;
 
   const elapsedSec = streaming && startedAt
     ? Math.max(0.1, (nowMs - startedAt) / 1000)

@@ -64,7 +64,7 @@ import {
 import { formatRouteBadge, NowRunningBar, StepRailModal } from "./StepRail";
 import { PolicyDrawer } from "./PolicyDrawer";
 import { SettingsDrawer } from "./SettingsDrawer";
-import { LiveActionRail } from "./ActionRail";
+import { LiveActionRail, ThinkingDisclosure } from "./ActionRail";
 import {
   buildGroupedModelOptions,
   Button,
@@ -84,6 +84,8 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  thinking?: string;
+  think_duration_ms?: number;
   work_role?: string;
   model?: string;
   route_reason?: string;
@@ -462,6 +464,7 @@ export default function App() {
           id: e.id,
           role: e.kind === "user_msg" ? "user" : "assistant",
           text: e.payload?.text || "",
+          thinking: e.payload?.thinking,
           work_role: e.payload?.role,
           model: e.payload?.model,
           route_reason: e.payload?.route_reason,
@@ -1504,6 +1507,20 @@ export default function App() {
                     : m
                 )
               );
+            } else if (curEvent === "thought") {
+              const tchunk = String(p.text || "");
+              if (tchunk) {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === replyId
+                      ? {
+                          ...m,
+                          thinking: (m.thinking || "") + tchunk,
+                        }
+                      : m
+                  )
+                );
+              }
             } else if (curEvent === "delta") {
               setMessages((prev) =>
                 prev.map((m) =>
@@ -1511,11 +1528,51 @@ export default function App() {
                     ? {
                         ...m,
                         text: m.text + String(p.text || ""),
+                        think_duration_ms:
+                          m.thinking && !m.think_duration_ms && m.started_at
+                            ? Math.max(1, Date.now() - m.started_at)
+                            : m.think_duration_ms,
                         ttft_ms: (p.ttft_ms as number) || m.ttft_ms,
                         tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec,
                       }
                     : m
                 )
+              );
+            } else if (curEvent === "tool_start") {
+              const tcName = String(p.tool_name || "");
+              const tcArgs = p.args;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === replyId
+                    ? {
+                        ...m,
+                        think_duration_ms:
+                          m.thinking && !m.think_duration_ms && m.started_at
+                            ? Math.max(1, Date.now() - m.started_at)
+                            : m.think_duration_ms,
+                        tool_traces: [
+                          ...(m.tool_traces || []),
+                          { name: tcName, arguments: tcArgs, output: "" },
+                        ],
+                      }
+                    : m
+                )
+              );
+            } else if (curEvent === "tool_result") {
+              const tcName = String(p.tool_name || "");
+              const tcRes = String(p.result || "done");
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== replyId) return m;
+                  const traces = [...(m.tool_traces || [])];
+                  for (let i = traces.length - 1; i >= 0; i--) {
+                    if (traces[i].name === tcName && !traces[i].output) {
+                      traces[i] = { ...traces[i], output: tcRes };
+                      break;
+                    }
+                  }
+                  return { ...m, tool_traces: traces };
+                })
               );
             } else if (curEvent === "done") {
               setMessages((prev) =>
@@ -1524,6 +1581,12 @@ export default function App() {
                     ? {
                         ...m,
                         text: String(p.text || m.text),
+                        thinking: typeof p.thinking === "string" && p.thinking ? p.thinking : m.thinking,
+                        think_duration_ms:
+                          m.think_duration_ms ||
+                          ((typeof p.thinking === "string" && p.thinking) || m.thinking
+                            ? ((p.ttft_ms as number | undefined) || (p.duration_ms as number | undefined))
+                            : undefined),
                         work_role: String(p.role || m.work_role || ""),
                         model: String(p.model || m.model || ""),
                         route_reason: String(p.route_reason || m.route_reason || ""),
@@ -2841,6 +2904,14 @@ export default function App() {
                             })}
                           </div>
                         )}
+                        {m.role === "assistant" && (
+                          <ThinkingDisclosure
+                            thinking={m.thinking}
+                            streaming={Boolean(m.streaming && !m.text && !(m.tool_traces && m.tool_traces.length > 0))}
+                            startedAt={m.started_at}
+                            thinkDurationMs={m.think_duration_ms}
+                          />
+                        )}
                         {m.role === "assistant" ? (
                           <Markdown content={m.text} streaming={m.streaming} />
                         ) : (
@@ -2873,6 +2944,7 @@ export default function App() {
                             startedAt={m.started_at}
                             tokensPerSec={m.tokens_per_sec}
                             durationMs={m.duration_ms}
+                            hideThinkingPlaceholder
                           />
                         )}
                       </div>

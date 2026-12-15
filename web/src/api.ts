@@ -341,6 +341,7 @@ export interface StreamEventRecord {
   kind: string;
   payload: {
     text?: string;
+    thinking?: string;
     role?: string;
     model?: string;
     route_reason?: string;

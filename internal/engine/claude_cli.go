@@ -109,12 +109,14 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	}
 
 	var resp struct {
-		Type       string `json:"type"`
-		Subtype    string `json:"subtype"`
-		IsError    bool   `json:"is_error"`
-		NumTurns   int    `json:"num_turns"`
-		Result     string `json:"result"`
-		Usage      struct {
+		Type      string `json:"type"`
+		Subtype   string `json:"subtype"`
+		IsError   bool   `json:"is_error"`
+		NumTurns  int    `json:"num_turns"`
+		Result    string `json:"result"`
+		Thinking  string `json:"thinking"`
+		Reasoning string `json:"reasoning"`
+		Usage     struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -145,9 +147,16 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		}
 	}
 
+	thought := strings.TrimSpace(resp.Thinking)
+	if thought == "" {
+		thought = strings.TrimSpace(resp.Reasoning)
+	}
 	steps := resp.NumTurns
 	if steps <= 0 {
 		steps = 1
+	}
+	if onEvent != nil && thought != "" {
+		onEvent(StreamEvent{Type: "thought_delta", Text: thought})
 	}
 	if onEvent != nil && resp.Result != "" {
 		onEvent(StreamEvent{Type: "text_delta", Text: resp.Result})
@@ -156,6 +165,7 @@ func (c *ClaudeCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		Engine:       c.Name(),
 		Model:        req.Model,
 		Text:         resp.Result,
+		Thinking:     thought,
 		InputTokens:  inTok,
 		CachedTokens: cachedTok,
 		OutputTokens: outTok,

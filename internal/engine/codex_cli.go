@@ -121,6 +121,7 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 	var (
 		finalText    string
 		lastMsgText  string
+		thinking     strings.Builder
 		traces       []ToolTrace
 		inputTokens  int
 		cachedTokens int
@@ -135,11 +136,16 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 			continue
 		}
 		var ev struct {
-			Type string `json:"type"`
-			Item *struct {
+			Type  string `json:"type"`
+			Delta string `json:"delta"`
+			Item  *struct {
 				ID        string          `json:"id"`
 				Type      string          `json:"type"`
 				Text      string          `json:"text"`
+				Thinking  string          `json:"thinking"`
+				Summary   []struct {
+					Text string `json:"text"`
+				} `json:"summary"`
 				Phase     string          `json:"phase"`
 				Server    string          `json:"server"`
 				Tool      string          `json:"tool"`
@@ -165,6 +171,13 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 			continue
 		}
 		switch ev.Type {
+		case "reasoning_delta", "thinking_delta", "thought_delta":
+			if ev.Delta != "" {
+				thinking.WriteString(ev.Delta)
+				if onEvent != nil {
+					onEvent(StreamEvent{Type: "thought_delta", Text: ev.Delta})
+				}
+			}
 		case "item.started":
 			if ev.Item != nil && ev.Item.Type == "mcp_tool_call" && onEvent != nil {
 				onEvent(StreamEvent{
@@ -179,6 +192,29 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 				continue
 			}
 			switch ev.Item.Type {
+			case "reasoning", "thinking":
+				chunk := ev.Item.Text
+				if chunk == "" {
+					chunk = ev.Item.Thinking
+				}
+				if chunk == "" && len(ev.Item.Summary) > 0 {
+					var sp []string
+					for _, s := range ev.Item.Summary {
+						if strings.TrimSpace(s.Text) != "" {
+							sp = append(sp, s.Text)
+						}
+					}
+					chunk = strings.Join(sp, "\n")
+				}
+				if chunk != "" {
+					if thinking.Len() > 0 {
+						thinking.WriteString("\n")
+					}
+					thinking.WriteString(chunk)
+					if onEvent != nil {
+						onEvent(StreamEvent{Type: "thought_delta", Text: chunk})
+					}
+				}
 			case "agent_message":
 				if ev.Item.Text != "" {
 					lastMsgText = ev.Item.Text
@@ -245,6 +281,7 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 		Engine:       c.Name(),
 		Model:        req.Model,
 		Text:         finalText,
+		Thinking:     thinking.String(),
 		ToolTraces:   traces,
 		InputTokens:  inputTokens,
 		CachedTokens: cachedTokens,

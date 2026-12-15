@@ -57,7 +57,7 @@ type ToolFunction struct {
 
 // StreamEvent carries incremental AG-UI / CLI updates from an engine turn.
 type StreamEvent struct {
-	Type       string `json:"type"` // text_delta, tool_start, tool_result, usage
+	Type       string `json:"type"` // text_delta, thought_delta, tool_start, tool_result, usage
 	Text       string `json:"text,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	ToolName   string `json:"tool_name,omitempty"`
@@ -100,6 +100,7 @@ type TurnResult struct {
 	RouteReason  string      `json:"route_reason,omitempty"`
 	QuotaWarning string      `json:"quota_warning,omitempty"`
 	Text         string      `json:"text"`
+	Thinking     string      `json:"thinking,omitempty"`
 	ToolTraces   []ToolTrace `json:"tool_traces,omitempty"`
 	Steps        int         `json:"steps"`
 	InputTokens  int         `json:"input_tokens"`

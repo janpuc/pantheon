@@ -168,6 +168,9 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		return nil, fmt.Errorf("decode subscription runner response: %w", err)
 	}
 	if onEvent != nil {
+		if out.Thinking != "" {
+			onEvent(StreamEvent{Type: "thought_delta", Text: out.Thinking})
+		}
 		for i, tr := range out.ToolTraces {
 			cid := fmt.Sprintf("sub-%d", i+1)
 			onEvent(StreamEvent{Type: "tool_start", ToolCallID: cid, ToolName: tr.Name, ToolArgs: string(tr.Arguments)})

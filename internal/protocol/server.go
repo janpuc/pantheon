@@ -1218,6 +1218,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	turnStart := time.Now()
 	var firstTokenAt time.Time
 	var streamedChars int
+	var streamedThinking strings.Builder
 	if emit != nil {
 		emit("start", map[string]any{
 			"turn_id":       turnID,
@@ -1271,6 +1272,14 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		MCPToken:          s.InternalMCPTok,
 	}, func(ev engine.StreamEvent) {
 		switch ev.Type {
+		case "thought_delta":
+			if ev.Text != "" {
+				streamedThinking.WriteString(ev.Text)
+				s.Broker.Publish("THINKING_DELTA", map[string]any{"message_id": msgID, "delta": ev.Text})
+				if emit != nil {
+					emit("thought", map[string]any{"text": ev.Text})
+				}
+			}
 		case "text_delta":
 			if ev.Text != "" && firstTokenAt.IsZero() {
 				firstTokenAt = time.Now()
@@ -1371,8 +1380,15 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		ListValueUSD:   listUSD,
 	})
 
+	if strings.TrimSpace(res.Thinking) == "" && streamedThinking.Len() > 0 {
+		res.Thinking = streamedThinking.String()
+	}
+	if res.Thinking != "" {
+		res.Thinking = truncateUTF8Bytes(router.RedactSecrets(res.Thinking), 16*1024)
+	}
+
 	if !req.Fork {
-		ap, _ := json.Marshal(map[string]any{
+		payloadMap := map[string]any{
 			"text":           router.RedactSecrets(res.Text),
 			"role":           string(dec.Role),
 			"model":          model,
@@ -1387,7 +1403,11 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			"duration_ms":    res.DurationMs,
 			"tokens_per_sec": res.TokensPerSec,
 			"tool_traces":    res.ToolTraces,
-		})
+		}
+		if res.Thinking != "" {
+			payloadMap["thinking"] = res.Thinking
+		}
+		ap, _ := json.Marshal(payloadMap)
 		_ = s.Brain.Store.AppendEvent(ctx, &brain.Event{
 			SessionID: req.SessionID,
 			ProjectID: req.ProjectID,
@@ -2207,4 +2227,15 @@ func normalizeMetricPath(p string) string {
 	default:
 		return p
 	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	b := []byte(s[:maxBytes])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
 }

@@ -109,6 +109,7 @@ type StreamEventPayload struct {
 	Kind      string `json:"kind"`
 	Payload   struct {
 		Text         string             `json:"text"`
+		Thinking     string             `json:"thinking"`
 		Command      string             `json:"command"`
 		Cwd          string             `json:"cwd"`
 		ExitCode     int                `json:"exit_code"`
@@ -713,6 +714,14 @@ func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, 
 				}
 				_ = json.Unmarshal([]byte(data), &p)
 				ch <- SSEChunk{Event: "start", WorkRole: p.Role, Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine}
+			case "thought":
+				var p struct {
+					Text string `json:"text"`
+				}
+				_ = json.Unmarshal([]byte(data), &p)
+				if p.Text != "" {
+					ch <- SSEChunk{Event: "thought", Text: p.Text}
+				}
 			case "delta":
 				var p struct {
 					Text         string  `json:"text"`

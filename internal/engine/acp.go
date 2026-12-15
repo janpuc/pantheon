@@ -33,6 +33,7 @@ func (a *ACPAdapter) Name() string { return "acp" }
 type acpTurnClient struct {
 	mu         sync.Mutex
 	text       strings.Builder
+	thinking   strings.Builder
 	traces     []ToolTrace
 	traceByID  map[string]int
 	traceStart map[string]time.Time
@@ -218,6 +219,15 @@ func (c *acpTurnClient) SessionUpdate(_ context.Context, params acp.SessionNotif
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	u := params.Update
+	if u.AgentThoughtChunk != nil && u.AgentThoughtChunk.Content.Text != nil {
+		txt := u.AgentThoughtChunk.Content.Text.Text
+		if txt != "" {
+			c.thinking.WriteString(txt)
+			if c.onEvent != nil {
+				c.onEvent(StreamEvent{Type: "thought_delta", Text: txt})
+			}
+		}
+	}
 	if u.AgentMessageChunk != nil && u.AgentMessageChunk.Content.Text != nil {
 		txt := u.AgentMessageChunk.Content.Text.Text
 		c.text.WriteString(txt)
@@ -390,6 +400,7 @@ func (a *ACPAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		Engine:       a.Name(),
 		Model:        req.Model,
 		Text:         client.text.String(),
+		Thinking:     client.thinking.String(),
 		ToolTraces:   client.traces,
 		InputTokens:  inTok,
 		CachedTokens: cachedTok,

@@ -17,9 +17,11 @@ import (
 type ChatItem struct {
 	ID           string
 	Role         string // user | assistant | system | error | compare | local_cmd
-	WorkRole     string // chat | deep | code | fast | review
-	Text         string
-	Command      string
+	WorkRole        string // chat | deep | code | fast | review
+	Text            string
+	Thinking        string
+	ThinkDurationMs int64
+	Command         string
 	Cwd          string
 	ExitCode     int
 	Truncated    bool
@@ -45,11 +47,12 @@ type ChatItem struct {
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document
-// and the owning ChatItem index so clicks toggle only that specific item's tool block.
+// and the owning ChatItem index and block kind ("tools" | "thinking") so clicks toggle only that specific block.
 type LineRange struct {
 	Start   int
 	End     int
 	ItemIdx int
+	Kind    string // "tools" | "thinking"
 }
 
 // SlashCommand describes one inline autocomplete entry in the composer.
@@ -121,6 +124,12 @@ func RenderStreamDocumentWithToolZones(theme Theme, items []ChatItem, width int,
 
 // RenderStreamDocumentWithItemState renders the Stream document with per-item tool block expansion overrides.
 func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
+	return RenderStreamDocumentWithFullState(theme, items, width, defaultExpanded, expandedByItem, nil, spinnerView, liveStats, project, baseURL, kbOpt...)
+}
+
+// RenderStreamDocumentWithFullState renders the Stream document with independent per-item expansion overrides
+// for both Code Mode tool blocks and model Thinking blocks.
+func RenderStreamDocumentWithFullState(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, spinnerView string, liveStats string, project string, baseURL string, kbOpt ...config.KeyMap) (string, []LineRange) {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
@@ -209,7 +218,8 @@ func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int,
 			if it.QuotaWarning != "" {
 				head += " " + theme.BadgeWarn.Render(it.QuotaWarning)
 			}
-			if it.Streaming {
+			inThinkingPhase := it.Streaming && strings.TrimSpace(it.Text) == "" && len(it.ToolTraces) == 0
+			if it.Streaming && !inThinkingPhase {
 				phase := liveStreamPhase(it, liveStats)
 				head += " " + theme.BadgeInfo.Render(spinnerView+" "+phase)
 			}
@@ -224,6 +234,32 @@ func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int,
 					itemExpanded = v
 				}
 			}
+			thinkExpanded := defaultExpanded
+			if expandedThinking != nil {
+				if v, ok := expandedThinking[idx]; ok {
+					thinkExpanded = v
+				}
+			}
+
+			if inThinkingPhase {
+				elapsed := ""
+				if !it.StartedAt.IsZero() {
+					elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
+				} else if strings.TrimSpace(liveStats) != "" {
+					elapsed = "  " + strings.TrimSpace(liveStats)
+				}
+				tb := renderThinkingBlock(theme, it.Thinking, true, elapsed, 0, spinnerView, docW-4, thinkExpanded)
+				tbLines := strings.Count(tb, "\n") + 1
+				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines, ItemIdx: idx, Kind: "thinking"})
+				parts = append(parts, tb)
+				subLine += tbLines
+			} else if strings.TrimSpace(it.Thinking) != "" {
+				tb := renderThinkingBlock(theme, it.Thinking, false, "", it.ThinkDurationMs, spinnerView, docW-4, thinkExpanded)
+				tbLines := strings.Count(tb, "\n") + 1
+				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines, ItemIdx: idx, Kind: "thinking"})
+				parts = append(parts, tb)
+				subLine += tbLines
+			}
 
 			if len(it.ToolTraces) > 0 {
 				var tb string
@@ -233,7 +269,7 @@ func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int,
 					tb = renderToolTraces(theme, it.ToolTraces, docW-4, itemExpanded, kb)
 				}
 				tbLines := strings.Count(tb, "\n") + 1
-				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines, ItemIdx: idx})
+				toolZones = append(toolZones, LineRange{Start: subLine, End: subLine + tbLines, ItemIdx: idx, Kind: "tools"})
 				parts = append(parts, tb)
 				subLine += tbLines
 			}
@@ -244,12 +280,6 @@ func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int,
 				} else {
 					parts = append(parts, LinkifyArtifacts(RenderMarkdown(it.Text, maxInt(24, docW-4)), baseURL))
 				}
-			} else if it.Streaming && len(it.ToolTraces) == 0 {
-				elapsed := ""
-				if !it.StartedAt.IsZero() {
-					elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
-				}
-				parts = append(parts, theme.MetaText.Render("  "+spinnerView+" Thinking"+elapsed))
 			}
 
 			if !it.Streaming {
@@ -270,7 +300,7 @@ func RenderStreamDocumentWithItemState(theme Theme, items []ChatItem, width int,
 			}
 			blk := renderLocalCmdBlock(theme, it, spinnerView, docW-2, itemExpanded, kb)
 			tbLines := strings.Count(blk, "\n") + 1
-			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines, ItemIdx: idx})
+			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + tbLines, ItemIdx: idx, Kind: "tools"})
 			blocks = append(blocks, blk)
 			lineCursor += tbLines
 
@@ -428,6 +458,51 @@ func liveStreamPhase(it ChatItem, liveStats string) string {
 		return "Thinking  " + liveStats
 	}
 	return "Thinking"
+}
+
+func latestThoughtLine(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func renderThinkingBlock(theme Theme, thinking string, live bool, elapsed string, thinkDurMs int64, spinnerView string, width int, expanded bool) string {
+	trimmed := strings.TrimSpace(thinking)
+	if live {
+		if trimmed == "" {
+			return "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed)
+		}
+		if !expanded {
+			prefix := "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed+"  ▸ ")
+			avail := width - lipgloss.Width(prefix)
+			if avail >= 16 {
+				preview := latestThoughtLine(trimmed)
+				if preview == "" {
+					preview = "click to inspect"
+				}
+				return prefix + theme.MetaText.Render(truncateStr(preview, avail))
+			}
+			return "  " + theme.BadgeInfo.Render(spinnerView) + " " + theme.MetaText.Render("Thinking"+elapsed+"  ▸")
+		}
+		header := theme.BadgeInfo.Render("▾") + " " + theme.ToolHeader.Render("Thinking") + theme.MetaText.Render(elapsed+"  (click to collapse)")
+		body := lipgloss.NewStyle().Foreground(theme.Muted).Width(maxInt(16, width-4)).Render(trimmed)
+		return theme.ToolBar.Width(maxInt(20, width)).Render(header + "\n" + body)
+	}
+
+	durLabel := ""
+	if thinkDurMs > 0 {
+		durLabel = fmt.Sprintf(" (%s)", formatHumanDuration(thinkDurMs))
+	}
+	if !expanded {
+		return theme.MetaText.Render("  ▸ Thought" + durLabel)
+	}
+	header := theme.ToolHeader.Render("▾ Thought"+durLabel) + "  " + theme.MetaText.Render("(click to collapse)")
+	body := lipgloss.NewStyle().Foreground(theme.Muted).Width(maxInt(16, width-4)).Render(trimmed)
+	return theme.ToolBar.Width(maxInt(20, width)).Render(header + "\n" + body)
 }
 
 func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []time.Time, spinnerView string, width int, expanded bool) string {

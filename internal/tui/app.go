@@ -187,8 +187,9 @@ type Model struct {
 	spinner  spinner.Model
 
 	autoScroll    bool
-	toolsExpanded bool
-	expandedTools map[int]bool
+	toolsExpanded    bool
+	expandedTools    map[int]bool
+	expandedThinking map[int]bool
 
 	// Prompt history & inline ghost-text autocomplete
 	history             []string
@@ -615,6 +616,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && !m.streaming {
 			m.items = mapEventsToChatItems(msg.events)
 			m.expandedTools = nil
+			m.expandedThinking = nil
 			if len(m.history) == 0 {
 				for _, it := range m.items {
 					if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
@@ -848,7 +850,21 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		if ch.Engine != "" {
 			cur.Engine = ch.Engine
 		}
+	case "thought":
+		if ch.Text != "" {
+			if cur.StartedAt.IsZero() {
+				cur.StartedAt = time.Now()
+			}
+			cur.Thinking += ch.Text
+		}
 	case "delta":
+		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
+			dur := time.Since(cur.StartedAt).Milliseconds()
+			if dur <= 0 {
+				dur = 1
+			}
+			cur.ThinkDurationMs = dur
+		}
 		cur.Text += ch.Text
 		if ch.TTFTMs > 0 {
 			m.streamTTFTMs = ch.TTFTMs
@@ -860,6 +876,13 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			m.streamApproxTk = ch.ApproxTokens
 		}
 	case "tool_start":
+		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
+			dur := time.Since(cur.StartedAt).Milliseconds()
+			if dur <= 0 {
+				dur = 1
+			}
+			cur.ThinkDurationMs = dur
+		}
 		tcID := strings.TrimSpace(ch.ToolCallID)
 		updatedIdx := -1
 		if tcID != "" {
@@ -925,6 +948,20 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		if ch.Final != nil {
 			if ch.Final.Text != "" {
 				cur.Text = ch.Final.Text
+			}
+			if ch.Final.Thinking != "" {
+				cur.Thinking = ch.Final.Thinking
+			}
+			if cur.Thinking != "" && cur.ThinkDurationMs == 0 {
+				if ch.Final.TTFTMs > 0 {
+					cur.ThinkDurationMs = ch.Final.TTFTMs
+				} else if !cur.StartedAt.IsZero() {
+					if dur := time.Since(cur.StartedAt).Milliseconds(); dur > 0 {
+						cur.ThinkDurationMs = dur
+					}
+				} else if ch.Final.DurationMs > 0 {
+					cur.ThinkDurationMs = ch.Final.DurationMs
+				}
 			}
 			cur.WorkRole = ch.Final.Role
 			cur.Model = ch.Final.Model
@@ -2547,9 +2584,26 @@ func (m *Model) toggleItemExpanded(idx int) {
 	m.expandedTools[idx] = !m.isItemExpanded(idx)
 }
 
+func (m Model) isItemThinkingExpanded(idx int) bool {
+	if m.expandedThinking != nil {
+		if v, ok := m.expandedThinking[idx]; ok {
+			return v
+		}
+	}
+	return m.toolsExpanded
+}
+
+func (m *Model) toggleItemThinkingExpanded(idx int) {
+	if m.expandedThinking == nil {
+		m.expandedThinking = make(map[int]bool)
+	}
+	m.expandedThinking[idx] = !m.isItemThinkingExpanded(idx)
+}
+
 func (m *Model) toggleAllToolsExpanded() {
 	m.toolsExpanded = !m.toolsExpanded
 	m.expandedTools = nil
+	m.expandedThinking = nil
 }
 
 func (m *Model) refreshViewportContent() {
@@ -2566,7 +2620,7 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := GeometricSpinner(m.animFrame)
-	doc, toolZones := RenderStreamDocumentWithItemState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, spinGlyph, liveStats, m.project, baseURL, m.keys)
+	doc, toolZones := RenderStreamDocumentWithFullState(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, spinGlyph, liveStats, m.project, baseURL, m.keys)
 	m.streamToolLines = toolZones
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
@@ -3956,6 +4010,11 @@ func (m *Model) popLastTurnLocally() {
 			delete(m.expandedTools, k)
 		}
 	}
+	for k := range m.expandedThinking {
+		if k >= len(m.items) {
+			delete(m.expandedThinking, k)
+		}
+	}
 }
 
 func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
@@ -4024,6 +4083,7 @@ func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 			Role:         role,
 			WorkRole:     ev.Payload.Role,
 			Text:         ev.Payload.Text,
+			Thinking:     ev.Payload.Thinking,
 			Model:        ev.Payload.Model,
 			RouteReason:  ev.Payload.RouteReason,
 			QuotaWarning: ev.Payload.QuotaWarning,

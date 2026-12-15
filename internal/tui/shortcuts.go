@@ -292,12 +292,16 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	vpHeight := maxInt(3, bodyH-dockLines)
 	vpEndY := topY + vpHeight
 
-	// Click inside Stream viewport -> toggle ONLY the clicked item's tool block.
+	// Click inside Stream viewport -> toggle ONLY the clicked item's tool or thinking block.
 	if y >= topY && y < vpEndY {
 		docLine := m.viewport.YOffset + (y - topY)
 		for _, rng := range m.streamToolLines {
 			if docLine >= rng.Start && docLine < rng.End {
-				m.toggleItemExpanded(rng.ItemIdx)
+				if rng.Kind == "thinking" {
+					m.toggleItemThinkingExpanded(rng.ItemIdx)
+				} else {
+					m.toggleItemExpanded(rng.ItemIdx)
+				}
 				m.refreshViewportContent()
 				return m, nil
 			}
