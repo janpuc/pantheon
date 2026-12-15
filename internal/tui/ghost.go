@@ -375,6 +375,10 @@ func renderComposerWithGhost(ta textarea.Model, theme Theme, ghost string, width
 	val := ta.Value()
 	if val == "" {
 		prompt := promptStyle.Render(marker)
+		if ghost != "" && mode == modeNormal {
+			chip := clipToWidth(ghost, maxInt(0, contentW-1))
+			return prompt + renderColoredCaret(markerColor) + theme.MetaText.Render(chip)
+		}
 		ph := clipToWidth(ta.Placeholder, maxInt(0, contentW-1))
 		return prompt + renderColoredCaret(markerColor) + ta.FocusedStyle.Placeholder.Render(ph)
 	}

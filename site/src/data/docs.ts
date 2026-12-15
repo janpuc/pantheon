@@ -94,7 +94,7 @@ export const DOC_PAGES: DocPage[] = [
     slug: "cli-tui",
     group: "Interfaces",
     title: "CLI and Terminal TUI",
-    summary: "Five install channels, nine first-class commands, pantheon api, and terminal protocols.",
+    summary: "Install channels, pantheon api, Local Intelligence Layer (ANE and remote), and terminal protocols.",
     content: cliTuiMd,
   },
   {

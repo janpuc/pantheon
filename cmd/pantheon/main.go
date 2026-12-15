@@ -162,6 +162,7 @@ func main() {
 			KeyBindings:    cfg.KeyBindings,
 			Theme:          cfg.Theme,
 			Autocomplete:   cfg.AutocompleteEnabled(),
+			Intelligence:   cfg.Intelligence,
 		}); err != nil {
 			fatal(err)
 		}
@@ -292,6 +293,7 @@ func runIn(cfg config.Config, client *apiClient, args []string, dirFlag string) 
 		KeyBindings:    cfg.KeyBindings,
 		Theme:          cfg.Theme,
 		Autocomplete:   cfg.AutocompleteEnabled(),
+		Intelligence:   cfg.Intelligence,
 	}); err != nil {
 		fatal(err)
 	}

@@ -129,7 +129,7 @@ jobs:
           path: /tmp/digests/${{ matrix.name }}-${{ matrix.arch }}.digest
           retention-days: 1
 
-  cli-binaries:
+  cli-binaries-cross:
     needs: [meta, test-web, test-go, test-helm]
     runs-on: ubuntu-24.04
     steps:
@@ -138,12 +138,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Build pantheon CLI release binaries and archives
+      - name: Build cross-compiled CLI release binaries and archives
         run: |
           mkdir -p dist
           TAG="${{ needs.meta.outputs.tag }}"
           PIDS=""
-          for target in "darwin/arm64" "darwin/amd64" "linux/amd64" "linux/arm64"; do
+          for target in "darwin/amd64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             OUT="dist/pantheon_${TAG}_${GOOS}_${GOARCH}"
@@ -155,7 +155,7 @@ jobs:
           for pid in $PIDS; do
             wait "$pid"
           done
-          for target in "darwin/arm64" "darwin/amd64" "linux/amd64" "linux/arm64"; do
+          for target in "darwin/amd64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             STAGE="$(mktemp -d)"
@@ -165,10 +165,51 @@ jobs:
             tar -czf "dist/pantheon_${TAG}_${GOOS}_${GOARCH}.tar.gz" -C "${STAGE}" pantheon README.md LICENSE
             rm -rf "${STAGE}"
           done
-          (cd dist && sha256sum pantheon_* > checksums.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: cli-binaries
+          name: cli-binaries-cross
+          path: dist/*
+          retention-days: 1
+
+  cli-binary-darwin-arm64:
+    needs: [meta, test-web, test-go, test-helm]
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Apple Neural Engine Swift static library
+        run: ./internal/localai/apple/build.sh
+      - name: Build native darwin/arm64 CLI binary and archive
+        env:
+          CGO_ENABLED: "1"
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          mkdir -p dist
+          TAG="${{ needs.meta.outputs.tag }}"
+          OUT="dist/pantheon_${TAG}_darwin_arm64"
+          go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o "$OUT" ./cmd/pantheon
+          otool -L "$OUT"
+          otool -L "$OUT" | grep -q "Vision.framework"
+          if otool -L "$OUT" | grep -q "/Applications/Xcode"; then
+            echo "ERROR: binary references Xcode-only dylib path"
+            exit 1
+          fi
+          if otool -L "$OUT" | grep -q "FoundationModels.framework"; then
+            otool -l "$OUT" | grep -B1 -A2 "FoundationModels.framework" | grep -q "LC_LOAD_WEAK_DYLIB"
+          fi
+          STAGE="$(mktemp -d)"
+          cp "$OUT" "${STAGE}/pantheon"
+          chmod 0755 "${STAGE}/pantheon"
+          cp README.md LICENSE "${STAGE}/"
+          tar -czf "dist/pantheon_${TAG}_darwin_arm64.tar.gz" -C "${STAGE}" pantheon README.md LICENSE
+          rm -rf "${STAGE}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-binary-darwin-arm64
           path: dist/*
           retention-days: 1
 
@@ -195,7 +236,7 @@ jobs:
           echo "digest=${CHART_DIGEST}" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: [meta, build-native-images, cli-binaries, helm-chart]
+    needs: [meta, build-native-images, cli-binaries-cross, cli-binary-darwin-arm64, helm-chart]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -206,8 +247,18 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: cli-binaries
+          name: cli-binaries-cross
           path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-binary-darwin-arm64
+          path: dist
+
+      - name: Generate unified SHA-256 checksums
+        run: |
+          (cd dist && LC_ALL=C sha256sum pantheon_* > checksums.txt)
+          cat dist/checksums.txt
 
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4

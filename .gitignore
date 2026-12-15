@@ -18,3 +18,7 @@ site/.wrangler/
 *.db-shm
 .env
 .secrets.env
+
+# Native macOS Apple Neural Engine static bridge (built at compile time)
+internal/localai/apple/libpantheon_apple_ai.a
+internal/localai/apple/*.o

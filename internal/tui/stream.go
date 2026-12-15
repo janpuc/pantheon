@@ -23,9 +23,10 @@ type ChatItem struct {
 	ThinkDurationMs int64
 	RecalledClaims  []string
 	Command         string
-	Cwd          string
-	ExitCode     int
-	Truncated    bool
+	Cwd             string
+	ExitCode        int
+	Truncated       bool
+	TriageSummary   string
 	Model        string
 	RouteReason  string
 	QuotaWarning string
@@ -86,6 +87,7 @@ var slashCommands = []SlashCommand{
 	{Cmd: "/keys", Hint: "open Keyboard Shortcuts overlay"},
 	{Cmd: "/bind", Hint: "<action> <key> remap and persist a TUI shortcut live"},
 	{Cmd: "/suggest", Hint: "[on|off] toggle inline ghost-text autocomplete"},
+	{Cmd: "/intelligence", Hint: "[provider|feature] inspect or configure local intelligence"},
 	{Cmd: "/copy", Hint: "copy latest reply to clipboard (OSC 52)"},
 	{Cmd: "/undo", Hint: "undo last turn back into composer"},
 	{Cmd: "/retry", Hint: "undo and resend last turn"},
@@ -730,6 +732,11 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 	if it.DurationMs > 0 {
 		dur = "  " + formatHumanDuration(it.DurationMs)
 	}
+	triage := ""
+	if it.ExitCode != 0 && strings.TrimSpace(it.TriageSummary) != "" {
+		triage = "  " + theme.BadgeWarn.Render(truncateStr(strings.TrimSpace(it.TriageSummary), maxInt(20, width/2)))
+	}
+	headerLine := head + "  " + statusBadge + theme.MetaText.Render(dur) + triage
 	outLines := []string{}
 	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
 		outLines = strings.Split(trimmed, "\n")
@@ -738,17 +745,17 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 	if !expanded && len(outLines) > 6 {
 		preview := strings.Join(outLines[:4], "\n")
 		more := fmt.Sprintf("  ▸ %d lines (%s to expand)", len(outLines), toggleKey)
-		return head + "  " + statusBadge + theme.MetaText.Render(dur) + "\n" +
+		return headerLine + "\n" +
 			theme.ToolBar.Width(maxInt(20, width)).Render(preview+"\n"+theme.MetaText.Render(more))
 	}
 	if len(outLines) == 0 {
-		return head + "  " + statusBadge + theme.MetaText.Render(dur+"  (no output)")
+		return headerLine + theme.MetaText.Render("  (no output)")
 	}
 	body := strings.Join(outLines, "\n")
 	if it.Truncated {
 		body += "\n" + theme.MetaText.Render("(output truncated at 32 KiB)")
 	}
-	return head + "  " + statusBadge + theme.MetaText.Render(dur) + "\n" +
+	return headerLine + "\n" +
 		theme.ToolBar.Width(maxInt(20, width)).Render(body)
 }
 

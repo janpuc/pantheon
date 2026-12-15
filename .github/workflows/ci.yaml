@@ -51,3 +51,48 @@ jobs:
         run: |
           helm lint charts/pantheon
           helm template pantheon charts/pantheon > /dev/null
+
+  macos-arm64-build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Apple Neural Engine Swift static library
+        run: ./internal/localai/apple/build.sh
+
+      - name: Test localai with native Apple bridge
+        env:
+          CGO_ENABLED: "1"
+        run: go test -v -race ./internal/localai/...
+
+      - name: Build darwin/arm64 CLI binary with CGO
+        env:
+          CGO_ENABLED: "1"
+          GOOS: darwin
+          GOARCH: arm64
+        run: go build -trimpath -ldflags="-s -w" -o ./pantheon ./cmd/pantheon
+
+      - name: Verify dynamic linking and weak-linked FoundationModels
+        run: |
+          otool -L ./pantheon
+          otool -L ./pantheon | grep -q "Vision.framework"
+          if otool -L ./pantheon | grep -q "/Applications/Xcode"; then
+            echo "ERROR: binary references Xcode-only dylib path"
+            exit 1
+          fi
+          if otool -L ./pantheon | grep -q "FoundationModels.framework"; then
+            otool -l ./pantheon | grep -B1 -A2 "FoundationModels.framework" | grep -q "LC_LOAD_WEAK_DYLIB"
+          fi
+
+      - name: Smoke test darwin/arm64 CLI
+        run: |
+          ./pantheon version
+          ./pantheon config show
+          DOC_OUT="$(PANTHEON_URL=http://127.0.0.1:1 ./pantheon doctor 2>&1 || true)"
+          echo "$DOC_OUT"
+          echo "$DOC_OUT" | grep -q "intelligence"

@@ -17,6 +17,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/localai"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -232,6 +233,18 @@ type Model struct {
 	bridgeConnected   bool
 	pendingApproval   *LocalApprovalRequest
 
+	// Local Intelligence Layer (Apple Neural Engine + remote roles.microTask parity)
+	intelCfg       config.IntelligenceConfig
+	localAI        localai.Provider
+	nextStepSeq    int
+	cmdRiskSeq     int
+	cmdRiskPreview *localai.CommandRisk
+	cmdRiskCmd     string
+	approvalRisk   *localai.CommandRisk
+	pendingSecret  *pendingSecretAttachment
+	semanticTitle  string
+	attachmentOCR  string
+
 	// Views & Overlays
 	inbox              InboxState
 	projects           ProjectsState
@@ -294,15 +307,15 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 
 	vp := viewport.New(80, 20)
 
-	return Model{
-		client:     client,
-		theme:      theme,
-		activeTab:  TabStream,
-		project:    initialProject,
-		viewport:   vp,
-		composer:   ta,
-		spinner:    sp,
-		keys:       config.DefaultKeyMap(),
+	m := Model{
+		client:              client,
+		theme:               theme,
+		activeTab:           TabStream,
+		project:             initialProject,
+		viewport:            vp,
+		composer:            ta,
+		spinner:             sp,
+		keys:                config.DefaultKeyMap(),
 		configPath:          config.DefaultTOMLPath(),
 		autoScroll:          true,
 		autocompleteEnabled: true,
@@ -310,10 +323,13 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		projectDirs:         make(map[string]string),
 		localAutoAllow:      config.DefaultLocalAutoAllowCommands(),
 		uploadedFileCache:   make(map[string]brain.Artifact),
+		intelCfg:            config.DefaultIntelligenceConfig(),
 		inbox: InboxState{
 			PreviewBundles: make(map[string]*ArtifactBundle),
 		},
 	}
+	m.initLocalAI(m.intelCfg)
+	return m
 }
 
 // Run starts the interactive Pantheon TUI with alt-screen, mouse clicks/wheel, and OSC 7501 status reporting.
@@ -337,6 +353,7 @@ type RunOptions struct {
 	KeyBindings    config.KeyBindings
 	Theme          string
 	Autocomplete   bool
+	Intelligence   config.IntelligenceConfig
 }
 
 // RunWithOptions starts the Pantheon TUI with user-configured [keybindings], theme ("dark" or "light"),
@@ -363,7 +380,13 @@ func RunWithConfig(opts RunOptions) error {
 
 	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
 	m.keys = mergeKeyBindings(opts.KeyBindings)
-	m.autocompleteEnabled = opts.Autocomplete
+	intelCfg := opts.Intelligence
+	if strings.TrimSpace(intelCfg.Provider) == "" && intelCfg.Autocomplete == nil && intelCfg.NextStepChip == nil &&
+		intelCfg.CommandRisk == nil && intelCfg.CommandTriage == nil && intelCfg.SemanticTabTitle == nil && intelCfg.ScreenshotOCR == nil {
+		intelCfg = config.DefaultIntelligenceConfig()
+	}
+	m.initLocalAI(intelCfg)
+	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
 	if len(opts.ProjectDirs) > 0 {
 		for k, v := range opts.ProjectDirs {
 			m.projectDirs[k] = v
@@ -458,12 +481,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.refreshViewportContent()
 		}
+		var cmds []tea.Cmd
 		if ev.Approval != nil {
 			m.pendingApproval = ev.Approval
+			if rc := m.startApprovalRiskCheck(ev.Approval); rc != nil {
+				cmds = append(cmds, rc)
+			}
 			m.resizeLayout()
 		}
 		if m.bridge != nil {
-			return m, waitBridgeEvent(m.bridge.Events)
+			cmds = append(cmds, waitBridgeEvent(m.bridge.Events))
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
 		}
 		return m, nil
 
@@ -494,16 +524,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.lastLocalCmdSummary = fmt.Sprintf("%s (exit %d)", strings.TrimSpace(msg.res.Command), msg.res.ExitCode)
 			}
 		}
+		var cmds []tea.Cmd
 		if m.client != nil && strings.TrimSpace(msg.res.Command) != "" {
 			client := m.client
 			proj := m.project
 			res := msg.res
-			return m, func() tea.Msg {
+			cmds = append(cmds, func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				_ = client.RecordLocalCommand(ctx, proj, res.Command, res.Cwd, res.ExitCode, res.DurationMs, res.Combined, res.Truncated)
 				return nil
+			})
+		}
+		if msg.res.ExitCode != 0 {
+			if tc := m.cmdTriageFailedLocalCmd(msg.itemIdx, msg.res); tc != nil {
+				cmds = append(cmds, tc)
 			}
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
 		}
 		return m, nil
 
@@ -515,7 +554,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ghostDebounceMsg:
-		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming || m.client == nil {
+		prov := m.effectiveLocalAI()
+		if !m.autocompleteEnabled || prov == nil || prov.Name() == "off" || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
+			return m, nil
+		}
+		if prov.Name() == "remote" && m.client == nil {
 			return m, nil
 		}
 		if msg.scope != m.project || msg.mode != m.composerMode {
@@ -527,7 +570,113 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancelGhostRequest()
 		ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
 		m.ghostCancel = cancel
-		return m, m.cmdFetchGhost(ctx, msg.seq, msg.scope, msg.mode, m.buildSuggestRequest(msg.prefix))
+		return m, m.cmdStreamGhostLocalAI(ctx, msg.seq, msg.scope, msg.mode, m.buildCompleteRequest(msg.prefix))
+
+	case ghostStreamDeltaMsg:
+		if msg.done {
+			if msg.full != "" {
+				m.ghostCache.Put(ghostCacheKey(msg.scope, msg.mode, msg.prefix), msg.full, time.Now())
+			}
+			if m.autocompleteEnabled && msg.seq == m.ghostSeq && m.activeTab == TabStream && !m.streaming &&
+				msg.scope == m.project && msg.mode == m.composerMode && m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
+				if msg.full != "" {
+					m.ghostSuffix = msg.full
+				}
+			}
+			return m, nil
+		}
+		if !m.autocompleteEnabled || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
+			return m, nil
+		}
+		if msg.scope == m.project && msg.mode == m.composerMode && m.composer.Value() == msg.prefix && composerCursorAtEnd(m.composer) {
+			if msg.delta != "" {
+				m.ghostSuffix += msg.delta
+			}
+			if msg.ch != nil {
+				return m, readNextGhostStreamDelta(msg.seq, msg.scope, msg.mode, msg.prefix, msg.ch)
+			}
+		}
+		return m, nil
+
+	case nextStepChipMsg:
+		if !m.autocompleteEnabled || !m.intelCfg.NextStepChipEnabled() || msg.seq != m.nextStepSeq {
+			return m, nil
+		}
+		if m.activeTab == TabStream && !m.streaming && m.composerMode == modeNormal && msg.scope == m.project && m.composer.Value() == "" && msg.chip != "" {
+			m.ghostSuffix = msg.chip
+		}
+		return m, nil
+
+	case cmdRiskDebounceMsg:
+		if msg.seq != m.cmdRiskSeq || m.composerMode != modeCommand || strings.TrimSpace(m.composer.Value()) != msg.cmd {
+			return m, nil
+		}
+		return m, m.cmdRefineCommandRisk(msg.seq, msg.cmd)
+
+	case cmdRiskResultMsg:
+		if msg.seq != m.cmdRiskSeq || m.composerMode != modeCommand || strings.TrimSpace(m.composer.Value()) != msg.cmd {
+			return m, nil
+		}
+		r := msg.risk
+		m.cmdRiskPreview = &r
+		return m, nil
+
+	case approvalRiskMsg:
+		if m.pendingApproval != nil && m.pendingApproval.Kind == "exec" && strings.TrimSpace(m.pendingApproval.Command) == msg.command {
+			r := msg.risk
+			m.approvalRisk = &r
+			m.resizeLayout()
+		}
+		return m, nil
+
+	case cmdTriageMsg:
+		if msg.itemIdx >= 0 && msg.itemIdx < len(m.items) && m.items[msg.itemIdx].Role == "local_cmd" && msg.summary != "" {
+			m.items[msg.itemIdx].TriageSummary = msg.summary
+			m.refreshViewportContent()
+		}
+		return m, nil
+
+	case semanticTitleMsg:
+		if m.intelCfg.SemanticTabTitleEnabled() && msg.scope == m.project && msg.title != "" {
+			m.semanticTitle = msg.title
+			m.syncProgramStatus()
+		}
+		return m, nil
+
+	case attachmentScanDoneMsg:
+		m.uploadingFiles = maxInt(0, m.uploadingFiles-msg.processed)
+		if msg.ocrText != "" {
+			m.appendOCRContext(msg.ocrText)
+		}
+		if len(msg.uploaded) > 0 {
+			m.pendingAttachments = append(m.pendingAttachments, msg.uploaded...)
+		}
+		if msg.flagged != nil {
+			m.uploadingFiles = 0
+			m.pendingSecret = msg.flagged
+			m.notice = fmt.Sprintf("possible secret in %s", msg.flagged.Filename)
+			m.resizeLayout()
+			m.syncProgramStatus()
+			return m, nil
+		}
+		if msg.err != nil {
+			m.uploadingFiles = 0
+			m.notice = "upload error: " + msg.err.Error()
+			m.lastOutcome = ProgramStateError
+			m.lastOutcomeMsg = FirstLine(msg.err.Error())
+			m.resizeLayout()
+			m.syncProgramStatus()
+			return m, nil
+		}
+		m.uploadingFiles = 0
+		m.resizeLayout()
+		if len(msg.uploaded) == 1 {
+			m.notice = fmt.Sprintf("attached %s (%s)", msg.uploaded[0].Filename, FormatBytes(msg.uploaded[0].SizeBytes))
+		} else if len(msg.uploaded) > 1 {
+			m.notice = fmt.Sprintf("attached %d files", len(msg.uploaded))
+		}
+		m.syncProgramStatus()
+		return m, nil
 
 	case ghostResultMsg:
 		if msg.suffix != "" {
@@ -998,6 +1147,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		}
 		m.syncProgramStatus()
 		m.refreshViewportContent()
+		if postCmd := m.cmdPostTurnIntelligence(m.lastUserPrompt(), cur.Text); postCmd != nil {
+			return m, tea.Batch(m.cmdFetchStatus(), postCmd)
+		}
 		return m, m.cmdFetchStatus()
 	case "error":
 		m.streaming = false
@@ -1080,6 +1232,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "y", "Y", "enter":
 			ap := m.pendingApproval
 			m.pendingApproval = nil
+			m.approvalRisk = nil
 			m.resizeLayout()
 			select {
 			case ap.Decision <- true:
@@ -1090,12 +1243,44 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "n", "N", "esc":
 			ap := m.pendingApproval
 			m.pendingApproval = nil
+			m.approvalRisk = nil
 			m.resizeLayout()
 			select {
 			case ap.Decision <- false:
 			default:
 			}
 			m.notice = "denied local action"
+			return m, nil
+		}
+	}
+
+	// Pending attachment secret-guard bar intercepts y (attach anyway) and n/Esc (drop) before upload.
+	if m.pendingSecret != nil {
+		switch key {
+		case "y", "Y":
+			p := m.pendingSecret
+			m.pendingSecret = nil
+			if p.OCRText != "" {
+				m.appendOCRContext(p.OCRText)
+			}
+			m.uploadingFiles += 1 + len(p.Remaining)
+			m.notice = "attaching " + p.Filename
+			m.resizeLayout()
+			var cmds []tea.Cmd
+			cmds = append(cmds, m.cmdUploadFiles([]string{p.Path}))
+			if len(p.Remaining) > 0 {
+				cmds = append(cmds, m.cmdScanAndUploadFiles(p.Remaining))
+			}
+			return m, tea.Batch(cmds...)
+		case "n", "N", "esc":
+			p := m.pendingSecret
+			m.pendingSecret = nil
+			m.notice = "dropped " + p.Filename
+			m.resizeLayout()
+			if len(p.Remaining) > 0 {
+				m.uploadingFiles += len(p.Remaining)
+				return m, m.cmdScanAndUploadFiles(p.Remaining)
+			}
 			return m, nil
 		}
 	}
@@ -1379,12 +1564,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Drag-and-drop / bracketed paste containing local file path(s): auto-upload immediately!
+	// Drag-and-drop / bracketed paste containing local file path(s): scan and auto-upload immediately!
 	if msg.Paste && len(msg.Runes) > 0 {
 		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
 			m.uploadingFiles += len(paths)
 			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
-			return m, m.cmdUploadFiles(paths)
+			return m, m.cmdScanAndUploadFiles(paths)
 		}
 	}
 
@@ -1443,6 +1628,14 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.clearGhost()
 			return m, nil
 		}
+		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
+			nextVal := m.ghostSuffix
+			m.composer.SetValue(nextVal)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+			m.clearGhost()
+			return m, nil
+		}
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
 			accepted, rest := nextWordFromSuffix(m.ghostSuffix)
 			if accepted != "" {
@@ -1468,6 +1661,14 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "shift+tab":
+		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
+			nextVal := m.ghostSuffix
+			m.composer.SetValue(nextVal)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+			m.clearGhost()
+			return m, nil
+		}
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
 			nextVal := m.composer.Value() + m.ghostSuffix
 			m.composer.SetValue(nextVal)
@@ -1477,6 +1678,14 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
 		}
 	case "right":
+		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
+			nextVal := m.ghostSuffix
+			m.composer.SetValue(nextVal)
+			m.composer.CursorEnd()
+			m.syncComposerHeight()
+			m.clearGhost()
+			return m, nil
+		}
 		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
 			nextVal := m.composer.Value() + m.ghostSuffix
 			m.composer.SetValue(nextVal)
@@ -1501,7 +1710,7 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearGhost()
 		m.composer.InsertString("\n")
 		m.syncComposerHeight()
-		return m, m.scheduleGhostDebounce(m.composer.Value(), ghostDebounceType)
+		return m, m.scheduleGhostDebounce(m.composer.Value(), m.ghostTypingDebounce())
 	case "up":
 		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
 			sel := clampSlashIdx(m.atIdx, len(matches))
@@ -1626,9 +1835,20 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.atDismissedToken = ""
 			}
 		}
-		ghostCmd := m.onComposerTextChanged(prevVal, newVal)
-		if ghostCmd != nil {
-			return m, tea.Batch(cmd, ghostCmd)
+		var followCmds []tea.Cmd
+		if cmd != nil {
+			followCmds = append(followCmds, cmd)
+		}
+		if ghostCmd := m.onComposerTextChanged(prevVal, newVal); ghostCmd != nil {
+			followCmds = append(followCmds, ghostCmd)
+		}
+		if m.composerMode == modeCommand {
+			if riskCmd := m.scheduleCommandRiskCheck(newVal); riskCmd != nil {
+				followCmds = append(followCmds, riskCmd)
+			}
+		}
+		if len(followCmds) > 0 {
+			return m, tea.Batch(followCmds...)
 		}
 	} else if !composerCursorAtEnd(m.composer) && m.ghostSuffix != "" {
 		m.clearGhost()
@@ -1746,6 +1966,11 @@ func (m Model) terminalTitleContext() string {
 	if inboxN > 0 {
 		base = fmt.Sprintf("Pantheon (%d)", inboxN)
 	}
+	if m.activeTab == TabStream {
+		if st := strings.TrimSpace(m.semanticTitle); st != "" {
+			return base + " / " + st
+		}
+	}
 	if proj := strings.TrimSpace(m.project); proj != "" {
 		return base + " / " + proj
 	}
@@ -1833,6 +2058,8 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				m.refreshViewportContent()
 			}
 			return m, nil
+		case "/intelligence":
+			return m.handleIntelligenceCommand(rest)
 		case "/copy":
 			return m.copyLatestReply()
 		case "/undo":
@@ -1847,6 +2074,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			return m, m.cmdFetchProjects()
 		case "/out":
 			m.project = ""
+			m.semanticTitle = ""
 			m.syncProgramStatus()
 			m.refreshPaletteItems()
 			m.items = append(m.items, ChatItem{Role: "system", Text: "Returned to global stream."})
@@ -1859,6 +2087,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.project = rest
+			m.semanticTitle = ""
 			m.adoptProjectDir(m.project)
 			m.syncProgramStatus()
 			m.refreshPaletteItems()
@@ -1922,7 +2151,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 			}
 			m.uploadingFiles += len(paths)
 			m.notice = fmt.Sprintf("uploading %d file(s)", len(paths))
-			return m, m.cmdUploadFiles(paths)
+			return m, m.cmdScanAndUploadFiles(paths)
 		case "/detach":
 			if len(m.pendingAttachments) == 0 {
 				m.notice = "no pending attachments"
@@ -2141,6 +2370,7 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.streaming = true
+	m.attachmentOCR = ""
 	m.lastOutcome = ""
 	m.lastOutcomeMsg = ""
 	m.streamCancel = cancel
@@ -2499,8 +2729,14 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 				m.theme.BadgeOK.Render("[Run (y)]"),
 				m.theme.BadgeErr.Render("[Deny (n)]"),
 			)
+			if badge := renderRiskBadge(m.theme, m.approvalRisk); badge != "" {
+				promptLine += "\n  " + badge
+			}
 		}
 		appendBlock(m.theme.RuleColored(maxInt(20, width-1), m.theme.Warning) + "\n" + promptLine)
+	}
+	if m.pendingSecret != nil {
+		appendBlock(renderSecretGuardBar(m.theme, m.pendingSecret, width))
 	}
 	if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
 		sel := clampSlashIdx(m.slashIdx, len(matches))
@@ -2578,6 +2814,11 @@ func (m Model) streamBottomDockLayout(width int) (string, int) {
 		}
 	}
 	appendBlock(renderComposerWithGhost(m.composer, m.theme, m.ghostSuffix, width, m.composerMode))
+	if m.composerMode == modeCommand && m.cmdRiskPreview != nil && strings.TrimSpace(m.composer.Value()) != "" {
+		if badge := renderRiskBadge(m.theme, m.cmdRiskPreview); badge != "" {
+			appendBlock("  " + badge)
+		}
+	}
 	return strings.Join(dock, "\n"), attachStartLine
 }
 
@@ -3602,6 +3843,10 @@ const defaultComposerPlaceholder = "Message Pantheon"
 func (m *Model) setComposerMode(mode ComposerMode) {
 	if m.composerMode != mode {
 		m.clearGhost()
+		if mode != modeCommand {
+			m.cmdRiskPreview = nil
+			m.cmdRiskCmd = ""
+		}
 	}
 	m.composerMode = mode
 	marker, col := composerModePromptAndColor(mode, m.theme)
@@ -3684,7 +3929,7 @@ func waitBridgeEvent(ch <-chan LocalBridgeEvent) tea.Cmd {
 
 func isZeroArgSlashCmd(cmd string) bool {
 	switch cmd {
-	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/revert", "/undo", "/retry", "/copy", "/suggest", "/policy", "/scoreboard", "/detach", "/quit":
+	case "/usage", "/keys", "/inbox", "/projects", "/out", "/unpin", "/revert", "/undo", "/retry", "/copy", "/suggest", "/intelligence", "/policy", "/scoreboard", "/detach", "/quit":
 		return true
 	}
 	return false
@@ -3905,6 +4150,8 @@ const (
 
 func (m *Model) setAutocomplete(enabled bool) {
 	m.autocompleteEnabled = enabled
+	b := enabled
+	m.intelCfg.Autocomplete = &b
 	if !enabled {
 		m.clearGhost()
 		m.notice = "Autocomplete off"
@@ -3916,8 +4163,8 @@ func (m *Model) setAutocomplete(enabled bool) {
 		path = config.DefaultTOMLPath()
 	}
 	cfg := config.LoadFromDir(filepath.Dir(path))
-	b := enabled
 	cfg.Autocomplete = &b
+	cfg.Intelligence.Autocomplete = &b
 	_ = config.SaveTOML(path, cfg)
 	m.refreshPaletteItems()
 }
@@ -3928,11 +4175,15 @@ func (m *Model) refreshPaletteItems() {
 
 func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {
 	trimmed := strings.TrimSpace(prefix)
-	if !m.autocompleteEnabled || m.client == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") || m.hasActiveAtPicker() {
+	prov := m.effectiveLocalAI()
+	if !m.autocompleteEnabled || prov == nil || prov.Name() == "off" || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") || m.hasActiveAtPicker() {
+		return nil
+	}
+	if prov.Name() == "remote" && m.client == nil {
 		return nil
 	}
 	if delay <= 0 {
-		delay = ghostDebounceType
+		delay = m.ghostTypingDebounce()
 	}
 	m.ghostSeq++
 	seq := m.ghostSeq
@@ -4013,7 +4264,7 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 
 	// Non-matching character dismisses silently in 0ms.
 	m.ghostSuffix = ""
-	return m.scheduleGhostDebounce(newVal, ghostDebounceType)
+	return m.scheduleGhostDebounce(newVal, m.ghostTypingDebounce())
 }
 
 func (m Model) cmdFetchGhost(ctx context.Context, seq int, scope string, mode ComposerMode, req SuggestRequest) tea.Cmd {

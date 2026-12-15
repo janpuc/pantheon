@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/localai"
 	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -140,6 +141,15 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	}
 	check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
 
+	intelSt := localai.InspectStatus(cfg.Intelligence.EffectiveProvider())
+	intelDetail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
+	if intelSt.FallbackReason != "" {
+		intelDetail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)
+	} else if !intelSt.AppleAvailable && intelSt.AppleReason != "" {
+		intelDetail += fmt.Sprintf(" ane_note=(%s)", intelSt.AppleReason)
+	}
+	check("intelligence", true, intelDetail)
+
 	_ = tui.DefaultTheme()
 	if !okAll {
 		os.Exit(1)
@@ -262,6 +272,18 @@ func runConfig(cur config.Config, args []string) {
 		fmt.Printf("token        = %v\n", cur.Token != "")
 		fmt.Printf("theme        = %s\n", cur.Theme)
 		fmt.Printf("autocomplete = %v\n\n", cur.AutocompleteEnabled())
+		intelSt := localai.InspectStatus(cur.Intelligence.EffectiveProvider())
+		fmt.Println("[intelligence]")
+		fmt.Printf("  provider           = %s (active=%s, apple_ane=%v, vision=%v)\n", cur.Intelligence.EffectiveProvider(), intelSt.Active, intelSt.AppleAvailable, intelSt.VisionAvailable)
+		if intelSt.AppleReason != "" && !intelSt.AppleAvailable {
+			fmt.Printf("  apple_ane_status   = %s\n", intelSt.AppleReason)
+		}
+		fmt.Printf("  autocomplete       = %v\n", cur.AutocompleteEnabled())
+		fmt.Printf("  next_step_chip     = %v\n", cur.Intelligence.NextStepChipEnabled())
+		fmt.Printf("  command_risk       = %v\n", cur.Intelligence.CommandRiskEnabled())
+		fmt.Printf("  command_triage     = %v\n", cur.Intelligence.CommandTriageEnabled())
+		fmt.Printf("  semantic_tab_title = %v\n", cur.Intelligence.SemanticTabTitleEnabled())
+		fmt.Printf("  screenshot_ocr     = %v\n\n", cur.Intelligence.ScreenshotOCREnabled())
 		fmt.Println("[keybindings]")
 		for _, spec := range cur.KeyBindings.AllActions() {
 			mark := ""

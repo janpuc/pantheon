@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/localai"
 )
 
 const (
@@ -102,6 +103,8 @@ func normalizeSuggestMode(mode string) string {
 		return "question"
 	case "command", "!":
 		return "command"
+	case "next_step", "next-step", "nextstep":
+		return "next_step"
 	default:
 		return "normal"
 	}
@@ -111,6 +114,12 @@ func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
 	var req suggestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	mode := normalizeSuggestMode(req.Mode)
+	if mode == "next_step" {
+		s.handleSuggestNextStep(w, r, req)
 		return
 	}
 
@@ -182,6 +191,39 @@ func (s *Server) handleSuggestStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
+}
+
+func (s *Server) handleSuggestNextStep(w http.ResponseWriter, r *http.Request, req suggestRequest) {
+	hotCtx, hotCancel := context.WithTimeout(r.Context(), suggestTimeout)
+	hot := s.collectSuggestContext(hotCtx, req)
+	hotCancel()
+
+	var ctxParts []string
+	if hot.projectID != "" {
+		ctxParts = append(ctxParts, "Project: "+hot.projectID)
+	}
+	if hot.localDir != "" {
+		ctxParts = append(ctxParts, "Workspace: "+hot.localDir)
+	}
+	if hot.lastLocalCmd != "" {
+		ctxParts = append(ctxParts, "Last command: "+hot.lastLocalCmd)
+	}
+	if len(hot.turns) > 0 {
+		last := hot.turns[len(hot.turns)-1]
+		ctxParts = append(ctxParts, "Latest "+last.role+": "+last.text)
+	}
+	if p := strings.TrimSpace(req.Prefix); p != "" {
+		ctxParts = append(ctxParts, "Context: "+truncateRunes(collapseSingleLine(p), 300))
+	}
+	if len(ctxParts) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"suffix": ""})
+		return
+	}
+
+	sys := `/no_think Suggest ONE concise 2 to 5 word follow-up action the developer will likely type next (such as "run go test", "commit and push", or "check pod logs"). Output ONLY the short lowercase action with no quotes, punctuation, or explanation.`
+	raw, model := s.runMicroCompletion(r.Context(), sys, strings.Join(ctxParts, "\n"), 16, 0.1, suggestTimeout)
+	chip := localai.SanitizeNextStep(raw)
+	writeJSON(w, http.StatusOK, map[string]any{"suffix": chip, "model": model})
 }
 
 func isLocalSuggestModel(model string) bool {

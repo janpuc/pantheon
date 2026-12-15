@@ -391,8 +391,22 @@ func (s *Server) Handler() http.Handler {
 		{Name: "git_branch", Type: "string", Description: "Optional active git branch in the pinned local workspace"},
 		{Name: "recent_files", Type: "array", Description: "Optional list of up to 6 recently referenced or edited filenames"},
 		{Name: "last_local_cmd", Type: "string", Description: "Optional summary of the most recent local command, exit code, and output snippet"},
-		{Name: "mode", Type: "string", Description: "Optional composer mode: normal, question, or command"},
+		{Name: "mode", Type: "string", Description: "Optional composer mode: normal, question, command, or next_step"},
 	}}, s.handleSuggestStream)
+	reg(api, apiRouteSpec{OperationID: "micro.classify_cmd", Tag: "micro", Method: http.MethodPost, Path: "/api/v1/micro/classify-cmd", Summary: "Classify shell command risk level and produce a concise human gloss", Body: []apiParamSpec{
+		{Name: "command", Type: "string", Description: "Shell command to classify", Required: true},
+		{Name: "cwd", Type: "string", Description: "Optional working directory"},
+	}}, s.handleMicroClassifyCmd)
+	reg(api, apiRouteSpec{OperationID: "micro.triage_output", Tag: "micro", Method: http.MethodPost, Path: "/api/v1/micro/triage-output", Summary: "Summarize the root cause of a failed local command in 12 words or fewer", Body: []apiParamSpec{
+		{Name: "command", Type: "string", Description: "Shell command that failed", Required: true},
+		{Name: "exit_code", Type: "integer", Description: "Non-zero exit code"},
+		{Name: "output", Type: "string", Description: "Combined command output", Required: true},
+	}}, s.handleMicroTriageOutput)
+	reg(api, apiRouteSpec{OperationID: "micro.tab_title", Tag: "micro", Method: http.MethodPost, Path: "/api/v1/micro/tab-title", Summary: "Generate a concise 2 to 4 word semantic terminal tab title", Body: []apiParamSpec{
+		{Name: "prompt", Type: "string", Description: "User prompt"},
+		{Name: "reply_snippet", Type: "string", Description: "Assistant reply snippet"},
+		{Name: "project", Type: "string", Description: "Optional mounted project ID"},
+	}}, s.handleMicroTabTitle)
 	reg(api, apiRouteSpec{OperationID: "stream.promote", Tag: "stream", Method: http.MethodPost, Path: "/api/v1/stream/promote", Summary: "Promote an ephemeral Side-Peek exchange into the main Stream", Body: []apiParamSpec{
 		{Name: "session_id", Type: "string", Description: "Session ID (default 'default')"},
 		{Name: "project_id", Type: "string", Description: "Optional mounted project ID"},

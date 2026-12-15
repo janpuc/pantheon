@@ -186,7 +186,16 @@ token = "dev-local-token"
 
 [ui]
 theme = "dark"            # dark | light
-autocomplete = true       # Enable inline ghost-text suggestions
+autocomplete = true       # Legacy alias synced with [intelligence].autocomplete
+
+[intelligence]
+provider = "auto"         # auto | apple | remote | off
+autocomplete = true       # Streaming ghost-text inline suggestions
+next_step_chip = true     # Empty-composer 2-5 word follow-up chip
+command_risk = true       # Risk badge and gloss for ! commands and local.exec approvals
+command_triage = true     # 1-line root cause on failed ! command headers
+semantic_tab_title = true # Live 2-5 word OSC 0 terminal tab titles
+screenshot_ocr = true     # Pre-upload Vision/tesseract OCR and secret guard
 
 [keybindings]
 palette = "ctrl+k"
@@ -223,7 +232,22 @@ pantheon --profile prod doctor
 
 # Remap a shortcut (updates config.toml and live UI hints immediately)
 pantheon config set keybindings.help "ctrl+h"
+
+# Override local intelligence provider or individual features
+pantheon config set intelligence.provider apple
+pantheon config set intelligence.command_risk true
 ```
+
+### Local Intelligence Provider Selection (`[intelligence]`)
+
+Pantheon runs client-side micro-tasks (ghost autocomplete, next-step chips, shell risk glosses, failed command triage, semantic tab titles, and pre-upload screenshot OCR with secret guard) through one configurable provider:
+
+- `auto` (default): uses Apple Neural Engine (`FoundationModels.framework`) and `Vision.framework` in-process on Apple Silicon macOS 26+ when Apple Intelligence is enabled, and falls back transparently to your server `roles.microTask` model on Linux, Intel Macs, or macOS without Apple Intelligence.
+- `apple`: prefers Apple Neural Engine in-process, falling back to `remote` with a clear status note in `pantheon doctor` if unavailable.
+- `remote`: routes all micro-tasks strictly to your server `roles.microTask` model over `/api/v1/stream/suggest` and `/api/v1/micro/*`.
+- `off`: disables model-backed micro-tasks while retaining 0ms deterministic risk classification and secret scanning.
+
+Set `PANTHEON_INTELLIGENCE_PROVIDER=auto|apple|remote|off` to override `config.toml` per shell session, or inspect and toggle live inside the TUI with `/intelligence`.
 
 ---
 

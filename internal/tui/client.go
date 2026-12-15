@@ -17,6 +17,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/localai"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -283,6 +284,63 @@ func (c *Client) SuggestStreamWithContext(ctx context.Context, req SuggestReques
 		return "", err
 	}
 	return out.Suffix, nil
+}
+
+// SuggestText implements localai.RemoteClient for inline ghost-text completion via roles.microTask.
+func (c *Client) SuggestText(ctx context.Context, req localai.CompleteRequest) (string, error) {
+	return c.SuggestStreamWithContext(ctx, SuggestRequest{
+		ProjectID:    req.ProjectID,
+		Prefix:       req.Prefix,
+		LocalDir:     req.LocalDir,
+		GitBranch:    req.GitBranch,
+		RecentFiles:  req.RecentFiles,
+		LastLocalCmd: req.LastLocalCmd,
+		Mode:         req.Mode,
+	})
+}
+
+// SuggestNextStep implements localai.RemoteClient for empty-composer follow-up chips via POST /api/v1/stream/suggest.
+func (c *Client) SuggestNextStep(ctx context.Context, req localai.NextStepRequest) (string, error) {
+	return c.SuggestStreamWithContext(ctx, SuggestRequest{
+		ProjectID:    req.ProjectID,
+		Prefix:       "",
+		LocalDir:     req.LocalDir,
+		GitBranch:    req.GitBranch,
+		RecentFiles:  req.RecentFiles,
+		LastLocalCmd: req.LastLocalCmd,
+		Mode:         "next_step",
+	})
+}
+
+// ClassifyCommandRemote implements localai.RemoteClient via POST /api/v1/micro/classify-cmd.
+func (c *Client) ClassifyCommandRemote(ctx context.Context, req localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
+	var out localai.CommandRisk
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/micro/classify-cmd", req, &out); err != nil {
+		return localai.CommandRisk{}, err
+	}
+	return out, nil
+}
+
+// TriageOutputRemote implements localai.RemoteClient via POST /api/v1/micro/triage-output.
+func (c *Client) TriageOutputRemote(ctx context.Context, req localai.TriageOutputRequest) (string, error) {
+	var out struct {
+		Summary string `json:"summary"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/micro/triage-output", req, &out); err != nil {
+		return "", err
+	}
+	return out.Summary, nil
+}
+
+// SummarizeTitleRemote implements localai.RemoteClient via POST /api/v1/micro/tab-title.
+func (c *Client) SummarizeTitleRemote(ctx context.Context, req localai.TabTitleRequest) (string, error) {
+	var out struct {
+		Title string `json:"title"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/micro/tab-title", req, &out); err != nil {
+		return "", err
+	}
+	return out.Title, nil
 }
 
 // UndoLastTurn calls POST /api/v1/stream/undo for the active Stream scope.

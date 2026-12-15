@@ -50,6 +50,51 @@ func (l LocalConfig) EffectiveAutoAllow() []string {
 	return DefaultLocalAutoAllowCommands()
 }
 
+// IntelligenceConfig controls client-side local intelligence (Apple Neural Engine or remote microTask)
+// in ~/.config/pantheon/config.toml under [intelligence].
+type IntelligenceConfig struct {
+	Provider         string `json:"provider,omitempty"` // auto | apple | remote | off
+	Autocomplete     *bool  `json:"autocomplete,omitempty"`
+	NextStepChip     *bool  `json:"next_step_chip,omitempty"`
+	CommandRisk      *bool  `json:"command_risk,omitempty"`
+	CommandTriage    *bool  `json:"command_triage,omitempty"`
+	SemanticTabTitle *bool  `json:"semantic_tab_title,omitempty"`
+	ScreenshotOCR    *bool  `json:"screenshot_ocr,omitempty"`
+}
+
+// EffectiveProvider returns normalized provider mode (auto, apple, remote, or off).
+func (ic IntelligenceConfig) EffectiveProvider() string {
+	switch strings.ToLower(strings.TrimSpace(ic.Provider)) {
+	case "apple", "ane", "native":
+		return "apple"
+	case "remote", "server":
+		return "remote"
+	case "off", "none", "disabled":
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
+func boolOrDefault(b *bool, fallback bool) bool {
+	if b == nil {
+		return fallback
+	}
+	return *b
+}
+
+// DefaultIntelligenceConfig returns the default [intelligence] configuration.
+func DefaultIntelligenceConfig() IntelligenceConfig {
+	return IntelligenceConfig{Provider: "auto"}
+}
+
+func (ic IntelligenceConfig) AutocompleteEnabled() bool     { return boolOrDefault(ic.Autocomplete, true) }
+func (ic IntelligenceConfig) NextStepChipEnabled() bool     { return boolOrDefault(ic.NextStepChip, true) }
+func (ic IntelligenceConfig) CommandRiskEnabled() bool      { return boolOrDefault(ic.CommandRisk, true) }
+func (ic IntelligenceConfig) CommandTriageEnabled() bool    { return boolOrDefault(ic.CommandTriage, true) }
+func (ic IntelligenceConfig) SemanticTabTitleEnabled() bool { return boolOrDefault(ic.SemanticTabTitle, true) }
+func (ic IntelligenceConfig) ScreenshotOCREnabled() bool    { return boolOrDefault(ic.ScreenshotOCR, true) }
+
 // Config stores Pantheon CLI and TUI user configuration loaded from XDG config.toml / config.json + env.
 type Config struct {
 	ServerURL      string             `json:"server_url"`
@@ -61,12 +106,17 @@ type Config struct {
 	Profiles       map[string]Profile `json:"profiles,omitempty"`
 	ProjectDirs    map[string]string  `json:"project_dirs,omitempty"`
 	Local          LocalConfig        `json:"local,omitempty"`
+	Intelligence   IntelligenceConfig `json:"intelligence,omitempty"`
 	KeyBindings    KeyMap             `json:"keybindings"`
 	ConfigExists   bool               `json:"-"`
 }
 
 // AutocompleteEnabled reports whether inline ghost-text autocomplete is enabled (defaults to true).
+// Preserves backward compatibility with legacy top-level autocomplete = true|false.
 func (c Config) AutocompleteEnabled() bool {
+	if c.Intelligence.Autocomplete != nil {
+		return *c.Intelligence.Autocomplete
+	}
 	return c.Autocomplete == nil || *c.Autocomplete
 }
 
@@ -168,6 +218,9 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	if v := strings.TrimSpace(os.Getenv("PANTHEON_THEME")); v != "" {
 		cfg.Theme = strings.ToLower(v)
 	}
+	if v := strings.TrimSpace(os.Getenv("PANTHEON_INTELLIGENCE_PROVIDER")); v != "" {
+		cfg.Intelligence.Provider = strings.ToLower(v)
+	}
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = "http://127.0.0.1:8080"
 	}
@@ -244,6 +297,26 @@ func SaveTOML(path string, cfg Config) error {
 	fmt.Fprintf(&b, "\n[local]\nauto_allow_commands = [%s]\n", strings.Join(quotedCmds, ", "))
 
 	fmt.Fprintf(&b, `
+[intelligence]
+# auto | apple | remote | off
+provider = %q
+autocomplete = %t
+next_step_chip = %t
+command_risk = %t
+command_triage = %t
+semantic_tab_title = %t
+screenshot_ocr = %t
+`,
+		cfg.Intelligence.EffectiveProvider(),
+		cfg.AutocompleteEnabled(),
+		cfg.Intelligence.NextStepChipEnabled(),
+		cfg.Intelligence.CommandRiskEnabled(),
+		cfg.Intelligence.CommandTriageEnabled(),
+		cfg.Intelligence.SemanticTabTitleEnabled(),
+		cfg.Intelligence.ScreenshotOCREnabled(),
+	)
+
+	fmt.Fprintf(&b, `
 [keybindings]
 palette = %q
 help = %q
@@ -297,6 +370,39 @@ func (c *Config) SetField(key, value string) error {
 		}
 		return nil
 	}
+	if strings.HasPrefix(k, "intelligence.") {
+		sub := strings.TrimPrefix(k, "intelligence.")
+		if sub == "provider" {
+			lv := strings.ToLower(v)
+			if lv != "auto" && lv != "apple" && lv != "remote" && lv != "off" {
+				return fmt.Errorf("intelligence.provider must be auto, apple, remote, or off")
+			}
+			c.Intelligence.Provider = lv
+			return nil
+		}
+		bv, ok := parseConfigBool(v)
+		if !ok {
+			return fmt.Errorf("intelligence.%s must be true or false", sub)
+		}
+		switch sub {
+		case "autocomplete":
+			c.Intelligence.Autocomplete = &bv
+			c.Autocomplete = &bv
+		case "next_step_chip":
+			c.Intelligence.NextStepChip = &bv
+		case "command_risk":
+			c.Intelligence.CommandRisk = &bv
+		case "command_triage":
+			c.Intelligence.CommandTriage = &bv
+		case "semantic_tab_title":
+			c.Intelligence.SemanticTabTitle = &bv
+		case "screenshot_ocr":
+			c.Intelligence.ScreenshotOCR = &bv
+		default:
+			return fmt.Errorf("unknown intelligence setting %q", sub)
+		}
+		return nil
+	}
 	switch k {
 	case "server_url", "url":
 		if v == "" {
@@ -312,22 +418,29 @@ func (c *Config) SetField(key, value string) error {
 		}
 		c.Theme = t
 	case "autocomplete":
-		switch strings.ToLower(v) {
-		case "true", "on", "1", "yes":
-			b := true
-			c.Autocomplete = &b
-		case "false", "off", "0", "no":
-			b := false
-			c.Autocomplete = &b
-		default:
+		bv, ok := parseConfigBool(v)
+		if !ok {
 			return fmt.Errorf("autocomplete must be true or false")
 		}
+		c.Autocomplete = &bv
+		c.Intelligence.Autocomplete = &bv
 	case "default_profile":
 		c.DefaultProfile = v
 	default:
-		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, or keybindings.<action>)", key)
+		return fmt.Errorf("unknown config key %q (use server_url, token, theme, autocomplete, default_profile, intelligence.<key>, or keybindings.<action>)", key)
 	}
 	return nil
+}
+
+func parseConfigBool(v string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "on", "1", "yes":
+		return true, true
+	case "false", "off", "0", "no":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func parseTOML(raw string, cfg *Config) {
@@ -412,6 +525,37 @@ func parseTOML(raw string, cfg *Config) {
 						}
 					}
 					cfg.Local.AutoAllowCommands = parsed
+				}
+			}
+		case secLower == "intelligence":
+			switch key {
+			case "provider":
+				if val != "" {
+					cfg.Intelligence.Provider = strings.ToLower(val)
+				}
+			case "autocomplete":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.Autocomplete = &bv
+				}
+			case "next_step_chip":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.NextStepChip = &bv
+				}
+			case "command_risk":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.CommandRisk = &bv
+				}
+			case "command_triage":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.CommandTriage = &bv
+				}
+			case "semantic_tab_title":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.SemanticTabTitle = &bv
+				}
+			case "screenshot_ocr":
+				if bv, ok := parseConfigBool(val); ok {
+					cfg.Intelligence.ScreenshotOCR = &bv
 				}
 			}
 		case strings.HasPrefix(secLower, "profiles."):

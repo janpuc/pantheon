@@ -60,7 +60,7 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | `pantheon api <resource> <action> [args] [--flags]` | Call any server operation discovered live from OpenAPI 3.1 |
 | `pantheon init` | Run the interactive first-run setup wizard (`~/.config/pantheon/config.toml`) |
 | `pantheon config [show\|set\|use\|path]` | View masked config, update settings or keybindings, or switch profiles |
-| `pantheon doctor` | Run six end-to-end diagnostics against config, server, Restate, quotas, push, and terminal |
+| `pantheon doctor` | Run end-to-end diagnostics against config, server, Restate, quotas, push, intelligence, and terminal |
 
 ### Shell Completions
 
@@ -153,15 +153,22 @@ Running `pantheon` automatically pins your current working directory (override w
 - **Safe local writes and `/revert`**: `local.writeFile` writes atomically inside the pinned workspace after verifying SHA-256 conflict safety and snapshots previous bytes into a local undo ring. Run `/revert [path]` to restore the exact prior file anytime. Writes outside the pinned workspace always pause for inline `[Apply (y) / Skip (n)]` confirmation.
 - **Read-only `local.exec` allowlist**: configure `[local] auto_allow_commands` in `~/.config/pantheon/config.toml` (defaults to `git status`, `git diff`, `git log`, `ls`, `rg`, `find`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`). Any command containing shell metacharacters, pipes, redirection, chaining, or non-allowlisted prefixes always pauses on an inline `[Run (y) / Deny (n)]` bar above the composer.
 
-### Inline Ghost-Text Autocomplete
+### Local Intelligence Layer (Apple Neural Engine and Remote Micro-Task Parity)
 
-When `roles.microTask` is configured on the server, pausing briefly while typing in Stream displays muted ghost-text continuations right at the cursor (Fish-shell style):
+Pantheon includes a unified client-side Local Intelligence Layer designed purely for terminal UX speed, safety, and polish (never replacing frontier models for coding, Spark spikes, Brain distillation, or RLM `llm.map`):
 
-- `Tab`: accept the next word.
-- `Right Arrow` or `Shift+Tab`: accept the full suggestion.
-- `Esc`: dismiss the suggestion.
+- **macOS Apple Silicon (`darwin/arm64`)**: compiles a small in-process Swift static library directly into the `pantheon` CLI binary with weak-linked `FoundationModels.framework` (Apple Neural Engine on macOS 26+) and `Vision.framework` (macOS 15+ OCR). Zero extra daemons, zero local ports, and safe launch on older macOS versions.
+- **Linux, Intel macOS, and Remote Parity**: routes the exact same capabilities transparently to your server `roles.microTask` model via `POST /api/v1/stream/suggest` (`mode: "next_step"`), `POST /api/v1/micro/classify-cmd`, `POST /api/v1/micro/triage-output`, and `POST /api/v1/micro/tab-title`, with optional local `tesseract` OCR on Linux.
 
-Toggle autocomplete anytime in `config.toml` (`autocomplete = true | false`) or with `/autocomplete`.
+Five micro-features work automatically in Stream:
+
+1. **Streaming ghost autocomplete and empty-composer next-step chips**: streams inline completions at the cursor (`60ms` debounce on Apple Neural Engine, `300ms` on remote, instant cancel on next keystroke), warms local KV cache right after each reply, and offers a 2-5 word follow-up chip on an empty composer. Press `Tab` for the next word (or full chip when empty), `Right Arrow` or `Shift+Tab` for the full suggestion, and `Esc` to dismiss.
+2. **Command safety risk badges (`read-only`, `mutating`, `destructive`)**: instant 0ms deterministic classification with concise glosses on both `[Run (y) / Deny (n)]` `local.exec` approval bars and a quiet line directly under `!` Command Mode, refined asynchronously for complex pipelines.
+3. **Failed `!` command 1-line triage**: non-zero `!` commands surface a concise root-cause hint directly on the collapsed command header alongside `exit N`.
+4. **Live semantic terminal tab titles**: updates OSC 0 terminal tab titles cleanly (`Pantheon / Fix SQLite Lock` or `Pantheon (2) / Fix SQLite Lock`) without middle dots, dashes, or quotes.
+5. **Pre-upload screenshot OCR and secret guard**: runs local OCR on pasted or attached screenshots (`Vision.framework` on macOS, optional `tesseract` on Linux) and scans both OCR text and text/config/code files for tokens or private keys before uploading. Any match pauses with an amber `[Attach anyway (y) / Drop (n)]` bar. Clean screenshot text feeds bounded context into autocomplete.
+
+Configure `[intelligence]` in `~/.config/pantheon/config.toml`, override with `PANTHEON_INTELLIGENCE_PROVIDER`, inspect status in `pantheon doctor`, or toggle live inside the TUI with `/intelligence` and `/suggest`.
 
 ### Clipboard, Links, File Drop, and Terminal Status Protocols
 
