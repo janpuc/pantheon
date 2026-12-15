@@ -278,7 +278,18 @@ jobs:
               -t "ghcr.io/${OWNER}/${img}:latest" \
               "ghcr.io/${OWNER}/${img}@${D_AMD64}" \
               "ghcr.io/${OWNER}/${img}@${D_ARM64}"
-            FINAL_DIGEST=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/${img}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            FINAL_DIGEST=""
+            for attempt in 1 2 3 4 5; do
+              FINAL_DIGEST=$(docker buildx imagetools inspect "ghcr.io/${OWNER}/${img}:${TAG}" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"' || true)
+              if [[ "$FINAL_DIGEST" == sha256:* ]]; then
+                break
+              fi
+              sleep 2
+            done
+            if [[ "$FINAL_DIGEST" != sha256:* ]]; then
+              echo "ERROR: failed to resolve manifest digest for ghcr.io/${OWNER}/${img}:${TAG}" >&2
+              exit 1
+            fi
             KEY=$(echo "$img" | tr '-' '_')
             echo "${KEY}=${FINAL_DIGEST}" >> "$GITHUB_OUTPUT"
           done
