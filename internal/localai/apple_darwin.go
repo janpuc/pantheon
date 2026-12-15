@@ -4,7 +4,7 @@ package localai
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/apple
-#cgo LDFLAGS: -L${SRCDIR}/apple -lpantheon_apple_ai -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -Wl,-weak_framework,FoundationModels -framework Vision -framework ImageIO -framework Foundation -framework CoreGraphics -lobjc
+#cgo LDFLAGS: -L${SRCDIR}/apple -lpantheon_apple_ai -L/usr/lib/swift -Wl,-rpath,/usr/lib/swift -framework Vision -framework ImageIO -framework Foundation -framework CoreGraphics -lobjc
 #include <stdlib.h>
 #include "apple_bridge.h"
 
