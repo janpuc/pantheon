@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
@@ -108,6 +110,15 @@ type tickMsg time.Time
 
 type ctrlCResetMsg struct {
 	seq int
+}
+
+type sgrFlushMsg struct {
+	seq int
+}
+
+type linkOpenedMsg struct {
+	label string
+	err   error
 }
 
 type ghostDebounceMsg struct {
@@ -262,19 +273,29 @@ type Model struct {
 	configPath         string
 	streamToolLines    []LineRange
 	streamTurnLines    []int
+	streamDocLines     []string
+	streamLinks        []LinkHit
 	hoveredTarget      string
+	selection          TextSelection
+	noticeSeq          int
 	usageOpen          bool
+	usageScroll        int
 	shortcutsOpen      bool
+	shortcutsScroll    int
 	refreshingQ         bool
 	bgFetching          int
 	uploadingFiles      int
 	uploadingNames      []string
 	uploadStart         time.Time
 	uploadCancel        context.CancelFunc
+	pendingSubmit       bool
 	pendingAttachments  []brain.Artifact
 	composerAttachments []ComposerAttachment
 	nextAttachID        int
 	armedDeleteAttID    int
+	sgrState            int // 0=idle, 1=buffered '[', 2=inside leaked SGR mouse sequence
+	sgrStartedAt        time.Time
+	sgrSeq              int
 	exitArmed          bool
 	exitSeq            int
 	exitHint           string
@@ -610,6 +631,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case sgrFlushMsg:
+		if m.sgrState == 1 && msg.seq == m.sgrSeq {
+			m.sgrState = 0
+			return m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+		}
+		return m, nil
+
+	case selectionFlashClearMsg:
+		if msg.seq == m.selection.FlashSeq && !m.selection.Dragging {
+			m.selection = TextSelection{}
+		}
+		return m, nil
+
+	case noticeClearMsg:
+		if msg.seq == m.noticeSeq {
+			m.notice = ""
+		}
+		return m, nil
+
+	case linkOpenedMsg:
+		m.noticeSeq++
+		if msg.err != nil {
+			m.notice = "open failed: " + FormatUserErrorSummary(msg.err)
+		} else {
+			m.notice = "Opened " + msg.label
+		}
+		return m, clearNoticeAfter(m.noticeSeq, 2500*time.Millisecond)
+
 	case ghostDebounceMsg:
 		prov := m.effectiveLocalAI()
 		if !m.autocompleteEnabled || prov == nil || prov.Name() == "off" || msg.seq != m.ghostSeq || m.activeTab != TabStream || m.streaming {
@@ -747,6 +796,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = fmt.Sprintf("attached %d files", len(msg.uploaded))
 		}
 		m.syncProgramStatus()
+		if m.uploadingFiles == 0 && m.pendingSubmit {
+			m.pendingSubmit = false
+			if text := strings.TrimSpace(m.composer.Value()); text != "" {
+				m.clearGhost()
+				m.slashIdx = 0
+				m.composer.Reset()
+				m.syncComposerHeight()
+				m.history = append(m.history, text)
+				m.historyIdx = -1
+				return m.submitComposerText(text)
+			}
+		}
 		return m, nil
 
 	case ghostResultMsg:
@@ -1014,6 +1075,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = fmt.Sprintf("attached %d files", len(msg.artifacts))
 		}
 		m.syncProgramStatus()
+		if m.uploadingFiles == 0 && m.pendingSubmit {
+			m.pendingSubmit = false
+			if text := strings.TrimSpace(m.composer.Value()); text != "" {
+				m.clearGhost()
+				m.slashIdx = 0
+				m.composer.Reset()
+				m.syncComposerHeight()
+				m.history = append(m.history, text)
+				m.historyIdx = -1
+				return m.submitComposerText(text)
+			}
+		}
 		return m, nil
 
 	case streamChunkMsg:
@@ -1297,6 +1370,71 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// 1. Multi-rune leaked SGR mouse bursts (e.g. "[<65;43;42M", "[<65;43;42M[<65;43;42M", "[<").
+	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
+		m.sgrState = 0
+		return m, nil
+	}
+
+	// 2. Stateful single-rune SGR mouse-leak filter: Bubble Tea can split leaked SGR sequences
+	//    into single-rune KeyRunes ('[', '<', '6', '4', ';', ..., 'M'/'m') when ESC drops under rapid trackpad inertia.
+	textInputActive := (m.activeTab == TabStream && !m.usageOpen && !m.shortcutsOpen) || m.palette.Open || m.peek.Open
+	if textInputActive && !msg.Paste {
+		if m.sgrState == 2 {
+			if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && time.Since(m.sgrStartedAt) < 120*time.Millisecond {
+				r := msg.Runes[0]
+				if (r >= '0' && r <= '9') || r == ';' {
+					return m, nil
+				}
+				if r == 'M' || r == 'm' {
+					m.sgrState = 0
+					return m, nil
+				}
+			}
+			m.sgrState = 0
+		}
+		if m.sgrState == 1 {
+			if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 && msg.Runes[0] == '<' && time.Since(m.sgrStartedAt) < 35*time.Millisecond {
+				// Confirmed split SGR mouse leak: discard buffered '[' and swallow until 'M'/'m'.
+				s := string(msg.Runes)
+				if strings.HasSuffix(s, "M") || strings.HasSuffix(s, "m") {
+					m.sgrState = 0
+				} else {
+					m.sgrState = 2
+				}
+				return m, nil
+			}
+			// Not a leaked SGR sequence: flush buffered '[' immediately before handling current key.
+			m.sgrState = 0
+			flushedModel, cmd1 := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'['}})
+			nextM, ok := flushedModel.(Model)
+			if !ok {
+				return flushedModel, cmd1
+			}
+			finalModel, cmd2 := nextM.handleKeyMsgCore(msg)
+			if cmd1 != nil && cmd2 != nil {
+				return finalModel, tea.Batch(cmd1, cmd2)
+			}
+			if cmd2 != nil {
+				return finalModel, cmd2
+			}
+			return finalModel, cmd1
+		}
+		if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == '[' {
+			m.sgrState = 1
+			m.sgrStartedAt = time.Now()
+			m.sgrSeq++
+			seq := m.sgrSeq
+			return m, tea.Tick(25*time.Millisecond, func(time.Time) tea.Msg {
+				return sgrFlushMsg{seq: seq}
+			})
+		}
+	}
+
+	return m.handleKeyMsgCore(msg)
+}
+
+func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
 		return m, nil
 	}
@@ -1482,16 +1620,58 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handlePaletteKey(msg)
 	}
 	if m.shortcutsOpen {
+		w, h := m.width, m.height
+		if w <= 0 {
+			w = 80
+		}
+		if h <= 0 {
+			h = 24
+		}
+		_, maxS := RenderShortcutsBox(m.theme, m.keys, m.configPath, w, h, m.shortcutsScroll)
 		switch key {
 		case "esc", "q":
 			m.shortcutsOpen = false
+		case "up", "k":
+			m.shortcutsScroll = maxInt(0, m.shortcutsScroll-1)
+		case "down", "j":
+			m.shortcutsScroll = minInt(maxS, m.shortcutsScroll+1)
+		case "pgup":
+			m.shortcutsScroll = maxInt(0, m.shortcutsScroll-6)
+		case "pgdown":
+			m.shortcutsScroll = minInt(maxS, m.shortcutsScroll+6)
 		}
 		return m, nil
 	}
 	if m.usageOpen {
+		w, h := m.width, m.height
+		if w <= 0 {
+			w = 80
+		}
+		if h <= 0 {
+			h = 24
+		}
+		var quotas []usage.PlanQuota
+		var ledger []TankUsageLedger
+		if m.status != nil {
+			quotas = m.status.Quotas
+			ledger = m.status.Usage
+		}
+		_, maxS := RenderUsageBox(m.theme, quotas, ledger, m.refreshingQ, w, h, m.usageScroll)
 		switch key {
 		case "esc", "q":
 			m.usageOpen = false
+			return m, nil
+		case "up", "k":
+			m.usageScroll = maxInt(0, m.usageScroll-1)
+			return m, nil
+		case "down", "j":
+			m.usageScroll = minInt(maxS, m.usageScroll+1)
+			return m, nil
+		case "pgup":
+			m.usageScroll = maxInt(0, m.usageScroll-6)
+			return m, nil
+		case "pgdown":
+			m.usageScroll = minInt(maxS, m.usageScroll+6)
 			return m, nil
 		case "r":
 			m.refreshingQ = true
@@ -1517,6 +1697,7 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.uploadCancel != nil {
 				m.uploadCancel()
 			}
+			m.pendingSubmit = false
 			m.removeUploadingInlineTokens("")
 			m.clearUploadState()
 			m.notice = "upload cancelled"
@@ -1717,9 +1898,15 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Drag-and-drop / bracketed paste containing local file path(s): scan and auto-upload immediately!
+	// For text pastes, normalize CRLF/CR to LF cleanly without triggering prefix modes on multi-line pastes.
 	if msg.Paste && len(msg.Runes) > 0 {
-		if paths := ExtractDroppedFilePaths(string(msg.Runes)); len(paths) > 0 {
+		rawPaste := string(msg.Runes)
+		if paths := ExtractDroppedFilePaths(rawPaste); len(paths) > 0 {
 			return m, m.startFileUpload(paths)
+		}
+		norm := strings.ReplaceAll(strings.ReplaceAll(rawPaste, "\r\n", "\n"), "\r", "\n")
+		if norm != rawPaste {
+			msg.Runes = []rune(norm)
 		}
 	}
 
@@ -1819,22 +2006,16 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-	case "shift+tab":
-		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
-			nextVal := m.ghostSuffix
-			m.composer.SetValue(nextVal)
-			m.composer.CursorEnd()
-			m.syncComposerHeight()
-			m.clearGhost()
-			return m, nil
-		}
-		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
-			nextVal := m.composer.Value() + m.ghostSuffix
-			m.composer.SetValue(nextVal)
-			m.composer.CursorEnd()
-			m.syncComposerHeight()
-			m.clearGhost()
-			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
+	case "left":
+		if len(m.composerAttachments) > 0 && !strings.Contains(m.composer.Value(), "\n") {
+			bounds := findInlineTokenRuneBounds(m.composer.Value(), m.composerAttachments)
+			cur := m.composer.LineInfo().CharOffset
+			for _, sp := range bounds {
+				if cur > sp[0] && cur <= sp[1] {
+					m.composer.SetCursor(sp[0])
+					return m, nil
+				}
+			}
 		}
 	case "right":
 		if m.composer.Value() == "" && m.ghostSuffix != "" && m.composerMode == modeNormal {
@@ -1852,6 +2033,16 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncComposerHeight()
 			m.clearGhost()
 			return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
+		}
+		if len(m.composerAttachments) > 0 && !strings.Contains(m.composer.Value(), "\n") {
+			bounds := findInlineTokenRuneBounds(m.composer.Value(), m.composerAttachments)
+			cur := m.composer.LineInfo().CharOffset
+			for _, sp := range bounds {
+				if cur >= sp[0] && cur < sp[1] {
+					m.composer.SetCursor(sp[1])
+					return m, nil
+				}
+			}
 		}
 	case "backspace":
 		if m.composer.Value() == "" && m.composerMode != modeNormal {
@@ -1987,6 +2178,12 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" || m.streaming {
 			return m, nil
 		}
+		// Smart submit while uploads are in flight: queue automatic submit once uploads complete.
+		if m.uploadingFiles > 0 {
+			m.pendingSubmit = true
+			m.notice = "sending once upload finishes"
+			return m, nil
+		}
 		// If typing a partial slash command with an active highlight, complete or execute it cleanly.
 		if matches := MatchingSlashCommands(rawVal); len(matches) > 0 && !strings.Contains(text, " ") {
 			sel := clampSlashIdx(m.slashIdx, len(matches))
@@ -2020,8 +2217,9 @@ func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.composer, cmd = m.composer.Update(msg)
 	m.syncComposerHeight()
 	newVal := m.composer.Value()
-	// Pasting "!cmd" into an empty normal composer automatically activates crimson ! Command Mode.
-	if m.composerMode == modeNormal && prevVal == "" && strings.HasPrefix(newVal, "!") && len(strings.TrimSpace(newVal[1:])) > 0 {
+	// Pasting single-line "!cmd" into an empty normal composer automatically activates crimson ! Command Mode.
+	// Multi-line pastes never accidentally trigger prefix modes.
+	if m.composerMode == modeNormal && prevVal == "" && !strings.Contains(newVal, "\n") && strings.HasPrefix(newVal, "!") && len(strings.TrimSpace(newVal[1:])) > 0 {
 		stripped := strings.TrimLeft(newVal[1:], " ")
 		m.setComposerMode(modeCommand)
 		m.composer.SetValue(stripped)
@@ -3338,7 +3536,9 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 		appendBlock(m.theme.OculusStatusRule(ruleW, m.animFrame, phase, elapsed, accent, true))
 	} else if m.uploadingFiles > 0 {
 		uploadPhase := fmt.Sprintf("Uploading %d files", m.uploadingFiles)
-		if len(m.uploadingNames) == 1 {
+		if m.pendingSubmit {
+			uploadPhase = "Sending once upload finishes"
+		} else if len(m.uploadingNames) == 1 {
 			uploadPhase = "Uploading " + m.uploadingNames[0]
 		} else if m.uploadingFiles == 1 && len(m.uploadingNames) > 0 {
 			uploadPhase = "Uploading " + m.uploadingNames[0]
@@ -3450,6 +3650,8 @@ func (m *Model) refreshViewportContent() {
 		doc := RenderEmptyCanvasEmblem(m.theme, docW, vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys)
 		m.streamToolLines = nil
 		m.streamTurnLines = nil
+		m.streamDocLines = strings.Split(doc, "\n")
+		m.streamLinks = nil
 		m.viewport.SetContent(doc)
 		m.viewport.GotoTop()
 		return
@@ -3463,12 +3665,205 @@ func (m *Model) refreshViewportContent() {
 		baseURL = m.client.BaseURL
 	}
 	spinGlyph := OculusArcSpinner(m.animFrame)
-	doc, toolZones, turnLines := RenderStreamDocumentWithHover(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.hoveredTarget, m.keys)
+	doc, toolZones, turnLines := RenderStreamDocumentWithLinks(m.theme, m.items, w, m.toolsExpanded, m.expandedTools, m.expandedThinking, m.expandedMemories, spinGlyph, liveStats, m.project, baseURL, m.pinnedDir, m.hoveredTarget, m.keys)
 	m.streamToolLines = toolZones
 	m.streamTurnLines = turnLines
+	m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
+	if strings.HasPrefix(m.hoveredTarget, "stream:link:") {
+		if idx, err := strconv.Atoi(strings.TrimPrefix(m.hoveredTarget, "stream:link:")); err == nil && idx >= 0 && idx < len(m.streamLinks) {
+			doc = highlightHoveredLinkLine(doc, m.streamLinks[idx], m.theme)
+		}
+	}
+	m.streamDocLines = strings.Split(doc, "\n")
 	m.viewport.SetContent(doc)
 	if m.autoScroll {
 		m.viewport.GotoBottom()
+	}
+}
+
+func highlightHoveredLinkLine(doc string, lh LinkHit, theme Theme) string {
+	lines := strings.Split(doc, "\n")
+	if lh.Line < 0 || lh.Line >= len(lines) {
+		return doc
+	}
+	line := lines[lh.Line]
+	lineW := ansi.StringWidth(line)
+	c1 := maxInt(0, minInt(lh.StartCol, lineW))
+	c2 := maxInt(c1, minInt(lh.EndCol, lineW))
+	if c2 <= c1 {
+		return doc
+	}
+	hoverStyle := lipgloss.NewStyle().Foreground(theme.HoverColor()).Underline(true).Bold(true)
+	lines[lh.Line] = ansi.Cut(line, 0, c1) + hoverStyle.Render(ansi.Strip(ansi.Cut(line, c1, c2))) + ansi.Cut(line, c2, lineW)
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) peekTopY(h int) int {
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	topBarH := m.bodyTopY()
+	footerH := lipgloss.Height(m.renderPiFooter(w))
+	bodyH := maxInt(1, h-topBarH-footerH)
+	peekH := maxInt(6, minInt(maxInt(6, bodyH-4), (bodyH*38)/100))
+	vpH := maxInt(3, bodyH-peekH-1)
+	return topBarH + vpH + 1 // +1 breathing blank line above amber hairline
+}
+
+func (m Model) extractActiveSelection(w, h int) string {
+	switch m.selection.View {
+	case "stream":
+		return ExtractSelectionText(m.streamDocLines, m.selection)
+	case "peek":
+		topBarH := m.bodyTopY()
+		footerH := lipgloss.Height(m.renderPiFooter(w))
+		bodyH := maxInt(1, h-topBarH-footerH)
+		peekH := maxInt(6, minInt(maxInt(6, bodyH-4), (bodyH*38)/100))
+		sheet := RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekH, m.animFrame)
+		lines := strings.Split(sheet, "\n")
+		if len(lines) > 2 {
+			return ExtractSelectionText(lines[1:len(lines)-1], m.selection)
+		}
+		return ""
+	case "inbox":
+		topBarH := m.bodyTopY()
+		footerH := lipgloss.Height(m.renderPiFooter(w))
+		bodyH := maxInt(1, h-topBarH-footerH)
+		body := RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys)
+		return ExtractSelectionText(strings.Split(body, "\n"), m.selection)
+	case "projects":
+		topBarH := m.bodyTopY()
+		footerH := lipgloss.Height(m.renderPiFooter(w))
+		bodyH := maxInt(1, h-topBarH-footerH)
+		var recent []brain.Run
+		if m.status != nil {
+			recent = m.status.RecentRuns
+		}
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, bodyH, m.keys)
+		return ExtractSelectionText(strings.Split(body, "\n"), m.selection)
+	default:
+		return ""
+	}
+}
+
+func (m Model) openClickedLink(lh LinkHit) (tea.Model, tea.Cmd) {
+	m.haptics.TriggerClick()
+	switch lh.Kind {
+	case "artifact":
+		if m.client == nil {
+			m.notice = "offline: cannot download artifact"
+			return m, nil
+		}
+		client := m.client
+		artID := lh.Target
+		hintName := lh.Label
+		if strings.HasPrefix(hintName, "artifact://") || strings.Contains(hintName, "/api/v1/artifacts/") {
+			hintName = ""
+		}
+		m.notice = "downloading artifact"
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			dest := ""
+			if hintName != "" {
+				dest = UniqueDownloadDest(hintName)
+			} else {
+				dest = UniqueDownloadDest("artifact-" + artID)
+			}
+			saved, _, err := client.DownloadArtifact(ctx, artID, dest)
+			if err != nil {
+				return linkOpenedMsg{label: filepath.Base(dest), err: err}
+			}
+			if openErr := openLocalTargetFn(saved); openErr != nil {
+				return linkOpenedMsg{label: filepath.Base(saved), err: openErr}
+			}
+			return linkOpenedMsg{label: filepath.Base(saved)}
+		}
+	case "file":
+		target := lh.Target
+		lbl := filepath.Base(target)
+		return m, func() tea.Msg {
+			err := openLocalTargetFn(target)
+			return linkOpenedMsg{label: lbl, err: err}
+		}
+	case "url":
+		target := lh.Target
+		lbl := truncateStr(target, 40)
+		return m, func() tea.Msg {
+			err := openLocalTargetFn(target)
+			return linkOpenedMsg{label: lbl, err: err}
+		}
+	}
+	return m, nil
+}
+
+// renderBaseView draws the active workspace view (Stream, Side-Peek, Inbox, or Projects)
+// so overlays can composite centered Monolithic Basalt modals over a dimmed live backdrop.
+func (m Model) renderBaseView(w, h int) string {
+	topBar := m.renderTopBar(w)
+	if nowBar := m.renderNowRunningBar(w); nowBar != "" {
+		topBar = topBar + "\n" + nowBar
+	}
+	footer := m.renderPiFooter(w)
+	topBarH := lipgloss.Height(topBar)
+	footerH := lipgloss.Height(footer)
+	bodyH := maxInt(1, h-topBarH-footerH)
+	clampBody := func(s string) string {
+		return lipgloss.NewStyle().Width(w).Height(bodyH).MaxHeight(bodyH).Render(s)
+	}
+
+	if m.peek.Open {
+		peekH := maxInt(6, minInt(maxInt(6, bodyH-4), (bodyH*38)/100))
+		vp := m.viewport
+		vp.Height = maxInt(3, bodyH-peekH-1) // reserve 1 breathing line above amber hairline
+		if m.autoScroll {
+			vp.GotoBottom()
+		}
+		sheet := RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekH, m.animFrame)
+		if m.selection.IsNonEmpty() && m.selection.View == "peek" {
+			sheet = ApplySelectionHighlight(sheet, maxInt(0, m.peek.Scroll-1), m.selection, m.theme.Light)
+		}
+		body := vp.View() + "\n\n" + sheet
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
+	}
+
+	switch m.activeTab {
+	case TabInbox:
+		body := RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys)
+		if m.selection.IsNonEmpty() && m.selection.View == "inbox" {
+			body = ApplySelectionHighlight(body, 0, m.selection, m.theme.Light)
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
+
+	case TabProjects:
+		var recent []brain.Run
+		if m.status != nil {
+			recent = m.status.RecentRuns
+		}
+		body := RenderProjectsView(m.theme, &m.projects, recent, w, bodyH, m.keys)
+		if m.selection.IsNonEmpty() && m.selection.View == "projects" {
+			body = ApplySelectionHighlight(body, 0, m.selection, m.theme.Light)
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
+
+	default:
+		bottomDock := m.renderStreamBottomDock(w)
+		bottomDockLines := lipgloss.Height(bottomDock)
+		vp := m.viewport
+		vp.Height = maxInt(3, bodyH-bottomDockLines)
+		if m.autoScroll {
+			vp.GotoBottom()
+		}
+		vpRendered := vp.View()
+		if m.selection.IsNonEmpty() && m.selection.View == "stream" {
+			vpRendered = ApplySelectionHighlight(vpRendered, vp.YOffset, m.selection, m.theme.Light)
+		}
+		body := vpRendered + "\n" + bottomDock
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
 	}
 }
 
@@ -3483,11 +3878,14 @@ func (m Model) View() string {
 		h = 24
 	}
 
+	base := m.renderBaseView(w, h)
 	if m.palette.Open {
-		return RenderPaletteWithHover(m.theme, &m.palette, w, h, m.hoveredTarget)
+		box := RenderPaletteBox(m.theme, &m.palette, w, h, m.hoveredTarget)
+		return CompositeOverlay(base, box, w, h, m.theme.Light)
 	}
 	if m.shortcutsOpen {
-		return RenderShortcutsOverlay(m.theme, m.keys, m.configPath, w, h)
+		box, _ := RenderShortcutsBox(m.theme, m.keys, m.configPath, w, h, m.shortcutsScroll)
+		return CompositeOverlay(base, box, w, h, m.theme.Light)
 	}
 	if m.usageOpen {
 		var quotas []usage.PlanQuota
@@ -3496,57 +3894,10 @@ func (m Model) View() string {
 			quotas = m.status.Quotas
 			ledger = m.status.Usage
 		}
-		return RenderUsageOverlay(m.theme, quotas, ledger, m.refreshingQ, w, h)
+		box, _ := RenderUsageBox(m.theme, quotas, ledger, m.refreshingQ, w, h, m.usageScroll)
+		return CompositeOverlay(base, box, w, h, m.theme.Light)
 	}
-
-	topBar := m.renderTopBar(w)
-	if nowBar := m.renderNowRunningBar(w); nowBar != "" {
-		topBar = topBar + "\n" + nowBar
-	}
-	footer := m.renderPiFooter(w)
-	topBarH := lipgloss.Height(topBar)
-	footerH := lipgloss.Height(footer)
-	bodyH := maxInt(1, h-topBarH-footerH)
-	clampBody := func(s string) string {
-		return lipgloss.NewStyle().Width(w).Height(bodyH).MaxHeight(bodyH).Render(s)
-	}
-
-	if m.peek.Open {
-		peekH := maxInt(8, minInt(maxInt(8, bodyH-4), (bodyH*38)/100))
-		vp := m.viewport
-		vp.Height = maxInt(3, bodyH-peekH)
-		if m.autoScroll {
-			vp.GotoBottom()
-		}
-		sheet := RenderPeekDockedSheet(m.theme, &m.peek, m.project, w, peekH, m.animFrame)
-		body := vp.View() + "\n" + sheet
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
-	}
-
-	switch m.activeTab {
-	case TabInbox:
-		body := RenderInboxView(m.theme, &m.inbox, w, bodyH, m.keys)
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
-
-	case TabProjects:
-		var recent []brain.Run
-		if m.status != nil {
-			recent = m.status.RecentRuns
-		}
-		body := RenderProjectsView(m.theme, &m.projects, recent, w, bodyH, m.keys)
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
-
-	default:
-		bottomDock := m.renderStreamBottomDock(w)
-		bottomDockLines := lipgloss.Height(bottomDock)
-		vp := m.viewport
-		vp.Height = maxInt(3, bodyH-bottomDockLines)
-		if m.autoScroll {
-			vp.GotoBottom()
-		}
-		body := vp.View() + "\n" + bottomDock
-		return lipgloss.JoinVertical(lipgloss.Left, topBar, clampBody(body), footer)
-	}
+	return base
 }
 
 func (m Model) hasActiveRuns() bool {

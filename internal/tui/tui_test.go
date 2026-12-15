@@ -172,7 +172,7 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 
 	// 7. Open /usage overlay and verify Google AI Ultra multi-window bars.
 	m.usageOpen = true
-	if uv := m.View(); !strings.Contains(uv, "Google AI Ultra") || !strings.Contains(uv, "82.0% left") {
+	if uv := m.View(); !strings.Contains(uv, "Google AI Ultra") || !strings.Contains(uv, "82.0%") {
 		t.Fatalf("expected /usage overlay quota bars: %s", uv)
 	}
 
@@ -430,7 +430,7 @@ func TestTUIV09NowRunningResumeStepRailAndSteer(t *testing.T) {
 		},
 	}
 	projView := RenderProjectsView(DefaultTheme(), projSt, m.status.RecentRuns, 110, 34)
-	for _, want := range []string{"Where we left off", "Build verified", "Verified bundle ready", "Step Rail", "generate_code_1"} {
+	for _, want := range []string{"Summary", "Build verified", "Verified bundle ready", "Step Rail", "generate_code_1", "Mount in Stream"} {
 		if !strings.Contains(projView, want) {
 			t.Fatalf("expected Projects view to contain %q, got:\n%s", want, projView)
 		}
@@ -497,7 +497,7 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 		t.Fatal("expected clicking Keys trigger to open shortcuts overlay")
 	}
 	sv := m.View()
-	for _, want := range []string{"Pantheon Keyboard Shortcuts", "Global", "Navigation", "Inbox", "Projects", cfgPath} {
+	for _, want := range []string{"Φ Shortcuts", "Global", "Navigation", cfgPath} {
 		if !strings.Contains(sv, want) {
 			t.Fatalf("shortcuts overlay missing %q:\n%s", want, sv)
 		}
@@ -544,13 +544,13 @@ func TestTUIMouseClicksDynamicKeybindingsAndShortcuts(t *testing.T) {
 		t.Fatalf("expected /bind changes persisted to config.toml, got %+v", loaded.KeyBindings)
 	}
 	topRendered := stripOSCAndCSI(m.renderTopBar(120))
-	if !strings.Contains(topRendered, "^P") || !strings.Contains(topRendered, "picker") {
-		t.Fatalf("expected topbar to dynamically show remapped ^P picker, got %q", topRendered)
+	if !strings.Contains(topRendered, "^P") || !strings.Contains(topRendered, "Picker") {
+		t.Fatalf("expected topbar to dynamically show remapped ^P Picker, got %q", topRendered)
 	}
 	m.shortcutsOpen = true
 	sv = m.View()
-	if !strings.Contains(sv, "[custom]") || !strings.Contains(sv, "Ctrl+P") || !strings.Contains(sv, "Ctrl+T") {
-		t.Fatalf("expected shortcuts overlay to show [custom] and remapped keys, got:\n%s", sv)
+	if !strings.Contains(sv, "custom") || !strings.Contains(sv, "Ctrl+P") || !strings.Contains(sv, "Ctrl+T") {
+		t.Fatalf("expected shortcuts overlay to show custom and remapped keys, got:\n%s", sv)
 	}
 	m.shortcutsOpen = false
 
@@ -872,15 +872,17 @@ func TestStreamGhostTextTier0AndAcceptanceKeys(t *testing.T) {
 		t.Fatalf("expected Right Arrow to accept full ghost suggestion, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
 	}
 
-	// 5. Shift+Tab accepts FULL suggestion as well.
+	// 5. Shift+Tab cycles top-level views (Stream -> Inbox -> Projects -> Stream), while Right Arrow accepts full ghost.
+	m.activeTab = TabStream
 	m.composer.SetValue("deploy ")
 	m.composer.CursorEnd()
 	m.ghostSuffix = "pantheon to namespace ai"
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
-	if m.composer.Value() != "deploy pantheon to namespace ai" || m.ghostSuffix != "" {
-		t.Fatalf("expected Shift+Tab to accept full ghost suggestion, composer=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+	if m.activeTab != TabInbox {
+		t.Fatalf("expected Shift+Tab to switch to Inbox, got tab=%v", m.activeTab)
 	}
+	m.activeTab = TabStream
 
 	// 6. Esc dismisses ghost text silently in 0ms.
 	m.composer.SetValue("restart ")
@@ -994,17 +996,17 @@ func TestStreamGhostCursorChainingAndMultiline(t *testing.T) {
 		t.Fatalf("expected zero-shift underlined 'f' + muted 'lux logs', got %q", line)
 	}
 
-	// 4. Shift+Tab accepts full ghost and immediately schedules follow-up chaining suggest cmd.
-	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	// 4. Right Arrow at end of input accepts full ghost and immediately schedules follow-up chaining suggest cmd.
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = updated.(Model)
 	if m.composer.Value() != "check flux logs" || m.ghostSuffix != "" {
-		t.Fatalf("expected Shift+Tab to accept full ghost, val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
+		t.Fatalf("expected Right Arrow to accept full ghost, val=%q ghost=%q", m.composer.Value(), m.ghostSuffix)
 	}
 	if cmd == nil {
-		t.Fatalf("expected Shift+Tab to schedule follow-up suggest cmd for continuous chaining")
+		t.Fatalf("expected Right Arrow to schedule follow-up suggest cmd for continuous chaining")
 	}
 
-	// 5. Right Arrow at end of input accepts full ghost and schedules follow-up chaining suggest cmd.
+	// 5. Second Right Arrow chains next full ghost cleanly.
 	m.ghostSuffix = " in namespace ai"
 	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = updated.(Model)
@@ -2019,7 +2021,7 @@ func TestPlatinumPaletteAndInlinePickers(t *testing.T) {
 		Items: BuildPaletteItems(st),
 	}
 	rendered := stripOSCAndCSI(RenderPalette(th, &p, 110, 32))
-	if !strings.Contains(rendered, BrandGlyph+" Command & Model Picker") || !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "●") {
+	if !strings.Contains(rendered, BrandGlyph+" Picker") || !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "●") {
 		t.Fatalf("expected Platinum palette header, ▎ focus rail, and active ● model dot, got:\n%s", rendered)
 	}
 

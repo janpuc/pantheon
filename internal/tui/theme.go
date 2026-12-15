@@ -85,7 +85,7 @@ func LightTheme() Theme {
 	surface := lipgloss.Color("#ffffff")    // Alabaster Surface
 	userBandBg := lipgloss.Color("#e6ebf1") // Light Basalt-Oculus User Band
 	toolBg := lipgloss.Color("#f0f3f7")     // Light Subtle Tool Block
-	scopeBg := lipgloss.Color("#dfe5ee")    // Light Footer Scope Pill
+	modalBg := lipgloss.Color("#f8fafc")    // Light Modal Frame Surface
 
 	return Theme{
 		Light:      true,
@@ -170,20 +170,14 @@ func LightTheme() Theme {
 			Foreground(lipgloss.Color("#0284c7")).
 			Bold(true),
 		KeyCap: lipgloss.NewStyle().
-			Background(scopeBg).
-			Foreground(text).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(lipgloss.Color("#334155")).
+			Bold(true),
 		AmberPill: lipgloss.NewStyle().
-			Background(lipgloss.Color("#fef3c7")).
 			Foreground(lipgloss.Color("#b45309")).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		CyanPill: lipgloss.NewStyle().
-			Background(lipgloss.Color("#cffafe")).
 			Foreground(lipgloss.Color("#0e7490")).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
 			Bold(true),
@@ -203,8 +197,9 @@ func LightTheme() Theme {
 			Foreground(purple).
 			Bold(true),
 		OverlayFrame: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(faint).
+			Background(modalBg).
 			Padding(1, 2),
 		SelectedRow: lipgloss.NewStyle().
 			Bold(true).
@@ -242,7 +237,7 @@ func DefaultTheme() Theme {
 	surface := lipgloss.Color("#111319")    // Basalt Surface
 	userBandBg := lipgloss.Color("#172033") // Dark Basalt-Oculus User Band
 	toolBg := lipgloss.Color("#131824")     // Dark Subtle Tool Block
-	scopeBg := lipgloss.Color("#1c2638")    // Dark Footer Scope Pill
+	modalBg := lipgloss.Color("#111827")    // Dark Monolithic Basalt Modal Surface
 
 	return Theme{
 		Accent:     accent,
@@ -326,20 +321,14 @@ func DefaultTheme() Theme {
 			Foreground(accent).
 			Bold(true),
 		KeyCap: lipgloss.NewStyle().
-			Background(scopeBg).
-			Foreground(lipgloss.Color("#d9dde5")).
-			Bold(true).
-			Padding(0, 1),
+			Foreground(lipgloss.Color("#cbd5e1")).
+			Bold(true),
 		AmberPill: lipgloss.NewStyle().
-			Background(lipgloss.Color("#3b2708")).
 			Foreground(warning).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		CyanPill: lipgloss.NewStyle().
-			Background(lipgloss.Color("#0e3442")).
 			Foreground(accent).
-			Bold(true).
-			Padding(0, 1),
+			Bold(true),
 		BadgeOK: lipgloss.NewStyle().
 			Foreground(success).
 			Bold(true),
@@ -359,8 +348,9 @@ func DefaultTheme() Theme {
 			Foreground(purple).
 			Bold(true),
 		OverlayFrame: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(faint).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(lipgloss.Color("#334155")).
+			Background(modalBg).
 			Padding(1, 2),
 		SelectedRow: lipgloss.NewStyle().
 			Bold(true).
@@ -431,6 +421,17 @@ func editorialGlamourStyle(light bool) ansi.StyleConfig {
 	cfg.LinkText.Color = strPtr(linkCol)
 	cfg.Strong.Color = strPtr(textCol)
 	cfg.BlockQuote.IndentToken = strPtr("│ ")
+
+	// Calm editorial Markdown tables: crisp normal text cells (#e2e8f0 dark / #1e293b light) instead of loud cyan code highlights.
+	tableTextCol := "#e2e8f0"
+	if light {
+		tableTextCol = "#1e293b"
+	}
+	cfg.Table.Color = strPtr(tableTextCol)
+	cfg.Table.BackgroundColor = nil
+	cfg.Table.CenterSeparator = strPtr("┼")
+	cfg.Table.ColumnSeparator = strPtr("│")
+	cfg.Table.RowSeparator = strPtr("─")
 	return cfg
 }
 
@@ -503,6 +504,7 @@ func RenderMarkdownWithTheme(md string, width int, light bool) string {
 }
 
 func renderGlamourProse(md string, width int, light bool) string {
+	md = normalizeMarkdownTableCells(md)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(editorialGlamourStyle(light)),
 		glamour.WithWordWrap(width),
@@ -515,6 +517,22 @@ func renderGlamourProse(md string, width int, light bool) string {
 		return md
 	}
 	return strings.Trim(out, "\n")
+}
+
+// normalizeMarkdownTableCells strips inline backticks inside markdown pipe-table rows so regular
+// table cells render in calm normal text (#e2e8f0) instead of highlighting entire columns in bright code blue.
+func normalizeMarkdownTableCells(md string) string {
+	if !strings.Contains(md, "|") || !strings.Contains(md, "`") {
+		return md
+	}
+	lines := strings.Split(md, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 3 {
+			lines[i] = strings.ReplaceAll(line, "`", "")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func renderFencedCodeBlock(code, lang string, width int, light bool) string {

@@ -164,17 +164,20 @@ func TestV125SevenPolishItems(t *testing.T) {
 		t.Fatalf("expanded tool block should unwrap code and result cleanly, got:\n%s", expanded)
 	}
 
-	// 5. Self-explanatory top-bar tab key-caps: ⌥1 on darwin, Alt+1 on linux, dynamically following [keybindings].
+	// 5. Compact key-cap formatting + top-bar next-tab trigger dynamically reflects [keybindings].
 	if got := compactKeyCapForOS("alt+1", "darwin"); got != "⌥1" {
 		t.Fatalf("expected ⌥1 on darwin, got %q", got)
 	}
 	if got := compactKeyCapForOS("alt+1", "linux"); got != "Alt+1" {
 		t.Fatalf("expected Alt+1 on linux, got %q", got)
 	}
-	m.keys.ViewStream = "ctrl+1"
+	if got := compactKeyCapForOS("shift+tab", "linux"); got != "⇧Tab" {
+		t.Fatalf("expected ⇧Tab for shift+tab, got %q", got)
+	}
+	m.keys.NextTab = "ctrl+tab"
 	topL, _, _ := m.topBarLayout(110)
-	if !strings.Contains(ansi.Strip(topL), "^1") {
-		t.Fatalf("top bar tab cap should dynamically reflect remapped [keybindings], got %q", ansi.Strip(topL))
+	if !strings.Contains(ansi.Strip(topL), "^Tab") {
+		t.Fatalf("top bar next-tab cap should dynamically reflect remapped [keybindings], got %q", ansi.Strip(topL))
 	}
 
 	// 6. Inline atomic attachment 2-step double-Backspace delete + positional LLM expansion.

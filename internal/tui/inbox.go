@@ -94,10 +94,24 @@ func RenderInboxView(theme Theme, st *InboxState, width, height int, kbOpt ...co
 	}
 
 	if len(st.Cards) == 0 {
-		lines = append(lines, "")
-		lines = append(lines, theme.BadgeOK.Render("Inbox zero"))
-		lines = append(lines, theme.MetaText.Render(fmt.Sprintf("No blocked decisions. Press %s to return to Stream.", displayKey(kb.ViewStream))))
-		return strings.Join(lines, "\n")
+		phiCol := lipgloss.Color("#38bdf8")
+		if theme.Light {
+			phiCol = lipgloss.Color("#0284c7")
+		}
+		nextKey := compactKeyCap(kb.NextTab)
+		block := strings.Join([]string{
+			lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph),
+			"",
+			theme.AsstLabel.Render("Inbox clear"),
+			theme.MetaText.Render("No decisions waiting"),
+			"",
+			theme.KeyCap.Render(nextKey) + " " + theme.MetaText.Render("to Stream"),
+		}, "\n")
+		centered := lipgloss.Place(maxInt(20, width), maxInt(6, height-len(lines)), lipgloss.Center, lipgloss.Center, block)
+		if len(lines) > 0 {
+			return strings.Join(lines, "\n") + "\n" + centered
+		}
+		return centered
 	}
 
 	if st.Cursor >= len(st.Cards) {

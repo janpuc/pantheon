@@ -80,9 +80,9 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 		PaletteItem{Group: "View", Label: "Projects and Brain", Detail: displayKey(keys.ViewProjects), Kind: "view", Payload: "projects"},
 		PaletteItem{Group: "Action", Label: "Keyboard Shortcuts", Detail: displayKey(keys.Shortcuts), Kind: "shortcuts"},
 		PaletteItem{Group: "Action", Label: "Open /usage Quotas", Detail: displayKey(keys.Usage), Kind: "usage"},
-		PaletteItem{Group: "Action", Label: "Refresh Live Quotas", Detail: "POST /api/v1/tanks/refresh", Kind: "refresh_quotas"},
+		PaletteItem{Group: "Action", Label: "Refresh Live Quotas", Detail: "Refresh quota gauges", Kind: "refresh_quotas"},
 		PaletteItem{Group: "Action", Label: "Toggle Tool Block Details", Detail: displayKey(keys.ToggleOut), Kind: "toggle_tools"},
-		PaletteItem{Group: "Action", Label: "Toggle ? Side-Fork", Detail: displayKey(keys.ForkMode), Kind: "fork"},
+		PaletteItem{Group: "Action", Label: "Quick Ask (?)", Detail: displayKey(keys.ForkMode), Kind: "fork"},
 		PaletteItem{Group: "Action", Label: fmt.Sprintf("Toggle Autocomplete (%s)", acState), Detail: "/suggest", Kind: "toggle_autocomplete"},
 	)
 	if status != nil {
@@ -139,17 +139,18 @@ func (p *PaletteState) Filtered() []PaletteItem {
 	return out
 }
 
-// paletteLayout computes deterministic geometry for RenderPalette and mouse click hit-testing.
+// paletteLayout computes deterministic geometry for RenderPaletteBox and mouse click hit-testing.
+// Strictly clamps within (width-4) x (height-4) so half and quarter terminals never clip.
 func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, startY, startIdx, endIdx int) {
-	boxW = minInt(width-4, 92)
-	if boxW < 40 {
-		boxW = maxInt(width-2, 34)
-	}
+	maxBoxW := maxInt(28, width-4)
+	boxW = minInt(maxBoxW, 88)
 	filtered := p.Filtered()
 	if p.Cursor >= len(filtered) {
 		p.Cursor = maxInt(0, len(filtered)-1)
 	}
-	maxRows := minInt(14, maxInt(4, height-12))
+	maxBoxH := maxInt(10, height-4)
+	// Fixed vertical chrome inside OverlayFrame: border(2) + padding(2) + header(1) + query(1) + rule(1) = 7 lines.
+	maxRows := minInt(14, maxInt(3, maxBoxH-7))
 	startIdx = 0
 	if p.Cursor >= maxRows {
 		startIdx = p.Cursor - maxRows + 1
@@ -159,9 +160,11 @@ func paletteLayout(p *PaletteState, width, height int) (boxW, boxH, startX, star
 	if rowCount == 0 {
 		rowCount = 1
 	}
-	// Content lines: header(1) + input(1) + rule(1) + rows(rowCount).
-	// OverlayFrame adds border(2) + top/bottom padding(2) = 4 vertical rows.
-	boxH = 3 + rowCount + 4
+	extraCue := 0
+	if endIdx < len(filtered) {
+		extraCue = 1
+	}
+	boxH = minInt(maxBoxH, 3+rowCount+extraCue+4)
 	startX = maxInt(0, (width-boxW)/2)
 	startY = maxInt(0, (height-boxH)/2)
 	return boxW, boxH, startX, startY, startIdx, endIdx
@@ -172,17 +175,26 @@ func RenderPalette(theme Theme, p *PaletteState, width, height int) string {
 	return RenderPaletteWithHover(theme, p, width, height, "")
 }
 
-// RenderPaletteWithHover draws the Command and Model Picker with paired visible row highlight on hover.
+// RenderPaletteWithHover draws the Command and Model Picker centered in width x height.
 func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hoveredTarget string) string {
+	box := RenderPaletteBox(theme, p, width, height, hoveredTarget)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+// RenderPaletteBox draws the framed Monolithic Basalt Command & Model Picker box ready for CompositeOverlay.
+func RenderPaletteBox(theme Theme, p *PaletteState, width, height int, hoveredTarget string) string {
 	boxW, _, _, _, start, end := paletteLayout(p, width, height)
-	innerW := boxW - 6
+	innerW := maxInt(20, boxW-6)
 
 	filtered := p.Filtered()
-	titleLeft := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Command & Model Picker")
+	titleLeft := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Picker")
 	if strings.TrimSpace(p.Query) != "" {
 		titleLeft += "  " + theme.MetaText.Render(fmt.Sprintf("%d of %d", len(filtered), len(p.Items)))
 	}
-	titleRight := theme.MetaText.Render("↑↓ move   Enter select   Esc close")
+	titleRight := theme.MetaText.Render("↑↓  ↵  Esc")
+	if innerW >= 54 {
+		titleRight = theme.MetaText.Render("↑↓ move   ↵ select   Esc")
+	}
 	hdrPad := maxInt(2, innerW-lipgloss.Width(titleLeft)-lipgloss.Width(titleRight))
 	headerLine := titleLeft + strings.Repeat(" ", hdrPad) + titleRight
 
@@ -214,7 +226,7 @@ func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hov
 			if isActiveModel {
 				rawDetail = strings.TrimSpace(strings.ReplaceAll(rawDetail, "active", ""))
 			}
-			rightPlain := truncateStr(rawDetail, minInt(36, innerW/2))
+			rightPlain := truncateStr(rawDetail, minInt(32, maxInt(10, innerW/2-4)))
 			if isActiveModel {
 				if rightPlain != "" {
 					rightPlain = "● " + rightPlain
@@ -222,7 +234,7 @@ func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hov
 					rightPlain = "● active"
 				}
 			}
-			labelMax := maxInt(12, innerW-len(groupTag)-lipgloss.Width(rightPlain)-7)
+			labelMax := maxInt(10, innerW-len(groupTag)-lipgloss.Width(rightPlain)-7)
 			lbl := truncateStr(it.Label, labelMax)
 
 			leftPlainW := 2 + len(groupTag) + 2 + lipgloss.Width(lbl)
@@ -253,8 +265,10 @@ func RenderPaletteWithHover(theme Theme, p *PaletteState, width, height int, hov
 				lines = append(lines, row)
 			}
 		}
+		if end < len(filtered) {
+			lines = append(lines, "  "+theme.MetaText.Render(fmt.Sprintf("↓ %d more", len(filtered)-end)))
+		}
 	}
 
-	box := theme.OverlayFrame.Width(boxW).Render(strings.Join(lines, "\n"))
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+	return theme.OverlayFrame.Width(boxW).Render(strings.Join(lines, "\n"))
 }

@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
+	"github.com/janpuc/pantheon/internal/usage"
 )
 
 // HitZone represents a deterministic clickable rectangle [X1, X2) x [Y1, Y2).
@@ -37,6 +39,9 @@ func compactKeyCap(k string) string {
 
 func compactKeyCapForOS(k, goos string) string {
 	disp := displayKey(k)
+	if disp == "Shift+Tab" {
+		return "⇧Tab"
+	}
 	if strings.HasPrefix(disp, "Ctrl+") {
 		return "^" + strings.TrimPrefix(disp, "Ctrl+")
 	}
@@ -58,60 +63,60 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 	tabs := []struct {
 		id    string
 		tab   ViewTab
-		key   string
 		label string
 		badge int
 	}{
-		{"tab:stream", TabStream, compactKeyCap(kb.ViewStream), "Stream", 0},
-		{"tab:inbox", TabInbox, compactKeyCap(kb.ViewInbox), "Inbox", inboxN},
-		{"tab:projects", TabProjects, compactKeyCap(kb.ViewProjects), "Projects", 0},
+		{"tab:stream", TabStream, "Stream", 0},
+		{"tab:inbox", TabInbox, "Inbox", inboxN},
+		{"tab:projects", TabProjects, "Projects", 0},
 	}
 
 	phiCol := lipgloss.Color("#38bdf8")
+	activeCol := lipgloss.Color("#f2f4f8")
 	if m.theme.Light {
 		phiCol = lipgloss.Color("#0284c7")
+		activeCol = lipgloss.Color("#111319")
 	}
 	phiMark := lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph)
 	brand := phiMark + " " + lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text).Render("Pantheon")
-	if width < 76 {
+	if width < 72 {
 		brand = phiMark
 	}
-	brandSep := "   "
-	if width < 76 {
-		brandSep = "  "
+	brandDivider := "  " + m.theme.Divider.Render("│") + "  "
+	if width < 72 {
+		brandDivider = " " + m.theme.Divider.Render("│") + " "
 	}
 
 	var pills []string
-	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandSep)
-	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Text)
+	cursorX := lipgloss.Width(brand) + lipgloss.Width(brandDivider)
+	activeTextStyle := lipgloss.NewStyle().Bold(true).Foreground(activeCol).Underline(true)
 	inactiveTextStyle := lipgloss.NewStyle().Foreground(m.theme.Muted)
 	hoverCol := m.theme.HoverColor()
 	hoverTextStyle := lipgloss.NewStyle().Bold(true).Foreground(hoverCol)
+	hoverActiveStyle := lipgloss.NewStyle().Bold(true).Foreground(hoverCol).Underline(true)
 	hoverCapStyle := m.theme.KeyCap.Foreground(hoverCol).Bold(true)
-	showTabCaps := width >= 72
+	tabSep := "   "
+	if width < 80 {
+		tabSep = "  "
+	}
+	tabSepW := lipgloss.Width(tabSep)
+
+	// Fixed-X tab labels: zero shifting separator glyphs across tab switches.
 	for i, tb := range tabs {
 		isHovered := m.hoveredTarget == tb.id
-		capStr := ""
-		if showTabCaps && tb.key != "" {
-			if isHovered {
-				capStr = hoverCapStyle.Render(tb.key) + " "
-			} else {
-				capStr = m.theme.KeyCap.Render(tb.key) + " "
-			}
-		}
 		var rendered string
 		if m.activeTab == tb.tab {
-			lblStyle := activeTextStyle
 			if isHovered {
-				lblStyle = hoverTextStyle
+				rendered = hoverActiveStyle.Render(tb.label)
+			} else {
+				rendered = activeTextStyle.Render(tb.label)
 			}
-			rendered = m.theme.BadgeInfo.Render("▎") + " " + capStr + lblStyle.Render(tb.label)
 		} else {
-			lblStyle := inactiveTextStyle
 			if isHovered {
-				lblStyle = hoverTextStyle
+				rendered = hoverTextStyle.Render(tb.label)
+			} else {
+				rendered = inactiveTextStyle.Render(tb.label)
 			}
-			rendered = capStr + lblStyle.Render(tb.label)
 		}
 		if tb.badge > 0 {
 			rendered += " " + m.theme.AmberPill.Render(fmt.Sprintf("%d", tb.badge))
@@ -121,23 +126,37 @@ func (m Model) topBarLayout(width int) (left string, right string, zones []HitZo
 		pills = append(pills, rendered)
 		cursorX += w
 		if i < len(tabs)-1 {
-			cursorX += 2 // two-space separator
+			cursorX += tabSepW
 		}
 	}
-	left = brand + brandSep + strings.Join(pills, "  ")
 
-	compact := width < 96
+	nextCap := compactKeyCap(kb.NextTab)
+	nextHint := ""
+	if width >= 76 && nextCap != "" {
+		cursorX += tabSepW
+		if m.hoveredTarget == "util:next-tab" {
+			nextHint = hoverCapStyle.Render(nextCap)
+		} else {
+			nextHint = m.theme.MetaText.Render(nextCap)
+		}
+		nw := lipgloss.Width(nextHint)
+		zones = append(zones, HitZone{ID: "util:next-tab", X1: cursorX, Y1: 0, X2: cursorX + nw, Y2: 1})
+		nextHint = tabSep + nextHint
+	}
+	left = brand + brandDivider + strings.Join(pills, tabSep) + nextHint
+
+	compact := width < 92
 	triggers := []topBarTrigger{
-		{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "picker"},
-		{ID: "util:usage", Cap: compactKeyCap(kb.Usage), Label: "quotas"},
-		{ID: "util:keys", Cap: compactKeyCap(kb.Shortcuts), Label: "keys"},
+		{ID: "util:picker", Cap: compactKeyCap(kb.Palette), Label: "Picker"},
+		{ID: "util:usage", Cap: compactKeyCap(kb.Usage), Label: "Quotas"},
+		{ID: "util:keys", Cap: compactKeyCap(kb.Shortcuts), Label: "Keys"},
 	}
 
 	var rParts []string
 	var rWidths []int
-	sep := "  "
+	sep := "   "
 	if compact {
-		sep = " "
+		sep = "  "
 	}
 	sepW := lipgloss.Width(sep)
 	for _, tr := range triggers {
@@ -207,6 +226,60 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		h = 24
 	}
 
+	// Active drag-to-select updates selection end without firing hover haptics.
+	if msg.Action == tea.MouseActionMotion && m.selection.Dragging {
+		topY := m.bodyTopY()
+		switch m.selection.View {
+		case "stream":
+			m.selection.EndRow = m.viewport.YOffset + maxInt(0, msg.Y-topY)
+			m.selection.EndCol = maxInt(0, msg.X)
+		case "peek":
+			peekBodyTop := m.peekTopY(h) + 1
+			m.selection.EndRow = m.peek.Scroll + maxInt(0, msg.Y-peekBodyTop)
+			m.selection.EndCol = maxInt(0, msg.X)
+		default:
+			m.selection.EndRow = maxInt(0, msg.Y-topY)
+			m.selection.EndCol = maxInt(0, msg.X)
+		}
+		return m, nil
+	}
+
+	// Mouse release finalizes drag-to-select auto-copy (or dispatches single-click link open on 0-drag release).
+	if msg.Action == tea.MouseActionRelease && m.selection.Dragging {
+		m.selection.Dragging = false
+		if m.selection.IsNonEmpty() {
+			extracted := m.extractActiveSelection(w, h)
+			if strings.TrimSpace(extracted) != "" {
+				m.selection.Flash = true
+				m.selection.FlashSeq++
+				m.noticeSeq++
+				m.notice = formatCopiedNotice(extracted)
+				m.haptics.PreviewPattern("light")
+				copyCmd := CopyTextDual(m.statusReporter, extracted)
+				return m, tea.Batch(
+					copyCmd,
+					clearSelectionFlashAfter(m.selection.FlashSeq, 180*time.Millisecond),
+					clearNoticeAfter(m.noticeSeq, 2*time.Second),
+				)
+			}
+			m.selection = TextSelection{}
+			return m, nil
+		}
+		// Zero-drag release: check if user clicked a rendered link/file/artifact in Stream.
+		pane := m.selection.View
+		anchorRow := m.selection.AnchorRow
+		anchorCol := m.selection.AnchorCol
+		m.selection = TextSelection{}
+		if pane == "stream" && m.activeTab == TabStream && !m.peek.Open {
+			for _, lh := range m.streamLinks {
+				if lh.Line == anchorRow && anchorCol >= lh.StartCol && anchorCol < lh.EndCol {
+					return m.openClickedLink(lh)
+				}
+			}
+		}
+		return m, nil
+	}
+
 	// Hover motion over visibly highlighted interactive targets triggers calibrated Force Touch hover haptics.
 	// Short-circuit immediately when the hovered target ID has not changed to avoid redundant work under fast trackpad motion.
 	if msg.Action == tea.MouseActionMotion {
@@ -223,7 +296,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// Wheel scrolling inside Side-Peek, Stream, or Artifact Inspector.
+	// Wheel scrolling inside overlays, Side-Peek (position-aware), Stream, or Artifact Inspector.
 	// Rule 1: Zero movement (nextOffset == prevOffset) fires ZERO haptics.
 	// Rule 2: Moving onto the top or bottom wall fires ONE firm scroll_edge haptic on arrival.
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
@@ -231,7 +304,62 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if msg.Button == tea.MouseButtonWheelUp {
 			dir = -1
 		}
+		if m.palette.Open {
+			filtered := m.palette.Filtered()
+			prev := m.palette.Cursor
+			if dir < 0 {
+				m.palette.Cursor = maxInt(0, m.palette.Cursor-1)
+			} else if len(filtered) > 0 {
+				m.palette.Cursor = minInt(len(filtered)-1, m.palette.Cursor+1)
+			}
+			if m.palette.Cursor != prev {
+				landed := m.palette.Cursor == 0 || m.palette.Cursor == len(filtered)-1
+				m.haptics.TriggerScrollWheel(dir, landed, false)
+			}
+			return m, nil
+		}
+		if m.usageOpen {
+			prev := m.usageScroll
+			var quotas []usage.PlanQuota
+			var ledger []TankUsageLedger
+			if m.status != nil {
+				quotas = m.status.Quotas
+				ledger = m.status.Usage
+			}
+			_, maxS := RenderUsageBox(m.theme, quotas, ledger, m.refreshingQ, w, h, m.usageScroll)
+			m.usageScroll = maxInt(0, minInt(maxS, m.usageScroll+dir*3))
+			if m.usageScroll != prev {
+				landed := m.usageScroll == 0 || m.usageScroll == maxS
+				m.haptics.TriggerScrollWheel(dir, landed, false)
+			}
+			return m, nil
+		}
+		if m.shortcutsOpen {
+			prev := m.shortcutsScroll
+			_, maxS := RenderShortcutsBox(m.theme, m.keys, m.configPath, w, h, m.shortcutsScroll)
+			m.shortcutsScroll = maxInt(0, minInt(maxS, m.shortcutsScroll+dir*3))
+			if m.shortcutsScroll != prev {
+				landed := m.shortcutsScroll == 0 || m.shortcutsScroll == maxS
+				m.haptics.TriggerScrollWheel(dir, landed, false)
+			}
+			return m, nil
+		}
 		if m.peek.Open {
+			// Position-aware scrolling: wheel above Side-Peek scrolls Stream; wheel inside Side-Peek scrolls Side-Peek.
+			if msg.Y < m.peekTopY(h) {
+				prevOffset := m.viewport.YOffset
+				var cmd tea.Cmd
+				m.viewport, cmd = m.viewport.Update(msg)
+				nextOffset := m.viewport.YOffset
+				m.autoScroll = m.viewport.AtBottom()
+				if nextOffset == prevOffset {
+					return m, cmd
+				}
+				landedEdge := nextOffset == 0 || m.viewport.AtBottom()
+				crossed := !landedEdge && crossedTurnBoundary(m.streamTurnLines, prevOffset, nextOffset)
+				m.haptics.TriggerScrollWheel(dir, landedEdge, crossed)
+				return m, cmd
+			}
 			prev := m.peek.Scroll
 			if dir < 0 {
 				m.peek.Scroll = maxInt(0, m.peek.Scroll-3)
@@ -245,7 +373,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.haptics.TriggerScrollWheel(dir, landedEdge, false)
 			return m, nil
 		}
-		if m.activeTab == TabInbox && m.inbox.Inspecting != nil && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+		if m.activeTab == TabInbox && m.inbox.Inspecting != nil {
 			prev := m.inbox.InspectScroll
 			if dir < 0 {
 				m.inbox.InspectScroll = maxInt(0, m.inbox.InspectScroll-3)
@@ -259,7 +387,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.haptics.TriggerScrollWheel(dir, landedEdge, false)
 			return m, nil
 		}
-		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.shortcutsOpen {
+		if m.activeTab == TabStream {
 			prevOffset := m.viewport.YOffset
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)
@@ -293,10 +421,22 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handlePaletteClick(msg.X, msg.Y, w, h)
 	}
 	if m.peek.Open {
+		peekY := m.peekTopY(h)
+		if msg.Y >= peekY+1 && msg.Y < h-2 {
+			m.selection = TextSelection{
+				Active:    true,
+				Dragging:  true,
+				View:      "peek",
+				AnchorRow: m.peek.Scroll + (msg.Y - (peekY + 1)),
+				AnchorCol: maxInt(0, msg.X),
+				EndRow:    m.peek.Scroll + (msg.Y - (peekY + 1)),
+				EndCol:    maxInt(0, msg.X),
+			}
+		}
 		return m, nil
 	}
 
-	// 2. Row 0: Topbar tabs and utility triggers (Picker, Usage, Keys).
+	// 2. Row 0: Topbar tabs and utility triggers (Picker, Usage, Keys, Shift+Tab).
 	if msg.Y == 0 {
 		_, _, zones := m.topBarLayout(w)
 		for _, z := range zones {
@@ -316,6 +456,16 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					m.activeTab = TabProjects
 					m.syncProgramStatus()
 					return m, m.cmdFetchProjects()
+				case "util:next-tab":
+					m.activeTab = (m.activeTab + 1) % 3
+					m.syncProgramStatus()
+					if m.activeTab == TabStream {
+						m.composer.Focus()
+						return m, nil
+					} else if m.activeTab == TabInbox {
+						return m, m.cmdFetchInbox()
+					}
+					return m, m.cmdFetchProjects()
 				case "util:picker":
 					m.usageOpen = false
 					m.shortcutsOpen = false
@@ -327,11 +477,13 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				case "util:usage":
 					m.palette.Open = false
 					m.shortcutsOpen = false
+					m.usageScroll = 0
 					m.usageOpen = true
 					return m, nil
 				case "util:keys":
 					m.palette.Open = false
 					m.usageOpen = false
+					m.shortcutsScroll = 0
 					m.shortcutsOpen = true
 					return m, nil
 				}
@@ -404,7 +556,9 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	vpHeight := maxInt(3, bodyH-dockLines)
 	vpEndY := topY + vpHeight
 
-	// Click inside Stream viewport -> toggle ONLY the clicked item's 1-line tool, thinking, memories, or error header.
+	// Click inside Stream viewport:
+	// - Clicking a 1-line tool/thinking/memories/error/expand header toggles it immediately.
+	// - Otherwise starts a drag-to-select anchor (and zero-drag release on a link opens it).
 	if y >= topY && y < vpEndY {
 		docLine := m.viewport.YOffset + (y - topY)
 		for _, rng := range m.streamToolLines {
@@ -421,6 +575,15 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 				m.refreshViewportContent()
 				return m, nil
 			}
+		}
+		m.selection = TextSelection{
+			Active:    true,
+			Dragging:  true,
+			View:      "stream",
+			AnchorRow: docLine,
+			AnchorCol: maxInt(0, x),
+			EndRow:    docLine,
+			EndCol:    maxInt(0, x),
 		}
 		return m, nil
 	}
@@ -556,6 +719,17 @@ func (m Model) handleInboxClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 			px += p.Width + 2 // "  " separator
 		}
 	}
+	if x >= detailX && y >= detailStartY {
+		m.selection = TextSelection{
+			Active:    true,
+			Dragging:  true,
+			View:      "inbox",
+			AnchorRow: maxInt(0, y-topY),
+			AnchorCol: maxInt(0, x),
+			EndRow:    maxInt(0, y-topY),
+			EndCol:    maxInt(0, x),
+		}
+	}
 	return m, nil
 }
 
@@ -574,9 +748,9 @@ func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 	listW, start, end := projectListWindow(&m.projects, w, bodyH)
 	visibleRows := end - start
 	var clickListW, detailX, detailW, detailStartY, detailMaxLines int
-	if w >= 96 {
+	if w >= 76 {
 		clickListW = listW
-		detailX = listW + 2
+		detailX = listW + 3
 		detailW = maxInt(24, w-listW-3)
 		detailStartY = listStartY
 		detailMaxLines = maxInt(4, bodyH)
@@ -612,57 +786,108 @@ func (m Model) handleProjectsClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 			m.projects.StatusNote = "Inspecting Step Rail"
 			return m, m.cmdFetchRunSteps(run.ID)
 		}
+		m.selection = TextSelection{
+			Active:    true,
+			Dragging:  true,
+			View:      "projects",
+			AnchorRow: maxInt(0, y-topY),
+			AnchorCol: maxInt(0, x),
+			EndRow:    maxInt(0, y-topY),
+			EndCol:    maxInt(0, x),
+		}
 	}
 	return m, nil
 }
 
-// RenderShortcutsOverlay renders the categorized Cyber-Roman Keyboard Shortcuts overlay using active [keybindings].
+// RenderShortcutsOverlay renders the Keyboard Shortcuts overlay centered in width x height.
 func RenderShortcutsOverlay(theme Theme, kb config.KeyMap, configPath string, width, height int) string {
-	boxW := minInt(maxInt(60, width-8), 86)
+	box, _ := RenderShortcutsBox(theme, kb, configPath, width, height, 0)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+// RenderShortcutsBox renders the framed Monolithic Basalt Shortcuts modal box strictly clamped within
+// (width-4) x (height-4) with vertical scrolling, returning the rendered box and maxScroll.
+func RenderShortcutsBox(theme Theme, kb config.KeyMap, configPath string, width, height, scroll int) (string, int) {
+	maxBoxW := maxInt(32, width-4)
+	boxW := minInt(maxBoxW, 96)
+	innerW := maxInt(22, boxW-6)
 	if configPath == "" {
 		configPath = "~/.config/pantheon/config.toml"
 	}
 
-	var b strings.Builder
-	b.WriteString(theme.AsstLabel.Render("Pantheon Keyboard Shortcuts"))
-	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Config: " + configPath + " [keybindings]"))
-	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Remap live: /bind <action> <key>   Reset: /bind reset"))
-	b.WriteString("\n")
-	b.WriteString(theme.Rule(maxInt(20, boxW-4)))
-	b.WriteString("\n")
+	title := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Shortcuts")
+	closeHint := theme.MetaText.Render("↑↓ scroll   Esc")
+	hdrPad := maxInt(1, innerW-lipgloss.Width(title)-lipgloss.Width(closeHint))
+	cfgLine := "Config: " + configPath
+	if lipgloss.Width(cfgLine) > innerW {
+		cfgLine = truncateStr(cfgLine, innerW)
+	}
+	headerLines := []string{
+		title + strings.Repeat(" ", hdrPad) + closeHint,
+		theme.MetaText.Render(cfgLine),
+		theme.Rule(innerW),
+	}
 
 	textStyle := lipgloss.NewStyle().Foreground(theme.Text)
 	specs := kb.Merge().AllActions()
+	var bodyLines []string
 	lastCat := ""
 	for _, sp := range specs {
 		if sp.Category != lastCat {
 			if lastCat != "" {
-				b.WriteString("\n")
+				bodyLines = append(bodyLines, "")
 			}
-			b.WriteString(theme.ToolHeader.Render(sp.Category) + "\n")
+			bodyLines = append(bodyLines, theme.ToolHeader.Render(sp.Category))
 			lastCat = sp.Category
 		}
 		keyStr := displayKey(sp.Key)
-		left := theme.BadgeInfo.Render(fmt.Sprintf("  %-14s", keyStr))
-		actionTag := theme.MetaText.Render(fmt.Sprintf("%-14s", sp.Action))
-		customBadge := ""
-		if sp.Customized {
-			customBadge = " " + theme.BadgeWarn.Render("[custom]")
+		if innerW < 58 {
+			left := theme.BadgeInfo.Render(fmt.Sprintf(" %-10s", truncateStr(keyStr, 10)))
+			bodyLines = append(bodyLines, left+" "+textStyle.Render(truncateStr(sp.Label, maxInt(10, innerW-13))))
+		} else {
+			left := theme.BadgeInfo.Render(fmt.Sprintf("  %-14s", keyStr))
+			actionTag := theme.MetaText.Render(fmt.Sprintf("%-14s", sp.Action))
+			customBadge := ""
+			if sp.Customized {
+				customBadge = " " + theme.BadgeWarn.Render("custom")
+			}
+			lblMax := maxInt(12, innerW-34)
+			bodyLines = append(bodyLines, left+" "+actionTag+" "+textStyle.Render(truncateStr(sp.Label, lblMax))+customBadge)
 		}
-		b.WriteString(left + " " + actionTag + " " + textStyle.Render(sp.Label) + customBadge + "\n")
 	}
 
-	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Ghost text: Tab word   → / Shift+Tab accept   Esc dismiss   /suggest on|off"))
-	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Also: Enter send   Shift+Enter newline   Ctrl+C (x2) exit   Mouse clicks + wheel"))
-	b.WriteString("\n")
-	b.WriteString(theme.MetaText.Render("Press Esc, q, click anywhere, or " + displayKey(kb.Merge().Shortcuts) + " to close"))
+	footerLines := []string{
+		theme.Rule(innerW),
+		theme.MetaText.Render(truncateStr("Ghost: Tab word   → accept all   Esc dismiss   /suggest on|off", innerW)),
+		theme.MetaText.Render(truncateStr("Drag text to copy   ⇧Tab switch views   Shift+Enter newline", innerW)),
+	}
 
-	box := theme.OverlayFrame.Width(boxW).Render(b.String())
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+	maxBoxH := maxInt(10, height-4)
+	maxInner := maxInt(4, maxBoxH-4)
+	maxBody := maxInt(2, maxInner-len(headerLines)-len(footerLines))
+	maxScroll := maxInt(0, len(bodyLines)-maxBody)
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	visibleBody := bodyLines
+	if len(bodyLines) > maxBody {
+		end := minInt(len(bodyLines), scroll+maxBody)
+		if end < len(bodyLines) && maxBody > 1 {
+			visibleBody = append(append([]string(nil), bodyLines[scroll:end-1]...), theme.MetaText.Render("  ↓ more"))
+		} else {
+			visibleBody = bodyLines[scroll:end]
+		}
+	}
+
+	lines := make([]string, 0, len(headerLines)+len(visibleBody)+len(footerLines))
+	lines = append(lines, headerLines...)
+	lines = append(lines, visibleBody...)
+	lines = append(lines, footerLines...)
+
+	return theme.OverlayFrame.Width(boxW).Render(strings.Join(lines, "\n")), maxScroll
 }
 
 func displayKey(k string) string {

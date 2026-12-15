@@ -39,7 +39,7 @@ func TestV11MouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 		t.Fatalf("expected ctrl+_ (Ctrl+/) to open shortcuts overlay")
 	}
 	view := m.View()
-	if !strings.Contains(view, "Pantheon Keyboard Shortcuts") || !strings.Contains(view, "Ctrl+P") {
+	if !strings.Contains(view, "Φ Shortcuts") || !strings.Contains(view, "Ctrl+P") {
 		t.Fatalf("expected shortcuts overlay to include remapped Ctrl+P, got:\n%s", view)
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})

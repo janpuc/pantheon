@@ -151,6 +151,12 @@ func RenderStreamDocumentWithPlatinumState(theme Theme, items []ChatItem, width 
 // highlighting strictly on 1-line clickable toggle headers, returning the document, 1-line header hit zones,
 // and user prompt turn-band start lines for scroll-boundary haptics.
 func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
+	return RenderStreamDocumentWithLinks(theme, items, width, defaultExpanded, expandedByItem, expandedThinking, expandedMemories, spinnerView, liveStats, project, baseURL, "", hoveredTarget, kbOpt...)
+}
+
+// RenderStreamDocumentWithLinks renders the Stream document with OSC 8 hyperlinks for artifacts,
+// HTTP(S) URLs, and existing local workspace files inside pinnedDir, plus paired hover highlights.
+func RenderStreamDocumentWithLinks(theme Theme, items []ChatItem, width int, defaultExpanded bool, expandedByItem map[int]bool, expandedThinking map[int]bool, expandedMemories map[int]bool, spinnerView string, liveStats string, project string, baseURL string, pinnedDir string, hoveredTarget string, kbOpt ...config.KeyMap) (string, []LineRange, []int) {
 	kb := config.DefaultKeyMap()
 	if len(kbOpt) > 0 {
 		kb = kbOpt[0].Merge()
@@ -299,10 +305,10 @@ func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, def
 				var prose string
 				if it.Streaming {
 					wrapped := strings.Join(wrapPlainLines(it.Text, maxInt(24, docW-4)), "\n")
-					prose = indentBlock(LinkifyArtifacts(wrapped, baseURL)+theme.BadgeInfo.Render(ghostCaretGlyph), "  ")
+					prose = indentBlock(LinkifyStreamContent(wrapped, baseURL, pinnedDir)+theme.BadgeInfo.Render(ghostCaretGlyph), "  ")
 				} else {
 					md := RenderMarkdownWithTheme(it.Text, maxInt(24, docW-4), theme.Light)
-					prose = indentBlock(LinkifyArtifacts(md, baseURL), "  ")
+					prose = indentBlock(LinkifyStreamContent(md, baseURL, pinnedDir), "  ")
 				}
 				appendPart(prose, len(parts) > 0, "")
 			}
@@ -325,9 +331,14 @@ func RenderStreamDocumentWithHover(theme Theme, items []ChatItem, width int, def
 				}
 			}
 			cmdHovered := hoveredTarget == fmt.Sprintf("stream:tools:%d", idx)
-			blk := indentBlock(renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, cmdHovered, kb), "  ")
+			expandHovered := hoveredTarget == fmt.Sprintf("stream:tools_expand:%d", idx)
+			rawCmd, expandOffset := renderLocalCmdBlock(theme, it, spinnerView, maxInt(20, docW-4), itemExpanded, cmdHovered, expandHovered, kb)
+			blk := indentBlock(LinkifyStreamContent(rawCmd, baseURL, pinnedDir), "  ")
 			tbLines := strings.Count(blk, "\n") + 1
 			toolZones = append(toolZones, LineRange{Start: lineCursor, End: lineCursor + 1, ItemIdx: idx, Kind: "tools"})
+			if expandOffset >= 0 {
+				toolZones = append(toolZones, LineRange{Start: lineCursor + expandOffset, End: lineCursor + expandOffset + 1, ItemIdx: idx, Kind: "tools_expand"})
+			}
 			blocks = append(blocks, blk)
 			lineCursor += tbLines
 
@@ -616,7 +627,9 @@ func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
 	chipStyle := lipgloss.NewStyle().Background(theme.UserBandBg).Foreground(theme.Accent)
 
 	var bodyParts []string
-	if len(it.Attachments) > 0 {
+	// Render detached attachment chips ONLY for attachments not already embedded inline in promptText.
+	inlineEmbedded := strings.Contains(it.Text, "[Attachment #")
+	if len(it.Attachments) > 0 && !inlineEmbedded {
 		for _, a := range it.Attachments {
 			bodyParts = append(bodyParts, chipStyle.Render(RenderArtifactChip(baseURL, a)))
 		}
@@ -636,9 +649,11 @@ func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
 	}
 
 	if promptText != "" {
-		if projTag != "" && !strings.Contains(promptText, "\n") && prefixW+lipgloss.Width(promptText)+2+lipgloss.Width(projTag) <= innerW {
-			gap := maxInt(2, innerW-prefixW-lipgloss.Width(promptText)-lipgloss.Width(projTag))
-			bodyParts = append(bodyParts, prefixStr+textStyle.Render(promptText)+textStyle.Render(strings.Repeat(" ", gap))+metaStyle.Render(projTag))
+		renderedSingleLine := renderUserBandPromptWithAttachmentPills(promptText, baseURL, textStyle, chipStyle)
+		singleW := lipgloss.Width(renderedSingleLine)
+		if projTag != "" && !strings.Contains(promptText, "\n") && prefixW+singleW+2+lipgloss.Width(projTag) <= innerW {
+			gap := maxInt(2, innerW-prefixW-singleW-lipgloss.Width(projTag))
+			bodyParts = append(bodyParts, prefixStr+renderedSingleLine+textStyle.Render(strings.Repeat(" ", gap))+metaStyle.Render(projTag))
 			projTag = ""
 		} else {
 			if projTag != "" {
@@ -646,14 +661,23 @@ func renderUserBand(theme Theme, it ChatItem, docW int, baseURL string) string {
 				bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", pad))+metaStyle.Render(projTag))
 				projTag = ""
 			}
-			wrapped := wrapPlainLines(promptText, maxInt(12, innerW-prefixW))
-			for i, wl := range wrapped {
-				if i == 0 && prefixStr != "" {
-					bodyParts = append(bodyParts, prefixStr+textStyle.Render(wl))
-				} else if prefixW > 0 {
-					bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", prefixW)+wl))
+			if inlineEmbedded && !strings.Contains(promptText, "\n") {
+				if prefixStr != "" {
+					bodyParts = append(bodyParts, prefixStr+renderedSingleLine)
 				} else {
-					bodyParts = append(bodyParts, textStyle.Render(wl))
+					bodyParts = append(bodyParts, renderedSingleLine)
+				}
+			} else {
+				wrapped := wrapPlainLines(promptText, maxInt(12, innerW-prefixW))
+				for i, wl := range wrapped {
+					renderedLine := renderUserBandPromptWithAttachmentPills(wl, baseURL, textStyle, chipStyle)
+					if i == 0 && prefixStr != "" {
+						bodyParts = append(bodyParts, prefixStr+renderedLine)
+					} else if prefixW > 0 {
+						bodyParts = append(bodyParts, textStyle.Render(strings.Repeat(" ", prefixW))+renderedLine)
+					} else {
+						bodyParts = append(bodyParts, renderedLine)
+					}
 				}
 			}
 		}
@@ -836,13 +860,14 @@ func renderLiveToolStepTree(theme Theme, traces []engine.ToolTrace, starts []tim
 	return strings.Join(lines, "\n")
 }
 
-func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, hovered bool, kb config.KeyMap) string {
+func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int, expanded bool, hoveredHeader bool, hoveredExpand bool, kb config.KeyMap) (string, int) {
+	_ = kb
 	cmdText := strings.TrimSpace(it.Command)
 	if cmdText == "" {
 		cmdText = strings.TrimSpace(it.Text)
 	}
 	cmdStyle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
-	if hovered {
+	if hoveredHeader {
 		cmdStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
 	}
 	head := theme.BadgeCmd.Render("! ") + cmdStyle.Render(cmdText)
@@ -851,7 +876,7 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 		if !it.StartedAt.IsZero() {
 			elapsed = fmt.Sprintf("  %.1fs", time.Since(it.StartedAt).Seconds())
 		}
-		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed)
+		return head + "\n" + theme.MetaText.Render("  "+spinnerView+" running locally"+elapsed), -1
 	}
 
 	statusBadge := theme.BadgeOK.Render("exit 0")
@@ -871,22 +896,29 @@ func renderLocalCmdBlock(theme Theme, it ChatItem, spinnerView string, width int
 	if trimmed := strings.TrimRight(it.Text, "\n"); trimmed != "" {
 		outLines = strings.Split(trimmed, "\n")
 	}
-	toggleKey := displayKey(kb.Merge().ToggleOut)
 	if !expanded && len(outLines) > 6 {
-		preview := strings.Join(outLines[:4], "\n")
-		more := fmt.Sprintf("  ▸ %d lines (%s to expand)", len(outLines), toggleKey)
-		return headerLine + "\n" +
-			theme.ToolBar.Width(maxInt(20, width)).Render(preview+"\n"+theme.MetaText.Render(more))
+		previewLines := outLines[:4]
+		moreCount := len(outLines) - len(previewLines)
+		moreText := fmt.Sprintf("▸ %d more lines", moreCount)
+		moreStyle := theme.MetaText
+		if hoveredExpand {
+			moreStyle = lipgloss.NewStyle().Foreground(theme.HoverColor()).Bold(true)
+		}
+		body := strings.Join(previewLines, "\n") + "\n" + moreStyle.Render(moreText)
+		renderedBody := theme.ToolBar.Width(maxInt(20, width)).Render(body)
+		// headerLine is line 0; expand row is the last line of renderedBody.
+		expandOffset := 1 + strings.Count(renderedBody, "\n")
+		return headerLine + "\n" + renderedBody, expandOffset
 	}
 	if len(outLines) == 0 {
-		return headerLine + theme.MetaText.Render("  (no output)")
+		return headerLine + theme.MetaText.Render("  (no output)"), -1
 	}
 	body := strings.Join(outLines, "\n")
 	if it.Truncated {
 		body += "\n" + theme.MetaText.Render("(output truncated at 32 KiB)")
 	}
 	return headerLine + "\n" +
-		theme.ToolBar.Width(maxInt(20, width)).Render(body)
+		theme.ToolBar.Width(maxInt(20, width)).Render(body), -1
 }
 
 func renderToolTraces(theme Theme, traces []engine.ToolTrace, width int, expanded bool, kb config.KeyMap) string {

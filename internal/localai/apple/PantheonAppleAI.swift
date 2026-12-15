@@ -163,10 +163,13 @@ private func completionInstructions(for mode: String) -> String {
         """
     }
     return """
-    Complete the user's partial single-line terminal prompt naturally using the workspace, branch, and recent conversation context.
+    You are predicting the developer's NEXT prompt or question typed into an AI coding assistant composer.
+    Complete the partial single-line developer draft into one natural, actionable prompt or question (4 to 14 words total) grounded in the workspace, branch, and recent context.
     Always start the text field with the exact Draft prefix verbatim (never drop, change, or replace the starting letters).
-    Never answer the prompt and never output meta commentary.
+    NEVER summarize or parrot prior assistant bullet points, NEVER emit "Label: ..." notes, NEVER answer the prompt, and NEVER output meta commentary.
     Examples:
+    Draft: "P" -> "Please summarize the latest changes"
+    Draft: "Pl" -> "Please check the git diff before committing"
     Draft: "T" -> "Tell me what changed on this branch"
     Draft: "c" -> "check the pod logs in the ai namespace"
     Draft: "why is the ingress " -> "why is the ingress returning 502"

@@ -8,17 +8,22 @@ import (
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
-// RenderUsageOverlay renders the pi-usage inspired multi-window quota overlay.
+// RenderUsageOverlay renders the multi-window quota overlay centered in width x height.
 func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsageLedger, refreshing bool, width, height int) string {
-	boxW := minInt(width-4, 86)
-	if boxW < 42 {
-		boxW = maxInt(width-2, 36)
-	}
-	innerW := boxW - 6
+	box, _ := RenderUsageBox(theme, quotas, ledger, refreshing, width, height, 0)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+// RenderUsageBox renders the framed Monolithic Basalt Quotas modal box strictly clamped within
+// (width-4) x (height-4) with vertical scrolling and quiet status cues, returning the box and maxScroll.
+func RenderUsageBox(theme Theme, quotas []usage.PlanQuota, ledger []TankUsageLedger, refreshing bool, width, height, scroll int) (string, int) {
+	maxBoxW := maxInt(32, width-4)
+	boxW := minInt(maxBoxW, 84)
+	innerW := maxInt(22, boxW-6)
 
 	var headerLines []string
-	title := theme.AsstLabel.Render("Subscription and Flat-Rate Quotas")
-	hint := theme.MetaText.Render("r refresh   Esc close")
+	title := theme.BadgeInfo.Render(BrandGlyph) + " " + theme.AsstLabel.Render("Quotas")
+	hint := theme.MetaText.Render("r refresh   Esc")
 	if refreshing {
 		hint = theme.BadgeInfo.Render("probing providers")
 	}
@@ -36,16 +41,19 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 	var bodyLines []string
 	if len(active) == 0 {
 		bodyLines = append(bodyLines, "")
-		bodyLines = append(bodyLines, theme.MetaText.Render("No quota pools probed yet. Press r to refresh configured providers."))
+		bodyLines = append(bodyLines, theme.MetaText.Render("No quota pools probed yet. Press r to refresh."))
 	} else {
 		barW := 18
 		if innerW < 58 {
 			barW = 10
 		}
+		if innerW < 44 {
+			barW = 6
+		}
 		for _, q := range active {
 			planTag := ""
 			if q.Plan != "" {
-				planTag = " " + theme.MetaText.Render("["+q.Plan+"]")
+				planTag = "  " + theme.MetaText.Render(q.Plan)
 			}
 			var badge string
 			switch {
@@ -58,7 +66,8 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 			case q.Stale || q.Status == usage.StatusStale:
 				badge = theme.BadgeWarn.Render("stale")
 			default:
-				badge = theme.BadgeOK.Render("ok")
+				// Quiet when healthy: dim muted ok instead of shouting green.
+				badge = theme.MetaText.Render("ok")
 			}
 			headLeft := theme.AsstLabel.Render(q.Label) + planTag
 			gap := maxInt(1, innerW-lipgloss.Width(headLeft)-lipgloss.Width(badge))
@@ -68,7 +77,11 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 				bodyLines = append(bodyLines, theme.BadgeErr.Render("  rate-limited, resets in "+FormatCountdown(q.LimitedUntil)))
 			}
 			if len(q.Windows) == 0 && q.Error != "" {
-				bodyLines = append(bodyLines, theme.MetaText.Render("  "+truncateStr(q.Error, innerW-2)))
+				bodyLines = append(bodyLines, theme.MetaText.Render("  "+truncateStr(q.Error, maxInt(12, innerW-2))))
+			}
+			nameW := 18
+			if innerW < 52 {
+				nameW = 12
 			}
 			for _, w := range q.Windows {
 				winName := w.Label
@@ -80,10 +93,13 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 				if reset != "" {
 					reset = "  " + reset
 				}
-				row := fmt.Sprintf("  %-18s %s  %5.1f%% left%s", truncateStr(winName, 18), bar, w.RemainingPct, reset)
+				row := fmt.Sprintf("  %-*s %s  %5.1f%%%s", nameW, truncateStr(winName, nameW), bar, w.RemainingPct, reset)
 				bodyLines = append(bodyLines, row)
 			}
 			bodyLines = append(bodyLines, "")
+		}
+		if len(bodyLines) > 0 && bodyLines[len(bodyLines)-1] == "" {
+			bodyLines = bodyLines[:len(bodyLines)-1]
 		}
 	}
 
@@ -95,28 +111,39 @@ func RenderUsageOverlay(theme Theme, quotas []usage.PlanQuota, ledger []TankUsag
 			saved += u.SavedUSD
 		}
 		footerLines = append(footerLines, theme.Rule(innerW))
-		footerLines = append(footerLines, fmt.Sprintf("%s  %s   %s  %s",
+		footerLines = append(footerLines, fmt.Sprintf("%s %s   %s %s",
 			theme.MetaText.Render("Included saved:"),
-			theme.BadgeOK.Render(fmt.Sprintf("$%.4f ($0 actual)", saved)),
-			theme.MetaText.Render("Metered API:"),
+			theme.BadgeOK.Render(fmt.Sprintf("$%.4f", saved)),
+			theme.MetaText.Render("Metered:"),
 			theme.AsstLabel.Render(fmt.Sprintf("$%.4f", metered)),
 		))
 	}
 
-	// Clamp body lines cleanly so header and footer stay visible even on narrow 24-row terminals.
-	maxInner := maxInt(6, height-6)
+	maxBoxH := maxInt(10, height-4)
+	// OverlayFrame adds border(2) + vertical padding(2) = 4 lines.
+	maxInner := maxInt(4, maxBoxH-4)
 	maxBody := maxInt(2, maxInner-len(headerLines)-len(footerLines))
+	maxScroll := maxInt(0, len(bodyLines)-maxBody)
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	visibleBody := bodyLines
 	if len(bodyLines) > maxBody {
-		hidden := len(bodyLines) - (maxBody - 1)
-		bodyLines = append(bodyLines[:maxBody-1], theme.MetaText.Render(fmt.Sprintf("  +%d more lines (resize terminal to view all)", hidden)))
+		end := minInt(len(bodyLines), scroll+maxBody)
+		if end < len(bodyLines) && maxBody > 1 {
+			visibleBody = append(append([]string(nil), bodyLines[scroll:end-1]...), theme.MetaText.Render("  ↓ more"))
+		} else {
+			visibleBody = bodyLines[scroll:end]
+		}
 	}
 
-	lines := make([]string, 0, len(headerLines)+len(bodyLines)+len(footerLines))
+	lines := make([]string, 0, len(headerLines)+len(visibleBody)+len(footerLines))
 	lines = append(lines, headerLines...)
-	lines = append(lines, bodyLines...)
+	lines = append(lines, visibleBody...)
 	lines = append(lines, footerLines...)
 
-	content := strings.Join(lines, "\n")
-	box := theme.OverlayFrame.Width(boxW).Render(content)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+	return theme.OverlayFrame.Width(boxW).Render(strings.Join(lines, "\n")), maxScroll
 }

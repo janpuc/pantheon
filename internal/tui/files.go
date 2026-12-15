@@ -1,13 +1,18 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
@@ -158,3 +163,268 @@ func FormatBytes(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 }
+
+// LinkHit describes one clickable hyperlink, local file path, or artifact chip in a rendered view.
+type LinkHit struct {
+	Line     int
+	StartCol int
+	EndCol   int
+	Kind     string // "artifact" | "file" | "url"
+	Target   string // artifact ID, absolute file path, or http(s) URL
+	Label    string
+}
+
+var (
+	osc8LinkRe     = regexp.MustCompile(`\x1b\]8;;([^\x07\x1b]+)(?:\x07|\x1b\\)(.*?)\x1b\]8;;(?:\x07|\x1b\\)`)
+	httpURLRe      = regexp.MustCompile(`https?://[^\s<>"'` + "`" + `)\]]+`)
+	localPathCandRe = regexp.MustCompile(`(?:^|[\s(` + "`" + `"'\[])((?:~\/|\/|\.\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.[A-Za-z0-9]{1,10})(?:$|[\s),.:;'"` + "`" + `\]])`)
+	artifactPathIDRe = regexp.MustCompile(`/api/v1/artifacts/([A-Za-z0-9_-]{8,})/download`)
+)
+
+// resolveExistingLocalFile resolves cand against pinnedDir (or absolute / ~ path) and returns the
+// absolute path only if the file currently exists on disk as a regular file.
+func resolveExistingLocalFile(cand, pinnedDir string) (string, bool) {
+	c := strings.TrimSpace(cand)
+	if c == "" || strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://") || strings.HasPrefix(c, "artifact://") {
+		return "", false
+	}
+	if strings.HasPrefix(c, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			c = filepath.Join(home, c[2:])
+		}
+	} else if !filepath.IsAbs(c) {
+		if strings.TrimSpace(pinnedDir) == "" {
+			return "", false
+		}
+		c = filepath.Join(pinnedDir, c)
+	}
+	info, err := os.Stat(c)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	abs, err := filepath.Abs(c)
+	if err != nil {
+		abs = c
+	}
+	return abs, true
+}
+
+// LinkifyStreamContent wraps artifact:// links, HTTP(S) URLs, and existing local workspace files
+// in native OSC 8 hyperlinks so Cmd+Click works natively in Ghostty/iTerm2 and single-click works in TUI.
+func LinkifyStreamContent(text, baseURL, pinnedDir string) string {
+	if text == "" {
+		return ""
+	}
+	out := LinkifyArtifacts(text, baseURL)
+	if !strings.Contains(out, "\x1b]8;;") {
+		out = linkifyPlainURLsAndFiles(out, pinnedDir)
+		return out
+	}
+	// Preserve existing OSC 8 segments untouched; linkify only gaps between them.
+	locs := osc8LinkRe.FindAllStringIndex(out, -1)
+	if len(locs) == 0 {
+		return linkifyPlainURLsAndFiles(out, pinnedDir)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] > pos {
+			b.WriteString(linkifyPlainURLsAndFiles(out[pos:loc[0]], pinnedDir))
+		}
+		b.WriteString(out[loc[0]:loc[1]])
+		pos = loc[1]
+	}
+	if pos < len(out) {
+		b.WriteString(linkifyPlainURLsAndFiles(out[pos:], pinnedDir))
+	}
+	return b.String()
+}
+
+func linkifyPlainURLsAndFiles(seg, pinnedDir string) string {
+	if seg == "" {
+		return ""
+	}
+	// 1. Wrap plain http(s) URLs.
+	seg = httpURLRe.ReplaceAllStringFunc(seg, func(match string) string {
+		trimmed := strings.TrimRight(match, ".,;:!?")
+		trail := match[len(trimmed):]
+		if trimmed == "" {
+			return match
+		}
+		return FormatOSC8Link(trimmed, trimmed) + trail
+	})
+	if strings.TrimSpace(pinnedDir) == "" && !strings.Contains(seg, "/") {
+		return seg
+	}
+	// 2. Wrap existing local file paths (avoiding already-linkified OSC 8 spans).
+	locs := osc8LinkRe.FindAllStringIndex(seg, -1)
+	if len(locs) == 0 {
+		return linkifyLocalFilesOnly(seg, pinnedDir)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] > pos {
+			b.WriteString(linkifyLocalFilesOnly(seg[pos:loc[0]], pinnedDir))
+		}
+		b.WriteString(seg[loc[0]:loc[1]])
+		pos = loc[1]
+	}
+	if pos < len(seg) {
+		b.WriteString(linkifyLocalFilesOnly(seg[pos:], pinnedDir))
+	}
+	return b.String()
+}
+
+func linkifyLocalFilesOnly(seg, pinnedDir string) string {
+	if seg == "" {
+		return ""
+	}
+	locs := localPathCandRe.FindAllStringSubmatchIndex(seg, -1)
+	if len(locs) == 0 {
+		return seg
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		cStart, cEnd := loc[2], loc[3]
+		if cStart < pos {
+			continue
+		}
+		cand := seg[cStart:cEnd]
+		abs, ok := resolveExistingLocalFile(cand, pinnedDir)
+		if !ok {
+			continue
+		}
+		b.WriteString(seg[pos:cStart])
+		fileURL := (&url.URL{Scheme: "file", Path: abs}).String()
+		b.WriteString(FormatOSC8Link(fileURL, cand))
+		pos = cEnd
+	}
+	if pos < len(seg) {
+		b.WriteString(seg[pos:])
+	}
+	return b.String()
+}
+
+// ExtractRenderedLinks scans a rendered multi-line document for OSC 8 links and returns exact
+// visual (Line, StartCol, EndCol) hitboxes for hover highlighting and single-click open/download.
+func ExtractRenderedLinks(renderedDoc, baseURL, pinnedDir string) []LinkHit {
+	if renderedDoc == "" {
+		return nil
+	}
+	lines := strings.Split(renderedDoc, "\n")
+	var hits []LinkHit
+	for lineIdx, line := range lines {
+		if !strings.Contains(line, "\x1b]8;;") {
+			continue
+		}
+		locs := osc8LinkRe.FindAllStringSubmatchIndex(line, -1)
+		for _, loc := range locs {
+			target := line[loc[2]:loc[3]]
+			rawLabel := line[loc[4]:loc[5]]
+			plainLabel := strings.TrimSpace(ansi.Strip(rawLabel))
+			if plainLabel == "" {
+				continue
+			}
+			startCol := ansi.StringWidth(line[:loc[0]])
+			labelW := ansi.StringWidth(rawLabel)
+			if labelW <= 0 {
+				continue
+			}
+			kind, resolved := classifyLinkTarget(target, baseURL, pinnedDir)
+			if kind == "" {
+				continue
+			}
+			hits = append(hits, LinkHit{
+				Line:     lineIdx,
+				StartCol: startCol,
+				EndCol:   startCol + labelW,
+				Kind:     kind,
+				Target:   resolved,
+				Label:    plainLabel,
+			})
+		}
+	}
+	return hits
+}
+
+func classifyLinkTarget(target, baseURL, pinnedDir string) (kind string, resolved string) {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(t, "artifact://") {
+		return "artifact", strings.TrimPrefix(t, "artifact://")
+	}
+	if m := artifactPathIDRe.FindStringSubmatch(t); len(m) == 2 {
+		if baseURL == "" || strings.HasPrefix(t, strings.TrimRight(baseURL, "/")) || strings.HasPrefix(t, "/api/v1/artifacts/") {
+			return "artifact", m[1]
+		}
+	}
+	if strings.HasPrefix(t, "file://") {
+		if u, err := url.Parse(t); err == nil && u.Path != "" {
+			return "file", u.Path
+		}
+	}
+	if strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://") {
+		return "url", t
+	}
+	if abs, ok := resolveExistingLocalFile(t, pinnedDir); ok {
+		return "file", abs
+	}
+	return "", ""
+}
+
+// UniqueDownloadDest chooses a sanitized, non-clobbering destination path in ~/Downloads
+// (falling back to os.TempDir() if ~/Downloads is unavailable).
+func UniqueDownloadDest(filename string) string {
+	clean := filepath.Base(strings.TrimSpace(filename))
+	if clean == "" || clean == "." || clean == "/" {
+		clean = "pantheon-artifact"
+	}
+	clean = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == ':' {
+			return '_'
+		}
+		return r
+	}, clean)
+	dir := os.TempDir()
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dl := filepath.Join(home, "Downloads")
+		if err := os.MkdirAll(dl, 0o755); err == nil {
+			dir = dl
+		}
+	}
+	cand := filepath.Join(dir, clean)
+	if _, err := os.Stat(cand); os.IsNotExist(err) {
+		return cand
+	}
+	ext := filepath.Ext(clean)
+	stem := strings.TrimSuffix(clean, ext)
+	for i := 2; i < 1000; i++ {
+		next := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(next); os.IsNotExist(err) {
+			return next
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, time.Now().Unix(), ext))
+}
+
+// openLocalTargetFn is a package hook allowing tests to intercept OS file/URL launches.
+var openLocalTargetFn = openLocalTarget
+
+func openLocalTarget(target string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.CommandContext(ctx, "open", target).Start()
+	default:
+		if p, err := exec.LookPath("xdg-open"); err == nil {
+			return exec.CommandContext(ctx, p, target).Start()
+		}
+		return fmt.Errorf("no opener available for %s", target)
+	}
+}
+

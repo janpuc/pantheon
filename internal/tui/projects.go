@@ -91,8 +91,8 @@ func projectListWindow(st *ProjectsState, width, bodyHeight int) (listW, start, 
 		availH = maxInt(4, bodyHeight-1)
 	}
 	maxListH := availH
-	if width >= 96 {
-		listW = minInt(34, width/3)
+	if width >= 76 {
+		listW = minInt(32, maxInt(20, width/3))
 	} else {
 		listW = maxInt(20, width-2)
 		maxListH = maxInt(2, availH/3)
@@ -110,8 +110,21 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 	}
 
 	if len(st.Projects) == 0 {
-		lines = append(lines, "", theme.MetaText.Render("No projects yet. Use /spark <idea> in Stream to create one."))
-		return strings.Join(lines, "\n")
+		phiCol := lipgloss.Color("#38bdf8")
+		if theme.Light {
+			phiCol = lipgloss.Color("#0284c7")
+		}
+		empty := strings.Join([]string{
+			lipgloss.NewStyle().Foreground(phiCol).Bold(true).Render(BrandGlyph),
+			"",
+			theme.AsstLabel.Render("No projects yet"),
+			theme.MetaText.Render("Use /spark <idea> in Stream to create one"),
+		}, "\n")
+		centered := lipgloss.Place(maxInt(20, width), maxInt(6, height-len(lines)), lipgloss.Center, lipgloss.Center, empty)
+		if len(lines) > 0 {
+			return strings.Join(lines, "\n") + "\n" + centered
+		}
+		return centered
 	}
 	if st.Cursor >= len(st.Projects) {
 		st.Cursor = len(st.Projects) - 1
@@ -122,11 +135,17 @@ func RenderProjectsView(theme Theme, st *ProjectsState, recentRuns []brain.Run, 
 
 	availH := maxInt(4, height-len(lines))
 	listW, start, end := projectListWindow(st, width, height)
-	if width >= 96 {
+	if width >= 76 {
 		rightW := maxInt(24, width-listW-3)
 		left := renderProjectListWindow(theme, st, listW, start, end)
 		right, _ := renderProjectDetail(theme, st, recentRuns, rightW, availH)
-		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right))
+		divLines := make([]string, maxInt(lipgloss.Height(left), lipgloss.Height(right)))
+		faintPipe := theme.Divider.Render("│")
+		for i := range divLines {
+			divLines[i] = faintPipe
+		}
+		divider := strings.Join(divLines, "\n")
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, left, " ", divider, " ", right))
 	} else {
 		listRows := end - start
 		lines = append(lines, renderProjectListWindow(theme, st, listW, start, end))
@@ -142,12 +161,12 @@ func renderProjectListWindow(theme Theme, st *ProjectsState, width, start, end i
 	for i := start; i < end; i++ {
 		p := st.Projects[i]
 		stage := string(p.Stage)
-		name := truncateStr(p.Name, maxInt(10, width-len(stage)-6))
+		name := truncateStr(p.Name, maxInt(10, width-len(stage)-5))
 		if i == st.Cursor {
-			row := theme.BadgeInfo.Render("▸ ") + theme.AsstLabel.Render(name) + " " + theme.MetaText.Render("["+stage+"]")
+			row := theme.BadgeInfo.Render("▸ ") + theme.AsstLabel.Render(name) + "  " + theme.MetaText.Render(stage)
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		} else {
-			row := "  " + theme.MetaText.Render(name) + " " + theme.MetaText.Render("["+stage+"]")
+			row := "  " + theme.MetaText.Render(name) + "  " + theme.Divider.Render(stage)
 			rows = append(rows, lipgloss.NewStyle().Width(width).Render(row))
 		}
 	}
@@ -179,17 +198,25 @@ func projectDetailRuns(st *ProjectsState, recentRuns []brain.Run) []brain.Run {
 
 func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run, width, maxLines int) (string, projectRunMeta) {
 	proj := st.Projects[st.Cursor]
+	sectionTitle := lipgloss.NewStyle().Foreground(theme.Text).Bold(true)
 	var parts []string
-	parts = append(parts, theme.AsstLabel.Render(proj.Name)+"  "+theme.BadgeInfo.Render(string(proj.Stage)))
+	headLeft := theme.AsstLabel.Render(proj.Name) + "  " + theme.BadgeInfo.Render(string(proj.Stage))
+	mountHint := theme.KeyCap.Render("↵") + " " + theme.MetaText.Render("Mount in Stream")
+	if lipgloss.Width(headLeft)+lipgloss.Width(mountHint)+2 <= width {
+		gap := maxInt(2, width-lipgloss.Width(headLeft)-lipgloss.Width(mountHint))
+		parts = append(parts, headLeft+strings.Repeat(" ", gap)+mountHint)
+	} else {
+		parts = append(parts, headLeft)
+	}
 	parts = append(parts, theme.MetaText.Render("branch: "+proj.DefaultBranch))
 
-	// 30-Second "Where we left off" Resume Header (zero raw artifact URIs)
+	// 30-Second Summary Header (zero raw artifact URIs)
 	resume := proj.Resume
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && st.Detail.Project.Resume != nil {
 		resume = st.Detail.Project.Resume
 	}
 	if resume != nil {
-		parts = append(parts, "", theme.ToolHeader.Render("Where we left off"))
+		parts = append(parts, "", sectionTitle.Render("Summary"))
 		parts = append(parts, "  • Current:  "+truncateStr(sanitizeHumanText(resume.CurrentState), maxInt(20, width-14)))
 		verifiedLabel := "none yet"
 		if strings.TrimSpace(resume.LastVerifiedArtifact) != "" {
@@ -201,7 +228,7 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 
 	// Runs for this project (human-readable status, relative time, model, steps; zero raw ULIDs)
 	runs := projectDetailRuns(st, recentRuns)
-	parts = append(parts, "", theme.ToolHeader.Render("Runs"))
+	parts = append(parts, "", sectionTitle.Render("Runs"))
 	meta := projectRunMeta{runsStartRow: len(parts)}
 	if len(runs) == 0 {
 		parts = append(parts, theme.MetaText.Render("  no runs recorded"))
@@ -264,25 +291,25 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 		}
 	}
 
-	// Brain Claims (human prose, zero raw ULIDs)
+	// Memory claims (human prose, zero square brackets or raw ULIDs)
 	claims := st.Claims
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && len(st.Detail.Claims) > 0 {
 		claims = st.Detail.Claims
 	}
-	parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Brain Claims (%d)", len(claims))))
+	parts = append(parts, "", sectionTitle.Render(fmt.Sprintf("Memory (%d)", len(claims))))
 	if len(claims) == 0 {
-		parts = append(parts, theme.MetaText.Render("  no active claims"))
+		parts = append(parts, theme.MetaText.Render("  no active memories"))
 	} else {
 		for _, c := range claims[:minInt(5, len(claims))] {
 			cleanStmt := sanitizeHumanText(c.Statement)
-			parts = append(parts, fmt.Sprintf("  %s %s", theme.BadgeSub.Render("["+string(c.Layer)+"]"), truncateStr(cleanStmt, maxInt(16, width-16))))
+			parts = append(parts, fmt.Sprintf("  %s  %s", theme.BadgeSub.Render(string(c.Layer)), truncateStr(cleanStmt, maxInt(16, width-16))))
 		}
 	}
 
 	// Compiled Context Packet preview (only if space allows)
 	if st.Detail != nil && st.Detail.Project.ID == proj.ID && st.Detail.CompiledContext != nil {
 		cc := st.Detail.CompiledContext
-		parts = append(parts, "", theme.ToolHeader.Render(fmt.Sprintf("Project context (%d tokens)", cc.TokenCount)))
+		parts = append(parts, "", sectionTitle.Render(fmt.Sprintf("Project context (%d tokens)", cc.TokenCount)))
 		parts = append(parts, theme.MetaText.Render(truncateStr(sanitizeHumanText(cc.PacketMarkdown), 240)))
 	}
 
@@ -294,5 +321,5 @@ func renderProjectDetail(theme Theme, st *ProjectsState, recentRuns []brain.Run,
 			out = strings.Join(ls, "\n")
 		}
 	}
-	return theme.ToolBar.Width(width).Render(out), meta
+	return lipgloss.NewStyle().Width(width).Render(out), meta
 }

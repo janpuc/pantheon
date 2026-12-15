@@ -289,9 +289,14 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		if y >= topY && y < vpEndY {
 			docLine := m.viewport.YOffset + (y - topY)
 			for _, rng := range m.streamToolLines {
-				// Strictly restrict hover hit-testing to the 1-line clickable header row.
+				// Strictly restrict hover hit-testing to the 1-line clickable header or expand row.
 				if docLine == rng.Start {
 					return fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx)
+				}
+			}
+			for li, lh := range m.streamLinks {
+				if lh.Line == docLine && x >= lh.StartCol && x < lh.EndCol {
+					return fmt.Sprintf("stream:link:%d", li)
 				}
 			}
 			return ""
@@ -316,9 +321,11 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 
 func isViewportHoverTarget(id string) bool {
 	return strings.HasPrefix(id, "stream:tools:") ||
+		strings.HasPrefix(id, "stream:tools_expand:") ||
 		strings.HasPrefix(id, "stream:thinking:") ||
 		strings.HasPrefix(id, "stream:memories:") ||
-		strings.HasPrefix(id, "stream:error:")
+		strings.HasPrefix(id, "stream:error:") ||
+		strings.HasPrefix(id, "stream:link:")
 }
 
 func (m Model) handleHapticsCommand(rest string) (tea.Model, tea.Cmd) {

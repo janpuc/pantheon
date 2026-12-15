@@ -201,7 +201,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 		})
 	}
 	usageOut := stripOSCAndCSI(RenderUsageOverlay(DefaultTheme(), manyQuotas, []TankUsageLedger{{SavedUSD: 1.25, CostUSD: 0.12}}, true, 80, 24))
-	if !strings.Contains(usageOut, "Subscription and Flat-Rate Quotas") || !strings.Contains(usageOut, "Included saved:") {
+	if !strings.Contains(usageOut, "Φ Quotas") || !strings.Contains(usageOut, "Included saved:") {
 		t.Fatalf("expected Usage overlay header and footer visible on 80x24 terminal, got:\n%s", usageOut)
 	}
 	if strings.Contains(usageOut, "probing providers...") {
@@ -240,11 +240,11 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	m.projects.Projects = manyProjects
 	m.projects.Cursor = 10
 	m.activeTab = TabProjects
-	_, startProj, _ := projectListWindow(&m.projects, 80, maxInt(1, 24-topY-footerH))
+	_, startProj, _ := projectListWindow(&m.projects, 70, maxInt(1, 24-topY-footerH))
 	if startProj <= 0 {
-		t.Fatalf("expected Projects list window to shift for cursor=10 at 80x24, got start=%d", startProj)
+		t.Fatalf("expected narrow stacked Projects list window to shift for cursor=10 at 70x24, got start=%d", startProj)
 	}
-	updated, _ = m.handleProjectsClick(2, topY, topY, 80, 24)
+	updated, _ = m.handleProjectsClick(2, topY, topY, 70, 24)
 	m = updated.(Model)
 	if m.projects.Cursor != startProj {
 		t.Fatalf("expected clicking first visible windowed Projects row to select index %d, got %d", startProj, m.projects.Cursor)
@@ -287,7 +287,7 @@ func TestCycle2UTF8SpacedAtFilesProjectsIsolationAndNarrowOverlays(t *testing.T)
 	m.peek.Open = true
 	m.peek.Scroll = 0
 	m.peek.Turns = []PeekTurn{{Question: "test", Answer: "streaming", Streaming: true}}
-	updated, _ = m.handleMouseMsg(tea.MouseMsg{X: 10, Y: 10, Button: tea.MouseButtonWheelDown})
+	updated, _ = m.handleMouseMsg(tea.MouseMsg{X: 10, Y: m.peekTopY(m.height) + 2, Button: tea.MouseButtonWheelDown})
 	m = updated.(Model)
 	if m.peek.Scroll != 3 {
 		t.Fatalf("expected wheel down while Side-Peek open to scroll peek (+3), got %d", m.peek.Scroll)

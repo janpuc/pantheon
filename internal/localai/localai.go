@@ -445,6 +445,21 @@ func SanitizeGhostSuffix(prefix, raw string) string {
 		return ""
 	}
 
+	// Anti-label & anti-parrot firewall for 1-2 character prefixes:
+	// - Reject "Pl: ..." / "P: ..." colon label prefixes when prefix is <= 2 chars.
+	// - Reject "P active claims..." broken single-letter fragments starting with whitespace
+	//   unless the single character is a standalone English word ("I", "a", "A").
+	trimmedPrefixRunes := []rune(strings.TrimSpace(prefix))
+	if len(trimmedPrefixRunes) <= 2 && strings.HasPrefix(strings.TrimLeft(s, " \t"), ":") {
+		return ""
+	}
+	if len(trimmedPrefixRunes) == 1 && !endsSpace && (strings.HasPrefix(s, " ") || strings.HasPrefix(s, "\t")) {
+		ch := trimmedPrefixRunes[0]
+		if ch != 'I' && ch != 'a' && ch != 'A' {
+			return ""
+		}
+	}
+
 	if r := []rune(s); len(r) > 120 {
 		s = strings.TrimRight(string(r[:120]), " \t")
 	}

@@ -188,3 +188,69 @@ func expandInlineComposerAttachments(rawText string, atts []ComposerAttachment, 
 	llmPrompt = strings.TrimSpace(llmPrompt)
 	return llmPrompt, displayPrompt, attached
 }
+
+// findInlineTokenRuneBounds returns sorted [startRune, endRune) spans for all known inline
+// attachment tokens inside val so Left/Right cursor navigation jumps across tokens atomically.
+func findInlineTokenRuneBounds(val string, atts []ComposerAttachment) [][2]int {
+	if val == "" || len(atts) == 0 || !strings.Contains(val, "[#") {
+		return nil
+	}
+	byID := make(map[int]bool, len(atts))
+	for _, a := range atts {
+		byID[a.ID] = true
+	}
+	locs := inlineAttachTokenRe.FindAllStringSubmatchIndex(val, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	var out [][2]int
+	for _, loc := range locs {
+		id, err := strconv.Atoi(val[loc[2]:loc[3]])
+		if err != nil || !byID[id] {
+			continue
+		}
+		startRune := len([]rune(val[:loc[0]]))
+		endRune := len([]rune(val[:loc[1]]))
+		out = append(out, [2]int{startRune, endRune})
+	}
+	return out
+}
+
+var expandedInlineAttachRe = regexp.MustCompile(`\[Attachment #\d+:\s*([^\(\]]+?)(?:\s*\((artifact://[A-Za-z0-9_-]{8,})\))?\]`)
+
+// renderUserBandPromptWithAttachmentPills replaces expanded "[Attachment #N: file (artifact://id)]"
+// tokens inside a rendered user prompt line with clean clickable OSC 8 Oculus cyan filename pills
+// (zero raw ULIDs) while styling surrounding prose with textStyle.
+func renderUserBandPromptWithAttachmentPills(line, baseURL string, textStyle, chipStyle lipgloss.Style) string {
+	if !strings.Contains(line, "[Attachment #") {
+		return textStyle.Render(line)
+	}
+	locs := expandedInlineAttachRe.FindAllStringSubmatchIndex(line, -1)
+	if len(locs) == 0 {
+		return textStyle.Render(line)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] > pos {
+			b.WriteString(textStyle.Render(line[pos:loc[0]]))
+		}
+		fname := strings.TrimSpace(line[loc[2]:loc[3]])
+		if fname == "" {
+			fname = "attachment"
+		}
+		pill := chipStyle.Render(fname)
+		if loc[4] >= 0 && loc[5] > loc[4] {
+			artRef := line[loc[4]:loc[5]]
+			if dlURL := ArtifactDownloadURL(baseURL, artRef); dlURL != "" {
+				pill = FormatOSC8Link(dlURL, pill)
+			}
+		}
+		b.WriteString(pill)
+		pos = loc[1]
+	}
+	if pos < len(line) {
+		b.WriteString(textStyle.Render(line[pos:]))
+	}
+	return b.String()
+}
