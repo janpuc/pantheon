@@ -208,13 +208,17 @@ func (s *Shipper) Ship(ctx context.Context, req ShipRequest) (*ShipResult, error
 		return res, nil
 	}
 
+	cleanFiles := make(map[string]string, len(req.Files))
 	paths := make([]string, 0, len(req.Files))
-	for p := range req.Files {
+	for p, content := range req.Files {
 		clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(p), "/"))
 		if clean == "." || clean == "" || strings.HasPrefix(clean, "..") {
 			continue
 		}
-		paths = append(paths, clean)
+		if _, exists := cleanFiles[clean]; !exists {
+			paths = append(paths, clean)
+		}
+		cleanFiles[clean] = content
 	}
 	sort.Strings(paths)
 	if len(paths) == 0 {
@@ -224,9 +228,9 @@ func (s *Shipper) Ship(ctx context.Context, req ShipRequest) (*ShipResult, error
 	apiBase := s.resolveAPIBase(parsedHost, req.RepoURL)
 	switch s.providerName() {
 	case "gitea", "forgejo":
-		return s.shipGitea(ctx, apiBase, owner, repo, baseBranch, branch, title, commitMsg, req, paths, res)
+		return s.shipGitea(ctx, apiBase, owner, repo, baseBranch, branch, title, commitMsg, req, cleanFiles, paths, res)
 	default:
-		return s.shipGitHub(ctx, apiBase, owner, repo, baseBranch, branch, title, commitMsg, req, paths, res)
+		return s.shipGitHub(ctx, apiBase, owner, repo, baseBranch, branch, title, commitMsg, req, cleanFiles, paths, res)
 	}
 }
 
@@ -258,14 +262,14 @@ func (s *Shipper) resolveAPIBase(parsedHost, repoURL string) string {
 	return "https://api.github.com"
 }
 
-func (s *Shipper) shipGitHub(ctx context.Context, apiBase, owner, repo, baseBranch, branch, title, commitMsg string, req ShipRequest, paths []string, res *ShipResult) (*ShipResult, error) {
+func (s *Shipper) shipGitHub(ctx context.Context, apiBase, owner, repo, baseBranch, branch, title, commitMsg string, req ShipRequest, cleanFiles map[string]string, paths []string, res *ShipResult) (*ShipResult, error) {
 	// 1. Resolve base branch head SHA.
 	var refResp struct {
 		Object struct {
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := s.doJSON(ctx, apiBase, http.MethodGet, fmt.Sprintf("/repos/%s/%s/git/ref/heads/%s", owner, repo, url.PathEscape(baseBranch)), nil, &refResp); err != nil {
+	if err := s.doJSON(ctx, apiBase, http.MethodGet, fmt.Sprintf("/repos/%s/%s/git/ref/heads/%s", owner, repo, escapeRepoFilePath(baseBranch)), nil, &refResp); err != nil {
 		return nil, fmt.Errorf("resolve base branch %s: %w", baseBranch, err)
 	}
 	baseSHA := refResp.Object.SHA
@@ -295,7 +299,7 @@ func (s *Shipper) shipGitHub(ctx context.Context, apiBase, owner, repo, baseBran
 		var blobResp struct {
 			SHA string `json:"sha"`
 		}
-		content := req.Files[p]
+		content := cleanFiles[p]
 		if err := s.doJSON(ctx, apiBase, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/blobs", owner, repo), map[string]any{
 			"content":  base64.StdEncoding.EncodeToString([]byte(content)),
 			"encoding": "base64",
@@ -339,7 +343,7 @@ func (s *Shipper) shipGitHub(ctx context.Context, apiBase, owner, repo, baseBran
 		"ref": "refs/heads/" + branch,
 		"sha": commitResp.SHA,
 	}, nil); err != nil {
-		if uerr := s.doJSON(ctx, apiBase, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", owner, repo, url.PathEscape(branch)), map[string]any{
+		if uerr := s.doJSON(ctx, apiBase, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", owner, repo, escapeRepoFilePath(branch)), map[string]any{
 			"sha":   commitResp.SHA,
 			"force": false,
 		}, nil); uerr != nil {
@@ -367,7 +371,7 @@ func (s *Shipper) shipGitHub(ctx context.Context, apiBase, owner, repo, baseBran
 	return res, nil
 }
 
-func (s *Shipper) shipGitea(ctx context.Context, apiBase, owner, repo, baseBranch, branch, title, commitMsg string, req ShipRequest, paths []string, res *ShipResult) (*ShipResult, error) {
+func (s *Shipper) shipGitea(ctx context.Context, apiBase, owner, repo, baseBranch, branch, title, commitMsg string, req ShipRequest, cleanFiles map[string]string, paths []string, res *ShipResult) (*ShipResult, error) {
 	// 1. Create target branch from baseBranch (allow 409 Conflict if branch already exists on retry).
 	if err := s.doJSON(ctx, apiBase, http.MethodPost, fmt.Sprintf("/repos/%s/%s/branches", owner, repo), map[string]any{
 		"new_branch_name": branch,
@@ -385,7 +389,7 @@ func (s *Shipper) shipGitea(ctx context.Context, apiBase, owner, repo, baseBranc
 		method := http.MethodPost
 		payload := map[string]any{
 			"branch":  branch,
-			"content": base64.StdEncoding.EncodeToString([]byte(req.Files[p])),
+			"content": base64.StdEncoding.EncodeToString([]byte(cleanFiles[p])),
 			"message": commitMsg,
 		}
 		if err := s.doJSON(ctx, apiBase, http.MethodGet, fmt.Sprintf("/repos/%s/%s/contents/%s?ref=%s", owner, repo, escapedPath, url.QueryEscape(branch)), nil, &existing); err == nil && existing.SHA != "" {
@@ -501,7 +505,15 @@ func sanitizeBranch(raw string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "/-.")
-	out = strings.ReplaceAll(out, "..", "-")
+	for {
+		next := strings.ReplaceAll(out, "..", "-")
+		next = strings.ReplaceAll(next, "//", "/")
+		next = strings.Trim(next, "/-.")
+		if next == out {
+			break
+		}
+		out = next
+	}
 	if len(out) > 80 {
 		out = strings.TrimRight(out[:80], "/-.")
 	}

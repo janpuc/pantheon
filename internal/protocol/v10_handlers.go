@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
@@ -169,6 +171,23 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		P256DH:    p256dh,
 		Auth:      authSecret,
 		UserAgent: r.UserAgent(),
+	}
+	if rec.Endpoint == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("endpoint is required"))
+		return
+	}
+	u, err := url.Parse(rec.Endpoint)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Hostname()) == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("push endpoint must be a valid https:// URL"))
+		return
+	}
+	if err := codemode.ValidatePublicURL(r.Context(), rec.Endpoint); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid push endpoint: %w", err))
+		return
+	}
+	if rec.P256DH == "" || rec.Auth == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("p256dh and auth keys are required"))
+		return
 	}
 	if err := s.Brain.Store.UpsertPushSubscription(r.Context(), rec); err != nil {
 		writeErr(w, http.StatusBadRequest, err)

@@ -2,6 +2,7 @@ package gitship
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -177,5 +178,132 @@ func TestForgejoGiteaAndCustomHostShipping(t *testing.T) {
 	}
 	if res.PRNumber != 9 || res.PRURL != "https://git.example.org/acme/service/pulls/9" || res.CommitSHA != "forgejo-commit-1" {
 		t.Fatalf("unexpected Forgejo ship result: %+v", res)
+	}
+}
+
+func TestCycle7NormalizedPathsSlashedBranchesAndSanitizeBranch(t *testing.T) {
+	// 1. GitHub: normalized paths ("./main.go", "/src/app.go") commit full non-empty contents,
+	// and slashed base/target branches keep "/" separators on GET and PATCH ref URLs.
+	var blobContents []string
+	var sawBaseRefPath, sawPatchRefPath string
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		rawPath := r.URL.EscapedPath()
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(rawPath, "/git/ref/heads/"):
+			sawBaseRefPath = rawPath
+			if rawPath != "/repos/octocat/demo/git/ref/heads/release/v1" {
+				http.Error(w, "wrong escaped base ref "+rawPath, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": "base-sha-v1"}})
+		case r.Method == http.MethodGet && rawPath == "/repos/octocat/demo/git/commits/base-sha-v1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]any{"sha": "base-tree-v1"}})
+		case r.Method == http.MethodPost && rawPath == "/repos/octocat/demo/git/blobs":
+			var body struct {
+				Content string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			dec, _ := base64.StdEncoding.DecodeString(body.Content)
+			blobContents = append(blobContents, string(dec))
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "blob-sha"})
+		case r.Method == http.MethodPost && rawPath == "/repos/octocat/demo/git/trees":
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "tree-sha"})
+		case r.Method == http.MethodPost && rawPath == "/repos/octocat/demo/git/commits":
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": "commit-sha"})
+		case r.Method == http.MethodPost && rawPath == "/repos/octocat/demo/git/refs":
+			// Simulate retry where branch already exists so PATCH /git/refs/heads/... runs.
+			http.Error(w, "Reference already exists", http.StatusUnprocessableEntity)
+		case r.Method == http.MethodPatch && strings.Contains(rawPath, "/git/refs/heads/"):
+			sawPatchRefPath = rawPath
+			if rawPath != "/repos/octocat/demo/git/refs/heads/pantheon/ship-123" {
+				http.Error(w, "wrong escaped patch ref "+rawPath, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/pantheon/ship-123"})
+		case r.Method == http.MethodPost && rawPath == "/repos/octocat/demo/pulls":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "html_url": "https://github.com/octocat/demo/pull/7"})
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+rawPath, http.StatusNotFound)
+		}
+	}))
+	defer ghSrv.Close()
+
+	ghShipper := NewShipper("tok")
+	ghShipper.APIBase = ghSrv.URL
+	if _, err := ghShipper.Ship(context.Background(), ShipRequest{
+		RepoURL:    "https://github.com/octocat/demo",
+		BaseBranch: "release/v1",
+		BranchName: "pantheon/ship-123",
+		Title:      "Normalized paths",
+		Files: map[string]string{
+			"./main.go":   "package main\nfunc main() {}\n",
+			"/src/app.go": "package src\nconst OK = true\n",
+		},
+	}); err != nil {
+		t.Fatalf("GitHub ship with normalized paths and slashed branches failed: %v", err)
+	}
+	if sawBaseRefPath != "/repos/octocat/demo/git/ref/heads/release/v1" {
+		t.Fatalf("expected unescaped slash in base ref path, got %q", sawBaseRefPath)
+	}
+	if sawPatchRefPath != "/repos/octocat/demo/git/refs/heads/pantheon/ship-123" {
+		t.Fatalf("expected unescaped slash in patch ref path, got %q", sawPatchRefPath)
+	}
+	if len(blobContents) != 2 || blobContents[0] != "package main\nfunc main() {}\n" || blobContents[1] != "package src\nconst OK = true\n" {
+		t.Fatalf("expected full non-empty blob contents for normalized paths, got %#v", blobContents)
+	}
+
+	// 2. Gitea/Forgejo: normalized paths ("./main.go", "/src/app.go") commit full non-empty contents.
+	giteaContents := map[string]string{}
+	giteaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/branches":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"pantheon/ship-123"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/app/contents/"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/app/contents/"):
+			var body struct {
+				Content string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			dec, _ := base64.StdEncoding.DecodeString(body.Content)
+			rel := strings.TrimPrefix(r.URL.Path, "/repos/acme/app/contents/")
+			giteaContents[rel] = string(dec)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"commit":{"sha":"gitea-sha"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/pulls":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"number":11,"html_url":"https://git.example.org/acme/app/pulls/11"}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer giteaSrv.Close()
+
+	giteaShipper := NewShipperWithConfig("gtok", "gitea", "git.example.org", giteaSrv.URL)
+	if _, err := giteaShipper.Ship(context.Background(), ShipRequest{
+		RepoURL:    "https://git.example.org/acme/app",
+		BaseBranch: "main",
+		BranchName: "pantheon/ship-123",
+		Title:      "Normalized paths on Gitea",
+		Files: map[string]string{
+			"./main.go":   "package main\n",
+			"/src/app.go": "package src\n",
+		},
+	}); err != nil {
+		t.Fatalf("Gitea ship failed: %v", err)
+	}
+	if giteaContents["main.go"] != "package main\n" || giteaContents["src/app.go"] != "package src\n" {
+		t.Fatalf("expected non-empty normalized file contents on Gitea, got %#v", giteaContents)
+	}
+
+	// 3. sanitizeBranch collapses repeated slashes and dots cleanly.
+	got := sanitizeBranch("feat///foo...bar")
+	if strings.Contains(got, "..") || strings.Contains(got, "//") || got != "feat/foo-.bar" {
+		t.Fatalf("sanitizeBranch('feat///foo...bar') = %q (must have no '..' or '//')", got)
 	}
 }
