@@ -298,7 +298,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_forge_changes_run ON forge_changes(run_id)`,
 		`CREATE TABLE IF NOT EXISTS space_symbols (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, file_path TEXT NOT NULL, symbol_name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'symbol', signature TEXT NOT NULL DEFAULT '', line INTEGER NOT NULL DEFAULT 0, callers_json TEXT NOT NULL DEFAULT '[]', updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_space_symbols_space_name ON space_symbols(space_id, symbol_name)`,
-		`CREATE TABLE IF NOT EXISTS forge_xray_events (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'worker', kind TEXT NOT NULL DEFAULT 'exec', binary TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_xray_events (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'worker', kind TEXT NOT NULL DEFAULT 'exec', bin_name TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_change_created ON forge_xray_events(change_id, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_run_created ON forge_xray_events(run_id, created_at ASC)`,
 	} {
@@ -1429,7 +1429,7 @@ func (s *Store) SearchSpaceSymbols(ctx context.Context, spaceID, query string, l
 		scanSpaceSymbol, spaceID, pat, pat, pat, strings.ToLower(query), strings.ToLower(query)+"%", limit)
 }
 
-const forgeXRayCols = `id, change_id, run_id, source, kind, binary, target, detail, created_at`
+const forgeXRayCols = `id, change_id, run_id, source, kind, bin_name, target, detail, created_at`
 
 func scanForgeXRayEvent(r rowScanner) (ForgeXRayEvent, error) {
 	var ev ForgeXRayEvent
