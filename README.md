@@ -169,7 +169,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.0 \
+  --version 1.36.1 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

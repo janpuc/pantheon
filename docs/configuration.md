@@ -67,7 +67,7 @@ restate:
 
 worker:
   driver: k8s-job                 # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.36.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.36.1
   maxConcurrentRuns: 4
   imageVolumes: []                # Optional Kubernetes ImageVolume toolchains at /opt/tc/<name>
   landlock: true                  # Pure-Go Linux Landlock LSM worker confinement

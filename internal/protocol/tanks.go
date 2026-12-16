@@ -174,6 +174,11 @@ func chatPolicyModel(policies []router.PolicyView, fallback string) string {
 
 func (s *Server) describePools(snap map[string]usage.PlanQuota, policies []router.PolicyView, fg string) []usage.PlanQuota {
 	out := make([]usage.PlanQuota, 0, len(snap))
+	// The aggregate Google pool only exists for older clients. Once the two
+	// independent pools are known and no role routes to the aggregate it would
+	// show the same windows twice, so it is left out.
+	_, hasGemini := snap["google-gemini"]
+	_, hasOther := snap["google-claude-gpt"]
 	for _, q := range snap {
 		q.Active = fg != "" && q.Pool == s.Router.PoolForModel(fg)
 		q.Roles = []string{}
@@ -195,6 +200,9 @@ func (s *Server) describePools(snap map[string]usage.PlanQuota, policies []route
 					q.Roles = append(q.Roles, fmt.Sprintf("%s fallback %d", pol.Role, i+1))
 				}
 			}
+		}
+		if q.Pool == usage.LegacyGooglePool && (hasGemini || hasOther) && !q.Active && len(q.Roles) == 0 {
+			continue
 		}
 		out = append(out, q)
 	}

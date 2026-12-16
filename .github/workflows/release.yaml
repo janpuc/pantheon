@@ -356,6 +356,12 @@ jobs:
           NOTES=$(cat <<EOF
           Release ${TAG} of Pantheon.
 
+          ## Fixed since v1.36.0
+
+          - The worker sandbox keeps /dev/null and the other standard devices writable, so go vet runs and Go builds pass verification again.
+          - The terminal client reads the real window size again and follows resizes. It was fixed at 80 columns and 24 rows.
+          - The Google quota pools are listed once. The combined pool no longer repeats the windows of the two independent pools.
+
           ## Builds that work
 
           - The worker clones the Space repository before it writes, so a second build starts from the base commit and not from an empty module. (F1)

@@ -22,7 +22,7 @@ curl -fsSL https://pantheon.is/install.sh | sh
 Pin a specific release tag with `PANTHEON_VERSION`:
 
 ```bash
-PANTHEON_VERSION=v1.36.0 curl -fsSL https://pantheon.is/install.sh | sh
+PANTHEON_VERSION=v1.36.1 curl -fsSL https://pantheon.is/install.sh | sh
 ```
 
 ### 2. mise
@@ -48,7 +48,7 @@ go install github.com/janpuc/pantheon/cmd/pantheon@latest
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.0 --namespace ai --create-namespace
+  --version 1.36.1 --namespace ai --create-namespace
 ```
 
 ---

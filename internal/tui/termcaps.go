@@ -112,6 +112,30 @@ func NewTerminalWriter(w io.Writer, caret *caretTracker) *TerminalWriter {
 	return &TerminalWriter{w: w, caret: caret}
 }
 
+// Fd, Read and Close let Bubble Tea see the wrapped terminal. Without them the
+// program takes the writer for a plain stream, never reads the window size and
+// stays at 80 columns and 24 rows.
+func (t *TerminalWriter) Fd() uintptr {
+	if t != nil {
+		if f, ok := t.w.(interface{ Fd() uintptr }); ok {
+			return f.Fd()
+		}
+	}
+	return ^uintptr(0)
+}
+
+func (t *TerminalWriter) Read(p []byte) (int, error) {
+	if t != nil {
+		if r, ok := t.w.(io.Reader); ok {
+			return r.Read(p)
+		}
+	}
+	return 0, io.EOF
+}
+
+// Close leaves the wrapped terminal open. The process owns it.
+func (t *TerminalWriter) Close() error { return nil }
+
 func (t *TerminalWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil

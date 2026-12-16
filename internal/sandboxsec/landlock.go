@@ -26,9 +26,17 @@ func DefaultWorkerPolicy() LandlockPolicy {
 			"/dev",
 			"/opt",
 		},
+		// The standard character devices stay writable: tools such as go vet open
+		// /dev/null for the output of their child processes and fail without it.
 		ReadWritePaths: []string{
 			"/workspace",
 			"/tmp",
+			"/dev/null",
+			"/dev/zero",
+			"/dev/full",
+			"/dev/random",
+			"/dev/urandom",
+			"/dev/tty",
 		},
 	}
 }
