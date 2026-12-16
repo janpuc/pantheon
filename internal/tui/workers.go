@@ -17,12 +17,12 @@ import (
 
 // WorkerInspectorState holds state for the Live Cluster Worker Inspector overlay.
 type WorkerInspectorState struct {
-	Open, SteerMode, CancelConfirm, Loading bool
-	Runs                                    []brain.Run
-	Cursor, StepScroll                      int
-	SelectedRunID, SteerInput, StatusNote   string
-	Steps                                   []brain.RunStep
-	Steers                                  []brain.RunSteer
+	Open, SteerMode, SteerImmediate, CancelConfirm, Loading bool
+	Runs                                                    []brain.Run
+	Cursor, StepScroll                                      int
+	SelectedRunID, SteerInput, StatusNote                   string
+	Steps                                                   []brain.RunStep
+	Steers                                                  []brain.RunSteer
 }
 
 func isRunActiveStatus(status string) bool {
@@ -192,53 +192,78 @@ func RenderWorkersBox(theme Theme, st *WorkerInspectorState, frame, width, heigh
 func renderWorkersFooter(theme Theme, st *WorkerInspectorState, innerW int) string {
 	switch {
 	case st.SteerMode:
-		return theme.BadgeInfo.Render("Steer › ") + st.SteerInput + renderGhostCaret(theme) + pick(st.SteerInput == "", theme.MetaText.Render("Send live guidance to worker (Enter send, Esc cancel)"), "")
+		prompt := pick(st.SteerImmediate, "Steer now › ", "Steer › ")
+		hint := pick(st.SteerImmediate, "Interrupt and steer now (Enter send, Esc cancel)", "Queue steering for next step (Enter send, Esc cancel)")
+		return theme.BadgeInfo.Render(prompt) + st.SteerInput + renderGhostCaret(theme) + pick(st.SteerInput == "", theme.MetaText.Render(hint), "")
 	case st.CancelConfirm:
-		return theme.BadgeErr.Render("Cancel this active worker run?") + "   " + theme.BadgeErr.Render("[y/Enter] Confirm") + "   " + theme.MetaText.Render("[n/Esc] Keep running")
+		return theme.BadgeErr.Render("Cancel this active worker run?") + "   " + theme.KeyCap.Render("y") + " " + theme.BadgeErr.Render("Confirm") + "   " + theme.KeyCap.Render("Esc") + " " + theme.MetaText.Render("Keep running")
 	default:
 		selRun := st.selectedRun()
 		var acts []string
 		capHint := func(k, lbl string) string { return theme.KeyCap.Render(k) + " " + theme.MetaText.Render(lbl) }
 		if selRun != nil && isRunActiveStatus(selRun.Status) {
-			acts = append(acts, capHint("s", "steer"), capHint("x", "cancel"))
+			acts = append(acts, capHint("s", "steer"), capHint("S", "steer now"), capHint("x", "cancel"))
 		}
 		if selRun != nil && len(collectRunArtifacts(*selRun)) > 0 {
 			acts = append(acts, capHint("d", "pull artifact"))
 		}
-		leftAct := strings.Join(append(acts, capHint("i", "inbox"), capHint("r", "refresh")), "   ")
+		leftAct := strings.Join(append(acts, capHint("f", "forge"), capHint("r", "refresh")), "   ")
 		if strings.TrimSpace(st.StatusNote) != "" {
-			return spreadLine(leftAct, theme.BadgeInfo.Render(truncateStr(st.StatusNote, max(16, innerW-lipgloss.Width(leftAct)-3))), innerW, 2)
+			return spreadLine(leftAct, theme.BadgeInfo.Render(clampPlainText(st.StatusNote, max(16, innerW-lipgloss.Width(leftAct)-3))), innerW, 2)
 		}
 		return leftAct
 	}
 }
 
-// renderRunStepLines formats a vertical Step Rail and optional steering notes for Workers and Forge.
+// renderRunStepLines formats a Glass-Cockpit vertical Step Rail and steering notes for Workers and Forge.
 func renderRunStepLines(theme Theme, steps []brain.RunStep, steers []brain.RunSteer, active bool, frame, width int, now time.Time) []string {
 	out := []string{theme.ToolHeader.Render("Step Rail")}
+	innerW := max(14, width-6)
 	if len(steps) == 0 {
-		out = append(out, "  "+pick(active, theme.BadgeInfo.Render(ChevronPulse(frame))+" "+theme.MetaText.Render("Waiting for first worker step"), theme.MetaText.Render("No step records captured for this run.")))
+		out = append(out, "  "+pick(active, theme.BadgeInfo.Render(ChevronPulse(frame))+" "+theme.MetaText.Render("Waiting for first worker step"), theme.MetaText.Render("No step records captured for this run")))
 	} else {
 		for _, step := range steps {
 			glyph, _ := runStatusStyle(theme, step.Status, frame)
 			name := strings.ReplaceAll(defaultIfEmpty(step.StepName, step.Phase), "_", " ")
 			dur := pick(step.ElapsedMs > 0, formatHumanDuration(step.ElapsedMs),
 				pick(!step.StartedAt.IsZero() && step.FinishedAt == nil, fmt.Sprintf("%ds", int(max(0, int64(now.Sub(step.StartedAt).Round(time.Second).Seconds())))), ""))
-			out = append(out, fmt.Sprintf("  %s %d. %s", glyph, step.Seq, theme.AsstLabel.Render(truncateStr(name, max(12, width-16))))+
-				pick(step.Phase != "" && !strings.EqualFold(step.Phase, name), "  "+theme.MetaText.Render(step.Phase), "")+
-				pick(dur != "", "  "+theme.MetaText.Render(dur), ""))
+			var metaParts []string
+			if step.Phase != "" && !strings.EqualFold(step.Phase, name) {
+				metaParts = append(metaParts, step.Phase)
+			}
+			if step.OutputTokens > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%d tok", step.OutputTokens))
+			}
+			if rate := SanitizeTokPerSec(step.TokensPerSec); rate > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%.1f t/s", rate))
+			}
+			if dur != "" {
+				metaParts = append(metaParts, dur)
+			}
+			metaSuffix := pick(len(metaParts) > 0, "  "+theme.MetaText.Render(strings.Join(metaParts, "  ")), "")
+			out = append(out, clampPaneLine(fmt.Sprintf("  %s %d. %s%s", glyph, step.Seq, theme.AsstLabel.Render(clampPlainText(name, max(12, width-18))), metaSuffix), width))
+
+			if thinking := strings.TrimSpace(step.Thinking); thinking != "" {
+				rail := "     " + theme.Divider.Render("┆") + " "
+				tLines := cleanTailLines(thinking, 3)
+				for _, tl := range tLines {
+					out = append(out, clampPaneLine(rail+theme.FaintItalic.Render(clampPlainText(tl, max(12, innerW-2))), width))
+				}
+			}
 			if sum := strings.TrimSpace(step.Summary); sum != "" {
-				out = append(out, "     "+theme.MetaText.Render(truncateStr(FirstLine(sum), max(14, width-6))))
+				out = append(out, clampPaneLine("     "+theme.MetaText.Render(clampPlainText(firstCleanLine(sum), innerW)), width))
 			}
 			if len(step.FilesTouched) > 0 {
-				out = append(out, "     "+theme.CodeText.Render(truncateStr(strings.Join(step.FilesTouched, ", "), max(14, width-6))))
+				out = append(out, clampPaneLine("     "+theme.CodeText.Render(clampPlainText(strings.Join(step.FilesTouched, ", "), innerW)), width))
 			}
-			if excerpt := defaultIfEmpty(step.StderrTail, strings.TrimSpace(step.StdoutTail)); excerpt != "" {
-				lines := strings.Split(excerpt, "\n")
-				for _, exLn := range lines[max(0, len(lines)-2):] {
-					if trimmed := strings.TrimSpace(exLn); trimmed != "" {
-						out = append(out, "     "+theme.MetaText.Render(truncateStr(trimmed, max(14, width-6))))
-					}
+			if stderr := strings.TrimSpace(step.StderrTail); stderr != "" {
+				for _, exLn := range cleanTailLines(stderr, 2) {
+					out = append(out, clampPaneLine("     "+theme.WarnStyle.Render(clampPlainText(exLn, innerW)), width))
+				}
+			}
+			if stdout := strings.TrimSpace(step.StdoutTail); stdout != "" {
+				for _, exLn := range cleanTailLines(stdout, 2) {
+					out = append(out, clampPaneLine("     "+theme.MetaText.Render(clampPlainText(exLn, innerW)), width))
 				}
 			}
 		}
@@ -246,10 +271,38 @@ func renderRunStepLines(theme Theme, steps []brain.RunStep, steers []brain.RunSt
 	if len(steers) > 0 {
 		out = append(out, "", theme.ToolHeader.Render("Steering Notes"))
 		for _, sr := range steers {
-			out = append(out, "  "+pick(sr.AppliedAt != nil, theme.BadgeOK.Render("applied"), theme.BadgeWarn.Render("queued"))+"  "+truncateStr(sr.Message, max(14, width-12)))
+			msg := clampPlainText(firstCleanLine(sr.Message), max(12, width-28))
+			if sr.AppliedAt != nil {
+				stepTag := pick(strings.TrimSpace(sr.AppliedStep) != "", " "+theme.MetaText.Render("("+strings.TrimSpace(sr.AppliedStep)+")"), "")
+				out = append(out, clampPaneLine("  "+theme.BadgeOK.Render("✓ Applied steer:")+" "+theme.TextStyle.Render(fmt.Sprintf("%q", msg))+stepTag, width))
+			} else {
+				out = append(out, clampPaneLine("  "+theme.BadgeWarn.Render("Queued steer:")+" "+theme.TextStyle.Render(fmt.Sprintf("%q", msg))+" "+theme.MetaText.Render("(applies next step)"), width))
+			}
 		}
 	}
 	return out
+}
+
+func cleanTailLines(raw string, maxLines int) []string {
+	var nonEmpty []string
+	for _, ln := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			nonEmpty = append(nonEmpty, sanitizeForgeDisplayText(t))
+		}
+	}
+	if len(nonEmpty) > maxLines && maxLines > 0 {
+		return nonEmpty[len(nonEmpty)-maxLines:]
+	}
+	return nonEmpty
+}
+
+func firstCleanLine(raw string) string {
+	for _, ln := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			return sanitizeForgeDisplayText(t)
+		}
+	}
+	return ""
 }
 
 func buildWorkerDetailLines(theme Theme, st *WorkerInspectorState, frame, width int, now time.Time) []string {
@@ -402,6 +455,18 @@ func (m Model) cmdFetchWorkerDetail(runID string) tea.Cmd {
 	})
 }
 
+func (m Model) cmdWorkerSteer(runID, message string, immediate bool) tea.Cmd {
+	if m.client == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	client := m.client
+	note := pick(immediate, "✓ Steering interrupt sent", "✓ Steering note queued")
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		err := client.SteerRunImmediate(ctx, runID, message, immediate)
+		return workerActionDoneMsg{note: note, err: err, refreshRuns: false, refreshSteps: true, runID: runID}
+	})
+}
+
 func (m Model) cmdWorkerPost(runID, suffix string, body any, note string, refreshRuns bool) tea.Cmd {
 	if m.client == nil || strings.TrimSpace(runID) == "" {
 		return nil
@@ -435,7 +500,7 @@ func (m Model) cmdPullArtifactsToCwd(arts []brain.Artifact, target string) tea.C
 func (m Model) openWorkersOverlay(focusRunID string) (tea.Model, tea.Cmd) {
 	m.closeAllOverlays()
 	m.peek.Open, m.workers.Open = false, true
-	m.workers.SteerMode, m.workers.SteerInput, m.workers.CancelConfirm, m.workers.StepScroll, m.workers.StatusNote = false, "", false, 0, ""
+	m.workers.SteerMode, m.workers.SteerImmediate, m.workers.SteerInput, m.workers.CancelConfirm, m.workers.StepScroll, m.workers.StatusNote = false, false, "", false, 0, ""
 	if len(m.workers.Runs) == 0 && len(m.recentRuns()) > 0 {
 		m.mergeWorkerRuns(m.recentRuns())
 	}
@@ -474,14 +539,15 @@ func (m Model) handleWorkersKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.workers.SteerMode {
 		switch msg.Type {
 		case tea.KeyEsc:
-			m.workers.SteerMode, m.workers.SteerInput = false, ""
+			m.workers.SteerMode, m.workers.SteerImmediate, m.workers.SteerInput = false, false, ""
 		case tea.KeyEnter:
 			note := strings.TrimSpace(m.workers.SteerInput)
-			m.workers.SteerMode, m.workers.SteerInput = false, ""
+			immediate := m.workers.SteerImmediate
+			m.workers.SteerMode, m.workers.SteerImmediate, m.workers.SteerInput = false, false, ""
 			if note != "" {
 				if sel := m.workers.selectedRun(); sel != nil {
-					m.workers.StatusNote = "Sending steering note"
-					return m, m.cmdWorkerPost(sel.ID, "/steer", map[string]any{"message": note}, "✓ Steering note queued", false)
+					m.workers.StatusNote = pick(immediate, "Sending immediate steer", "Sending steering note")
+					return m, m.cmdWorkerSteer(sel.ID, note, immediate)
 				}
 			}
 		default:
@@ -517,11 +583,11 @@ func (m Model) handleWorkersKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		dir := pick(key == "pgup" || key == "[", -1, 1)
 		_, maxS := RenderWorkersBox(m.theme, &m.workers, m.animFrame, w, h, m.hoveredTarget, m.now())
 		m.scrollOverlay(&m.workers.StepScroll, dir*6, maxS, dir)
-	case "s", "x":
+	case "s", "S", "x":
 		if sel := m.workers.selectedRun(); sel != nil && isRunActiveStatus(sel.Status) {
-			m.workers.SteerMode, m.workers.SteerInput, m.workers.CancelConfirm = key == "s", "", key == "x"
+			m.workers.SteerMode, m.workers.SteerImmediate, m.workers.SteerInput, m.workers.CancelConfirm = key == "s" || key == "S", key == "S", "", key == "x"
 		} else {
-			m.workers.StatusNote = pick(key == "s", "Only active runs can be steered", "Selected run is not active")
+			m.workers.StatusNote = pick(key == "s" || key == "S", "Only active runs can be steered", "Selected run is not active")
 		}
 	case "d":
 		if sel := m.workers.selectedRun(); sel != nil {
@@ -533,14 +599,15 @@ func (m Model) handleWorkersKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.workers.StatusNote = "Pulling " + arts[0].Filename
 			return m, m.cmdPullArtifactsToCwd(arts, "workers")
 		}
-	case "i":
+	case "f":
 		if sel := m.workers.selectedRun(); sel != nil {
-			if idx := slices.IndexFunc(m.inbox.Cards, func(c brain.Task) bool { return c.Card != nil && c.Card.RunID == sel.ID }); idx >= 0 {
-				m.inbox.Cursor = idx
+			if idx := slices.IndexFunc(m.forgeChanges, func(ch brain.ForgeChange) bool { return ch.RunID != "" && ch.RunID == sel.ID }); idx >= 0 {
+				m.forgeIdx = idx
+				m.forgeScroll = 0
 			}
 		}
 		m.workers.Open = false
-		return m.switchTab(TabInbox, false)
+		return m.switchTab(TabForge, false)
 	case "r":
 		m.workers.StatusNote = "Refreshing runs"
 		var det tea.Cmd

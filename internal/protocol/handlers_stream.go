@@ -20,7 +20,9 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -219,32 +221,42 @@ func (s *Server) turnCandidates(ctx context.Context, workRole router.Role, req c
 
 func calcTurnSpeed(turnStart, firstTokenAt time.Time, tokens int, minSec float64) (ttftMs int64, tokSec float64) {
 	total := time.Since(turnStart)
+	const maxRealisticTokSec = 500.0
 	if !firstTokenAt.IsZero() {
 		ttftMs = firstTokenAt.Sub(turnStart).Milliseconds()
 		d := time.Since(firstTokenAt).Seconds()
-		if minSec == 0 && d <= 0 {
+		// Guard against single-chunk final emissions where firstTokenAt is milliseconds before completion.
+		if d < 0.05 && total.Seconds() > d {
 			d = total.Seconds()
 		}
 		if d > minSec && tokens > 0 {
-			tokSec = float64(tokens) / d
+			tokSec = min(float64(tokens)/d, maxRealisticTokSec)
 		}
 		return ttftMs, tokSec
 	}
 	if total.Seconds() > minSec && tokens > 0 {
-		tokSec = float64(tokens) / total.Seconds()
+		tokSec = min(float64(tokens)/total.Seconds(), maxRealisticTokSec)
 	}
 	return total.Milliseconds(), tokSec
 }
 
 func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, emit func(event string, payload any)) (*engine.TurnResult, error) {
+	ctx = telemetry.WithScope(ctx, "", req.ProjectID)
 	workRole := router.RoleChat
 	if strings.TrimSpace(req.Role) != "" {
 		workRole = router.NormalizeRole(router.Role(req.Role))
 	}
 	dec := s.Router.ResolveRole(ctx, workRole, req.ProjectID, req.Model, "")
 	primaryModel, model := dec.Model, dec.Model
+	ctx, turnSpan := telemetry.StartSpan(ctx, "stream.turn", map[string]any{
+		"role":     string(dec.Role),
+		"model":    primaryModel,
+		"space_id": req.ProjectID,
+		"fork":     req.Fork,
+	})
 	adapter, err := s.resolveEngineAdapter(primaryModel, req.Engine, dec.Tank)
 	if err != nil {
+		turnSpan.End(err)
 		return nil, err
 	}
 	candidateModels := s.turnCandidates(ctx, workRole, req, primaryModel)
@@ -282,8 +294,13 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			if s.Brain != nil && strings.TrimSpace(req.Message) != "" {
 				rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 				defer cancel()
+				rctx, rsp := telemetry.StartSpan(rctx, "brain.recall", map[string]any{"scope": scope})
 				if c, rerr := s.Brain.Recall(rctx, scope, req.Message, 5); rerr == nil {
 					rawClaims = c
+					rsp.SetAttr("hits", len(c))
+					rsp.End(nil)
+				} else {
+					rsp.End(rerr)
 				}
 			}
 		},
@@ -418,16 +435,36 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		if !emittedAnyOutput && ee.Retryable && ctx.Err() == nil && candIdx+1 < len(candidateModels) {
 			continue
 		}
+		s.Logger.Warn("stream_turn_error",
+			"trace_id", telemetry.TraceIDFromContext(ctx),
+			"model", candModel,
+			"role", string(dec.Role),
+			"duration_ms", time.Since(turnStart).Milliseconds(),
+			"err", redact.RedactText(ee.Summary),
+		)
+		if s.Metrics != nil && s.Metrics.Telemetry != nil {
+			s.Metrics.Telemetry.ObserveTurn(string(dec.Role), candModel, "api", "error", time.Since(turnStart), 0, 0, 0, 0)
+		}
+		turnSpan.End(ee)
 		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": ee.Summary, "code": ee.Code, "detail": ee.Detail, "retryable": ee.Retryable})
 		return nil, ee
 	}
 	if err != nil || res == nil {
 		if ee := engine.ClassifyError(err, 0); ee != nil {
+			turnSpan.End(ee)
 			return nil, ee
 		}
-		return nil, engine.ClassifyError(fmt.Errorf("no healthy model candidate available"), http.StatusServiceUnavailable)
+		ee := engine.ClassifyError(fmt.Errorf("no healthy model candidate available"), http.StatusServiceUnavailable)
+		turnSpan.End(ee)
+		return nil, ee
 	}
 	s.finalizeMouthTurn(ctx, req, dec, res, turnID, msgID, model, fallbackFrom, packet, history, recalledClaims, streamedThinking.String(), turnStart, firstTokenAt)
+	turnSpan.SetAttr("model", model)
+	turnSpan.SetAttr("in_tok", res.InputTokens)
+	turnSpan.SetAttr("cached_tok", res.CachedTokens)
+	turnSpan.SetAttr("out_tok", res.OutputTokens)
+	turnSpan.SetAttr("ttft_ms", res.TTFTMs)
+	turnSpan.End(nil)
 	return res, nil
 }
 
@@ -485,7 +522,23 @@ func (s *Server) finalizeMouthTurn(
 		}{{"input", res.InputTokens}, {"cached", res.CachedTokens}, {"output", res.OutputTokens}} {
 			s.Metrics.LLMTokens.WithLabelValues(model, kv.k).Add(float64(kv.n))
 		}
+		if s.Metrics.Telemetry != nil {
+			s.Metrics.Telemetry.ObserveTurn(string(dec.Role), model, firstNonEmptyStr(res.Engine, "api"), "ok", time.Since(turnStart), time.Duration(res.TTFTMs)*time.Millisecond, res.InputTokens, res.CachedTokens, res.OutputTokens)
+		}
 	}
+	s.Logger.Info("stream_turn_done",
+		"trace_id", telemetry.TraceIDFromContext(ctx),
+		"model", model,
+		"role", string(dec.Role),
+		"route_reason", redact.RedactText(firstNonEmptyStr(dec.Reason, fallbackFrom)),
+		"fork", req.Fork,
+		"ttft_ms", res.TTFTMs,
+		"duration_ms", res.DurationMs,
+		"in_tok", res.InputTokens,
+		"cached_tok", res.CachedTokens,
+		"out_tok", res.OutputTokens,
+		"steps", res.Steps,
+	)
 	costUSD := router.EstimateCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
 	listUSD := router.EstimateListCostUSD(model, res.InputTokens, res.CachedTokens, res.OutputTokens)
 	routeReason := dec.Reason

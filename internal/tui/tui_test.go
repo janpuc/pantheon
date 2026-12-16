@@ -75,6 +75,10 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 		},
 	}})
 	m = updated.(Model)
+	m.forgeChanges = []brain.ForgeChange{
+		{ID: "c1", SpaceID: "demo", Title: "Ready change", Status: brain.ForgeStatusReady},
+		{ID: "c2", SpaceID: "demo", Title: "Gate change", Status: brain.ForgeStatusGate},
+	}
 	v := m.View()
 	if !strings.Contains(v, "gemini-4-neon  included") || !strings.Contains(v, "2 waiting") || !strings.Contains(v, "1 running") || !strings.Contains(v, "brain demo") || !strings.Contains(v, "▰") || !strings.Contains(v, "ctx ") {
 		t.Fatalf("2-line pi-footer missing expected fields: %s", v)
@@ -111,7 +115,7 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 			Model:        "sub/agy/gemini-4-neon",
 			Text:         "Hello **Pantheon**",
 			InputTokens:  100,
-			OutputTokens: 50,
+			OutputTokens: 56,
 			TTFTMs:       380,
 			DurationMs:   1200,
 			TokensPerSec: 68.4,
@@ -124,11 +128,11 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 		},
 	}})
 	m = updated.(Model)
-	if m.streaming || m.lastTokSec != 68.4 || m.lastTTFTMs != 380 {
-		t.Fatalf("expected finished stream with 68.4 tok/s and 380ms TTFT, got streaming=%v tok/s=%v ttft=%v", m.streaming, m.lastTokSec, m.lastTTFTMs)
+	if m.streaming || m.lastTokSec < 68.0 || m.lastTokSec > 68.6 || m.lastTTFTMs != 380 {
+		t.Fatalf("expected finished stream with ~68.3 tok/s and 380ms TTFT, got streaming=%v tok/s=%v ttft=%v", m.streaming, m.lastTokSec, m.lastTTFTMs)
 	}
 	v = m.View()
-	if !strings.Contains(v, "68.4 t/s") || !strings.Contains(v, "1 tool, 1 sub-query") {
+	if !strings.Contains(v, "68.3 t/s") || !strings.Contains(v, "1 tool, 1 sub-query") {
 		t.Fatalf("expected compact t/s and tool/sub-query summary in rendered stream: %s", v)
 	}
 
@@ -190,7 +194,8 @@ func TestTUIStreamingDeltasSpeedAndOverlays(t *testing.T) {
 
 	// 9. Zero waiting/running badges and >30m stale quota gauge hide cleanly.
 	oldOK := time.Now().UTC().Add(-45 * time.Minute)
-	m.status.InboxOpenCount = 0
+	m.forgeChanges = nil
+	m.status.InboxOpenCount = 2 // Legacy InboxOpenCount must still yield 0 waiting!
 	m.status.ActiveRuns = 0
 	m.status.Quotas[0].LastOKAt = &oldOK
 	m.status.Quotas[0].Stale = true

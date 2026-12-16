@@ -19,6 +19,7 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 	var steerCalls int32
 	var cancelCalls int32
 	var lastSteerMsg string
+	var lastSteerImmediate bool
 
 	now := time.Date(2026, 12, 15, 19, 10, 0, 0, time.UTC)
 	runs := []brain.Run{
@@ -72,10 +73,12 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/runs/run-active-1/steer":
 			atomic.AddInt32(&steerCalls, 1)
 			var body struct {
-				Message string `json:"message"`
+				Message   string `json:"message"`
+				Immediate bool   `json:"immediate"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			lastSteerMsg = body.Message
+			lastSteerImmediate = body.Immediate
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"steer": brain.RunSteer{ID: "st2", RunID: "run-active-1", Message: body.Message}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/runs/run-active-1/cancel":
@@ -169,17 +172,20 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 	m = updated.(Model)
 
 	overlayView := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Cluster Workers", "todo-go", "payments-api", "Step Rail", "clone repo", "write code", "running tests", "keep CLI flags POSIX"} {
+	for _, want := range []string{"Cluster Workers", "todo-go", "payments-api", "Step Rail", "clone repo", "write code", "running tests", "Queued steer:", "keep CLI flags POSIX", "f forge"} {
 		if !strings.Contains(overlayView, want) {
 			t.Fatalf("expected Worker Inspector overlay to render %q, got:\n%s", want, overlayView)
 		}
 	}
+	if strings.Contains(overlayView, "i inbox") {
+		t.Fatalf("Worker Inspector footer must replace 'i inbox' with 'f forge', got:\n%s", overlayView)
+	}
 
-	// 3. Inline steer ('s' + text + Enter) dispatches POST /api/v1/runs/{id}/steer.
+	// 3. Inline steer ('s' + text + Enter) dispatches POST /api/v1/runs/{id}/steer (queued).
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	m = updated.(Model)
-	if !m.workers.SteerMode {
-		t.Fatalf("expected 's' to enter inline Steer mode")
+	if !m.workers.SteerMode || m.workers.SteerImmediate {
+		t.Fatalf("expected 's' to enter queued Steer mode")
 	}
 	for _, r := range "add table tests" {
 		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
@@ -194,8 +200,30 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 	if act, ok := resMsg.(workerActionDoneMsg); !ok || act.err != nil {
 		t.Fatalf("unexpected steer result: %#v", resMsg)
 	}
-	if atomic.LoadInt32(&steerCalls) != 1 || lastSteerMsg != "add table tests" {
-		t.Fatalf("expected steer API call with 'add table tests', got calls=%d msg=%q", steerCalls, lastSteerMsg)
+	if atomic.LoadInt32(&steerCalls) != 1 || lastSteerMsg != "add table tests" || lastSteerImmediate {
+		t.Fatalf("expected queued steer API call with 'add table tests', got calls=%d msg=%q imm=%v", steerCalls, lastSteerMsg, lastSteerImmediate)
+	}
+
+	// 3b. Immediate steer ('S' + text + Enter) dispatches POST /api/v1/runs/{id}/steer with immediate:true.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	m = updated.(Model)
+	if !m.workers.SteerMode || !m.workers.SteerImmediate {
+		t.Fatalf("expected 'S' to enter immediate Steer mode")
+	}
+	for _, r := range "stop and fix race" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	updated, immSteerCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if immSteerCmd == nil {
+		t.Fatalf("expected Enter in immediate Steer mode to return steer tea.Cmd")
+	}
+	if act, ok := immSteerCmd().(workerActionDoneMsg); !ok || act.err != nil {
+		t.Fatalf("unexpected immediate steer result: %#v", act)
+	}
+	if atomic.LoadInt32(&steerCalls) != 2 || lastSteerMsg != "stop and fix race" || !lastSteerImmediate {
+		t.Fatalf("expected immediate steer API call, got calls=%d msg=%q imm=%v", steerCalls, lastSteerMsg, lastSteerImmediate)
 	}
 
 	// 4. Cancel ('x' -> confirm 'y') dispatches POST /api/v1/runs/{id}/cancel.
@@ -246,7 +274,15 @@ func TestLiveWorkerStripClickAndInspectorOverlay(t *testing.T) {
 		t.Fatalf("expected pulled file in cwd, err=%v data=%q", err, string(data))
 	}
 
-	// 6. Esc closes overlay cleanly.
+	// 6. 'f' closes Worker Inspector and opens Forge cleanly.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	m = updated.(Model)
+	if m.workers.Open || m.activeTab != TabForge {
+		t.Fatalf("expected 'f' to close Worker Inspector and switch to TabForge, open=%v tab=%v", m.workers.Open, m.activeTab)
+	}
+
+	// 7. Reopen and verify Esc closes overlay cleanly.
+	m.workers.Open = true
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = updated.(Model)
 	if m.workers.Open {

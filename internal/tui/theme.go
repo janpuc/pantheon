@@ -24,6 +24,11 @@ type Theme struct {
 	JumpPill, ScopePill, ScopePillMounted, KeyCap, AmberPill, CyanPill                         lipgloss.Style
 	BadgeOK, BadgeWarn, BadgeCmd, BadgeErr, BadgeInfo, BadgeSub, OverlayFrame, SelectedRow     lipgloss.Style
 	DiffAdd, DiffDel, DiffHunk                                                                 lipgloss.Style
+	DiffAddTint, DiffDelTint, DiffGutter, DiffFileHeader                                       lipgloss.Style
+	ForgeBand, ForgeBandTitle, ForgeBandMeta, ForgeBandKeyCap                                  lipgloss.Style
+	ForgeBandHover, ForgeBandHoverUL, ForgeBandTabActive, ForgeBandTabIdle                     lipgloss.Style
+	ForgeBandBadgeInfo, ForgeBandBadgeWarn, ForgeBandBadgeOK, ForgeBandBadgeErr                lipgloss.Style
+	ForgeBandBadgeIce, ForgeBandDiffAdd, ForgeBandDiffDel, ForgeBandRule                       lipgloss.Style
 	TextStyle, WarnStyle, LuminousStyle, LuminousBold, HoverStyle, HoverBold, HoverUnderline   lipgloss.Style
 	ActiveTabStyle, EscBold, DimBackdrop                                                       lipgloss.Style
 	UserBandText, UserBandMeta, UserBandFork, UserBandChip                                     lipgloss.Style
@@ -33,6 +38,8 @@ type Theme struct {
 	HoverRail, UserEdgeAccent, UserEdgeWarn, CodeRail, DividerDash2                            string
 	RailPeak, RailMid, RailDoneOK, RailDoneErr, RailDim                                        string
 	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
+	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
+	ForgeEdgeErr                                                                               string
 }
 
 type paletteSpec struct {
@@ -41,6 +48,7 @@ type paletteSpec struct {
 	userBandBg, toolBg, modalBg, modalBorder, codeFg, keyCapFg, amberFg, cyanFg    lipgloss.Color
 	hoverCol, luminous, activeTabFg, escFg, dimBackdrop, peekBg                    lipgloss.Color
 	peakFg, shoulderRed, shoulderWarn, microPeakCyan, microPeakWarn, railPeak, cbF lipgloss.Color
+	diffAddBg, diffDelBg                                                           lipgloss.Color
 }
 
 var (
@@ -49,12 +57,14 @@ var (
 		"#172033", "#131824", "#111827", "#334155", "#7dd3fc", "#cbd5e1", "#f59e0b", "#22d3ee",
 		"#7dd3fc", "#38bdf8", "#f2f4f8", "#e2e8f0", "#475569", "#221b11",
 		"#f2f4f8", "#fca5a5", "#fcd34d", "#e0f2fe", "#fef3c7", "#e0f2fe", "#d9dde5",
+		"#10261e", "#2b141a",
 	}
 	lightPalette = paletteSpec{
 		true, "#0891b2", "#ecece8", "#5b6270", "#d4d6dc", "#111319", "#059669", "#d97706", "#dc2626", "#ffffff",
 		"#e6ebf1", "#f0f3f7", "#f8fafc", "#d4d6dc", "#0369a1", "#334155", "#b45309", "#0e7490",
 		"#0284c7", "#0284c7", "#111319", "#111319", "#94a3b8", "#fef7e6",
 		"#0f172a", "#dc2626", "#d97706", "#0891b2", "#d97706", "#0284c7", "#111319",
+		"#e6f7ef", "#fce8ea",
 	}
 	cachedDarkTheme  = buildTheme(darkPalette, nil)
 	cachedLightTheme = buildTheme(lightPalette, nil)
@@ -89,7 +99,27 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		BadgeOK: fgB(p.success), BadgeWarn: fgB(p.warning), BadgeCmd: fgB(p.danger), BadgeErr: fgB(p.danger), BadgeInfo: fgB(p.accent), BadgeSub: fgB(p.accent),
 		OverlayFrame: newStyle().Border(lipgloss.NormalBorder()).BorderForeground(p.modalBorder).Background(p.modalBg).Padding(1, 2),
 		SelectedRow:  fgB(p.text), DiffAdd: okSt, DiffDel: errSt, DiffHunk: acc,
-		TextStyle: fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
+		DiffAddTint:        bgFg(p.diffAddBg, p.success),
+		DiffDelTint:        bgFg(p.diffDelBg, p.danger),
+		DiffGutter:         fg(p.muted).Faint(true),
+		DiffFileHeader:     fgB(p.codeFg),
+		ForgeBand:          bgFg(p.userBandBg, p.text),
+		ForgeBandTitle:     bgFg(p.userBandBg, p.text).Bold(true),
+		ForgeBandMeta:      bgFg(p.userBandBg, p.muted),
+		ForgeBandKeyCap:    bgFg(p.userBandBg, p.keyCapFg).Bold(true),
+		ForgeBandHover:     bgFg(p.userBandBg, p.hoverCol).Bold(true),
+		ForgeBandHoverUL:   bgFg(p.userBandBg, p.hoverCol).Bold(true).Underline(true),
+		ForgeBandTabActive: bgFg(p.userBandBg, p.accent).Bold(true).Underline(true),
+		ForgeBandTabIdle:   bgFg(p.userBandBg, p.muted),
+		ForgeBandBadgeInfo: bgFg(p.userBandBg, p.accent).Bold(true),
+		ForgeBandBadgeWarn: bgFg(p.userBandBg, p.warning).Bold(true),
+		ForgeBandBadgeOK:   bgFg(p.userBandBg, p.success).Bold(true),
+		ForgeBandBadgeErr:  bgFg(p.userBandBg, p.danger).Bold(true),
+		ForgeBandBadgeIce:  bgFg(p.userBandBg, p.hoverCol).Bold(true),
+		ForgeBandDiffAdd:   bgFg(p.userBandBg, p.success),
+		ForgeBandDiffDel:   bgFg(p.userBandBg, p.danger),
+		ForgeBandRule:      bgFg(p.userBandBg, p.faint),
+		TextStyle:          fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
 		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
 		ActiveTabStyle: fgB(p.activeTabFg).Underline(true), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
@@ -109,6 +139,9 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		RailDoneOK: okSt.Render("▎"), RailDoneErr: errSt.Render("▎"), RailDim: div.Render("▎"),
 		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
 		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
+		ForgeEdgeForgingA: acc.Render("▌"), ForgeEdgeForgingB: fgB(p.luminous).Render("▌"),
+		ForgeEdgeWarn: warn.Render("▌"), ForgeEdgeOK: okSt.Render("▌"),
+		ForgeEdgeFrozen: hov.Render("▌"), ForgeEdgeErr: errSt.Render("▌"),
 	}
 }
 

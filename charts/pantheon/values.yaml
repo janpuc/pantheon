@@ -237,6 +237,17 @@ serviceMonitor:
   enabled: false
   interval: 30s
 
+grafanaDashboard:
+  enabled: false
+  allowCrossNamespaceImport: true
+  instanceSelector:
+    dashboards: grafana
+  prometheusDatasource: prometheus
+
+telemetry:
+  otlpEndpoint: ""
+  traceRetentionDays: 7
+
 fabric:
   blobsDir: "/data/blobs"
   iroh:

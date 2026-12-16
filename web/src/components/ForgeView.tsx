@@ -1,21 +1,29 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
+  Copy,
+  Download,
   ExternalLink,
+  FileCode2,
   GitBranch,
   GitFork,
+  Layers,
   MessageSquare,
   Pause,
   Play,
   RotateCcw,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   abandonForgeChange,
@@ -27,6 +35,9 @@ import {
   ForgeXRayKind,
   forkForgeChange,
   freezeForgeChange,
+  getForgeChange,
+  getRunSteps,
+  getRunTrace,
   landForgeChange,
   listForgeCheckpoints,
   listForgeXRay,
@@ -34,14 +45,25 @@ import {
   resolveForgeChange,
   resumeForgeChange,
   RunItem,
+  RunSteer,
   RunStep,
   searchSpaceSymbols,
   SpaceSymbol,
+  steerRun,
   Tank,
+  TraceSpan,
   undoForgeChange,
 } from "../api";
 import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select } from "../ui";
-import { formatElapsed, formatFileSize, formatRelativeTime, formatRouteBadge, runWithToast } from "../utils";
+import {
+  computeOutputTokensPerSec,
+  formatElapsed,
+  formatFileSize,
+  formatRelativeTime,
+  formatRouteBadge,
+  runWithToast,
+  sanitizeChangeTitle,
+} from "../utils";
 
 export interface ForgeViewProps {
   changes: ForgeChange[];
@@ -53,6 +75,7 @@ export interface ForgeViewProps {
   tanks?: Tank[];
   onRefresh: () => Promise<void>;
   onOpenStepRail: (run: RunItem) => void;
+  onSteerRun?: (runId: string, message: string, immediate?: boolean) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
   onGoToStream: (spaceId?: string) => void;
   showToast: (msg: string) => void;
@@ -60,7 +83,7 @@ export interface ForgeViewProps {
 
 type StatusFilter = "" | "active" | ForgeChangeStatus;
 type DiffMode = "ast" | "raw";
-type InspectorMode = "ast" | "raw" | "xray";
+type InspectorMode = "ast" | "raw" | "steps" | "xray";
 type ForgingMode = "steps" | "xray";
 
 const ACTIVE_STATUSES = new Set<ForgeChangeStatus>(["forging", "frozen", "gate", "ready", "conflict"]);
@@ -309,6 +332,592 @@ function XRayTelemetryPanel({
   );
 }
 
+function safeFilenamePart(raw?: string, fallback = "change"): string {
+  const cleaned = (raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36);
+  return cleaned || fallback;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document === "undefined") return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
+function triggerSafeDownload(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function formatAttrValue(val: unknown): string {
+  if (val === null || val === undefined) return "null";
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
+function spanStatusTone(status?: string): string {
+  const s = (status || "").toLowerCase();
+  if (s === "error" || s === "failed" || s === "blocked") {
+    return "border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)]";
+  }
+  if (s === "running" || s === "in_progress" || s === "cancelled" || s === "interrupted") {
+    return "border-[var(--amber)]/45 bg-[var(--amber)]/12 text-[var(--amber)]";
+  }
+  return "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400";
+}
+
+function spanBarColor(status?: string, service?: string): string {
+  const s = (status || "").toLowerCase();
+  if (s === "error" || s === "failed" || s === "blocked") return "bg-[var(--crimson)]";
+  if (s === "running" || s === "in_progress" || s === "cancelled" || s === "interrupted") return "bg-[var(--amber)]";
+  const svc = (service || "").toLowerCase();
+  if (svc.includes("llm") || svc.includes("model") || svc.includes("engine")) return "bg-[var(--oculus)]";
+  if (svc.includes("sandbox") || svc.includes("worker")) return "bg-emerald-500";
+  return "bg-[var(--oculus)]/80";
+}
+
+function TraceWaterfallPanel({
+  traceId,
+  spans,
+  loading,
+  error,
+  hasRun,
+}: {
+  traceId?: string;
+  spans: TraceSpan[];
+  loading: boolean;
+  error: string;
+  hasRun: boolean;
+}) {
+  const [expandedSpans, setExpandedSpans] = useState<Record<string, boolean>>({});
+
+  const waterfall = useMemo(() => {
+    if (spans.length === 0) {
+      return { rows: [] as Array<{ span: TraceSpan; depth: number; leftPct: number; widthPct: number }>, totalMs: 0 };
+    }
+    const bySpanId = new Map<string, TraceSpan>();
+    for (const sp of spans) {
+      if (sp.span_id) bySpanId.set(sp.span_id, sp);
+    }
+    const depthCache = new Map<string, number>();
+    const getDepth = (sp: TraceSpan, seen = new Set<string>()): number => {
+      if (!sp.parent_span_id || !bySpanId.has(sp.parent_span_id) || seen.has(sp.span_id)) return 0;
+      if (depthCache.has(sp.span_id)) return depthCache.get(sp.span_id)!;
+      seen.add(sp.span_id);
+      const d = Math.min(4, getDepth(bySpanId.get(sp.parent_span_id)!, seen) + 1);
+      depthCache.set(sp.span_id, d);
+      return d;
+    };
+
+    const parsedStarts = spans.map((sp) => {
+      const t = Date.parse(sp.started_at);
+      return Number.isFinite(t) ? t : 0;
+    });
+    const validStarts = parsedStarts.filter((t) => t > 0);
+    const minStart = validStarts.length > 0 ? Math.min(...validStarts) : 0;
+    let maxEnd = minStart;
+    spans.forEach((sp, i) => {
+      const st = parsedStarts[i] || minStart;
+      const end = st + Math.max(0, Number(sp.duration_ms) || 0);
+      if (end > maxEnd) maxEnd = end;
+    });
+    const totalMs = Math.max(1, maxEnd - minStart);
+
+    const rows = spans.map((sp, i) => {
+      const st = parsedStarts[i] || minStart;
+      const dur = Math.max(0, Number(sp.duration_ms) || 0);
+      const rawLeft = ((st - minStart) / totalMs) * 100;
+      const leftPct = Math.max(0, Math.min(98.5, rawLeft));
+      const rawWidth = (dur / totalMs) * 100;
+      const widthPct = Math.max(1.5, Math.min(100 - leftPct, rawWidth));
+      return { span: sp, depth: getDepth(sp), leftPct, widthPct };
+    });
+
+    return { rows, totalMs };
+  }, [spans]);
+
+  if (!hasRun) {
+    return (
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+        No run trace linked to this change
+      </div>
+    );
+  }
+  if (loading && spans.length === 0) {
+    return (
+      <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
+        <OculusBeam variant="hairline" tone="oculus" thickness={2} />
+        <div className="font-mono text-xs text-[var(--ink-muted)]">Loading distributed trace waterfall</div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 font-mono text-xs text-[var(--crimson)]">
+        {error}
+      </div>
+    );
+  }
+  if (spans.length === 0) {
+    return (
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+        No distributed trace spans recorded for this run
+      </div>
+    );
+  }
+
+  return (
+    <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] font-mono text-[11px]">
+        <div className="flex items-center gap-2">
+          <Layers className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+          <span className="font-semibold text-[var(--ink-primary)] uppercase tracking-wider text-[10px]">
+            Trace Waterfall
+          </span>
+          <span className="text-[var(--ink-secondary)] tabular-nums">
+            {spans.length} {spans.length === 1 ? "span" : "spans"}
+          </span>
+          {traceId && (
+            <span className="text-[10px] text-[var(--ink-muted)] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-0)]">
+              {traceId.slice(0, 12)}
+            </span>
+          )}
+        </div>
+        <span className="text-[var(--oculus)] tabular-nums font-semibold">
+          {Math.round(waterfall.totalMs)}ms total
+        </span>
+      </div>
+
+      <div className="min-w-[600px] divide-y divide-[var(--hairline)] font-mono text-xs">
+        <div className="grid grid-cols-[minmax(170px,1.5fr)_96px_78px_minmax(150px,1.6fr)_68px] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+          <span>Operation</span>
+          <span>Service</span>
+          <span>Status</span>
+          <span>Timeline</span>
+          <span className="text-right">Duration</span>
+        </div>
+
+        {waterfall.rows.map(({ span, depth, leftPct, widthPct }) => {
+          const attrEntries = span.attrs ? Object.entries(span.attrs) : [];
+          const hasAttrs = attrEntries.length > 0;
+          const isExpanded = Boolean(expandedSpans[span.id || span.span_id]);
+          const rowKey = span.id || span.span_id;
+          return (
+            <div key={rowKey} className="bg-[var(--stone-0)]">
+              <div
+                className={`grid grid-cols-[minmax(170px,1.5fr)_96px_78px_minmax(150px,1.6fr)_68px] gap-2 items-center px-3 py-2 ${
+                  hasAttrs ? "hover:bg-[var(--stone-1)]/70 cursor-pointer" : "hover:bg-[var(--stone-1)]/40"
+                }`}
+                onClick={() => {
+                  if (!hasAttrs) return;
+                  setExpandedSpans((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
+                }}
+              >
+                <div className="flex items-center gap-1.5 min-w-0" style={{ paddingLeft: `${depth * 12}px` }}>
+                  {hasAttrs ? (
+                    isExpanded ? (
+                      <ChevronDown className="w-3 h-3 text-[var(--oculus)] shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3 text-[var(--ink-muted)] shrink-0" />
+                    )
+                  ) : (
+                    <span className="w-3 shrink-0" />
+                  )}
+                  <span className="text-[var(--ink-primary)] font-medium truncate" title={span.op}>
+                    {span.op}
+                  </span>
+                </div>
+
+                <span
+                  className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[10px] text-[var(--ink-secondary)] truncate"
+                  title={span.service}
+                >
+                  {span.service || "core"}
+                </span>
+
+                <div>
+                  <span
+                    className={`inline-flex items-center px-1.5 py-0.5 border text-[10px] uppercase tracking-wider ${spanStatusTone(
+                      span.status
+                    )}`}
+                  >
+                    {span.status || "ok"}
+                  </span>
+                </div>
+
+                <div className="relative h-4 bg-[var(--stone-1)] border border-[var(--hairline)] overflow-hidden">
+                  <div
+                    className={`absolute top-0 bottom-0 ${spanBarColor(span.status, span.service)}`}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    title={`${span.op}: ${Math.round(span.duration_ms)}ms`}
+                  />
+                </div>
+
+                <span className="text-right text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                  {Math.round(span.duration_ms)}ms
+                </span>
+              </div>
+
+              {hasAttrs && isExpanded && (
+                <div className="px-4 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-1)]/60">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] mb-1.5">
+                    Span Attributes
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                    {attrEntries.map(([k, v]) => (
+                      <div key={k} className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-[var(--oculus)] shrink-0">{k}:</span>
+                        <span className="text-[var(--ink-secondary)] break-all">{formatAttrValue(v)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function GlassCockpitStepsPanel({
+  change,
+  steps,
+  steers,
+  activeStep,
+  activeRun,
+  loading,
+  error,
+  isRunActive,
+  steerInput,
+  steerBusy,
+  onSteerInputChange,
+  onSubmitSteer,
+}: {
+  change: ForgeChange;
+  steps: RunStep[];
+  steers: RunSteer[];
+  activeStep?: RunStep;
+  activeRun?: RunItem;
+  loading: boolean;
+  error: string;
+  isRunActive: boolean;
+  steerInput: string;
+  steerBusy: "" | "queue" | "now";
+  onSteerInputChange: (val: string) => void;
+  onSubmitSteer: (immediate: boolean) => Promise<void>;
+}) {
+  const [expandedTails, setExpandedTails] = useState<Record<string, boolean>>({});
+
+  const mergedSteps = useMemo(() => {
+    const map = new Map<string, RunStep>();
+    for (const s of steps) map.set(s.id, s);
+    if (activeStep && (!change.run_id || activeStep.run_id === change.run_id)) {
+      map.set(activeStep.id, activeStep);
+    }
+    return Array.from(map.values()).sort((a, b) => a.seq - b.seq);
+  }, [steps, activeStep, change.run_id]);
+
+  const handleSteerFormSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void onSubmitSteer(false);
+  };
+
+  return (
+    <div className="space-y-3">
+      {isRunActive && (
+        <div className="border border-[var(--oculus)]/35 bg-[var(--stone-0)] p-3.5 space-y-2">
+          <OculusBeam variant="hairline" tone="oculus" thickness={2} />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <span className="flex items-center gap-2 min-w-0">
+              <ChevronPulse tone="oculus" />
+              <OculusBeamText tone="oculus">
+                {activeStep
+                  ? `${activeStep.phase || "step"} / ${activeStep.step_name}`
+                  : activeRun?.status
+                    ? `Run ${activeRun.status}`
+                    : "Worker active"}
+              </OculusBeamText>
+            </span>
+            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+              {activeStep
+                ? formatElapsed(activeStep.elapsed_ms, activeStep.started_at)
+                : formatRelativeTime(change.updated_at || change.created_at)}
+            </span>
+          </div>
+          {(activeStep?.role || activeStep?.model || activeRun?.model) && (
+            <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+              {formatRouteBadge(
+                activeStep?.role || activeRun?.role,
+                activeStep?.model || activeRun?.model,
+                activeStep?.route_reason || activeRun?.route_reason
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-3 font-mono text-xs text-[var(--crimson)]">
+          {error}
+        </div>
+      )}
+
+      {loading && mergedSteps.length === 0 ? (
+        <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
+          <OculusBeam variant="hairline" tone="oculus" thickness={2} />
+          <div className="font-mono text-xs text-[var(--ink-muted)]">Loading live execution steps</div>
+        </div>
+      ) : mergedSteps.length === 0 ? (
+        <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+          {isRunActive ? "Waiting for worker step telemetry" : "No execution steps recorded for this change"}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {mergedSteps.map((st) => {
+            const isStepRunning = st.status === "running";
+            const hasTail = Boolean((st.stdout_tail && st.stdout_tail.trim()) || (st.stderr_tail && st.stderr_tail.trim()));
+            const showTail = isStepRunning || Boolean(expandedTails[st.id]);
+            const stBadge = formatRouteBadge(st.role, st.model, st.route_reason);
+            const safeTokPerSec = computeOutputTokensPerSec({
+              outputTokens: st.output_tokens,
+              durationMs: st.elapsed_ms,
+              reportedTokPerSec: st.tokens_per_sec,
+            });
+            const thinkingText = (st.thinking || "").trim();
+
+            return (
+              <div
+                key={st.id}
+                className={`relative overflow-hidden border bg-[var(--stone-0)] p-3.5 space-y-2 ${
+                  isStepRunning
+                    ? "border-[var(--oculus)]/45"
+                    : st.status === "failed"
+                      ? "border-[var(--crimson)]/45"
+                      : "border-[var(--hairline)]"
+                }`}
+              >
+                {isStepRunning && (
+                  <OculusBeam variant="hairline" tone="oculus" thickness={1} className="absolute inset-x-0 top-0" />
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isStepRunning ? (
+                      <ChevronPulse tone="oculus" />
+                    ) : st.status === "failed" ? (
+                      <X className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span className="font-mono text-[10px] uppercase tracking-wider px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)] shrink-0">
+                      {st.phase || "step"}
+                    </span>
+                    <span className="font-medium text-[var(--ink-primary)] truncate">{st.step_name}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 font-mono text-[10px] text-[var(--ink-secondary)] tabular-nums shrink-0">
+                    {typeof st.output_tokens === "number" && st.output_tokens > 0 && (
+                      <span className="text-[var(--ink-primary)]">{st.output_tokens} tok</span>
+                    )}
+                    {safeTokPerSec && (
+                      <span className="text-[var(--oculus)]">{safeTokPerSec.toFixed(1)} tok/s</span>
+                    )}
+                    <span>{formatElapsed(st.elapsed_ms, st.started_at)}</span>
+                  </div>
+                </div>
+
+                {stBadge && <div className="font-mono text-[10px] text-[var(--ink-muted)]">{stBadge}</div>}
+
+                {thinkingText && (
+                  <div className="border-l-2 border-[var(--hairline-strong)] bg-[var(--stone-1)]/55 px-2.5 py-1.5 space-y-1">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]/80">
+                      Thinking
+                    </div>
+                    <pre className="font-mono text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
+                      {thinkingText}
+                    </pre>
+                  </div>
+                )}
+
+                {st.summary && (
+                  <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{st.summary}</p>
+                )}
+
+                {st.files_touched && st.files_touched.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {st.files_touched.map((f) => (
+                      <span
+                        key={f}
+                        className="px-2 py-0.5 text-[10px] font-mono border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
+                      >
+                        {f}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {hasTail && (
+                  <div className="pt-1 space-y-1.5">
+                    {!isStepRunning && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedTails((prev) => ({ ...prev, [st.id]: !prev[st.id] }))}
+                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer"
+                      >
+                        {showTail ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        <span>{showTail ? "Hide output tail" : "Show output tail"}</span>
+                      </button>
+                    )}
+                    {showTail && (
+                      <div className="space-y-1.5">
+                        {st.stdout_tail && st.stdout_tail.trim() && (
+                          <pre className="text-[11px] font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-40 overflow-y-auto text-[var(--ink-primary)]/90">
+                            {st.stdout_tail}
+                          </pre>
+                        )}
+                        {st.stderr_tail && st.stderr_tail.trim() && (
+                          <pre className="text-[11px] font-mono whitespace-pre-wrap break-words bg-[var(--crimson)]/6 border border-[var(--crimson)]/35 p-2.5 max-h-40 overflow-y-auto text-[var(--crimson)]">
+                            {st.stderr_tail}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {steers.length > 0 && (
+        <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3 space-y-2">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+            Steering Notes
+          </div>
+          <div className="space-y-1.5">
+            {steers.map((st) => {
+              const applied = Boolean(st.applied_at);
+              return (
+                <div
+                  key={st.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 border text-xs ${
+                    applied
+                      ? "border-emerald-500/30 bg-emerald-500/8"
+                      : "border-[var(--amber)]/35 bg-[var(--amber)]/10"
+                  }`}
+                >
+                  <span className="text-[var(--ink-primary)] min-w-0 flex-1 break-words">{st.message}</span>
+                  <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                    {st.immediate && !applied && (
+                      <span className="px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase tracking-wider">
+                        Immediate
+                      </span>
+                    )}
+                    <span
+                      className={`px-1.5 py-0.5 border uppercase tracking-wider ${
+                        applied
+                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                          : "border-[var(--amber)]/45 bg-[var(--amber)]/15 text-[var(--amber)]"
+                      }`}
+                    >
+                      {applied
+                        ? `Applied steer${st.applied_step ? ` (${st.applied_step})` : ""}`
+                        : "Queued steer"}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {isRunActive && change.run_id && (
+        <form
+          onSubmit={handleSteerFormSubmit}
+          className="border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+              Live Run Steering
+            </span>
+            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+              Queue for next step or interrupt in-flight generation
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={steerInput}
+              onChange={(e) => onSteerInputChange(e.target.value)}
+              placeholder="Send a steering instruction to this active run"
+              className="flex-1 min-w-[200px] h-8 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="sm"
+              disabled={Boolean(steerBusy) || !steerInput.trim()}
+              loading={steerBusy === "queue"}
+            >
+              <Send className="w-3.5 h-3.5" /> Queue steer
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={Boolean(steerBusy) || !steerInput.trim()}
+              loading={steerBusy === "now"}
+              onClick={() => void onSubmitSteer(true)}
+            >
+              <Zap className="w-3.5 h-3.5" /> Steer now
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function ForgeView({
   changes,
   projects,
@@ -319,6 +928,7 @@ export function ForgeView({
   tanks,
   onRefresh,
   onOpenStepRail,
+  onSteerRun,
   onCancelRun,
   onGoToStream,
   showToast,
@@ -332,6 +942,17 @@ export function ForgeView({
   const [xrayEvents, setXRayEvents] = useState<ForgeXRayEvent[]>([]);
   const [xrayLoading, setXRayLoading] = useState(false);
   const [xrayError, setXRayError] = useState("");
+  const [traceId, setTraceId] = useState<string | undefined>(undefined);
+  const [traceSpans, setTraceSpans] = useState<TraceSpan[]>([]);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceError, setTraceError] = useState("");
+  const [runSteps, setRunSteps] = useState<RunStep[]>([]);
+  const [runSteers, setRunSteers] = useState<RunSteer[]>([]);
+  const [stepsLoading, setStepsLoading] = useState(false);
+  const [stepsError, setStepsError] = useState("");
+  const [steerInput, setSteerInput] = useState("");
+  const [steerBusy, setSteerBusy] = useState<"" | "queue" | "now">("");
+  const [copiedCloneId, setCopiedCloneId] = useState("");
   const [checkpoints, setCheckpoints] = useState<ForgeCheckpoint[]>([]);
   const [forkOpen, setForkOpen] = useState(false);
   const [forkStepInput, setForkStepInput] = useState("0");
@@ -435,14 +1056,21 @@ export function ForgeView({
 
   useEffect(() => {
     if (!selectedChange) return;
-    setInspectorMode((prev) => (prev === "xray" ? "xray" : selectedChange.diff_ast ? "ast" : "raw"));
+    setInspectorMode((prev) =>
+      prev === "xray" || (prev === "steps" && Boolean(selectedChange.run_id))
+        ? prev
+        : selectedChange.diff_ast
+          ? "ast"
+          : "raw"
+    );
     setConfirmAbandonId("");
     setResolveNotes("");
     setForkOpen(false);
     setForkTitle("");
     setForkNote("");
     setForkModel("");
-  }, [selectedChange?.id, selectedChange?.diff_ast]);
+    setSteerInput("");
+  }, [selectedChange?.id, selectedChange?.diff_ast, selectedChange?.run_id]);
 
   useEffect(() => {
     if (!selectedChange) {
@@ -465,12 +1093,56 @@ export function ForgeView({
   useEffect(() => {
     setXRayEvents([]);
     setXRayError("");
+    setTraceId(undefined);
+    setTraceSpans([]);
+    setTraceError("");
+    setRunSteps([]);
+    setRunSteers([]);
+    setStepsError("");
   }, [selectedChange?.id]);
 
   const xrayActive = Boolean(
     selectedChange &&
       (selectedChange.status === "forging" ? forgingMode === "xray" : inspectorMode === "xray")
   );
+
+  const stepsActive = Boolean(
+    selectedChange &&
+      (selectedChange.status === "forging" ? forgingMode === "steps" : inspectorMode === "steps")
+  );
+
+  const liveStepForSelected = selectedChange?.run_id ? activeSteps[selectedChange.run_id] : undefined;
+
+  useEffect(() => {
+    if (!stepsActive || !selectedChange?.run_id) return;
+    let cancelled = false;
+    setStepsLoading(true);
+    setStepsError("");
+    void getRunSteps(selectedChange.run_id)
+      .then((res) => {
+        if (!cancelled) {
+          setRunSteps(res.steps);
+          setRunSteers(res.steers);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setStepsError(err instanceof Error ? err.message : "Failed to load execution steps");
+      })
+      .finally(() => {
+        if (!cancelled) setStepsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    stepsActive,
+    selectedChange?.id,
+    selectedChange?.run_id,
+    selectedChange?.updated_at,
+    liveStepForSelected?.id,
+    liveStepForSelected?.seq,
+    liveStepForSelected?.status,
+  ]);
 
   useEffect(() => {
     if (!xrayActive || !selectedChange) return;
@@ -487,10 +1159,33 @@ export function ForgeView({
       .finally(() => {
         if (!cancelled) setXRayLoading(false);
       });
+
+    if (selectedChange.run_id) {
+      setTraceLoading(true);
+      setTraceError("");
+      void getRunTrace(selectedChange.run_id)
+        .then((res) => {
+          if (!cancelled) {
+            setTraceId(res.trace_id);
+            setTraceSpans(res.spans);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setTraceError(err instanceof Error ? err.message : "Failed to load distributed trace");
+        })
+        .finally(() => {
+          if (!cancelled) setTraceLoading(false);
+        });
+    } else {
+      setTraceId(undefined);
+      setTraceSpans([]);
+      setTraceLoading(false);
+      setTraceError("");
+    }
     return () => {
       cancelled = true;
     };
-  }, [xrayActive, selectedChange]);
+  }, [xrayActive, selectedChange?.id, selectedChange?.run_id, selectedChange?.updated_at]);
 
   const loadSymbols = useCallback(async (spaceId: string, q: string) => {
     if (!spaceId) {
@@ -655,9 +1350,105 @@ export function ForgeView({
     }
     const defaultStep = checkpoints[0]?.step_num ?? (change.run_id ? activeSteps[change.run_id]?.seq : 0) ?? 0;
     setForkStepInput(String(Math.max(0, defaultStep)));
-    setForkTitle(`Fork of ${change.title || change.change_id.slice(0, 10)}`);
+    setForkTitle(`Fork of ${sanitizeChangeTitle(change.title, change.space_id, 56)}`);
     setForkNote("");
     setForkOpen(true);
+  };
+
+  const handleCopyClone = async (change: ForgeChange) => {
+    const cloneCmd = `git clone ${window.location.origin}/git/${change.space_id}.git`;
+    const ok = await copyTextToClipboard(cloneCmd);
+    if (!ok) {
+      showToast("Clipboard unavailable. Copy clone URL manually");
+      return;
+    }
+    setCopiedCloneId(change.id);
+    showToast(`Copied clone command for ${change.space_id}`);
+    window.setTimeout(() => {
+      setCopiedCloneId((cur) => (cur === change.id ? "" : cur));
+    }, 1800);
+  };
+
+  const handleExportPatch = async (change: ForgeChange) => {
+    setBusyAction(`export-patch:${change.id}`);
+    await runWithToast(
+      async () => {
+        let patch = (change.diff_text || change.diff_ast || "").trim();
+        if (!patch) {
+          const full = await getForgeChange(change.id);
+          patch = (full.diff_text || full.diff_ast || "").trim();
+        }
+        if (!patch) {
+          showToast("No patch available to export");
+          return;
+        }
+        const slug = safeFilenamePart(sanitizeChangeTitle(change.title, change.space_id, 40), "patch");
+        const filename = `${safeFilenamePart(change.space_id, "space")}_${slug}.patch`;
+        triggerSafeDownload(filename, `${patch}\n`, "text/x-diff;charset=utf-8");
+        showToast(`Exported patch (${filename})`);
+      },
+      "Export patch failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const handleExportFiles = async (change: ForgeChange) => {
+    setBusyAction(`export-files:${change.id}`);
+    await runWithToast(
+      async () => {
+        let files = change.files;
+        if (!files || Object.keys(files).length === 0) {
+          const full = await getForgeChange(change.id);
+          files = full.files;
+        }
+        const fileKeys = files ? Object.keys(files).sort() : [];
+        if (!files || fileKeys.length === 0) {
+          showToast("No changed files available to export");
+          return;
+        }
+        const payload = {
+          space_id: change.space_id,
+          title: sanitizeChangeTitle(change.title, change.space_id),
+          status: change.status,
+          exported_at: new Date().toISOString(),
+          file_count: fileKeys.length,
+          files,
+        };
+        const slug = safeFilenamePart(sanitizeChangeTitle(change.title, change.space_id, 36), "files");
+        const filename = `${safeFilenamePart(change.space_id, "space")}_${slug}_files.json`;
+        triggerSafeDownload(filename, `${JSON.stringify(payload, null, 2)}\n`, "application/json;charset=utf-8");
+        showToast(`Exported ${fileKeys.length} ${fileKeys.length === 1 ? "file" : "files"} (${filename})`);
+      },
+      "Export files failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const handleInlineSteer = async (immediate: boolean) => {
+    const runId = selectedChange?.run_id;
+    const msg = steerInput.trim();
+    if (!runId || !msg || steerBusy) return;
+    setSteerBusy(immediate ? "now" : "queue");
+    await runWithToast(
+      async () => {
+        if (onSteerRun) {
+          await onSteerRun(runId, msg, immediate);
+        } else {
+          await steerRun(runId, msg, immediate);
+          await onRefresh();
+        }
+        setSteerInput("");
+        const res = await getRunSteps(runId);
+        setRunSteps(res.steps);
+        setRunSteers(res.steers);
+        showToast(immediate ? "Steer now sent (interrupting active step)" : "Queued steer for next step");
+      },
+      "Steer failed",
+      showToast
+    );
+    setSteerBusy("");
   };
 
   const handleForkSubmit = async (change: ForgeChange) => {
@@ -698,6 +1489,11 @@ export function ForgeView({
   const hasFilters = Boolean(spaceFilter || statusFilter);
   const activeStep = selectedChange?.run_id ? activeSteps[selectedChange.run_id] : undefined;
   const activeRun = selectedChange?.run_id ? runs.find((r) => r.id === selectedChange.run_id) : undefined;
+  const isSelectedRunActive = Boolean(
+    selectedChange &&
+      (selectedChange.status === "forging" || activeRun?.status === "running" || activeRun?.status === "queued")
+  );
+  const selectedTitle = selectedChange ? sanitizeChangeTitle(selectedChange.title, selectedChange.space_id) : "";
   const activeDiffMode: DiffMode =
     inspectorMode === "raw" ? "raw" : inspectorMode === "ast" ? "ast" : selectedChange?.diff_ast ? "ast" : "raw";
   const activeDiffText = selectedChange
@@ -711,6 +1507,45 @@ export function ForgeView({
       ? selectedChange.preview_url
       : `/preview/${encodeURIComponent(selectedChange.id)}/`
     : "";
+
+  const renderExportUtilityBar = (change: ForgeChange) => (
+    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--hairline)]">
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={() => void handleCopyClone(change)}
+        title={`git clone ${window.location.origin}/git/${change.space_id}.git`}
+      >
+        {copiedCloneId === change.id ? (
+          <>
+            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Copied clone
+          </>
+        ) : (
+          <>
+            <Copy className="w-3.5 h-3.5" /> Copy clone
+          </>
+        )}
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={Boolean(busyAction)}
+        loading={busyAction === `export-patch:${change.id}`}
+        onClick={() => void handleExportPatch(change)}
+      >
+        <Download className="w-3.5 h-3.5" /> Export patch
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={Boolean(busyAction)}
+        loading={busyAction === `export-files:${change.id}`}
+        onClick={() => void handleExportFiles(change)}
+      >
+        <FileCode2 className="w-3.5 h-3.5" /> Export files
+      </Button>
+    </div>
+  );
 
   return (
     <div className="cr-view-enter h-full flex flex-col md:flex-row min-h-0 overflow-hidden">
@@ -807,11 +1642,21 @@ export function ForgeView({
                       : "border-l-transparent hover:bg-[var(--stone-2)]/60"
                   }`}
                 >
-                  {ch.status === "forging" && (
+                  {ch.status === "forging" ? (
                     <OculusBeam variant="hairline" tone="oculus" thickness={2} className="absolute inset-x-0 top-0" />
-                  )}
-                  {ch.status === "frozen" && (
-                    <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-sky-400/70" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute inset-x-0 top-0 h-[2px] ${
+                        ch.status === "frozen"
+                          ? "bg-sky-400/70"
+                          : ch.status === "ready" || ch.status === "gate"
+                            ? "bg-[var(--amber)]/75"
+                            : ch.status === "landed"
+                              ? "bg-emerald-500/65"
+                              : "bg-[var(--crimson)]/65"
+                      }`}
+                    />
                   )}
                   <div className="flex items-start gap-2.5">
                     <div className="flex flex-col items-center shrink-0 pt-0.5 w-4 font-mono text-xs select-none">
@@ -845,12 +1690,12 @@ export function ForgeView({
                       </div>
 
                       <div className="text-xs font-medium text-[var(--ink-primary)] truncate">
-                        {ch.title || ch.change_id}
+                        {sanitizeChangeTitle(ch.title, ch.space_id)}
                       </div>
 
                       <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                        <span className="text-[var(--ink-muted)] truncate">
-                          {ch.change_id.slice(0, 10)}
+                        <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] truncate">
+                          {STATUS_LABELS[ch.status]}
                         </span>
                         <span className="flex items-center gap-2 shrink-0">
                           <span className="text-emerald-600 dark:text-emerald-400">+{ch.additions}</span>
@@ -905,14 +1750,11 @@ export function ForgeView({
                       <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                         {selectedChange.space_id}
                       </span>
-                      <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]">
-                        {selectedChange.change_id.slice(0, 12)}
-                      </span>
                       <StatusBadge status={selectedChange.status} />
                       {latestCheckpoint && <CheckpointBadge checkpoint={latestCheckpoint} />}
                     </div>
                     <h1 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">
-                      {selectedChange.title || selectedChange.change_id}
+                      {selectedTitle}
                     </h1>
                     {selectedChange.summary && (
                       <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
@@ -920,11 +1762,18 @@ export function ForgeView({
                       </p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 font-mono text-xs tabular-nums shrink-0">
-                    <span className="text-emerald-600 dark:text-emerald-400">+{selectedChange.additions}</span>
-                    <span className="text-[var(--crimson)]">-{selectedChange.deletions}</span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                      <span className="text-emerald-600 dark:text-emerald-400">+{selectedChange.additions}</span>
+                      <span className="text-[var(--crimson)]">-{selectedChange.deletions}</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                      {formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
+                    </span>
                   </div>
                 </div>
+
+                {renderExportUtilityBar(selectedChange)}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -934,7 +1783,7 @@ export function ForgeView({
                       <Activity className="w-4 h-4 text-[var(--oculus)]" />
                     )}
                     <span className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
-                      {forgingMode === "xray" ? "Kernel X-Ray" : "Live steps"}
+                      {forgingMode === "xray" ? "X-Ray and Trace Waterfall" : "Glass-Cockpit Steps"}
                     </span>
                   </div>
                   <SegmentedTabs<ForgingMode>
@@ -949,54 +1798,31 @@ export function ForgeView({
                 </div>
 
                 {forgingMode === "xray" ? (
-                  <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
-                ) : (
-                  <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4">
-                    <OculusBeam variant="shaft" tone="oculus" label="Forging live change" className="py-5" />
-                    <div className="mt-2 pt-3 border-t border-[var(--hairline)] space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                        <span className="flex items-center gap-2">
-                          <ChevronPulse tone="oculus" />
-                          <OculusBeamText tone="oculus">
-                            {activeStep
-                              ? `${activeStep.phase || "step"} / ${activeStep.step_name}`
-                              : activeRun?.status
-                                ? `Run ${activeRun.status}`
-                                : "Worker active"}
-                          </OculusBeamText>
-                        </span>
-                        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                          {activeStep
-                            ? formatElapsed(activeStep.elapsed_ms, activeStep.started_at)
-                            : formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
-                        </span>
-                      </div>
-                      {activeStep?.summary && (
-                        <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{activeStep.summary}</p>
-                      )}
-                      {(activeStep?.role || activeStep?.model || activeRun?.model) && (
-                        <div className="text-[11px] font-mono text-[var(--ink-muted)]">
-                          {formatRouteBadge(
-                            activeStep?.role || activeRun?.role,
-                            activeStep?.model || activeRun?.model,
-                            activeStep?.route_reason || activeRun?.route_reason
-                          )}
-                        </div>
-                      )}
-                      {activeStep?.files_touched && activeStep.files_touched.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {activeStep.files_touched.map((f) => (
-                            <span
-                              key={f}
-                              className="px-2 py-0.5 text-[10px] font-mono border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
-                            >
-                              {f}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                  <div className="space-y-3">
+                    <TraceWaterfallPanel
+                      traceId={traceId}
+                      spans={traceSpans}
+                      loading={traceLoading}
+                      error={traceError}
+                      hasRun={Boolean(selectedChange.run_id)}
+                    />
+                    <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
                   </div>
+                ) : (
+                  <GlassCockpitStepsPanel
+                    change={selectedChange}
+                    steps={runSteps}
+                    steers={runSteers}
+                    activeStep={activeStep}
+                    activeRun={activeRun}
+                    loading={stepsLoading}
+                    error={stepsError}
+                    isRunActive={isSelectedRunActive}
+                    steerInput={steerInput}
+                    steerBusy={steerBusy}
+                    onSteerInputChange={setSteerInput}
+                    onSubmitSteer={handleInlineSteer}
+                  />
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1162,9 +1988,6 @@ export function ForgeView({
                       <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                         {selectedChange.space_id}
                       </span>
-                      <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]">
-                        {selectedChange.change_id.slice(0, 12)}
-                      </span>
                       {selectedChange.commit_id && (
                         <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">
                           {selectedChange.commit_id.slice(0, 8)}
@@ -1183,7 +2006,7 @@ export function ForgeView({
                       </span>
                     </div>
                     <h1 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">
-                      {selectedChange.title || selectedChange.change_id}
+                      {selectedTitle}
                     </h1>
                     {selectedChange.summary && (
                       <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
@@ -1202,6 +2025,8 @@ export function ForgeView({
                     </span>
                   </div>
                 </div>
+
+                {renderExportUtilityBar(selectedChange)}
 
                 {selectedChange.status === "frozen" && (
                   <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-sky-400/40 bg-sky-400/10 text-xs text-sky-700 dark:text-sky-300">
@@ -1260,7 +2085,7 @@ export function ForgeView({
                       >
                         <img
                           src={artifactDownloadUrl(selectedChange.screenshot_artifact_id)}
-                          alt={`Screenshot for ${selectedChange.title || selectedChange.change_id}`}
+                          alt={`Screenshot for ${selectedTitle}`}
                           className="w-full max-h-80 object-contain bg-[var(--stone-0)]"
                         />
                       </a>
@@ -1485,11 +2310,17 @@ export function ForgeView({
                 <div className="flex items-center gap-2">
                   {selectedChange.status !== "forging" && inspectorMode === "xray" ? (
                     <Shield className="w-4 h-4 text-[var(--oculus)]" />
+                  ) : selectedChange.status !== "forging" && inspectorMode === "steps" ? (
+                    <Activity className="w-4 h-4 text-[var(--oculus)]" />
                   ) : (
                     <Code2 className="w-4 h-4 text-[var(--oculus)]" />
                   )}
                   <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                    {selectedChange.status !== "forging" && inspectorMode === "xray" ? "Kernel X-Ray" : "Diff"}
+                    {selectedChange.status !== "forging" && inspectorMode === "xray"
+                      ? "X-Ray and Trace Waterfall"
+                      : selectedChange.status !== "forging" && inspectorMode === "steps"
+                        ? "Glass-Cockpit Steps"
+                        : "Diff"}
                   </h2>
                 </div>
                 {selectedChange.status === "forging" ? (
@@ -1507,17 +2338,50 @@ export function ForgeView({
                     value={inspectorMode}
                     onChange={setInspectorMode}
                     ariaLabel="Inspector view mode"
-                    options={[
-                      { value: "ast", label: "AST diff" },
-                      { value: "raw", label: "Raw diff" },
-                      { value: "xray", label: "X-Ray" },
-                    ]}
+                    options={
+                      selectedChange.run_id
+                        ? [
+                            { value: "ast", label: "AST diff" },
+                            { value: "raw", label: "Raw diff" },
+                            { value: "steps", label: "Steps" },
+                            { value: "xray", label: "X-Ray" },
+                          ]
+                        : [
+                            { value: "ast", label: "AST diff" },
+                            { value: "raw", label: "Raw diff" },
+                            { value: "xray", label: "X-Ray" },
+                          ]
+                    }
                   />
                 )}
               </div>
 
               {selectedChange.status !== "forging" && inspectorMode === "xray" ? (
-                <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
+                <div className="space-y-3">
+                  <TraceWaterfallPanel
+                    traceId={traceId}
+                    spans={traceSpans}
+                    loading={traceLoading}
+                    error={traceError}
+                    hasRun={Boolean(selectedChange.run_id)}
+                  />
+                  <XRayTelemetryPanel events={xrayEvents} loading={xrayLoading} error={xrayError} />
+                </div>
+              ) : selectedChange.status !== "forging" && inspectorMode === "steps" ? (
+                <GlassCockpitStepsPanel
+                  change={selectedChange}
+                  steps={runSteps}
+                  steers={runSteers}
+                  activeStep={activeStep}
+                  activeRun={activeRun}
+                  loading={stepsLoading}
+                  error={stepsError}
+                  isRunActive={isSelectedRunActive}
+                  steerInput={steerInput}
+                  steerBusy={steerBusy}
+                  onSteerInputChange={setSteerInput}
+                  onSubmitSteer={handleInlineSteer}
+                />
               ) : activeDiffText ? (
                 <DiffLines content={activeDiffText} />
               ) : (

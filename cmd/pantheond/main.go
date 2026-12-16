@@ -33,6 +33,7 @@ import (
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/sshserver"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
@@ -261,6 +262,16 @@ func main() {
 	}
 
 	metrics := protocol.NewMetrics(prometheus.DefaultRegisterer)
+	engine.TraceParentFromContext = telemetry.TraceParentFromContext
+	tracer := telemetry.NewTracer(telemetry.TracerConfig{
+		Service:      "pantheond",
+		Sink:         protocol.StoreSpanSink{Store: store},
+		OTLPEndpoint: envTrim("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		Logger:       logger,
+	})
+	telemetry.SetDefaultTracer(tracer)
+	defer tracer.Close()
+	wfManager.Metrics = metrics.Telemetry
 	usageMgr := usage.NewManager(usage.Config{
 		Store:          store,
 		Notifier:       notifier,
@@ -327,6 +338,15 @@ func main() {
 	runPeriodic(ctx, quotaInterval, 40*time.Second, 3*time.Second, func(qctx context.Context) {
 		usageMgr.Refresh(qctx)
 	})
+
+	// Periodic trace span retention pruning (default 7 days / 10k rows) and Code Mode pool gauge update.
+	traceRetentionDays := envIntOr("PANTHEON_TRACE_RETENTION_DAYS", 7)
+	runPeriodic(ctx, 1*time.Hour, 30*time.Second, 20*time.Second, func(pctx context.Context) {
+		_ = store.PruneTraceSpans(pctx, time.Duration(traceRetentionDays)*24*time.Hour, 10000)
+	})
+	if metrics.Telemetry != nil {
+		metrics.Telemetry.CodeModePoolReady.Set(2)
+	}
 
 	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
 	restateSrv := wfManager.BuildRestateServer()

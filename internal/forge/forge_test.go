@@ -621,3 +621,65 @@ func TestLandEmptyCommitAndBestEffortMirrorRedaction(t *testing.T) {
 		t.Fatalf("MirrorError leaked GitToken: %q", res.MirrorError)
 	}
 }
+
+func TestSanitizeChangeTitleAndLandClosesLegacyInbox(t *testing.T) {
+	got := SanitizeChangeTitle("# `todo-go` — Build SQLite CLI\nRequirements:\n- Add list command", "fallback")
+	if got != "todo-go - Build SQLite CLI" {
+		t.Fatalf("unexpected sanitized single-line title: %q", got)
+	}
+	long := "Implement a comprehensive distributed SQLite CLI application with Requirements and multi-line output"
+	trunc := SanitizeChangeTitle(long, "fallback")
+	if len([]rune(trunc)) > 72 {
+		t.Fatalf("expected <=72 runes, got %d (%q)", len([]rune(trunc)), trunc)
+	}
+	if strings.HasSuffix(trunc, "Requiremen") {
+		t.Fatalf("must not chop mid-word: %q", trunc)
+	}
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "pantheon.db"), filepath.Join(tmp, "artifacts"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	_ = store.UpsertProject(ctx, &brain.Project{ID: "todo-go", Name: "todo-go"})
+	runID := "run-close-inbox-1"
+	if err := store.CreateTask(ctx, &brain.Task{
+		ProjectID:      "todo-go",
+		Title:          "Review build",
+		Kind:           brain.TaskKindHumanGate,
+		Status:         brain.TaskStatusWaitingHuman,
+		ClaimedByRunID: runID,
+		Card:           &brain.InboxCard{RunID: runID, Summary: "ready"},
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	mgr := NewManager(store, filepath.Join(tmp, "repos"), "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ch, err := mgr.SyncChange(ctx, &brain.ForgeChange{
+		SpaceID: "todo-go",
+		RunID:   runID,
+		Title:   "## `todo-go` Build MVP\nExtra prompt lines ignored",
+		Status:  brain.ForgeStatusReady,
+		Files:   map[string]string{"main.go": "package main\nfunc main() {}\n"},
+	})
+	if err != nil {
+		t.Fatalf("SyncChange: %v", err)
+	}
+	if strings.Contains(ch.Title, "\n") || strings.Contains(ch.Title, "`") {
+		t.Fatalf("SyncChange did not sanitize title: %q", ch.Title)
+	}
+
+	if _, err := mgr.LandChange(ctx, ch.ID); err != nil {
+		t.Fatalf("LandChange: %v", err)
+	}
+	openTasks, err := store.ListTasks(ctx, "todo-go", brain.TaskStatusWaitingHuman)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	if len(openTasks) != 0 {
+		t.Fatalf("expected LandChange to close legacy waiting_human tasks, still found %d", len(openTasks))
+	}
+}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/redact"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -107,6 +110,11 @@ func (d *AgentSandboxDriver) Driver() string { return "agent-sandbox" }
 // Create claims a warm sandbox from the configured SandboxWarmPool, falling back to K8sJobRuntime
 // if the agent-sandbox CRDs are not installed in the cluster.
 func (d *AgentSandboxDriver) Create(ctx context.Context, spec SandboxSpec) (SandboxHandle, error) {
+	ctx, sp := telemetry.StartSpan(ctx, "sandbox.claim", map[string]any{
+		"driver":   d.Driver(),
+		"run_id":   spec.RunID,
+		"space_id": spec.ProjectID,
+	})
 	start := time.Now()
 	ns := defaultStr(spec.Namespace, d.cfg.Namespace)
 	cleanID := sanitizeK8sName(spec.RunID)
@@ -125,14 +133,20 @@ func (d *AgentSandboxDriver) Create(ctx context.Context, spec SandboxSpec) (Sand
 			if !fbSpec.UseLandlock && d.cfg.UseLandlock {
 				fbSpec.UseLandlock = true
 			}
-			return d.cfg.Fallback.Create(ctx, fbSpec)
+			sp.SetAttr("fallback", "k8s-job")
+			h, fbErr := d.cfg.Fallback.Create(ctx, fbSpec)
+			sp.End(fbErr)
+			return h, fbErr
 		}
-		return SandboxHandle{}, fmt.Errorf("create sandbox claim %s: %w", claimName, err)
+		err = fmt.Errorf("create sandbox claim %s: %w", claimName, err)
+		sp.End(err)
+		return SandboxHandle{}, err
 	}
 
 	sandboxName, podName, err := d.waitForClaimReady(ctx, ns, claimName)
 	if err != nil {
 		_ = d.deleteClaim(context.Background(), ns, claimName)
+		sp.End(err)
 		return SandboxHandle{}, err
 	}
 
@@ -151,6 +165,10 @@ func (d *AgentSandboxDriver) Create(ctx context.Context, spec SandboxSpec) (Sand
 		)
 	}
 
+	claimMs := time.Since(start).Milliseconds()
+	sp.SetAttr("pod", podName)
+	sp.SetAttr("claim_ms", claimMs)
+	sp.End(nil)
 	return SandboxHandle{
 		ID:             claimName,
 		Driver:         d.Driver(),
@@ -159,7 +177,7 @@ func (d *AgentSandboxDriver) Create(ctx context.Context, spec SandboxSpec) (Sand
 		SandboxName:    sandboxName,
 		PodName:        podName,
 		WorkDir:        "/workspace",
-		ClaimMs:        time.Since(start).Milliseconds(),
+		ClaimMs:        claimMs,
 		LandlockActive: d.cfg.UseLandlock || spec.UseLandlock,
 		HoldForPreview: spec.HoldForPreview,
 	}, nil
@@ -309,17 +327,68 @@ func (d *AgentSandboxDriver) Exec(ctx context.Context, h SandboxHandle, cmd []st
 	if h.Driver == "k8s-job" && d.cfg.Fallback != nil {
 		return d.cfg.Fallback.Exec(ctx, h, cmd, opts)
 	}
-	return execInPod(
+	cmdSummary := redact.RedactText(strings.Join(cmd, " "))
+	if len(cmdSummary) > 160 {
+		cmdSummary = cmdSummary[:160]
+	}
+	ctx, sp := telemetry.StartSpan(ctx, "sandbox.exec", map[string]any{
+		"driver": d.Driver(),
+		"pod":    h.PodName,
+		"cmd":    cmdSummary,
+	})
+	start := time.Now()
+	ns := defaultStr(h.Namespace, d.cfg.Namespace)
+	res, err := execInPod(
 		ctx,
 		d.client,
 		d.restCfg,
-		defaultStr(h.Namespace, d.cfg.Namespace),
+		ns,
 		h.PodName,
 		"worker",
 		cmd,
 		opts,
 		h.LandlockActive || d.cfg.UseLandlock,
 	)
+	durMs := time.Since(start).Milliseconds()
+	sp.SetAttr("exit_code", res.ExitCode)
+	sp.SetAttr("duration_ms", durMs)
+	sp.End(err)
+
+	// Mirror a compact structured JSON lifecycle line to PID 1 stdout inside the warm sandbox pod
+	// so kubectl logs and VictoriaLogs capture every worker command (silently ignored if unwritable).
+	if d.restCfg != nil && strings.TrimSpace(h.PodName) != "" {
+		tc, _ := telemetry.FromContext(ctx)
+		level := "INFO"
+		if err != nil || res.ExitCode != 0 {
+			level = "WARN"
+		}
+		logLine, mErr := json.Marshal(map[string]any{
+			"time":        time.Now().UTC().Format(time.RFC3339Nano),
+			"level":       level,
+			"msg":         "worker_exec",
+			"trace_id":    tc.TraceID,
+			"run_id":      defaultStr(tc.RunID, h.ClaimName),
+			"cmd":         cmdSummary,
+			"exit_code":   res.ExitCode,
+			"duration_ms": durMs,
+		})
+		if mErr == nil {
+			mirrorCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = execInPod(
+				mirrorCtx,
+				d.client,
+				d.restCfg,
+				ns,
+				h.PodName,
+				"worker",
+				[]string{"sh", "-c", `printf '%s\n' "$1" >> /proc/1/fd/1 2>/dev/null || true`, "_", string(logLine)},
+				ExecOpts{Timeout: 2 * time.Second},
+				false,
+			)
+			cancel()
+		}
+	}
+	return res, err
 }
 
 func (d *AgentSandboxDriver) StreamExec(ctx context.Context, h SandboxHandle, cmd []string, out io.Writer) error {

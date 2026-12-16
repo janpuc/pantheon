@@ -339,8 +339,8 @@ func BuildPaletteItemsWithContext(status *StatusPayload, autocomplete bool, moun
 			if t.Pool != "" {
 				parts = append(parts, fmt.Sprintf("%.0f%%", t.RemainingPct))
 			}
-			if t.AvgTokPerSec > 0 {
-				parts = append(parts, fmt.Sprintf("%.1f tok/s", t.AvgTokPerSec))
+			if rate := SanitizeTokPerSec(t.AvgTokPerSec); rate > 0 {
+				parts = append(parts, fmt.Sprintf("%.1f tok/s", rate))
 			}
 			if t.LogicalModel == status.ForegroundModel {
 				parts = append(parts, "active")

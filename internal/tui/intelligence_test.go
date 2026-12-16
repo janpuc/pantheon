@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/localai"
 )
@@ -187,9 +188,19 @@ func TestSemanticTabTitleUpdateAndReset(t *testing.T) {
 		t.Fatalf("semantic title = %q, want %q", got, "Φ Pantheon › Fix SQLite Lock")
 	}
 
+	// Legacy InboxOpenCount alone must NOT cause ghost waiting badges.
 	m.status = &StatusPayload{InboxOpenCount: 2}
+	if got := m.terminalTitleContext(); got != "Φ Pantheon › Fix SQLite Lock" {
+		t.Fatalf("legacy InboxOpenCount should not trigger ghost badge, got %q", got)
+	}
+
+	// Open Forge ready/gate changes drive Φ (N).
+	m.forgeChanges = []brain.ForgeChange{
+		{ID: "c1", SpaceID: "api", Title: "Fix SQLite Lock", Status: brain.ForgeStatusReady},
+		{ID: "c2", SpaceID: "web", Title: "Approve deploy", Status: brain.ForgeStatusGate},
+	}
 	if got := m.terminalTitleContext(); got != "Φ (2) Pantheon › Fix SQLite Lock" {
-		t.Fatalf("semantic title with inbox count = %q, want %q", got, "Φ (2) Pantheon › Fix SQLite Lock")
+		t.Fatalf("semantic title with open Forge count = %q, want %q", got, "Φ (2) Pantheon › Fix SQLite Lock")
 	}
 	if strings.ContainsAny(m.terminalTitleContext(), "/·—–\"") {
 		t.Fatalf("title must not contain slashes, middle dots, dashes, or quotes: %q", m.terminalTitleContext())

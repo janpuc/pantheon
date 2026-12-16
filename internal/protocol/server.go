@@ -28,8 +28,10 @@ import (
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/janpuc/pantheon/internal/notify"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/prometheus/client_golang/prometheus"
@@ -78,14 +80,16 @@ func (b *Broker) Publish(eventType string, data map[string]any) {
 	b.mu.RUnlock()
 }
 
-// Metrics holds Prometheus observability counters and gauges.
+// Metrics holds Prometheus observability counters, histograms, and gauges.
 type Metrics struct {
+	Telemetry                                          *telemetry.Metrics
 	HTTPRequests, CodeModeExecs, RunsTotal, LLMTokens  *prometheus.CounterVec
 	InboxOpen                                          prometheus.Gauge
 	TankRemainingPct, TankResetTimestamp, QuotaProbeOK *prometheus.GaugeVec
 }
 
 func NewMetrics(reg prometheus.Registerer) *Metrics {
+	tm := telemetry.NewMetrics(reg)
 	c := func(n, h string, l ...string) *prometheus.CounterVec {
 		return prometheus.NewCounterVec(prometheus.CounterOpts{Name: n, Help: h}, l)
 	}
@@ -93,17 +97,24 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		return prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: n, Help: h}, l)
 	}
 	m := &Metrics{
-		HTTPRequests:       c("pantheon_http_requests_total", "Total HTTP API requests handled by pantheond.", "method", "path", "status"),
+		Telemetry:          tm,
+		HTTPRequests:       tm.HTTPRequestsTotal,
 		CodeModeExecs:      c("pantheon_codemode_executions_total", "Total QuickJS-WASM execute_code invocations.", "outcome"),
 		RunsTotal:          c("pantheon_runs_total", "Total worker runs dispatched.", "driver", "status"),
 		LLMTokens:          c("pantheon_llm_tokens_total", "Total LLM tokens consumed by model and kind.", "model", "kind"),
-		InboxOpen:          prometheus.NewGauge(prometheus.GaugeOpts{Name: "pantheon_inbox_cards_open", Help: "Current number of open human decision cards in Inbox."}),
+		InboxOpen:          tm.InboxOpen,
 		TankRemainingPct:   g("pantheon_tank_remaining_pct", "Remaining quota percentage for a subscription or flat-rate pool window.", "pool", "window"),
-		TankResetTimestamp: g("pantheon_tank_reset_timestamp_seconds", "Unix timestamp when a pool quota window resets.", "pool", "window"),
-		QuotaProbeOK:       g("pantheon_quota_probe_ok", "1 when the last quota probe for a pool succeeded cleanly, 0 on parse_error or stale failure.", "pool"),
+		TankResetTimestamp: g("pantheon_tank_reset_window_timestamp_seconds", "Unix timestamp when a pool quota window resets.", "pool", "window"),
+		QuotaProbeOK:       tm.QuotaProbeOK,
 	}
 	if reg != nil {
-		reg.MustRegister(m.HTTPRequests, m.CodeModeExecs, m.RunsTotal, m.LLMTokens, m.InboxOpen, m.TankRemainingPct, m.TankResetTimestamp, m.QuotaProbeOK)
+		for _, col := range []prometheus.Collector{m.CodeModeExecs, m.RunsTotal, m.LLMTokens, m.TankRemainingPct, m.TankResetTimestamp} {
+			if err := reg.Register(col); err != nil {
+				if _, ok := err.(prometheus.AlreadyRegisteredError); !ok {
+					panic(err)
+				}
+			}
+		}
 	}
 	return m
 }
@@ -117,6 +128,12 @@ func (m *Metrics) ObserveQuota(pool string, ok bool, windows []usage.QuotaWindow
 		v = 1
 	}
 	m.QuotaProbeOK.WithLabelValues(pool).Set(v)
+	if m.Telemetry != nil {
+		m.Telemetry.QuotaPoolRemaining.WithLabelValues(pool).Set(effectiveRem)
+		if nextReset != nil {
+			m.Telemetry.QuotaPoolResetTS.WithLabelValues(pool).Set(float64(nextReset.Unix()))
+		}
+	}
 	setWin := func(label string, rem float64, reset *time.Time) {
 		m.TankRemainingPct.WithLabelValues(pool, label).Set(rem)
 		if reset != nil {
@@ -344,8 +361,10 @@ func (s *Server) Handler() http.Handler {
 		{"runs.race", "POST /api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace(), nil, ps("project_id*|Target project slug", "brief*|Build brief", "title|Optional race title", "model_a|First model ID", "model_b|Second model ID", "repo_url|Optional Git repository URL", "branch|Optional Git branch")},
 		{"runs.get", "GET /api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun(), nil, nil},
 		{"runs.steps", "GET /api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps(), nil, nil},
-		{"runs.steer", "POST /api/v1/runs/{id}/steer", "Inject a mid-run steering note into an active run", s.handleSteerRun(), nil, ps("message*|Steering instruction for the active worker")},
+		{"runs.trace", "GET /api/v1/runs/{id}/trace", "Get distributed trace waterfall spans for a worker run", s.handleGetRunTrace(), ps("limit|integer|Maximum spans to return"), nil},
+		{"runs.steer", "POST /api/v1/runs/{id}/steer", "Inject a mid-run steering note into an active run", s.handleSteerRun(), nil, ps("message*|Steering instruction for the active worker", "immediate|boolean|Cancel in-flight generation and apply steering immediately")},
 		{"runs.cancel", "POST /api/v1/runs/{id}/cancel", "Cancel an active worker run", s.handleCancelRun(), nil, nil},
+		{"traces.get", "GET /api/v1/traces/{trace_id}", "Get distributed trace waterfall spans by W3C trace ID", s.handleGetTrace(), ps("limit|integer|Maximum spans to return"), nil},
 
 		{"forge.list", "GET /api/v1/forge/changes", "List living Jujutsu/Git changes in The Forge", s.handleListForgeChanges(), ps("space_id|Optional Space ID filter", "status|Optional status filter (forging, gate, ready, landed, abandoned, conflict)", "limit|integer|Maximum changes to return"), nil},
 		{"forge.get", "GET /api/v1/forge/changes/{id}", "Get details, structural diff, and preview metadata for a Forge change", s.handleGetForgeChange(), nil, nil},
@@ -554,7 +573,14 @@ func (rw *respWriter) close() {
 
 func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		tc := telemetry.ExtractOrNewTrace(r)
+		r = r.WithContext(telemetry.WithTraceContext(r.Context(), tc))
+
 		h := w.Header()
+		if tp := tc.FormatTraceParent(); tp != "" {
+			h.Set("traceparent", tp)
+		}
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
@@ -573,8 +599,19 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
 		defer rw.close()
 		next.ServeHTTP(rw, r)
-		if s.Metrics != nil {
+		dur := time.Since(start)
+		if s.Metrics != nil && s.Metrics.Telemetry != nil {
+			s.Metrics.Telemetry.ObserveHTTP(r.Method, r.URL.Path, rw.status, dur)
+		} else if s.Metrics != nil {
 			s.Metrics.HTTPRequests.WithLabelValues(r.Method, normalizeMetricPath(r.URL.Path), strconv.Itoa(rw.status)).Inc()
+		}
+		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" &&
+			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" {
+			if rw.status >= 500 {
+				s.Logger.Error("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
+			} else if rw.status >= 400 || dur >= time.Second {
+				s.Logger.Warn("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
+			}
 		}
 	})
 }

@@ -171,6 +171,63 @@ export function computeRelatedClaims(list: ClaimItem[]): Map<string, ClaimItem[]
   return result;
 }
 
+export const MAX_REALISTIC_TOK_PER_SEC = 500;
+
+export function computeOutputTokensPerSec(opts: {
+  outputTokens?: number;
+  durationMs?: number;
+  ttftMs?: number;
+  reportedTokPerSec?: number;
+}): number | undefined {
+  const out = opts.outputTokens;
+  const dur = opts.durationMs;
+  if (
+    typeof out === "number" &&
+    Number.isFinite(out) &&
+    out > 0 &&
+    typeof dur === "number" &&
+    Number.isFinite(dur) &&
+    dur > 0
+  ) {
+    const ttft =
+      typeof opts.ttftMs === "number" && Number.isFinite(opts.ttftMs) && opts.ttftMs > 0 && opts.ttftMs < dur
+        ? opts.ttftMs
+        : 0;
+    const genSeconds = Math.max(0.1, (dur - ttft) / 1000);
+    const rate = out / genSeconds;
+    return Number.isFinite(rate) && rate > 0 && rate <= MAX_REALISTIC_TOK_PER_SEC ? rate : undefined;
+  }
+  const rep = opts.reportedTokPerSec;
+  if (typeof rep === "number" && Number.isFinite(rep) && rep > 0 && rep <= MAX_REALISTIC_TOK_PER_SEC) {
+    return rep;
+  }
+  return undefined;
+}
+
+const RAW_ULID_RE = /^(?:chg[_-])?[0-9A-HJKMNP-TV-Z]{20,}$/i;
+
+export function sanitizeChangeTitle(raw?: string, spaceId?: string, maxLen = 72): string {
+  const fallback = spaceId ? `${spaceId} change` : "Untitled change";
+  if (!raw) return fallback;
+  const cleaned = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/```[a-z0-9_-]*/gi, " ")
+    .replace(/`/g, "")
+    .replace(/(^|\s)#+\s*/g, "$1")
+    .replace(/\*\*|__/g, "")
+    .replace(/[\u2014\u2013]/g, "-")
+    .replace(/\u00b7/g, "/")
+    .replace(/\u2026|\.{3}/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || RAW_ULID_RE.test(cleaned)) return fallback;
+  if (cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, maxLen).trimEnd();
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return cut.replace(/[,:;/-]+$/, "").trimEnd() || slice;
+}
+
 export async function runWithToast(
   fn: () => Promise<void>,
   errPrefix: string,

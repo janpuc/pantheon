@@ -67,7 +67,7 @@ restate:
 
 worker:
   driver: k8s-job                 # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.34.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.35.0
   maxConcurrentRuns: 4
   imageVolumes: []                # Optional Kubernetes ImageVolume toolchains at /opt/tc/<name>
   landlock: true                  # Pure-Go Linux Landlock LSM worker confinement
@@ -124,22 +124,23 @@ gateway:
 
 roles:
   chat:
-    primary: ""                   # Strictly pinned foreground voice
+    primary: ""                   # Tier 1: strictly pinned foreground voice
     fallbacks: []
   code:
-    primary: ""                   # Primary background build model
+    primary: ""                   # Tier 1: primary background build model
     fallbacks: []                 # Failover chain when pool >= 90% used
-  fast:
-    primary: ""                   # Sparks, RLM llm.map, titles, distillation
-    fallbacks: []
-  deep:
-    primary: ""                   # Explicit /deep and Loop-Breaker strike-2
-    fallbacks: []
   review:
-    enabled: false                # Opt-in independent cross-family audit
+    enabled: false                # Tier 1: opt-in independent cross-family audit
     primary: ""
     fallbacks: []
-  microTask: ""                   # Local or tiny model for ghost text and slugs
+  fast:
+    primary: ""                   # Tier 2: Sparks, RLM llm.map, titles, distillation
+    fallbacks: []
+  microTask: ""                   # Tier 3: local or tiny model for ghost text and slugs
+  microTaskFallback: ""
+  deep:
+    primary: ""                   # Tier 0 Frontier: strictly request-only (/deep), never auto-routed
+    fallbacks: []
 
 brain:
   embedUrl: ""                    # OpenAI-compatible /v1/embeddings endpoint
@@ -189,8 +190,19 @@ httpRoute:
   hostnames: []
 
 serviceMonitor:
-  enabled: false                  # Prometheus Operator ServiceMonitor
+  enabled: false                  # Prometheus Operator ServiceMonitor for pantheond and sub-runner
   interval: 30s
+
+grafanaDashboard:
+  enabled: false                  # Built-in Pantheon AI Workspace ConfigMap + GrafanaDashboard CRD
+  allowCrossNamespaceImport: true
+  instanceSelector:
+    dashboards: grafana
+  prometheusDatasource: prometheus
+
+telemetry:
+  otlpEndpoint: ""                # Optional OTLP HTTP/gRPC trace collector (OTEL_EXPORTER_OTLP_ENDPOINT)
+  traceRetentionDays: 7           # Local SQL trace retention in days (default 7)
 
 fabric:
   blobsDir: "/data/blobs"         # BLAKE3 content-addressed blob storage
@@ -215,6 +227,19 @@ sync:
 ```
 
 The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and sets `PANTHEON_CONFIG=/etc/pantheon/config.yaml` automatically.
+
+### 4-Tier Model Routing Summary
+
+- **Tier 0 Frontier (`deep`):** strictly request-only (invoked via explicit `/deep` or user request, never auto-selected by background workflows).
+- **Tier 1 Primary (`chat`, `code`, `review`):** `chat` is pinned for interactive Stream turns; `code` drives worker runs with quota-aware failover; `review` performs opt-in cross-family verification.
+- **Tier 2 Utility (`fast`):** handles Sparks, RLM `llm.map`, titles, and asynchronous Brain memory distillation.
+- **Tier 3 Micro-Task (`microTask`):** powers sub-second autocomplete, next-step chips, shell risk glosses, command triage, and terminal tab titles.
+
+### Full-Stack Observability (`serviceMonitor`, `grafanaDashboard`, `telemetry`)
+
+- **Structured JSON logs:** emitted consistently by `pantheond`, `pantheon-sub-runner`, and `SandboxWarmPool` / `k8s-job` workers with trace and run correlation IDs.
+- **Distributed tracing (W3C `traceparent`):** propagated end to end across API, Restate, `pantheon-sub-runner`, and workers. Inspect traces at `GET /api/v1/traces/{trace_id}` or `GET /api/v1/runs/{id}/trace`, configure local retention via `telemetry.traceRetentionDays`, and optionally stream spans to an OTLP collector via `telemetry.otlpEndpoint` (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+- **Prometheus and Grafana:** enable `serviceMonitor.enabled: true` to scrape `/metrics` on both `pantheond` and `pantheon-sub-runner` (when `subscriptionRunner.enabled: true`), and enable `grafanaDashboard.enabled: true` to deploy the built-in `Pantheon AI Workspace` dashboard (`ConfigMap` + `grafana.integreatly.org/v1beta1` `GrafanaDashboard`).
 
 ---
 
@@ -389,7 +414,7 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_GATEWAY_API_KEY` | Bearer key sent to `PANTHEON_LLM_URL` |
 | `PANTHEON_DEFAULT_MODEL` | Default foreground model ID |
 | `PANTHEON_MODELS` | Comma-separated list of gateway model IDs |
-| `PANTHEON_ROLES_JSON` | Optional JSON override for the 5-role routing policy |
+| `PANTHEON_ROLES_JSON` | Optional JSON override for the 4-tier role routing policy |
 | `PANTHEON_MCP_BASE_URL` | Base URL for remote MCP gateway |
 | `PANTHEON_MCP_ROUTES` | Comma-separated allowlist of MCP server route names |
 | `PANTHEON_MCP_TOKEN` | Bearer token for remote MCP gateway |
@@ -425,6 +450,8 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_OPENCODE_API_KEY` | Optional API key for the OpenCode flat-rate quota probe |
 | `PANTHEON_BRAVE_API_KEY` | Optional Brave Search API key for `pantheon.webSearch` |
 | `PANTHEON_SEARCH_URL` | Optional SearXNG or custom search endpoint for `pantheon.webSearch` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional OTLP trace collector endpoint for exporting W3C `traceparent` spans |
+| `PANTHEON_TRACE_RETENTION_DAYS` | Retention period in days for locally stored distributed traces (default `7`) |
 
 ### Direct Multi-Provider Routing, Ingress, and Pod Hooks
 

@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
@@ -328,12 +329,16 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 		t.Fatalf("top bar must show Φ Pantheon and Stream tab without ⇧Tab, got:\n%s", emptyView)
 	}
 
-	// 4. Amber waiting badge pill appears ONLY when inbox > 0, and topbar hitboxes remain exact.
+	// 4. Amber waiting badge pill appears ONLY when open Forge ready/gate > 0, and topbar hitboxes remain exact.
 	m.status = &StatusPayload{
 		ForegroundModel: "sub/agy/gemini-4-neon",
 		InboxOpenCount:  2,
 		ActiveRuns:      1,
 		Tanks:           []EnrichedTank{{LogicalModel: "sub/agy/gemini-4-neon", CostTier: "included", RemainingPct: 75}},
+	}
+	m.forgeChanges = []brain.ForgeChange{
+		{ID: "c1", SpaceID: "api", Title: "Change 1", Status: brain.ForgeStatusReady},
+		{ID: "c2", SpaceID: "web", Title: "Change 2", Status: brain.ForgeStatusGate},
 	}
 	topL, topR, zones := m.topBarLayout(110)
 	topLine := stripOSCAndCSI(topL + " " + topR)

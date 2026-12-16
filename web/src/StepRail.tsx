@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
-import { Activity, CheckCircle2, ChevronDown, ChevronRight, Send, XCircle } from "lucide-react";
+import { Activity, CheckCircle2, ChevronDown, ChevronRight, Send, XCircle, Zap } from "lucide-react";
 import { RunItem, RunSteer, RunStep } from "./api";
 import { Button, ChevronPulse, NoticeBanner, OculusBeam, OculusBeamText, SlideDrawer } from "./ui";
-import { formatElapsed, formatRouteBadge } from "./utils";
+import { computeOutputTokensPerSec, formatElapsed, formatRouteBadge } from "./utils";
 
 interface StepRailModalProps {
   run: RunItem;
@@ -11,7 +11,7 @@ interface StepRailModalProps {
   loadError?: { message: string; detail?: string } | null;
   onRetryLoad?: () => void;
   onClose: () => void;
-  onSteer: (runId: string, message: string) => Promise<void>;
+  onSteer: (runId: string, message: string, immediate?: boolean) => Promise<void>;
   onCancel: (runId: string) => Promise<void>;
   zIndexClass?: string;
   closeOnEscape?: boolean;
@@ -36,16 +36,20 @@ export default function StepRailModal({
   const isActive = run.status === "running" || run.status === "queued";
   const badge = formatRouteBadge(run.role, run.model, run.route_reason);
 
-  async function handleSubmitSteer(e: FormEvent) {
-    e.preventDefault();
-    if (!steerText.trim()) return;
+  async function submitSteer(immediate: boolean) {
+    if (!steerText.trim() || sending) return;
     setSending(true);
     try {
-      await onSteer(run.id, steerText.trim());
+      await onSteer(run.id, steerText.trim(), immediate);
       setSteerText("");
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleSubmitSteer(e: FormEvent) {
+    e.preventDefault();
+    await submitSteer(false);
   }
 
   return (
@@ -61,7 +65,7 @@ export default function StepRailModal({
           <Activity className="w-4 h-4 text-[var(--oculus)] shrink-0" />
           <span className="truncate">Step Rail: {run.project_id}</span>
           <span
-            className={`text-[10px] font-mono px-2 py-0.5 rounded-[2px] border shrink-0 ${
+            className={`text-[10px] font-mono px-2 py-0.5 border shrink-0 ${
               run.status === "succeeded"
                 ? "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-secondary)]"
                 : isActive
@@ -81,7 +85,7 @@ export default function StepRailModal({
               href={`/preview/${encodeURIComponent(run.id)}/`}
               target="_blank"
               rel="noreferrer"
-              className="h-8 inline-flex items-center px-2.5 rounded-[2px] text-xs font-medium border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-primary)] hover:bg-[var(--stone-3)] transition-colors"
+              className="h-8 inline-flex items-center px-2.5 text-xs font-medium border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-primary)] hover:bg-[var(--stone-3)] transition-colors"
             >
               Preview
             </a>
@@ -91,15 +95,18 @@ export default function StepRailModal({
       }
       footer={
         isActive ? (
-          <form onSubmit={handleSubmitSteer} className="flex items-center gap-2">
+          <form onSubmit={handleSubmitSteer} className="flex flex-wrap items-center gap-2">
             <input
               value={steerText}
               onChange={(e) => setSteerText(e.target.value)}
-              placeholder="Steer this active run before the next step"
-              className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-xs focus:outline-none focus:border-[var(--oculus)]"
+              placeholder="Steer active run or interrupt current step"
+              className="flex-1 min-w-[180px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-xs focus:outline-none focus:border-[var(--oculus)]"
             />
-            <Button type="submit" variant="primary" disabled={sending || !steerText.trim()}>
-              <Send className="w-3.5 h-3.5" /> Steer
+            <Button type="submit" variant="secondary" disabled={sending || !steerText.trim()}>
+              <Send className="w-3.5 h-3.5" /> Queue steer
+            </Button>
+            <Button type="button" variant="primary" disabled={sending || !steerText.trim()} onClick={() => void submitSteer(true)}>
+              <Zap className="w-3.5 h-3.5" /> Steer now
             </Button>
           </form>
         ) : undefined
@@ -119,6 +126,11 @@ export default function StepRailModal({
             const hasTail = Boolean(st.stdout_tail || st.stderr_tail);
             const stBadge = formatRouteBadge(st.role, st.model, st.route_reason);
             const isStepRunning = st.status !== "done" && st.status !== "failed";
+            const safeTokPerSec = computeOutputTokensPerSec({
+              outputTokens: st.output_tokens,
+              durationMs: st.elapsed_ms,
+              reportedTokPerSec: st.tokens_per_sec,
+            });
             return (
               <li key={st.id} className="relative ml-4">
                 {isStepRunning && <OculusBeam variant="vertical" tone="oculus" thickness={2} className="absolute -left-[17px] top-0 bottom-0" />}
@@ -131,17 +143,23 @@ export default function StepRailModal({
                       {isStepRunning ? <OculusBeamText tone="oculus" className="font-mono font-semibold text-[11px]">{st.phase}</OculusBeamText> : <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>}
                       <span className="font-medium truncate">{st.step_name}</span>
                     </div>
-                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">
-                      {st.tokens_per_sec && st.tokens_per_sec > 0 ? <span className="text-[var(--oculus)]">{st.tokens_per_sec.toFixed(1)} tok/s</span> : null}
+                    <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-secondary)] shrink-0 tabular-nums">
+                      {st.output_tokens && st.output_tokens > 0 ? <span>{st.output_tokens} tok</span> : null}
+                      {safeTokPerSec ? <span className="text-[var(--oculus)]">{safeTokPerSec.toFixed(1)} tok/s</span> : null}
                       <span>{formatElapsed(st.elapsed_ms, st.started_at)}</span>
                     </div>
                   </div>
                   {stBadge && <div className="font-mono text-[10px] text-[var(--ink-secondary)]">{stBadge}</div>}
+                  {st.thinking && st.thinking.trim() && (
+                    <pre className="text-[11px] font-mono whitespace-pre-wrap break-words text-[var(--ink-muted)] bg-[var(--stone-1)]/70 border-l-2 border-[var(--hairline-strong)] px-2.5 py-1.5 max-h-28 overflow-y-auto">
+                      {st.thinking.trim()}
+                    </pre>
+                  )}
                   {st.summary && <p className="text-xs text-[var(--ink-primary)]/90">{st.summary}</p>}
                   {st.files_touched && st.files_touched.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {st.files_touched.map((f) => (
-                        <span key={f} className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
+                        <span key={f} className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-2)] text-[var(--ink-primary)]">{f}</span>
                       ))}
                     </div>
                   )}
@@ -172,7 +190,7 @@ export default function StepRailModal({
             <div key={st.id} className="border border-[var(--amber)]/30 bg-[var(--amber)]/8 px-3 py-2 text-xs flex items-center justify-between gap-2">
               <span>{st.message}</span>
               <span className="font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">
-                {st.applied_at ? `applied (${st.applied_step || "next"})` : "queued"}
+                {st.applied_at ? `Applied steer (${st.applied_step || "next"})` : "Queued steer"}
               </span>
             </div>
           ))}

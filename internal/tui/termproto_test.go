@@ -236,34 +236,48 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 	if !m.focused {
 		t.Fatal("expected model to start focused=true")
 	}
-	// Initial inbox load seeds knownInboxIDs without spamming notifications.
-	updated, _ := m.Update(inboxMsg{cards: []brain.Task{{ID: "t1", ProjectID: "demo", Title: "Initial card"}}})
+	// Initial Forge load seeds knownForgeWaitingIDs without spamming notifications.
+	updated, _ := m.Update(forgeChangesMsg{changes: []brain.ForgeChange{
+		{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady},
+	}})
 	m = updated.(Model)
 	if strings.Contains(notifyBuf.String(), "]99;") {
-		t.Fatalf("initial inbox load should not fire desktop notification, got %q", notifyBuf.String())
+		t.Fatalf("initial Forge load should not fire desktop notification, got %q", notifyBuf.String())
 	}
 
-	// Blur window -> new inbox card fires OSC 99 notification with Approve/Inspect.
+	// Blur window -> new ready & gate Forge changes fire explicit OSC 99 notifications (legacy inbox does not).
 	updated, _ = m.Update(tea.BlurMsg{})
 	m = updated.(Model)
 	if m.focused {
 		t.Fatal("expected BlurMsg to set focused=false")
 	}
 	notifyBuf.Reset()
-	updated, _ = m.Update(inboxMsg{cards: []brain.Task{
-		{ID: "t1", ProjectID: "demo", Title: "Initial card"},
-		{ID: "t2", ProjectID: "payments", Title: "Ship payments v2"},
-	}})
+	updated, _ = m.Update(inboxMsg{cards: []brain.Task{{ID: "t2", ProjectID: "legacy", Title: "Ghost card"}}})
 	m = updated.(Model)
-	if !strings.Contains(notifyBuf.String(), "i=pantheon-inbox-t2") || !strings.Contains(notifyBuf.String(), "Approve") {
-		t.Fatalf("expected OSC 99 notification for new inbox card while blurred, got %q", notifyBuf.String())
+	if strings.Contains(notifyBuf.String(), "]99;") {
+		t.Fatalf("legacy inboxMsg must not fire ghost OSC 99 notification, got %q", notifyBuf.String())
 	}
 
-	// Incoming OSC 99 activation focuses the corresponding Inbox card and switches to TabInbox.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-inbox-t2;")})
+	notifyBuf.Reset()
+	updated, _ = m.Update(forgeChangesMsg{changes: []brain.ForgeChange{
+		{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady},
+		{ID: "c2", SpaceID: "payments", Title: "Ship payments v2", Status: brain.ForgeStatusReady},
+		{ID: "c3", SpaceID: "billing", Title: "Approve Stripe migration", Status: brain.ForgeStatusGate},
+	}})
 	m = updated.(Model)
-	if m.activeTab != TabInbox || m.inbox.Cursor != 1 {
-		t.Fatalf("expected OSC 99 activation to focus Inbox card index 1, got tab=%v cursor=%d", m.activeTab, m.inbox.Cursor)
+	out99 := notifyBuf.String()
+	if !strings.Contains(out99, "i=pantheon-forge-c2") || !strings.Contains(out99, "payments ready to land in Forge") {
+		t.Fatalf("expected explicit ready OSC 99 notification, got %q", out99)
+	}
+	if !strings.Contains(out99, "i=pantheon-forge-c3") || !strings.Contains(out99, "billing needs decision: Approve Stripe migration") {
+		t.Fatalf("expected explicit gate OSC 99 notification, got %q", out99)
+	}
+
+	// Incoming OSC 99 activation for Forge focuses the corresponding change and switches to TabForge.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-forge-c2;")})
+	m = updated.(Model)
+	if m.activeTab != TabForge || m.forgeIdx != 1 {
+		t.Fatalf("expected OSC 99 activation to focus Forge change index 1, got tab=%v idx=%d", m.activeTab, m.forgeIdx)
 	}
 
 	// Incoming OSC 99 activation for a worker opens Worker Inspector on that run.

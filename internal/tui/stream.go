@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash"
 	"hash/fnv"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -830,9 +831,64 @@ func formatCleanToolOutput(raw string) string {
 	return s
 }
 
+const (
+	maxSaneTokPerSec = 500.0
+	minGenSeconds    = 0.05
+)
+
+// SanitizeTokPerSec rejects invalid, non-positive, or absurdly high (>500 t/s) throughput values.
+func SanitizeTokPerSec(rate float64) float64 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || rate > maxSaneTokPerSec {
+		return 0
+	}
+	return rate
+}
+
+// ComputeOutputTokPerSec calculates output tokens/sec strictly from output_tokens / generation_seconds
+// with bounds (output_tokens > 0, genSec >= 0.05, rate <= 500), ignoring cached and input tokens.
+func ComputeOutputTokPerSec(outputTokens int, durationMs, ttftMs int64) float64 {
+	if outputTokens <= 0 || durationMs <= 0 {
+		return 0
+	}
+	genMs := durationMs
+	if ttftMs > 0 && durationMs > ttftMs {
+		genMs = durationMs - ttftMs
+	}
+	genSec := float64(genMs) / 1000.0
+	if genSec < minGenSeconds {
+		return 0
+	}
+	return SanitizeTokPerSec(float64(outputTokens) / genSec)
+}
+
+// ComputeTurnTokPerSec derives a safe output token rate for a completed turn, preferring
+// output_tokens / generation_seconds over raw reported rates that may include cached/input tokens.
+func ComputeTurnTokPerSec(outputTokens, inputTokens, cachedTokens int, durationMs, ttftMs int64, reported float64) float64 {
+	if outputTokens <= 0 {
+		if inputTokens > 0 || cachedTokens > 0 || durationMs > 0 {
+			return 0
+		}
+		return SanitizeTokPerSec(reported)
+	}
+	if durationMs > 0 {
+		return ComputeOutputTokPerSec(outputTokens, durationMs, ttftMs)
+	}
+	return SanitizeTokPerSec(reported)
+}
+
 func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok int) string {
 	elapsed := time.Since(start).Seconds()
-	rate := pick(tokSec > 0, fmt.Sprintf("%.1f t/s", tokSec), pick(approxTok > 0 && elapsed > 0.1, fmt.Sprintf("%.1f t/s", float64(approxTok)/elapsed), ""))
+	genSec := elapsed
+	if ttftMs > 0 {
+		if ttftSec := float64(ttftMs) / 1000.0; elapsed > ttftSec {
+			genSec = elapsed - ttftSec
+		}
+	}
+	rateVal := SanitizeTokPerSec(tokSec)
+	if rateVal == 0 && approxTok > 0 && genSec >= minGenSeconds {
+		rateVal = SanitizeTokPerSec(float64(approxTok) / genSec)
+	}
+	rate := pick(rateVal > 0, fmt.Sprintf("%.1f t/s", rateVal), "")
 	return strings.Join(appendNonEmpty(nil, rate, pick(ttftMs > 0, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0), ""), fmt.Sprintf("%.1fs", elapsed)), "  ")
 }
 

@@ -157,14 +157,29 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		t.Fatalf("expected done report on stream finish, got %q", buf.String())
 	}
 
-	// 3. Blocked (kind=question) when Inbox has a waiting Human Gate card.
+	// 3. Blocked (kind=question) ONLY when Forge has an open ready/gate change (legacy inbox does not ghost-block).
 	buf.Reset()
 	updated, _ = m.Update(inboxMsg{
-		cards: []brain.Task{{ID: "t1", ProjectID: "todo-demo", Title: "Verified build ready: todo-demo"}},
+		cards: []brain.Task{{ID: "t1", ProjectID: "todo-demo", Title: "Legacy inbox card"}},
 	})
 	m = updated.(Model)
-	if !strings.Contains(buf.String(), "\x1b]7501;state=blocked:app=pantheon:kind=question:msg=") {
-		t.Fatalf("expected blocked kind=question on waiting inbox card, got %q", buf.String())
+	if strings.Contains(buf.String(), "state=blocked") {
+		t.Fatalf("legacy inboxMsg must not trigger ghost blocked status, got %q", buf.String())
+	}
+
+	buf.Reset()
+	updated, _ = m.Update(forgeChangesMsg{
+		changes: []brain.ForgeChange{{ID: "chg-1", SpaceID: "todo-demo", Title: "Add SQLite store", Status: brain.ForgeStatusReady}},
+	})
+	m = updated.(Model)
+	wantBlocked := FormatProgramStatus(ProgramStatus{
+		State:   ProgramStateBlocked,
+		App:     defaultProgramStatusApp,
+		Kind:    BlockedKindQuestion,
+		Message: "todo-demo ready to land in Forge",
+	})
+	if !strings.Contains(buf.String(), wantBlocked) {
+		t.Fatalf("expected blocked kind=question on ready Forge change (%q), got %q", wantBlocked, buf.String())
 	}
 
 	// 4. Error when a stream error occurs.
@@ -228,8 +243,8 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon, got %q", buf.String())
 	}
 
-	// Clear waiting inbox cards -> zero-count titles.
-	m.inbox.Cards = nil
+	// Clear open Forge changes (e.g. landed) -> zero-count titles even if legacy inbox cards remain.
+	m.forgeChanges = []brain.ForgeChange{{ID: "chg-1", SpaceID: "todo-demo", Title: "Add SQLite store", Status: brain.ForgeStatusLanded}}
 	buf.Reset()
 	m.activeTab = TabStream
 	m.syncProgramStatus()

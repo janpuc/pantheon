@@ -97,7 +97,9 @@ func (d RouteDecision) Badge() string {
 
 func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 	rc := r.RolesConfig()
+	tpl := DefaultRolesConfig()
 	var subModels, otherModels, allModels []string
+	var workhorseSub, workhorseOther, workhorseAll, frontierModels []string
 	seen := make(map[string]bool)
 	if r.store != nil {
 		if tanks, err := r.store.ListTanks(ctx); err == nil {
@@ -108,10 +110,21 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 				}
 				seen[m] = true
 				allModels = append(allModels, m)
-				if strings.HasPrefix(strings.ToLower(m), "sub/") {
+				isSub := strings.HasPrefix(strings.ToLower(m), "sub/")
+				if isSub {
 					subModels = append(subModels, m)
 				} else {
 					otherModels = append(otherModels, m)
+				}
+				if IsFrontierModel(m) {
+					frontierModels = append(frontierModels, m)
+				} else {
+					workhorseAll = append(workhorseAll, m)
+					if isSub {
+						workhorseSub = append(workhorseSub, m)
+					} else {
+						workhorseOther = append(workhorseOther, m)
+					}
 				}
 			}
 		}
@@ -131,49 +144,134 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 		}
 		return ""
 	}
-	fg := firstOr(r.ForegroundModel(), rc.Chat.Primary, head(subModels), head(allModels))
-	pickFB := func(configured []string, primary string, preferSub bool) []string {
+	templateAvailable := func(def RoleConfig) (string, []string) {
+		var avail []string
+		if def.Primary != "" && seen[def.Primary] {
+			avail = append(avail, def.Primary)
+		}
+		for _, m := range def.Fallbacks {
+			if m != "" && seen[m] && m != def.Primary {
+				avail = append(avail, m)
+			}
+		}
+		if len(avail) == 0 {
+			return "", nil
+		}
+		return avail[0], avail[1:]
+	}
+
+	tplChatP, _ := templateAvailable(tpl.Chat)
+	tplCodeP, tplCodeFB := templateAvailable(tpl.Code)
+	tplFastP, tplFastFB := templateAvailable(tpl.Fast)
+	tplDeepP, tplDeepFB := templateAvailable(tpl.Deep)
+	tplRevP, tplRevFB := templateAvailable(tpl.Review)
+
+	fg := firstOr(r.ForegroundModel(), rc.Chat.Primary, tplChatP, head(workhorseSub), head(workhorseAll))
+	nonFrontierFG := fg
+	if IsFrontierModel(nonFrontierFG) {
+		nonFrontierFG = firstOr(tplChatP, head(workhorseSub), head(workhorseAll))
+	}
+
+	pickFB := func(configured []string, primary string, preferSub, allowFrontier bool) []string {
 		if len(configured) > 0 {
 			return configured
 		}
-		ordered := append(append([]string(nil), otherModels...), subModels...)
-		if preferSub {
-			ordered = append(append([]string(nil), subModels...), otherModels...)
+		var ordered []string
+		if allowFrontier {
+			ordered = append(ordered, frontierModels...)
+			if preferSub {
+				ordered = append(ordered, workhorseSub...)
+				ordered = append(ordered, workhorseOther...)
+			} else {
+				ordered = append(ordered, workhorseOther...)
+				ordered = append(ordered, workhorseSub...)
+			}
+		} else if preferSub {
+			ordered = append(append([]string(nil), workhorseSub...), workhorseOther...)
+		} else {
+			ordered = append(append([]string(nil), workhorseOther...), workhorseSub...)
 		}
 		var out []string
+		added := make(map[string]bool)
 		for _, m := range ordered {
-			if m != primary {
+			if m != primary && !added[m] {
+				added[m] = true
 				out = append(out, m)
 			}
 		}
 		return out
 	}
 
-	chatPrimary, chatFB := firstOr(rc.Chat.Primary, fg), rc.Chat.Fallbacks
+	chatPrimary, chatFB := firstOr(rc.Chat.Primary, nonFrontierFG), rc.Chat.Fallbacks
 	if chatFB == nil {
 		chatFB = []string{}
 	}
-	codePrimary, fastPrimary, deepPrimary := firstOr(rc.Code.Primary, head(subModels), fg), firstOr(rc.Fast.Primary, fg), firstOr(rc.Deep.Primary, head(subModels), fg)
+
+	codePrimary := firstOr(rc.Code.Primary, tplCodeP, head(workhorseSub), nonFrontierFG)
+	codeFB := rc.Code.Fallbacks
+	if len(codeFB) == 0 {
+		if rc.Code.Primary == "" && tplCodeP != "" {
+			codeFB = tplCodeFB
+		} else {
+			codeFB = pickFB(nil, codePrimary, true, false)
+		}
+	}
+
+	fastPrimary := firstOr(rc.Fast.Primary, tplFastP, nonFrontierFG)
+	fastFB := rc.Fast.Fallbacks
+	if len(fastFB) == 0 {
+		if rc.Fast.Primary == "" && tplFastP != "" {
+			fastFB = tplFastFB
+		} else {
+			fastFB = pickFB(nil, fastPrimary, false, false)
+		}
+	}
+
+	deepPrimary := firstOr(rc.Deep.Primary, tplDeepP, head(frontierModels), head(subModels), fg, head(allModels))
+	deepFB := rc.Deep.Fallbacks
+	if len(deepFB) == 0 {
+		if rc.Deep.Primary == "" && tplDeepP != "" {
+			deepFB = tplDeepFB
+		} else {
+			deepFB = pickFB(nil, deepPrimary, true, true)
+		}
+	}
+
 	reviewPrimary := rc.Review.Primary
 	if reviewPrimary == "" {
+		reviewPrimary = tplRevP
+	}
+	if reviewPrimary == "" {
 		codeFam := modelFamily(codePrimary)
-		for _, m := range append(append([]string(nil), subModels...), otherModels...) {
+		for _, m := range append(append([]string(nil), workhorseSub...), workhorseOther...) {
 			if m != codePrimary && (codeFam == "" || modelFamily(m) != codeFam) {
 				reviewPrimary = m
 				break
 			}
 		}
-		reviewPrimary = firstOr(reviewPrimary, fg)
+		reviewPrimary = firstOr(reviewPrimary, nonFrontierFG)
 	}
+	reviewFB := rc.Review.Fallbacks
+	if len(reviewFB) == 0 {
+		if rc.Review.Primary == "" && tplRevP != "" {
+			reviewFB = tplRevFB
+		} else {
+			reviewFB = pickFB(nil, reviewPrimary, true, false)
+		}
+	}
+
 	mk := func(role Role, primary string, fb []string, enabled bool) PolicyView {
+		if fb == nil {
+			fb = []string{}
+		}
 		return PolicyView{Scope: "global", Role: role, PrimaryModel: primary, Fallbacks: fb, Enabled: enabled, Description: roleDescriptions[role]}
 	}
 	return map[Role]PolicyView{
 		RoleChat:   mk(RoleChat, chatPrimary, chatFB, true),
-		RoleCode:   mk(RoleCode, codePrimary, pickFB(rc.Code.Fallbacks, codePrimary, true), true),
-		RoleFast:   mk(RoleFast, fastPrimary, pickFB(rc.Fast.Fallbacks, fastPrimary, false), true),
-		RoleDeep:   mk(RoleDeep, deepPrimary, pickFB(rc.Deep.Fallbacks, deepPrimary, true), true),
-		RoleReview: mk(RoleReview, reviewPrimary, pickFB(rc.Review.Fallbacks, reviewPrimary, true), rc.Review.Enabled != nil && *rc.Review.Enabled),
+		RoleCode:   mk(RoleCode, codePrimary, codeFB, true),
+		RoleFast:   mk(RoleFast, fastPrimary, fastFB, true),
+		RoleDeep:   mk(RoleDeep, deepPrimary, deepFB, true),
+		RoleReview: mk(RoleReview, reviewPrimary, reviewFB, rc.Review.Enabled != nil && *rc.Review.Enabled),
 	}
 }
 
@@ -395,7 +493,13 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	}
 
 	for _, t := range tanks {
-		if t.Enabled && t.RemainingPct > 0 && (avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam) {
+		if !t.Enabled || t.RemainingPct <= 0 {
+			continue
+		}
+		if normRole != RoleDeep && IsFrontierModel(t.LogicalModel) {
+			continue
+		}
+		if avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam {
 			cp := t
 			return RouteDecision{Role: normRole, Model: cp.LogicalModel, Effort: effort, Tank: &cp, Reason: "fallback available"}
 		}
@@ -407,7 +511,8 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: effort, Reason: "default fallback"}
 }
 
-// ResolveMicroTask uses roles.microTask when configured, falling back to RoleFast with low effort.
+// ResolveMicroTask uses roles.microTask when configured, then built-in default microTask if enabled,
+// falling back to RoleFast with low effort.
 func (r *Router) ResolveMicroTask(ctx context.Context) RouteDecision {
 	if micro := r.RolesConfig().MicroTask; micro != "" {
 		t := r.findBestTankAnyHeadroom(ctx, micro)
@@ -416,6 +521,11 @@ func (r *Router) ResolveMicroTask(ctx context.Context) RouteDecision {
 			model = t.LogicalModel
 		}
 		return RouteDecision{Role: RoleFast, Model: model, Effort: "low", Tank: t, Reason: "micro-task"}
+	}
+	if defMicro := DefaultRolesConfig().MicroTask; defMicro != "" {
+		if t := r.findBestTankAnyHeadroom(ctx, defMicro); t != nil {
+			return RouteDecision{Role: RoleFast, Model: t.LogicalModel, Effort: "low", Tank: t, Reason: "micro-task"}
+		}
 	}
 	dec := r.ResolveRole(ctx, RoleFast, "", "", "")
 	dec.Effort = "low"

@@ -14,4 +14,23 @@ spec:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval }}
+{{- if .Values.subscriptionRunner.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "pantheon.fullname" . }}-sub-runner
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sub-runner
+spec:
+  selector:
+    matchLabels:
+      {{- include "pantheon.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: sub-runner
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+{{- end }}
 {{- end }}

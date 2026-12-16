@@ -352,6 +352,8 @@ type RunStep struct {
 	FilesTouched []string   `json:"files_touched,omitempty"`
 	StdoutTail   string     `json:"stdout_tail,omitempty"`
 	StderrTail   string     `json:"stderr_tail,omitempty"`
+	Thinking     string     `json:"thinking,omitempty"`
+	OutputTokens int        `json:"output_tokens,omitempty"`
 	TokensPerSec float64    `json:"tokens_per_sec,omitempty"`
 	ElapsedMs    int64      `json:"elapsed_ms,omitempty"`
 	StartedAt    time.Time  `json:"started_at"`
@@ -550,6 +552,22 @@ type SearchCapabilities struct {
 	PgTrgm      bool     `json:"pg_trgm"`
 	PgSearch    bool     `json:"pg_search"`
 	Engines     []string `json:"engines"`
+}
+
+// TraceSpan persists one distributed trace span for inspection via /api/v1/traces/{trace_id} and /api/v1/runs/{id}/trace.
+type TraceSpan struct {
+	ID           string         `json:"id"`
+	TraceID      string         `json:"trace_id"`
+	SpanID       string         `json:"span_id"`
+	ParentSpanID string         `json:"parent_span_id,omitempty"`
+	RunID        string         `json:"run_id,omitempty"`
+	SpaceID      string         `json:"space_id,omitempty"`
+	Op           string         `json:"op"`
+	Service      string         `json:"service"`
+	Status       string         `json:"status"`
+	StartedAt    time.Time      `json:"started_at"`
+	DurationMs   int64          `json:"duration_ms"`
+	Attrs        map[string]any `json:"attrs,omitempty"`
 }
 
 type SplitProjectResult struct {

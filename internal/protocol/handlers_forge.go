@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
 func (s *Server) forge() *forge.Manager {
@@ -63,63 +65,107 @@ func (s *Server) handleSyncForgeChange() http.HandlerFunc {
 
 func (s *Server) handleLandForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		start := time.Now()
 		id := strings.TrimSpace(r.PathValue("id"))
-		res, err := s.forge().LandChange(r.Context(), id)
+		ctx, sp := telemetry.StartSpan(r.Context(), "forge.land", map[string]any{"change_id": id})
+		res, err := s.forge().LandChange(ctx, id)
+		dur := time.Since(start)
 		if err != nil {
+			sp.End(err)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		sp.SetAttr("space_id", res.Change.SpaceID)
+		sp.SetAttr("symbols_indexed", res.SymbolsIndexed)
+		sp.End(nil)
+		if s.Metrics != nil && s.Metrics.Telemetry != nil {
+			s.Metrics.Telemetry.ObserveForgeLand(dur)
+		}
+		s.Logger.Info("forge_action",
+			"trace_id", telemetry.TraceIDFromContext(ctx),
+			"action", "land",
+			"change_id", res.Change.ID,
+			"space_id", res.Change.SpaceID,
+			"status", res.Change.Status,
+			"symbols_indexed", res.SymbolsIndexed,
+			"duration_ms", dur.Milliseconds(),
+		)
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "land"})
+		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": res.Change.SpaceID, "resolved": true})
+		s.refreshForgeMetrics(ctx)
 		return res, nil
 	})
 }
 
 func (s *Server) handleUndoForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		start := time.Now()
 		id := strings.TrimSpace(r.PathValue("id"))
-		ch, err := s.forge().UndoChange(r.Context(), id)
+		ctx, sp := telemetry.StartSpan(r.Context(), "forge.undo", map[string]any{"change_id": id})
+		ch, err := s.forge().UndoChange(ctx, id)
 		if err != nil {
+			sp.End(err)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		sp.SetAttr("space_id", ch.SpaceID)
+		sp.End(nil)
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "undo", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "undo"})
+		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
 	})
 }
 
 func (s *Server) handleAbandonForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		start := time.Now()
 		id := strings.TrimSpace(r.PathValue("id"))
-		ch, err := s.forge().AbandonChange(r.Context(), id)
+		ctx, sp := telemetry.StartSpan(r.Context(), "forge.abandon", map[string]any{"change_id": id})
+		ch, err := s.forge().AbandonChange(ctx, id)
 		if err != nil {
+			sp.End(err)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		sp.SetAttr("space_id", ch.SpaceID)
+		sp.End(nil)
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "abandon", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "abandon"})
+		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "resolved": true})
+		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
 	})
 }
 
 func (s *Server) handleResolveForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		start := time.Now()
 		id := strings.TrimSpace(r.PathValue("id"))
 		req := decodeOptionalJSON[struct {
 			Notes string `json:"notes"`
 		}](r)
-		ch, err := s.forge().ResolveChange(r.Context(), id, req.Notes)
+		ctx, sp := telemetry.StartSpan(r.Context(), "forge.resolve", map[string]any{"change_id": id})
+		ch, err := s.forge().ResolveChange(ctx, id, req.Notes)
 		if err != nil {
+			sp.End(err)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		sp.SetAttr("space_id", ch.SpaceID)
+		sp.End(nil)
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "resolve", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "resolve"})
+		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "resolved": true})
+		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
 	})
 }
@@ -162,7 +208,9 @@ func (s *Server) handleFreezeForgeChange() http.HandlerFunc {
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "freeze", "change_id", res.Change.ID, "space_id", res.Change.SpaceID, "status", res.Change.Status)
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "freeze"})
+		s.refreshForgeMetrics(r.Context())
 		return res, nil
 	})
 }
@@ -177,7 +225,9 @@ func (s *Server) handleResumeForgeChange() http.HandlerFunc {
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "resume", "change_id", res.Change.ID, "space_id", res.Change.SpaceID, "status", res.Change.Status)
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "resume"})
+		s.refreshForgeMetrics(r.Context())
 		return res, nil
 	})
 }
@@ -205,7 +255,9 @@ func (s *Server) handleForkForgeChange() http.HandlerFunc {
 			}
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "fork", "change_id", forked.ID, "space_id", forked.SpaceID, "status", forked.Status, "parent_id", id)
 		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
+		s.refreshForgeMetrics(r.Context())
 		return map[string]any{"change": forked}, nil
 	})
 }

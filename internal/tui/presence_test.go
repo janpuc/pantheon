@@ -84,10 +84,9 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 		t.Fatalf("expected /sanctuary to activate Ambient Sanctuary")
 	}
 
-	// Active worker + inbox waiting renders live worker status line + amber inbox cue + wake hint.
+	// Active worker + open Forge changes renders live worker status line + amber Forge cue + wake hint.
 	m.status = &StatusPayload{
-		ActiveRuns:     1,
-		InboxOpenCount: 2,
+		ActiveRuns: 1,
 		RecentRuns: []brain.Run{
 			{ID: "run-1", ProjectID: "todo-go", Status: "running", Steps: 4, StartedAt: now.Add(-32 * time.Second)},
 		},
@@ -95,8 +94,12 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 			"run-1": {RunID: "run-1", Seq: 4, StepName: "running tests", Status: "running"},
 		},
 	}
+	m.forgeChanges = []brain.ForgeChange{
+		{ID: "c1", SpaceID: "todo-go", Title: "CLI tests", Status: brain.ForgeStatusReady},
+		{ID: "c2", SpaceID: "api", Title: "Schema migration", Status: brain.ForgeStatusGate},
+	}
 	sView := stripOSCAndCSI(m.View())
-	for _, want := range []string{BrandWordmark, "Worker", "todo-go", "step 4", "running tests", "2 decisions in Inbox", "Press any key to return"} {
+	for _, want := range []string{BrandWordmark, "Worker", "todo-go", "step 4", "running tests", "2 changes ready in Forge", "Press any key to return"} {
 		if !strings.Contains(sView, want) {
 			t.Fatalf("expected Ambient Sanctuary to contain %q, got:\n%s", want, sView)
 		}

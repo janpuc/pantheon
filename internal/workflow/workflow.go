@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -26,6 +27,7 @@ import (
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
 	restateserver "github.com/restatedev/sdk-go/server"
@@ -109,6 +111,7 @@ type Manager struct {
 	Shipper            *gitship.Shipper
 	Forge              *forge.Manager
 	XRay               *sandboxsec.XRayRecorder
+	Metrics            *telemetry.Metrics
 	GlobalImageVolumes []runtime.ToolchainVolume
 	BuildKitHost       string
 	UseLandlock        bool
@@ -116,6 +119,13 @@ type Manager struct {
 	Logger             *slog.Logger
 
 	ingressClient *ingress.Client
+	inflight      *inflightRegistry
+}
+
+type inflightRegistry struct {
+	mu        sync.Mutex
+	cancel    map[string]context.CancelFunc
+	interrupt map[string]bool
 }
 
 // NewManager configures Restate durable workflows and ingress client.
@@ -125,6 +135,12 @@ func NewManager(m Manager) *Manager {
 	}
 	if m.RestateIngress != "" {
 		m.ingressClient = ingress.NewClient(strings.TrimRight(m.RestateIngress, "/"))
+	}
+	if m.inflight == nil {
+		m.inflight = &inflightRegistry{
+			cancel:    make(map[string]context.CancelFunc),
+			interrupt: make(map[string]bool),
+		}
 	}
 	return &m
 }
@@ -380,10 +396,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if m.Forge != nil {
 		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
 	}
-	changeTitle := firstNonEmpty(in.Title, strings.TrimSpace(in.Brief))
-	if len(changeTitle) > 88 {
-		changeTitle = strings.TrimSpace(changeTitle[:88])
-	}
+	changeTitle := forge.SanitizeChangeTitle(firstNonEmpty(in.Title, in.Brief), "Worker change for "+in.ProjectID)
 	var parentIDs []string
 	if m.Forge != nil {
 		if head, err := m.Forge.HeadCommit(ctx, in.ProjectID); err == nil && head != "" {
@@ -396,7 +409,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		ChangeID:  strings.ToLower(run.ID[:min(12, len(run.ID))]),
 		ParentIDs: parentIDs,
 		RunID:     run.ID,
-		Title:     firstNonEmpty(changeTitle, "Worker change for "+in.ProjectID),
+		Title:     changeTitle,
 		Summary:   strings.TrimSpace(in.Brief),
 		Status:    brain.ForgeStatusForging,
 	})
@@ -577,6 +590,27 @@ func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority 
 }
 
 func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
+	ctx = telemetry.WithScope(ctx, in.RunID, in.ProjectID)
+	ctx, runSpan := telemetry.StartSpan(ctx, "worker.run", map[string]any{
+		"run_id":   in.RunID,
+		"space_id": in.ProjectID,
+		"role":     in.Role,
+		"model":    in.Model,
+		"driver":   m.driverName(),
+	})
+	if m.Metrics != nil {
+		m.Metrics.WorkerRunsActive.Inc()
+		defer m.Metrics.WorkerRunsActive.Dec()
+	}
+	runStart := time.Now()
+	m.Logger.Info("worker_run_start",
+		"trace_id", telemetry.TraceIDFromContext(ctx),
+		"run_id", in.RunID,
+		"space_id", in.ProjectID,
+		"role", in.Role,
+		"model", in.Model,
+		"driver", m.driverName(),
+	)
 	runStep := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		if step != nil {
 			return step(name, fn)
@@ -611,6 +645,19 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			m.finishVisibleStep(sctx, st, false, "Failed to provision sandbox", nil, "", cerr.Error(), 0)
 			return runtime.SandboxHandle{}, cerr
 		}
+		if m.Metrics != nil {
+			m.Metrics.ObserveSandboxClaim(h.Driver, time.Duration(h.ClaimMs)*time.Millisecond)
+		}
+		m.Logger.Info("worker_step_done",
+			"trace_id", telemetry.TraceIDFromContext(sctx),
+			"run_id", in.RunID,
+			"space_id", in.ProjectID,
+			"step", sandboxSeq,
+			"phase", "sandbox",
+			"model", in.Model,
+			"claim_ms", h.ClaimMs,
+			"duration_ms", time.Since(st.StartedAt).Milliseconds(),
+		)
 		detail := fmt.Sprintf("driver=%s claim_ms=%d landlock=%v", h.Driver, h.ClaimMs, h.LandlockActive)
 		if m.XRay != nil {
 			_ = m.XRay.RecordExec(sctx, "chg-"+in.RunID, in.RunID, h.Driver, firstNonEmpty(h.PodName, h.ID), detail)
@@ -624,6 +671,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			m.finalizeRun(sctx, in, 1, "", "", nil, runUsage{}, verdict)
 			return nil, nil
 		})
+		if m.Metrics != nil {
+			m.Metrics.ObserveWorkerRun(m.driverName(), in.Model, "failed")
+		}
+		runSpan.End(err)
 		return verdict, nil
 	}
 
@@ -703,49 +754,112 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		steerHistory                   []string
 	)
 
+	steerInterrupts := 0
 	for iter := 1; iter <= maxIter; iter++ {
 		stepsUsed = iter
-		steerSeq := nextSeq()
+		// Only allocate a step sequence number when pending steers actually exist (fixes 1 -> 3 skipped numbering).
 		if newMsgs, _ := runStepJSON(runStep, fmt.Sprintf("consume_steers_%d", iter), func(sctx context.Context) ([]string, error) {
 			pending, err := m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, fmt.Sprintf("generate_code_%d", iter))
 			if err != nil || len(pending) == 0 {
 				return nil, nil
 			}
+			steerSeq := nextSeq()
 			msgs := make([]string, len(pending))
 			for i, p := range pending {
 				msgs[i] = p.Message
 			}
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, steerSeq, fmt.Sprintf("apply_steer_%d", iter), "steering", activeRole, activeModel, activeReason, fmt.Sprintf("Applying %d operator steering note(s)", len(msgs)))
-			m.finishVisibleStep(sctx, st, true, "Injected operator steering: "+strings.Join(msgs, " | "), nil, strings.Join(msgs, "\n"), "", 0)
+			m.finishVisibleStep(sctx, st, true, "Applied operator steering: "+strings.Join(msgs, " | "), nil, strings.Join(msgs, "\n"), "", 0)
 			return msgs, nil
 		}); len(newMsgs) > 0 {
 			steerHistory = append(steerHistory, newMsgs...)
 		}
 
-		if iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) {
-			if esc, _ := runStepJSON(runStep, fmt.Sprintf("escalate_deep_%d", iter), func(sctx context.Context) (map[string]string, error) {
-				dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-				return map[string]string{"role": string(dec.Role), "model": dec.Model, "reason": "strike-2 escalation (" + dec.Reason + ")"}, nil
-			}); esc["model"] != "" {
-				activeRole, activeModel, activeReason = esc["role"], esc["model"], esc["reason"]
+		// Strike-2 cross-family Tier 1 workhorse rotation (NEVER silently escalate to Tier 0 Frontier!).
+		if iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
+			if rot, _ := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
+				var candidates []string
+				if pols, err := m.Router.EffectivePolicies(sctx, in.ProjectID); err == nil {
+					for _, p := range pols {
+						if p.Role == router.RoleCode {
+							if p.PrimaryModel != "" && !router.IsFrontierModel(p.PrimaryModel) {
+								candidates = append(candidates, p.PrimaryModel)
+							}
+							for _, fb := range p.Fallbacks {
+								if !router.IsFrontierModel(fb) {
+									candidates = append(candidates, fb)
+								}
+							}
+							break
+						}
+					}
+				}
+				nextModel := router.NextCrossFamilyFallback(activeModel, candidates)
+				if nextModel == "" {
+					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
+					if dec.Model != "" && dec.Model != activeModel && !router.IsFrontierModel(dec.Model) {
+						nextModel = dec.Model
+					}
+				}
+				if nextModel == "" {
+					return nil, nil
+				}
+				return map[string]string{
+					"role":   string(router.RoleCode),
+					"model":  nextModel,
+					"reason": "strike-2 cross-family workhorse retry",
+				}, nil
+			}); rot["model"] != "" {
+				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
 			}
 		}
 
 		codeSeq := nextSeq()
 		bundle, berr := runStepJSON(runStep, fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) (generatedBundle, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, fmt.Sprintf("generate_code_%d", iter), "code", activeRole, activeModel, activeReason, fmt.Sprintf("Generating code (attempt %d)", iter))
+			genCtx, genCancel := context.WithCancel(sctx)
+			m.registerInflightRun(in.RunID, genCancel)
+			defer func() {
+				m.clearInflightRun(in.RunID)
+				genCancel()
+			}()
+			tracker := newLiveGenTracker(m, st)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
-			b, err := m.generateProjectFiles(sctx, runCopy, repoOutline, lastError, steerHistory)
+			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, lastError, steerHistory, func(ev engine.StreamEvent) {
+				tracker.onEvent(sctx, ev)
+			})
 			if err != nil {
-				m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
+				msg := "Code generation failed"
+				if m.consumeSteerInterrupt(in.RunID) {
+					msg = "Interrupted for immediate operator steer"
+					m.finishVisibleStep(sctx, st, true, msg, st.FilesTouched, "", "", 0)
+					return generatedBundle{}, errSteerInterrupted
+				}
+				m.finishVisibleStep(sctx, st, false, msg, st.FilesTouched, "", err.Error(), 0)
 				return generatedBundle{}, err
 			}
 			b.Role, b.Model, b.RouteReason = activeRole, activeModel, activeReason
+			st.OutputTokens = b.OutputTokens
 			m.finishVisibleStep(sctx, st, true, b.Summary, mapKeys(b.Files), "", "", b.TokensPerSec)
+			m.Logger.Info("worker_step_done",
+				"trace_id", telemetry.TraceIDFromContext(sctx),
+				"run_id", in.RunID,
+				"space_id", in.ProjectID,
+				"step", codeSeq,
+				"phase", "code",
+				"model", activeModel,
+				"duration_ms", time.Since(st.StartedAt).Milliseconds(),
+				"out_tok", b.OutputTokens,
+			)
 			return *b, nil
 		})
 		if berr != nil {
+			if strings.Contains(berr.Error(), errSteerInterrupted.Error()) && steerInterrupts < 2 {
+				steerInterrupts++
+				iter--
+				continue
+			}
 			ee := engine.ClassifyError(berr, 0)
 			lastError = ee.Summary
 			if tripped, _ := breaker.Record(lastError, ""); tripped || (!ee.Retryable && (ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest || ee.Code == engine.ErrCodeCancelled)) {
@@ -786,10 +900,27 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 			}
 			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
-				m.progressVisibleStep(sctx, st, "Running go mod tidy and verification sensors", files, "", "")
-				_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
+				m.progressVisibleStep(sctx, st, "Running go mod tidy", files, "", "")
+				sw := &stepStreamWriter{mgr: m, ctx: sctx, step: st}
+				if serr := m.Runtime.StreamExec(sctx, handle, []string{"sh", "-c", "cd " + handle.WorkDir + " && go mod tidy 2>&1"}, sw); serr != nil {
+					_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
+				}
 			}
-			verdicts, ok := runtime.RunSensors(sctx, m.Runtime, handle, activeSensors)
+			var verdicts []brain.SensorVerdict
+			ok := true
+			var liveOut strings.Builder
+			for idx, sensor := range activeSensors {
+				m.progressVisibleStep(sctx, st, fmt.Sprintf("Running sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
+				sv, sok := runtime.RunSensors(sctx, m.Runtime, handle, []brain.SensorSpec{sensor})
+				verdicts = append(verdicts, sv...)
+				if !sok {
+					ok = false
+				}
+				for _, v := range sv {
+					fmt.Fprintf(&liveOut, "[%s] %s (%dms)\n%s\n", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output))
+				}
+				m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
+			}
 			if m.XRay != nil {
 				for _, f := range files {
 					_ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, f, "write")
@@ -888,6 +1019,24 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return verdict, nil
 	})
 	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+	finalStatus := "failed"
+	if finalVerdict.Success {
+		finalStatus = "succeeded"
+	}
+	if m.Metrics != nil {
+		m.Metrics.ObserveWorkerRun(m.driverName(), activeModel, finalStatus)
+	}
+	m.Logger.Info("worker_run_done",
+		"trace_id", telemetry.TraceIDFromContext(ctx),
+		"run_id", in.RunID,
+		"space_id", in.ProjectID,
+		"model", activeModel,
+		"status", finalStatus,
+		"steps", stepsUsed,
+		"duration_ms", time.Since(runStart).Milliseconds(),
+	)
+	runSpan.SetAttr("status", finalStatus)
+	runSpan.End(nil)
 	return &finalVerdict, nil
 }
 
@@ -976,14 +1125,24 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 			SpaceID:  in.ProjectID,
 			ChangeID: strings.ToLower(in.RunID[:min(12, len(in.RunID))]),
 			RunID:    in.RunID,
-			Title:    firstNonEmpty(in.Title, "Worker change for "+in.ProjectID),
+			Title:    forge.SanitizeChangeTitle(firstNonEmpty(in.Title, in.Brief), "Worker change for "+in.ProjectID),
 		}
+	} else {
+		ch.Title = forge.SanitizeChangeTitle(ch.Title, "Worker change for "+in.ProjectID)
 	}
 	ch.Summary = verdict.Summary
 	if verdict.Success {
 		ch.Status = brain.ForgeStatusReady
 	} else {
 		ch.Status = brain.ForgeStatusGate
+		if in.Role != string(router.RoleDeep) && !strings.Contains(strings.ToLower(ch.Summary), "tier 0 frontier") {
+			gateNote := "Workhorse attempts failed; approve escalation to Tier 0 Frontier (claude-fable-5-2 / gpt-6.3-astra)?"
+			if strings.TrimSpace(ch.Summary) == "" {
+				ch.Summary = gateNote
+			} else {
+				ch.Summary = gateNote + " (" + strings.TrimSpace(ch.Summary) + ")"
+			}
+		}
 	}
 	if len(bundleFiles) > 0 {
 		ch.Files = maps.Clone(bundleFiles)
@@ -1062,7 +1221,13 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
 }
 
+var errSteerInterrupted = fmt.Errorf("steer_interrupted")
+
 func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
+	return m.generateProjectFilesStream(ctx, in, repoOutline, previousError, steers, nil)
+}
+
+func (m *Manager) generateProjectFilesStream(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
 	const sysPrompt = `You are a senior Go software engineer inside an isolated build sandbox.
 Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
 {
@@ -1096,7 +1261,7 @@ Important sandbox constraints:
 	if previousError != "" {
 		fmt.Fprintf(&up, "\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
 	}
-	comp, err := m.completeForWorkflow(ctx, in.Model, in.Role, sysPrompt, up.String())
+	comp, err := m.completeForWorkflowStream(ctx, in.Model, in.Role, sysPrompt, up.String(), onEvent)
 	if err != nil {
 		return nil, err
 	}

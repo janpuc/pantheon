@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Code2, Scale } from "lucide-react";
 import { apiFetch, CompareResponse, Project } from "../api";
-import { Button, SegmentedTabs, Select, SelectOption, shortModelName, SlideDrawer } from "../ui";
+import { Button, pickDefaultCompareModels, SegmentedTabs, Select, SelectOption, shortModelName, SlideDrawer } from "../ui";
 import { formatHumanDuration, runWithToast } from "../utils";
 
 interface RaceOutcome {
@@ -45,8 +45,9 @@ export default function CompareDrawer({
 
   useEffect(() => {
     if (!distinctModels.length) return;
-    setModelA((cur) => (cur && distinctModels.includes(cur) ? cur : distinctModels[0]));
-    setModelB((cur) => (cur && distinctModels.includes(cur) ? cur : distinctModels[1] || distinctModels[0]));
+    const [defaultA, defaultB] = pickDefaultCompareModels(distinctModels);
+    setModelA((cur) => (cur && distinctModels.includes(cur) ? cur : defaultA));
+    setModelB((cur) => (cur && distinctModels.includes(cur) ? cur : defaultB));
   }, [distinctModels]);
 
   const raceProjectOptions = useMemo(
@@ -148,7 +149,7 @@ export default function CompareDrawer({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={mode === "race" ? "Describe the build brief to race both models in isolated workers" : "Enter prompt to compare both models side by side"}
-            className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
+            className="flex-1 border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-3 py-2 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]"
           />
           <Button type="submit" variant="primary" disabled={busy || !prompt.trim()} className="shrink-0">
             {busy ? "Running" : mode === "race" ? "Start Race" : "Compare"}
@@ -159,7 +160,7 @@ export default function CompareDrawer({
       <div>
         {mode === "race" ? (
           raceOutcome ? (
-            <div className="rounded-none border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] p-4 space-y-2 text-xs">
+            <div className="border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] p-4 space-y-2 text-xs">
               <div className="font-semibold text-[var(--oculus)]">Winner: {raceOutcome.winner_model || "completed"}</div>
               <div className="font-mono text-[var(--ink-secondary)] space-y-1">
                 <div>Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}</div>
@@ -173,7 +174,7 @@ export default function CompareDrawer({
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3">
               {([["A", result.a], ["B", result.b]] as const).map(([label, side]) => (
-                <div key={label} className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-2">
+                <div key={label} className="border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs font-mono">
                     <span className="font-semibold" title={side.model}>[{label}] {shortModelName(side.model)}</span>
                     <span className="text-[var(--ink-secondary)]">{formatHumanDuration(side.duration_ms)}  {side.tokens} tok</span>

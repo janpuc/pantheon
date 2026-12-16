@@ -98,20 +98,160 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 	})
 }
 
-// SeedSubscriptionTanks upserts included-tier tanks for configured sub/* models.
-func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
-	return r.seedTanks(ctx, models, func(i int, m string) brain.Tank {
-		adapter, lower := "pi-rpc", strings.ToLower(m)
-		switch {
-		case strings.HasPrefix(lower, "sub/claude/"):
-			adapter = "claude-cli"
-		case strings.HasPrefix(lower, "sub/codex/"):
-			adapter = "codex-cli"
-		case strings.HasPrefix(lower, "sub/agy/"):
-			adapter = "acp"
+// ModelTier classifies a model in Pantheon's 4-tier efficiency-first hierarchy.
+type ModelTier int
+
+const (
+	TierFrontier  ModelTier = 0 // Request-only (/deep, explicit override); never in default workhorse roles.
+	TierWorkhorse ModelTier = 1 // Primary daily chat/code/review workhorses.
+	TierFast      ModelTier = 2 // Fast/bulk sparks and flat-rate flash models.
+	TierLocal     ModelTier = 3 // Zero-cost local / micro-task models.
+)
+
+// BuiltinTankSpec describes a built-in subscription tank's adapter, cost tier, quota pool, and hierarchy tier.
+type BuiltinTankSpec struct {
+	LogicalModel string
+	Adapter      string
+	CostTier     string
+	Pool         string
+	Tier         ModelTier
+}
+
+var builtinSubTanks = []BuiltinTankSpec{
+	// Tier 0 Frontier (strictly request-only / deep role)
+	{LogicalModel: "sub/claude/claude-fable-5-2", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierFrontier},
+	{LogicalModel: "sub/codex/gpt-6.3-astra", Adapter: "codex-cli", CostTier: "included", Pool: "chatgpt", Tier: TierFrontier},
+	{LogicalModel: "sub/google-ai-ultra/gemini-4-carbon", Adapter: "pi-rpc", CostTier: "included", Pool: "google", Tier: TierFrontier},
+
+	// Tier 1 Workhorse
+	{LogicalModel: "sub/codex/gpt-6.2-sol", Adapter: "codex-cli", CostTier: "included", Pool: "chatgpt", Tier: TierWorkhorse},
+	{LogicalModel: "sub/agy/gemini-4-neon", Adapter: "acp", CostTier: "included", Pool: "google", Tier: TierWorkhorse},
+	{LogicalModel: "sub/claude/claude-opus-5-5", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierWorkhorse},
+	{LogicalModel: "sub/claude/claude-sonnet-5-5", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierWorkhorse},
+
+	// Tier 2 Fast / Bulk
+	{LogicalModel: "sub/agy/gemini-4-hydrogen", Adapter: "acp", CostTier: "included", Pool: "google", Tier: TierFast},
+	{LogicalModel: "sub/google-ai-ultra/gemini-3.5-flash-lite", Adapter: "pi-rpc", CostTier: "included", Pool: "google", Tier: TierFast},
+}
+
+var frontierBaseModels = []string{
+	"claude-fable-5-2",
+	"gpt-6.3-astra",
+	"gemini-4-carbon",
+}
+
+// BuiltinSubscriptionTanks returns a copy of Pantheon's built-in subscription tank specifications.
+func BuiltinSubscriptionTanks() []BuiltinTankSpec {
+	out := make([]BuiltinTankSpec, len(builtinSubTanks))
+	copy(out, builtinSubTanks)
+	return out
+}
+
+// BuiltinSubscriptionTank looks up a built-in subscription tank specification by logical model ID.
+func BuiltinSubscriptionTank(model string) (BuiltinTankSpec, bool) {
+	norm := strings.ToLower(strings.TrimSpace(model))
+	for _, spec := range builtinSubTanks {
+		if strings.ToLower(spec.LogicalModel) == norm {
+			return spec, true
 		}
-		return brain.Tank{ID: "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")), EngineAdapter: adapter, Endpoint: subEndpoint, CostTier: "included", WindowType: "subscription", Priority: 1 + i}
+	}
+	return BuiltinTankSpec{}, false
+}
+
+// BuiltinSubscriptionTankModels returns the logical model IDs of all built-in subscription tanks.
+func BuiltinSubscriptionTankModels() []string {
+	out := make([]string, len(builtinSubTanks))
+	for i, spec := range builtinSubTanks {
+		out[i] = spec.LogicalModel
+	}
+	return out
+}
+
+// PoolForModel maps a logical model name to its backing quota pool, or "" for metered/local models.
+func PoolForModel(model string) string {
+	if spec, ok := BuiltinSubscriptionTank(model); ok {
+		return spec.Pool
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, entry := range [][2]string{
+		{"sub/agy/", "google"}, {"sub/google-ai-ultra/", "google"}, {"sub/claude/", "claude"},
+		{"sub/codex/", "chatgpt"}, {"minimax/", "minimax"}, {"opencode-go/", "opencode-go"},
+	} {
+		if strings.HasPrefix(m, entry[0]) {
+			return entry[1]
+		}
+	}
+	return ""
+}
+
+// IsFrontierModel reports whether modelID refers to a Tier 0 Frontier model
+// (claude-fable-5-2, gpt-6.3-astra, gemini-4-carbon) regardless of provider prefix.
+func IsFrontierModel(modelID string) bool {
+	bare := shortModelName(strings.ToLower(strings.TrimSpace(modelID)))
+	if bare == "" {
+		return false
+	}
+	for _, f := range frontierBaseModels {
+		if bare == f || strings.HasPrefix(bare, f+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// NextCrossFamilyFallback returns the first candidate from a different provider/model family
+// than currentModel, or "" if no cross-family candidate exists.
+func NextCrossFamilyFallback(currentModel string, candidates []string) string {
+	cur := strings.TrimSpace(currentModel)
+	curFam := providerOrModelFamily(cur)
+	for _, raw := range candidates {
+		c := strings.TrimSpace(raw)
+		if c == "" || strings.EqualFold(c, cur) {
+			continue
+		}
+		if cur == "" {
+			return c
+		}
+		cFam := providerOrModelFamily(c)
+		if curFam != "" && cFam != "" {
+			if cFam != curFam {
+				return c
+			}
+			continue
+		}
+		return c
+	}
+	return ""
+}
+
+// SeedSubscriptionTanks upserts included-tier tanks for configured sub/* models.
+// When models is empty, it seeds Pantheon's built-in subscription tank catalog.
+func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
+	if len(models) == 0 {
+		models = BuiltinSubscriptionTankModels()
+	}
+	return r.seedTanks(ctx, models, func(i int, m string) brain.Tank {
+		adapter, costTier := "pi-rpc", "included"
+		if spec, ok := BuiltinSubscriptionTank(m); ok {
+			adapter, costTier = spec.Adapter, spec.CostTier
+		} else {
+			lower := strings.ToLower(m)
+			switch {
+			case strings.HasPrefix(lower, "sub/claude/"):
+				adapter = "claude-cli"
+			case strings.HasPrefix(lower, "sub/codex/"):
+				adapter = "codex-cli"
+			case strings.HasPrefix(lower, "sub/agy/"):
+				adapter = "acp"
+			}
+		}
+		return brain.Tank{ID: "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")), EngineAdapter: adapter, Endpoint: subEndpoint, CostTier: costTier, WindowType: "subscription", Priority: 1 + i}
 	})
+}
+
+// SeedBuiltinSubscriptionTanks upserts all built-in subscription tanks for subEndpoint.
+func (r *Router) SeedBuiltinSubscriptionTanks(ctx context.Context, subEndpoint string) error {
+	return r.SeedSubscriptionTanks(ctx, subEndpoint, BuiltinSubscriptionTankModels())
 }
 
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
@@ -130,7 +270,7 @@ func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float
 	}
 	inRate, outRate := 2.0, 8.0
 	switch {
-	case strings.Contains(m, "opus"):
+	case containsAny(m, "opus", "fable"):
 		inRate, outRate = 15.0, 75.0
 	case containsAny(m, "flash-lite", "haiku", "minimax", "deepseek"):
 		inRate, outRate = 0.25, 1.25
@@ -296,13 +436,32 @@ func modelFamily(m string) string {
 	m = strings.ToLower(m)
 	for _, e := range [][2]string{
 		{"gemini", "gemini"}, {"claude", "anthropic"}, {"anthropic", "anthropic"},
-		{"gpt", "openai"}, {"openai", "openai"}, {"deepseek", "deepseek"}, {"qwen", "qwen"}, {"minimax", "minimax"},
+		{"gpt", "openai"}, {"openai", "openai"}, {"codex", "openai"},
+		{"deepseek", "deepseek"}, {"qwen", "qwen"}, {"minimax", "minimax"},
 	} {
 		if strings.Contains(m, e[0]) {
 			return e[1]
 		}
 	}
 	return ""
+}
+
+func providerOrModelFamily(m string) string {
+	if fam := modelFamily(m); fam != "" {
+		return fam
+	}
+	lower := strings.ToLower(strings.TrimSpace(m))
+	if lower == "" {
+		return ""
+	}
+	parts := strings.Split(lower, "/")
+	if len(parts) >= 3 && parts[0] == "sub" {
+		return parts[1]
+	}
+	if len(parts) >= 2 {
+		return parts[0]
+	}
+	return lower
 }
 
 func shortModelName(m string) string {

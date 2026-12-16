@@ -242,8 +242,11 @@ type Model struct {
 	kittyCache                                          *kittyImgCache
 	kittyFetching                                       map[string]bool
 	knownInboxIDs                                       map[string]bool
+	knownForgeWaitingIDs                                map[string]brain.ForgeChangeStatus
+	forgeLoadedOnce                                     bool
 	forgeChanges                                        []brain.ForgeChange
 	forgeIdx                                            int
+	forgeTab                                            forgeInspectorTab
 	forgeShowRawDiff                                    bool
 	forgeScroll                                         int
 	forgeActionPending                                  string
@@ -252,18 +255,25 @@ type Model struct {
 	forgeRunSteers                                      []brain.RunSteer
 	forgeRunStepsID                                     string
 	forgeSteerMode                                      bool
+	forgeSteerImmediate                                 bool
 	forgeSteerInput                                     string
 	forgeCancelConfirm                                  bool
+	forgeExportMode                                     bool
+	forgeExportInput                                    string
 	forgeStatusNote                                     string
 	forgeXRayMode                                       bool
 	forgeXRayEvents                                     []brain.ForgeXRayEvent
 	forgeXRayChangeID                                   string
 	forgeXRayLoading                                    bool
+	forgeTraceSpans                                     []brain.TraceSpan
+	forgeTraceRunID                                     string
+	forgeTraceLoading                                   bool
 	forgeForkMode                                       bool
 	forgeForkInput                                      string
 	forgeForkStepNum                                    int
 	forgePendingSelectID                                string
 	forgeCheckpoints                                    map[string][]brain.ForgeCheckpoint
+	forgeSymbolsCount                                   map[string]int
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -560,7 +570,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.bootSplashActive || m.sanctuaryActive || m.workers.Open || m.streaming || m.localCmdRunning || m.peek.Streaming ||
 			m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() ||
-			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading ||
+			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading || m.forgeTraceLoading ||
 			m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) || (m.activeTab == TabInbox && len(m.inbox.Cards) == 0) {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
@@ -683,10 +693,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
 			if m.activeTab == TabForge {
-				m.forgeStatusNote = "forge error: " + FormatUserErrorSummary(msg.err)
+				clean := "forge error: " + FormatUserErrorSummary(msg.err)
+				m.forgeStatusNote = clean
+				return m, m.setNotice(clean, 4*time.Second)
 			}
 			return m, nil
 		}
+		if m.knownForgeWaitingIDs == nil {
+			m.knownForgeWaitingIDs = make(map[string]brain.ForgeChangeStatus, len(msg.changes))
+		}
+		if m.forgeLoadedOnce && (!m.focused || m.sanctuaryActive) && m.statusReporter != nil {
+			for _, ch := range msg.changes {
+				if ch.ID == "" || (ch.Status != brain.ForgeStatusReady && ch.Status != brain.ForgeStatusGate) {
+					continue
+				}
+				if prevSt, seen := m.knownForgeWaitingIDs[ch.ID]; !seen || prevSt != ch.Status {
+					space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge")
+					title := forgeDisplayTitle(ch)
+					var body string
+					var acts []NotifyAction
+					if ch.Status == brain.ForgeStatusGate {
+						body = fmt.Sprintf("%s needs decision: %s", space, title)
+						acts = []NotifyAction{{ID: "inspect", Label: "Inspect"}, {ID: "land", Label: "Land"}}
+					} else {
+						body = fmt.Sprintf("%s ready to land in Forge", space)
+						acts = []NotifyAction{{ID: "land", Label: "Land"}, {ID: "inspect", Label: "Inspect"}}
+					}
+					m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", body, acts)
+				}
+			}
+		}
+		clear(m.knownForgeWaitingIDs)
+		for _, ch := range msg.changes {
+			if ch.ID != "" && (ch.Status == brain.ForgeStatusReady || ch.Status == brain.ForgeStatusGate) {
+				m.knownForgeWaitingIDs[ch.ID] = ch.Status
+			}
+		}
+		m.forgeLoadedOnce = true
+
 		var prevSelectedID string
 		selectingNew := false
 		if m.forgePendingSelectID != "" {
@@ -725,11 +769,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forgeActionPending = ""
 		if msg.err != nil {
 			clean := "error: " + FormatUserErrorSummary(msg.err)
-			m.forgeStatusNote, m.notice = clean, clean
-			return m, nil
+			m.forgeStatusNote = clean
+			return m, m.setNotice(clean, 4*time.Second)
 		}
-		m.forgeStatusNote, m.notice = msg.note, msg.note
+		m.forgeStatusNote = msg.note
 		m.haptics.PreviewPattern("light")
+		if msg.symbolsIndexed > 0 && msg.changeID != "" {
+			if m.forgeSymbolsCount == nil {
+				m.forgeSymbolsCount = make(map[string]int)
+			}
+			m.forgeSymbolsCount[msg.changeID] = msg.symbolsIndexed
+		}
 		if msg.selectID != "" {
 			m.forgePendingSelectID = msg.selectID
 		}
@@ -737,7 +787,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.recordForgeCheckpoint(msg.changeID, *msg.checkpoint)
 		}
 		var cmds []tea.Cmd
-		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
+		cmds = append(cmds, m.setNotice(msg.note, 4*time.Second), m.cmdFetchForgeChanges(), m.cmdFetchStatus())
 		if msg.action == "steer" && msg.changeID != "" {
 			cmds = append(cmds, m.cmdFetchForgeRunSteps(msg.changeID))
 		}
@@ -760,7 +810,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forgeXRayLoading = false
 		if msg.err != nil {
 			if m.activeTab == TabForge && m.forgeXRayMode {
-				m.forgeStatusNote = "xray error: " + FormatUserErrorSummary(msg.err)
+				clean := "xray error: " + FormatUserErrorSummary(msg.err)
+				m.forgeStatusNote = clean
+				return m, m.setNotice(clean, 4*time.Second)
 			}
 			return m, nil
 		}
@@ -768,6 +820,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.forgeXRayChangeID = msg.changeID
 			m.forgeXRayEvents = msg.events
 		}
+	case forgeTraceMsg:
+		m.forgeTraceLoading = false
+		if msg.err == nil {
+			if sel := m.selectedForgeChange(); sel == nil || sel.RunID == msg.runID {
+				m.forgeTraceRunID = msg.runID
+				m.forgeTraceSpans = msg.spans
+			}
+		}
+	case forgeExportDoneMsg:
+		m.forgeActionPending = ""
+		if msg.err != nil {
+			clean := "export error: " + FormatUserErrorSummary(msg.err)
+			m.forgeStatusNote = clean
+			return m, m.setNotice(clean, 4*time.Second)
+		}
+		m.haptics.PreviewPattern("light")
+		shortDir := defaultIfEmpty(ShortenLocalPath(msg.dir), msg.dir)
+		note := fmt.Sprintf("✓ Exported %s to %s", pluralize(msg.count, "file", "files"), shortDir)
+		if msg.patchName != "" {
+			note = fmt.Sprintf("✓ Exported %s to %s", msg.patchName, shortDir)
+		}
+		m.forgeStatusNote = note
+		return m, m.setNotice(note, 4*time.Second)
 	case spaceCreatedMsg:
 		if msg.err != nil {
 			m.notice = "space sync: " + FormatUserErrorSummary(msg.err)
@@ -887,8 +962,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			if len(m.items) > 0 && m.items[len(m.items)-1].TokensPerSec > 0 {
-				m.lastTokSec, m.lastTTFTMs = m.items[len(m.items)-1].TokensPerSec, m.items[len(m.items)-1].TTFTMs
+			if len(m.items) > 0 {
+				last := m.items[len(m.items)-1]
+				if rate := ComputeTurnTokPerSec(last.OutputTokens, last.InputTokens, last.CachedTokens, last.DurationMs, last.TTFTMs, last.TokensPerSec); rate > 0 {
+					m.lastTokSec, m.lastTTFTMs = rate, last.TTFTMs
+				}
 			}
 			m.refreshViewportContent()
 			var cmds []tea.Cmd
@@ -905,16 +983,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			if m.knownInboxIDs == nil {
 				m.knownInboxIDs = make(map[string]bool, len(msg.cards))
-			}
-			if m.inboxLoadedOnce && (!m.focused || m.sanctuaryActive) && m.statusReporter != nil {
-				for _, card := range msg.cards {
-					if card.ID != "" && !m.knownInboxIDs[card.ID] {
-						m.statusReporter.Notify("inbox-"+card.ID, "Pantheon Inbox", defaultIfEmpty(FirstLine(card.Title), card.ProjectID+" waiting for decision"), []NotifyAction{
-							{ID: "approve", Label: "Approve"},
-							{ID: "inspect", Label: "Inspect"},
-						})
-					}
-				}
 			}
 			clear(m.knownInboxIDs)
 			for _, card := range msg.cards {
@@ -1357,7 +1425,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		finishThinkDur()
 		cur.Text += ch.Text
 		m.streamTTFTMs = pick(ch.TTFTMs > 0, ch.TTFTMs, m.streamTTFTMs)
-		m.streamTokSec = pick(ch.TokPerSec > 0, ch.TokPerSec, m.streamTokSec)
+		if saneRate := SanitizeTokPerSec(ch.TokPerSec); saneRate > 0 {
+			m.streamTokSec = saneRate
+		}
 		m.streamApproxTk = pick(ch.ApproxTokens > 0, ch.ApproxTokens, m.streamApproxTk)
 	case "tool_start":
 		if isInternalHousekeepingTool(ch.ToolName) {
@@ -1403,14 +1473,13 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			}
 			cur.WorkRole, cur.Model, cur.RouteReason, cur.QuotaWarning, cur.Engine = f.Role, f.Model, f.RouteReason, f.QuotaWarning, f.Engine
 			cur.InputTokens, cur.CachedTokens, cur.OutputTokens, cur.CostUSD = f.InputTokens, f.CachedTokens, f.OutputTokens, f.CostUSD
-			cur.TTFTMs, cur.DurationMs, cur.TokensPerSec = f.TTFTMs, f.DurationMs, f.TokensPerSec
+			rate := ComputeTurnTokPerSec(f.OutputTokens, f.InputTokens, f.CachedTokens, f.DurationMs, f.TTFTMs, f.TokensPerSec)
+			cur.TTFTMs, cur.DurationMs, cur.TokensPerSec = f.TTFTMs, f.DurationMs, rate
 			if len(f.ToolTraces) > 0 {
 				cur.ToolTraces = filterVisibleToolTraces(f.ToolTraces)
 			}
 			finalizePendingToolTraces(cur)
-			if cur.TokensPerSec > 0 {
-				m.lastTokSec, m.lastTTFTMs = cur.TokensPerSec, cur.TTFTMs
-			}
+			m.lastTokSec, m.lastTTFTMs = rate, cur.TTFTMs
 		}
 		m.lastOutcome = ProgramStateDone
 		m.lastOutcomeMsg = defaultIfEmpty(FirstLine(cur.Text), pick(cur.Model != "", "replied via "+shortName(cur.Model), ""))
@@ -1687,8 +1756,8 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cancelAndClear(&m.uploadCancel)
 			m.pendingSubmit = false
 			m.abortUpload("", "upload cancelled", nil)
-		case m.activeTab == TabForge && (m.forgeSteerMode || m.forgeCancelConfirm || m.forgeForkMode):
-			m.forgeSteerMode, m.forgeSteerInput, m.forgeCancelConfirm, m.forgeForkMode, m.forgeForkInput = false, "", false, false, ""
+		case m.activeTab == TabForge && (m.forgeSteerMode || m.forgeCancelConfirm || m.forgeForkMode || m.forgeExportMode):
+			m.clearForgeInlineModes()
 		case m.activeTab == TabInbox && m.inbox.Inspecting != nil:
 			m.inbox.Inspecting = nil
 		case m.activeTab == TabStream && m.composerMode != modeNormal:
@@ -1716,7 +1785,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case config.MatchesKey(key, kb.PrevTab):
 		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
 	}
-	if key == "?" && ((m.activeTab == TabForge && !m.forgeSteerMode && !m.forgeForkMode) || m.activeTab == TabInbox || m.activeTab == TabProjects) {
+	if key == "?" && ((m.activeTab == TabForge && !m.forgeSteerMode && !m.forgeForkMode && !m.forgeExportMode) || m.activeTab == TabInbox || m.activeTab == TabProjects) {
 		m.openOverlay("keys")
 		return m, nil
 	}
@@ -2096,14 +2165,17 @@ func (m Model) computeProgramStatus() ProgramStatus {
 		return mk(ProgramStateWorking, "", "forging: "+defaultIfEmpty(title, "change"))
 	case m.lastOutcome == ProgramStateError:
 		return mk(ProgramStateError, "", m.lastOutcomeMsg)
-	case len(m.forgeChanges) > 0 && func() bool { _, n := m.forgeCounts(); return n > 0 }():
-		_, readyN := m.forgeCounts()
-		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(readyN, "change", "changes")+" ready in Forge")
-	case len(m.inbox.Cards) > 0:
-		top := m.inbox.Cards[0]
-		return mk(ProgramStateBlocked, BlockedKindQuestion, defaultIfEmpty(FirstLine(top.Title), top.ProjectID+" waiting in Inbox"))
-	case m.status != nil && m.status.InboxOpenCount > 0:
-		return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%d waiting in Inbox", m.status.InboxOpenCount))
+	case len(m.forgeWaitingChanges()) > 0:
+		waiting := m.forgeWaitingChanges()
+		if len(waiting) == 1 {
+			ch := waiting[0]
+			space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge")
+			if ch.Status == brain.ForgeStatusGate {
+				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs decision: %s", space, forgeDisplayTitle(ch)))
+			}
+			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s ready to land in Forge", space))
+		}
+		return mk(ProgramStateBlocked, BlockedKindQuestion, pluralize(len(waiting), "change", "changes")+" ready in Forge")
 	case m.lastOutcome == ProgramStateDone:
 		return mk(ProgramStateDone, "", m.lastOutcomeMsg)
 	default:
@@ -2230,9 +2302,6 @@ func (m *Model) clearUploadState() {
 func (m Model) terminalTitleContext() string {
 	base := BrandGlyph + " Pantheon"
 	_, attentionN := m.forgeCounts()
-	if attentionN == 0 {
-		attentionN = m.inboxWaitingCount()
-	}
 	if attentionN > 0 {
 		base = fmt.Sprintf("%s (%d) Pantheon", BrandGlyph, attentionN)
 	}
@@ -2848,14 +2917,18 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 	case brain.PulseForgeUpdated:
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
 		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil {
-			if sel.Status == brain.ForgeStatusForging && sel.RunID != "" {
+			activeTab := m.effectiveForgeTab(*sel)
+			if (sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps) && sel.RunID != "" {
 				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
 			}
 			if sel.Status == brain.ForgeStatusFrozen {
 				cmds = append(cmds, m.cmdFetchForgeCheckpoints(sel.ID))
 			}
-			if m.forgeXRayMode {
+			if activeTab == forgeTabXRay {
 				cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
+				if sel.RunID != "" {
+					cmds = append(cmds, m.cmdFetchForgeTrace(sel.RunID))
+				}
 			}
 		}
 	case "run_updated", "run_step":
@@ -2873,8 +2946,14 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 		if targetRun != "" {
 			cmds = append(cmds, m.cmdFetchWorkerDetail(targetRun))
 		}
-		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil && sel.Status == brain.ForgeStatusForging && sel.RunID != "" {
-			cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil && sel.RunID != "" {
+			activeTab := m.effectiveForgeTab(*sel)
+			if sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps {
+				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+			}
+			if activeTab == forgeTabXRay {
+				cmds = append(cmds, m.cmdFetchForgeTrace(sel.RunID))
+			}
 		}
 	case "inbox_updated":
 		cmds = append(cmds, m.cmdFetchInbox(), m.cmdFetchStatus())
@@ -2904,6 +2983,20 @@ func (m Model) handleOSC99Activation(id, action string) (tea.Model, tea.Cmd) {
 			return actM, batchNonNil(switchCmd, actCmd)
 		case "inspect", "2":
 			actM, actCmd := nm.triggerInboxAction("inspect")
+			return actM, batchNonNil(switchCmd, actCmd)
+		}
+		return nm, switchCmd
+	}
+	if changeID, ok := strings.CutPrefix(id, "forge-"); ok && changeID != "" {
+		m.closeAllOverlays()
+		if idx := slices.IndexFunc(m.forgeChanges, func(ch brain.ForgeChange) bool { return ch.ID == changeID }); idx >= 0 {
+			m.forgeIdx = idx
+			m.forgeScroll = 0
+		}
+		next, switchCmd := m.switchTab(TabForge, false)
+		nm := next.(Model)
+		if act == "land" {
+			actM, actCmd := nm.triggerForgeAction("land")
 			return actM, batchNonNil(switchCmd, actCmd)
 		}
 		return nm, switchCmd

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -16,11 +18,65 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
 var version = "v0.2.0"
+
+type subRunnerMetrics struct {
+	turnsTotal   *prometheus.CounterVec
+	turnDuration *prometheus.HistogramVec
+	tokensTotal  *prometheus.CounterVec
+	inflight     prometheus.Gauge
+}
+
+func newSubRunnerMetrics(reg prometheus.Registerer) *subRunnerMetrics {
+	m := &subRunnerMetrics{
+		turnsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_turns_total",
+			Help: "Total subscription runner turns completed by role, model, adapter, and status.",
+		}, []string{"role", "model", "adapter", "status"}),
+		turnDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "pantheon_turn_duration_seconds",
+			Help:    "Duration of subscription runner turns in seconds.",
+			Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 160, 320},
+		}, []string{"role", "model", "adapter"}),
+		tokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_tokens_total",
+			Help: "Total tokens consumed by model and kind (input, cached, output).",
+		}, []string{"model", "kind"}),
+		inflight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "pantheon_sub_runner_inflight",
+			Help: "Number of currently in-flight /v1/turn requests.",
+		}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.turnsTotal, m.turnDuration, m.tokensTotal, m.inflight)
+	}
+	return m
+}
+
+func (m *subRunnerMetrics) observeTurn(role, model, adapter, status string, dur time.Duration, inTok, cachedTok, outTok int) {
+	if m == nil {
+		return
+	}
+	m.turnsTotal.WithLabelValues(role, model, adapter, status).Inc()
+	m.turnDuration.WithLabelValues(role, model, adapter).Observe(dur.Seconds())
+	if inTok > 0 {
+		m.tokensTotal.WithLabelValues(model, "input").Add(float64(inTok))
+	}
+	if cachedTok > 0 {
+		m.tokensTotal.WithLabelValues(model, "cached").Add(float64(cachedTok))
+	}
+	if outTok > 0 {
+		m.tokensTotal.WithLabelValues(model, "output").Add(float64(outTok))
+	}
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -36,16 +92,16 @@ func main() {
 		acpMu       sync.Mutex
 		acpAdapters = make(map[string]*engine.ACPAdapter)
 	)
-	getACPAdapter := func(cmd string, args []string) *engine.ACPAdapter {
+	getACPAdapter := func(cmd string, args []string) (*engine.ACPAdapter, bool) {
 		key := cmd + "\x00" + strings.Join(args, "\x00")
 		acpMu.Lock()
 		defer acpMu.Unlock()
 		if a, ok := acpAdapters[key]; ok {
-			return a
+			return a, true
 		}
 		a := engine.NewACPAdapter(cmd, args...)
 		acpAdapters[key] = a
-		return a
+		return a, false
 	}
 	defer func() {
 		acpMu.Lock()
@@ -68,10 +124,13 @@ func main() {
 		_ = os.Setenv("PATH", localBin+string(os.PathListSeparator)+curPath)
 	}
 
+	metrics := newSubRunnerMetrics(prometheus.DefaultRegisterer)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version})
 	})
+	mux.Handle("GET /metrics", promhttp.Handler())
 
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -89,16 +148,103 @@ func main() {
 	})
 
 	protected.HandleFunc("POST /v1/turn", func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		var req engine.RemoteSubRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			traceID, traceParent := resolveTraceContext(r.Header.Get("traceparent"), "")
+			w.Header().Set("traceparent", traceParent)
+			logger.Error("turn_error",
+				"trace_id", traceID,
+				"adapter", "",
+				"model", "",
+				"warm_reused", false,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"in_tok", 0,
+				"cached_tok", 0,
+				"out_tok", 0,
+				"steps", 0,
+				"err", redact.RedactText(err.Error()),
+			)
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		adapter, err := resolveAdapter(req, homeDir, getACPAdapter)
+		traceID, traceParent := resolveTraceContext(r.Header.Get("traceparent"), req.TraceParent)
+		w.Header().Set("traceparent", traceParent)
+
+		adapter, warmReused, err := resolveAdapter(req, homeDir, getACPAdapter)
 		if err != nil {
+			logger.Error("turn_error",
+				"trace_id", traceID,
+				"adapter", req.Adapter,
+				"model", req.Model,
+				"warm_reused", warmReused,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"in_tok", 0,
+				"cached_tok", 0,
+				"out_tok", 0,
+				"steps", 0,
+				"err", redact.RedactText(err.Error()),
+			)
 			writeErr(w, http.StatusBadRequest, err)
 			return
+		}
+
+		metrics.inflight.Inc()
+		defer metrics.inflight.Dec()
+
+		logger.Info("turn_start",
+			"trace_id", traceID,
+			"adapter", req.Adapter,
+			"model", req.Model,
+			"warm_reused", warmReused,
+		)
+
+		finishTurn := func(res *engine.TurnResult, turnErr error) {
+			elapsed := time.Since(start)
+			var inTok, cachedTok, outTok, steps int
+			if res != nil {
+				inTok, cachedTok, outTok, steps = res.InputTokens, res.CachedTokens, res.OutputTokens, res.Steps
+			}
+			role := strings.TrimSpace(req.Role)
+			if res != nil && strings.TrimSpace(res.Role) != "" {
+				role = strings.TrimSpace(res.Role)
+			}
+			if role == "" {
+				role = "sub"
+			}
+			status := "ok"
+			if turnErr != nil {
+				status = "error"
+			}
+			metrics.observeTurn(role, req.Model, req.Adapter, status, elapsed, inTok, cachedTok, outTok)
+			if turnErr != nil {
+				logger.Error("turn_error",
+					"trace_id", traceID,
+					"adapter", req.Adapter,
+					"model", req.Model,
+					"warm_reused", warmReused,
+					"duration_ms", elapsed.Milliseconds(),
+					"in_tok", inTok,
+					"cached_tok", cachedTok,
+					"out_tok", outTok,
+					"steps", steps,
+					"err", redact.RedactText(turnErr.Error()),
+				)
+				return
+			}
+			logger.Info("turn_done",
+				"trace_id", traceID,
+				"adapter", req.Adapter,
+				"model", req.Model,
+				"warm_reused", warmReused,
+				"duration_ms", elapsed.Milliseconds(),
+				"in_tok", inTok,
+				"cached_tok", cachedTok,
+				"out_tok", outTok,
+				"steps", steps,
+				"err", "",
+			)
 		}
 
 		turnReq := engine.TurnRequest{
@@ -149,6 +295,7 @@ func main() {
 				writeEv(engine.RemoteSubStreamEvent{Type: "event", Event: &cp})
 			})
 			close(keepaliveDone)
+			finishTurn(res, err)
 			if err != nil {
 				writeEv(engine.RemoteSubStreamEvent{Type: "error", Error: err.Error()})
 				return
@@ -157,6 +304,7 @@ func main() {
 			return
 		}
 		res, err := adapter.RunTurn(r.Context(), turnReq, nil)
+		finishTurn(res, err)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -185,25 +333,79 @@ func main() {
 	}
 }
 
-func resolveAdapter(req engine.RemoteSubRequest, homeDir string, getACP func(string, []string) *engine.ACPAdapter) (engine.EngineAdapter, error) {
+func resolveAdapter(req engine.RemoteSubRequest, homeDir string, getACP func(string, []string) (*engine.ACPAdapter, bool)) (engine.EngineAdapter, bool, error) {
 	switch req.Adapter {
 	case "pi-rpc":
 		a := engine.NewPiRPCAdapter(strOr(req.Command, "pi"), req.Args...)
 		a.BaseAgentDir = filepath.Join(homeDir, ".pi", "agent")
-		return a, nil
+		return a, false, nil
 	case "claude-cli":
-		return engine.NewClaudeCLIAdapter(strOr(req.Command, "claude"), req.Args...), nil
+		return engine.NewClaudeCLIAdapter(strOr(req.Command, "claude"), req.Args...), false, nil
 	case "codex-cli":
-		return engine.NewCodexCLIAdapter(strOr(req.Command, "codex"), homeDir, req.Args...), nil
+		return engine.NewCodexCLIAdapter(strOr(req.Command, "codex"), homeDir, req.Args...), false, nil
 	case "acp":
 		cmd, args := req.Command, req.Args
 		if cmd == "" {
 			cmd, args = resolveDefaultACP(req.Model)
 		}
-		return getACP(cmd, args), nil
+		a, reused := getACP(cmd, args)
+		return a, reused, nil
 	default:
-		return nil, fmt.Errorf("unsupported adapter %q", req.Adapter)
+		return nil, false, fmt.Errorf("unsupported adapter %q", req.Adapter)
 	}
+}
+
+func resolveTraceContext(headerVal, bodyVal string) (traceID, traceParent string) {
+	for _, candidate := range []string{headerVal, bodyVal} {
+		if tid, tp, ok := parseTraceParent(candidate); ok {
+			return tid, tp
+		}
+	}
+	var tidBytes [16]byte
+	var sidBytes [8]byte
+	_, _ = rand.Read(tidBytes[:])
+	_, _ = rand.Read(sidBytes[:])
+	tid := hex.EncodeToString(tidBytes[:])
+	sid := hex.EncodeToString(sidBytes[:])
+	return tid, "00-" + tid + "-" + sid + "-01"
+}
+
+func parseTraceParent(raw string) (traceID, traceParent string, ok bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	parts := strings.Split(s, "-")
+	if len(parts) != 4 {
+		return "", "", false
+	}
+	ver, tid, sid, flags := parts[0], parts[1], parts[2], parts[3]
+	if len(ver) != 2 || ver == "ff" || len(tid) != 32 || len(sid) != 16 || len(flags) != 2 {
+		return "", "", false
+	}
+	if !isHexString(ver) || !isHexString(tid) || !isHexString(sid) || !isHexString(flags) {
+		return "", "", false
+	}
+	if isAllZeroHex(tid) || isAllZeroHex(sid) {
+		return "", "", false
+	}
+	return tid, ver + "-" + tid + "-" + sid + "-" + flags, true
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func isAllZeroHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveDefaultACP(model string) (string, []string) {

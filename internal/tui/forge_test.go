@@ -17,7 +17,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/muesli/termenv"
 )
 
 func TestForgeTwoSurfaceTopBarNavigationTitleAndSpaces(t *testing.T) {
@@ -64,11 +67,11 @@ func TestForgeTwoSurfaceTopBarNavigationTitleAndSpaces(t *testing.T) {
 		t.Fatalf("expected 5 exact hitzones when idle, got %d: %+v", len(zones), zones)
 	}
 
-	// 2. Pulsing cyan chevron when forging + active worker pill + amber count when ready/gate/conflict.
+	// 2. Pulsing cyan chevron when forging + active worker pill + amber count when ready/gate.
 	m.forgeChanges = []brain.ForgeChange{
 		{ID: "c1", SpaceID: "api", ChangeID: "kmno1234", Title: "Add OAuth", Status: brain.ForgeStatusForging},
 		{ID: "c2", SpaceID: "web", ChangeID: "pqrs5678", Title: "Fix navbar", Status: brain.ForgeStatusReady},
-		{ID: "c3", SpaceID: "web", ChangeID: "tuvw9012", Title: "Resolve merge", Status: brain.ForgeStatusConflict},
+		{ID: "c3", SpaceID: "web", ChangeID: "tuvw9012", Title: "Approve deploy", Status: brain.ForgeStatusGate},
 	}
 	m.animFrame = 0
 	topL0, topR0, zonesActive := m.topBarLayout(120)
@@ -236,7 +239,7 @@ func TestForgeChangeGraphDiamondForkBadgesAndEmptyBasilica(t *testing.T) {
 
 	wideView := m.View()
 	plainWide := stripOSCAndCSI(wideView)
-	for _, want := range []string{"◇", "├", "╰", "│", "◆", "✓", "⊘", "+142", "-18", "AST", "fmt-only", "Wire Forge graph", "/preview/chg-1/", "AST diff", "[l] Land to main"} {
+	for _, want := range []string{"▌", "◇", "├", "╰", "│", "◆", "✓", "⊘", "+142", "-18", "AST", "fmt-only", "Wire Forge graph", "/preview/chg-1/", "AST diff", "l Land", "e Export", "c Clone", "Diff  Steps  X-Ray"} {
 		if !strings.Contains(plainWide, want) {
 			t.Fatalf("expected wide Forge view to contain %q, got:\n%s", want, plainWide)
 		}
@@ -396,18 +399,23 @@ func TestForgeActionsKeybindingsClicksKittyPreviewAndRealtimePulse(t *testing.T)
 		t.Fatalf("expected 'v' to toggle to Raw diff")
 	}
 
-	// 2. Pull change files to cwd with 'd'.
-	tmpDir := t.TempDir()
-	t.Chdir(tmpDir)
-	updated, pullCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	// 2. Interactive Export with 'e' -> edit dest -> Enter preserves folders without touching cwd.
+	exportDir := filepath.Join(t.TempDir(), "exported-space")
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
 	m = updated.(Model)
-	for _, msg := range runBatchCmds(pullCmd) {
+	if !m.forgeExportMode || m.forgeExportInput != "~/Downloads/pantheon/pantheon/" {
+		t.Fatalf("expected 'e' to open Export prompt with ~/Downloads/pantheon/pantheon/, got mode=%v input=%q", m.forgeExportMode, m.forgeExportInput)
+	}
+	m.forgeExportInput = exportDir
+	updated, exportCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	for _, msg := range runBatchCmds(exportCmd) {
 		updated, _ = m.Update(msg)
 		m = updated.(Model)
 	}
-	gotBytes, rerr := os.ReadFile(filepath.Join(tmpDir, "hello.txt"))
+	gotBytes, rerr := os.ReadFile(filepath.Join(exportDir, "hello.txt"))
 	if rerr != nil || string(gotBytes) != "hello forge" {
-		t.Fatalf("expected 'd' to pull hello.txt to cwd, got content=%q err=%v", string(gotBytes), rerr)
+		t.Fatalf("expected 'e' + Enter to export hello.txt to %s, got content=%q err=%v", exportDir, string(gotBytes), rerr)
 	}
 
 	// 3. Land to main via 'l' key AND Enter key AND mouse click on Land action button.
@@ -557,10 +565,10 @@ func TestSanctuaryReflectsLiveForgeState(t *testing.T) {
 		t.Fatalf("expected '1 change ready in Forge' in empty Stream Sanctuary, got:\n%s", stripOSCAndCSI(streamReady1))
 	}
 
-	// 3. When 2 Changes are gate/conflict -> plural '2 changes ready in Forge'.
+	// 3. When 2 Changes are gate/ready -> plural '2 changes ready in Forge'.
 	updated, _ = m.Update(forgeChangesMsg{changes: []brain.ForgeChange{
 		{ID: "c2", SpaceID: "pantheon", Title: "Gate review", Status: brain.ForgeStatusGate},
-		{ID: "c3", SpaceID: "api", Title: "Conflict fix", Status: brain.ForgeStatusConflict},
+		{ID: "c3", SpaceID: "api", Title: "Ready fix", Status: brain.ForgeStatusReady},
 	}})
 	m = updated.(Model)
 	streamReady2 := stripOSCAndCSI(m.View())
@@ -680,9 +688,9 @@ func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
 		},
 	}
 
-	// Non-forging action bar shows "x X-Ray" and header shows "Diff │ X-Ray".
+	// Header shows right-aligned view tabs "Diff  Steps  X-Ray".
 	initialPlain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Diff │ X-Ray", "x X-Ray"} {
+	for _, want := range []string{"Diff  Steps  X-Ray", "l Land"} {
 		if !strings.Contains(initialPlain, want) {
 			t.Fatalf("expected ready Forge view to contain %q, got:\n%s", want, initialPlain)
 		}
@@ -750,7 +758,7 @@ func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
 		t.Fatalf("expected moving selection while in X-Ray mode to fetch chg-forging xray, got %d", xrayHits2.Load())
 	}
 	forgingXRayPlain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Steps │ X-Ray", "X X-Ray", "No kernel X-Ray events recorded for this change"} {
+	for _, want := range []string{"Diff  Steps  X-Ray", "No kernel X-Ray events recorded for this change"} {
 		if !strings.Contains(forgingXRayPlain, want) {
 			t.Fatalf("expected forging X-Ray view to contain %q, got:\n%s", want, forgingXRayPlain)
 		}
@@ -775,7 +783,7 @@ func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
 	// 6. Hovering and clicking hitbox "forge:act:xray" in inspector header toggles X-Ray mode.
 	topY := m.bodyTopY()
 	bodyH := 34 - topY - lipglossHeight(m.renderPiFooter(120))
-	g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, m.forgeStatusHeader() != "")
+	g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, false)
 	_, meta := renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
 	if meta.xrayRowY < 0 || meta.xrayX2 <= meta.xrayX1 {
 		t.Fatalf("expected valid header xray toggle hitbox, got meta=%+v", meta)
@@ -791,7 +799,7 @@ func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
 		t.Fatalf("expected clicking forge:act:xray hitbox to toggle X-Ray off")
 	}
 	// Recompute geometry (status note may still be present) and click again to toggle X-Ray back ON.
-	g = computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, m.forgeStatusHeader() != "")
+	g = computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, false)
 	_, meta = renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
 	clickX = g.detailX + meta.xrayX1 + 1
 	clickY = g.detailStartY + meta.xrayRowY
@@ -991,11 +999,11 @@ func TestForgeFreezeResumeCheckpointsForkAndHitzones(t *testing.T) {
 		t.Fatalf("expected ⏸ glyph in both Change Graph and Inspector, got:\n%s", viewPlain)
 	}
 	for _, want := range []string{
-		"frozen",
+		"FROZEN",
 		"paused 0 MB RAM",
 		"checkpoint criu  blake3:9f86d081",
-		"[z] Resume",
-		"[f] Fork",
+		"z Resume",
+		"f Fork",
 	} {
 		if !strings.Contains(viewPlain, want) {
 			t.Fatalf("expected frozen Forge view to contain %q, got:\n%s", want, viewPlain)
@@ -1158,5 +1166,515 @@ func TestForgeFreezeResumeCheckpointsForkAndHitzones(t *testing.T) {
 	}
 	if !strings.Contains(m.forgeStatusNote, "Forked") {
 		t.Fatalf("expected confirmation notice after fork, got %q", m.forgeStatusNote)
+	}
+}
+
+func TestForgePaneClampingCJKEmojiAndLeftColumnIntact(t *testing.T) {
+	theme := DefaultTheme()
+	leftW, rightW := 24, 30
+	leftLines := []string{
+		theme.ForgeEdgeWarn + " " + theme.AsstLabel.Render("世界測試 ✅🔥 超長標題不應該溢出左邊界"),
+		theme.ForgeEdgeOK + " " + theme.MetaText.Render("api  +120 -5  2m ago"),
+		theme.ForgeEdgeForgingA + " " + theme.TextStyle.Render("Normal ASCII row"),
+	}
+	rightLines := []string{
+		theme.ForgeBandTitle.Render("右欄世界測試 ✅🔥 非常長的內容絕對不能蓋掉左邊欄位或超出視窗寬度"),
+		theme.DiffAddTint.Render("+ func Handle世界測試() { return \"✅🔥\" + strings.Repeat(\"界\", 40) }"),
+		theme.DiffDelTint.Render("- old 世界測試 line ✅🔥"),
+	}
+
+	joined := joinForgePanes(leftLines, rightLines, leftW, rightW, "│")
+	rows := strings.Split(joined, "\n")
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 joined rows, got %d", len(rows))
+	}
+	for i, row := range rows {
+		if w := ansi.StringWidth(row); w > leftW+1+rightW {
+			t.Fatalf("row %d overflowed max width %d: got %d (%q)", i, leftW+1+rightW, w, stripOSCAndCSI(row))
+		}
+		plain := stripOSCAndCSI(row)
+		leftPart, _, ok := strings.Cut(plain, "│")
+		if !ok {
+			t.Fatalf("row %d missing vertical divider: %q", i, plain)
+		}
+		if lw := ansi.StringWidth(leftPart); lw != leftW {
+			t.Fatalf("row %d left column width = %d, want exact %d (%q)", i, lw, leftW, leftPart)
+		}
+		if !strings.HasPrefix(leftPart, "▌ ") {
+			t.Fatalf("row %d left column status edge corrupted: %q", i, leftPart)
+		}
+	}
+
+	// Verify clampPaneLine directly on odd boundary with double-width CJK and emoji.
+	clamped := clampPaneLine("世界測試✅🔥ABC", 7)
+	if w := ansi.StringWidth(clamped); w > 7 {
+		t.Fatalf("clampPaneLine exceeded width 7: got %d (%q)", w, clamped)
+	}
+
+	// Full RenderForgeView with wide CJK and emoji titles and diffs must stay within terminal width.
+	m := NewModel(nil, "")
+	m.activeTab = TabForge
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	m = updated.(Model)
+	m.forgeChanges = []brain.ForgeChange{
+		{
+			ID:        "chg-cjk",
+			SpaceID:   "global-cn",
+			Title:     "世界測試 ✅🔥 超長標題與多語系支援測試案例",
+			Summary:   "驗證左右面板在寬字元與表情符號下完全隔離 ✅🔥",
+			Status:    brain.ForgeStatusReady,
+			Additions: 42,
+			Deletions: 3,
+			DiffText:  "--- a/internal/store/世界測試.go\n+++ b/internal/store/世界測試.go\n@@ -1,2 +1,3 @@\n-old\n+new 世界測試 ✅🔥 " + strings.Repeat("測", 80),
+			UpdatedAt: time.Now().Add(-45 * time.Second),
+		},
+	}
+	bodyH := 30 - m.bodyTopY() - lipglossHeight(m.renderPiFooter(110))
+	rendered, _ := RenderForgeView(m.theme, &m, 110, bodyH)
+	for i, ln := range strings.Split(rendered, "\n") {
+		if w := ansi.StringWidth(ln); w > 110 {
+			t.Fatalf("RenderForgeView line %d overflowed width 110: got %d (%q)", i, w, stripOSCAndCSI(ln))
+		}
+	}
+}
+
+func TestForgePlatinumHeaderBandBracketFreeActionsAndRichDiff(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	var rendererBuf bytes.Buffer
+	renderer := lipgloss.NewRenderer(&rendererBuf)
+	renderer.SetColorProfile(termenv.TrueColor)
+	m := NewModel(nil, "")
+	m.theme = ThemeByNameWithRenderer("dark", renderer)
+	m.nowFn = func() time.Time { return now }
+	m.activeTab = TabForge
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+
+	rawULID := "01JABCDEFGHJKMNPQRSTVWXYZZ"
+	m.forgeChanges = []brain.ForgeChange{
+		{
+			ID:              rawULID,
+			SpaceID:         "todo-go",
+			ChangeID:        "01JABCDEFGHJKMNPQRSTVWXY99",
+			Title:           "# `todo-go` — Build SQLite CLI\nRequirements:\n- Add list command",
+			Summary:         "Implements SQLite storage and CLI flags",
+			Status:          brain.ForgeStatusReady,
+			BehaviorChanged: true,
+			Additions:       257,
+			Deletions:       12,
+			Files: map[string]string{
+				"internal/store/store.go": "package store\n",
+				"cmd/todo/main.go":        "package main\n",
+			},
+			DiffText: "diff --git a/internal/store/store.go b/internal/store/store.go\n" +
+				"--- a/internal/store/store.go\n" +
+				"+++ b/internal/store/store.go\n" +
+				"@@ -10,2 +10,4 @@ func Open() {\n" +
+				" context line\n" +
+				"-oldLine()\n" +
+				"+newLineA()\n" +
+				"+newLineB()\n",
+			UpdatedAt: now.Add(-2 * time.Minute),
+		},
+		{
+			ID:          "chg-landed",
+			SpaceID:     "todo-go",
+			ChangeID:    "01JLANDEDCHANGEID000000000",
+			Title:       "Seed schema",
+			Status:      brain.ForgeStatusLanded,
+			PreLandOpID: "op-prev-1",
+			UpdatedAt:   now.Add(-45 * time.Second),
+		},
+	}
+
+	rawView := m.View()
+	plain := stripOSCAndCSI(rawView)
+
+	// Basalt surface band emits TrueColor background ANSI (48;2;) for the header band.
+	if !strings.Contains(rawView, "48;2;") {
+		t.Fatalf("expected subtle Basalt surface fill on Forge inspector header band")
+	}
+
+	// Sanitized single-line title, hidden raw ULIDs, relative age, rich per-file diff header, bracket-free actions.
+	for _, want := range []string{
+		"todo-go - Build SQLite CLI",
+		"READY",
+		"Diff  Steps  X-Ray",
+		"+257 -12",
+		"2 files",
+		"2m ago",
+		"45s ago",
+		"l Land",
+		"f Fork",
+		"z Freeze",
+		"e Export",
+		"c Clone",
+		"v AST",
+		"a Abandon",
+		"── internal/store/store.go  +2 -1 ──",
+		"@@ -10,2 +10,4 @@",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected Platinum Forge view to contain %q, got:\n%s", want, plain)
+		}
+	}
+
+	// Zero raw ULIDs, zero bracketed action pills, zero Pull to cwd, zero forbidden punctuation.
+	for _, forbidden := range []string{
+		rawULID,
+		"01JABCDEFGHJKMNPQRSTVWXY99",
+		"01JLANDEDCHANGEID000000000",
+		"[l]", "[u]", "[f]", "[z]", "[a]", "[d]", "[v]", "[s]", "[x]", "[r]",
+		"Pull to cwd",
+		"·", "—", "–", "…", "...",
+	} {
+		if strings.Contains(plain, forbidden) {
+			t.Fatalf("Forge view must not contain %q, got:\n%s", forbidden, plain)
+		}
+	}
+
+	// View tab keyboard switching via 1/2/3 and d/t/x.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	m = updated.(Model)
+	if m.effectiveForgeTab(m.forgeChanges[0]) != forgeTabSteps {
+		t.Fatalf("expected '2' to switch inspector tab to Steps")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	m = updated.(Model)
+	if m.effectiveForgeTab(m.forgeChanges[0]) != forgeTabXRay {
+		t.Fatalf("expected '3' to switch inspector tab to X-Ray")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = updated.(Model)
+	if m.effectiveForgeTab(m.forgeChanges[0]) != forgeTabDiff {
+		t.Fatalf("expected 'd' to switch inspector tab to Diff")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = updated.(Model)
+	if m.effectiveForgeTab(m.forgeChanges[0]) != forgeTabSteps {
+		t.Fatalf("expected 't' to switch inspector tab to Steps")
+	}
+}
+
+func TestForgeSafeInteractiveExportAndClone(t *testing.T) {
+	cwdDir := t.TempDir()
+	t.Chdir(cwdDir)
+
+	var oscBuf bytes.Buffer
+	m := NewModel(NewClient("https://pantheon.example.com", "tok"), "")
+	m.statusReporter = NewStatusReporter(&oscBuf, true)
+	m.activeTab = TabForge
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+
+	m.forgeChanges = []brain.ForgeChange{
+		{
+			ID:      "chg-exp",
+			SpaceID: "todo-go",
+			Title:   "Add SQLite store",
+			Status:  brain.ForgeStatusReady,
+			Files: map[string]string{
+				"internal/store/store.go": "package store\n",
+				"cmd/todo/main.go":        "package main\n",
+			},
+		},
+	}
+
+	// 1. Pressing 'e' opens inline Export prompt defaulting to ~/Downloads/pantheon/todo-go/ and writes 0 bytes.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m = updated.(Model)
+	if !m.forgeExportMode || m.forgeExportInput != "~/Downloads/pantheon/todo-go/" {
+		t.Fatalf("expected export prompt with ~/Downloads/pantheon/todo-go/, got mode=%v input=%q", m.forgeExportMode, m.forgeExportInput)
+	}
+	promptPlain := stripOSCAndCSI(m.View())
+	if !strings.Contains(promptPlain, "Export 2 files (preserving folders)") || !strings.Contains(promptPlain, "~/Downloads/pantheon/todo-go/") {
+		t.Fatalf("expected inline export prompt in view, got:\n%s", promptPlain)
+	}
+	// Verify cwd has 0 files written.
+	entries, _ := os.ReadDir(cwdDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 files written to cwd on pressing 'e', found %d", len(entries))
+	}
+
+	// 2. Pressing Esc cancels with 0 disk writes.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.forgeExportMode {
+		t.Fatalf("expected Esc to close export prompt")
+	}
+
+	// 3. Reopen export, point to temp dest, press Enter -> preserves nested paths (NOT flattened!).
+	destDir := filepath.Join(t.TempDir(), "out")
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m = updated.(Model)
+	m.forgeExportInput = destDir
+	updated, expCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	for _, msg := range runBatchCmds(expCmd) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	nestedBytes, err := os.ReadFile(filepath.Join(destDir, "internal", "store", "store.go"))
+	if err != nil || string(nestedBytes) != "package store\n" {
+		t.Fatalf("expected preserved nested path internal/store/store.go, err=%v data=%q", err, string(nestedBytes))
+	}
+	if _, flatErr := os.Stat(filepath.Join(destDir, "store.go")); !os.IsNotExist(flatErr) {
+		t.Fatalf("export must NEVER flatten files to dest root")
+	}
+	if !strings.Contains(m.notice, "✓ Exported 2 files") {
+		t.Fatalf("expected top-bar export notice, got %q", m.notice)
+	}
+
+	// 4. Path traversal ('..' and absolute paths) strictly blocked with 0 writes outside destDir.
+	outsideRoot := t.TempDir()
+	safeDest := filepath.Join(outsideRoot, "sandbox")
+	evilChange := brain.ForgeChange{
+		ID:      "chg-evil",
+		SpaceID: "todo-go",
+		Files: map[string]string{
+			"internal/ok.go": "package ok\n",
+			"../escaped.txt": "pwned",
+		},
+	}
+	if _, _, _, perr := exportForgeChangeToDir(safeDest, evilChange); perr == nil {
+		t.Fatalf("expected exportForgeChangeToDir to reject '..' traversal")
+	}
+	if _, err := os.Stat(filepath.Join(outsideRoot, "escaped.txt")); !os.IsNotExist(err) {
+		t.Fatalf("traversal file must NOT be written outside destDir")
+	}
+	if _, err := safeExportPath(safeDest, "/etc/passwd"); err == nil {
+		t.Fatalf("expected safeExportPath to block absolute paths")
+	}
+
+	// 5. Pressing 'c' copies git clone <base>/git/<space>.git and sets crisp top-bar notice.
+	wantClone := "git clone https://pantheon.example.com/git/todo-go.git"
+	if got := forgeCloneCommand("https://pantheon.example.com/", "todo-go"); got != wantClone {
+		t.Fatalf("forgeCloneCommand = %q, want %q", got, wantClone)
+	}
+	oscBuf.Reset()
+	updated, cloneCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m = updated.(Model)
+	runBatchCmds(cloneCmd)
+	if m.notice != "✓ Copied clone command" {
+		t.Fatalf("expected notice '✓ Copied clone command', got %q", m.notice)
+	}
+	if !strings.Contains(oscBuf.String(), FormatOSC52Copy(wantClone)) {
+		t.Fatalf("expected OSC 52 clipboard sequence for %q, got %q", wantClone, oscBuf.String())
+	}
+}
+
+func TestForgeGhostWaitingEliminatedAndExplicitOSC99(t *testing.T) {
+	var oscBuf bytes.Buffer
+	rep := NewStatusReporter(&oscBuf, true)
+	rep.SetNotifyModes(true, false)
+
+	m := NewModel(nil, "")
+	m.statusReporter = rep
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+
+	// Legacy InboxOpenCount > 0 and legacy inbox cards with all Forge changes landed -> ZERO waiting everywhere.
+	m.status = &StatusPayload{InboxOpenCount: 5}
+	m.inbox.Cards = []brain.Task{{ID: "legacy-1", ProjectID: "old", Title: "Ghost card"}}
+	m.forgeChanges = []brain.ForgeChange{
+		{ID: "chg-1", SpaceID: "todo-go", Title: "Landed work", Status: brain.ForgeStatusLanded},
+		{ID: "chg-2", SpaceID: "api", Title: "Frozen work", Status: brain.ForgeStatusFrozen},
+	}
+
+	if title := m.terminalTitleContext(); title != "Φ Pantheon" {
+		t.Fatalf("expected clean 'Φ Pantheon' title with 0 open Forge changes, got %q", title)
+	}
+	if st := m.computeProgramStatus(); st.State == ProgramStateBlocked {
+		t.Fatalf("expected non-blocked state when all Forge changes are landed/frozen, got %+v", st)
+	}
+	footerPlain := stripOSCAndCSI(m.renderPiFooter(120))
+	if strings.Contains(footerPlain, "waiting") {
+		t.Fatalf("footer must show 0 waiting when Forge has no open ready/gate changes, got:\n%s", footerPlain)
+	}
+
+	// Opening a real Forge ready change drives Φ (1), footer '1 waiting', and OSC 7501 blocked.
+	m.forgeChanges = append(m.forgeChanges, brain.ForgeChange{
+		ID:      "chg-3",
+		SpaceID: "todo-go",
+		Title:   "Add SQLite store",
+		Status:  brain.ForgeStatusReady,
+	})
+	if title := m.terminalTitleContext(); title != "Φ (1) Pantheon" {
+		t.Fatalf("expected 'Φ (1) Pantheon' for 1 ready Forge change, got %q", title)
+	}
+	if st := m.computeProgramStatus(); st.State != ProgramStateBlocked || st.Message != "todo-go ready to land in Forge" {
+		t.Fatalf("expected blocked status for ready Forge change, got %+v", st)
+	}
+	if footerPlain = stripOSCAndCSI(m.renderPiFooter(120)); !strings.Contains(footerPlain, "1 waiting") {
+		t.Fatalf("expected '1 waiting' in footer for 1 ready Forge change, got:\n%s", footerPlain)
+	}
+}
+
+func TestForgeGlassCockpitStepsImmediateSteerAndTraceWaterfall(t *testing.T) {
+	var immediateFlag atomic.Bool
+	var steerMsg atomic.Value
+	var traceHits atomic.Int32
+
+	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	appliedAt := now.Add(-10 * time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-cockpit/steps":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"steps": []brain.RunStep{
+					{
+						ID:           "st-1",
+						RunID:        "run-cockpit",
+						Seq:          1,
+						StepName:     "implement_store",
+						Phase:        "code",
+						Status:       "running",
+						Thinking:     "Checking SQLite WAL mode and index bounds",
+						FilesTouched: []string{"internal/store/store.go", "internal/store/store_test.go"},
+						StdoutTail:   "=== RUN TestStoreCRUD\n--- PASS: TestStoreCRUD (0.01s)",
+						OutputTokens: 420,
+						TokensPerSec: 74.5,
+						ElapsedMs:    5600,
+					},
+				},
+				"steers": []brain.RunSteer{
+					{ID: "sr-1", RunID: "run-cockpit", Message: "use prepared statements", AppliedAt: &appliedAt, AppliedStep: "implement_store"},
+					{ID: "sr-2", RunID: "run-cockpit", Message: "add migration test"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/runs/run-cockpit/steer":
+			var body struct {
+				Message   string `json:"message"`
+				Immediate bool   `json:"immediate"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			steerMsg.Store(body.Message)
+			immediateFlag.Store(body.Immediate)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-cockpit/trace":
+			traceHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"spans": []brain.TraceSpan{
+					{ID: "sp-1", TraceID: "tr-1", SpanID: "s1", RunID: "run-cockpit", Op: "worker.execute", Service: "pantheond", Status: "ok", DurationMs: 1420},
+					{ID: "sp-2", TraceID: "tr-1", SpanID: "s2", ParentSpanID: "s1", RunID: "run-cockpit", Op: "llm.generate", Service: "router", Status: "ok", DurationMs: 890},
+					{ID: "sp-3", TraceID: "tr-1", SpanID: "s3", ParentSpanID: "s1", RunID: "run-cockpit", Op: "sensor.go_test", Service: "sandbox", Status: "error", DurationMs: 310},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes/chg-cockpit/xray":
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []brain.ForgeXRayEvent{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"changes": []brain.ForgeChange{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			_ = json.NewEncoder(w).Encode(&StatusPayload{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "tok")
+	m := NewModel(cli, "")
+	m.nowFn = func() time.Time { return now }
+	m.activeTab = TabForge
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+	m.forgeChanges = []brain.ForgeChange{
+		{
+			ID:      "chg-cockpit",
+			SpaceID: "todo-go",
+			RunID:   "run-cockpit",
+			Title:   "Build SQLite store",
+			Status:  brain.ForgeStatusForging,
+		},
+	}
+
+	// Prefetch live steps and verify Glass-Cockpit telemetry renders cleanly.
+	for _, msg := range runBatchCmds(m.maybePrefetchForgeDetails()) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	stepsPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{
+		"┆ Checking SQLite WAL mode and index bounds",
+		"internal/store/store.go",
+		"PASS: TestStoreCRUD",
+		"420 tok",
+		"74.5 t/s",
+		"✓ Applied steer:",
+		"use prepared statements",
+		"Queued steer:",
+		"add migration test",
+		"(applies next step)",
+	} {
+		if !strings.Contains(stepsPlain, want) {
+			t.Fatalf("expected Glass-Cockpit Steps view to contain %q, got:\n%s", want, stepsPlain)
+		}
+	}
+
+	// Shift+S triggers immediate steer interrupt with immediate: true.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	m = updated.(Model)
+	if !m.forgeSteerMode || !m.forgeSteerImmediate {
+		t.Fatalf("expected 'S' to open immediate steer mode")
+	}
+	m.forgeSteerInput = "switch to pure Go driver"
+	updated, steerCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	runBatchCmds(steerCmd)
+	if !immediateFlag.Load() || steerMsg.Load() != "switch to pure Go driver" {
+		t.Fatalf("expected immediate=true steer POST, got imm=%v msg=%v", immediateFlag.Load(), steerMsg.Load())
+	}
+
+	// Press '3' to switch to X-Ray tab and verify distributed Trace Waterfall renders.
+	updated, xrayCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	m = updated.(Model)
+	for _, msg := range runBatchCmds(xrayCmd) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	if traceHits.Load() != 1 {
+		t.Fatalf("expected X-Ray tab to fetch GET /api/v1/runs/run-cockpit/trace, got %d hits", traceHits.Load())
+	}
+	xrayPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Distributed Trace", "3 spans", "worker.execute", "1.4s", "llm.generate", "890ms", "sensor.go_test", "310ms", "pantheond", "router", "sandbox", "OK", "ERR"} {
+		if !strings.Contains(xrayPlain, want) {
+			t.Fatalf("expected Trace Waterfall to contain %q, got:\n%s", want, xrayPlain)
+		}
+	}
+}
+
+func TestAccurateOutputTokPerSecHelper(t *testing.T) {
+	// Rejects bogus >500 t/s spikes (like 2206.5 t/s).
+	if got := SanitizeTokPerSec(2206.5); got != 0 {
+		t.Fatalf("expected 2206.5 t/s to be rejected, got %v", got)
+	}
+	if got := SanitizeTokPerSec(-5); got != 0 {
+		t.Fatalf("expected negative rate to be rejected, got %v", got)
+	}
+	// Rejects cached/input token inflation when output_tokens == 0.
+	if got := ComputeTurnTokPerSec(0, 12000, 10000, 1000, 200, 2206.5); got != 0 {
+		t.Fatalf("expected 0 output tokens with cached/input tokens to yield 0 t/s, got %v", got)
+	}
+	// Rejects sub-50ms generation windows.
+	if got := ComputeOutputTokPerSec(10, 40, 0); got != 0 {
+		t.Fatalf("expected <0.05s generation window to yield 0 t/s, got %v", got)
+	}
+	// Rejects output_tokens / genSec > 500 t/s.
+	if got := ComputeOutputTokPerSec(500, 200, 0); got != 0 {
+		t.Fatalf("expected 2500 t/s spike to yield 0 t/s, got %v", got)
+	}
+	// Computes exact output_tokens / (duration - ttft) for normal generation.
+	got := ComputeOutputTokPerSec(120, 2000, 500)
+	if got < 79.9 || got > 80.1 {
+		t.Fatalf("expected 120 tok / 1.5s = 80.0 t/s, got %v", got)
+	}
+	// Footer rejects stale/bogus m.lastTokSec = 2206.5.
+	m := NewModel(nil, "")
+	m.lastTokSec = 2206.5
+	m.lastTTFTMs = 250
+	footer := stripOSCAndCSI(m.renderPiFooter(120))
+	if strings.Contains(footer, "2206.5") || strings.Contains(footer, "t/s") {
+		t.Fatalf("footer must never render bogus 2206.5 t/s, got:\n%s", footer)
 	}
 }

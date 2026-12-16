@@ -13,6 +13,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/workflow"
@@ -38,6 +39,7 @@ func newTestForgeServer(t *testing.T, bearerToken string) (*Server, http.Handler
 	b := brain.NewEngine(store, "", "")
 	r := router.New(store, "test/model")
 	fm := forge.NewManager(store, dir+"/repos", "", nil)
+	blobs, _ := fabric.NewBlobStore(dir+"/blobs", fabric.IrohConfig{})
 	cm := codemode.NewEngine(b, nil, nil)
 	wf := workflow.NewManager(workflow.Manager{Brain: b, Router: r, Forge: fm})
 
@@ -48,6 +50,7 @@ func newTestForgeServer(t *testing.T, bearerToken string) (*Server, http.Handler
 		Engines:   engine.NewRegistry(),
 		Workflows: wf,
 		Forge:     fm,
+		Blobs:     blobs,
 		Auth:      authenticator,
 		Version:   "v1.32.0",
 	}

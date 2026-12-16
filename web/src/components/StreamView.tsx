@@ -5,7 +5,7 @@ import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
 import { Button, ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
-import { ChatMessage, extractArtifactRefs, formatFileSize, formatRouteBadge } from "../utils";
+import { ChatMessage, computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge } from "../utils";
 
 function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; statusMsg: string; phase: string }) {
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -39,7 +39,13 @@ const StreamMessageRow = memo(function StreamMessageRow({
   const isFailover = Boolean(m.route_reason && !m.route_reason.startsWith("pinned") && m.route_reason !== "explicit" && m.route_reason !== "project pinned");
   const showRoute = wRole !== "chat" || isFailover || Boolean(prevAsstModel && m.model && m.model !== prevAsstModel) || Boolean(prevAsstRole && prevAsstRole !== wRole);
   const refs = m.role === "assistant" ? extractArtifactRefs(m.text) : [];
-  const stats = [m.tokens_per_sec && m.tokens_per_sec > 0 ? `${Math.round(m.tokens_per_sec)} tok/s` : "", m.duration_ms && m.duration_ms > 0 ? `${(m.duration_ms / 1000).toFixed(1)}s` : ""].filter(Boolean).join("  ");
+  const safeTokPerSec = computeOutputTokensPerSec({
+    outputTokens: m.output_tokens,
+    durationMs: m.duration_ms,
+    ttftMs: m.ttft_ms,
+    reportedTokPerSec: m.tokens_per_sec,
+  });
+  const stats = [safeTokPerSec ? `${Math.round(safeTokPerSec)} tok/s` : "", m.duration_ms && m.duration_ms > 0 ? `${(m.duration_ms / 1000).toFixed(1)}s` : ""].filter(Boolean).join("  ");
   const metaBtnCls = `text-left ${hasMeta ? "hover:text-[var(--ink-primary)] cursor-pointer" : ""}`;
 
   return (
@@ -81,13 +87,13 @@ const StreamMessageRow = memo(function StreamMessageRow({
           {refs.length > 0 && (
             <div className="mt-2.5 pt-2 border-t border-[var(--hairline)] flex flex-wrap gap-2">
               {refs.map((refId) => (
-                <a key={refId} href={artifactDownloadUrl(refId)} download className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-[2px] border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+                <a key={refId} href={artifactDownloadUrl(refId)} download className="cr-press inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                   <Download className="w-3.5 h-3.5" /><span>Download artifact</span>
                 </a>
               ))}
             </div>
           )}
-          {m.role === "assistant" && <LiveActionRail traces={m.tool_traces || []} streaming={m.streaming} startedAt={m.started_at} tokensPerSec={m.tokens_per_sec} durationMs={m.duration_ms} hideThinkingPlaceholder />}
+          {m.role === "assistant" && <LiveActionRail traces={m.tool_traces || []} streaming={m.streaming} startedAt={m.started_at} tokensPerSec={safeTokPerSec} durationMs={m.duration_ms} hideThinkingPlaceholder />}
         </div>
       )}
 
@@ -132,8 +138,10 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
       return p.model ? { ...m, model: String(p.model) } : m;
     case "thought":
       return p.text ? { ...m, thinking: (m.thinking || "") + String(p.text) } : m;
-    case "delta":
-      return { ...m, text: m.text + String(p.text || ""), think_duration_ms: thinkDur, ttft_ms: (p.ttft_ms as number) || m.ttft_ms, tokens_per_sec: (p.tok_per_sec as number) || m.tokens_per_sec };
+    case "delta": {
+      const deltaTokPerSec = computeOutputTokensPerSec({ reportedTokPerSec: p.tok_per_sec as number | undefined });
+      return { ...m, text: m.text + String(p.text || ""), think_duration_ms: thinkDur, ttft_ms: (p.ttft_ms as number) || m.ttft_ms, tokens_per_sec: deltaTokPerSec ?? m.tokens_per_sec };
+    }
     case "tool_start":
       return { ...m, think_duration_ms: thinkDur, tool_traces: [...(m.tool_traces || []), { name: String(p.tool_name || ""), arguments: p.args, output: "" }] };
     case "tool_result": {
@@ -152,7 +160,13 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
         input_tokens: p.input_tokens as number | undefined, cached_tokens: p.cached_tokens as number | undefined,
         output_tokens: p.output_tokens as number | undefined, cost_usd: p.cost_usd as number | undefined,
         ttft_ms: p.ttft_ms as number | undefined, duration_ms: p.duration_ms as number | undefined,
-        tokens_per_sec: p.tokens_per_sec as number | undefined, tool_traces: p.tool_traces as ToolTrace[] | undefined,
+        tokens_per_sec: computeOutputTokensPerSec({
+          outputTokens: p.output_tokens as number | undefined,
+          durationMs: p.duration_ms as number | undefined,
+          ttftMs: p.ttft_ms as number | undefined,
+          reportedTokPerSec: p.tokens_per_sec as number | undefined,
+        }),
+        tool_traces: p.tool_traces as ToolTrace[] | undefined,
       };
     }
     case "error":
@@ -340,7 +354,7 @@ export default function StreamView({
     >
       {dragOver && (
         <div className="fixed inset-0 z-50 bg-cyan-500/12 border-2 border-dashed border-[var(--oculus)] flex items-center justify-center pointer-events-none">
-          <div className="basalt-rim rounded-none bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1">
+          <div className="basalt-rim bg-[var(--stone-1)] px-6 py-4 shadow-2xl border border-[var(--oculus)]/50 text-center space-y-1">
             <Paperclip className="w-6 h-6 mx-auto text-[var(--oculus)]" />
             <p className="text-sm font-semibold">Drop files to upload to Pantheon</p>
             <p className="text-xs text-zinc-500">Attached immediately as downloadable artifacts (up to 50 MiB)</p>
@@ -366,13 +380,13 @@ export default function StreamView({
         {(pendingAttachments.length > 0 || uploadingFiles) && (
           <div className="flex flex-wrap items-center gap-2 px-1">
             {uploadingFiles && (uploadingNames.length ? uploadingNames : ["file"]).map((fname, idx) => (
-              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-[2px] bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]">
+              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]">
                 <span>{`[#${pendingAttachments.length + idx + 1}`}</span><ChevronPulse tone="oculus" /><span className="truncate max-w-44">{`${fname}]`}</span>
               </span>
             ))}
             {pendingAttachments.map((art) => (
-              <div key={art.id} className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)]">
-                {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-5 h-5 object-cover rounded-none" /> : <FileText className="w-3.5 h-3.5 text-[var(--oculus)]" />}
+              <div key={art.id} className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 bg-[var(--stone-1)] border border-[var(--hairline-strong)]">
+                {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-5 h-5 object-cover" /> : <FileText className="w-3.5 h-3.5 text-[var(--oculus)]" />}
                 <span className="truncate max-w-40">{art.filename}</span>
                 <span className="text-[10px] text-zinc-400">{formatFileSize(art.size_bytes)}</span>
                 <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="text-zinc-400 hover:text-red-500 cursor-pointer" title="Remove attachment"><X className="w-3 h-3" /></button>
@@ -394,7 +408,7 @@ export default function StreamView({
             )}
             <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
           </div>
-          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
+          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
           <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
           {sending ? (
             <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>

@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.34.0"
+    "version": "v1.35.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2768,6 +2768,10 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "immediate": {
+                    "description": "Cancel in-flight generation and apply steering immediately",
+                    "type": "boolean"
+                  },
                   "message": {
                     "description": "Steering instruction for the active worker",
                     "type": "string"
@@ -2827,6 +2831,47 @@
           }
         },
         "summary": "Get live Step Rail and steering notes for a run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{id}/trace": {
+      "get": {
+        "operationId": "runs.trace",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum spans to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get distributed trace waterfall spans for a worker run",
         "tags": [
           "runs"
         ]
@@ -3620,6 +3665,47 @@
         ]
       }
     },
+    "/api/v1/traces/{trace_id}": {
+      "get": {
+        "operationId": "traces.get",
+        "parameters": [
+          {
+            "description": "Path parameter trace_id",
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum spans to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get distributed trace waterfall spans by W3C trace ID",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "system.health",
@@ -3736,6 +3822,9 @@
     },
     {
       "name": "system"
+    },
+    {
+      "name": "traces"
     },
     {
       "name": "wake"

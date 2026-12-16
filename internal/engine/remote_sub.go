@@ -34,10 +34,15 @@ type SubRunnerStatus struct {
 	Error     string         `json:"error,omitempty"`
 }
 
+// TraceParentFromContext extracts an optional W3C traceparent value from ctx.
+// Callers (such as pantheond) can wire this to internal/telemetry without introducing import cycles.
+var TraceParentFromContext func(context.Context) string
+
 type RemoteSubRequest struct {
 	Adapter           string            `json:"adapter"`
 	Command           string            `json:"command,omitempty"`
 	Args              []string          `json:"args,omitempty"`
+	Role              string            `json:"role,omitempty"`
 	Model             string            `json:"model"`
 	Effort            string            `json:"effort,omitempty"`
 	SystemPrompt      string            `json:"system_prompt,omitempty"`
@@ -50,6 +55,7 @@ type RemoteSubRequest struct {
 	MCPToken          string            `json:"mcp_token,omitempty"`
 	WorkDir           string            `json:"work_dir,omitempty"`
 	Stream            bool              `json:"stream,omitempty"`
+	TraceParent       string            `json:"traceparent,omitempty"`
 }
 
 type RemoteSubStreamEvent struct {
@@ -96,11 +102,16 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	if r.BaseURL == "" {
 		return nil, &EngineError{Code: ErrCodeSubRunnerUnreachable, Summary: "Subscription runner is not configured", Detail: "subscription runner URL is not configured"}
 	}
+	var traceParent string
+	if fn := TraceParentFromContext; fn != nil {
+		traceParent = strings.TrimSpace(fn(ctx))
+	}
 	body, err := json.Marshal(RemoteSubRequest{
 		Adapter: r.AdapterName, Command: r.Command, Args: r.Args, Model: req.Model, Effort: req.Effort,
 		SystemPrompt: req.SystemPrompt, CompiledPacket: req.CompiledPacket, LocalSystemPrompt: req.LocalSystemPrompt,
 		History: req.History, UserPrompt: req.UserPrompt, Images: req.Images,
 		MCPServerURL: req.MCPServerURL, MCPToken: req.MCPToken, WorkDir: req.WorkDir, Stream: onEvent != nil,
+		TraceParent: traceParent,
 	})
 	if err != nil {
 		return nil, err
@@ -119,7 +130,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 				onEvent(ev)
 			}
 		}
-		res, statusCode, retryAfter, callErr := r.runTurnOnce(ctx, body, wrapped)
+		res, statusCode, retryAfter, callErr := r.runTurnOnce(ctx, body, traceParent, wrapped)
 		if callErr == nil {
 			return res, nil, false
 		}
@@ -127,7 +138,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	})
 }
 
-func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent func(StreamEvent)) (*TurnResult, int, time.Duration, error) {
+func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, traceParent string, onEvent func(StreamEvent)) (*TurnResult, int, time.Duration, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, r.BaseURL+"/v1/turn", bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, 0, err
@@ -135,6 +146,9 @@ func (r *RemoteSubAdapter) runTurnOnce(ctx context.Context, body []byte, onEvent
 	httpReq.Header.Set("Content-Type", "application/json")
 	if r.Token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+r.Token)
+	}
+	if traceParent != "" {
+		httpReq.Header.Set("traceparent", traceParent)
 	}
 	resp, err := r.HTTPClient.Do(httpReq)
 	if err != nil {

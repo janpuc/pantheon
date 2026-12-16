@@ -15,7 +15,7 @@ curl -fsSL https://pantheon.is/install.sh | sh
 Pin a specific release tag with `PANTHEON_VERSION`:
 
 ```bash
-PANTHEON_VERSION=v1.34.0 curl -fsSL https://pantheon.is/install.sh | sh
+PANTHEON_VERSION=v1.35.0 curl -fsSL https://pantheon.is/install.sh | sh
 ```
 
 ### 2. mise
@@ -41,7 +41,7 @@ go install github.com/janpuc/pantheon/cmd/pantheon@latest
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.34.0 --namespace ai --create-namespace
+  --version 1.35.0 --namespace ai --create-namespace
 ```
 
 ---
@@ -102,6 +102,10 @@ pantheon api inbox decide <card-id> --choice approve
 # Inspect live quota windows across pools
 pantheon api models quotas
 
+# Inspect distributed traces for a run or trace ID
+pantheon api GET /api/v1/runs/<run-id>/trace
+pantheon api GET /api/v1/traces/<trace-id>
+
 # Preview the exact HTTP request without sending it
 pantheon api runs start --dry-run --project-id payments-api --brief "Fix race condition"
 ```
@@ -134,7 +138,7 @@ The TUI enables mouse cell motion (`Alt` + drag still selects native terminal te
 
 - Click top tabs (`Stream`, `Forge`) and top-right utility triggers (`Picker`, `Quotas`, `Keys`).
 - Click any collapsible tool block (`▸ N actions (Ctrl+O)`) on any assistant turn in Stream to expand or collapse Code Mode traces.
-- Click Forge change nodes to inspect them, and click inline action pills (`Land`, `Undo`, `Freeze`, `Fork`, `X-Ray`, `Diff`, `Pull`).
+- Click Forge change nodes to inspect them, switch inspector tabs (`Diff`, `Steps`, `X-Ray`), and click inline action pills (`Land`, `Undo`, `Fork`, `Freeze`, `Export`, `Clone`, `Steer`).
 - Scroll smoothly with the mouse wheel, and click the composer to focus.
 
 ### Modal Composer Prefix Modes (`?` and `!`)
@@ -226,9 +230,11 @@ Press `Ctrl+/` anywhere (or `?` in Forge, or `/keys`) to open the live Shortcuts
 | Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
 | Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |
 | Forge Land to `main` / Atomic `jj undo` | `l` or `Enter` / `u` | Built-in Forge bindings |
-| Forge Freeze or Resume / Fork Here | `z` / `f` | Built-in Forge bindings |
-| Forge Toggle AST Diff / Kernel X-Ray / Pull | `v` / `x` / `d` | Built-in Forge bindings |
-| Forge Abandon / Resolve / Steer / Cancel | `a` / `r` / `s` / `c` | Built-in Forge bindings |
+| Forge Fork Here / Freeze or Resume | `f` / `z` | Built-in Forge bindings |
+| Forge Export to Safe Directory / Copy Clone Command | `e` / `c` | Built-in Forge bindings |
+| Forge Toggle AST vs Raw Diff | `v` | Built-in Forge bindings |
+| Forge Inspector Tabs (`Diff` / `Steps` / `X-Ray`) | `1` / `2` / `3` or click | Built-in Forge bindings |
+| Forge Queue Steer / Steer Now | `s` / `S` | Built-in Forge bindings |
 | Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
 
 ### Two-Surface TUI and The Forge
@@ -236,7 +242,7 @@ Press `Ctrl+/` anywhere (or `?` in Forge, or `/keys`) to open the live Shortcuts
 The TUI top bar focuses on two primary surfaces: **Stream** and **Forge** (`Φ Pantheon  │  Stream   Forge`), paired with `^K` Picker, `^U` Quotas, and `^/` Keys. Press `Shift+Tab` to toggle directly between Stream and Forge.
 
 - **Living Change Graph (left pane):** renders directed Jujutsu and Git changes with Unicode topology rails (`│`, `├`, `╰`, and `◇` diamond forks for parallel or racing changes), live status glyphs (pulsing cyan `»` while forging, warm amber `◆` when ready or waiting at a gate, emerald `✓` when landed, cyan `❄` when frozen at `0 B` RAM, crimson `⊘` on conflict or abandon), `+A -R` diff stats, and `AST` or `fmt-only` churn badges.
-- **Contextual Living Inspector (right pane):** shows the live auto-updating Step Rail (`s` to steer, `c` to cancel) while a change is forging, live `X-Ray` kernel telemetry (`x` toggles Landlock and Tetragon exec, write, and blocked event feed), `difftastic` syntax-aware AST diff (`v` toggles AST vs raw diff), inline Kitty Graphics preview screenshot when attached, clickable `/preview/<id>/` link, and one-key actions (`l` or `Enter` to land directly onto `main`, `u` for atomic `jj undo` rollback, `z` to Freeze with a CRIU + `jj` BLAKE3 checkpoint or Resume, `f` to Fork Here into a parallel sibling change, `a` to abandon, `r` to resolve, `d` to pull files into the current directory).
+- **Contextual Living Inspector (right pane):** organizes live inspection into three tabs: **Diff** (`difftastic` syntax-aware AST diff with `v` toggling AST vs Raw diff), **Steps** (live auto-updating Step Rail with `s` to queue a steer for the next turn and `S` to steer immediately), and **X-Ray** (live Landlock and Tetragon kernel telemetry for execs, writes, and blocked calls). Action bindings let you press `l` (or `Enter`) to Land onto `main`, `u` for atomic `jj undo` rollback, `f` to Fork Here into a parallel sibling change, `z` to Freeze with a CRIU + `jj` BLAKE3 checkpoint or Resume, `e` to Export files to a safe local directory, and `c` to Copy the Space `git clone` command via OSC 52. Inline Kitty Graphics screenshots and clickable `/preview/<id>/` links appear directly in the inspector when attached.
 - **Spaces switching:** open `Ctrl+K` or run `/in <space>` to switch or auto-create a Space with its own built-in bare Git origin at `/git/<space>.git`. Legacy `/inbox`, `/workers`, and `/projects` slash commands remain available.
 
 ### External MCP Provider (`pantheon mcp`)

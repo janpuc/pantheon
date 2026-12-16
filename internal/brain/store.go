@@ -305,6 +305,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_forge_checkpoints_change_created ON forge_checkpoints(change_id, created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS passkey_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE, public_key_cose BYTEA NOT NULL, sign_count BIGINT NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', prf_supported BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
+		`CREATE TABLE IF NOT EXISTS trace_spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', op TEXT NOT NULL, service TEXT NOT NULL DEFAULT 'pantheond', status TEXT NOT NULL DEFAULT 'ok', started_at TIMESTAMP NOT NULL, duration_ms BIGINT NOT NULL DEFAULT 0, attrs_json TEXT NOT NULL DEFAULT '{}')`,
+		`CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON trace_spans(trace_id, started_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_trace_spans_run ON trace_spans(run_id, started_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_trace_spans_started ON trace_spans(started_at DESC)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
@@ -316,6 +320,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE projects ADD COLUMN resume_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN role TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN route_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_steps ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
 	}
@@ -966,8 +972,9 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 	setDefault(&st.StartedAt, time.Now().UTC())
 	setDefault(&st.Status, "running")
 	tail := func(v string) string { return v[max(len(v)-4000, 0):] }
-	if err := s.execErr(ctx, `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, tokens_per_sec, elapsed_ms, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at`,
-		st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt); err != nil {
+	thinkTail := func(v string) string { return v[max(len(v)-1500, 0):] }
+	if err := s.execErr(ctx, `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, thinking=excluded.thinking, output_tokens=excluded.output_tokens, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at`,
+		st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), thinkTail(st.Thinking), st.OutputTokens, st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt); err != nil {
 		return err
 	}
 	s.notify(ctx, PulseRunStep, st.ProjectID, defaultStr(st.RunID, st.ID))
@@ -975,11 +982,11 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	return queryAll(ctx, s, `SELECT id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, tokens_per_sec, elapsed_ms, started_at, finished_at FROM run_steps WHERE run_id = ? ORDER BY seq ASC, started_at ASC`,
+	return queryAll(ctx, s, `SELECT id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at FROM run_steps WHERE run_id = ? ORDER BY seq ASC, started_at ASC`,
 		func(r rowScanner) (RunStep, error) {
 			var st RunStep
 			var filesJSON string
-			if err := r.Scan(&st.ID, &st.RunID, &st.ProjectID, &st.Seq, &st.StepName, &st.Phase, &st.Status, &st.Role, &st.Model, &st.RouteReason, &st.Summary, &filesJSON, &st.StdoutTail, &st.StderrTail, &st.TokensPerSec, &st.ElapsedMs, &st.StartedAt, &st.FinishedAt); err != nil {
+			if err := r.Scan(&st.ID, &st.RunID, &st.ProjectID, &st.Seq, &st.StepName, &st.Phase, &st.Status, &st.Role, &st.Model, &st.RouteReason, &st.Summary, &filesJSON, &st.StdoutTail, &st.StderrTail, &st.Thinking, &st.OutputTokens, &st.TokensPerSec, &st.ElapsedMs, &st.StartedAt, &st.FinishedAt); err != nil {
 				return st, err
 			}
 			unmarshalInto(filesJSON, &st.FilesTouched)
@@ -1195,6 +1202,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			`DELETE FROM forge_xray_events WHERE change_id IN (SELECT id FROM forge_changes WHERE space_id = ?)`,
 			`DELETE FROM forge_changes WHERE space_id = ?`,
 			`DELETE FROM space_symbols WHERE space_id = ?`,
+			`DELETE FROM trace_spans WHERE space_id = ?`,
 		} {
 			args := []any{id}
 			if strings.Count(q, "?") == 2 {
@@ -1537,6 +1545,107 @@ func (s *Store) GetPasskeyCredentialByCredID(ctx context.Context, credID string)
 func (s *Store) ListPasskeyCredentials(ctx context.Context, userID string) ([]PasskeyCredential, error) {
 	return queryFiltered(ctx, s, `SELECT `+passkeyCols+` FROM passkey_credentials`, `ORDER BY created_at DESC`, 50, scanPasskey,
 		filterCond{"user_id = ?", strings.TrimSpace(userID), strings.TrimSpace(userID) != ""})
+}
+
+// ResolveTasksForForgeChange atomically closes any linked legacy Inbox tasks when a Forge Change is
+// landed, abandoned, or resolved so Inbox waiting badges never stay stuck as ghosts.
+func (s *Store) ResolveTasksForForgeChange(ctx context.Context, spaceID, runID, resolution string) (int, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	runID = strings.TrimSpace(runID)
+	if spaceID == "" && runID == "" {
+		return 0, nil
+	}
+	tasks, err := s.ListTasks(ctx, spaceID, TaskStatusWaitingHuman)
+	if err != nil {
+		return 0, err
+	}
+	resolved := 0
+	for i := range tasks {
+		t := tasks[i]
+		match := runID == "" || strings.TrimSpace(t.ClaimedByRunID) == runID
+		if !match && t.Card != nil && strings.TrimSpace(t.Card.RunID) == runID {
+			match = true
+		}
+		if !match {
+			continue
+		}
+		t.Status = TaskStatusDone
+		if t.Card != nil && strings.TrimSpace(t.Card.ChosenOption) == "" && strings.TrimSpace(resolution) != "" {
+			t.Card.ChosenOption = strings.TrimSpace(resolution)
+		}
+		if err := s.UpdateTask(ctx, &t); err != nil {
+			return resolved, err
+		}
+		resolved++
+	}
+	return resolved, nil
+}
+
+// --- Distributed Trace Spans ---
+
+const traceSpanCols = `id, trace_id, span_id, parent_span_id, run_id, space_id, op, service, status, started_at, duration_ms, attrs_json`
+
+func scanTraceSpan(r rowScanner) (TraceSpan, error) {
+	var sp TraceSpan
+	var attrsJSON string
+	if err := r.Scan(&sp.ID, &sp.TraceID, &sp.SpanID, &sp.ParentSpanID, &sp.RunID, &sp.SpaceID, &sp.Op, &sp.Service, &sp.Status, &sp.StartedAt, &sp.DurationMs, &attrsJSON); err != nil {
+		return sp, err
+	}
+	if strings.TrimSpace(attrsJSON) != "" && attrsJSON != "{}" {
+		_ = json.Unmarshal([]byte(attrsJSON), &sp.Attrs)
+	}
+	return sp, nil
+}
+
+func (s *Store) InsertTraceSpan(ctx context.Context, sp *TraceSpan) error {
+	if sp == nil || strings.TrimSpace(sp.TraceID) == "" || strings.TrimSpace(sp.Op) == "" {
+		return nil
+	}
+	setDefault(&sp.ID, NewID())
+	setDefault(&sp.Service, "pantheond")
+	setDefault(&sp.Status, "ok")
+	if sp.StartedAt.IsZero() {
+		sp.StartedAt = time.Now().UTC()
+	}
+	attrsJSON := "{}"
+	if len(sp.Attrs) > 0 {
+		if b, err := json.Marshal(sp.Attrs); err == nil {
+			attrsJSON = string(b)
+		}
+	}
+	return s.execErr(ctx, `INSERT INTO trace_spans (`+traceSpanCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sp.ID, sp.TraceID, sp.SpanID, sp.ParentSpanID, sp.RunID, sp.SpaceID, sp.Op, sp.Service, sp.Status, sp.StartedAt, sp.DurationMs, attrsJSON)
+}
+
+func (s *Store) ListTraceSpansByTraceID(ctx context.Context, traceID string, limit int) ([]TraceSpan, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	return queryFiltered(ctx, s, `SELECT `+traceSpanCols+` FROM trace_spans`, `ORDER BY started_at ASC`, limit, scanTraceSpan,
+		filterCond{"trace_id = ?", strings.TrimSpace(traceID), true})
+}
+
+func (s *Store) ListTraceSpansByRunID(ctx context.Context, runID string, limit int) ([]TraceSpan, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	return queryFiltered(ctx, s, `SELECT `+traceSpanCols+` FROM trace_spans`, `ORDER BY started_at ASC`, limit, scanTraceSpan,
+		filterCond{"run_id = ?", strings.TrimSpace(runID), true})
+}
+
+func (s *Store) PruneTraceSpans(ctx context.Context, maxAge time.Duration, maxRows int) error {
+	if maxAge <= 0 {
+		maxAge = 7 * 24 * time.Hour
+	}
+	if maxRows <= 0 {
+		maxRows = 10000
+	}
+	cutoff := time.Now().UTC().Add(-maxAge)
+	if err := s.execErr(ctx, `DELETE FROM trace_spans WHERE started_at < ?`, cutoff); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM trace_spans WHERE id NOT IN (SELECT id FROM trace_spans ORDER BY started_at DESC LIMIT ?)`), maxRows)
+	return err
 }
 
 func (s *Store) UpdatePasskeyUsage(ctx context.Context, id string, signCount uint32) error {

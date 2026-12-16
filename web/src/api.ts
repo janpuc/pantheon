@@ -35,10 +35,10 @@ export interface RunItem {
 }
 export interface RunStep {
   id: string; run_id: string; project_id?: string; seq: number; step_name: string; phase: string; status: "running" | "done" | "failed";
-  role?: string; model?: string; route_reason?: string; summary?: string; files_touched?: string[];
-  stdout_tail?: string; stderr_tail?: string; tokens_per_sec?: number; elapsed_ms?: number; started_at: string;
+  role?: string; model?: string; route_reason?: string; summary?: string; thinking?: string; files_touched?: string[];
+  stdout_tail?: string; stderr_tail?: string; output_tokens?: number; tokens_per_sec?: number; elapsed_ms?: number; started_at: string;
 }
-export interface RunSteer { id: string; run_id: string; message: string; created_at: string; applied_at?: string; applied_step?: string; }
+export interface RunSteer { id: string; run_id: string; message: string; immediate?: boolean; created_at: string; applied_at?: string; applied_step?: string; }
 export interface ModelPolicyView { scope: string; role: "chat" | "code" | "fast" | "deep" | "review"; primary_model: string; fallbacks: string[]; enabled: boolean; is_override: boolean; description: string; }
 export interface ScoreboardRow {
   role: string; model: string; runs: number; pass_rate: number; avg_steps: number; avg_tok_per_sec: number;
@@ -158,6 +158,21 @@ export interface ForkForgeChangeRequest {
   model?: string;
   title?: string;
   prompt_note?: string;
+}
+
+export interface TraceSpan {
+  id: string;
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string;
+  run_id?: string;
+  space_id?: string;
+  op: string;
+  service: string;
+  status: string;
+  started_at: string;
+  duration_ms: number;
+  attrs?: Record<string, unknown>;
 }
 
 export interface PasskeyCredential {
@@ -502,4 +517,45 @@ export async function deletePasskey(id: string): Promise<{ deleted: boolean }> {
   return apiFetch<{ deleted: boolean }>(`/api/v1/auth/passkey/credentials/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+export async function steerRun(
+  runId: string,
+  message: string,
+  immediate?: boolean
+): Promise<{ steer?: RunSteer; immediate?: boolean }> {
+  return apiFetch<{ steer?: RunSteer; immediate?: boolean }>(
+    `/api/v1/runs/${encodeURIComponent(runId)}/steer`,
+    {
+      method: "POST",
+      json: { message, immediate: Boolean(immediate) },
+    }
+  );
+}
+
+export async function getRunSteps(runId: string): Promise<{ steps: RunStep[]; steers: RunSteer[] }> {
+  const id = runId.trim();
+  if (!id) return { steps: [], steers: [] };
+  const res = await apiFetch<{ steps?: RunStep[]; steers?: RunSteer[] }>(
+    `/api/v1/runs/${encodeURIComponent(id)}/steps`
+  );
+  return { steps: res.steps || [], steers: res.steers || [] };
+}
+
+export async function getRunTrace(runId: string): Promise<{ trace_id?: string; spans: TraceSpan[] }> {
+  const id = runId.trim();
+  if (!id) return { spans: [] };
+  const res = await apiFetch<{ trace_id?: string; spans?: TraceSpan[] }>(
+    `/api/v1/runs/${encodeURIComponent(id)}/trace`
+  );
+  return { trace_id: res.trace_id, spans: res.spans || [] };
+}
+
+export async function getTrace(traceId: string): Promise<{ trace_id?: string; spans: TraceSpan[] }> {
+  const id = traceId.trim();
+  if (!id) return { spans: [] };
+  const res = await apiFetch<{ trace_id?: string; spans?: TraceSpan[] }>(
+    `/api/v1/traces/${encodeURIComponent(id)}`
+  );
+  return { trace_id: res.trace_id, spans: res.spans || [] };
 }

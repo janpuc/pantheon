@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
 func (m *Manager) saveAndEmitStep(ctx context.Context, eventType string, st *brain.RunStep) {
@@ -24,6 +27,7 @@ func (m *Manager) saveAndEmitStep(ctx context.Context, eventType string, st *bra
 		"step_name": st.StepName, "phase": st.Phase, "status": st.Status, "role": st.Role,
 		"model": st.Model, "route_reason": st.RouteReason, "summary": st.Summary,
 		"files_touched": st.FilesTouched, "stdout_tail": st.StdoutTail, "stderr_tail": st.StderrTail,
+		"thinking": st.Thinking, "output_tokens": st.OutputTokens,
 		"tokens_per_sec": st.TokensPerSec, "elapsed_ms": st.ElapsedMs, "started_at": st.StartedAt,
 	}
 	if st.FinishedAt != nil {
@@ -83,6 +87,12 @@ func (m *Manager) finishVisibleStep(ctx context.Context, st *brain.RunStep, ok b
 
 // SteerRun queues an operator mid-run steering note that will be injected before the next code/retry step.
 func (m *Manager) SteerRun(ctx context.Context, runID, message string) (*brain.RunSteer, error) {
+	return m.SteerRunImmediate(ctx, runID, message, false)
+}
+
+// SteerRunImmediate queues a steering note and, when immediate is true, cancels the active
+// in-flight code generation context so the worker restarts that iteration right away with the steer applied.
+func (m *Manager) SteerRunImmediate(ctx context.Context, runID, message string, immediate bool) (*brain.RunSteer, error) {
 	run, err := m.Brain.Store.GetRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -91,13 +101,62 @@ func (m *Manager) SteerRun(ctx context.Context, runID, message string) (*brain.R
 	if err != nil {
 		return nil, err
 	}
-	m.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", &brain.RunStep{
-		ID: brain.NewID(), RunID: run.ID, ProjectID: run.ProjectID, Seq: 90,
-		StepName: "steer_queued", Phase: "steering", Status: "running",
-		Summary: "Queued operator steering: " + st.Message, StartedAt: st.CreatedAt,
+	interrupted := false
+	if immediate {
+		interrupted = m.interruptInflightRun(run.ID)
+	}
+	m.emit("RUN_STEER_QUEUED", map[string]any{
+		"run_id": run.ID, "project_id": run.ProjectID, "steer_id": st.ID,
+		"message": st.Message, "immediate": immediate, "interrupted": interrupted,
 	})
-	m.emit("RUN_STEER_QUEUED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "steer_id": st.ID, "message": st.Message})
 	return st, nil
+}
+
+func (m *Manager) registerInflightRun(runID string, cancel context.CancelFunc) {
+	if m.inflight == nil {
+		return
+	}
+	m.inflight.mu.Lock()
+	m.inflight.cancel[runID] = cancel
+	m.inflight.mu.Unlock()
+}
+
+func (m *Manager) clearInflightRun(runID string) {
+	if m.inflight == nil {
+		return
+	}
+	m.inflight.mu.Lock()
+	delete(m.inflight.cancel, runID)
+	m.inflight.mu.Unlock()
+}
+
+func (m *Manager) interruptInflightRun(runID string) bool {
+	if m.inflight == nil {
+		return false
+	}
+	m.inflight.mu.Lock()
+	cancel, ok := m.inflight.cancel[runID]
+	if ok && cancel != nil {
+		m.inflight.interrupt[runID] = true
+		m.inflight.mu.Unlock()
+		cancel()
+		return true
+	}
+	m.inflight.mu.Unlock()
+	return false
+}
+
+func (m *Manager) consumeSteerInterrupt(runID string) bool {
+	if m.inflight == nil {
+		return false
+	}
+	m.inflight.mu.Lock()
+	defer m.inflight.mu.Unlock()
+	if !m.inflight.interrupt[runID] {
+		return false
+	}
+	delete(m.inflight.interrupt, runID)
+	return true
 }
 
 type workflowCompletion struct {
@@ -110,47 +169,233 @@ type workflowCompletion struct {
 func makeCompletion(text string, inTok, cachedTok, outTok int, start, firstAt time.Time) *workflowCompletion {
 	dur := time.Since(start)
 	ttft := dur.Milliseconds()
+	genDur := dur
 	if !firstAt.IsZero() {
 		ttft = firstAt.Sub(start).Milliseconds()
+		if g := time.Since(firstAt); g >= 50*time.Millisecond {
+			genDur = g
+		}
 	}
 	estOut := outTok
 	if estOut <= 0 && len(text) > 0 {
 		estOut = max(1, len(text)/4)
 	}
 	var tokSec float64
-	if dur.Seconds() > 0 && estOut > 0 {
-		tokSec = float64(estOut) / dur.Seconds()
+	if genDur.Seconds() >= 0.05 && estOut > 0 {
+		rate := float64(estOut) / genDur.Seconds()
+		if rate <= 500 {
+			tokSec = rate
+		}
 	}
 	return &workflowCompletion{Text: text, InputTokens: inTok, CachedTokens: cachedTok, OutputTokens: outTok, TTFTMs: ttft, DurationMs: dur.Milliseconds(), TokensPerSec: tokSec}
 }
 
 func (m *Manager) completeForWorkflow(ctx context.Context, model, role, sysPrompt, userPrompt string) (*workflowCompletion, error) {
+	return m.completeForWorkflowStream(ctx, model, role, sysPrompt, userPrompt, nil)
+}
+
+func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sysPrompt, userPrompt string, onEvent func(engine.StreamEvent)) (*workflowCompletion, error) {
 	start := time.Now()
+	adapterName := "api"
+	ctx, sp := telemetry.StartSpan(ctx, "model.turn", map[string]any{
+		"role":  role,
+		"model": model,
+	})
+	var firstAt time.Time
+	wrapEvent := func(ev engine.StreamEvent) {
+		if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {
+			firstAt = time.Now()
+		}
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+
 	if strings.HasPrefix(strings.ToLower(model), "sub/") && m.Engines != nil {
 		subAdapter, _, _ := engine.ResolveSubModel(model)
+		adapterName = subAdapter
 		if adapter, err := m.Engines.Get(subAdapter); err == nil {
-			var firstAt time.Time
 			res, err := adapter.RunTurn(ctx, engine.TurnRequest{
 				Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1,
-			}, func(ev engine.StreamEvent) {
-				if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {
-					firstAt = time.Now()
-				}
-			})
+			}, wrapEvent)
 			if err != nil {
+				sp.End(err)
+				if m.Metrics != nil {
+					m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
+				}
 				return nil, err
 			}
-			return makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt), nil
+			comp := makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
+			sp.SetAttr("in_tok", comp.InputTokens)
+			sp.SetAttr("cached_tok", comp.CachedTokens)
+			sp.SetAttr("out_tok", comp.OutputTokens)
+			sp.End(nil)
+			if m.Metrics != nil {
+				m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+			}
+			return comp, nil
 		}
 	}
 	if m.LLM == nil {
-		return nil, fmt.Errorf("LLM adapter not configured")
+		err := fmt.Errorf("LLM adapter not configured")
+		sp.End(err)
+		return nil, err
+	}
+	if onEvent != nil {
+		res, err := m.LLM.RunTurn(ctx, engine.TurnRequest{
+			Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1,
+		}, wrapEvent)
+		if err == nil && strings.TrimSpace(res.Text) != "" {
+			comp := makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
+			sp.SetAttr("in_tok", comp.InputTokens)
+			sp.SetAttr("cached_tok", comp.CachedTokens)
+			sp.SetAttr("out_tok", comp.OutputTokens)
+			sp.End(nil)
+			if m.Metrics != nil {
+				m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+			}
+			return comp, nil
+		}
+		if err != nil && ctx.Err() != nil {
+			sp.End(err)
+			return nil, err
+		}
 	}
 	raw, u, err := m.LLM.CompleteWithUsage(ctx, model, sysPrompt, userPrompt)
 	if err != nil {
+		sp.End(err)
+		if m.Metrics != nil {
+			m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
+		}
 		return nil, err
 	}
-	return makeCompletion(raw, u.InputTokens, u.CachedTokens, u.OutputTokens, start, time.Time{}), nil
+	comp := makeCompletion(raw, u.InputTokens, u.CachedTokens, u.OutputTokens, start, firstAt)
+	sp.SetAttr("in_tok", comp.InputTokens)
+	sp.SetAttr("cached_tok", comp.CachedTokens)
+	sp.SetAttr("out_tok", comp.OutputTokens)
+	sp.End(nil)
+	if m.Metrics != nil {
+		m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+	}
+	return comp, nil
+}
+
+// streamFileKeyRe matches file path entries inside streaming JSON `"files": { "path/to/file.go": "..." }`.
+var streamFileKeyRe = regexp.MustCompile(`"([A-Za-z0-9._/\-]+\.[A-Za-z0-9]+)"\s*:\s*"`)
+
+// liveGenTracker parses streaming text_delta + thought_delta into throttled Glass-Cockpit RunStep updates.
+type liveGenTracker struct {
+	mu           sync.Mutex
+	mgr          *Manager
+	step         *brain.RunStep
+	textBuf      strings.Builder
+	thinkBuf     strings.Builder
+	filesOrder   []string
+	filesSeen    map[string]bool
+	lastFlush    time.Time
+	approxOutTok int
+}
+
+func newLiveGenTracker(mgr *Manager, step *brain.RunStep) *liveGenTracker {
+	return &liveGenTracker{
+		mgr:       mgr,
+		step:      step,
+		filesSeen: make(map[string]bool),
+	}
+}
+
+func (lt *liveGenTracker) onEvent(ctx context.Context, ev engine.StreamEvent) {
+	if lt == nil || lt.step == nil {
+		return
+	}
+	lt.mu.Lock()
+	changed := false
+	switch ev.Type {
+	case "thought_delta":
+		if ev.Text != "" {
+			lt.thinkBuf.WriteString(ev.Text)
+			changed = true
+		}
+	case "text_delta":
+		if ev.Text != "" {
+			lt.textBuf.WriteString(ev.Text)
+			lt.approxOutTok = max(1, lt.textBuf.Len()/4)
+			changed = true
+			// Scan for newly started file keys in the JSON payload.
+			raw := lt.textBuf.String()
+			if idx := strings.Index(raw, `"files"`); idx >= 0 {
+				matches := streamFileKeyRe.FindAllStringSubmatch(raw[idx:], -1)
+				for _, m := range matches {
+					if len(m) >= 2 && !lt.filesSeen[m[1]] {
+						lt.filesSeen[m[1]] = true
+						lt.filesOrder = append(lt.filesOrder, m[1])
+					}
+				}
+			}
+		}
+	}
+	now := time.Now()
+	if !changed || (!lt.lastFlush.IsZero() && now.Sub(lt.lastFlush) < 250*time.Millisecond) {
+		lt.mu.Unlock()
+		return
+	}
+	lt.lastFlush = now
+	if think := strings.TrimSpace(lt.thinkBuf.String()); think != "" {
+		if len(think) > 240 {
+			think = think[len(think)-240:]
+		}
+		lt.step.Thinking = think
+	}
+	if len(lt.filesOrder) > 0 {
+		lt.step.FilesTouched = append([]string(nil), lt.filesOrder...)
+		curFile := lt.filesOrder[len(lt.filesOrder)-1]
+		lt.step.Summary = fmt.Sprintf("Writing %s (%d file(s))", curFile, len(lt.filesOrder))
+	} else if lt.approxOutTok > 0 {
+		lt.step.Summary = fmt.Sprintf("Streaming generation (%d tok)", lt.approxOutTok)
+	} else if lt.step.Thinking != "" {
+		lt.step.Summary = "Reasoning on implementation"
+	}
+	lt.step.OutputTokens = lt.approxOutTok
+	lt.step.ElapsedMs = time.Since(lt.step.StartedAt).Milliseconds()
+	snap := *lt.step
+	lt.mu.Unlock()
+
+	lt.mgr.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", &snap)
+}
+
+type stepStreamWriter struct {
+	mu        sync.Mutex
+	mgr       *Manager
+	ctx       context.Context
+	step      *brain.RunStep
+	buf       strings.Builder
+	lastFlush time.Time
+}
+
+func (w *stepStreamWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	w.buf.Write(p)
+	if w.buf.Len() > 8000 {
+		s := w.buf.String()
+		w.buf.Reset()
+		w.buf.WriteString(s[len(s)-4000:])
+	}
+	now := time.Now()
+	shouldFlush := w.lastFlush.IsZero() || now.Sub(w.lastFlush) >= 250*time.Millisecond
+	if shouldFlush {
+		w.lastFlush = now
+		w.step.StdoutTail = w.buf.String()
+		w.step.ElapsedMs = time.Since(w.step.StartedAt).Milliseconds()
+		snap := *w.step
+		w.mu.Unlock()
+		w.mgr.saveAndEmitStep(w.ctx, "RUN_STEP_PROGRESS", &snap)
+		return len(p), nil
+	}
+	w.mu.Unlock()
+	return len(p), nil
 }
 
 // AuditInboxCard runs an explicit, opt-in cross-family blocker audit on an Inbox card.

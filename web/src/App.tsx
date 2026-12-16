@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
+import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
 import { NowRunningBar } from "./NowRunningBar";
@@ -8,7 +8,7 @@ import { InboxView } from "./components/InboxView";
 import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
 import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, Select, shortModelName, Toast } from "./ui";
-import { ChatMessage, runWithToast, View } from "./utils";
+import { ChatMessage, computeOutputTokensPerSec, runWithToast, View } from "./utils";
 
 const StreamView = lazy(() => import("./components/StreamView"));
 const ForgeView = lazy(() => import("./components/ForgeView"));
@@ -48,7 +48,12 @@ function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
       cost_usd: e.payload?.cost_usd,
       ttft_ms: e.payload?.ttft_ms,
       duration_ms: e.payload?.duration_ms,
-      tokens_per_sec: e.payload?.tokens_per_sec,
+      tokens_per_sec: computeOutputTokensPerSec({
+        outputTokens: e.payload?.output_tokens,
+        durationMs: e.payload?.duration_ms,
+        ttftMs: e.payload?.ttft_ms,
+        reportedTokPerSec: e.payload?.tokens_per_sec,
+      }),
       tool_traces: e.payload?.tool_traces,
       attachments: e.payload?.attachments,
     }));
@@ -234,10 +239,10 @@ export default function App() {
 
   const refreshInspectedSteps = useCallback(async (runId: string) => {
     try {
-      const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/steps`);
+      const res = await getRunSteps(runId);
       if (inspectedRunRef.current?.id === runId) {
-        setInspectedSteps(res.steps || []);
-        setInspectedSteers(res.steers || []);
+        setInspectedSteps(res.steps);
+        setInspectedSteers(res.steers);
       }
     } catch { /* keep last known steps */ }
   }, []);
@@ -250,6 +255,10 @@ export default function App() {
       }
     } catch { /* ignore if project was deleted */ }
   }, []);
+
+  const refreshForgeAndStatus = useCallback(async () => {
+    await Promise.all([refreshForge(), refreshStatus()]);
+  }, [refreshForge, refreshStatus]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([refreshStatus(), refreshInbox(), refreshForge(), refreshProjects(), refreshEvents(mountedProject)]);
@@ -420,14 +429,13 @@ export default function App() {
     [forgeChanges]
   );
 
-  const forgeAttentionCount = useMemo(
-    () => forgeChanges.filter((c) => c.status === "gate" || c.status === "ready" || c.status === "conflict").length,
+  const forgeWaitingCount = useMemo(
+    () => forgeChanges.filter((c) => c.status === "gate" || c.status === "ready").length,
     [forgeChanges]
   );
 
   useEffect(() => {
-    const badgeCount = forgeAttentionCount + inbox.length;
-    const prefix = badgeCount > 0 ? `(${badgeCount}) ` : "";
+    const prefix = forgeWaitingCount > 0 ? `(${forgeWaitingCount}) ` : "";
     const surfaceLabel =
       view === "forge"
         ? "Forge"
@@ -437,7 +445,7 @@ export default function App() {
             ? "Spaces"
             : mountedProject || "Stream";
     document.title = `${prefix}${surfaceLabel} - Pantheon`;
-  }, [view, mountedProject, forgeAttentionCount, inbox.length]);
+  }, [view, mountedProject, forgeWaitingCount]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -534,13 +542,13 @@ export default function App() {
     }
   };
 
-  const handleSteerRun = async (runId: string, message: string) => {
+  const handleSteerRun = async (runId: string, message: string, immediate = false) => {
     await runWithToast(async () => {
-      await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/steer`, { method: "POST", json: { message } });
+      await steerRun(runId, message, immediate);
       if (inspectedRun?.id === runId) {
-        const res = await apiFetch<{ steps: RunStep[]; steers: RunSteer[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/steps`);
-        setInspectedSteps(res.steps || []);
-        setInspectedSteers(res.steers || []);
+        const res = await getRunSteps(runId);
+        setInspectedSteps(res.steps);
+        setInspectedSteers(res.steers);
       }
       await refreshAll();
     }, "Steer failed", showToast);
@@ -614,12 +622,12 @@ export default function App() {
 
   const navItems: Array<{ id: View; label: string; keyHint: string; icon: ReactNode; badge?: number; live?: boolean }> = [
     { id: "stream", label: "Stream", keyHint: "1", icon: <MessageSquare className="w-4 h-4" /> },
-    { id: "forge", label: "Forge", keyHint: "2", icon: <GitBranch className="w-4 h-4" />, badge: forgeAttentionCount, live: forgeForgingCount > 0 },
+    { id: "forge", label: "Forge", keyHint: "2", icon: <GitBranch className="w-4 h-4" />, badge: forgeWaitingCount, live: forgeForgingCount > 0 },
   ];
 
   const secondaryViews: Array<{ id: View; label: string; icon: ReactNode; badge?: number }> = [
     { id: "projects", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" /> },
-    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-3.5 h-3.5" />, badge: inbox.length },
+    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-3.5 h-3.5" /> },
   ];
 
   const railTools: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
@@ -742,8 +750,9 @@ export default function App() {
                 activeSteps={liveActiveSteps}
                 availableModels={distinctModels}
                 tanks={status?.tanks}
-                onRefresh={refreshForge}
+                onRefresh={refreshForgeAndStatus}
                 onOpenStepRail={(r) => void openStepRail(r)}
+                onSteerRun={handleSteerRun}
                 onCancelRun={handleCancelRun}
                 onGoToStream={(spaceId) => {
                   if (spaceId !== undefined) setMountedProject(spaceId);

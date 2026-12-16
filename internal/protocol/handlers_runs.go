@@ -17,6 +17,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
@@ -77,13 +78,16 @@ func (s *Server) handleGetRunSteps() http.HandlerFunc {
 }
 
 func (s *Server) handleSteerRun() http.HandlerFunc {
-	return jsonEP(http.StatusAccepted, func(r *http.Request, req struct{ Message string }) (any, error) {
+	return jsonEP(http.StatusAccepted, func(r *http.Request, req struct {
+		Message   string `json:"message"`
+		Immediate bool   `json:"immediate"`
+	}) (any, error) {
 		if strings.TrimSpace(req.Message) == "" {
 			return nil, errStatus(http.StatusBadRequest, "message is required")
 		}
 		runID := r.PathValue("id")
-		st, err := s.Workflows.SteerRun(r.Context(), runID, req.Message)
-		return map[string]any{"steer": st}, wrapNotFound(err, "run", runID, http.StatusInternalServerError)
+		st, err := s.Workflows.SteerRunImmediate(r.Context(), runID, req.Message, req.Immediate)
+		return map[string]any{"steer": st, "immediate": req.Immediate}, wrapNotFound(err, "run", runID, http.StatusInternalServerError)
 	})
 }
 
@@ -125,13 +129,21 @@ func (s *Server) activeRunStepMap(ctx context.Context, runs []brain.Run) map[str
 
 func (s *Server) handleExecuteCode() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req codemode.ExecRequest) (any, error) {
-		res, err := s.CodeMode.ExecuteCode(r.Context(), req)
+		start := time.Now()
+		ctx, sp := telemetry.StartSpan(r.Context(), "codemode.exec", nil)
+		res, err := s.CodeMode.ExecuteCode(ctx, req)
+		dur := time.Since(start)
+		sp.SetAttr("duration_ms", dur.Milliseconds())
+		sp.End(err)
 		if s.Metrics != nil {
 			outcome := "ok"
 			if err != nil {
 				outcome = "error"
 			}
 			s.Metrics.CodeModeExecs.WithLabelValues(outcome).Inc()
+			if s.Metrics.Telemetry != nil {
+				s.Metrics.Telemetry.ObserveCodeMode(err == nil, dur)
+			}
 		}
 		return res, wrapErr(http.StatusBadRequest, err)
 	})

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Award, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { apiFetch, formatApiError, ModelPolicyView, Project, ScoreboardResponse, Tank } from "./api";
 import { buildGroupedModelOptions, Button, formatTTFT, NoticeBanner, OculusBeam, SegmentedTabs, Select, shortModelName, SlideDrawer, Switch } from "./ui";
+import { computeOutputTokensPerSec } from "./utils";
 
 interface PolicyDrawerProps {
   open: boolean; onClose: () => void; projects: Project[]; availableModels: string[];
@@ -125,7 +126,7 @@ export default function PolicyDrawer({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span className="font-mono font-semibold text-[var(--oculus)]">{pol.role}</span>
-                      {pol.is_override && <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[2px] bg-[var(--amber)]/10 border border-[var(--amber)]/35 text-[var(--amber)]">override</span>}
+                      {pol.is_override && <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[var(--amber)]/10 border border-[var(--amber)]/35 text-[var(--amber)]">override</span>}
                       {pol.role === "review" && <Switch checked={pol.enabled} disabled={savingRole === pol.role} onChange={(c) => void handleUpdatePolicy(pol, pol.primary_model, c)} label={pol.enabled ? "enabled" : "opt-in only"} />}
                     </div>
                     {pol.is_override && scopeProject && <Button variant="ghost" size="sm" onClick={() => void handleResetOverride(pol.role)} className="h-7 px-2 text-[11px] font-mono hover:text-[var(--crimson)]">Reset</Button>}
@@ -140,7 +141,7 @@ export default function PolicyDrawer({
                       {fbCount <= 2 ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-mono text-[var(--ink-muted)]">Fallbacks</span>
-                          {pol.fallbacks.map((fb) => <span key={fb} title={fb} className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{shortModelName(fb)}</span>)}
+                          {pol.fallbacks.map((fb) => <span key={fb} title={fb} className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{shortModelName(fb)}</span>)}
                         </div>
                       ) : (
                         <>
@@ -149,7 +150,7 @@ export default function PolicyDrawer({
                           </button>
                           {fbOpen && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
-                              {pol.fallbacks.map((fb, idx) => <span key={fb} title={fb} className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"><span className="text-[var(--ink-muted)]">{idx + 1}.</span><span>{shortModelName(fb)}</span></span>)}
+                              {pol.fallbacks.map((fb, idx) => <span key={fb} title={fb} className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"><span className="text-[var(--ink-muted)]">{idx + 1}.</span><span>{shortModelName(fb)}</span></span>)}
                             </div>
                           )}
                         </>
@@ -195,7 +196,7 @@ export default function PolicyDrawer({
                       <td className="px-2.5 py-2.5 text-right">{r.runs}</td>
                       <td className="px-2.5 py-2.5 text-right">{r.runs > 0 ? `${Math.round(r.pass_rate)}%` : "-"}</td>
                       <td className="px-2.5 py-2.5 text-right">{r.runs > 0 ? r.avg_steps.toFixed(1) : "-"}</td>
-                      <td className="px-2.5 py-2.5 text-right">{r.avg_tok_per_sec > 0 ? r.avg_tok_per_sec.toFixed(1) : "-"}</td>
+                      <td className="px-2.5 py-2.5 text-right">{(() => { const v = computeOutputTokensPerSec({ reportedTokPerSec: r.avg_tok_per_sec }); return v ? v.toFixed(1) : "-"; })()}</td>
                       <td className="px-2.5 py-2.5 text-right">{formatTTFT(r.avg_ttft_ms)}</td>
                       <td className="px-2.5 py-2.5 text-right">{r.compare_wins}</td>
                       <td className="px-3 py-2.5 text-right">{r.actual_spend_usd > 0 ? `$${r.actual_spend_usd.toFixed(4)}` : "$0"}</td>

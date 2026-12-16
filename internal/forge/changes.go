@@ -98,6 +98,7 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 		Change:         ch,
 		SymbolsIndexed: symbolsIndexed,
 	}
+	_, _ = m.Store.ResolveTasksForForgeChange(ctx, ch.SpaceID, ch.RunID, "landed")
 
 	// Best-effort bidirectional remote mirror push (never fails the local Land).
 	if proj, err := m.Store.GetProject(ctx, ch.SpaceID); err == nil && proj != nil {
@@ -259,6 +260,7 @@ func (m *Manager) AbandonChange(ctx context.Context, changeID string) (*brain.Fo
 	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
 		return nil, err
 	}
+	_, _ = m.Store.ResolveTasksForForgeChange(ctx, ch.SpaceID, ch.RunID, "abandoned")
 	return ch, nil
 }
 
@@ -283,7 +285,63 @@ func (m *Manager) ResolveChange(ctx context.Context, changeID, notes string) (*b
 	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
 		return nil, err
 	}
+	_, _ = m.Store.ResolveTasksForForgeChange(ctx, ch.SpaceID, ch.RunID, "resolved")
 	return ch, nil
+}
+
+// SanitizeChangeTitle normalizes a Change title into a clean single-line heading (<= 72 chars),
+// stripping markdown headings, backticks, bullets, and forbidden punctuation without mid-word chopping.
+func SanitizeChangeTitle(raw, fallback string) string {
+	const maxRunes = 72
+	clean := ""
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "```") {
+			continue
+		}
+		for {
+			trimmed := strings.TrimLeft(line, "#>*-\t ")
+			if trimmed == line {
+				break
+			}
+			line = trimmed
+		}
+		line = strings.ReplaceAll(line, "`", "")
+		line = strings.ReplaceAll(line, "**", "")
+		line = strings.ReplaceAll(line, "__", "")
+		line = strings.ReplaceAll(line, "—", " - ")
+		line = strings.ReplaceAll(line, "–", " - ")
+		line = strings.ReplaceAll(line, "…", "")
+		line = strings.ReplaceAll(line, "·", " ")
+		line = strings.Join(strings.Fields(line), " ")
+		if line != "" {
+			clean = line
+			break
+		}
+	}
+	if clean == "" {
+		clean = strings.TrimSpace(fallback)
+	}
+	if clean == "" {
+		return "Untitled change"
+	}
+	runes := []rune(clean)
+	if len(runes) <= maxRunes {
+		return clean
+	}
+	cut := maxRunes
+	for cut > maxRunes/2 && runes[cut] != ' ' {
+		cut--
+	}
+	if cut <= maxRunes/2 {
+		cut = maxRunes
+	}
+	out := strings.TrimSpace(string(runes[:cut]))
+	out = strings.TrimRight(out, ",.;:-/(")
+	if out == "" {
+		return strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	return out
 }
 
 // SyncChange ensures the Space repository exists, computes a structural diff when
@@ -298,6 +356,7 @@ func (m *Manager) SyncChange(ctx context.Context, ch *brain.ForgeChange) (*brain
 	if strings.TrimSpace(ch.SpaceID) == "" {
 		return nil, errors.New("space_id is required")
 	}
+	ch.Title = SanitizeChangeTitle(ch.Title, "Change for "+ch.SpaceID)
 	if _, err := m.EnsureRepo(ctx, ch.SpaceID); err != nil {
 		return nil, err
 	}

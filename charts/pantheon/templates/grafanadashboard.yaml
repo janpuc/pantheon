@@ -1,0 +1,29 @@
+{{- if .Values.grafanaDashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pantheon.fullname" . }}-dashboard
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+data:
+  pantheon.json: |
+{{- .Files.Get "dashboards/pantheon.json" | nindent 4 }}
+---
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  name: {{ include "pantheon.fullname" . }}
+  labels:
+    {{- include "pantheon.labels" . | nindent 4 }}
+spec:
+  allowCrossNamespaceImport: {{ .Values.grafanaDashboard.allowCrossNamespaceImport }}
+  instanceSelector:
+    matchLabels:
+      {{- toYaml .Values.grafanaDashboard.instanceSelector | nindent 6 }}
+  datasources:
+    - datasourceName: {{ .Values.grafanaDashboard.prometheusDatasource | quote }}
+      inputName: DS_PROMETHEUS
+  configMapRef:
+    name: {{ include "pantheon.fullname" . }}-dashboard
+    key: pantheon.json
+{{- end }}

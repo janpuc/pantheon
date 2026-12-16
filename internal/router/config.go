@@ -31,6 +31,55 @@ type ServerConfig struct {
 	Roles RolesConfig `yaml:"roles" json:"roles"`
 }
 
+// DefaultRolesConfig returns Pantheon's built-in 4-tier efficiency-first default role template.
+// Tier 0 Frontier models (claude-fable-5-2, gpt-6.3-astra, gemini-4-carbon) are strictly
+// request-only in RoleDeep and are never placed in default chat, code, fast, or review roles.
+func DefaultRolesConfig() RolesConfig {
+	reviewDisabled := false
+	return RolesConfig{
+		Chat: RoleConfig{
+			Primary:   "sub/agy/gemini-4-neon",
+			Fallbacks: []string{},
+		},
+		Code: RoleConfig{
+			Primary: "sub/codex/gpt-6.2-sol",
+			Fallbacks: []string{
+				"opencode-go/deepseek-v4.1-flash",
+				"sub/agy/gemini-4-neon",
+				"sub/claude/claude-opus-5-5",
+				"sub/agy/gemini-4-hydrogen",
+				"sub/claude/claude-sonnet-5-5",
+			},
+		},
+		Deep: RoleConfig{
+			Primary: "sub/claude/claude-fable-5-2",
+			Fallbacks: []string{
+				"sub/codex/gpt-6.3-astra",
+				"sub/google-ai-ultra/gemini-4-carbon",
+				"sub/claude/claude-opus-5-5",
+			},
+		},
+		Review: RoleConfig{
+			Enabled: &reviewDisabled,
+			Primary: "sub/claude/claude-opus-5-5",
+			Fallbacks: []string{
+				"sub/codex/gpt-6.2-sol",
+				"sub/agy/gemini-4-neon",
+			},
+		},
+		Fast: RoleConfig{
+			Primary: "opencode-go/deepseek-v4.1-flash",
+			Fallbacks: []string{
+				"minimax/MiniMax-M3.1-Flash",
+				"sub/agy/gemini-4-hydrogen",
+				"sub/google-ai-ultra/gemini-3.5-flash-lite",
+				"gemini/gemini-3.5-flash-lite",
+			},
+		},
+		MicroTask: "local/qwen3-1.7b",
+	}
+}
+
 // ParseRolesConfigYAML parses YAML bytes representing either {roles: {...}} or a bare RolesConfig.
 func ParseRolesConfigYAML(raw []byte) (RolesConfig, error) {
 	if strings.TrimSpace(string(raw)) == "" {

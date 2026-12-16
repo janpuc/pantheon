@@ -378,6 +378,43 @@ func (c *Client) FetchRunSteps(ctx context.Context, runID string) ([]brain.RunSt
 	}](c, ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID)+"/steps", nil)
 	return out.Steps, out.Steers, err
 }
+
+// SteerRunImmediate posts a steering note to POST /api/v1/runs/{id}/steer with optional immediate interrupt.
+func (c *Client) SteerRunImmediate(ctx context.Context, runID, message string, immediate bool) error {
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return fmt.Errorf("run id is required")
+	}
+	body := map[string]any{"message": message}
+	if immediate {
+		body["immediate"] = true
+	}
+	return c.post(ctx, "/api/v1/runs/"+url.PathEscape(id)+"/steer", body)
+}
+
+// GetRunTrace fetches distributed trace spans from GET /api/v1/runs/{id}/trace.
+func (c *Client) GetRunTrace(ctx context.Context, runID string) ([]brain.TraceSpan, error) {
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return nil, nil
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(id)+"/trace", nil, &raw); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var spans []brain.TraceSpan
+		return spans, json.Unmarshal(trimmed, &spans)
+	}
+	var env struct {
+		Spans []brain.TraceSpan `json:"spans"`
+	}
+	return env.Spans, json.Unmarshal(trimmed, &env)
+}
 func (c *Client) SuggestText(ctx context.Context, req localai.CompleteRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/stream/suggest", req, "suffix")
 }

@@ -181,6 +181,10 @@ func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
 	}
 	hub := s.Realtime()
 	ch := hub.Subscribe()
+	if s.Metrics != nil && s.Metrics.Telemetry != nil {
+		s.Metrics.Telemetry.RealtimeSubscribers.Inc()
+		defer s.Metrics.Telemetry.RealtimeSubscribers.Dec()
+	}
 	defer hub.Unsubscribe(ch)
 
 	sendRaw(": connected\n\n")

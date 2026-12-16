@@ -271,7 +271,7 @@ func (m *Model) refreshViewportContent() {
 	if len(m.items) == 0 {
 		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(12, h-6))
 		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
-		doc := RenderEmptyCanvasEmblemWithForge(m.theme, max(24, w-2), vpH, m.animFrame, m.project, m.inboxWaitingCount(), m.streaming, m.keys, forgingTitle, forgeReadyN)
+		doc := RenderEmptyCanvasEmblemWithForge(m.theme, max(24, w-2), vpH, m.animFrame, m.project, 0, m.streaming, m.keys, forgingTitle, forgeReadyN)
 		m.streamToolLines, m.streamTurnLines, m.streamLinks, m.streamDocLines = nil, nil, nil, strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
 		m.viewport.GotoTop()
@@ -436,7 +436,7 @@ func (m Model) View() string {
 			workerLine = ChevronPulse(m.animFrame) + " " + formatWorkerSummaryLine(active[0], step, m.now())
 		}
 		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
-		return RenderSanctuaryScreenWithForge(m.theme, w, h, m.animFrame, workerLine, m.inboxWaitingCount(), forgingTitle, forgeReadyN)
+		return RenderSanctuaryScreenWithForge(m.theme, w, h, m.animFrame, workerLine, 0, forgingTitle, forgeReadyN)
 	}
 	base := m.renderBaseView(w, h)
 	var modal string
@@ -513,7 +513,8 @@ func (m Model) renderPiFooter(width int) string {
 	} else if m.pinnedDir != "" {
 		scopeBranch = DetectLocalGitBranch(m.pinnedDir)
 	}
-	inboxN, runsN := m.inboxWaitingCount(), 0
+	_, waitingN := m.forgeCounts()
+	runsN := 0
 	if m.status != nil {
 		runsN = m.status.ActiveRuns
 	}
@@ -521,8 +522,8 @@ func (m Model) renderPiFooter(width int) string {
 	if m.exitArmed && m.exitHint != "" {
 		right1Parts = append(right1Parts, m.theme.BadgeWarn.Render(m.exitHint))
 	} else {
-		if inboxN > 0 {
-			right1Parts = append(right1Parts, m.theme.AmberPill.Render(fmt.Sprintf("%d waiting", inboxN)))
+		if waitingN > 0 {
+			right1Parts = append(right1Parts, m.theme.AmberPill.Render(fmt.Sprintf("%d waiting", waitingN)))
 		}
 		if runsN > 0 {
 			right1Parts = append(right1Parts, m.theme.CyanPill.Render(fmt.Sprintf("%d running", runsN)))
@@ -588,8 +589,8 @@ func (m Model) renderPiFooter(width int) string {
 	speedStr := ""
 	if m.streaming {
 		speedStr = FormatLiveSpeed(m.streamStart, m.streamTTFTMs, m.streamTokSec, m.streamApproxTk)
-	} else if m.lastTokSec > 0 {
-		speedStr = fmt.Sprintf("%.1f t/s  %.2fs", m.lastTokSec, float64(m.lastTTFTMs)/1000.0)
+	} else if saneTok := SanitizeTokPerSec(m.lastTokSec); saneTok > 0 {
+		speedStr = fmt.Sprintf("%.1f t/s  %.2fs", saneTok, float64(m.lastTTFTMs)/1000.0)
 	}
 	ctxTokens := 0
 	for i := len(m.items) - 1; i >= 0; i-- {
@@ -794,9 +795,13 @@ func (m Model) topBarLayout(width int) (left, right string, zones []HitZone) {
 		rParts[i], rWidths[i] = r, lipgloss.Width(r)
 	}
 	rightTriggers, prefixNotice := strings.Join(rParts, sep), ""
-	if m.notice != "" {
-		if nMax := min(34, width-lipgloss.Width(left)-lipgloss.Width(rightTriggers)-10); nMax >= 12 {
-			prefixNotice = m.theme.BadgeInfo.Render(truncateStr(m.notice, nMax)) + "   "
+	noticeText := strings.TrimSpace(m.notice)
+	if noticeText == "" && m.activeTab == TabForge && strings.TrimSpace(m.forgeActionPending) != "" {
+		noticeText = ChevronPulse(m.animFrame) + " " + strings.TrimSpace(m.forgeActionPending)
+	}
+	if noticeText != "" {
+		if nMax := min(48, width-lipgloss.Width(left)-lipgloss.Width(rightTriggers)-10); nMax >= 12 {
+			prefixNotice = m.theme.BadgeInfo.Render(clampPlainText(noticeText, nMax)) + "   "
 		}
 	}
 	right = prefixNotice + rightTriggers
@@ -1025,10 +1030,13 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 	case m.activeTab == TabForge && len(m.forgeChanges) > 0:
 		topY := m.bodyTopY()
 		bodyH := max(1, h-topY-lipgloss.Height(m.renderPiFooter(w)))
-		g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, w, bodyH, m.forgeStatusHeader() != "")
+		g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, w, bodyH, false)
 		if g.split && msg.X < g.clickListW {
 			if m.pickerWheelAllowed() && m.stepListCursor(&m.forgeIdx, dir, len(m.forgeChanges)) {
 				m.forgeScroll = 0
+				if !m.forgeXRayMode {
+					m.forgeTab = forgeTabAuto
+				}
 				return m, m.maybePrefetchForgeDetails()
 			}
 			return m, nil

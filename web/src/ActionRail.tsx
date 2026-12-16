@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, Code2, Globe, Layers } from "lucide-react";
 import { ToolTrace } from "./api";
 import { ChevronPulse, OculusBeam, OculusBeamText } from "./ui";
-import { extractTraceCode } from "./utils";
+import { computeOutputTokensPerSec, extractTraceCode } from "./utils";
 
 const ACTION_RULES: Array<[RegExp | string, string | ((c: string) => string)]> = [
   ["local.readFile", (c) => { const m = c.match(/local\.readFile\(["']([^"']+)["']\)/); return m ? `Reading local ${m[1]}` : "Reading local file"; }],
@@ -129,9 +129,10 @@ export const LiveActionRail = memo(function LiveActionRail({
     }
   }, [traces?.length]);
 
+  const safeTokPerSec = computeOutputTokensPerSec({ reportedTokPerSec: tokensPerSec });
   const hasTraces = traces && traces.length > 0;
   if (!streaming && !hasTraces) return null;
-  if (streaming && hideThinkingPlaceholder && !hasTraces && !(tokensPerSec && tokensPerSec > 0)) return null;
+  if (streaming && hideThinkingPlaceholder && !hasTraces && !safeTokPerSec) return null;
 
   const elapsedSec = streaming && startedAt ? Math.max(0.1, (nowMs - startedAt) / 1000) : durationMs ? durationMs / 1000 : 0;
 
@@ -139,7 +140,7 @@ export const LiveActionRail = memo(function LiveActionRail({
     const parts = [
       `${traces.length} action${traces.length === 1 ? "" : "s"}`,
       elapsedSec > 0 ? `${elapsedSec.toFixed(1)}s` : "",
-      tokensPerSec && tokensPerSec > 0 ? `${tokensPerSec.toFixed(1)} tok/s` : "",
+      safeTokPerSec ? `${safeTokPerSec.toFixed(1)} tok/s` : "",
     ].filter(Boolean);
     return (
       <div className="mt-2.5 pt-2 border-t border-[var(--hairline)]">
@@ -165,7 +166,7 @@ export const LiveActionRail = memo(function LiveActionRail({
           )}
         </button>
         <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)] tabular-nums">
-          {tokensPerSec && tokensPerSec > 0 ? <span className="text-[var(--oculus)]">{tokensPerSec.toFixed(1)} tok/s</span> : null}
+          {safeTokPerSec ? <span className="text-[var(--oculus)]">{safeTokPerSec.toFixed(1)} tok/s</span> : null}
           {elapsedSec > 0 && <span>{elapsedSec.toFixed(1)}s</span>}
         </div>
       </div>

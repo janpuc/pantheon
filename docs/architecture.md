@@ -29,7 +29,7 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
 | pantheond Control Plane (single static Go binary)                 |
 |  - HTTP + OpenAPI 3.1 API (:8080), /git/<space>.git, /api/v1/blobs|
 |  - PostgreSQL LISTEN / NOTIFY Realtime Bus (/api/v1/realtime)     |
-|  - 5-Role Model Router + Quota-Aware Policy + Personal Scoreboard |
+|  - 4-Tier Model Router + Quota-Aware Policy + Personal Scoreboard |
 |  - Universal 2-Tool Code Mode (64 MiB wazero QuickJS-WASM)        |
 |  - RRF Hybrid Brain (pgvector / vectorscale + BM25 / pg_trgm)     |
 |  - Restate Workflow Service (:9080) for RunWorkflow & Watch       |
@@ -84,7 +84,7 @@ Pantheon uses two distinct execution paths depending on whether work is interact
    - **Plan and route**: resolves the `code` role (failing over across included pools when usage crosses `90%`).
    - **Provision worker**: creates a hardened non-root Kubernetes Job (`pantheon-worker`) with ephemeral emptyDir workspace and optional shared `mise` tool cache PVC.
    - **Generate, test, and iterate**: applies changes, runs auto-detected language sensors (`go test`, `npm test`, `pytest`, `cargo test`, `ruff`, `tsc`), records every step to the vertical Step Rail, and injects any live human Steer messages between turns.
-   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, escalates automatically to the `deep` role with maximum reasoning effort. After three failed strikes, stops safely and emits an Inbox card explaining the blocker.
+   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, escalates reasoning effort within the active `code` pool. After three failed strikes, stops safely and emits an Inbox card explaining the blocker so you can trigger an explicit Tier 0 `/deep` pass if desired.
    - **Human Gate**: bundles the verified diff, files, and sensor logs into an artifact, sends an RFC 8291 Web Push notification, and suspends at `0 B` worker RAM until you decide in Inbox.
 
 ## Storage Schema (SQLite vs PostgreSQL)
@@ -148,23 +148,37 @@ Pantheon is engineered to run comfortably on small self-hosted or edge Kubernete
 | `pantheon-sub-runner` (optional) | `15 MiB` idle, spikes during CLI turns | Single Deployment mounted on `1Gi` persistent auth PVC |
 | `pantheon-worker` Job | Ephemeral (`0 B` when idle) | Bounded by `worker.maxConcurrentRuns` (default `4`) |
 
-## Prometheus Observability Endpoints
+## 4-Tier Model Routing Policy
 
-When `serviceMonitor.enabled=true`, Pantheon exposes `/metrics` on port `8080` with `ServiceMonitor` labels scoped strictly to the control plane component (excluding Restate and sub-runner pods):
+Pantheon routes every turn and background job through a declarative 4-Tier model hierarchy so everyday speed, coding throughput, and frontier reasoning stay cleanly separated:
 
-- `pantheon_http_requests_total`: HTTP request counter by route and status class.
-- `pantheon_runs_total`: durable worker runs by terminal status (`succeeded`, `failed`, `cancelled`).
-- `pantheon_inbox_cards_open`: current count of Inbox cards waiting for human review.
-- `pantheon_llm_tokens_total`: token counters split by direction (`input`, `cached`, `output`) and model.
-- `pantheon_codemode_executions_total`: QuickJS-WASM sandbox invocation count and outcome.
-- `pantheon_tank_remaining_pct`, `pantheon_tank_reset_timestamp_seconds`, `pantheon_quota_probe_ok`: live subscription and flat-rate pool telemetry.
+| Tier | Roles | Behavior |
+| --- | --- | --- |
+| Tier 0 (Frontier, strictly request-only) | `deep` | Never auto-routed in the background; invoked strictly on explicit user request (for example `/deep`) |
+| Tier 1 (Primary Workhorse) | `chat`, `code`, `review` | `chat` stays strictly pinned; `code` drives worker builds with quota-aware pool failover; `review` runs opt-in independent cross-family audits |
+| Tier 2 (Fast Utility) | `fast` | Handles Sparks, RLM `llm.map` fan-out, titles, and asynchronous Brain distillation |
+| Tier 3 (Micro-Task) | `microTask` | Sub-second ghost autocomplete, next-step chips, shell risk glosses, command triage, and semantic tab titles |
+
+## Full-Stack Observability (Logs, Traces, Metrics, and Grafana)
+
+Pantheon ships unified structured logging, W3C distributed tracing, Prometheus metrics, and a built-in Grafana dashboard out of the box:
+
+- **Structured JSON Logs:** `pantheond`, `pantheon-sub-runner`, and `SandboxWarmPool` / `k8s-job` workers emit structured JSON logs tagged with `trace_id`, `span_id`, `run_id`, `change_id`, and `space_id` for zero-friction log correlation.
+- **W3C `traceparent` Distributed Tracing:** every HTTP request, Restate workflow step, `pantheon-sub-runner` invocation, and worker sandbox call propagates standard W3C `traceparent` headers. Query stored traces directly through `GET /api/v1/traces/{trace_id}` and `GET /api/v1/runs/{id}/trace` (retention configured by `telemetry.traceRetentionDays`, default `7`), and optionally export spans to any OTLP collector by setting `OTEL_EXPORTER_OTLP_ENDPOINT` (`telemetry.otlpEndpoint`).
+- **Prometheus `/metrics` and `ServiceMonitor`:** when `serviceMonitor.enabled=true`, Pantheon scrapes `/metrics` on `pantheond` (`:8080`, `app.kubernetes.io/component: server`) and automatically provisions a second `ServiceMonitor` for `pantheon-sub-runner` (`:9090`, `app.kubernetes.io/component: sub-runner`) whenever `subscriptionRunner.enabled=true`.
+- **Built-In Grafana Dashboard (`grafanaDashboard.enabled=true`):** deploys a `ConfigMap` (`<release>-dashboard`) and a `grafana.integreatly.org/v1beta1` `GrafanaDashboard` (`Pantheon AI Workspace`) visualizing five rows of production telemetry:
+  - Overview KPIs: `pantheon_worker_runs_active`, `pantheon_realtime_subscribers`, `pantheon_codemode_pool_ready`, `pantheon_forge_changes_total`, and HTTP 5xx error rate.
+  - Turns and Latency: `pantheon_turn_duration_seconds`, `pantheon_turn_ttft_seconds`, and `pantheon_turns_total` by role and status.
+  - Tokens and Quota Pools: `pantheon_tokens_total` (rate and prompt cache hit ratio) and `pantheon_quota_pool_remaining_pct`.
+  - Workers, Sandboxes, and Forge: `pantheon_sandbox_claim_duration_seconds`, `pantheon_worker_runs_total`, `pantheon_forge_land_duration_seconds`, and `pantheon_codemode_exec_duration_seconds`.
+  - HTTP and Pod Resources: `pantheon_http_request_duration_seconds`, `pantheon_http_requests_total`, and pod CPU and memory working set.
 
 ## The Forge (Post-PR Change Graph and Native Origin)
 
 Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`jj`) and Git change graph built directly into `pantheond`:
 
 1. **Built-in Space Git Origin:** creating a Space automatically initializes a bare Git repository under `<dataDir>/repos/<space>.git` with a seeded `main` branch. `pantheond` serves authenticated Git Smart HTTP at `/git/<space>.git` (supporting both Bearer tokens and HTTP Basic auth) and non-PTY SSH Git exec (`git-upload-pack` and `git-receive-pack`) over the embedded Wish SSH server alongside interactive PTY TUI sessions. Optional bidirectional remote mirroring pushes `main` to `repo_url` on Land whenever configured.
-2. **Living Change Graph and Atomic Land / Undo:** every worker run creates a linked `forging` node in `forge_changes` and emits `forge_updated` pulses over PostgreSQL `LISTEN / NOTIFY`. When verified, operators click or press **Land** (`POST /api/v1/forge/changes/{id}/land`) to commit directly onto `main`, recording `pre_land_op_id` and `post_land_op_id` for instant atomic rollback (`POST /api/v1/forge/changes/{id}/undo`).
+2. **Living Change Graph, Inspector Tabs, and Atomic Land / Undo:** every worker run creates a linked `forging` node in `forge_changes` and emits `forge_updated` pulses over PostgreSQL `LISTEN / NOTIFY`. The Forge inspector separates review into `Diff` (AST via `difftastic` or Raw), `Steps` (live Step Rail with queued and immediate steering), and `X-Ray` (kernel telemetry) tabs. Operators can Land (`POST /api/v1/forge/changes/{id}/land`), roll back atomically via Undo (`POST /api/v1/forge/changes/{id}/undo`), Fork, Freeze, Export to a safe directory, or copy the Space `git clone` command.
 3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `jj` (Jujutsu), `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
 4. **Portable Previews:** `/preview/<change-id>/` serves sandboxed static previews directly from `pantheond` with zero external ingress lock-in, automatically expiring after 15 minutes or immediately on Land or Abandon.
 

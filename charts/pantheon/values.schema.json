@@ -383,6 +383,27 @@
         "interval": { "type": "string" }
       }
     },
+    "grafanaDashboard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowCrossNamespaceImport": { "type": "boolean" },
+        "instanceSelector": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "prometheusDatasource": { "type": "string" }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "otlpEndpoint": { "type": "string" },
+        "traceRetentionDays": { "type": "integer", "minimum": 1 }
+      }
+    },
     "fabric": {
       "type": "object",
       "additionalProperties": false,
