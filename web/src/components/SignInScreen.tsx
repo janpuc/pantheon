@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ShieldCheck } from "lucide-react";
-import { AuthInfo } from "../api";
+import { KeyRound, ShieldCheck } from "lucide-react";
+import { AuthInfo, formatApiError } from "../api";
+import { isPasskeySupported, loginWithPasskey } from "../auth/passkey";
 
 const SIGN_IN_MOTIF_PHRASES = [
   "every mind, one roof.",
@@ -43,9 +44,32 @@ interface SignInScreenProps {
   authError: string;
   onTokenChange: (v: string) => void;
   onSubmit: (e: FormEvent) => void;
+  onPasskeySuccess?: () => Promise<void> | void;
 }
 
-export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSubmit }: SignInScreenProps) {
+export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSubmit, onPasskeySuccess }: SignInScreenProps) {
+  const passkeySupported = isPasskeySupported();
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState("");
+
+  async function handlePasskeySignIn() {
+    if (passkeyBusy) return;
+    setPasskeyBusy(true);
+    setPasskeyError("");
+    try {
+      const res = await loginWithPasskey();
+      if (res.authenticated) {
+        await onPasskeySuccess?.();
+      } else {
+        setPasskeyError("Passkey authentication was rejected by server.");
+      }
+    } catch (err) {
+      setPasskeyError(formatApiError(err, "Passkey sign in failed").message);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
   return (
     <div className="relative min-h-dvh flex items-center justify-center p-6 bg-[#07080b] text-[#f4f4f6] overflow-hidden">
       <img src="/hero-backdrop.jpg" alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover object-center opacity-55 select-none pointer-events-none" />
@@ -60,28 +84,47 @@ export function SignInScreen({ auth, tokenInput, authError, onTokenChange, onSub
         </div>
 
         {auth.mode === "oidc" && (
-          <a href={auth.login_url} className="w-full mb-5 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
+          <a href={auth.login_url} className="w-full mb-3 flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition">
             <ShieldCheck className="w-4 h-4" /> Continue with SSO
           </a>
         )}
 
+        {passkeySupported && (
+          <div className="mb-5 space-y-2">
+            <button
+              type="button"
+              disabled={passkeyBusy}
+              onClick={() => void handlePasskeySignIn()}
+              className={
+                auth.mode === "oidc"
+                  ? "w-full flex items-center justify-center gap-2 border border-white/14 bg-[#07080b]/80 py-2.5 px-4 text-sm font-medium text-[#f2f4f8] hover:border-[#22d3ee]/60 hover:bg-white/6 transition cursor-pointer disabled:opacity-50"
+                  : "w-full flex items-center justify-center gap-2 bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+              }
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>{passkeyBusy ? "Verifying passkey" : "Sign in with Passkey"}</span>
+            </button>
+            {passkeyError && <p className="text-xs text-[#ef4444]">{passkeyError}</p>}
+          </div>
+        )}
+
         <form onSubmit={onSubmit} className="space-y-3">
           <label className="block text-xs font-medium text-[#9ba3b4]">
-            {auth.mode === "oidc" ? "Or sign in with an API token" : "API token"}
+            {auth.mode === "oidc" || passkeySupported ? "Or sign in with an API token" : "API token"}
           </label>
           <input
             type="password"
             value={tokenInput}
             onChange={(e) => onTokenChange(e.target.value)}
             placeholder="Paste token"
-            className="w-full rounded-[2px] border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
+            className="w-full border border-white/14 bg-[#07080b]/90 px-3 py-2 text-sm text-[#f2f4f8] placeholder:text-[#636b7c] focus:outline-none focus:border-[#22d3ee]"
           />
           {authError && <p className="text-xs text-[#ef4444]">{authError}</p>}
           <button
             type="submit"
             className={
-              auth.mode === "oidc"
-                ? "w-full rounded-[2px] border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
+              auth.mode === "oidc" || passkeySupported
+                ? "w-full border border-white/14 py-2 text-sm font-medium text-[#f2f4f8] hover:bg-white/6 transition cursor-pointer"
                 : "w-full bg-[#22d3ee] text-[#061318] cr-chamfer text-sm font-semibold py-2.5 px-4 hover:opacity-90 transition cursor-pointer"
             }
           >

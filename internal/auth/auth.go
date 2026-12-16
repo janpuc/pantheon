@@ -38,6 +38,15 @@ type Identity struct {
 
 type contextKey struct{}
 
+// IdentityFromContext retrieves the authenticated caller identity attached by Middleware.
+func IdentityFromContext(ctx context.Context) *Identity {
+	if ctx == nil {
+		return nil
+	}
+	id, _ := ctx.Value(contextKey{}).(*Identity)
+	return id
+}
+
 // Authenticator enforces OIDC (Pocket-ID) and/or Bearer token authentication.
 type Authenticator struct {
 	cfg        Config
@@ -233,6 +242,14 @@ func (a *Authenticator) completeOIDCCallback(w http.ResponseWriter, r *http.Requ
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	setCookie(w, r, sessionCookieName, "", -1)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// IssueSessionCookie sets a signed Pantheon session cookie for id (used by OIDC and WebAuthn Passkey login).
+func (a *Authenticator) IssueSessionCookie(w http.ResponseWriter, r *http.Request, id *Identity) {
+	if a == nil || id == nil {
+		return
+	}
+	setCookie(w, r, sessionCookieName, a.signSessionCookie(id), 7*24*3600)
 }
 
 type sessionPayload struct {

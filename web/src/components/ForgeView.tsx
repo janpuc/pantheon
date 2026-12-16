@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -6,7 +6,10 @@ import {
   Code2,
   ExternalLink,
   GitBranch,
+  GitFork,
   MessageSquare,
+  Pause,
+  Play,
   RotateCcw,
   Search,
   Shield,
@@ -19,20 +22,26 @@ import {
   artifactDownloadUrl,
   ForgeChange,
   ForgeChangeStatus,
+  ForgeCheckpoint,
   ForgeXRayEvent,
   ForgeXRayKind,
+  forkForgeChange,
+  freezeForgeChange,
   landForgeChange,
+  listForgeCheckpoints,
   listForgeXRay,
   Project,
   resolveForgeChange,
+  resumeForgeChange,
   RunItem,
   RunStep,
   searchSpaceSymbols,
   SpaceSymbol,
+  Tank,
   undoForgeChange,
 } from "../api";
-import { Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select } from "../ui";
-import { formatElapsed, formatRelativeTime, formatRouteBadge, runWithToast } from "../utils";
+import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select } from "../ui";
+import { formatElapsed, formatFileSize, formatRelativeTime, formatRouteBadge, runWithToast } from "../utils";
 
 export interface ForgeViewProps {
   changes: ForgeChange[];
@@ -40,6 +49,8 @@ export interface ForgeViewProps {
   mountedProject: string;
   runs: RunItem[];
   activeSteps: Record<string, RunStep>;
+  availableModels?: string[];
+  tanks?: Tank[];
   onRefresh: () => Promise<void>;
   onOpenStepRail: (run: RunItem) => void;
   onCancelRun: (runId: string) => Promise<void>;
@@ -52,10 +63,11 @@ type DiffMode = "ast" | "raw";
 type InspectorMode = "ast" | "raw" | "xray";
 type ForgingMode = "steps" | "xray";
 
-const ACTIVE_STATUSES = new Set<ForgeChangeStatus>(["forging", "gate", "ready", "conflict"]);
+const ACTIVE_STATUSES = new Set<ForgeChangeStatus>(["forging", "frozen", "gate", "ready", "conflict"]);
 
 const STATUS_LABELS: Record<ForgeChangeStatus, string> = {
   forging: "Forging",
+  frozen: "Paused 0 MB RAM",
   gate: "Gate",
   ready: "Ready",
   landed: "Landed",
@@ -66,6 +78,13 @@ const STATUS_LABELS: Record<ForgeChangeStatus, string> = {
 function StatusGlyph({ status }: { status: ForgeChangeStatus }) {
   if (status === "forging") {
     return <ChevronPulse tone="oculus" className="text-xs" />;
+  }
+  if (status === "frozen") {
+    return (
+      <span aria-hidden="true" className="font-mono text-xs leading-none text-sky-600 dark:text-sky-300 shrink-0">
+        ⏸
+      </span>
+    );
   }
   if (status === "gate" || status === "ready") {
     return (
@@ -92,16 +111,34 @@ function StatusBadge({ status }: { status: ForgeChangeStatus }) {
   const tone =
     status === "forging"
       ? "border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]"
-      : status === "gate" || status === "ready"
-        ? "border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)]"
-        : status === "landed"
-          ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-          : "border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)]";
+      : status === "frozen"
+        ? "border-sky-400/45 bg-sky-400/12 text-sky-700 dark:text-sky-300"
+        : status === "gate" || status === "ready"
+          ? "border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)]"
+          : status === "landed"
+            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+            : "border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)]";
 
   return (
     <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 border font-mono text-[11px] uppercase tracking-wider ${tone}`}>
       <StatusGlyph status={status} />
       <span>{STATUS_LABELS[status]}</span>
+    </span>
+  );
+}
+
+function CheckpointBadge({ checkpoint }: { checkpoint: ForgeCheckpoint }) {
+  const shortHash = checkpoint.blake3_hash ? checkpoint.blake3_hash.slice(0, 10) : "";
+  const kindLabel = (checkpoint.kind || "workspace").toUpperCase();
+  const sizeLabel = checkpoint.size_bytes > 0 ? formatFileSize(checkpoint.size_bytes) : "";
+  return (
+    <span
+      title={`Checkpoint ${checkpoint.id}${checkpoint.blake3_hash ? ` blake3:${checkpoint.blake3_hash}` : ""}`}
+      className="inline-flex items-center gap-1.5 px-2 py-0.5 border border-sky-400/40 bg-sky-400/10 text-sky-700 dark:text-sky-300 font-mono text-[11px] tabular-nums"
+    >
+      <span className="uppercase tracking-wider font-semibold">{kindLabel}</span>
+      {shortHash && <span className="text-[var(--ink-secondary)] dark:text-sky-200/80">{shortHash}</span>}
+      {sizeLabel && <span className="text-[10px] text-[var(--ink-muted)]">{sizeLabel}</span>}
     </span>
   );
 }
@@ -278,6 +315,8 @@ export function ForgeView({
   mountedProject,
   runs,
   activeSteps,
+  availableModels = [],
+  tanks,
   onRefresh,
   onOpenStepRail,
   onCancelRun,
@@ -293,6 +332,13 @@ export function ForgeView({
   const [xrayEvents, setXRayEvents] = useState<ForgeXRayEvent[]>([]);
   const [xrayLoading, setXRayLoading] = useState(false);
   const [xrayError, setXRayError] = useState("");
+  const [checkpoints, setCheckpoints] = useState<ForgeCheckpoint[]>([]);
+  const [forkOpen, setForkOpen] = useState(false);
+  const [forkStepInput, setForkStepInput] = useState("0");
+  const [forkModel, setForkModel] = useState("");
+  const [forkTitle, setForkTitle] = useState("");
+  const [forkNote, setForkNote] = useState("");
+  const [forkedIds, setForkedIds] = useState<string[]>([]);
   const [busyAction, setBusyAction] = useState("");
   const [confirmAbandonId, setConfirmAbandonId] = useState("");
   const [resolveNotes, setResolveNotes] = useState("");
@@ -300,10 +346,16 @@ export function ForgeView({
   const [symbolQuery, setSymbolQuery] = useState("");
   const [symbols, setSymbols] = useState<SpaceSymbol[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(false);
+  const pendingSelectIdRef = useRef("");
 
   useEffect(() => {
     setSpaceFilter(mountedProject);
   }, [mountedProject]);
+
+  const forkModelOptions = useMemo(() => {
+    const grouped = buildGroupedModelOptions(availableModels, tanks);
+    return [{ value: "", label: "Keep current model", title: "Inherit model from parent change" }, ...grouped];
+  }, [availableModels, tanks]);
 
   const spaceOptions = useMemo(() => {
     const known = new Map<string, string>();
@@ -327,8 +379,9 @@ export function ForgeView({
   const statusOptions = useMemo(
     () => [
       { value: "", label: "All statuses", title: "All statuses" },
-      { value: "active", label: "In flight", title: "Forging, gate, ready, conflict" },
+      { value: "active", label: "In flight", title: "Forging, frozen, gate, ready, conflict" },
       { value: "forging", label: "Forging", title: "Actively forging" },
+      { value: "frozen", label: "Frozen", title: "Paused 0 MB RAM" },
       { value: "ready", label: "Ready", title: "Ready to land" },
       { value: "gate", label: "Gate", title: "Waiting on gate" },
       { value: "conflict", label: "Conflict", title: "Has conflict" },
@@ -363,6 +416,13 @@ export function ForgeView({
       setMobileInspectorOpen(false);
       return;
     }
+    if (pendingSelectIdRef.current && filteredChanges.some((c) => c.id === pendingSelectIdRef.current)) {
+      const targetId = pendingSelectIdRef.current;
+      pendingSelectIdRef.current = "";
+      setSelectedId(targetId);
+      setMobileInspectorOpen(true);
+      return;
+    }
     if (!selectedId || !filteredChanges.some((c) => c.id === selectedId)) {
       setSelectedId(filteredChanges[0].id);
     }
@@ -378,7 +438,29 @@ export function ForgeView({
     setInspectorMode((prev) => (prev === "xray" ? "xray" : selectedChange.diff_ast ? "ast" : "raw"));
     setConfirmAbandonId("");
     setResolveNotes("");
+    setForkOpen(false);
+    setForkTitle("");
+    setForkNote("");
+    setForkModel("");
   }, [selectedChange?.id, selectedChange?.diff_ast]);
+
+  useEffect(() => {
+    if (!selectedChange) {
+      setCheckpoints([]);
+      return;
+    }
+    let cancelled = false;
+    void listForgeCheckpoints(selectedChange.id)
+      .then((list) => {
+        if (!cancelled) setCheckpoints(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpoints([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChange?.id, selectedChange?.status, selectedChange?.updated_at]);
 
   useEffect(() => {
     setXRayEvents([]);
@@ -532,6 +614,87 @@ export function ForgeView({
     }
   };
 
+  const handleFreeze = async (change: ForgeChange) => {
+    setBusyAction(`freeze:${change.id}`);
+    await runWithToast(
+      async () => {
+        const res = await freezeForgeChange(change.id);
+        if (res.checkpoint) {
+          setCheckpoints((prev) => [res.checkpoint, ...prev.filter((cp) => cp.id !== res.checkpoint.id)]);
+        }
+        await onRefresh();
+        showToast("Change frozen at 0 MB RAM");
+      },
+      "Freeze failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const handleResume = async (change: ForgeChange) => {
+    setBusyAction(`resume:${change.id}`);
+    await runWithToast(
+      async () => {
+        const res = await resumeForgeChange(change.id);
+        if (res.checkpoint) {
+          setCheckpoints((prev) => [res.checkpoint, ...prev.filter((cp) => cp.id !== res.checkpoint.id)]);
+        }
+        await onRefresh();
+        showToast("Change resumed from checkpoint");
+      },
+      "Resume failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const handleToggleForkPanel = (change: ForgeChange) => {
+    if (forkOpen) {
+      setForkOpen(false);
+      return;
+    }
+    const defaultStep = checkpoints[0]?.step_num ?? (change.run_id ? activeSteps[change.run_id]?.seq : 0) ?? 0;
+    setForkStepInput(String(Math.max(0, defaultStep)));
+    setForkTitle(`Fork of ${change.title || change.change_id.slice(0, 10)}`);
+    setForkNote("");
+    setForkOpen(true);
+  };
+
+  const handleForkSubmit = async (change: ForgeChange) => {
+    const parsedStep = Number.parseInt(forkStepInput, 10);
+    const stepNum = Number.isFinite(parsedStep) && parsedStep >= 0 ? parsedStep : 0;
+    setBusyAction(`fork:${change.id}`);
+    await runWithToast(
+      async () => {
+        const forked = await forkForgeChange(change.id, {
+          step_num: stepNum,
+          model: forkModel.trim() || undefined,
+          title: forkTitle.trim() || undefined,
+          prompt_note: forkNote.trim() || undefined,
+        });
+        setForkedIds((prev) => (prev.includes(forked.id) ? prev : [...prev, forked.id]));
+        pendingSelectIdRef.current = forked.id;
+        if (statusFilter && statusFilter !== "active" && statusFilter !== forked.status) {
+          setStatusFilter("");
+        }
+        setForkOpen(false);
+        await onRefresh();
+        setSelectedId(forked.id);
+        setMobileInspectorOpen(true);
+        showToast("Forked change created");
+      },
+      "Fork failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const latestCheckpoint = checkpoints[0] || null;
+  const canFreeze = Boolean(
+    selectedChange &&
+      (selectedChange.status === "forging" || selectedChange.status === "ready" || selectedChange.status === "gate")
+  );
+
   const hasFilters = Boolean(spaceFilter || statusFilter);
   const activeStep = selectedChange?.run_id ? activeSteps[selectedChange.run_id] : undefined;
   const activeRun = selectedChange?.run_id ? runs.find((r) => r.id === selectedChange.run_id) : undefined;
@@ -616,7 +779,9 @@ export function ForgeView({
           ) : (
             filteredChanges.map((ch, idx) => {
               const isSelected = selectedChange?.id === ch.id;
-              const isFork = (ch.parent_ids || []).some((pid) => (parentCounts.get(pid) || 0) > 1);
+              const isFork =
+                forkedIds.includes(ch.id) ||
+                (ch.parent_ids || []).some((pid) => (parentCounts.get(pid) || 0) > 1);
               const railGlyph = isFork
                 ? "◇"
                 : filteredChanges.length === 1
@@ -644,6 +809,9 @@ export function ForgeView({
                 >
                   {ch.status === "forging" && (
                     <OculusBeam variant="hairline" tone="oculus" thickness={2} className="absolute inset-x-0 top-0" />
+                  )}
+                  {ch.status === "frozen" && (
+                    <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-sky-400/70" />
                   )}
                   <div className="flex items-start gap-2.5">
                     <div className="flex flex-col items-center shrink-0 pt-0.5 w-4 font-mono text-xs select-none">
@@ -741,6 +909,7 @@ export function ForgeView({
                         {selectedChange.change_id.slice(0, 12)}
                       </span>
                       <StatusBadge status={selectedChange.status} />
+                      {latestCheckpoint && <CheckpointBadge checkpoint={latestCheckpoint} />}
                     </div>
                     <h1 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">
                       {selectedChange.title || selectedChange.change_id}
@@ -838,6 +1007,23 @@ export function ForgeView({
                       </Button>
                     )}
                     <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={Boolean(busyAction)}
+                      loading={busyAction === `freeze:${selectedChange.id}`}
+                      onClick={() => void handleFreeze(selectedChange)}
+                    >
+                      <Pause className="w-3.5 h-3.5" /> Freeze
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => handleToggleForkPanel(selectedChange)}
+                    >
+                      <GitFork className="w-3.5 h-3.5" /> Fork Here
+                    </Button>
+                    <Button
                       variant="danger"
                       size="sm"
                       loading={busyAction === `cancel:${selectedChange.id}`}
@@ -866,11 +1052,105 @@ export function ForgeView({
                     </Button>
                   )}
                 </div>
+
+                {forkOpen && (
+                  <div className="border border-[var(--oculus)]/40 bg-[var(--stone-0)] p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--oculus)] font-semibold">
+                        Time-Travel Fork
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setForkOpen(false)}
+                        className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                        aria-label="Close fork panel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Step number
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={forkStepInput}
+                          onChange={(e) => setForkStepInput(e.target.value)}
+                          className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                      <div className="sm:col-span-2 space-y-1">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Model
+                        </span>
+                        {availableModels.length > 0 ? (
+                          <Select
+                            size="sm"
+                            value={forkModel}
+                            onChange={setForkModel}
+                            options={forkModelOptions}
+                            ariaLabel="Fork model"
+                          />
+                        ) : (
+                          <input
+                            value={forkModel}
+                            onChange={(e) => setForkModel(e.target.value)}
+                            placeholder="Model override (optional)"
+                            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Fork title
+                        </span>
+                        <input
+                          value={forkTitle}
+                          onChange={(e) => setForkTitle(e.target.value)}
+                          placeholder="Fork title (optional)"
+                          className="w-full h-8 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Steering note
+                        </span>
+                        <input
+                          value={forkNote}
+                          onChange={(e) => setForkNote(e.target.value)}
+                          placeholder="Optional note for forked branch"
+                          className="w-full h-8 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setForkOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `fork:${selectedChange.id}`}
+                        onClick={() => void handleForkSubmit(selectedChange)}
+                      >
+                        <GitFork className="w-3.5 h-3.5" /> Fork Change
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="relative overflow-hidden basalt-rim border border-[var(--hairline-strong)] bg-[var(--stone-1)] p-5 space-y-4">
                 {(selectedChange.status === "gate" || selectedChange.status === "ready") && (
                   <OculusBeam variant="hairline" tone="amber" thickness={1} className="absolute inset-x-0 top-0" />
+                )}
+                {selectedChange.status === "frozen" && (
+                  <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-sky-400/75" />
                 )}
                 {selectedChange.status === "conflict" && (
                   <OculusBeam variant="hairline" tone="crimson" thickness={2} className="absolute inset-x-0 top-0" />
@@ -891,6 +1171,7 @@ export function ForgeView({
                         </span>
                       )}
                       <StatusBadge status={selectedChange.status} />
+                      {latestCheckpoint && <CheckpointBadge checkpoint={latestCheckpoint} />}
                       <span
                         className={`px-2 py-0.5 text-[11px] font-mono border ${
                           selectedChange.behavior_changed
@@ -921,6 +1202,24 @@ export function ForgeView({
                     </span>
                   </div>
                 </div>
+
+                {selectedChange.status === "frozen" && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-sky-400/40 bg-sky-400/10 text-xs text-sky-700 dark:text-sky-300">
+                    <div className="flex items-start gap-2.5">
+                      <span aria-hidden="true" className="font-mono text-sm leading-none mt-0.5">⏸</span>
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">Paused 0 MB RAM</div>
+                        <div className="text-[var(--ink-secondary)]">
+                          {latestCheckpoint
+                            ? `Checkpoint ${latestCheckpoint.kind} captured at step ${latestCheckpoint.step_num}${
+                                latestCheckpoint.blake3_hash ? ` (${latestCheckpoint.blake3_hash.slice(0, 12)})` : ""
+                              }. Resume to restore execution.`
+                            : "Workspace suspended at zero memory cost. Resume to continue forging."}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {(selectedChange.has_conflict || selectedChange.status === "conflict") && (
                   <div className="flex items-start gap-2.5 px-3 py-2.5 border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-xs text-[var(--crimson)]">
@@ -971,6 +1270,18 @@ export function ForgeView({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--hairline)]">
                   <div className="flex flex-wrap items-center gap-2">
+                    {selectedChange.status === "frozen" && (
+                      <Button
+                        variant="primary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `resume:${selectedChange.id}`}
+                        onClick={() => void handleResume(selectedChange)}
+                      >
+                        <Play className="w-3.5 h-3.5" /> Resume
+                      </Button>
+                    )}
+
                     {(selectedChange.status === "ready" || selectedChange.status === "gate") && (
                       <Button
                         variant="primary"
@@ -980,6 +1291,29 @@ export function ForgeView({
                         onClick={() => void handleLand(selectedChange)}
                       >
                         <Check className="w-3.5 h-3.5" /> Land to main
+                      </Button>
+                    )}
+
+                    {canFreeze && (
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `freeze:${selectedChange.id}`}
+                        onClick={() => void handleFreeze(selectedChange)}
+                      >
+                        <Pause className="w-3.5 h-3.5" /> Freeze
+                      </Button>
+                    )}
+
+                    {selectedChange.status !== "abandoned" && (
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => handleToggleForkPanel(selectedChange)}
+                      >
+                        <GitFork className="w-3.5 h-3.5" /> Fork Here
                       </Button>
                     )}
 
@@ -1052,6 +1386,97 @@ export function ForgeView({
                     </div>
                   )}
                 </div>
+
+                {forkOpen && (
+                  <div className="border border-[var(--oculus)]/40 bg-[var(--stone-0)] p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--oculus)] font-semibold">
+                        Time-Travel Fork
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setForkOpen(false)}
+                        className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                        aria-label="Close fork panel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Step number
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={forkStepInput}
+                          onChange={(e) => setForkStepInput(e.target.value)}
+                          className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                      <div className="sm:col-span-2 space-y-1">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Model
+                        </span>
+                        {availableModels.length > 0 ? (
+                          <Select
+                            size="sm"
+                            value={forkModel}
+                            onChange={setForkModel}
+                            options={forkModelOptions}
+                            ariaLabel="Fork model"
+                          />
+                        ) : (
+                          <input
+                            value={forkModel}
+                            onChange={(e) => setForkModel(e.target.value)}
+                            placeholder="Model override (optional)"
+                            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Fork title
+                        </span>
+                        <input
+                          value={forkTitle}
+                          onChange={(e) => setForkTitle(e.target.value)}
+                          placeholder="Fork title (optional)"
+                          className="w-full h-8 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                      <label className="space-y-1 block">
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                          Steering note
+                        </span>
+                        <input
+                          value={forkNote}
+                          onChange={(e) => setForkNote(e.target.value)}
+                          placeholder="Optional note for forked branch"
+                          className="w-full h-8 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setForkOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `fork:${selectedChange.id}`}
+                        onClick={() => void handleForkSubmit(selectedChange)}
+                      >
+                        <GitFork className="w-3.5 h-3.5" /> Fork Change
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

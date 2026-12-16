@@ -802,3 +802,361 @@ func TestForgeXRayClientToggleRenderClickAndRealtimePulse(t *testing.T) {
 	}
 	runBatchCmds(clickOnCmd)
 }
+
+func TestForgeFreezeResumeCheckpointsForkAndHitzones(t *testing.T) {
+	var (
+		freezeForgingHits atomic.Int32
+		freezeReadyHits   atomic.Int32
+		resumeHits        atomic.Int32
+		checkpointHits    atomic.Int32
+		forkHits          atomic.Int32
+		listHits          atomic.Int32
+		lastForkReq       atomic.Pointer[ForgeForkRequest]
+		forkedCreated     atomic.Bool
+	)
+
+	t0 := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	checkpoints := []brain.ForgeCheckpoint{
+		{
+			ID:         "cp-old",
+			ChangeID:   "chg-frozen",
+			RunID:      "run-frozen",
+			StepNum:    2,
+			Kind:       "workspace",
+			Blake3Hash: "1111222233334444",
+			SizeBytes:  4096,
+			CreatedAt:  t0,
+		},
+		{
+			ID:         "cp-latest",
+			ChangeID:   "chg-frozen",
+			RunID:      "run-frozen",
+			StepNum:    4,
+			Kind:       "criu",
+			Blake3Hash: "9f86d081884c7d659a2f",
+			JJOpID:     "op-freeze-4",
+			SizeBytes:  1048576,
+			CreatedAt:  t0.Add(2 * time.Minute),
+		},
+	}
+
+	baseChanges := func() []brain.ForgeChange {
+		changes := []brain.ForgeChange{
+			{
+				ID:       "chg-forging",
+				SpaceID:  "pantheon",
+				ChangeID: "frg11111",
+				RunID:    "run-forging",
+				Title:    "Compile CRIU bridge",
+				Status:   brain.ForgeStatusForging,
+			},
+			{
+				ID:       "chg-ready",
+				SpaceID:  "pantheon",
+				ChangeID: "rdy22222",
+				Title:    "Wire checkpoint API",
+				Status:   brain.ForgeStatusReady,
+				DiffText: "+freeze endpoint",
+			},
+			{
+				ID:       "chg-frozen",
+				SpaceID:  "pantheon",
+				ChangeID: "frz33333",
+				RunID:    "run-frozen",
+				Title:    "Paused worker snapshot",
+				Status:   brain.ForgeStatusFrozen,
+				DiffText: "+paused state",
+			},
+		}
+		if forkedCreated.Load() {
+			changes = append(changes, brain.ForgeChange{
+				ID:        "chg-forked-1",
+				SpaceID:   "pantheon",
+				ChangeID:  "frk44444",
+				ParentIDs: []string{"chg-frozen"},
+				Title:     "Forked sibling run",
+				Status:    brain.ForgeStatusForging,
+			})
+		}
+		return changes
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes":
+			listHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"changes": baseChanges()})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/forge/changes/chg-forging/freeze":
+			freezeForgingHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ForgeFreezeResult{
+				Change:     brain.ForgeChange{ID: "chg-forging", Status: brain.ForgeStatusFrozen},
+				Checkpoint: &brain.ForgeCheckpoint{ID: "cp-f1", ChangeID: "chg-forging", StepNum: 3, Kind: "criu", Blake3Hash: "abcdef1234567890", CreatedAt: t0},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/forge/changes/chg-ready/freeze":
+			freezeReadyHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ForgeFreezeResult{
+				Change:     brain.ForgeChange{ID: "chg-ready", Status: brain.ForgeStatusFrozen},
+				Checkpoint: &brain.ForgeCheckpoint{ID: "cp-r1", ChangeID: "chg-ready", StepNum: 1, Kind: "workspace", Blake3Hash: "fedcba9876543210", CreatedAt: t0},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/forge/changes/chg-frozen/resume":
+			resumeHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ForgeFreezeResult{
+				Change:     brain.ForgeChange{ID: "chg-frozen", Status: brain.ForgeStatusForging},
+				Checkpoint: &checkpoints[1],
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/forge/changes/chg-frozen/checkpoints":
+			checkpointHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"checkpoints": checkpoints})
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/forge/changes/chg-forging/checkpoints" || r.URL.Path == "/api/v1/forge/changes/chg-ready/checkpoints"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"checkpoints": []brain.ForgeCheckpoint{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/forge/changes/chg-frozen/fork":
+			forkHits.Add(1)
+			var req ForgeForkRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			lastForkReq.Store(&req)
+			forkedCreated.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"change": brain.ForgeChange{
+					ID:        "chg-forked-1",
+					SpaceID:   "pantheon",
+					ChangeID:  "frk44444",
+					ParentIDs: []string{"chg-frozen"},
+					Title:     "Forked sibling run",
+					Status:    brain.ForgeStatusForging,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-forging/steps":
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []brain.RunStep{}, "steers": []brain.RunSteer{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			_ = json.NewEncoder(w).Encode(&StatusPayload{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "tok")
+
+	// 1. Verify REST client methods directly.
+	gotCPs, err := cli.ListForgeCheckpoints(context.Background(), "chg-frozen")
+	if err != nil || len(gotCPs) != 2 || gotCPs[1].Kind != "criu" {
+		t.Fatalf("expected ListForgeCheckpoints to return 2 checkpoints, got cps=%+v err=%v", gotCPs, err)
+	}
+
+	// 2. Frozen-only Forge state keeps top bar & Sanctuary calm (no pulsing cyan or attention badge).
+	calmModel := NewModel(cli, "")
+	updated, _ := calmModel.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	calmModel = updated.(Model)
+	calmModel.items = nil
+	calmModel.forgeChanges = []brain.ForgeChange{
+		{ID: "chg-frozen", SpaceID: "pantheon", ChangeID: "frz33333", Title: "Paused worker snapshot", Status: brain.ForgeStatusFrozen},
+	}
+	if forgingN, attentionN := calmModel.forgeCounts(); forgingN != 0 || attentionN != 0 {
+		t.Fatalf("expected frozen change to keep forgeCounts calm (0,0), got (%d,%d)", forgingN, attentionN)
+	}
+	topL, topR, zones := calmModel.topBarLayout(120)
+	plainTop := stripOSCAndCSI(topL + "  " + topR)
+	if len(zones) != 5 || strings.Contains(plainTop, "active") || strings.Contains(plainTop, "Forge ›") || strings.Contains(plainTop, "Forge »") {
+		t.Fatalf("expected calm top bar for frozen-only Forge, got zones=%d top=%q", len(zones), plainTop)
+	}
+	if ft, rc := calmModel.forgeSanctuaryState(); ft != "" || rc != 0 {
+		t.Fatalf("expected calm sanctuary state for frozen-only Forge, got title=%q ready=%d", ft, rc)
+	}
+	calmModel.sanctuaryActive = true
+	calmSanc := stripOSCAndCSI(calmModel.View())
+	if strings.Contains(calmSanc, "Forging:") || strings.Contains(calmSanc, "ready in Forge") {
+		t.Fatalf("expected full-screen Sanctuary to stay quiet for frozen change, got:\n%s", calmSanc)
+	}
+
+	// 3. Frozen status renders ⏸ glyph in both graph and inspector, paused 0 MB RAM subtitle, and latest checkpoint summary.
+	m := NewModel(cli, "")
+	m.activeTab = TabForge
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+	m.forgeChanges = baseChanges()
+	m.forgeIdx = 2 // chg-frozen
+
+	// Prefetch checkpoints for selected frozen change.
+	for _, msg := range runBatchCmds(m.maybePrefetchForgeDetails()) {
+		updated, _ = m.Update(msg)
+		m = updated.(Model)
+	}
+	if checkpointHits.Load() < 2 {
+		t.Fatalf("expected maybePrefetchForgeDetails to call ListForgeCheckpoints, hits=%d", checkpointHits.Load())
+	}
+
+	viewPlain := stripOSCAndCSI(m.View())
+	if strings.Count(viewPlain, "⏸") < 2 {
+		t.Fatalf("expected ⏸ glyph in both Change Graph and Inspector, got:\n%s", viewPlain)
+	}
+	for _, want := range []string{
+		"frozen",
+		"paused 0 MB RAM",
+		"checkpoint criu  blake3:9f86d081",
+		"[z] Resume",
+		"[f] Fork",
+	} {
+		if !strings.Contains(viewPlain, want) {
+			t.Fatalf("expected frozen Forge view to contain %q, got:\n%s", want, viewPlain)
+		}
+	}
+	for _, forbidden := range []string{"·", "—", "–", "…", "..."} {
+		if strings.Contains(viewPlain, forbidden) {
+			t.Fatalf("Forge view must not contain %q, got:\n%s", forbidden, viewPlain)
+		}
+	}
+
+	// 4. Pressing 'z' on forging change calls /freeze, on ready change calls /freeze, on frozen change calls /resume.
+	m.forgeIdx = 0 // chg-forging
+	updated, freezeCmd1 := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = updated.(Model)
+	runBatchCmds(freezeCmd1)
+	if freezeForgingHits.Load() != 1 {
+		t.Fatalf("expected 'z' on forging change to POST /freeze, got %d", freezeForgingHits.Load())
+	}
+
+	m.forgeIdx = 1 // chg-ready
+	m.forgeActionPending, m.forgeStatusNote = "", ""
+	updated, freezeCmd2 := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = updated.(Model)
+	runBatchCmds(freezeCmd2)
+	if freezeReadyHits.Load() != 1 {
+		t.Fatalf("expected 'z' on ready change to POST /freeze, got %d", freezeReadyHits.Load())
+	}
+
+	m.forgeIdx = 2 // chg-frozen
+	m.forgeActionPending, m.forgeStatusNote = "", ""
+	updated, resumeCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = updated.(Model)
+	runBatchCmds(resumeCmd)
+	if resumeHits.Load() != 1 {
+		t.Fatalf("expected 'z' on frozen change to POST /resume, got %d", resumeHits.Load())
+	}
+
+	// 5. Click hitzones forge:act:freeze, forge:act:resume, forge:act:fork all hover and click cleanly.
+	findPill := func(pills []forgeActionPill, id string) forgeActionPill {
+		t.Helper()
+		for _, p := range pills {
+			if p.ID == id {
+				return p
+			}
+		}
+		t.Fatalf("pill %q not found in %+v", id, pills)
+		return forgeActionPill{}
+	}
+
+	topY := m.bodyTopY()
+	bodyH := 34 - topY - lipglossHeight(m.renderPiFooter(120))
+
+	// 5a. Click forge:act:freeze on ready change.
+	m.forgeIdx = 1
+	m.forgeActionPending, m.forgeStatusNote = "", ""
+	g := computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, false)
+	_, meta := renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
+	freezePill := findPill(meta.pills, "freeze")
+	fx, fy := g.detailX+freezePill.X1+1, g.detailStartY+freezePill.Row
+	if got := m.forgeHoverAt(fx, fy, topY, 120, 34); got != "forge:act:freeze" {
+		t.Fatalf("expected hover 'forge:act:freeze', got %q", got)
+	}
+	updated, clickFreezeCmd := m.Update(tea.MouseMsg{X: fx, Y: fy, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	runBatchCmds(clickFreezeCmd)
+	if freezeReadyHits.Load() != 2 {
+		t.Fatalf("expected clicking forge:act:freeze to POST /freeze, got %d", freezeReadyHits.Load())
+	}
+
+	// 5b. Click forge:act:resume on frozen change.
+	m.forgeIdx = 2
+	m.forgeActionPending, m.forgeStatusNote = "", ""
+	g = computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, false)
+	_, meta = renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
+	resumePill := findPill(meta.pills, "resume")
+	rx, ry := g.detailX+resumePill.X1+1, g.detailStartY+resumePill.Row
+	if got := m.forgeHoverAt(rx, ry, topY, 120, 34); got != "forge:act:resume" {
+		t.Fatalf("expected hover 'forge:act:resume', got %q", got)
+	}
+	updated, clickResumeCmd := m.Update(tea.MouseMsg{X: rx, Y: ry, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	runBatchCmds(clickResumeCmd)
+	if resumeHits.Load() != 2 {
+		t.Fatalf("expected clicking forge:act:resume to POST /resume, got %d", resumeHits.Load())
+	}
+
+	// 5c. Click forge:act:fork on frozen change opens inline fork prompt.
+	m.forgeActionPending, m.forgeStatusNote = "", ""
+	g = computeForgeGeo(len(m.forgeChanges), m.forgeIdx, topY, 120, bodyH, false)
+	_, meta = renderForgeInspectorPane(m.theme, &m, m.forgeChanges[m.forgeIdx], g.detailW, g.detailH, "")
+	forkPill := findPill(meta.pills, "fork")
+	kx, ky := g.detailX+forkPill.X1+1, g.detailStartY+forkPill.Row
+	if got := m.forgeHoverAt(kx, ky, topY, 120, 34); got != "forge:act:fork" {
+		t.Fatalf("expected hover 'forge:act:fork', got %q", got)
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: kx, Y: ky, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.forgeForkMode || m.forgeForkStepNum != 4 {
+		t.Fatalf("expected clicking forge:act:fork to open inline Fork prompt at step 4, got mode=%v step=%d", m.forgeForkMode, m.forgeForkStepNum)
+	}
+	// Esc closes fork prompt cleanly.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.forgeForkMode {
+		t.Fatal("expected Esc to close inline Fork prompt")
+	}
+
+	// 6. Pressing 'f' opens inline Fork prompt, accepts model | note + Enter, calls /fork, refreshes changes, and selects the newly forked sibling.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	m = updated.(Model)
+	if !m.forgeForkMode {
+		t.Fatal("expected 'f' key to open inline Fork prompt")
+	}
+	forkPromptPlain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Fork at step 4", "model (optional):", "Enter fork  Esc cancel"} {
+		if !strings.Contains(forkPromptPlain, want) {
+			t.Fatalf("expected inline Fork prompt to contain %q, got:\n%s", want, forkPromptPlain)
+		}
+	}
+	for _, forbidden := range []string{"·", "—", "–", "…", "..."} {
+		if strings.Contains(forkPromptPlain, forbidden) {
+			t.Fatalf("inline Fork prompt must not contain %q, got:\n%s", forbidden, forkPromptPlain)
+		}
+	}
+	// Type "claude-opus | try streaming parser" and press Enter.
+	for _, r := range "claude-opus | try streaming parser" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	beforeLists := listHits.Load()
+	updated, forkCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.forgeForkMode {
+		t.Fatal("expected Enter in Fork prompt to close prompt")
+	}
+	// Pump forkActionDoneMsg -> cmdFetchForgeChanges -> forgeChangesMsg.
+	for _, msg := range runBatchCmds(forkCmd) {
+		var followCmd tea.Cmd
+		updated, followCmd = m.Update(msg)
+		m = updated.(Model)
+		for _, subMsg := range runBatchCmds(followCmd) {
+			updated, _ = m.Update(subMsg)
+			m = updated.(Model)
+		}
+	}
+	if forkHits.Load() != 1 {
+		t.Fatalf("expected Enter in Fork prompt to POST /fork, got %d", forkHits.Load())
+	}
+	req := lastForkReq.Load()
+	if req == nil || req.StepNum != 4 || req.Model != "claude-opus" || req.PromptNote != "try streaming parser" {
+		t.Fatalf("unexpected ForkForgeChange payload: %+v", req)
+	}
+	if listHits.Load() <= beforeLists {
+		t.Fatalf("expected fork completion to refresh Forge changes")
+	}
+	sel := m.selectedForgeChange()
+	if sel == nil || sel.ID != "chg-forked-1" {
+		t.Fatalf("expected newly forked sibling 'chg-forked-1' to be selected after refresh, got %+v", sel)
+	}
+	if !strings.Contains(m.forgeStatusNote, "Forked") {
+		t.Fatalf("expected confirmation notice after fork, got %q", m.forgeStatusNote)
+	}
+}

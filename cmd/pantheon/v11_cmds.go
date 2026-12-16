@@ -158,6 +158,18 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	if vapidErr == nil {
 		check("web-push", vapid.Enabled, fmt.Sprintf("enabled=%v devices=%d", vapid.Enabled, vapid.Subscriptions))
 	}
+	if len(st.BrainEngines) > 0 {
+		check("brain", true, "engines="+strings.Join(st.BrainEngines, ","))
+	}
+	if st.Fabric.Iroh.Enabled {
+		detail := fmt.Sprintf("iroh=%s reachable=%v latency=%dms", st.Fabric.Iroh.Endpoint, st.Fabric.Iroh.Reachable, st.Fabric.Iroh.LatencyMs)
+		if st.Fabric.Iroh.NodeID != "" {
+			detail += " node=" + st.Fabric.Iroh.NodeID
+		}
+		check("fabric", st.Fabric.Iroh.Reachable, detail)
+	} else {
+		fmt.Printf("  [INFO] %-14s blake3=ready iroh=disabled http3=%v\n", "fabric", st.Fabric.HTTP3Enabled)
+	}
 	if st.BuildKit.Enabled {
 		detail := fmt.Sprintf("host=%s latency=%dms", st.BuildKit.Host, st.BuildKit.LatencyMs)
 		if !st.BuildKit.Reachable && st.BuildKit.Error != "" {

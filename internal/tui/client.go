@@ -119,6 +119,20 @@ type ForgeLandResult struct {
 	Mirrored       bool              `json:"mirrored"`
 }
 
+// ForgeFreezeResult holds the response from POST /api/v1/forge/changes/{id}/freeze and /resume.
+type ForgeFreezeResult struct {
+	Change     brain.ForgeChange      `json:"change"`
+	Checkpoint *brain.ForgeCheckpoint `json:"checkpoint,omitempty"`
+}
+
+// ForgeForkRequest defines the payload for POST /api/v1/forge/changes/{id}/fork.
+type ForgeForkRequest struct {
+	StepNum    int    `json:"step_num"`
+	Model      string `json:"model,omitempty"`
+	Title      string `json:"title,omitempty"`
+	PromptNote string `json:"prompt_note,omitempty"`
+}
+
 type SSEChunk struct {
 	Event          string             `json:"-"`
 	Text           string             `json:"text"`
@@ -437,6 +451,30 @@ func (c *Client) ListForgeXRay(ctx context.Context, changeID string) ([]brain.Fo
 		return nil, nil
 	}
 	return apiKey[[]brain.ForgeXRayEvent](c, ctx, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(id)+"/xray", nil, "events")
+}
+
+// FreezeForgeChange freezes an active or ready change via POST /api/v1/forge/changes/{id}/freeze.
+func (c *Client) FreezeForgeChange(ctx context.Context, id string) (*ForgeFreezeResult, error) {
+	return apiDo[*ForgeFreezeResult](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/freeze", map[string]any{})
+}
+
+// ResumeForgeChange resumes a frozen change via POST /api/v1/forge/changes/{id}/resume.
+func (c *Client) ResumeForgeChange(ctx context.Context, id string) (*ForgeFreezeResult, error) {
+	return apiDo[*ForgeFreezeResult](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/resume", map[string]any{})
+}
+
+// ListForgeCheckpoints fetches durable freeze checkpoints via GET /api/v1/forge/changes/{id}/checkpoints.
+func (c *Client) ListForgeCheckpoints(ctx context.Context, changeID string) ([]brain.ForgeCheckpoint, error) {
+	id := strings.TrimSpace(changeID)
+	if id == "" {
+		return nil, nil
+	}
+	return apiKey[[]brain.ForgeCheckpoint](c, ctx, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(id)+"/checkpoints", nil, "checkpoints")
+}
+
+// ForkForgeChange forks a sibling change from a step via POST /api/v1/forge/changes/{id}/fork.
+func (c *Client) ForkForgeChange(ctx context.Context, id string, req ForgeForkRequest) (*brain.ForgeChange, error) {
+	return apiKey[*brain.ForgeChange](c, ctx, http.MethodPost, "/api/v1/forge/changes/"+url.PathEscape(strings.TrimSpace(id))+"/fork", req, "change")
 }
 
 // SearchSpaceSymbols queries structural AST/SCIP symbols via GET /api/v1/spaces/{id}/symbols.

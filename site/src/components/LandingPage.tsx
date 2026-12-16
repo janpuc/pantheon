@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Copy, ExternalLink } from "lucide-react";
+import { ArrowRight, Check, Copy, Cpu, ExternalLink, GitBranch, ShieldCheck, Terminal } from "lucide-react";
 import { Button, SegmentedTabs } from "@pantheon/ui";
 import { OculusDescent } from "./OculusDescent";
 import { clamp01, handleSheenMove, useRafScroll } from "../utils";
@@ -11,6 +11,37 @@ const INSTALL_TABS: Array<{ id: InstallId; label: string; command: string }> = [
   { id: "mise", label: "mise", command: "mise use -g github:janpuc/pantheon" },
   { id: "brew", label: "Homebrew", command: "brew tap janpuc/pantheon https://github.com/janpuc/pantheon && brew install pantheon" },
   { id: "helm", label: "Helm", command: "helm install pantheon oci://ghcr.io/janpuc/charts/pantheon --namespace ai --create-namespace" },
+];
+
+const V2_PILLARS = [
+  {
+    icon: GitBranch,
+    eyebrow: "Two-Surface Architecture",
+    title: "Stream + The Forge",
+    description: "Replace pull-request ceremony with a living jj Change Graph, built-in /git origins, 1-click Land to main, atomic jj undo, Freeze and Fork Here time-travel, and live X-Ray telemetry.",
+    specs: ["jj Change Graph", "1-click Land / Undo", "Freeze + Fork Here", "Live X-Ray"],
+  },
+  {
+    icon: ShieldCheck,
+    eyebrow: "Modular Cluster Runtime",
+    title: "Sub-100ms Sandboxes",
+    description: "Claim pre-warmed SandboxWarmPool pods in milliseconds, mount modular Kubernetes ImageVolume toolchains read-only, share rootless BuildKit cache, and confine every worker with Linux Landlock LSM.",
+    specs: ["SandboxWarmPool", "ImageVolume", "Rootless BuildKit", "Landlock LSM"],
+  },
+  {
+    icon: Terminal,
+    eyebrow: "Zero-Poll Realtime",
+    title: "Modern Terminal Trinity",
+    description: "Render tear-free DEC 2026 frames, native OSC 9;4 taskbar progress, OSC 99 desktop alerts, and Kitty Graphics inline previews over PostgreSQL LISTEN / NOTIFY and an embedded Wish SSH server.",
+    specs: ["DEC 2026 + OSC 9;4", "Kitty Graphics", "LISTEN / NOTIFY", "Wish SSH + Git"],
+  },
+  {
+    icon: Cpu,
+    eyebrow: "Zero-Drop Fabric",
+    title: "0ms Offline-First PWA",
+    description: "Deduplicate artifacts and CRIU checkpoints with BLAKE3 blobs, optional Iroh P2P and HTTP/3 QUIC transport, RRF BM25 + pgvector Brain search, and WebAuthn PRF Passkeys with client-side E2EE.",
+    specs: ["BLAKE3 + Iroh + H3", "RRF BM25 + pgvector", "IndexedDB 0ms Sync", "WebAuthn PRF"],
+  },
 ];
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -46,7 +77,7 @@ function InstallBar({ className = "" }: { className?: string }) {
   };
 
   return (
-    <div onMouseMove={handleSheenMove} className={`basalt-sheen w-full max-w-2xl mx-auto rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden text-left ${className}`}>
+    <div onMouseMove={handleSheenMove} className={`basalt-sheen w-full max-w-2xl mx-auto border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim overflow-hidden text-left ${className}`}>
       <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-2 sm:px-3 py-1.5 sm:py-2">
         <div className="overflow-x-auto">
           <SegmentedTabs value={installTab} onChange={(next) => { setInstallTab(next); setCopied(false); }} ariaLabel="Install method" options={INSTALL_TABS.map((t) => ({ value: t.id, label: t.label }))} />
@@ -78,7 +109,7 @@ function CtaStrip({ primaryLabel, onNavigate, compact, className = "" }: { prima
         <span className="sm:hidden">API</span>
         <span className="hidden sm:inline">API Reference</span>
       </Button>
-      <a href="https://github.com/janpuc/pantheon" target="_blank" rel="noreferrer" className={`inline-flex items-center gap-1.5 ${linkCls} rounded-[2px] text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120`}>
+      <a href="https://github.com/janpuc/pantheon" target="_blank" rel="noreferrer" className={`inline-flex items-center gap-1.5 ${linkCls} text-xs sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] transition-colors duration-120`}>
         <span>GitHub</span>
         <ExternalLink className="w-3.5 h-3.5" />
       </a>
@@ -168,7 +199,7 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
                 </span>
               </h1>
               <p className="mt-4 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
-                A self-hosted Kubernetes workspace that routes across your models, remembers your projects, and finishes real engineering work while you sleep.
+                A self-hosted Kubernetes AI operating system with two surfaces (Stream and The Forge), sub-100ms Landlock sandboxes, a living jj Change Graph, and 0ms offline-first sync.
               </p>
               <CtaStrip primaryLabel="Get Started" onNavigate={onNavigate} compact className="mt-5 sm:mt-8" />
               <InstallBar className="mt-5 sm:mt-10" />
@@ -187,6 +218,47 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
 
         <OculusDescent />
 
+        <section aria-label="Pantheon V2 architecture pillars" className="relative w-full border-t border-[var(--hairline)] bg-[#07080b]/62 py-16 sm:py-24">
+          <div className="mx-auto max-w-6xl px-4 sm:px-6">
+            <div className="max-w-2xl mb-10 sm:mb-12">
+              <div className="font-mono text-xs text-[var(--oculus)] mb-2">Pantheon V2 Architecture</div>
+              <h2 className="font-display text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">Built for post-PR velocity on your own metal</h2>
+              <p className="mt-3 text-sm sm:text-base leading-relaxed text-[var(--ink-secondary)]">
+                Every layer from kernel confinement to browser storage runs inside your boundary with zero external forge lock-in and zero background polling.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 border border-[var(--hairline-strong)] bg-[var(--stone-1)]/92 backdrop-blur-sm basalt-rim divide-y md:divide-y-0 md:grid-rows-2">
+              {V2_PILLARS.map((pillar, idx) => {
+                const Icon = pillar.icon;
+                const borderCls = [
+                  idx % 2 === 1 ? "md:border-l md:border-[var(--hairline)]" : "",
+                  idx >= 2 ? "md:border-t md:border-[var(--hairline)]" : "",
+                ].join(" ");
+                return (
+                  <div key={pillar.title} onMouseMove={handleSheenMove} className={`basalt-sheen p-6 sm:p-7 flex flex-col justify-between gap-5 ${borderCls}`}>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-mono text-[11px] text-[var(--oculus)]">{pillar.eyebrow}</span>
+                        <Icon className="w-4 h-4 text-[var(--oculus)] shrink-0" />
+                      </div>
+                      <h3 className="font-display text-lg sm:text-xl font-semibold text-[var(--ink-primary)]">{pillar.title}</h3>
+                      <p className="text-sm leading-relaxed text-[var(--ink-secondary)]">{pillar.description}</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-3 border-t border-[var(--hairline)]">
+                      {pillar.specs.map((spec) => (
+                        <span key={spec} className="border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                          {spec}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
         <section id="act-for-you" ref={climaxRef} className="relative w-full min-h-[82svh] sm:min-h-[88svh] overflow-hidden border-t border-[var(--hairline)] bg-gradient-to-b from-[#07080b]/55 via-transparent to-[#07080b]/78 flex flex-col justify-between scroll-mt-16">
           <div aria-hidden="true" className="relative z-10 flex justify-center pointer-events-none">
             <div className="relative w-px h-14 sm:h-28 bg-white/[0.08] overflow-hidden">
@@ -201,7 +273,7 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
                 <span className="block mt-1.5 text-[var(--oculus)]">for you.</span>
               </h2>
               <p className="mt-4 sm:mt-5 max-w-xl mx-auto text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
-                Start locally in two minutes with SQLite, or install the OCI Helm chart on your Kubernetes cluster.
+                Start locally in two minutes with SQLite and built-in /git origins, or install the OCI Helm chart with WarmPools, Wish SSH, and Zero-Drop Fabric.
               </p>
             </div>
             <InstallBar className="mt-7 sm:mt-10" />

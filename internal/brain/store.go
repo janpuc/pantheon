@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +31,7 @@ type Store struct {
 	driver      Driver
 	artifactDir string
 	hasPgVector bool
+	searchCaps  SearchCapabilities
 	notifyMu    sync.RWMutex
 	notifier    func(PulseEvent)
 }
@@ -301,6 +301,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS forge_xray_events (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'worker', kind TEXT NOT NULL DEFAULT 'exec', bin_name TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_change_created ON forge_xray_events(change_id, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_run_created ON forge_xray_events(run_id, created_at ASC)`,
+		`CREATE TABLE IF NOT EXISTS forge_checkpoints (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', step_num INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'workspace', blake3_hash TEXT NOT NULL DEFAULT '', jj_op_id TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', state_json TEXT NOT NULL DEFAULT '{}', size_bytes BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_forge_checkpoints_change_created ON forge_checkpoints(change_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS passkey_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE, public_key_cose BYTEA NOT NULL, sign_count BIGINT NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', prf_supported BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
@@ -319,6 +323,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_recipes_fts ON recipes USING GIN (to_tsvector('english', name || ' ' || description))`)
 	}
+	s.DetectSearchCapabilities(ctx)
 	return nil
 }
 
@@ -636,34 +641,7 @@ func (s *Store) ListClaims(ctx context.Context, scope string, activeOnly bool) (
 }
 
 func (s *Store) SearchClaims(ctx context.Context, scope, query string, queryVec []float32, limit int) ([]Claim, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-	claims, err := s.ListClaims(ctx, scope, true)
-	if err != nil {
-		return nil, err
-	}
-	var tokens []string
-	for _, f := range strings.Fields(strings.ToLower(query)) {
-		if f = strings.Trim(f, ".,:;!?()[]{}\"'`"); len(f) >= 2 {
-			tokens = append(tokens, f)
-		}
-	}
-	for i := range claims {
-		lex := 0.0
-		if len(tokens) > 0 {
-			lower, hits := strings.ToLower(claims[i].Statement), 0
-			for _, tok := range tokens {
-				if strings.Contains(lower, tok) {
-					hits++
-				}
-			}
-			lex = float64(hits) / float64(len(tokens))
-		}
-		claims[i].Score = 0.5*lex + 0.5*cosineSimilarity(queryVec, claims[i].Embedding) + 0.1*claims[i].Confidence
-	}
-	sort.Slice(claims, func(i, j int) bool { return claims[i].Score > claims[j].Score })
-	return claims[:min(len(claims), limit)], nil
+	return s.searchClaimsRRF(ctx, scope, query, queryVec, limit)
 }
 
 func (s *Store) UpdateClaimStatus(ctx context.Context, id string, status ClaimStatus) error {
@@ -1213,6 +1191,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 			`DELETE FROM runs WHERE project_id = ?`,
 			`DELETE FROM task_edges WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?) OR depends_on_task_id IN (SELECT id FROM tasks WHERE project_id = ?)`,
 			`DELETE FROM tasks WHERE project_id = ?`,
+			`DELETE FROM forge_checkpoints WHERE change_id IN (SELECT id FROM forge_changes WHERE space_id = ?)`,
 			`DELETE FROM forge_xray_events WHERE change_id IN (SELECT id FROM forge_changes WHERE space_id = ?)`,
 			`DELETE FROM forge_changes WHERE space_id = ?`,
 			`DELETE FROM space_symbols WHERE space_id = ?`,
@@ -1471,4 +1450,106 @@ func (s *Store) ListXRayEvents(ctx context.Context, changeID, runID string, limi
 	return queryFiltered(ctx, s, `SELECT `+forgeXRayCols+` FROM forge_xray_events`, `ORDER BY created_at ASC`, limit, scanForgeXRayEvent,
 		filterCond{"change_id = ?", changeID, changeID != ""},
 		filterCond{"run_id = ?", runID, runID != ""})
+}
+
+// --- Forge Checkpoints ---
+
+const forgeCheckpointCols = `id, change_id, run_id, step_num, kind, blake3_hash, jj_op_id, commit_id, state_json, size_bytes, created_at`
+
+func scanForgeCheckpoint(r rowScanner) (ForgeCheckpoint, error) {
+	var cp ForgeCheckpoint
+	return cp, r.Scan(&cp.ID, &cp.ChangeID, &cp.RunID, &cp.StepNum, &cp.Kind, &cp.Blake3Hash, &cp.JJOpID, &cp.CommitID, &cp.StateJSON, &cp.SizeBytes, &cp.CreatedAt)
+}
+
+func (s *Store) CreateForgeCheckpoint(ctx context.Context, cp *ForgeCheckpoint) error {
+	if cp == nil || strings.TrimSpace(cp.ChangeID) == "" {
+		return fmt.Errorf("change_id is required")
+	}
+	setDefault(&cp.ID, NewID())
+	setDefault(&cp.Kind, "workspace")
+	setDefault(&cp.StateJSON, "{}")
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	if err := s.execErr(ctx, `INSERT INTO forge_checkpoints (`+forgeCheckpointCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cp.ID, cp.ChangeID, cp.RunID, cp.StepNum, cp.Kind, cp.Blake3Hash, cp.JJOpID, cp.CommitID, cp.StateJSON, cp.SizeBytes, cp.CreatedAt); err != nil {
+		return err
+	}
+	spaceID := ""
+	if ch, err := s.GetForgeChange(ctx, cp.ChangeID); err == nil && ch != nil {
+		spaceID = ch.SpaceID
+	}
+	s.notify(ctx, PulseForgeUpdated, spaceID, cp.ChangeID)
+	return nil
+}
+
+func (s *Store) ListForgeCheckpoints(ctx context.Context, changeID string, limit int) ([]ForgeCheckpoint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	return queryFiltered(ctx, s, `SELECT `+forgeCheckpointCols+` FROM forge_checkpoints`, `ORDER BY created_at DESC`, limit, scanForgeCheckpoint,
+		filterCond{"change_id = ?", strings.TrimSpace(changeID), strings.TrimSpace(changeID) != ""})
+}
+
+func (s *Store) GetLatestForgeCheckpoint(ctx context.Context, changeID string) (*ForgeCheckpoint, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+forgeCheckpointCols+` FROM forge_checkpoints WHERE change_id = ? ORDER BY created_at DESC LIMIT 1`, strings.TrimSpace(changeID)), scanForgeCheckpoint)
+}
+
+// --- WebAuthn Passkey Credentials ---
+
+const passkeyCols = `id, user_id, credential_id, public_key_cose, sign_count, name, prf_supported, created_at, last_used_at`
+
+func scanPasskey(r rowScanner) (PasskeyCredential, error) {
+	var p PasskeyCredential
+	var lastUsed sql.NullTime
+	var signCount int64
+	if err := r.Scan(&p.ID, &p.UserID, &p.CredentialID, &p.PublicKeyCOSE, &signCount, &p.Name, &p.PRFSupported, &p.CreatedAt, &lastUsed); err != nil {
+		return p, err
+	}
+	if signCount > 0 {
+		p.SignCount = uint32(signCount)
+	}
+	if lastUsed.Valid {
+		t := lastUsed.Time
+		p.LastUsedAt = &t
+	}
+	return p, nil
+}
+
+func (s *Store) CreatePasskeyCredential(ctx context.Context, p *PasskeyCredential) error {
+	if p == nil || strings.TrimSpace(p.CredentialID) == "" || len(p.PublicKeyCOSE) == 0 {
+		return fmt.Errorf("credential_id and public_key_cose are required")
+	}
+	setDefault(&p.ID, NewID())
+	setDefault(&p.UserID, "operator")
+	setDefault(&p.Name, "Passkey")
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	return s.execErr(ctx, `INSERT INTO passkey_credentials (`+passkeyCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.UserID, p.CredentialID, p.PublicKeyCOSE, int64(p.SignCount), p.Name, p.PRFSupported, p.CreatedAt, p.LastUsedAt)
+}
+
+func (s *Store) GetPasskeyCredentialByCredID(ctx context.Context, credID string) (*PasskeyCredential, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+passkeyCols+` FROM passkey_credentials WHERE credential_id = ? LIMIT 1`, strings.TrimSpace(credID)), scanPasskey)
+}
+
+func (s *Store) ListPasskeyCredentials(ctx context.Context, userID string) ([]PasskeyCredential, error) {
+	return queryFiltered(ctx, s, `SELECT `+passkeyCols+` FROM passkey_credentials`, `ORDER BY created_at DESC`, 50, scanPasskey,
+		filterCond{"user_id = ?", strings.TrimSpace(userID), strings.TrimSpace(userID) != ""})
+}
+
+func (s *Store) UpdatePasskeyUsage(ctx context.Context, id string, signCount uint32) error {
+	return s.execErr(ctx, `UPDATE passkey_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?`, int64(signCount), time.Now().UTC(), strings.TrimSpace(id))
+}
+
+func (s *Store) DeletePasskeyCredential(ctx context.Context, id string) error {
+	res, err := s.exec(ctx, `DELETE FROM passkey_credentials WHERE id = ?`, strings.TrimSpace(id))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }

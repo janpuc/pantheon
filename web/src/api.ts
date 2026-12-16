@@ -73,7 +73,7 @@ export interface ProjectDetail {
   policies?: ModelPolicyView[];
 }
 
-export type ForgeChangeStatus = "forging" | "gate" | "ready" | "landed" | "abandoned" | "conflict";
+export type ForgeChangeStatus = "forging" | "frozen" | "gate" | "ready" | "landed" | "abandoned" | "conflict";
 
 export interface ForgeChange {
   id: string;
@@ -132,6 +132,52 @@ export interface ForgeXRayEvent {
   target?: string;
   detail?: string;
   created_at: string;
+}
+
+export interface ForgeCheckpoint {
+  id: string;
+  change_id: string;
+  run_id?: string;
+  step_num: number;
+  kind: "criu" | "workspace" | string;
+  blake3_hash?: string;
+  jj_op_id?: string;
+  commit_id?: string;
+  state_json?: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface ForgeCheckpointResult {
+  change: ForgeChange;
+  checkpoint: ForgeCheckpoint;
+}
+
+export interface ForkForgeChangeRequest {
+  step_num?: number;
+  model?: string;
+  title?: string;
+  prompt_note?: string;
+}
+
+export interface PasskeyCredential {
+  id: string;
+  user_id: string;
+  credential_id: string;
+  sign_count: number;
+  name: string;
+  prf_supported: boolean;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface SyncSnapshot {
+  version: string;
+  etag?: string;
+  spaces: Project[];
+  forge_changes: ForgeChange[];
+  events: StreamEventRecord[];
+  status: StatusResponse | null;
 }
 
 const TOKEN_KEY = "pantheon_bearer_token";
@@ -422,4 +468,38 @@ export async function listForgeXRay(changeId: string): Promise<ForgeXRayEvent[]>
   if (!id) return [];
   const res = await apiFetch<{ events?: ForgeXRayEvent[] }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/xray`);
   return res.events || [];
+}
+
+export async function freezeForgeChange(id: string): Promise<ForgeCheckpointResult> {
+  return apiFetch<ForgeCheckpointResult>(`/api/v1/forge/changes/${encodeURIComponent(id)}/freeze`, { method: "POST" });
+}
+
+export async function resumeForgeChange(id: string): Promise<ForgeCheckpointResult> {
+  return apiFetch<ForgeCheckpointResult>(`/api/v1/forge/changes/${encodeURIComponent(id)}/resume`, { method: "POST" });
+}
+
+export async function listForgeCheckpoints(id: string): Promise<ForgeCheckpoint[]> {
+  const trimmed = id.trim();
+  if (!trimmed) return [];
+  const res = await apiFetch<{ checkpoints?: ForgeCheckpoint[] }>(`/api/v1/forge/changes/${encodeURIComponent(trimmed)}/checkpoints`);
+  return res.checkpoints || [];
+}
+
+export async function forkForgeChange(id: string, req: ForkForgeChangeRequest): Promise<ForgeChange> {
+  const res = await apiFetch<{ change: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/fork`, {
+    method: "POST",
+    json: req,
+  });
+  return res.change;
+}
+
+export async function listPasskeys(): Promise<PasskeyCredential[]> {
+  const res = await apiFetch<{ credentials?: PasskeyCredential[] }>("/api/v1/auth/passkey/credentials");
+  return res.credentials || [];
+}
+
+export async function deletePasskey(id: string): Promise<{ deleted: boolean }> {
+  return apiFetch<{ deleted: boolean }>(`/api/v1/auth/passkey/credentials/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }

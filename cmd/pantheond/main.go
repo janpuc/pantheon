@@ -23,6 +23,7 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
@@ -272,28 +273,52 @@ func main() {
 		OpencodeAPIKey: os.Getenv("PANTHEON_OPENCODE_API_KEY"),
 	})
 
+	blobsDir := envOr("PANTHEON_BLOBS_DIR", filepath.Join(filepath.Dir(artifactDir), "blobs"))
+	blobStore, bErr := fabric.NewBlobStore(blobsDir, fabric.IrohConfig{
+		Endpoint: envTrim("PANTHEON_IROH_ENDPOINT"),
+		NodeID:   envTrim("PANTHEON_IROH_NODE_ID"),
+	})
+	if bErr != nil {
+		logger.Warn("failed to initialize BLAKE3 blob store", "dir", blobsDir, "err", bErr)
+	}
+	http3Addr := envTrim("PANTHEON_HTTP3_ADDR")
+	http3AltSvc := ""
+	if http3Addr != "" {
+		http3AltSvc = envOr("PANTHEON_HTTP3_ALTSVC_PORT", "443")
+	}
+	tsnetCfg := fabric.TSNetConfig{
+		Hostname: envTrim("PANTHEON_TSNET_HOSTNAME"),
+		AuthKey:  envTrim("PANTHEON_TSNET_AUTHKEY"),
+		StateDir: envOr("PANTHEON_TSNET_STATE_DIR", filepath.Join(filepath.Dir(artifactDir), "tsnet")),
+	}
+
 	srv := &protocol.Server{
-		Brain:          brainEngine,
-		Router:         tankRouter,
-		CodeMode:       cmEngine,
-		Engines:        engines,
-		Workflows:      wfManager,
-		Forge:          forgeMgr,
-		Auth:           authenticator,
-		Broker:         broker,
-		Metrics:        metrics,
-		Usage:          usageMgr,
-		WebPush:        webPush,
-		PublicURL:      publicURL,
-		WebFS:          webAssets,
-		InternalMCP:    envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
-		InternalMCPTok: os.Getenv("PANTHEON_AUTH_TOKEN"),
-		SubRunnerURL:   subRunnerURL,
-		SubRunnerToken: subRunnerToken,
-		BuildKitHost:   buildKitHost,
-		Namespace:      podNamespace,
-		Version:        version,
-		Logger:         logger,
+		Brain:           brainEngine,
+		Router:          tankRouter,
+		CodeMode:        cmEngine,
+		Engines:         engines,
+		Workflows:       wfManager,
+		Forge:           forgeMgr,
+		Blobs:           blobStore,
+		WebAuthn:        auth.NewWebAuthnManager(),
+		Auth:            authenticator,
+		Broker:          broker,
+		Metrics:         metrics,
+		Usage:           usageMgr,
+		WebPush:         webPush,
+		PublicURL:       publicURL,
+		WebFS:           webAssets,
+		InternalMCP:     envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
+		InternalMCPTok:  os.Getenv("PANTHEON_AUTH_TOKEN"),
+		SubRunnerURL:    subRunnerURL,
+		SubRunnerToken:  subRunnerToken,
+		BuildKitHost:    buildKitHost,
+		HTTP3AltSvcPort: http3AltSvc,
+		TSNetConfig:     tsnetCfg,
+		ZeroURL:         envTrim("PANTHEON_ZERO_URL"),
+		Namespace:       podNamespace,
+		Version:         version,
+		Logger:          logger,
 	}
 	srv.StartRealtime(ctx, dbDSN)
 
@@ -361,10 +386,27 @@ func main() {
 		}
 	})
 
+	httpHandler := srv.Handler()
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
-		Handler:           srv.Handler(),
+		Handler:           httpHandler,
 		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	var h3Srv *fabric.HTTP3Server
+	if http3Addr != "" {
+		var h3Err error
+		h3Srv, h3Err = fabric.StartHTTP3(fabric.HTTP3Config{
+			Addr:       http3Addr,
+			CertFile:   envTrim("PANTHEON_HTTP3_CERT"),
+			KeyFile:    envTrim("PANTHEON_HTTP3_KEY"),
+			AltSvcPort: http3AltSvc,
+		}, httpHandler)
+		if h3Err != nil {
+			logger.Error("failed to start HTTP/3 listener", "addr", http3Addr, "err", h3Err)
+		} else {
+			logger.Info("HTTP/3 (QUIC) listener active", "addr", h3Srv.Addr())
+		}
 	}
 
 	var sshSrv *sshserver.Server
@@ -409,6 +451,9 @@ func main() {
 		defer cancel()
 		if sshSrv != nil {
 			_ = sshSrv.Shutdown(shCtx)
+		}
+		if h3Srv != nil {
+			_ = h3Srv.Close()
 		}
 		_ = httpSrv.Shutdown(shCtx)
 	}()

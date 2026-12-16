@@ -454,6 +454,7 @@ type ForgeChangeStatus string
 
 const (
 	ForgeStatusForging   ForgeChangeStatus = "forging"
+	ForgeStatusFrozen    ForgeChangeStatus = "frozen"
 	ForgeStatusGate      ForgeChangeStatus = "gate"
 	ForgeStatusReady     ForgeChangeStatus = "ready"
 	ForgeStatusLanded    ForgeChangeStatus = "landed"
@@ -511,6 +512,44 @@ type ForgeXRayEvent struct {
 	Target    string    `json:"target,omitempty"`
 	Detail    string    `json:"detail,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// ForgeCheckpoint captures a durable freeze-time snapshot (CRIU archive or jj/workspace state) for a Forge Change.
+type ForgeCheckpoint struct {
+	ID         string    `json:"id"`
+	ChangeID   string    `json:"change_id"`
+	RunID      string    `json:"run_id,omitempty"`
+	StepNum    int       `json:"step_num"`
+	Kind       string    `json:"kind"` // criu | workspace
+	Blake3Hash string    `json:"blake3_hash,omitempty"`
+	JJOpID     string    `json:"jj_op_id,omitempty"`
+	CommitID   string    `json:"commit_id,omitempty"`
+	StateJSON  string    `json:"state_json,omitempty"`
+	SizeBytes  int64     `json:"size_bytes"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// PasskeyCredential stores a registered WebAuthn passkey (ES256/RS256) with optional PRF E2EE capability.
+type PasskeyCredential struct {
+	ID            string     `json:"id"`
+	UserID        string     `json:"user_id"`
+	CredentialID  string     `json:"credential_id"`
+	PublicKeyCOSE []byte     `json:"-"`
+	SignCount     uint32     `json:"sign_count"`
+	Name          string     `json:"name"`
+	PRFSupported  bool       `json:"prf_supported"`
+	CreatedAt     time.Time  `json:"created_at"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+}
+
+// SearchCapabilities reports active database search extensions and indexes detected at startup.
+type SearchCapabilities struct {
+	Driver      Driver   `json:"driver"`
+	PgVector    bool     `json:"pgvector"`
+	VectorScale bool     `json:"vectorscale"`
+	PgTrgm      bool     `json:"pg_trgm"`
+	PgSearch    bool     `json:"pg_search"`
+	Engines     []string `json:"engines"`
 }
 
 type SplitProjectResult struct {

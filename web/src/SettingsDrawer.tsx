@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Bell, ChevronDown, ChevronRight, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun } from "lucide-react";
-import { apiFetch, AuthInfo, formatApiError, getSavedToken, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
+import { Bell, ChevronDown, ChevronRight, KeyRound, Lock, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun, Trash2 } from "lucide-react";
+import { apiFetch, AuthInfo, deletePasskey, formatApiError, getSavedToken, listPasskeys, PasskeyCredential, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
+import { getArtifactE2EEPreference, hasActiveE2EEKey, isPasskeySupported, registerPasskey, setArtifactE2EEPreference } from "./auth/passkey";
 import { Button, NoticeBanner, SegmentedTabs, shortModelName, SlideDrawer, Switch } from "./ui";
+import { formatRelativeTime } from "./utils";
 
 function urlBase64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
   const raw = window.atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
@@ -27,6 +29,14 @@ export default function SettingsDrawer({
   const [tokenDraft, setTokenDraft] = useState("");
   const [hasSavedToken, setHasSavedToken] = useState(false);
   const [tokenOverrideOpen, setTokenOverrideOpen] = useState(false);
+  const [passkeys, setPasskeys] = useState<PasskeyCredential[]>([]);
+  const [passkeyLabel, setPasskeyLabel] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [deletingPasskeyId, setDeletingPasskeyId] = useState("");
+  const [confirmDeletePasskeyId, setConfirmDeletePasskeyId] = useState("");
+  const [artifactE2EE, setArtifactE2EE] = useState(() => getArtifactE2EEPreference());
+  const passkeySupported = isPasskeySupported();
+  const e2eeKeyActive = hasActiveE2EEKey();
 
   async function loadPushState() {
     setVapid(await apiFetch<VAPIDInfo>("/api/v1/push/vapid-public-key").catch(() => null));
@@ -36,11 +46,69 @@ export default function SettingsDrawer({
     }
   }
 
+  async function loadPasskeys() {
+    try {
+      setPasskeys(await listPasskeys());
+    } catch {
+      setPasskeys([]);
+    }
+  }
+
   useEffect(() => {
     if (!open) return;
     setNotice(""); setTokenDraft(""); setHasSavedToken(Boolean(getSavedToken())); setTokenOverrideOpen(false);
+    setPasskeyLabel(""); setConfirmDeletePasskeyId(""); setArtifactE2EE(getArtifactE2EEPreference());
     void loadPushState();
+    void loadPasskeys();
   }, [open]);
+
+  async function handleRegisterPasskey(e: FormEvent) {
+    e.preventDefault();
+    if (passkeyBusy) return;
+    setPasskeyBusy(true);
+    setNotice("");
+    try {
+      const res = await registerPasskey(passkeyLabel.trim() || "This device");
+      setPasskeyLabel("");
+      await loadPasskeys();
+      setNotice(
+        res.prf_supported
+          ? `Registered passkey "${res.credential.name}" with PRF E2EE support.`
+          : `Registered passkey "${res.credential.name}".`
+      );
+    } catch (err) {
+      setNotice(`Passkey registration error: ${formatApiError(err).message}`);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    setDeletingPasskeyId(id);
+    setNotice("");
+    try {
+      await deletePasskey(id);
+      setConfirmDeletePasskeyId("");
+      setPasskeys((prev) => prev.filter((c) => c.id !== id));
+      setNotice("Removed passkey credential.");
+    } catch (err) {
+      setNotice(`Delete passkey error: ${formatApiError(err).message}`);
+    } finally {
+      setDeletingPasskeyId("");
+    }
+  }
+
+  function handleToggleArtifactE2EE(enabled: boolean) {
+    setArtifactE2EE(enabled);
+    setArtifactE2EEPreference(enabled);
+    setNotice(
+      enabled
+        ? e2eeKeyActive
+          ? "Artifact E2EE enabled using active in-memory PRF key."
+          : "Artifact E2EE enabled. Sign in with a PRF passkey to unlock the in-memory key."
+        : "Artifact E2EE disabled and in-memory key cleared."
+    );
+  }
 
   async function runPush(fn: () => Promise<void>, errPrefix: string) {
     setPushBusy(true); setNotice("");
@@ -86,7 +154,7 @@ export default function SettingsDrawer({
 
   const tokenForm = (
     <form onSubmit={handleSaveToken} className="flex gap-2">
-      <input type="password" value={tokenDraft} onChange={(e) => setTokenDraft(e.target.value)} placeholder="Paste bearer token" className="flex-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--oculus)]" />
+      <input type="password" value={tokenDraft} onChange={(e) => setTokenDraft(e.target.value)} placeholder="Paste bearer token" className="flex-1 border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--oculus)]" />
       <Button type="submit" variant="secondary" size="sm" disabled={!tokenDraft.trim()}>Save</Button>
     </form>
   );
@@ -122,12 +190,117 @@ export default function SettingsDrawer({
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-[var(--ink-primary)]">{pushSubscribed ? "Subscribed on this device" : "Human Gate alerts"}</span>
-            {vapid && vapid.subscriptions > 0 && <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}</span>}
+            {vapid && vapid.subscriptions > 0 && <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}</span>}
           </div>
           <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">Receive native alerts only when a verified build or Inbox decision is waiting for you.</p>
           <div className="flex items-center gap-2">
             <Button variant={pushSubscribed ? "secondary" : "primary"} size="sm" loading={pushBusy} onClick={handleTogglePush}>{pushSubscribed ? "Disable Push" : "Enable Push"}</Button>
             {vapid && vapid.subscriptions > 0 && <Button variant="secondary" size="sm" disabled={pushBusy} onClick={handleTestPush}>Test Push</Button>}
+          </div>
+        </div>
+      </section>
+
+      <section className="space-y-2.5">
+        <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Passkeys and E2EE</h4>
+        <div className="border border-[var(--hairline)] bg-[var(--stone-0)] divide-y divide-[var(--hairline)] text-xs">
+          <div className="p-4 flex items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
+                <span className="font-medium text-[var(--ink-primary)]">Artifact E2EE (WebAuthn PRF)</span>
+                {e2eeKeyActive && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase">
+                    Key active
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">
+                Derive an in-memory AES-256-GCM key from your passkey PRF output. Key material never touches disk or localStorage.
+              </p>
+            </div>
+            <Switch checked={artifactE2EE} onChange={handleToggleArtifactE2EE} size="md" ariaLabel="Artifact E2EE (WebAuthn PRF)" />
+          </div>
+
+          <div className="p-4 space-y-2.5">
+            <div className="text-[11px] font-medium text-[var(--ink-secondary)]">Register Passkey</div>
+            {passkeySupported ? (
+              <form onSubmit={(e) => void handleRegisterPasskey(e)} className="flex gap-2">
+                <input
+                  type="text"
+                  value={passkeyLabel}
+                  onChange={(e) => setPasskeyLabel(e.target.value)}
+                  placeholder="Device label (MacBook, YubiKey)"
+                  className="flex-1 border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                />
+                <Button type="submit" variant="primary" size="sm" loading={passkeyBusy}>
+                  Register Passkey
+                </Button>
+              </form>
+            ) : (
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                WebAuthn passkeys are not supported in this browser.
+              </p>
+            )}
+          </div>
+
+          <div className="p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-[var(--ink-secondary)]">Registered passkeys</span>
+              <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">{passkeys.length}</span>
+            </div>
+            {passkeys.length === 0 ? (
+              <p className="text-[11px] text-[var(--ink-muted)]">No passkeys registered yet.</p>
+            ) : (
+              <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-1)]">
+                {passkeys.map((cred) => (
+                  <div key={cred.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-medium text-[var(--ink-primary)] truncate">
+                          {cred.name || "Passkey"}
+                        </span>
+                        {cred.prf_supported && (
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase shrink-0">
+                            PRF
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                        {cred.last_used_at
+                          ? `Used ${formatRelativeTime(cred.last_used_at)}`
+                          : `Added ${formatRelativeTime(cred.created_at)}`}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {confirmDeletePasskeyId === cred.id ? (
+                        <>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            loading={deletingPasskeyId === cred.id}
+                            onClick={() => void handleDeletePasskey(cred.id)}
+                          >
+                            Confirm
+                          </Button>
+                          <Button variant="ghost" size="sm" onClick={() => setConfirmDeletePasskeyId("")}>
+                            Keep
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={Boolean(deletingPasskeyId)}
+                          onClick={() => setConfirmDeletePasskeyId(cred.id)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </section>

@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.33.2"
+    "version": "v1.34.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -243,6 +243,159 @@
         ]
       }
     },
+    "/api/v1/auth/passkey/credentials": {
+      "get": {
+        "operationId": "auth.passkey-list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List registered WebAuthn Passkey credentials",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/passkey/credentials/{id}": {
+      "delete": {
+        "operationId": "auth.passkey-delete",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Delete a registered WebAuthn Passkey credential",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/passkey/login/begin": {
+      "post": {
+        "operationId": "auth.passkey-login-begin",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Begin WebAuthn Passkey assertion challenge (with PRF salt)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/passkey/login/finish": {
+      "post": {
+        "operationId": "auth.passkey-login-finish",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Verify WebAuthn Passkey assertion and issue session cookie",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/passkey/register/begin": {
+      "post": {
+        "operationId": "auth.passkey-register-begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "Optional passkey device label",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Begin WebAuthn Passkey registration ceremony (with PRF extension)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/passkey/register/finish": {
+      "post": {
+        "operationId": "auth.passkey-register-finish",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Verify WebAuthn Passkey attestation and store credential",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/subscriptions": {
       "get": {
         "operationId": "auth.subscriptions",
@@ -261,6 +414,89 @@
         "summary": "Subscription CLI runner reachability and login status",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/v1/blobs": {
+      "put": {
+        "operationId": "fabric.blob-put",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Upload a content-addressed BLAKE3 blob with automatic deduplication",
+        "tags": [
+          "fabric"
+        ]
+      }
+    },
+    "/api/v1/blobs/{hash}": {
+      "get": {
+        "operationId": "fabric.blob-get",
+        "parameters": [
+          {
+            "description": "Path parameter hash",
+            "in": "path",
+            "name": "hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Download a BLAKE3 blob with Range, ETag, and X-Blake3 verification",
+        "tags": [
+          "fabric"
+        ]
+      },
+      "head": {
+        "operationId": "fabric.blob-head",
+        "parameters": [
+          {
+            "description": "Path parameter hash",
+            "in": "path",
+            "name": "hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Check existence and size of a BLAKE3 blob for instant deduplication",
+        "tags": [
+          "fabric"
         ]
       }
     },
@@ -941,6 +1177,155 @@
         ]
       }
     },
+    "/api/v1/forge/changes/{id}/checkpoints": {
+      "get": {
+        "operationId": "forge.checkpoints",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum checkpoints to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List saved freeze-time checkpoints for a Forge change",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/fork": {
+      "post": {
+        "operationId": "forge.fork",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "model": {
+                    "description": "Optional model override for the forked change",
+                    "type": "string"
+                  },
+                  "prompt_note": {
+                    "description": "Optional steering note for the fork",
+                    "type": "string"
+                  },
+                  "step_num": {
+                    "description": "Step number to fork from",
+                    "type": "integer"
+                  },
+                  "title": {
+                    "description": "Optional title for the forked change",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Fork a new sibling diamond change from any historical step or model",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/freeze": {
+      "post": {
+        "operationId": "forge.freeze",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "step_num": {
+                    "description": "Optional step number for checkpoint metadata",
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Freeze a Forge change into a BLAKE3 checkpoint (CRIU or workspace) at 0 MB RAM",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
     "/api/v1/forge/changes/{id}/land": {
       "post": {
         "operationId": "forge.land",
@@ -1016,6 +1401,38 @@
           }
         },
         "summary": "Resolve a gate or conflict change to ready",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/resume": {
+      "post": {
+        "operationId": "forge.resume",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Resume a frozen Forge change from its latest checkpoint",
         "tags": [
           "forge"
         ]
@@ -3080,6 +3497,47 @@
         ]
       }
     },
+    "/api/v1/sync/snapshot": {
+      "get": {
+        "operationId": "sync.snapshot",
+        "parameters": [
+          {
+            "description": "Session ID",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Space ID filter",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Fetch an ETag-versioned snapshot for 0ms offline-first PWA hydration",
+        "tags": [
+          "sync"
+        ]
+      }
+    },
     "/api/v1/tanks": {
       "get": {
         "operationId": "models.quotas",
@@ -3229,6 +3687,9 @@
       "name": "brain"
     },
     {
+      "name": "fabric"
+    },
+    {
       "name": "forge"
     },
     {
@@ -3269,6 +3730,9 @@
     },
     {
       "name": "stream"
+    },
+    {
+      "name": "sync"
     },
     {
       "name": "system"

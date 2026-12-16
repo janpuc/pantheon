@@ -148,3 +148,64 @@ func (s *Server) handleGetForgeXRay() http.HandlerFunc {
 		return s.Brain.Store.ListXRayEvents(r.Context(), id, runID, parseLimitQuery(r, 200))
 	})
 }
+
+func (s *Server) handleFreezeForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		req := decodeOptionalJSON[struct {
+			StepNum int `json:"step_num"`
+		}](r)
+		res, err := s.forge().FreezeChange(r.Context(), id, s.blobs(), forge.FreezeInput{StepNum: req.StepNum})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "freeze"})
+		return res, nil
+	})
+}
+
+func (s *Server) handleResumeForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		res, err := s.forge().ResumeChange(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "resume"})
+		return res, nil
+	})
+}
+
+func (s *Server) handleListForgeCheckpoints() http.HandlerFunc {
+	return listEP("checkpoints", func(r *http.Request) ([]brain.ForgeCheckpoint, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			return nil, errStatus(http.StatusBadRequest, "change id is required")
+		}
+		if ch, err := s.Brain.Store.GetForgeChange(r.Context(), id); err == nil && ch != nil {
+			id = ch.ID
+		}
+		return s.Brain.Store.ListForgeCheckpoints(r.Context(), id, parseLimitQuery(r, 50))
+	})
+}
+
+func (s *Server) handleForkForgeChange() http.HandlerFunc {
+	return jsonEP(http.StatusCreated, func(r *http.Request, in forge.ForkInput) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		forked, err := s.forge().ForkChange(r.Context(), id, in)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
+			}
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
+		return map[string]any{"change": forked}, nil
+	})
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/mcpserver"
 	"github.com/janpuc/pantheon/internal/notify"
@@ -166,6 +167,8 @@ type Server struct {
 	Engines                                                              *engine.Registry
 	Workflows                                                            *workflow.Manager
 	Forge                                                                *forge.Manager
+	Blobs                                                                *fabric.BlobStore
+	WebAuthn                                                             *auth.WebAuthnManager
 	Auth                                                                 *auth.Authenticator
 	Broker                                                               *Broker
 	Metrics                                                              *Metrics
@@ -175,11 +178,14 @@ type Server struct {
 	Logger                                                               *slog.Logger
 	LocalBridges                                                         *LocalBridgeRegistry
 	PublicURL, InternalMCP, InternalMCPTok, SubRunnerURL, SubRunnerToken string
-	BuildKitHost                                                         string
+	BuildKitHost, HTTP3AltSvcPort, ZeroURL                               string
+	TSNetConfig                                                          fabric.TSNetConfig
 	Namespace, Version                                                   string
 
 	localBridgeOnce   sync.Once
 	forgeOnce         sync.Once
+	blobsOnce         sync.Once
+	webauthnOnce      sync.Once
 	realtimeOnce      sync.Once
 	realtimeStartOnce sync.Once
 	realtimeHub       *RealtimeHub
@@ -272,6 +278,8 @@ func (s *Server) Handler() http.Handler {
 		{"system.ready", "GET /readyz", "Server readiness check", s.handleReadyz, nil, nil},
 		{"auth.me", "GET /api/v1/auth/me", "Current authentication state and mode", s.Auth.HandleAuthInfo, nil, nil},
 		{"auth.logout", "POST /api/v1/auth/logout", "Clear current browser session", s.Auth.HandleLogout, nil, nil},
+		{"auth.passkey-login-begin", "POST /api/v1/auth/passkey/login/begin", "Begin WebAuthn Passkey assertion challenge (with PRF salt)", s.handlePasskeyLoginBegin(), nil, nil},
+		{"auth.passkey-login-finish", "POST /api/v1/auth/passkey/login/finish", "Verify WebAuthn Passkey assertion and issue session cookie", s.handlePasskeyLoginFinish, nil, nil},
 	}
 	apiRoutes := []routeDef{
 		{"system.openapi", "GET /api/v1/openapi.json", "OpenAPI 3.1.0 JSON specification", s.handleOpenAPISpec, nil, nil},
@@ -346,8 +354,23 @@ func (s *Server) Handler() http.Handler {
 		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Atomically undo a landed Forge change back to pre_land_op_id", s.handleUndoForgeChange(), nil, nil},
 		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), nil, nil},
 		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a gate or conflict change to ready", s.handleResolveForgeChange(), nil, ps("notes|Optional resolution notes")},
+		{"forge.freeze", "POST /api/v1/forge/changes/{id}/freeze", "Freeze a Forge change into a BLAKE3 checkpoint (CRIU or workspace) at 0 MB RAM", s.handleFreezeForgeChange(), nil, ps("step_num|integer|Optional step number for checkpoint metadata")},
+		{"forge.resume", "POST /api/v1/forge/changes/{id}/resume", "Resume a frozen Forge change from its latest checkpoint", s.handleResumeForgeChange(), nil, nil},
+		{"forge.checkpoints", "GET /api/v1/forge/changes/{id}/checkpoints", "List saved freeze-time checkpoints for a Forge change", s.handleListForgeCheckpoints(), ps("limit|integer|Maximum checkpoints to return"), nil},
+		{"forge.fork", "POST /api/v1/forge/changes/{id}/fork", "Fork a new sibling diamond change from any historical step or model", s.handleForkForgeChange(), nil, ps("step_num|integer|Step number to fork from", "model|Optional model override for the forked change", "title|Optional title for the forked change", "prompt_note|Optional steering note for the fork")},
 		{"forge.xray", "GET /api/v1/forge/changes/{id}/xray", "List kernel and worker X-Ray security telemetry events for a Forge change", s.handleGetForgeXRay(), ps("limit|integer|Maximum X-Ray events to return"), nil},
 		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
+
+		{"fabric.blob-put", "PUT /api/v1/blobs", "Upload a content-addressed BLAKE3 blob with automatic deduplication", s.handlePutBlob(), nil, nil},
+		{"fabric.blob-head", "HEAD /api/v1/blobs/{hash}", "Check existence and size of a BLAKE3 blob for instant deduplication", s.handleHeadBlob, nil, nil},
+		{"fabric.blob-get", "GET /api/v1/blobs/{hash}", "Download a BLAKE3 blob with Range, ETag, and X-Blake3 verification", s.handleGetBlob, nil, nil},
+
+		{"sync.snapshot", "GET /api/v1/sync/snapshot", "Fetch an ETag-versioned snapshot for 0ms offline-first PWA hydration", s.handleSyncSnapshot, ps("session_id|Session ID", "project_id|Optional Space ID filter"), nil},
+
+		{"auth.passkey-register-begin", "POST /api/v1/auth/passkey/register/begin", "Begin WebAuthn Passkey registration ceremony (with PRF extension)", s.handlePasskeyRegisterBegin(), nil, ps("name|Optional passkey device label")},
+		{"auth.passkey-register-finish", "POST /api/v1/auth/passkey/register/finish", "Verify WebAuthn Passkey attestation and store credential", s.handlePasskeyRegisterFinish(), nil, nil},
+		{"auth.passkey-list", "GET /api/v1/auth/passkey/credentials", "List registered WebAuthn Passkey credentials", s.handleListPasskeys(), nil, nil},
+		{"auth.passkey-delete", "DELETE /api/v1/auth/passkey/credentials/{id}", "Delete a registered WebAuthn Passkey credential", s.handleDeletePasskey(), nil, nil},
 
 		{"models.policy", "GET /api/v1/policy", "Get 5-role model routing policy", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			pid := strings.TrimSpace(r.URL.Query().Get("project_id"))
@@ -451,7 +474,7 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write([]byte("pantheond is running"))
 		})
 	}
-	return s.wrapMiddleware(mux)
+	return fabric.AltSvcMiddleware(s.HTTP3AltSvcPort, s.wrapMiddleware(mux))
 }
 
 var gzipWriterPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression); return w }}
@@ -544,6 +567,7 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") &&
 			!strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") &&
 			!strings.HasPrefix(r.URL.Path, "/git/") &&
+			!strings.HasPrefix(r.URL.Path, "/api/v1/blobs") &&
 			r.URL.Path != "/api/v1/agui/stream" &&
 			r.URL.Path != "/api/v1/realtime"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
@@ -706,10 +730,18 @@ func (s *Server) buildStatusPayload(ctx context.Context, full bool) map[string]a
 	if s.Workflows != nil {
 		workerDriver = s.Workflows.DriverName()
 	}
+	fabricStatus := fabric.FabricStatus{
+		HTTP3Enabled: s.HTTP3AltSvcPort != "",
+		TSNet:        fabric.TSNetStatusFor(s.TSNetConfig),
+	}
+	if bs := s.blobs(); bs != nil {
+		fabricStatus.Iroh = bs.ProbeIroh(ctx)
+	}
 	out := map[string]any{
 		"version": s.Version, "namespace": firstNonEmptyStr(s.Namespace, "pantheon"),
 		"database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows != nil && s.Workflows.RestateEnabled(),
 		"worker_driver": workerDriver, "buildkit": runtime.ProbeBuildKit(ctx, s.BuildKitHost),
+		"brain_engines": s.Brain.Store.SearchEngines(), "fabric": fabricStatus, "zero_url": s.ZeroURL,
 		"foreground_model": fgModel, "project_count": len(projects), "inbox_open_count": len(inbox),
 		"active_runs": activeRuns, "mcp_servers": mcpServers, "quotas": quotas,
 	}

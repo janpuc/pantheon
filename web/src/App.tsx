@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
+import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
+import { clearActiveE2EEKey } from "./auth/passkey";
+import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
 import { NowRunningBar } from "./NowRunningBar";
 import { InboxView } from "./components/InboxView";
 import { SignInScreen } from "./components/SignInScreen";
@@ -70,6 +72,7 @@ export default function App() {
   const [sseConnected, setSseConnected] = useState(false);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [apiReconnecting, setApiReconnecting] = useState(false);
+  const [replicaSyncing, setReplicaSyncing] = useState(false);
   const [browserOffline, setBrowserOffline] = useState(() => (typeof navigator !== "undefined" ? !navigator.onLine : false));
 
   const [panel, setPanel] = useState<PanelId | null>(null);
@@ -93,12 +96,45 @@ export default function App() {
   const selectedProjectRef = useRef<ProjectDetail | null>(selectedProject);
   const isStreamingRef = useRef(false);
   const realtimeConnectedRef = useRef(realtimeConnected);
+  const prevRealtimeConnectedRef = useRef(false);
+  const projectsRef = useRef<Project[]>(projects);
+  const forgeChangesRef = useRef<ForgeChange[]>(forgeChanges);
+  const statusRef = useRef<StatusResponse | null>(status);
+  const rawEventsRef = useRef<StreamEventRecord[]>([]);
+  const persistTimerRef = useRef<number | null>(null);
 
   mountedProjectRef.current = mountedProject;
   inspectedRunRef.current = inspectedRun;
   selectedProjectRef.current = selectedProject;
   isStreamingRef.current = messages.some((m) => m.streaming);
   realtimeConnectedRef.current = realtimeConnected;
+  projectsRef.current = projects;
+  forgeChangesRef.current = forgeChanges;
+  statusRef.current = status;
+
+  const schedulePersistReplica = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      void saveLocalSnapshot({
+        spaces: projectsRef.current,
+        forgeChanges: forgeChangesRef.current,
+        events: rawEventsRef.current,
+        status: statusRef.current,
+        updatedAt: Date.now(),
+      });
+    }, 120);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -113,6 +149,7 @@ export default function App() {
   const refreshStatus = useCallback(async () => {
     try {
       const st = await apiFetch<StatusResponse>("/api/v1/status");
+      statusRef.current = st;
       setStatus(st);
       if (st.active_run_steps) setLiveActiveSteps((prev) => ({ ...prev, ...st.active_run_steps }));
       const curRun = inspectedRunRef.current;
@@ -120,8 +157,9 @@ export default function App() {
         const updated = st.recent_runs.find((r) => r.id === curRun.id);
         if (updated) setInspectedRun(updated);
       }
+      schedulePersistReplica();
     } catch (err) { console.error("refresh status error:", err); }
-  }, []);
+  }, [schedulePersistReplica]);
 
   const refreshInbox = useCallback(async () => {
     try {
@@ -133,26 +171,65 @@ export default function App() {
   const refreshForge = useCallback(async () => {
     try {
       const changes = await listForgeChanges();
+      forgeChangesRef.current = changes;
       setForgeChanges(changes);
+      schedulePersistReplica();
     } catch (err) { console.error("refresh forge error:", err); }
-  }, []);
+  }, [schedulePersistReplica]);
 
   const refreshProjects = useCallback(async () => {
     try {
       const projs = await apiFetch<{ projects: Project[] }>("/api/v1/projects");
-      setProjects(projs.projects || []);
+      const list = projs.projects || [];
+      projectsRef.current = list;
+      setProjects(list);
+      schedulePersistReplica();
     } catch (err) { console.error("refresh projects error:", err); }
-  }, []);
+  }, [schedulePersistReplica]);
 
   const refreshEvents = useCallback(async (projectId?: string) => {
     if (isStreamingRef.current) return;
     const pid = projectId !== undefined ? projectId : mountedProjectRef.current;
     try {
       const evs = await apiFetch<{ events: StreamEventRecord[] }>(`/api/v1/stream/events${pid ? `?project_id=${encodeURIComponent(pid)}` : ""}`);
+      const list = evs.events || [];
+      if (!pid) {
+        rawEventsRef.current = list;
+        schedulePersistReplica();
+      }
       if (!isStreamingRef.current) {
-        setMessages(mapStreamEvents(evs.events || []));
+        setMessages(mapStreamEvents(list));
       }
     } catch (err) { console.error("refresh events error:", err); }
+  }, [schedulePersistReplica]);
+
+  const syncReplicaSnapshot = useCallback(async () => {
+    setReplicaSyncing(true);
+    try {
+      const res = await syncSnapshotFromServer("", getSavedToken());
+      if (res.status === "updated" && res.snapshot) {
+        const snap = res.snapshot;
+        projectsRef.current = snap.spaces;
+        forgeChangesRef.current = snap.forgeChanges;
+        rawEventsRef.current = snap.events;
+        setProjects(snap.spaces);
+        setForgeChanges(snap.forgeChanges);
+        if (snap.status) {
+          statusRef.current = snap.status;
+          setStatus(snap.status);
+          if (snap.status.active_run_steps) {
+            setLiveActiveSteps((prev) => ({ ...prev, ...snap.status!.active_run_steps }));
+          }
+        }
+        if (!isStreamingRef.current) {
+          const pid = mountedProjectRef.current;
+          const visibleEvents = pid ? snap.events.filter((ev) => ev.project_id === pid) : snap.events;
+          setMessages(mapStreamEvents(visibleEvents));
+        }
+      }
+    } finally {
+      setReplicaSyncing(false);
+    }
   }, []);
 
   const refreshInspectedSteps = useCallback(async (runId: string) => {
@@ -179,9 +256,53 @@ export default function App() {
   }, [mountedProject, refreshEvents, refreshForge, refreshInbox, refreshProjects, refreshStatus]);
 
   useEffect(() => {
+    let cancelled = false;
+    const snapshotPromise = loadLocalSnapshot().then((snap) => {
+      if (cancelled || !snap) return null;
+      if (snap.spaces.length > 0 && projectsRef.current.length === 0) {
+        projectsRef.current = snap.spaces;
+        setProjects(snap.spaces);
+      }
+      if (snap.forgeChanges.length > 0 && forgeChangesRef.current.length === 0) {
+        forgeChangesRef.current = snap.forgeChanges;
+        setForgeChanges(snap.forgeChanges);
+      }
+      if (snap.events.length > 0 && rawEventsRef.current.length === 0) {
+        rawEventsRef.current = snap.events;
+        if (!isStreamingRef.current) {
+          setMessages((prev) => (prev.length === 0 ? mapStreamEvents(snap.events) : prev));
+        }
+      }
+      if (snap.status && !statusRef.current) {
+        statusRef.current = snap.status;
+        setStatus(snap.status);
+        if (snap.status.active_run_steps) {
+          setLiveActiveSteps((prev) => ({ ...snap.status!.active_run_steps, ...prev }));
+        }
+      }
+      return snap;
+    });
+
     void apiFetch<AuthInfo>("/api/v1/auth/me")
-      .then(setAuth)
-      .catch(() => setAuth({ mode: "token", authenticated: false, login_url: "/api/v1/auth/oidc/login" }));
+      .then((info) => {
+        if (!cancelled) setAuth(info);
+      })
+      .catch(async (err: unknown) => {
+        if (cancelled) return;
+        const isNetworkFailure = err instanceof ApiError && err.code === "network_error";
+        const cached = await snapshotPromise;
+        if (!cancelled && isNetworkFailure && cached) {
+          setAuth({ mode: "token", authenticated: true, login_url: "/api/v1/auth/oidc/login" });
+          return;
+        }
+        if (!cancelled) {
+          setAuth({ mode: "token", authenticated: false, login_url: "/api/v1/auth/oidc/login" });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -191,13 +312,29 @@ export default function App() {
     });
     const offConn = onConnectivityChange(setApiReconnecting);
     const onOffline = () => setBrowserOffline(true);
-    const onOnline = () => { setBrowserOffline(false); setConnectivityReconnecting(false); };
+    const onOnline = () => {
+      setBrowserOffline(false);
+      setConnectivityReconnecting(false);
+      void syncReplicaSnapshot();
+    };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     return () => { offUnauth(); offConn(); window.removeEventListener("offline", onOffline); window.removeEventListener("online", onOnline); };
-  }, []);
+  }, [syncReplicaSnapshot]);
 
-  useEffect(() => { if (auth?.authenticated) void refreshAll(); }, [auth?.authenticated, refreshAll]);
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    void syncReplicaSnapshot();
+    void refreshAll();
+  }, [auth?.authenticated, refreshAll, syncReplicaSnapshot]);
+
+  useEffect(() => {
+    const wasConnected = prevRealtimeConnectedRef.current;
+    prevRealtimeConnectedRef.current = realtimeConnected;
+    if (!wasConnected && realtimeConnected && auth?.authenticated) {
+      void syncReplicaSnapshot();
+    }
+  }, [realtimeConnected, auth?.authenticated, syncReplicaSnapshot]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -359,6 +496,20 @@ export default function App() {
     } catch { setSavedToken(""); setAuthError("Unable to validate token."); }
   };
 
+  const handlePasskeySignInSuccess = useCallback(async () => {
+    setAuthError("");
+    try {
+      const info = await apiFetch<AuthInfo>("/api/v1/auth/me");
+      if (info.authenticated) {
+        setAuth(info);
+        return;
+      }
+      setAuth({ mode: auth?.mode || "token", authenticated: true, login_url: auth?.login_url || "/api/v1/auth/oidc/login" });
+    } catch {
+      setAuth({ mode: auth?.mode || "token", authenticated: true, login_url: auth?.login_url || "/api/v1/auth/oidc/login" });
+    }
+  }, [auth?.login_url, auth?.mode]);
+
   const openArtifactInspector = async (artifactId: string, preferredTab?: string) => {
     try {
       const bundle = await apiFetch<ArtifactBundle>(`/api/v1/artifacts/${encodeURIComponent(artifactId.replace(/^artifact:\/\//, ""))}`);
@@ -459,7 +610,7 @@ export default function App() {
   ], [autocompleteEnabled, distinctModels, mountedProject, toggleAutocomplete]);
 
   if (auth === null) return <div className="min-h-dvh flex items-center justify-center bg-[var(--stone-0)] text-[var(--ink-primary)] p-6"><OculusBeam variant="shaft" tone="oculus" label="Connecting to Pantheon" /></div>;
-  if (!auth.authenticated) return <SignInScreen auth={auth} tokenInput={tokenInput} authError={authError} onTokenChange={setTokenInput} onSubmit={handleTokenSignIn} />;
+  if (!auth.authenticated) return <SignInScreen auth={auth} tokenInput={tokenInput} authError={authError} onTokenChange={setTokenInput} onSubmit={handleTokenSignIn} onPasskeySuccess={handlePasskeySignInSuccess} />;
 
   const navItems: Array<{ id: View; label: string; keyHint: string; icon: ReactNode; badge?: number; live?: boolean }> = [
     { id: "stream", label: "Stream", keyHint: "1", icon: <MessageSquare className="w-4 h-4" /> },
@@ -547,7 +698,7 @@ export default function App() {
             <div className="flex items-center gap-1 sm:gap-2">
               {distinctModels.length > 0 && (
                 <>
-                  <button type="button" onClick={() => setPanel("cmd")} className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 rounded-[2px] text-[11px] font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-[var(--ink-primary)] max-w-36 truncate">
+                  <button type="button" onClick={() => setPanel("cmd")} className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 text-[11px] font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-[var(--ink-primary)] max-w-36 truncate">
                     <Cpu className="w-3 h-3 text-[var(--oculus)] shrink-0" /><span className="truncate">{shortModelName(status?.foreground_model)}</span>
                   </button>
                   <Select size="sm" align="right" value={status?.foreground_model || ""} onChange={(val) => { handleSelectModel(val); showToast(`Voice: ${shortModelName(val)}`); }} options={groupedModelOptions} className="hidden sm:block w-52" title={status?.status_line} ariaLabel="Foreground model" />
@@ -561,13 +712,15 @@ export default function App() {
           </div>
         </header>
 
-        {(browserOffline || apiReconnecting) && (
+        {(browserOffline || apiReconnecting || replicaSyncing) && (
           <div className="shrink-0 bg-[var(--stone-1)] border-b border-[var(--hairline)]">
-            <OculusBeam variant="hairline" tone="amber" />
-            <div className="px-4 py-1.5 flex items-center justify-between gap-2 text-xs font-mono text-[var(--amber)]">
-              <span>{browserOffline ? "Offline. Waiting for network" : "Reconnecting to Pantheon"}</span>
-              <button type="button" onClick={() => void refreshAll()} className="text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
-            </div>
+            <OculusBeam variant="hairline" tone={browserOffline ? "amber" : "oculus"} thickness={1} />
+            {(browserOffline || apiReconnecting) && (
+              <div className="px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--amber)]">
+                <span>{browserOffline ? "Offline replica active" : "Reconnecting live sync"}</span>
+                <button type="button" onClick={() => { void syncReplicaSnapshot(); void refreshAll(); }} className="text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
+              </div>
+            )}
           </div>
         )}
 
@@ -587,6 +740,8 @@ export default function App() {
                 mountedProject={mountedProject}
                 runs={status?.recent_runs || []}
                 activeSteps={liveActiveSteps}
+                availableModels={distinctModels}
+                tanks={status?.tanks}
                 onRefresh={refreshForge}
                 onOpenStepRail={(r) => void openStepRail(r)}
                 onCancelRun={handleCancelRun}
@@ -664,7 +819,7 @@ export default function App() {
             status={status}
             auth={auth}
             onTokenSaved={() => void refreshAll()}
-            onSignOut={() => { setSavedToken(""); closePanel(); void fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => null).finally(() => window.location.reload()); }}
+            onSignOut={() => { clearActiveE2EEKey(); setSavedToken(""); closePanel(); void fetch("/api/v1/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => null).finally(() => window.location.reload()); }}
           />
         )}
         {inspectedRun && <StepRailModal run={inspectedRun} steps={inspectedSteps} steers={inspectedSteers} loadError={inspectedLoadErr} onRetryLoad={() => void openStepRail(inspectedRun)} zIndexClass="z-[55]" closeOnEscape={false} onClose={() => { setInspectedRun(null); setInspectedLoadErr(null); }} onSteer={handleSteerRun} onCancel={handleCancelRun} />}

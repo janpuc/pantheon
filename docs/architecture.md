@@ -4,14 +4,14 @@ Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired
 
 ## Brain, Mouth, and Hands
 
-- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall, journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
-- **The Mouth (`Stream`, `Inbox`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks, inline completions, and push alerts only when a decision waits on you.
-- **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, runs checks automatically, breaks stuck loops, previews live apps, and ships clean pull requests.
+- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with RRF hybrid search (`pgvector` HNSW or `pgvectorscale` DiskANN plus `ParadeDB` BM25, `pg_trgm`, or full-text recall), journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
+- **The Mouth (`Stream`, `The Forge`, TUI, Embedded SSH, Mobile PWA):** Gives you two calm surfaces across phone, browser, and terminal. Delivers 0ms offline-first IndexedDB PWA sync, PostgreSQL `LISTEN / NOTIFY` realtime pulses, modern terminal protocols (`DEC 2026`, `OSC 9;4`, `OSC 99`, Kitty Graphics), and WebAuthn `PRF` Passkeys.
+- **The Hands (`SandboxWarmPool`, `k8s-job` workers, Code Mode, Landlock):** Claims sub-100ms pre-warmed sandboxes with modular Kubernetes `ImageVolume` toolchains and Linux `Landlock` LSM confinement, executes QuickJS-WASM Code Mode, runs sensors automatically, breaks stuck loops, and lands verified changes directly in The Forge.
 
 Live execution loop:
 
 ```text
-Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job Workers) -> Inbox (Human Gate & Ship PR)
+Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Hands (WarmPool, Landlock, Code Mode) -> The Forge (Land, Undo, Freeze, Fork)
 ```
 
 ## System Topology
@@ -19,29 +19,31 @@ Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mod
 ```text
 +-------------------------------------------------------------------+
 | Clients                                                           |
-|  - Mobile / Desktop PWA (embedded in pantheond, AG-UI SSE + Push) |
-|  - Terminal TUI & OpenAPI CLI (pantheon binary, OSC 52 / 7501)    |
+|  - 0ms Offline-First PWA (IndexedDB + ETag sync + WebAuthn PRF)   |
+|  - Terminal TUI & OpenAPI CLI (DEC 2026 / OSC 9;4 / OSC 99)       |
+|  - Zero-Install Wish SSH TUI & Native Git Origin (port 2222)      |
 +---------------------------------+---------------------------------+
-                                  | HTTPS (Bearer token or OIDC)
+                                  | HTTPS / HTTP/3 QUIC / tsnet
                                   v
 +-------------------------------------------------------------------+
 | pantheond Control Plane (single static Go binary)                 |
-|  - HTTP + OpenAPI 3.1 API (:8080) & embedded PWA static assets    |
+|  - HTTP + OpenAPI 3.1 API (:8080), /git/<space>.git, /api/v1/blobs|
+|  - PostgreSQL LISTEN / NOTIFY Realtime Bus (/api/v1/realtime)     |
 |  - 5-Role Model Router + Quota-Aware Policy + Personal Scoreboard |
 |  - Universal 2-Tool Code Mode (64 MiB wazero QuickJS-WASM)        |
-|  - Hybrid Brain Store (SQLite FTS5 or Postgres pgvector+tsvector) |
+|  - RRF Hybrid Brain (pgvector / vectorscale + BM25 / pg_trgm)     |
 |  - Restate Workflow Service (:9080) for RunWorkflow & Watch       |
 +----+--------------------+---------------------+-------------------+
      |                    |                     |
-     | OpenAI / MCP       | Internal HTTP       | Kubernetes Jobs API
+     | OpenAI / MCP       | Internal HTTP       | WarmPool / K8s Jobs
      v                    v                     v
 +------------+   +-------------------+   +--------------------------+
-| LLM & MCP  |   | pantheon-sub-     |   | Ephemeral Worker Jobs    |
-| Gateway    |   | runner (optional) |   | (non-root uid=1000)      |
-|            |   | - pi / claude /   |   | - mise 3-tier tooling    |
-| - API LLMs |   |   codex / agy     |   | - git clone + patch      |
-| - Local    |   | - 1Gi auth PVC    |   | - auto-sensors + diff    |
-|   micro    |   | - quota probes    |   | - optional 5Gi cache PVC |
+| LLM & MCP  |   | pantheon-sub-     |   | Isolated Worker Sandboxes|
+| Gateway    |   | runner (optional) |   | (non-root + Landlock LSM)|
+|            |   | - pi / claude /   |   | - ImageVolume toolchains |
+| - API LLMs |   |   codex / agy     |   | - jj + ast-grep + difft  |
+| - Local    |   | - 1Gi auth PVC    |   | - CRIU Freeze / Fork     |
+|   micro    |   | - quota probes    |   | - optional BuildKit cache|
 | - MCP      |   +-------------------+   +--------------------------+
 +------------+
      |
@@ -49,9 +51,9 @@ Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mod
 +-----------------------------+     +-------------------------------+
 | PostgreSQL 16+ (pgvector)   |     | Restate Server (1.8.1)        |
 | - projects, runs, steps     |     | - Step journaling & replay    |
-| - inbox_cards, stream_msgs  |     | - Virtual Object single-writer|
-| - claims (vector + tsvector)|     | - Durable timers (Watch/Wake) |
-| - usage, policies, push     |     | - Human Gate awakeables       |
+| - forge_changes, xray       |     | - Virtual Object single-writer|
+| - claims (RRF vector+BM25)  |     | - Durable timers (Watch/Wake) |
+| - passkeys, blobs, sync     |     | - Human Gate awakeables       |
 +-----------------------------+     +-------------------------------+
 ```
 
@@ -78,7 +80,7 @@ Pantheon uses two distinct execution paths depending on whether work is interact
 
 1. A build starts from Stream, `pantheon spark --build`, `POST /api/v1/runs`, Watch and Wake, or a Best-of-2 race.
 2. `pantheond` invokes `RunWorkflow` through Restate Ingress (`:8080` on `pantheon-restate`). Restate acquires the project's single-writer lock and journals every step.
-3. Each workflow step runs inside `restate.Run(...)` so replays after pod restarts are 100% deterministic:
+3. Each workflow step runs inside `restate.Run` so replays after pod restarts are 100% deterministic:
    - **Plan and route**: resolves the `code` role (failing over across included pools when usage crosses `90%`).
    - **Provision worker**: creates a hardened non-root Kubernetes Job (`pantheon-worker`) with ephemeral emptyDir workspace and optional shared `mise` tool cache PVC.
    - **Generate, test, and iterate**: applies changes, runs auto-detected language sensors (`go test`, `npm test`, `pytest`, `cargo test`, `ruff`, `tsc`), records every step to the vertical Step Rail, and injects any live human Steer messages between turns.
@@ -92,8 +94,8 @@ Pantheon runs an idempotent schema migration on startup and supports two databas
 | Capability | SQLite (`driver: sqlite`) | PostgreSQL (`driver: postgres`) |
 | --- | --- | --- |
 | Target environment | Local laptop, single-node dev | Production Kubernetes cluster |
-| Full-text search | SQLite FTS5 (`claims_fts`) | Native `tsvector` + GIN index |
-| Semantic vector recall | Cosine similarity over stored vectors | `pgvector` embeddings + cross-encoder rerank |
+| Full-text search | SQLite FTS5 (`claims_fts`) | `ParadeDB` BM25, `pg_trgm`, or native `tsvector` + GIN |
+| Semantic vector recall | Cosine similarity over stored vectors | `pgvector` HNSW or `pgvectorscale` DiskANN + RRF + rerank |
 | Concurrency | Single-writer WAL mode | Multi-connection `pgxpool` |
 | Backups | Single file copy | CloudNativePG WAL + Kopiur snapshots |
 
@@ -104,7 +106,9 @@ Core tables maintained by `pantheond`:
 - `runs`, `run_steps`, `run_steers`: durable run state, model and route reason, token and cost totals, per-step Step Rail telemetry, and mid-run steer log.
 - `inbox_cards`: structured Decision Cards, sensor outputs, audit verdicts, artifact references, and shipped PR URLs.
 - `stream_messages`: ordered conversation history per scope (`global` or project ID) supporting deterministic Undo.
-- `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts`).
+- `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts` or content-addressed `/data/blobs`).
+- `passkey_credentials`: registered WebAuthn `ES256` and `RS256` Passkey credentials with `prf_supported` flags for client-side E2EE key derivation.
+- `forge_changes`, `forge_xray_events`, `space_symbols`: living `jj` Change Graph nodes, CRIU and workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
 - `role_policies`, `usage_ledger`, `scoreboard_events`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
 - `push_subscriptions`, `kv_meta`: Web Push endpoints and auto-generated VAPID keys.
 
@@ -159,7 +163,7 @@ When `serviceMonitor.enabled=true`, Pantheon exposes `/metrics` on port `8080` w
 
 Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`jj`) and Git change graph built directly into `pantheond`:
 
-1. **Built-in Space Git Origin:** creating a Space automatically initializes a bare Git repository under `<dataDir>/repos/<space>.git` with a seeded `main` branch. `pantheond` serves authenticated Git Smart HTTP at `/git/<space>.git/...` (supporting both Bearer tokens and HTTP Basic auth) and non-PTY SSH Git exec (`git-upload-pack` and `git-receive-pack`) over the embedded Wish SSH server alongside interactive PTY TUI sessions. Optional bidirectional remote mirroring pushes `main` to `repo_url` on Land whenever configured.
+1. **Built-in Space Git Origin:** creating a Space automatically initializes a bare Git repository under `<dataDir>/repos/<space>.git` with a seeded `main` branch. `pantheond` serves authenticated Git Smart HTTP at `/git/<space>.git` (supporting both Bearer tokens and HTTP Basic auth) and non-PTY SSH Git exec (`git-upload-pack` and `git-receive-pack`) over the embedded Wish SSH server alongside interactive PTY TUI sessions. Optional bidirectional remote mirroring pushes `main` to `repo_url` on Land whenever configured.
 2. **Living Change Graph and Atomic Land / Undo:** every worker run creates a linked `forging` node in `forge_changes` and emits `forge_updated` pulses over PostgreSQL `LISTEN / NOTIFY`. When verified, operators click or press **Land** (`POST /api/v1/forge/changes/{id}/land`) to commit directly onto `main`, recording `pre_land_op_id` and `post_land_op_id` for instant atomic rollback (`POST /api/v1/forge/changes/{id}/undo`).
 3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `jj` (Jujutsu), `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
 4. **Portable Previews:** `/preview/<change-id>/` serves sandboxed static previews directly from `pantheond` with zero external ingress lock-in, automatically expiring after 15 minutes or immediately on Land or Abandon.
@@ -172,3 +176,35 @@ Pantheon decouples worker startup latency, language toolchains, container builds
 2. **Modular OCI Toolchains via Kubernetes `ImageVolume` (KEP-4639):** attaches OCI image volumes read-only at `/opt/tc/<name>` across both `agent-sandbox` and `k8s-job` workers (global `worker.imageVolumes` or per-Space `manifest.toolchains`) and prepends `/opt/tc/<name>/bin` to `PATH`.
 3. **Rootless BuildKit Shared Cluster Cache:** optional rootless `moby/buildkit` Deployment + Service (`buildkit.enabled: true`) exposed via `BUILDKIT_HOST` to workers bundled with `buildctl` and checked automatically by `pantheon doctor`.
 4. **Linux Landlock LSM + Live Kernel X-Ray:** worker commands execute inside `pantheon-landlock` (pure-Go Linux Landlock ABI v1 to v6 self-confinement allowing read-only system roots and read-write `/workspace` + `/tmp` while blocking `~/.ssh` and `/var/run/secrets` at the kernel level). Every process, file write, outbound target, and blocked operation streams into `forge_xray_events` (from worker telemetry plus optional Cilium Tetragon ingestion) and renders live in the TUI and PWA Forge `X-Ray` inspector (`GET /api/v1/forge/changes/{id}/xray`).
+
+## Zero-Drop Content-Addressed Fabric
+
+Pantheon stores immutable payloads once and streams them reliably across intermittent mobile, laptop, and cluster links:
+
+1. **BLAKE3 Content-Addressed Blobs (`/api/v1/blobs`):** `pantheond` exposes `PUT`, `GET`, and `HEAD` endpoints keyed by hex BLAKE3 digest under `PANTHEON_BLOBS_DIR` (default `/data/blobs`). Artifacts, worker bundles, preview screenshots, and frozen workspace checkpoints deduplicate automatically and verify integrity on read.
+2. **Optional `Iroh` P2P Replication:** when `fabric.iroh.enabled=true` (`PANTHEON_IROH_ENDPOINT` and optional `PANTHEON_IROH_NODE_ID`), `pantheond` bridges BLAKE3 blobs to a local or cluster `Iroh` node for resumable peer-to-peer transfers without bottlenecking central ingress.
+3. **Optional HTTP/3 QUIC Listener:** enabling `fabric.http3.enabled=true` (`PANTHEON_HTTP3_ADDR`, `PANTHEON_HTTP3_CERT`, `PANTHEON_HTTP3_KEY`, `PANTHEON_HTTP3_ALTSVC_PORT`) serves HTTP/3 over UDP alongside HTTP/1.1 and HTTP/2 and advertises `Alt-Svc` headers for fast connection migration on mobile networks.
+4. **Optional Embedded Tailscale `tsnet` Mesh:** enabling `fabric.tsnet.enabled=true` (`PANTHEON_TSNET_HOSTNAME`, `PANTHEON_TSNET_AUTHKEY`, `PANTHEON_TSNET_STATE_DIR`) joins `pantheond` directly to a private tailnet with automatic TLS and zero public port exposure.
+
+## Time-Travel Workspaces (`Freeze`, `Resume`, and `Fork Here`)
+
+Every Forge change supports deterministic workspace suspension and branching without wasting cluster memory:
+
+1. **Freeze (`POST /api/v1/forge/changes/{id}/freeze`):** captures a `CRIU` process checkpoint (when supported by the runtime) together with the current `jj` operation ID and workspace snapshot into the BLAKE3 blob store, then terminates the active worker pod so idle state holds `0 B` of compute RAM. Trigger with `z` in the TUI or the **Freeze** button in the PWA Forge inspector.
+2. **Resume (`POST /api/v1/forge/changes/{id}/resume`):** claims a fresh `SandboxWarmPool` pod, hydrates the BLAKE3 checkpoint and `jj` operation state, and continues work seamlessly from the exact stopped point.
+3. **Fork Here (`POST /api/v1/forge/changes/{id}/fork`):** creates a parallel sibling node (`◇`) in the Forge Change Graph from any active, frozen, or historical change so you can explore an alternative fix or race two models without touching the original branch. Trigger with `f` in the TUI or **Fork Here** in the PWA.
+
+## Brain RRF Hybrid Search Engine
+
+Pantheon automatically inspects installed PostgreSQL extensions on startup and upgrades memory recall transparently with zero manual schema toggles:
+
+- **Dense vector search:** uses `pgvector` HNSW indexes by default and automatically enables `pgvectorscale` DiskANN (`diskann`) indexing when the extension is present for low-latency million-scale recall.
+- **Sparse lexical search:** auto-detects `ParadeDB` (`pg_search`) BM25 scoring first, blends `pg_trgm` trigram similarity for typo and identifier tolerance, and falls back cleanly to PostgreSQL native `tsvector` GIN indexes (or SQLite FTS5 in single-node mode).
+- **Reciprocal Rank Fusion (RRF):** merges dense and sparse candidate lists into one calibrated ranking before optional cross-encoder reranking (`brain.rerankUrl`), keeping project decisions, constraints, and code lessons accurate even when queries mix exact symbol names and natural language.
+
+## 0ms Offline-First PWA Sync and WebAuthn `PRF` Passkeys
+
+The embedded React PWA is built to open instantly on flights, trains, and high-latency cellular links:
+
+- **IndexedDB Snapshot + `ETag` Sync:** on boot, the PWA renders immediately from local IndexedDB (`0ms` cold start) while issuing a conditional `GET /api/v1/sync/snapshot` request with `If-None-Match` (`ETag`). Live deltas stream over `/api/v1/realtime` (`LISTEN / NOTIFY`), and deployments running a Rocicorp Zero cache can attach it via `sync.zeroUrl` (`PANTHEON_ZERO_URL`). Offline writes queue locally and reconcile automatically when connectivity returns.
+- **WebAuthn `PRF` Passkeys + Client-Side E2EE:** operators can register hardware-backed Passkeys (Touch ID, Face ID, YubiKey) stored in `passkey_credentials`. When the authenticator supports the WebAuthn `PRF` extension, the browser derives a deterministic 256-bit key locally on device for optional client-side end-to-end encryption of sensitive notes and offline IndexedDB payloads without ever transmitting the key to `pantheond`.

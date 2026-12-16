@@ -1,10 +1,10 @@
 # Quickstart
 
-Pantheon runs as a single static Go binary (`pantheond`) with an embedded progressive web app, an OpenAPI 3.1 HTTP API, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite, or deploy the full Kubernetes stack with PostgreSQL, Restate durable workflows, and isolated worker Jobs.
+Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms offline-first progressive web app, an OpenAPI 3.1 HTTP API, a built-in Git origin (`/git/<space>.git`), an optional embedded Wish SSH server, and a companion CLI and terminal workspace (`pantheon`). You can start locally in two minutes with SQLite and zero external Git forge, or deploy the full Kubernetes stack with PostgreSQL, Restate durable workflows, `SandboxWarmPool`, and `Landlock`-confined workers.
 
 ## Option 1: Local Two-Minute SQLite Quickstart
 
-Use local mode to evaluate Stream, Inbox, Projects, QuickJS-WASM Code Mode, and the CLI without setting up a cluster.
+Use local mode to evaluate the two-surface **Stream** and **The Forge** workflow, built-in `/git/<space>.git` origins, QuickJS-WASM Code Mode, and the CLI without setting up a cluster or GitHub account.
 
 ### 1. Install the CLI
 
@@ -79,9 +79,9 @@ pantheon doctor
 Expected output in local SQLite mode:
 
 ```text
-Pantheon Doctor (v1.13.0)
+Pantheon Doctor (v1.34.0)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
-  [  OK] healthz        server=v1.13.0
+  [  OK] healthz        server=v1.34.0
   [  OK] auth/status    db=sqlite restate=false projects=0 inbox=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
@@ -119,7 +119,7 @@ kubectl -n ai create secret generic pantheon-gateway \
   --from-literal=token="YOUR_GATEWAY_API_KEY"
 ```
 
-Optional: create a GitHub token secret if you want one-click Approve and Ship pull requests:
+Optional: create a GitHub, Forgejo, or Gitea token secret only if you want remote mirroring or external PR shipping (not required when using Pantheon's built-in `/git/<space>.git` origin):
 
 ```bash
 kubectl -n ai create secret generic pantheon-github \
@@ -148,11 +148,28 @@ restate:
     size: 1Gi
 
 worker:
-  driver: k8s-job
+  driver: k8s-job                 # Switch to agent-sandbox when SandboxWarmPool CRDs are installed
   maxConcurrentRuns: 4
+  landlock: true
   toolCache:
     enabled: true
     size: 5Gi
+
+ssh:
+  enabled: false                  # Enable true for zero-install Wish SSH TUI + SSH Git
+  port: 2222
+
+fabric:
+  blobsDir: "/data/blobs"
+  iroh:
+    enabled: false
+  http3:
+    enabled: false
+  tsnet:
+    enabled: false
+
+sync:
+  zeroUrl: ""
 
 auth:
   mode: token
@@ -225,7 +242,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.13.0 \
+  --version 1.34.0 \
   --namespace ai \
   --create-namespace \
   -f values.yaml
@@ -252,60 +269,59 @@ Confirm all health checks report `OK`, including `db=postgres` and `restate=true
 
 ## Your First Five Minutes in Pantheon
 
-Once `pantheon doctor` is green, walk through the core loop from your terminal or browser.
+Once `pantheon doctor` is green, walk through the two-surface **Stream** and **The Forge** workflow from your terminal, SSH session, or browser PWA.
 
-### 1. Run Your First Stream Turn
+### 1. Connect from CLI, Zero-Install SSH, or Offline-First PWA
 
-Open the interactive terminal workspace:
+- **Native Terminal TUI:** run `pantheon` (with `DEC 2026`, `OSC 9;4`, `OSC 99`, and Kitty Graphics enabled automatically).
+- **Zero-Install Wish SSH:** when `ssh.enabled: true`, connect from any machine without installing the CLI: `ssh -p 2222 user@pantheon.example.com`.
+- **0ms Offline-First PWA:** open `https://pantheon.example.com` in your browser or phone, register a WebAuthn `PRF` Passkey for passwordless login and optional client-side E2EE, and browse instantly from local IndexedDB even while offline.
 
-```bash
-pantheon
-```
+Ask a question in **Stream**, or press `?` (or `Alt+F`) to open an Ephemeral Side-Peek that does not modify your main thread history.
 
-Ask a question in the global Stream, or press `?` (or `Alt+F`) to open an Ephemeral Side-Peek that does not modify your main thread history.
+### 2. Create a Space with a Native `/git` Origin (Zero GitHub Needed)
 
-### 2. Create Your First Project
-
-Projects give work its own Git repository bindings, scoped Brain memory, and worker run history:
+Creating a Space automatically initializes a bare Git repository on `pantheond` with a seeded `main` branch and scopes Brain RRF memory and Forge changes to that Space. No external GitHub, GitLab, or Forgejo account is required:
 
 ```bash
 pantheon api projects create \
   --id payments-api \
   --name "Payments API" \
-  --repo-url https://github.com/acme/payments-api \
   --default-branch main
 ```
 
-Mount the project directly in the terminal workspace:
+Clone or push directly to your cluster origin over authenticated Git Smart HTTP (or Wish SSH when enabled):
+
+```bash
+git clone https://pantheon.example.com/git/payments-api.git
+# Or with embedded Wish SSH enabled:
+git clone ssh://user@pantheon.example.com:2222/payments-api.git
+```
+
+Mount the Space directly in the terminal workspace:
 
 ```bash
 pantheon in payments-api
 ```
 
-### 3. Capture a Spark
+### 3. Dispatch a Change into The Forge
 
-Sparks capture an idea immediately from your shell or phone without switching context. Pass `--build` to start a durable worker build right away:
+Capture a Spark and dispatch an isolated worker build immediately:
 
 ```bash
 pantheon spark --project payments-api --title "Add rate-limit middleware" --build \
   "Add a token-bucket HTTP middleware with in-memory fallback when REDIS_URL is unset and race tests."
 ```
 
-### 4. Inspect, Approve, and Ship a PR
+### 4. Inspect, Time-Travel, and Land in The Forge
 
-Check waiting review cards from the CLI or the Inbox tab in the PWA or TUI:
+Press `Shift+Tab` in the TUI (or open **The Forge** tab in the PWA) to view the living `jj` Change Graph:
 
-```bash
-pantheon api inbox list
-```
+- **Inspect AST Diff and Live X-Ray:** press `v` to toggle `difftastic` syntax-aware AST diffs vs raw diffs, and press `x` to inspect live `Landlock` LSM and Tetragon kernel telemetry (`EXEC`, `WRITE`, and blocked secret paths).
+- **Freeze and Fork Here Time-Travel:** press `z` (or click **Freeze**) to checkpoint the change into the BLAKE3 blob store (`CRIU` + `jj` op) and drop worker compute to `0 B` RAM. Press `f` (or click **Fork Here**) on any active or frozen node to branch a parallel experiment.
+- **1-Click Land to `main` and Atomic `jj undo`:** press `l` or `Enter` (or click **Land**) to commit the verified change straight onto `main` and refresh the SCIP symbol index. Need to revert? Press `u` (or click **Undo**) for instant atomic `jj undo` rollback.
 
-Inspect the generated diff, verified sensor output, and Step Rail. When ready, approve the card and open a pull request:
-
-```bash
-pantheon api inbox ship <card-id>
-```
-
-Pantheon runs deterministic pre-PR secret scanning, pushes a `pantheon/<project>-<run>` branch, opens a pull request on your configured forge (GitHub, GitHub Enterprise, Forgejo, or Gitea) with the verification report attached, and records the PR link on the Inbox card and project resume.
+If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on Land or opens a pull request on demand via `pantheon api inbox ship <card-id>`.
 
 ## Docker Compose (Non-Kubernetes)
 

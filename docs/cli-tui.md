@@ -15,7 +15,7 @@ curl -fsSL https://pantheon.is/install.sh | sh
 Pin a specific release tag with `PANTHEON_VERSION`:
 
 ```bash
-PANTHEON_VERSION=v1.13.0 curl -fsSL https://pantheon.is/install.sh | sh
+PANTHEON_VERSION=v1.34.0 curl -fsSL https://pantheon.is/install.sh | sh
 ```
 
 ### 2. mise
@@ -41,7 +41,7 @@ go install github.com/janpuc/pantheon/cmd/pantheon@latest
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.13.0 --namespace ai --create-namespace
+  --version 1.34.0 --namespace ai --create-namespace
 ```
 
 ---
@@ -53,7 +53,7 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | Command | Purpose |
 | --- | --- |
 | `pantheon` | Launch the interactive terminal TUI (automatically runs `init` if unconfigured) |
-| `pantheon in <project> [-p "..."]` | Mount a project in the TUI, or run a single one-shot prompt and exit |
+| `pantheon in <project> [-p "<prompt>"]` | Mount a Space in the TUI, or run a single one-shot prompt and exit |
 | `pantheon spark [--project p] [--title t] [--build] "<idea>"` | Capture a Spark into Inbox, optionally dispatching a worker build immediately |
 | `pantheon push [--project p] <file>` | Upload a local file as a Pantheon artifact and print its ID and download URL |
 | `pantheon pull <artifact-id> [dest]` | Download an artifact or verified worker bundle to local disk |
@@ -123,19 +123,19 @@ Running `pantheon` (or `pantheon in <project>`) opens the full-screen terminal w
 
 ### Layout and Orientation
 
-- **Top tab bar**: switches cleanly between `Stream`, `Inbox` (with waiting count only when non-zero), and `Projects`, plus clickable utility triggers (`Picker`, `Usage`, `Keys`).
+- **Top tab bar**: switches cleanly between two primary surfaces, `Stream` and `Forge` (with waiting count only when non-zero), plus clickable utility triggers (`Spaces`, `Quotas`, `Keys`).
 - **Full-width responsive prose**: assistant Markdown wraps cleanly across your full terminal width (`width - 4` columns) without squeezing text into a narrow column.
-- **Mounted project indicator**: when inside a project (`/in <project>`), a subtle cyan indicator above the composer displays `in <project>  (/out for global)`.
-- **Two-line transparent footer**: shows current workspace scope, shortened pinned local path (when pinned), inbox/active counts, active model with live pool remaining percentage and reset countdown, and key hints.
+- **Mounted Space indicator**: when inside a Space (`/in <space>`), a subtle cyan indicator above the composer displays `in <space>  (/out for global)`.
+- **Two-line transparent footer**: shows current workspace scope, shortened pinned local path (when pinned), Forge ready/forging counts, active model with live pool remaining percentage and reset countdown, and key hints.
 
 ### Full Mouse Click Support
 
 The TUI enables mouse cell motion (`Alt` + drag still selects native terminal text):
 
-- Click top tabs (`Stream`, `Inbox`, `Projects`) and top-right utility triggers (`Picker`, `Usage`, `Keys`).
+- Click top tabs (`Stream`, `Forge`) and top-right utility triggers (`Picker`, `Quotas`, `Keys`).
 - Click any collapsible tool block (`▸ N actions (Ctrl+O)`) on any assistant turn in Stream to expand or collapse Code Mode traces.
-- Click Inbox cards to select them, and click inline action pills (`Approve`, `Iterate`, `Park`, `Audit`, `Preview`, `Inspect`).
-- Click project or run rows in Projects, scroll smoothly with the mouse wheel, and click the composer to focus.
+- Click Forge change nodes to inspect them, and click inline action pills (`Land`, `Undo`, `Freeze`, `Fork`, `X-Ray`, `Diff`, `Pull`).
+- Scroll smoothly with the mouse wheel, and click the composer to focus.
 
 ### Modal Composer Prefix Modes (`?` and `!`)
 
@@ -158,7 +158,7 @@ When you want to move files in or out of your current machine during a session, 
 
 ### Sovereign Basilica Presence and Live Cluster Worker Inspector
 
-- **Boot Arrival and Ambient Sanctuary**: on launch, the animated Sovereign Basilica renders immediately with a quiet connection status (`boot_splash` and `boot_splash_ms` under `[ui]` in `config.toml`; any keypress or click skips it in `0ms`). Enter full-screen Ambient Sanctuary manually via `/sanctuary` (or automatically after `sanctuary_idle_seconds` of inactivity while idle), and clear the visible Stream canvas anytime with `/clear` (reloading persisted history via `/history`).
+- **Boot Arrival and Ambient Sanctuary**: on launch, the animated Sovereign Basilica renders immediately with a quiet connection status (`boot_splash` and `boot_splash_ms` under `[ui]` in `config.toml`, and any keypress or click skips it in `0ms`). Enter full-screen Ambient Sanctuary manually via `/sanctuary` (or automatically after `sanctuary_idle_seconds` of inactivity while idle), and clear the visible Stream canvas anytime with `/clear` (reloading persisted history via `/history`).
 - **Live Cluster Worker Strip and Inspector (`/workers`)**: whenever cluster worker Jobs are active, a 1-line live strip appears above the Stream composer hairline and a clickable active count badge appears in the top bar. Click either, press `w` from Inbox or Projects, or run `/workers` to open the split Worker Inspector overlay with a live auto-refreshing Step Rail, inline `s` steering, `x` cancel confirmation, `d` artifact pull to cwd, and `i` jump to Inbox.
 
 ### Local Intelligence Layer (Apple Neural Engine and Remote Micro-Task Parity)
@@ -203,7 +203,8 @@ Every `/haptics` edit applies immediately (with a live preview pulse when enabli
 - **OSC 99 Kitty Desktop Notifications (with OSC 9 fallback)**: sends desktop alerts with `Approve` and `Inspect` actions when a worker finishes, fails, or opens an Inbox decision gate while unfocused or in Ambient Sanctuary.
 - **Kitty Graphics Inline Images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Inbox cards on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, tab switches, and exit.
 - **Zero-Poll Realtime Pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with automatic SQLite in-process broadcast fallback) so runs, Step Rail updates, Inbox cards, and multi-device Stream events arrive in milliseconds without background polling.
-- **Zero-Install Embedded SSH TUI**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install.
+- **Zero-Install Embedded Wish SSH TUI and Git Origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
+- **Zero-Drop BLAKE3 Blobs and Optional QUIC / Iroh**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`) and work seamlessly over HTTP/3 QUIC, optional `Iroh` P2P replication, or embedded `tsnet`.
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
 - **OSC 8 hyperlinks**: PR URLs, live `/preview/` URLs, and artifact download links render as clickable links in supporting terminals.
 - **Drag-and-drop file upload**: dropping a file path into the composer uploads it via `/api/v1/artifacts` and attaches it to the next turn.
@@ -211,31 +212,32 @@ Every `/haptics` edit applies immediately (with a live preview pulse when enabli
 
 ### Default Keyboard Shortcuts (All Remappable)
 
-Press `Ctrl+/` anywhere (or `?` on Inbox and Projects, or `/keys`) to open the live Shortcuts Overlay, which always reflects your custom `[keybindings]` from `~/.config/pantheon/config.toml`:
+Press `Ctrl+/` anywhere (or `?` in Forge, or `/keys`) to open the live Shortcuts Overlay, which always reflects your custom `[keybindings]` from `~/.config/pantheon/config.toml`:
 
 | Action | Default Key | Config Key |
 | --- | --- | --- |
-| Command Palette (models, projects, commands) | `Ctrl+K` | `palette` |
+| Command Palette (models, Spaces, commands) | `Ctrl+K` | `palette` |
 | Keyboard Shortcuts Overlay | `Ctrl+/` | `help` |
 | Quotas and Spend Drawer | `Ctrl+U` | `usage` |
 | Toggle Code Mode Tool Traces | `Ctrl+O` | `toggle_tools` |
 | Ephemeral Side-Peek | `Alt+F` | `fork_mode` |
-| Switch to Stream / Forge | `Shift+Tab` or `Alt+1` / `Alt+2` | `next_tab` / `view_stream` / `view_inbox` |
-| Forge Actions (Land / Undo / Abandon / Diff / Pull) | `l` or `Enter` / `u` / `a` / `v` / `d` | Built-in Forge bindings |
+| Switch between Stream and Forge | `Shift+Tab` or `Alt+1` / `Alt+2` | `next_tab` / `view_stream` / `view_inbox` |
+| Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `next_tab` / `prev_tab` |
+| Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
+| Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |
+| Forge Land to `main` / Atomic `jj undo` | `l` or `Enter` / `u` | Built-in Forge bindings |
+| Forge Freeze or Resume / Fork Here | `z` / `f` | Built-in Forge bindings |
+| Forge Toggle AST Diff / Kernel X-Ray / Pull | `v` / `x` / `d` | Built-in Forge bindings |
+| Forge Abandon / Resolve / Steer / Cancel | `a` / `r` / `s` / `c` | Built-in Forge bindings |
+| Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
 
 ### Two-Surface TUI and The Forge
 
 The TUI top bar focuses on two primary surfaces: **Stream** and **Forge** (`Φ Pantheon  │  Stream   Forge`), paired with `^K` Picker, `^U` Quotas, and `^/` Keys. Press `Shift+Tab` to toggle directly between Stream and Forge.
 
-- **Living Change Graph (left pane):** renders directed Jujutsu and Git changes with Unicode topology rails (`│`, `├`, `╰`, and `◇` diamond forks for parallel or racing changes), live status glyphs (pulsing cyan `»` while forging, warm amber `◆` when ready or waiting at a gate, emerald `✓` when landed, crimson `⊘` on conflict or abandon), `+A -R` diff stats, and `AST` or `fmt-only` churn badges.
-- **Contextual Living Inspector (right pane):** shows the live auto-updating Step Rail (`s` to steer, `x` to cancel) while a change is forging, then switches cleanly to a `difftastic` syntax-aware AST diff (`v` toggles AST vs raw diff), inline Kitty Graphics preview screenshot when attached, clickable `/preview/<id>/` link, and one-key actions (`l` or `Enter` to land directly onto `main`, `u` for atomic `jj undo` rollback, `a` to abandon, `r` to resolve, `d` to pull files into the current directory).
+- **Living Change Graph (left pane):** renders directed Jujutsu and Git changes with Unicode topology rails (`│`, `├`, `╰`, and `◇` diamond forks for parallel or racing changes), live status glyphs (pulsing cyan `»` while forging, warm amber `◆` when ready or waiting at a gate, emerald `✓` when landed, cyan `❄` when frozen at `0 B` RAM, crimson `⊘` on conflict or abandon), `+A -R` diff stats, and `AST` or `fmt-only` churn badges.
+- **Contextual Living Inspector (right pane):** shows the live auto-updating Step Rail (`s` to steer, `c` to cancel) while a change is forging, live `X-Ray` kernel telemetry (`x` toggles Landlock and Tetragon exec, write, and blocked event feed), `difftastic` syntax-aware AST diff (`v` toggles AST vs raw diff), inline Kitty Graphics preview screenshot when attached, clickable `/preview/<id>/` link, and one-key actions (`l` or `Enter` to land directly onto `main`, `u` for atomic `jj undo` rollback, `z` to Freeze with a CRIU + `jj` BLAKE3 checkpoint or Resume, `f` to Fork Here into a parallel sibling change, `a` to abandon, `r` to resolve, `d` to pull files into the current directory).
 - **Spaces switching:** open `Ctrl+K` or run `/in <space>` to switch or auto-create a Space with its own built-in bare Git origin at `/git/<space>.git`. Legacy `/inbox`, `/workers`, and `/projects` slash commands remain available.
-| Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `next_tab` / `prev_tab` |
-| Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
-| Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |
-| Approve / Iterate / Park / Audit Inbox Card | `a` / `i` / `p` / `u` | `approve` / `iterate` / `park` / `audit` |
-| Cancel Active Worker Run | `c` | `cancel_run` |
-| Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
 
 ### External MCP Provider (`pantheon mcp`)
 

@@ -104,6 +104,14 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 	if xrayOp.OperationID != "forge.xray" {
 		t.Fatalf("expected forge.xray operation: %+v", xrayOp)
 	}
+	blobOp := doc.Paths["/api/v1/blobs"]["put"]
+	if blobOp.OperationID != "fabric.blob-put" {
+		t.Fatalf("expected fabric.blob-put operation: %+v", blobOp)
+	}
+	syncOp := doc.Paths["/api/v1/sync/snapshot"]["get"]
+	if syncOp.OperationID != "sync.snapshot" {
+		t.Fatalf("expected sync.snapshot operation: %+v", syncOp)
+	}
 
 	if outPath := os.Getenv("PANTHEON_WRITE_OPENAPI"); outPath != "" {
 		if ver := os.Getenv("PANTHEON_OPENAPI_VERSION"); ver != "" {

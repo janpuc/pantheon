@@ -259,6 +259,11 @@ type Model struct {
 	forgeXRayEvents                                     []brain.ForgeXRayEvent
 	forgeXRayChangeID                                   string
 	forgeXRayLoading                                    bool
+	forgeForkMode                                       bool
+	forgeForkInput                                      string
+	forgeForkStepNum                                    int
+	forgePendingSelectID                                string
+	forgeCheckpoints                                    map[string][]brain.ForgeCheckpoint
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -683,13 +688,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		var prevSelectedID string
-		if sel := m.selectedForgeChange(); sel != nil {
+		selectingNew := false
+		if m.forgePendingSelectID != "" {
+			prevSelectedID = m.forgePendingSelectID
+			m.forgePendingSelectID = ""
+			selectingNew = true
+		} else if sel := m.selectedForgeChange(); sel != nil {
 			prevSelectedID = sel.ID
 		}
 		m.forgeChanges = msg.changes
 		if prevSelectedID != "" {
 			if idx := slices.IndexFunc(m.forgeChanges, func(ch brain.ForgeChange) bool { return ch.ID == prevSelectedID }); idx >= 0 {
 				m.forgeIdx = idx
+				if selectingNew {
+					m.forgeScroll = 0
+				}
 			} else {
 				m.forgeIdx = clampSlashIdx(m.forgeIdx, len(m.forgeChanges))
 			}
@@ -717,12 +730,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.forgeStatusNote, m.notice = msg.note, msg.note
 		m.haptics.PreviewPattern("light")
+		if msg.selectID != "" {
+			m.forgePendingSelectID = msg.selectID
+		}
+		if msg.checkpoint != nil && msg.changeID != "" {
+			m.recordForgeCheckpoint(msg.changeID, *msg.checkpoint)
+		}
 		var cmds []tea.Cmd
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
 		if msg.action == "steer" && msg.changeID != "" {
 			cmds = append(cmds, m.cmdFetchForgeRunSteps(msg.changeID))
 		}
+		if msg.action == "freeze" && msg.changeID != "" {
+			cmds = append(cmds, m.cmdFetchForgeCheckpoints(msg.changeID))
+		}
 		return m, batchNonNil(cmds...)
+	case forgeCheckpointsMsg:
+		if msg.err == nil && msg.changeID != "" {
+			if m.forgeCheckpoints == nil {
+				m.forgeCheckpoints = make(map[string][]brain.ForgeCheckpoint)
+			}
+			m.forgeCheckpoints[msg.changeID] = msg.checkpoints
+		}
 	case forgeRunStepsMsg:
 		if msg.err == nil {
 			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers = msg.runID, msg.steps, msg.steers
@@ -1658,8 +1687,8 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cancelAndClear(&m.uploadCancel)
 			m.pendingSubmit = false
 			m.abortUpload("", "upload cancelled", nil)
-		case m.activeTab == TabForge && (m.forgeSteerMode || m.forgeCancelConfirm):
-			m.forgeSteerMode, m.forgeSteerInput, m.forgeCancelConfirm = false, "", false
+		case m.activeTab == TabForge && (m.forgeSteerMode || m.forgeCancelConfirm || m.forgeForkMode):
+			m.forgeSteerMode, m.forgeSteerInput, m.forgeCancelConfirm, m.forgeForkMode, m.forgeForkInput = false, "", false, false, ""
 		case m.activeTab == TabInbox && m.inbox.Inspecting != nil:
 			m.inbox.Inspecting = nil
 		case m.activeTab == TabStream && m.composerMode != modeNormal:
@@ -1687,7 +1716,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case config.MatchesKey(key, kb.PrevTab):
 		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
 	}
-	if key == "?" && ((m.activeTab == TabForge && !m.forgeSteerMode) || m.activeTab == TabInbox || m.activeTab == TabProjects) {
+	if key == "?" && ((m.activeTab == TabForge && !m.forgeSteerMode && !m.forgeForkMode) || m.activeTab == TabInbox || m.activeTab == TabProjects) {
 		m.openOverlay("keys")
 		return m, nil
 	}
@@ -2821,6 +2850,9 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil {
 			if sel.Status == brain.ForgeStatusForging && sel.RunID != "" {
 				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
+			}
+			if sel.Status == brain.ForgeStatusFrozen {
+				cmds = append(cmds, m.cmdFetchForgeCheckpoints(sel.ID))
 			}
 			if m.forgeXRayMode {
 				cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))

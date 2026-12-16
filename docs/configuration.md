@@ -66,14 +66,41 @@ restate:
     limits: { memory: 512Mi }
 
 worker:
-  driver: k8s-job                 # k8s-job | openshell | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.13.0
+  driver: k8s-job                 # k8s-job | agent-sandbox | local
+  image: ghcr.io/janpuc/pantheon-worker:v1.34.0
   maxConcurrentRuns: 4
+  imageVolumes: []                # Optional Kubernetes ImageVolume toolchains at /opt/tc/<name>
+  landlock: true                  # Pure-Go Linux Landlock LSM worker confinement
   toolCachePvc: ""                # Existing PVC name, or use toolCache below
   toolCache:
     enabled: true                 # Provisions shared mise tool cache PVC
     storageClass: ""
     size: 5Gi
+
+sandboxWarmPool:
+  enabled: false                  # Sub-100ms agent-sandbox SandboxWarmPool claims
+  name: ""
+  templateName: ""
+  replicas: 1
+
+buildkit:
+  enabled: false                  # Optional shared rootless BuildKit cache service
+  port: 1234
+  cacheSizeLimit: "2Gi"
+
+tetragon:
+  enabled: false                  # Optional Cilium Tetragon kernel X-Ray ingestion
+  endpoint: ""
+  logPath: ""
+
+ssh:
+  enabled: false                  # Embedded Wish SSH TUI + native Git origin
+  port: 2222
+  serviceType: ClusterIP
+  hostKeyPath: /data/ssh_host_ed25519_key
+  authorizedKeysSecretRef:
+    name: ""
+    key: authorized_keys
 
 subscriptionRunner:
   enabled: false                  # Optional non-root CLI sidecar deployment
@@ -136,15 +163,18 @@ auth:
 notifications:
   publicUrl: ""                   # Public HTTPS URL for push click links
   webPush:
-    subject: ""                   # VAPID subject (https://... or mailto:...)
+    subject: ""                   # VAPID subject (https://example.com or mailto:ops@example.com)
   pushover:
     enabled: false
     tokenSecretRef: { name: "", key: token }
     userSecretRef: { name: "", key: user }
 
 git:
+  provider: github                # Optional remote mirror/PR forge: github | gitea | forgejo
+  host: ""
+  apiBase: ""
   tokenSecretRef:
-    name: ""                      # Optional GitHub PAT for Approve & Ship PRs
+    name: ""                      # Optional PAT for remote mirror push or PR shipping
     key: token
 
 quotaProbes:
@@ -161,6 +191,27 @@ httpRoute:
 serviceMonitor:
   enabled: false                  # Prometheus Operator ServiceMonitor
   interval: 30s
+
+fabric:
+  blobsDir: "/data/blobs"         # BLAKE3 content-addressed blob storage
+  iroh:
+    enabled: false                # Optional Iroh P2P blob replication
+    endpoint: ""
+    nodeId: ""
+  http3:
+    enabled: false                # Optional HTTP/3 QUIC listener + Alt-Svc
+    addr: ":8443"
+    certFile: ""
+    keyFile: ""
+    altSvcPort: "443"
+  tsnet:
+    enabled: false                # Optional embedded Tailscale tsnet mesh
+    hostname: ""
+    authKeySecretRef: { name: "", key: authkey }
+    stateDir: "/data/tsnet"
+
+sync:
+  zeroUrl: ""                     # Optional Rocicorp Zero offline-first sync cache URL
 ```
 
 The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and sets `PANTHEON_CONFIG=/etc/pantheon/config.yaml` automatically.
@@ -303,6 +354,20 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_DB_DRIVER` | Database backend: `sqlite` or `postgres` |
 | `PANTHEON_DB_DSN` | SQLite file path or PostgreSQL connection URI |
 | `PANTHEON_ARTIFACT_DIR` | Persistent directory for uploaded files and worker bundles (default `/data/artifacts`) |
+| `PANTHEON_BLOBS_DIR` | BLAKE3 content-addressed blob directory for `/api/v1/blobs` and Freeze checkpoints (default `/data/blobs`) |
+| `PANTHEON_IROH_ENDPOINT` | Optional `Iroh` node HTTP endpoint for P2P BLAKE3 blob sync |
+| `PANTHEON_IROH_NODE_ID` | Optional `Iroh` node ID advertised for P2P transfers |
+| `PANTHEON_HTTP3_ADDR` | Optional HTTP/3 QUIC UDP listen address (default `:8443` when enabled) |
+| `PANTHEON_HTTP3_CERT` | TLS certificate file path for HTTP/3 QUIC |
+| `PANTHEON_HTTP3_KEY` | TLS private key file path for HTTP/3 QUIC |
+| `PANTHEON_HTTP3_ALTSVC_PORT` | Port advertised in `Alt-Svc` HTTP/3 upgrade header (default `443`) |
+| `PANTHEON_TSNET_HOSTNAME` | Optional embedded Tailscale `tsnet` node hostname |
+| `PANTHEON_TSNET_AUTHKEY` | Tailscale auth key for embedded `tsnet` enrollment (inject via Kubernetes Secret) |
+| `PANTHEON_TSNET_STATE_DIR` | Persistent directory for `tsnet` node state (default `/data/tsnet`) |
+| `PANTHEON_ZERO_URL` | Optional Rocicorp Zero sync cache URL for offline-first PWA sync |
+| `PANTHEON_SSH_ADDR` | Optional embedded Wish SSH listen address (for example `:2222`) for SSH TUI and Git |
+| `PANTHEON_SSH_HOST_KEY_PATH` | Ed25519 host key path for the embedded Wish SSH server (default `/data/ssh_host_ed25519_key`) |
+| `PANTHEON_SSH_AUTHORIZED_KEYS` | Inline OpenSSH public keys authorized for Wish SSH TUI and Git access |
 | `PANTHEON_REPOS_DIR` | Bare Git repository root for Space origins (default `<dataDir>/repos`) |
 | `PANTHEON_WORKER_DRIVER` | Worker sandbox runtime: `k8s-job`, `agent-sandbox`, or `local` |
 | `PANTHEON_SANDBOX_WARMPOOL` | `SandboxWarmPool` name when `PANTHEON_WORKER_DRIVER=agent-sandbox` |
@@ -344,16 +409,15 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_RESTATE_INGRESS_URL` | Restate Ingress URL (`http://pantheon-restate:8080`) |
 | `PANTHEON_RESTATE_ADMIN_URL` | Restate Admin URL (`http://pantheon-restate:9070`) |
 | `PANTHEON_RESTATE_SELF_URL` | Callback URL Restate uses to reach `pantheond` (`http://pantheon:9080`) |
-| `PANTHEON_WORKER_DRIVER` | Worker runtime: `k8s-job`, `openshell`, or `local` |
-| `PANTHEON_WORKER_IMAGE` | Container image for ephemeral worker Jobs |
+| `PANTHEON_WORKER_IMAGE` | Container image for ephemeral worker Jobs and WarmPool pods |
 | `PANTHEON_WORKER_NAMESPACE` | Kubernetes namespace where worker Jobs run (detected automatically in-cluster) |
 | `PANTHEON_WORKER_TOOL_CACHE_PVC` | Optional PVC name mounted as shared `mise` tool cache |
 | `PANTHEON_SUB_RUNNER_URL` | Internal URL for `pantheon-sub-runner` service |
 | `PANTHEON_SUB_RUNNER_TOKEN` | Shared bearer token for `pantheon-sub-runner` |
-| `PANTHEON_SUB_MODELS` | Comma-separated `sub/...` models routed to `pantheon-sub-runner` |
-| `PANTHEON_GITHUB_TOKEN` | Scoped GitHub token for Approve and Ship PR creation |
+| `PANTHEON_SUB_MODELS` | Comma-separated `sub/<provider>/<model>` IDs routed to `pantheon-sub-runner` |
+| `PANTHEON_GITHUB_TOKEN` | Scoped forge token for optional remote mirroring and PR creation |
 | `PANTHEON_PUBLIC_URL` | Public HTTPS URL included in push notifications and links |
-| `PANTHEON_VAPID_SUBJECT` | Web Push VAPID subject (`https://...` or `mailto:...`) |
+| `PANTHEON_VAPID_SUBJECT` | Web Push VAPID subject (`https://example.com` or `mailto:ops@example.com`) |
 | `PANTHEON_VAPID_PUBLIC_KEY` | Optional explicit VAPID public key (auto-generated in DB if unset) |
 | `PANTHEON_VAPID_PRIVATE_KEY` | Optional explicit VAPID private key (auto-generated in DB if unset) |
 | `PANTHEON_QUOTA_REFRESH_MINUTES` | Background quota probe interval in minutes (default `5`) |

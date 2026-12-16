@@ -22,8 +22,15 @@ type forgeChangesMsg struct {
 }
 
 type forgeActionDoneMsg struct {
-	action, changeID, note string
-	err                    error
+	action, changeID, selectID, note string
+	checkpoint                       *brain.ForgeCheckpoint
+	err                              error
+}
+
+type forgeCheckpointsMsg struct {
+	changeID    string
+	checkpoints []brain.ForgeCheckpoint
+	err         error
 }
 
 type forgeRunStepsMsg struct {
@@ -47,6 +54,7 @@ type spaceCreatedMsg struct {
 type forgeActionPill struct {
 	ID, Label, Rendered string
 	Width               int
+	Row, X1, X2         int
 }
 
 type forgePaneGeo struct {
@@ -113,6 +121,8 @@ func forgeStatusStyle(theme Theme, status brain.ForgeChangeStatus, frame int) (g
 	switch status {
 	case brain.ForgeStatusForging:
 		return theme.BadgeInfo.Render(ChevronPulse(frame)), theme.BadgeInfo.Render("forging")
+	case brain.ForgeStatusFrozen:
+		return theme.HoverBold.Render("⏸"), theme.HoverBold.Render("⏸ frozen")
 	case brain.ForgeStatusGate:
 		return theme.BadgeWarn.Render("◆"), theme.BadgeWarn.Render("gate")
 	case brain.ForgeStatusReady:
@@ -212,8 +222,12 @@ func computeForgeGeo(total, cursor, topY, w, bodyH int, hasNote bool) forgePaneG
 
 func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff, xrayMode bool, hoveredTarget string) []forgeActionPill {
 	makePill := func(id, label string, st lipgloss.Style) forgeActionPill {
-		if hoveredTarget == "forge:action:"+id {
-			st = theme.HoverBold
+		if hoveredTarget == "forge:action:"+id || hoveredTarget == "forge:act:"+id {
+			if id == "freeze" || id == "resume" {
+				st = theme.HoverUnderline
+			} else {
+				st = theme.HoverBold
+			}
 		}
 		r := st.Render(label)
 		return forgeActionPill{ID: id, Label: label, Rendered: r, Width: lipgloss.Width(r)}
@@ -229,9 +243,25 @@ func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff, xrayM
 	if ch.Status == brain.ForgeStatusForging {
 		pills = append(pills,
 			makePill("steer", "[s] Steer", theme.BadgeInfo),
+			makePill("freeze", "[z] Freeze", theme.HoverBold),
+			makePill("fork", "[f] Fork", theme.BadgeInfo),
 			makePill("cancel", "[x] Cancel", theme.BadgeErr),
 			makeXRayPill("X"),
 		)
+		return pills
+	}
+	if ch.Status == brain.ForgeStatusFrozen {
+		pills = append(pills,
+			makePill("resume", "[z] Resume", theme.HoverBold),
+			makePill("fork", "[f] Fork", theme.BadgeInfo),
+			makePill("abandon", "[a] Abandon", theme.BadgeErr),
+			makePill("pull", "[d] Pull to cwd", theme.BadgeInfo),
+		)
+		if strings.TrimSpace(ch.DiffAST) != "" || strings.TrimSpace(ch.DiffText) != "" {
+			lbl := pick(showRawDiff || strings.TrimSpace(ch.DiffAST) == "", "[v] AST diff", "[v] Raw diff")
+			pills = append(pills, makePill("toggle_diff", lbl, theme.MetaText))
+		}
+		pills = append(pills, makeXRayPill("x"))
 		return pills
 	}
 	if ch.Status == brain.ForgeStatusReady || ch.Status == brain.ForgeStatusGate {
@@ -243,6 +273,10 @@ func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff, xrayM
 	if ch.Status == brain.ForgeStatusConflict || ch.Status == brain.ForgeStatusGate {
 		pills = append(pills, makePill("resolve", "[r] Resolve", theme.BadgeInfo))
 	}
+	if ch.Status == brain.ForgeStatusReady || ch.Status == brain.ForgeStatusGate {
+		pills = append(pills, makePill("freeze", "[z] Freeze", theme.HoverBold))
+	}
+	pills = append(pills, makePill("fork", "[f] Fork", theme.BadgeInfo))
 	if ch.Status != brain.ForgeStatusLanded && ch.Status != brain.ForgeStatusAbandoned {
 		pills = append(pills, makePill("abandon", "[a] Abandon", theme.BadgeErr))
 	}
@@ -253,6 +287,123 @@ func buildForgeActionPills(theme Theme, ch brain.ForgeChange, showRawDiff, xrayM
 	}
 	pills = append(pills, makeXRayPill("x"))
 	return pills
+}
+
+func layoutForgeActionPills(pills []forgeActionPill, startRow, maxWidth int) (lines []string, laidOut []forgeActionPill) {
+	if len(pills) == 0 {
+		return nil, nil
+	}
+	laidOut = make([]forgeActionPill, len(pills))
+	var curParts []string
+	curX := 0
+	row := startRow
+	for i, p := range pills {
+		need := p.Width
+		if curX > 0 {
+			need += 2
+		}
+		if curX > 0 && maxWidth > 0 && curX+need > maxWidth {
+			lines = append(lines, strings.Join(curParts, "  "))
+			curParts = nil
+			curX = 0
+			row++
+		}
+		if curX > 0 {
+			curX += 2
+		}
+		p.Row = row
+		p.X1 = curX
+		p.X2 = curX + p.Width
+		laidOut[i] = p
+		curParts = append(curParts, p.Rendered)
+		curX += p.Width
+	}
+	if len(curParts) > 0 {
+		lines = append(lines, strings.Join(curParts, "  "))
+	}
+	return lines, laidOut
+}
+
+func latestForgeCheckpoint(cps []brain.ForgeCheckpoint) *brain.ForgeCheckpoint {
+	if len(cps) == 0 {
+		return nil
+	}
+	best := cps[0]
+	for _, cp := range cps[1:] {
+		if cp.CreatedAt.After(best.CreatedAt) || (cp.CreatedAt.Equal(best.CreatedAt) && cp.StepNum > best.StepNum) {
+			best = cp
+		}
+	}
+	return &best
+}
+
+func (m Model) latestForgeCheckpointFor(changeID string) *brain.ForgeCheckpoint {
+	if len(m.forgeCheckpoints) == 0 {
+		return nil
+	}
+	return latestForgeCheckpoint(m.forgeCheckpoints[strings.TrimSpace(changeID)])
+}
+
+func (m *Model) recordForgeCheckpoint(changeID string, cp brain.ForgeCheckpoint) {
+	id := strings.TrimSpace(changeID)
+	if id == "" {
+		return
+	}
+	if m.forgeCheckpoints == nil {
+		m.forgeCheckpoints = make(map[string][]brain.ForgeCheckpoint)
+	}
+	existing := m.forgeCheckpoints[id]
+	if idx := slices.IndexFunc(existing, func(cur brain.ForgeCheckpoint) bool { return cur.ID != "" && cur.ID == cp.ID }); idx >= 0 {
+		existing[idx] = cp
+		m.forgeCheckpoints[id] = existing
+		return
+	}
+	m.forgeCheckpoints[id] = append([]brain.ForgeCheckpoint{cp}, existing...)
+}
+
+func (m Model) currentForgeStepNum(ch brain.ForgeChange) int {
+	if cp := m.latestForgeCheckpointFor(ch.ID); cp != nil && cp.StepNum > 0 {
+		return cp.StepNum
+	}
+	if ch.RunID != "" && m.forgeRunStepsID == ch.RunID && len(m.forgeRunSteps) > 0 {
+		maxSeq := 0
+		for _, st := range m.forgeRunSteps {
+			if st.Seq > maxSeq {
+				maxSeq = st.Seq
+			}
+		}
+		if maxSeq > 0 {
+			return maxSeq
+		}
+		return len(m.forgeRunSteps)
+	}
+	return 0
+}
+
+func parseForgeForkInput(raw string) (model, note string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	if left, right, ok := strings.Cut(s, "|"); ok {
+		return strings.TrimSpace(left), strings.TrimSpace(right)
+	}
+	return s, ""
+}
+
+func renderForgeCheckpointSummary(theme Theme, cp brain.ForgeCheckpoint) string {
+	kind := defaultIfEmpty(strings.TrimSpace(cp.Kind), "workspace")
+	parts := []string{"checkpoint " + kind}
+	if h := strings.TrimSpace(cp.Blake3Hash); h != "" {
+		if len(h) > 8 {
+			h = h[:8]
+		}
+		parts = append(parts, "blake3:"+h)
+	}
+	if cp.StepNum > 0 {
+		parts = append(parts, fmt.Sprintf("step %d", cp.StepNum))
+	}
+	return theme.HoverStyle.Render(strings.Join(parts, "  "))
 }
 
 func (m Model) forgeEffectiveHover() string {
@@ -355,12 +506,21 @@ func renderForgeGraphPane(theme Theme, changes []brain.ForgeChange, selectedIdx,
 
 			contGlyph := pick(isLast && total > 1, " ", "│")
 			cid := truncateStr(defaultIfEmpty(ch.ChangeID, ch.ID), 10)
-			subParts := appendNonEmpty(nil, metaSt.Render(cid), statsStyled, badgeStyled)
+			frozenSub := ""
+			if ch.Status == brain.ForgeStatusFrozen {
+				frozenSub = theme.HoverStyle.Render(pick(sel, "paused 0 MB RAM", "frozen"))
+			}
+			subParts := appendNonEmpty(nil, metaSt.Render(cid), frozenSub, statsStyled, badgeStyled)
 			line2 := "  " + theme.Divider.Render(contGlyph) + "   " + strings.Join(subParts, "  ")
 			rows = append(rows, rowStyle.Render(line1), rowStyle.Render(line2))
 		} else {
-			suffixPlain := strings.Join(appendNonEmpty(nil, statsPlain, badgePlain), "  ")
-			suffixStyled := strings.Join(appendNonEmpty(nil, statsStyled, badgeStyled), "  ")
+			frozenPlain, frozenStyled := "", ""
+			if ch.Status == brain.ForgeStatusFrozen {
+				frozenPlain = pick(sel, "paused 0 MB RAM", "frozen")
+				frozenStyled = theme.HoverStyle.Render(frozenPlain)
+			}
+			suffixPlain := strings.Join(appendNonEmpty(nil, frozenPlain, statsPlain, badgePlain), "  ")
+			suffixStyled := strings.Join(appendNonEmpty(nil, frozenStyled, statsStyled, badgeStyled), "  ")
 			spaceRender := pick(hov, theme.HoverStyle, theme.MetaText).Render("[" + spaceTag + "]")
 			usedW := 2 + pick(isFork, 3, 2) + 2 + len(spaceTag) + 3 + lipgloss.Width(suffixPlain) + pick(suffixPlain != "", 2, 0)
 			title := truncateStr(defaultIfEmpty(ch.Title, ch.ChangeID), max(8, g.listW-usedW))
@@ -516,6 +676,19 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 	if sum := strings.TrimSpace(ch.Summary); sum != "" {
 		headerLines = append(headerLines, theme.MetaText.Render(truncateStr(sanitizeHumanText(sum), max(16, width-2))))
 	}
+	if ch.Status == brain.ForgeStatusFrozen {
+		pausedLine := theme.HoverBold.Render("⏸ paused 0 MB RAM")
+		if cp := m.latestForgeCheckpointFor(ch.ID); cp != nil {
+			cpPill := renderForgeCheckpointSummary(theme, *cp)
+			if lipgloss.Width(pausedLine)+3+lipgloss.Width(cpPill) <= max(16, width) {
+				headerLines = append(headerLines, pausedLine+"   "+cpPill)
+			} else {
+				headerLines = append(headerLines, pausedLine, cpPill)
+			}
+		} else {
+			headerLines = append(headerLines, pausedLine)
+		}
+	}
 
 	// Interactive prompt or clickable action bar.
 	switch {
@@ -523,6 +696,11 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 		steerLine := theme.BadgeInfo.Render("Steer › ") + m.forgeSteerInput + renderGhostCaret(theme) +
 			pick(m.forgeSteerInput == "", theme.MetaText.Render("Send live guidance (Enter send, Esc cancel)"), "")
 		headerLines = append(headerLines, steerLine)
+	case m.forgeForkMode:
+		forkPrompt := theme.HoverBold.Render(fmt.Sprintf("Fork at step %d", m.forgeForkStepNum)) + "  " +
+			theme.MetaText.Render("model (optional): ") + m.forgeForkInput + renderGhostCaret(theme)
+		forkHint := theme.MetaText.Render("Type model or model | note  Up/Down step  Enter fork  Esc cancel")
+		headerLines = append(headerLines, forkPrompt, forkHint)
 	case m.forgeCancelConfirm:
 		headerLines = append(headerLines,
 			theme.BadgeErr.Render("Cancel active forging run?")+"   "+
@@ -531,13 +709,10 @@ func renderForgeInspectorPane(theme Theme, m *Model, ch brain.ForgeChange, width
 		)
 	default:
 		pills := buildForgeActionPills(theme, ch, m.forgeShowRawDiff, m.forgeXRayMode, hoveredTarget)
-		meta.pills = pills
 		meta.actionRowY = len(headerLines)
-		pillStrs := make([]string, len(pills))
-		for i, p := range pills {
-			pillStrs[i] = p.Rendered
-		}
-		headerLines = append(headerLines, strings.Join(pillStrs, "  "))
+		pillLines, laidOut := layoutForgeActionPills(pills, meta.actionRowY, max(20, width))
+		meta.pills = laidOut
+		headerLines = append(headerLines, pillLines...)
 	}
 	headerLines = append(headerLines, theme.Rule(max(16, width-1)))
 
@@ -631,13 +806,11 @@ func (m Model) forgeTargetAt(x, y, topY, w, h int) (kind string, idx int, action
 		if meta.xrayRowY >= 0 && y == g.detailStartY+meta.xrayRowY && x >= g.detailX+meta.xrayX1 && x < g.detailX+meta.xrayX2 {
 			return "action", -1, "xray", "", g
 		}
-		if meta.actionRowY >= 0 && y == g.detailStartY+meta.actionRowY {
-			px := g.detailX
+		if meta.actionRowY >= 0 {
 			for _, p := range meta.pills {
-				if x >= px && x < px+p.Width {
+				if p.Row >= 0 && y == g.detailStartY+p.Row && x >= g.detailX+p.X1 && x < g.detailX+p.X2 {
 					return "action", -1, p.ID, "", g
 				}
-				px += p.Width + 2
 			}
 		}
 		if meta.previewRowY >= 0 && y == g.detailStartY+meta.previewRowY && meta.previewURL != "" {
@@ -653,8 +826,9 @@ func (m Model) forgeHoverAt(x, y, topY, w, h int) string {
 	case "change":
 		return fmt.Sprintf("forge:change:%d", idx)
 	case "action":
-		if actionID == "xray" {
-			return "forge:act:xray"
+		switch actionID {
+		case "xray", "freeze", "resume", "fork":
+			return "forge:act:" + actionID
 		}
 		return "forge:action:" + actionID
 	case "preview":
@@ -674,7 +848,7 @@ func (m Model) handleForgeClick(x, y, topY, w, h int) (tea.Model, tea.Cmd) {
 		m.haptics.TriggerClick()
 		m.forgeIdx = idx
 		m.forgeScroll = 0
-		m.forgeSteerMode, m.forgeCancelConfirm = false, false
+		m.forgeSteerMode, m.forgeCancelConfirm, m.forgeForkMode, m.forgeForkInput = false, false, false, ""
 		return m, m.maybePrefetchForgeDetails()
 	case "action":
 		m.haptics.TriggerClick()
@@ -709,6 +883,34 @@ func (m Model) handleForgeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		default:
 			editLineInput(&m.forgeSteerInput, msg)
+		}
+		return m, nil
+	}
+	if m.forgeForkMode {
+		switch msg.Type {
+		case tea.KeyEsc:
+			m.forgeForkMode, m.forgeForkInput = false, ""
+		case tea.KeyUp:
+			m.forgeForkStepNum++
+		case tea.KeyDown:
+			if m.forgeForkStepNum > 0 {
+				m.forgeForkStepNum--
+			}
+		case tea.KeyEnter:
+			modelName, promptNote := parseForgeForkInput(m.forgeForkInput)
+			stepNum := m.forgeForkStepNum
+			m.forgeForkMode, m.forgeForkInput = false, ""
+			if sel := m.selectedForgeChange(); sel != nil {
+				if m.client == nil {
+					m.forgeStatusNote = "Offline: cannot fork change"
+					return m, nil
+				}
+				m.forgeActionPending = "Forking change"
+				req := ForgeForkRequest{StepNum: stepNum, Model: modelName, PromptNote: promptNote}
+				return m, batchNonNil(m.cmdForkForgeChange(sel.ID, req), m.ensureAnimTick())
+			}
+		default:
+			editLineInput(&m.forgeForkInput, msg)
 		}
 		return m, nil
 	}
@@ -759,6 +961,13 @@ func (m Model) handleForgeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.triggerForgeAction("toggle_diff")
 	case "s":
 		return m.triggerForgeAction("steer")
+	case "z":
+		if sel := m.selectedForgeChange(); sel != nil && sel.Status == brain.ForgeStatusFrozen {
+			return m.triggerForgeAction("resume")
+		}
+		return m.triggerForgeAction("freeze")
+	case "f":
+		return m.triggerForgeAction("fork")
 	case "x":
 		if sel := m.selectedForgeChange(); sel != nil && sel.Status == brain.ForgeStatusForging {
 			return m.triggerForgeAction("cancel")
@@ -857,6 +1066,33 @@ func (m Model) triggerForgeAction(actionID string) (tea.Model, tea.Cmd) {
 		}
 		m.forgeActionPending = "Resolving change"
 		return m, batchNonNil(m.cmdResolveForgeChange(sel.ID, ""), m.ensureAnimTick())
+	case "freeze":
+		if sel.Status != brain.ForgeStatusForging && sel.Status != brain.ForgeStatusReady && sel.Status != brain.ForgeStatusGate {
+			m.forgeStatusNote = "Only forging, ready, or gate changes can be frozen"
+			return m, nil
+		}
+		if m.client == nil {
+			m.forgeStatusNote = "Offline: cannot freeze change"
+			return m, nil
+		}
+		m.forgeActionPending = "Freezing change"
+		return m, batchNonNil(m.cmdFreezeForgeChange(sel.ID), m.ensureAnimTick())
+	case "resume":
+		if sel.Status != brain.ForgeStatusFrozen {
+			m.forgeStatusNote = "Only frozen changes can be resumed"
+			return m, nil
+		}
+		if m.client == nil {
+			m.forgeStatusNote = "Offline: cannot resume change"
+			return m, nil
+		}
+		m.forgeActionPending = "Resuming change"
+		return m, batchNonNil(m.cmdResumeForgeChange(sel.ID), m.ensureAnimTick())
+	case "fork":
+		m.forgeSteerMode, m.forgeCancelConfirm = false, false
+		m.forgeForkMode, m.forgeForkInput = true, ""
+		m.forgeForkStepNum = m.currentForgeStepNum(*sel)
+		return m, nil
 	case "pull":
 		return m.pullForgeChange(*sel)
 	}
@@ -953,6 +1189,9 @@ func (m *Model) maybePrefetchForgeDetails() tea.Cmd {
 	if sel.Status == brain.ForgeStatusForging && strings.TrimSpace(sel.RunID) != "" {
 		cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
 	}
+	if sel.Status == brain.ForgeStatusFrozen {
+		cmds = append(cmds, m.cmdFetchForgeCheckpoints(sel.ID))
+	}
 	if m.forgeXRayMode {
 		if m.forgeXRayChangeID != sel.ID {
 			m.forgeXRayEvents = nil
@@ -1006,6 +1245,61 @@ func (m Model) cmdResolveForgeChange(id, notes string) tea.Cmd {
 	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
 		_, err := client.ResolveForgeChange(ctx, id, notes)
 		return forgeActionDoneMsg{action: "resolve", changeID: id, note: "✓ Change resolved", err: err}
+	})
+}
+
+func (m Model) cmdFreezeForgeChange(id string) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		res, err := client.FreezeForgeChange(ctx, id)
+		note := "⏸ Frozen (0 MB RAM)"
+		var cp *brain.ForgeCheckpoint
+		if err == nil && res != nil && res.Checkpoint != nil {
+			cp = res.Checkpoint
+			kind := defaultIfEmpty(strings.TrimSpace(cp.Kind), "workspace")
+			note = fmt.Sprintf("⏸ Frozen (%s checkpoint, 0 MB RAM)", kind)
+		}
+		return forgeActionDoneMsg{action: "freeze", changeID: id, note: note, checkpoint: cp, err: err}
+	})
+}
+
+func (m Model) cmdResumeForgeChange(id string) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		res, err := client.ResumeForgeChange(ctx, id)
+		var cp *brain.ForgeCheckpoint
+		if err == nil && res != nil && res.Checkpoint != nil {
+			cp = res.Checkpoint
+		}
+		return forgeActionDoneMsg{action: "resume", changeID: id, note: "✓ Resumed change", checkpoint: cp, err: err}
+	})
+}
+
+func (m Model) cmdFetchForgeCheckpoints(changeID string) tea.Cmd {
+	id := strings.TrimSpace(changeID)
+	if m.client == nil || id == "" {
+		return nil
+	}
+	client := m.client
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		cps, err := client.ListForgeCheckpoints(ctx, id)
+		return forgeCheckpointsMsg{changeID: id, checkpoints: cps, err: err}
+	})
+}
+
+func (m Model) cmdForkForgeChange(id string, req ForgeForkRequest) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		forked, err := client.ForkForgeChange(ctx, id, req)
+		selectID := ""
+		note := fmt.Sprintf("✓ Forked at step %d", req.StepNum)
+		if err == nil && forked != nil {
+			selectID = strings.TrimSpace(forked.ID)
+			if label := defaultIfEmpty(strings.TrimSpace(forked.Title), strings.TrimSpace(forked.ChangeID)); label != "" {
+				note = "✓ Forked " + label
+			}
+		}
+		return forgeActionDoneMsg{action: "fork", changeID: id, selectID: selectID, note: note, err: err}
 	})
 }
 
