@@ -101,8 +101,9 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 	maxRows := max(3, min(8, h/3))
 	sel := clampSlashIdx(m.slashIdx, len(matches))
 	start, end := listWindowBounds(len(matches), sel, maxRows)
-	grouped := strings.TrimSpace(m.composer.Value()) == "/"
-	counter := fmt.Sprintf(" %d of %d ", sel+1, len(matches))
+	grouped := width >= 60 && strings.TrimSpace(m.composer.Value()) == "/"
+	argW := pick(width >= 60, 14, 0)
+	counter := fmt.Sprintf(" %d of %d   Esc ", sel+1, len(matches))
 	title := " Commands "
 	lines = append(lines, m.theme.Divider.Render("─")+m.theme.MetaText.Render(title)+m.theme.Divider.Render(strings.Repeat("─", max(1, width-2-len(title)-len(counter))))+m.theme.MetaText.Render(counter)+m.theme.Divider.Render("─"))
 	lastGroup := ""
@@ -132,9 +133,14 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 			groupCol = pad(dim.Render(groupTag), lipgloss.Width(groupTag), 8)
 		}
 		keyHint := pick(sc.Key != "", displayKey(sc.Key), "")
-		descW := max(8, width-4-pick(grouped, 8, 0)-12-14-lipgloss.Width(keyHint)-2)
+		arg := ""
+		if argW > 0 {
+			arg = pad(dim.Render(sc.Arg), lipgloss.Width(sc.Arg), argW)
+		}
 		row := pick(selected, m.theme.UserEdgeAccent, " ") + pick(selected || hov, m.theme.RowBand.Render(" "), " ") + groupCol +
-			pad(cmdCell, lipgloss.Width(name), 12) + pad(dim.Render(sc.Arg), lipgloss.Width(sc.Arg), 14) + text.Render(clipText(sc.Hint, descW))
+			pad(cmdCell, lipgloss.Width(name), 12) + arg
+		descW := width - lipgloss.Width(row) - lipgloss.Width(keyHint) - 2
+		row += text.Render(clipText(sc.Hint, descW))
 		rowW := lipgloss.Width(row)
 		fill := max(1, width-rowW-lipgloss.Width(keyHint)-1)
 		if selected || hov {
@@ -358,6 +364,9 @@ func (m Model) overlayRegion() (top, bottom int) {
 
 func (m Model) View() string {
 	w, h := m.dims()
+	if m.caret != nil {
+		m.caret.visible.Store(false)
+	}
 	if l := m.layout(); l.tooSmall {
 		return m.renderTooSmall(w, h)
 	}
@@ -392,6 +401,21 @@ func (m Model) View() string {
 		modal, _ = m.renderCockpit(w, bottom-top)
 	default:
 		return base
+	}
+	if m.caret != nil && (m.palette.Open || (m.shortcutsOpen && m.keysTab == 0 && !m.keysRemapping)) {
+		_, x, y := overlayBoxPlacement(modal, w, top, bottom)
+		full := m.overlaysFullScreen()
+		row := y + pick(full, 0, 1+pick(h >= 40, 1, 0))
+		col := x + pick(full, 1, 3)
+		if m.palette.Open {
+			boxW, _, _, _, _ := m.pickerGeometry(bottom - top)
+			_, _, fieldCol := m.pickerFilter(pick(full, boxW-2, boxW-6))
+			col += lipgloss.Width(BrandGlyph) + 1 + fieldCol
+		} else {
+			row++
+			col += 2 + lipgloss.Width(visibleOverlayFilter(m.keysFilter, m.shortcutInnerWidth(w, full)-3))
+		}
+		m.setTrackedCaret(row, col, w, h)
 	}
 	return compositeOverlayIn(base, modal, w, h, top, bottom, m.theme)
 }
@@ -430,15 +454,7 @@ func compositeOverlayIn(baseView, modalBox string, width, height, top, bottom in
 		}
 		baseLines[i] = line
 	}
-	modalRaw := strings.Split(strings.TrimRight(modalBox, "\n"), "\n")
-	regionH := max(1, bottom-top)
-	modalRaw = modalRaw[:min(len(modalRaw), regionH)]
-	modalW := 0
-	for _, ml := range modalRaw {
-		modalW = max(modalW, ansi.StringWidth(ml))
-	}
-	modalW = min(modalW, width)
-	startY, startX := top+max(0, (regionH-len(modalRaw))/2), max(0, (width-modalW)/2)
+	modalRaw, startX, startY := overlayBoxPlacement(modalBox, width, top, bottom)
 	for i, ml := range modalRaw {
 		row := startY + i
 		if row < top || row >= bottom || row >= height {
@@ -448,11 +464,21 @@ func compositeOverlayIn(baseView, modalBox string, width, height, top, bottom in
 		if ansi.StringWidth(mLine) > width-startX {
 			mLine = ansi.Truncate(mLine, width-startX, "")
 		}
-		mW := ansi.StringWidth(mLine)
-		right := pick(startX+mW < width, ansi.Cut(baseLines[row], startX+mW, width), "")
-		baseLines[row] = ansi.Cut(baseLines[row], 0, startX) + mLine + right
+		right := max(0, width-startX-ansi.StringWidth(mLine))
+		baseLines[row] = strings.Repeat(" ", startX) + mLine + strings.Repeat(" ", right)
 	}
 	return strings.Join(baseLines, "\n")
+}
+
+func overlayBoxPlacement(modal string, width, top, bottom int) (lines []string, x, y int) {
+	lines = strings.Split(strings.TrimRight(modal, "\n"), "\n")
+	regionH := max(1, bottom-top)
+	lines = lines[:min(len(lines), regionH)]
+	modalW := 0
+	for _, line := range lines {
+		modalW = max(modalW, ansi.StringWidth(line))
+	}
+	return lines, max(0, (width-modalW)/2), top + max(0, (regionH-len(lines))/2)
 }
 
 func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {

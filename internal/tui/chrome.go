@@ -71,7 +71,7 @@ func clipText(s string, maxW int) string {
 	}
 	cut := strings.TrimRight(ansi.Truncate(s, maxW-1, ""), " ")
 	if next := []rune(s)[len([]rune(cut)):]; len(next) > 0 && next[0] != ' ' {
-		if i := strings.LastIndex(cut, " "); i >= max(4, len(cut)/2) {
+		if i := strings.LastIndex(cut, " "); i > 0 {
 			cut = strings.TrimRight(cut[:i], " ,.:")
 		}
 	}
@@ -544,7 +544,15 @@ func (m Model) streamHints() []keyHint {
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
 	default:
-		return []keyHint{m.hintFor("next_tab", "Forge"), m.hintFor("palette", ""), m.hintFor("help", "")}
+		hints := []keyHint{m.hintFor("next_tab", "Forge"), m.hintFor("palette", "")}
+		help := m.hintFor("help", "")
+		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {
+			withQuit := append(slices.Clone(hints), m.hintFor("quit", ""), help)
+			if _, _, zones := m.renderHints(withQuit, w-lipgloss.Width(m.statusIdentity(10))-4, 0, 0); len(zones) == len(withQuit) {
+				return withQuit
+			}
+		}
+		return append(hints, help)
 	}
 }
 
@@ -655,7 +663,11 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 	if m.activeTab == TabForge && !m.peek.Open {
 		var actions []keyHint
 		actions, hints = m.forgeHints()
-		left, leftW, zones = m.renderHints(actions, max(8, inner-12), 1, y)
+		reserve := 12
+		if m.forgeZoomed {
+			reserve += len("Esc back   ")
+		}
+		left, leftW, zones = m.renderHints(actions, max(8, inner-reserve), 1, y)
 	} else {
 		hints = m.streamHints()
 	}
@@ -829,6 +841,10 @@ func (m Model) trackCaret() {
 			row--
 		}
 	}
+	m.setTrackedCaret(row, col, w, h)
+}
+
+func (m Model) setTrackedCaret(row, col, w, h int) {
 	m.caret.row.Store(int32(max(0, min(h-1, row))))
 	m.caret.col.Store(int32(max(0, min(w-1, col))))
 	m.caret.visible.Store(true)

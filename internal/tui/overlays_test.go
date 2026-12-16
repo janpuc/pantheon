@@ -7,9 +7,47 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/usage"
 )
+
+func TestNarrowScoreboardHidesWholeColumns(t *testing.T) {
+	m := testModel(t, 40, 10)
+	m.usageOpen, m.cockpitTab = true, 2
+	m.scoreboard = []brain.ScoreboardRow{{Role: "code", Model: "sample", Runs: 123, PassRate: 42, ActualSpendUSD: 7.5, SavingsUSD: 2.88}}
+	wide := stripOSCAndCSI(strings.Join(m.cockpitScoreboardLines(94), "\n"))
+	if !strings.Contains(wide, "saved") || !strings.Contains(wide, "$2.88") {
+		t.Errorf("wide scoreboard missing savings: %s", wide)
+	}
+	for _, size := range [][2]int{{80, 24}, {60, 18}, {40, 10}} {
+		m.width, m.height = size[0], size[1]
+		body, _ := m.renderCockpit(size[0], size[1]-2)
+		body = stripOSCAndCSI(body)
+		if !strings.Contains(body, "Esc") || !strings.Contains(body, "123") || strings.Contains(body, "$2.8") || strings.Contains(body, "save") {
+			t.Errorf("%v: unexpected scoreboard %s", size, body)
+		}
+	}
+}
+
+func TestOverlayCoversWholeRowsAndCockpitStartsAtBorder(t *testing.T) {
+	m := testModel(t, 160, 48)
+	base := strings.TrimSuffix(strings.Repeat("left"+strings.Repeat(" ", 151)+"right\n", 48), "\n")
+	for _, tab := range []int{1, 2} {
+		m.cockpitTab = tab
+		modal, _ := m.renderCockpit(160, 44)
+		modalRows := strings.Split(ansi.Strip(modal), "\n")
+		if !strings.Contains(modalRows[1], cockpitTabs[tab]) {
+			t.Errorf("the title should directly follow the top border: %q", modalRows[1])
+		}
+		view := strings.Split(ansi.Strip(compositeOverlayIn(base, modal, 160, 48, 2, 46, m.theme)), "\n")
+		for _, line := range view {
+			if strings.ContainsAny(line, "│┌└") && (strings.Contains(line, "left") || strings.Contains(line, "right")) {
+				t.Errorf("base content protrudes from overlay: %q", line)
+			}
+		}
+	}
+}
 
 // shortcutsFrame renders the Shortcuts overlay of a model.
 func shortcutsFrame(m Model) string {

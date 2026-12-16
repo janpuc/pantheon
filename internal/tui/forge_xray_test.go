@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -9,6 +12,37 @@ import (
 
 // TestForgeXRayRendersTheExitAndTheLengthOfACall checks the right hand column of an
 // X-Ray row.
+func TestForgeXRayLoadsLiveEnvelopeAndOffersRetry(t *testing.T) {
+	fail := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/forge/changes/change/xray" || fail {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"events":[{"kind":"file","target":"main.go","created_at":"2026-01-01T12:00:00Z"}],"summary":{"landlock":"on","observed_by":"worker"}}`)
+	}))
+	defer srv.Close()
+	ch := brain.ForgeChange{ID: "change", Status: brain.ForgeStatusLanded}
+	m := forgeModel(t, []brain.ForgeChange{ch})
+	m.client = NewClient(srv.URL, "")
+	m.forgeSel, m.forgeXRayChangeID = ch.ID, ch.ID
+	loaded, _ := m.Update(m.cmdFetchForgeXRay(ch.ID)())
+	m = loaded.(Model)
+	errView := strings.Join(m.renderForgeXRay(ch, 60), "\n")
+	if !strings.Contains(errView, "Press 3 to retry") || strings.Contains(errView, "0 events") {
+		t.Errorf("unexpected failure state: %s", errView)
+	}
+	fail = false
+	loaded, _ = m.Update(m.cmdFetchForgeXRay(ch.ID)())
+	m = loaded.(Model)
+	view := strings.Join(m.renderForgeXRay(ch, 120), "\n")
+	for _, want := range []string{"1 event", "Landlock on", "main.go"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q in %s", want, view)
+		}
+	}
+}
+
 func TestForgeXRayRendersTheExitAndTheLengthOfACall(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.activeTab = TabForge

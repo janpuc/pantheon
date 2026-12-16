@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -311,6 +312,139 @@ func TestForgeUnifiedDiffShowsSignsFileBandsAndClipsLongLines(t *testing.T) {
 	}
 	if !strings.Contains(out, "→") {
 		t.Fatalf("expected a long line to be clipped with the clip marker, got:\n%s", out)
+	}
+}
+
+func TestForgeHeaderlessDiffFileJumps(t *testing.T) {
+	ch := brain.ForgeChange{ID: "diff", Status: brain.ForgeStatusLanded, DiffText: "--- /dev/null\n+++ b/go.mod\n@@ -1,0 +1,2 @@\n+module sample\n+go 1.24\n" +
+		"--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n--- old text\n+++ new text\n" +
+		"--- /dev/null\n+++ b/main_test.go\n@@ -1,0 +1 @@\n+package sample"}
+	m := forgeModel(t, []brain.ForgeChange{ch})
+	m.forgeSel = ch.ID
+	lines, _, offsets := m.renderForgeDiffLines(ch, 80)
+	headings := []string{"go.mod   +2 -0   new file", "main.go   +1 -1", "main_test.go   +1 -0   new file"}
+	if len(offsets) != len(headings) {
+		t.Fatalf("expected three file headings, got %v in %s", offsets, ansi.Strip(strings.Join(lines, "\n")))
+	}
+	for i, want := range headings {
+		if got := strings.TrimSpace(ansi.Strip(lines[offsets[i]])); got != want {
+			t.Errorf("heading %d: got %q, want %q", i, got, want)
+		}
+	}
+	for _, key := range "][" {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+		m = updated.(Model)
+		want := offsets[pick(key == ']', 1, 0)]
+		if m.forgeScroll != want {
+			t.Errorf("%c scrolled to %d, want heading at %d", key, m.forgeScroll, want)
+		}
+	}
+}
+
+func TestForgeStepsUseRunSequenceAndHumanFailures(t *testing.T) {
+	ch := brain.ForgeChange{ID: "failed", RunID: "run", Status: brain.ForgeStatusFailed, StatusReason: "Verification stopped.", Summary: "Approve escalation?"}
+	m := forgeModel(t, []brain.ForgeChange{ch})
+	m.forgeRunStepsID = ch.RunID
+	m.forgeStepPlan = []PlannedStep{{Phase: "sandbox", Name: "Sandbox"}, {Phase: "verify", Name: "Verify"}}
+	m.forgeRunSteps = []brain.RunStep{
+		{Phase: "sandbox", Seq: 2, Status: "done"},
+		{Phase: "verify", Seq: 5, Status: "failed"},
+		{Phase: "verify", Seq: 7, Status: "failed", StderrTail: `{"Action":"fail","Test":"TestWidget"}`},
+	}
+	view := ansi.Strip(strings.Join(m.renderForgeInspector(&ch, 100, 25, &forgeViewMeta{}, 0, 0), "\n"))
+	for _, want := range []string{"✓ 2  Sandbox", "✕ 5  Verify", "TestWidget failed", "Verification stopped."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q in %s", want, view)
+		}
+	}
+	if strings.Contains(view, `{"Action"`) || strings.Contains(view, "Approve escalation?") {
+		t.Errorf("unexpected failure details in %s", view)
+	}
+	ch.Status, ch.StatusReason = brain.ForgeStatusAbandoned, ""
+	view = ansi.Strip(strings.Join(m.renderForgeInspector(&ch, 100, 25, &forgeViewMeta{}, 0, 0), "\n"))
+	if strings.Contains(view, "Approve escalation?") || !strings.Contains(view, "No status reason was recorded.") {
+		t.Errorf("unexpected abandoned details in %s", view)
+	}
+}
+
+func TestForgeEmptyFilterClearsInspector(t *testing.T) {
+	m := forgeModel(t, []brain.ForgeChange{{ID: "ch-ready", Status: brain.ForgeStatusReady, Title: "Existing change"}})
+	m.forgeSel = "ch-ready"
+	m.forgePrompt = forgePrompt{kind: "filter", input: "not present"}
+	next, _ := m.submitForgePrompt()
+	m = next.(Model)
+	if m.selectedForgeChange() != nil {
+		t.Error("an invisible change is still actionable")
+	}
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"Filter: not present", "Nothing matches not present"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q in %s", want, view)
+		}
+	}
+	if strings.Contains(view, "READY") {
+		t.Error("old inspector is still present")
+	}
+}
+
+func TestNarrowForgeDrillDownHasOneTitleAndBackHint(t *testing.T) {
+	ch := brain.ForgeChange{ID: "test-slug", Title: "Create a small module named sample with a full test suite", Status: brain.ForgeStatusLanded, Additions: 30, Files: map[string]string{"a.go": "package a"}}
+	m := forgeModel(t, []brain.ForgeChange{ch})
+	m.width, m.height = 50, 15
+	m.forgeSel, m.forgeZoomed = ch.ID, true
+	m.forgeMeta = map[string]forgeRowMeta{ch.ID: {Model: "a model name long enough to compete", Tier: "workhorse", FileCount: 123}}
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, "Esc back") || !strings.Contains(view, "→") || strings.Contains(view, "\n               with") || strings.Contains(view, "123 fi") && !strings.Contains(view, "123 files") {
+		t.Errorf("unexpected narrow inspector: %s", view)
+	}
+}
+
+func TestForgeWheelScrollsPaneWithoutSelecting(t *testing.T) {
+	var changes []brain.ForgeChange
+	for i := range 60 {
+		changes = append(changes, brain.ForgeChange{ID: fmt.Sprintf("change-%02d", i), Status: brain.ForgeStatusLanded,
+			Title: fmt.Sprintf("Change number %02d", i), Files: map[string]string{"sample.go": strings.Repeat("sample\n", 80)}})
+	}
+	m := forgeModel(t, changes)
+	m.forgeSel = changes[0].ID
+	w, h := m.dims()
+	before := m.View()
+	_, beforeMeta := RenderForgeView(m.theme, &m, w, m.layout().bodyH)
+	for _, x := range []int{15, 70} {
+		next, _ := m.handleWheelScroll(tea.MouseMsg{X: x, Y: 7}, 1, w, h)
+		m = next.(Model)
+		if m.forgeSel != changes[0].ID {
+			t.Fatalf("wheel selected %s", m.forgeSel)
+		}
+		if x == 15 {
+			if m.View() == before || m.forgeScroll != 0 {
+				t.Error("graph wheel did not scroll just the graph")
+			}
+		} else if m.forgeScroll != min(3, beforeMeta.maxScroll) {
+			t.Errorf("inspector wheel scrolled %d", m.forgeScroll)
+		}
+	}
+}
+
+func TestStackedForgeReservesCounterAndDescribesFoldState(t *testing.T) {
+	var changes []brain.ForgeChange
+	for i := range 3 {
+		changes = append(changes, brain.ForgeChange{ID: fmt.Sprintf("change-%02d", i), Status: brain.ForgeStatusLanded,
+			SpaceID: fmt.Sprintf("sample-space-%d", i), Title: strings.Repeat("sample title words ", 8)})
+	}
+	m := forgeModel(t, changes)
+	m.width, m.height, m.forgeSel = 80, 24, changes[0].ID
+	view := ansi.Strip(strings.Join(m.renderForgeGraph(m.forgeRows(), 80, 1, 1, &forgeViewMeta{}, 0), "\n"))
+	if !regexp.MustCompile(`→ {2,}2 more, Tab $`).MatchString(view) {
+		t.Errorf("counter is not separated from the clipped title: %q", view)
+	}
+	m.forgeSel = "fold"
+	for _, open := range []bool{false, true} {
+		m.forgeShowAbandoned = open
+		view = ansi.Strip(strings.Join(m.renderForgeInspector(nil, 80, 20, &forgeViewMeta{}, 0, 0), "\n"))
+		if !strings.Contains(view, pick(open, "are visible", "are folded")) {
+			t.Errorf("open=%v: stale fold description %q", open, view)
+		}
 	}
 }
 

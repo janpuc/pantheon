@@ -165,11 +165,25 @@ func verifiedBuildSummary(summary string, n int, sensors []brain.SensorVerdict) 
 	return fmt.Sprintf("Updated %d files. No verification sensors passed.", n)
 }
 
-func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
+// fallbackTitle is the title a change carries from the first moment: the brief
+// clipped on a word boundary. It needs no model call, so dispatch never waits.
+func fallbackTitle(in RunInput) string {
 	fallback := forge.SanitizeChangeTitle(in.Brief, "Worker change for "+in.ProjectID)
 	if in.Title != "" {
 		fallback = forge.SanitizeChangeTitle(in.Title, fallback)
 	}
+	return fallback
+}
+
+// titleBudget bounds the title call. The fast role often thinks for a few
+// seconds before it answers, so the budget is generous and runs off the
+// dispatch path.
+const titleBudget = 20 * time.Second
+
+// dispatchTitle asks the fast role for a short title and falls back to the
+// clipped brief when the call fails or the answer is not a usable title.
+func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
+	fallback := fallbackTitle(in)
 	if m.Router == nil {
 		return fallback
 	}
@@ -177,17 +191,38 @@ func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
 	if dec.Model == "" || dec.Tank == nil {
 		return fallback
 	}
-	callCtx, cancel := context.WithTimeout(engine.WithProviderSession(ctx, in.RunID), 2*time.Second)
+	callCtx, cancel := context.WithTimeout(engine.WithProviderSession(ctx, in.RunID), titleBudget)
 	defer cancel()
 	res, err := m.completeForWorkflow(callCtx, dec.Model, string(router.RoleFast), "Write a concise change title of six to eight words and at most 48 characters. Return only the title without punctuation at the end.", in.Brief)
 	if err != nil {
 		return fallback
 	}
 	title := forge.SanitizeChangeTitle(res.Text, fallback)
-	if len(strings.Fields(title)) < 6 {
+	if len(strings.Fields(title)) < 3 {
 		return fallback
 	}
 	return title
+}
+
+// retitleChange replaces the clipped brief with a generated title once the fast
+// role answers. The update only applies while the change still carries the
+// fallback, so a title set by anyone else in the meantime wins.
+func (m *Manager) retitleChange(ctx context.Context, changeID string, in RunInput) {
+	if m.Router == nil || m.Brain == nil || m.Brain.Store == nil {
+		return
+	}
+	fallback := fallbackTitle(in)
+	title := m.dispatchTitle(ctx, in)
+	if title == fallback {
+		return
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	changed, err := m.Brain.Store.RetitleForgeChange(saveCtx, changeID, fallback, title)
+	if err != nil || !changed {
+		return
+	}
+	m.emit("FORGE_UPDATED", map[string]any{"change_id": changeID, "space_id": in.ProjectID, "title": title})
 }
 
 func summarizeSensors(sensors []brain.SensorVerdict) string {

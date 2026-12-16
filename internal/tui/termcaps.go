@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
@@ -34,7 +35,7 @@ func DetectColorProfile(isTTY bool, getenv func(string) string) termenv.Profile 
 		return termenv.TrueColor
 	}
 	for _, known := range []string{"kitty", "ghostty", "wezterm", "alacritty", "foot", "rex", "contour", "iterm"} {
-		if strings.Contains(term, known) || strings.Contains(strings.ToLower(getenv("TERM_PROGRAM")), known) {
+		if strings.Contains(term, known) {
 			return termenv.TrueColor
 		}
 	}
@@ -56,7 +57,8 @@ func SetColorProfile(p termenv.Profile) {
 	changed := activeProfile != p
 	activeProfile = p
 	activeProfileMu.Unlock()
-	lipgloss.SetColorProfile(p)
+	// Termenv's ASCII profile strips emphasis too. Keep it until the writer removes color.
+	lipgloss.SetColorProfile(pick(p == termenv.Ascii, termenv.ANSI, p))
 	if changed {
 		glamourPoolMu.Lock()
 		clear(glamourPools)
@@ -158,7 +160,9 @@ func (t *TerminalWriter) Write(p []byte) (int, error) {
 		t.parked = true
 	}
 	buf = append(buf, SyncOutputEnd...)
-	if _, err := t.w.Write(buf); err != nil {
+	profile := pick(ColorProfile() == termenv.Ascii, colorprofile.ASCII, colorprofile.TrueColor)
+	writer := colorprofile.Writer{Forward: t.w, Profile: profile}
+	if _, err := writer.Write(buf); err != nil {
 		return 0, err
 	}
 	return len(p), nil

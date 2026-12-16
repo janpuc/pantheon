@@ -356,6 +356,16 @@ jobs:
           NOTES=$(cat <<EOF
           Release ${TAG} of Pantheon.
 
+          ## Fixed since v1.36.1
+
+          - Forge titles are generated after dispatch instead of inside a two second budget, so changes get a real title a few seconds after they start.
+          - The terminal client downgrades to 16 and 256 colours again, and NO_COLOR keeps bold, underline and reverse.
+          - X-Ray loads its events, Steps show their real sequence numbers and failed sensors show readable output.
+          - The Diff tab gives every file its own heading. A filter with no match says so and clears the inspector.
+          - Narrow layouts hide whole columns instead of cutting values, and overlays keep their Esc hint down to 40 by 10.
+          - The mouse wheel scrolls the Forge graph without changing the selection. Shortcuts scroll with PgUp, PgDn, Home and End.
+          - Late terminal colour replies no longer land in the composer.
+
           ## Fixed since v1.36.0
 
           - The worker sandbox keeps /dev/null and the other standard devices writable, so go vet runs and Go builds pass verification again.

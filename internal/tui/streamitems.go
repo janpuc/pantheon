@@ -161,7 +161,7 @@ func renderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 		var cKey uint64
 		cacheable := opts.Cache != nil && !it.Streaming && len(itemDispatches(it)) == 0
 		if cacheable {
-			flags := uint32(hoverMask) | uint32(b2i(itemExp))<<8 | uint32(b2i(memExp))<<9 | uint32(b2i(thinkExp))<<10 | uint32(b2i(focused))<<11 | uint32(b2i(opts.Compact))<<12
+			flags := uint32(hoverMask) | uint32(b2i(itemExp))<<8 | uint32(b2i(memExp))<<9 | uint32(b2i(thinkExp))<<10 | uint32(b2i(focused))<<11 | uint32(b2i(opts.Compact))<<12 | uint32(b2i(opts.showReplyMeta()))<<13
 			cKey = itemCacheKey(it, docW, theme.Light, flags, opts)
 			entry, ok = opts.Cache.get(cKey)
 		}
@@ -501,7 +501,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	if it.Cancelled {
 		add("   "+theme.BadgeWarn.Render("⊘ interrupted"+pick(it.CancelledAfter > 0, " at "+formatLiveTimer(it.CancelledAfter), ""))+theme.MetaText.Render("   nothing after this point was sent"), "", "")
 	}
-	if !it.Streaming && !opts.Compact && (it.Model != "" || it.DurationMs > 0 || len(visible) > 0 || hasThought) {
+	if !it.Streaming && opts.showReplyMeta() && (it.Model != "" || it.DurationMs > 0 || len(visible) > 0 || hasThought) {
 		metaParts := appendNonEmpty(nil, modelName(it.Model), formatDurationMs(it.DurationMs), pick(it.OutputTokens > 0, fmt.Sprintf("%d tok", it.OutputTokens), ""))
 		foldable := len(visible) > 0 || hasThoughtText
 		if len(visible) > 0 {
@@ -511,9 +511,9 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 		}
 		if len(metaParts) > 0 {
 			hov := hoverMask&(1<<2) != 0 && foldable
-			add("   "+pick(hov, theme.HoverBold, theme.MetaText.Faint(true)).Render(strings.Join(metaParts, "  ")), pick(foldable, "tools", ""), "")
+			add("   "+pick(hov, theme.HoverBold, theme.MetaText.Faint(true)).Render(clipText(strings.Join(metaParts, "  "), contentW)), pick(foldable, "tools", ""), "")
 		}
-		if itemExp && foldable {
+		if !opts.Compact && itemExp && foldable {
 			if clause := actionsSummary(it, visible); clause != "" {
 				add("   "+theme.MetaText.Render(clipText(clause, contentW)), "", "")
 			}
@@ -529,6 +529,8 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	}
 	return strings.Join(parts, "\n"), zones
 }
+
+func (opts StreamRenderOptions) showReplyMeta() bool { return !opts.Compact || opts.Height >= 14 }
 
 // renderDispatchRow renders a build sent to the Forge as an object in the transcript, and
 // later how it settled, so a failed reply never orphans the build.

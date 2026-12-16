@@ -37,13 +37,14 @@ func (m *Model) openOverlay(kind string) {
 // overlayFrame lays an overlay out. From 30 rows up it is one bordered, centred box that
 // never reaches the composer zone. Under 30 rows it owns every row between the header and
 // the status row, with the title merged into its first row and no padding.
-func (m Model) overlayFrame(title, right string, head, body, foot []string, scroll, prefW, regionH int) (string, int) {
+func (m Model) overlayFrame(title, right string, head, body, foot []string, scroll, prefW, regionH int, flushTop bool) (string, int) {
 	w, h := m.dims()
 	full := m.overlaysFullScreen()
 	boxW := min(max(32, w-4), prefW)
-	padY := pick(h >= 40, 1, 0)
+	padBottom := pick(h >= 40, 1, 0)
+	padTop := pick(flushTop, 0, padBottom)
 	innerW := boxW - 6
-	maxBody := max(2, regionH-4-2-2*padY-1-len(head)-len(foot))
+	maxBody := max(2, regionH-4-2-padTop-padBottom-1-len(head)-len(foot))
 	if full {
 		boxW, innerW = w, max(20, w-2)
 		maxBody = max(1, regionH-1-len(head)-len(foot))
@@ -72,7 +73,7 @@ func (m Model) overlayFrame(title, right string, head, body, foot []string, scro
 		return m.theme.OverlayFull.Render(strings.Join(lines[:min(len(lines), regionH)], "\n")), maxScroll
 	}
 	lines = append(lines, foot...)
-	return m.theme.OverlayFrame.Padding(padY, 2).Width(boxW).Render(strings.Join(lines, "\n")), maxScroll
+	return m.theme.OverlayFrame.Padding(padTop, 2, padBottom, 2).Width(boxW).Render(strings.Join(lines, "\n")), maxScroll
 }
 
 func (m Model) overlayTabs(labels []string, active int) string {
@@ -309,19 +310,41 @@ func (m Model) pickerGeometry(regionH int) (boxW, listW, previewW, maxRows int, 
 	return boxW, listW, previewW, maxRows, full
 }
 
-func (m Model) renderPicker(w, regionH int) string {
-	_, listW, previewW, maxRows, _ := m.pickerGeometry(regionH)
-	rows, filtered := m.pickerRows(maxRows)
-	cursor := clampSlashIdx(m.palette.Cursor, len(filtered))
+func (m Model) pickerFilter(innerW int) (query, right string, col int) {
 	scopes := make([]string, len(pickerScopeNames))
 	for i, name := range pickerScopeNames {
 		scopes[i] = pick(i == m.palette.Scope, m.theme.ActiveTabStyle, m.theme.MetaText).Render(name)
 	}
-	query := m.theme.BadgeInfo.Render("› ") + m.palette.Query + renderGhostCaret(m.theme) + pick(m.palette.Query == "", m.theme.MetaText.Render("Space, model or action"), "")
-	right := strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc")
+	right = strings.Join(scopes, "  ") + m.theme.MetaText.Render("   Tab scope   Esc")
+	if innerW-lipgloss.Width(right) < 21 {
+		right = scopes[m.palette.Scope] + m.theme.MetaText.Render("   Tab scope   Esc")
+	}
+	fieldW := max(1, innerW-lipgloss.Width(right)-6)
+	query = m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.palette.Query, fieldW)
+	col = lipgloss.Width(query)
+	query += renderGhostCaret(m.theme)
+	if m.palette.Query == "" {
+		query += m.theme.MetaText.Render(pick(fieldW >= 22, "Space, model or action", "Filter"))
+	}
+	return query, right, col
+}
+
+func visibleOverlayFilter(query string, width int) string {
+	if lipgloss.Width(query) <= width {
+		return query
+	}
+	return clipText(query, width)
+}
+
+func (m Model) renderPicker(w, regionH int) string {
+	boxW, listW, previewW, maxRows, full := m.pickerGeometry(regionH)
+	query, right, _ := m.pickerFilter(pick(full, boxW-2, boxW-6))
+	rows, filtered := m.pickerRows(maxRows)
+	cursor := clampSlashIdx(m.palette.Cursor, len(filtered))
 	var list []string
 	if len(filtered) == 0 {
-		list = append(list, m.theme.MetaText.Render("Nothing matches. Type a name to create a Space."))
+		msg := pick(m.palette.Scope == pickerScopeModels, "No models match. Try another name.", "Nothing matches.")
+		list = append(list, m.theme.MetaText.Render(clipText(msg, listW)))
 	}
 	for _, r := range rows {
 		if r.item < 0 {
@@ -338,14 +361,18 @@ func (m Model) renderPicker(w, regionH int) string {
 			lblSt, dimSt = m.theme.RowBandBold, pick(it.Warn, m.theme.RowBandWarn, m.theme.RowBandMeta)
 		}
 		mark := pick(it.Active, "● ", "  ")
-		detail, note := it.Detail, it.Note
-		room := listW - 4 - lipgloss.Width(detail)
-		if note != "" && room < lipgloss.Width(it.Label)+lipgloss.Width(note)+3 {
-			note = ""
+		label := clipText(it.Label, listW-5)
+		room := listW - 5 - lipgloss.Width(label)
+		detail := strings.Join(appendNonEmpty(nil, it.Detail, it.Note), "   ")
+		if lipgloss.Width(detail) > room {
+			detail = it.Detail
 		}
-		label := clipText(it.Label, max(8, room-lipgloss.Width(note)-3))
-		if note != "" {
-			detail += "   " + note
+		if lipgloss.Width(detail) > room && it.Kind == "select_model" {
+			tier, pool, hasPool := strings.Cut(detail, "   ")
+			detail = pick(hasPool && lipgloss.Width(pool) <= room, pool, tier)
+		}
+		if lipgloss.Width(detail) > room {
+			detail = ""
 		}
 		gap := max(1, listW-2-2-lipgloss.Width(label)-lipgloss.Width(detail))
 		line := pick(sel, m.theme.UserEdgeAccent, " ")
@@ -371,7 +398,7 @@ func (m Model) renderPicker(w, regionH int) string {
 			body[i] = clampPaneLine(l, listW) + strings.Repeat(" ", max(0, listW-ansi.StringWidth(clampPaneLine(l, listW)))) + " " + m.theme.Divider.Render("│") + " " + p
 		}
 	}
-	box, _ := m.overlayFrame(query, right, nil, body, nil, 0, 112, regionH)
+	box, _ := m.overlayFrame(query, right, nil, body, nil, 0, 112, regionH, false)
 	return box
 }
 
@@ -704,10 +731,40 @@ func (m Model) cockpitScoreboardLines(innerW int) []string {
 	if len(m.scoreboard) == 0 {
 		return []string{m.theme.MetaText.Render("No runs have been scored yet.")}
 	}
-	lines := []string{m.theme.MetaText.Render(fmt.Sprintf("%-7s %-24s %5s %6s %7s %5s %9s %9s", "role", "model", "runs", "pass", "tok/s", "wins", "spent", "saved"))}
+	widths := []int{7, 24, 5, 6, 7, 5, 9, 9}
+	table := [][]string{{"role", "model", "runs", "pass", "tok/s", "wins", "spent", "saved"}}
 	for _, r := range m.scoreboard {
-		lines = append(lines, clampPaneLine(m.theme.AsstLabel.Render(fmt.Sprintf("%-7s", r.Role))+" "+m.theme.TextStyle.Render(fmt.Sprintf("%-24s", clipText(m.displayModelName(r.Model), 24)))+" "+
-			m.theme.MetaText.Render(fmt.Sprintf("%5d %5.0f%% %7.0f %5d %9s %9s", r.Runs, r.PassRate, SanitizeTokPerSec(r.AvgTokPerSec), r.CompareWins, formatUSD(r.ActualSpendUSD), formatUSD(r.SavingsUSD))), innerW))
+		cells := []string{clipText(r.Role, widths[0]), clipText(m.displayModelName(r.Model), widths[1]), fmt.Sprint(r.Runs),
+			fmt.Sprintf("%.0f%%", r.PassRate), fmt.Sprintf("%.0f", SanitizeTokPerSec(r.AvgTokPerSec)), fmt.Sprint(r.CompareWins), formatUSD(r.ActualSpendUSD), formatUSD(r.SavingsUSD)}
+		for i := 2; i < len(cells); i++ {
+			widths[i] = max(widths[i], len(cells[i]))
+		}
+		table = append(table, cells)
+	}
+	cols, used := 0, 0
+	for _, w := range widths {
+		used += w + pick(cols > 0, 1, 0)
+		if used > innerW {
+			break
+		}
+		cols++
+	}
+	var lines []string
+	for row, cells := range table {
+		var parts []string
+		for i, cell := range cells[:cols] {
+			pad := strings.Repeat(" ", widths[i]-lipgloss.Width(cell))
+			st := m.theme.MetaText
+			if i < 2 {
+				if row > 0 {
+					st = pick(i == 0, m.theme.AsstLabel, m.theme.TextStyle)
+				}
+				parts = append(parts, st.Render(cell)+pad)
+			} else {
+				parts = append(parts, pad+st.Render(cell))
+			}
+		}
+		lines = append(lines, strings.Join(parts, " "))
 	}
 	return lines
 }
@@ -717,8 +774,14 @@ func formatUSD(v float64) string { return fmt.Sprintf("$%.2f", max(0, v)) }
 func (m Model) renderCockpit(w, regionH int) (string, int) {
 	full := m.overlaysFullScreen()
 	innerW := pick(full, max(20, w-2), min(max(32, w-4), 104)-6)
-	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc", "Tab  r  Esc")))
+	hint := pick(m.refreshingQ, m.theme.BadgeInfo.Render("probing providers   Esc"), m.theme.MetaText.Render(pick(innerW >= 60, "Tab switch   r refresh   Esc", "Tab  r  Esc")))
 	title := m.overlayTabs(cockpitTabs, m.cockpitTab)
+	if lipgloss.Width(title)+lipgloss.Width(hint)+3 > innerW {
+		title = m.theme.ActiveTabStyle.Render(cockpitTabs[m.cockpitTab])
+		if m.refreshingQ {
+			hint = m.theme.MetaText.Render("probing   Esc")
+		}
+	}
 	var body, foot []string
 	switch m.cockpitTab {
 	case 1:
@@ -735,7 +798,7 @@ func (m Model) renderCockpit(w, regionH int) (string, int) {
 			foot = []string{clampPaneLine(m.theme.MetaText.Render("Saved ")+m.theme.BadgeOK.Render(formatUSD(saved))+m.theme.MetaText.Render(" on subscriptions   Spent ")+m.theme.AsstLabel.Render(formatUSD(metered))+m.theme.MetaText.Render(" metered"), innerW)}
 		}
 	}
-	return m.overlayFrame(title, hint, nil, body, foot, m.usageScroll, 104, regionH)
+	return m.overlayFrame(title, hint, nil, body, foot, m.usageScroll, 104, regionH, m.cockpitTab != 0)
 }
 
 // Shortcuts: generated from the key table the handlers dispatch from, so it can not drift.
@@ -908,10 +971,17 @@ func (m Model) handleShortcutsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.stepListCursor(&m.keysCursor, -1, n)
 	case "down":
 		m.stepListCursor(&m.keysCursor, 1, n)
-	case "pgup":
-		m.keysCursor = max(0, m.keysCursor-8)
-	case "pgdown":
-		m.keysCursor = max(0, min(n-1, m.keysCursor+8))
+	case "pgup", "pgdown":
+		top, bottom := m.overlayRegion()
+		_, h := m.dims()
+		chrome := pick(m.overlaysFullScreen(), 2, 8+2*pick(h >= 40, 1, 0))
+		page := max(1, bottom-top-chrome-1)
+		dir := pick(key == "pgup", -1, 1)
+		m.scrollOverlay(&m.keysCursor, dir*page, max(0, n-1), dir)
+	case "home":
+		m.keysCursor = 0
+	case "end":
+		m.keysCursor = max(0, n-1)
 	case "ctrl+r":
 		if m.keysTab == 0 && len(sel) > 0 {
 			spec := rows[sel[clampSlashIdx(m.keysCursor, len(sel))]].spec
@@ -983,7 +1053,7 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, spreadLine(line, val+" ", innerW, 2))
 		}
 		foot := []string{m.theme.MetaText.Render(clipText("Stored in "+defaultIfEmpty(ShortenLocalPath(m.configPath), "~/.config/pantheon/config.toml"), innerW))}
-		return m.overlayFrame(title, hint, nil, body, foot, max(0, m.keysCursor-max(2, regionH-10)), prefW, regionH)
+		return m.overlayFrame(title, hint, nil, body, foot, max(0, m.keysCursor-max(2, regionH-10)), prefW, regionH, false)
 	}
 	rows := m.shortcutRows()
 	sel := m.shortcutsSelectable(rows)
@@ -1032,13 +1102,13 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, left+strings.Repeat(" ", max(0, colW-ansi.StringWidth(left)))+"   "+right)
 		}
 	}
-	head := []string{m.theme.BadgeInfo.Render("› ") + m.keysFilter + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render("Filter keys. Shift+drag selects text with the terminal"), "")}
+	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter keys. Shift+drag selects text with the terminal", innerW-3)), "")}
 	scroll := 0
 	if cursorRow >= 0 {
 		visRow := pick(cols == 2 && cursorRow >= (len(rows)+1)/2, cursorRow-(len(rows)+1)/2, cursorRow)
 		scroll = max(0, visRow-max(2, regionH-12))
 	}
-	return m.overlayFrame(title, hint, head, body, nil, scroll, prefW, regionH)
+	return m.overlayFrame(title, hint, head, body, nil, scroll, prefW, regionH, false)
 }
 
 // PeekTurn is one exchange of a Side-Peek.

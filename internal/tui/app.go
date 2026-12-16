@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/term"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
@@ -211,6 +212,7 @@ type Model struct {
 	forgeSel                                            string
 	forgeTab                                            forgeInspectorTab
 	forgeScroll, forgeFileIdx                           int
+	forgeGraphScroll                                    *int
 	forgeActionPending, forgeHoverTarget                string
 	forgeRunSteps                                       []brain.RunStep
 	forgeRunSteers                                      []brain.RunSteer
@@ -221,7 +223,7 @@ type Model struct {
 	forgeXRayEvents                                     []brain.ForgeXRayEvent
 	forgeXRaySummary                                    *XRaySummary
 	forgeXRayChangeID                                   string
-	forgeXRayLoading, forgeXRayOpen                     bool
+	forgeXRayLoading, forgeXRayOpen, forgeXRayFailed    bool
 	forgeTraceSpans                                     []brain.TraceSpan
 	forgeTraceRunID                                     string
 	forgeTraceLoading, forgeSideBySide, forgeFollow     bool
@@ -385,6 +387,9 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 	}
 	m.caret = &caretTracker{}
 	progOpts := []tea.ProgramOption{tea.WithAltScreen(), mouseOpt, tea.WithReportFocus(), tea.WithOutput(NewTerminalWriter(os.Stdout, m.caret))}
+	if term.IsTerminal(os.Stdin.Fd()) {
+		progOpts = append(progOpts, tea.WithInput(newTerminalInput(os.Stdin)))
+	}
 	_, err := tea.NewProgram(m, progOpts...).Run()
 	return err
 }
@@ -688,15 +693,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers, m.forgeStepPlan, m.forgeRun = msg.runID, msg.steps, msg.steers, msg.plan, msg.run
 		}
 	case forgeXRayMsg:
-		m.forgeXRayLoading = false
-		if msg.err != nil {
-			if m.activeTab == TabForge {
-				return m, m.setNotice("The X-Ray did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
-			}
-			return m, nil
-		}
-		if sel := m.selectedForgeChange(); sel == nil || sel.ID == msg.changeID {
-			m.forgeXRayChangeID, m.forgeXRayEvents, m.forgeXRaySummary = msg.changeID, msg.events, msg.summary
+		if m.forgeXRayChangeID == msg.changeID {
+			m.forgeXRayLoading, m.forgeXRayFailed = false, msg.err != nil
+			m.forgeXRayEvents, m.forgeXRaySummary = msg.events, msg.summary
 		}
 	case forgeTraceMsg:
 		m.forgeTraceLoading = false

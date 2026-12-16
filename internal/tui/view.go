@@ -280,13 +280,17 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 		}
 		return m, m.scrollViewportWheel(msg, dir)
 	case m.activeTab == TabForge && len(m.forgeChanges) > 0:
-		if m.forgeLayoutMode() == 0 && msg.X < m.forgeGraphWidth() {
-			if m.pickerWheelAllowed() {
-				return m, m.moveForgeSelection(dir, false)
+		layout := m.layout()
+		if msg.Y >= layout.bodyTop && msg.Y < layout.bodyTop+layout.bodyH {
+			_, meta := RenderForgeView(m.theme, &m, w, layout.bodyH)
+			if msg.X < meta.graphW && msg.Y < layout.bodyTop+meta.graphH {
+				start := meta.graphStart
+				m.scrollOverlay(&start, dir*3, meta.graphMaxScroll, dir)
+				m.forgeGraphScroll = &start
+				return m, nil
 			}
-			return m, nil
+			m.scrollForgeInspector(dir * 3)
 		}
-		m.scrollForgeInspector(dir * 3)
 	case m.activeTab == TabStream:
 		var pickerCur *int
 		var pickerLen int

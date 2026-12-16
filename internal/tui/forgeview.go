@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -50,7 +51,7 @@ type PlannedStep struct {
 type XRaySummary struct {
 	Counts     map[string]int `json:"counts"`
 	Blocked    int            `json:"blocked"`
-	Landlock   bool           `json:"landlock"`
+	Landlock   string         `json:"landlock"`
 	ObservedBy string         `json:"observed_by"`
 }
 
@@ -124,7 +125,17 @@ func (m Model) forgeChangeForRun(runID string) *brain.ForgeChange {
 	return nil
 }
 
-func (m Model) selectedForgeChange() *brain.ForgeChange { return m.forgeChangeByID(m.forgeSel) }
+func (m Model) selectedForgeChange() *brain.ForgeChange {
+	ch := m.forgeChangeByID(m.forgeSel)
+	if ch != nil && forgeMatchesFilter(*ch, strings.ToLower(m.forgeFilterText)) {
+		return ch
+	}
+	return nil
+}
+
+func forgeMatchesFilter(ch brain.ForgeChange, filter string) bool {
+	return filter == "" || strings.Contains(strings.ToLower(forgeDisplayTitle(ch)+" "+forgeShortID(ch)+" "+ch.SpaceID+" "+string(ch.Status)), filter)
+}
 
 // forgeFull returns the selected change with its diff and files when the detail has arrived.
 func (m Model) forgeFull(ch brain.ForgeChange) brain.ForgeChange {
@@ -297,7 +308,7 @@ func (m Model) forgeRows() []forgeGraphRow {
 	var rows []forgeGraphRow
 	lastGroup, dead := -1, 0
 	for _, ch := range m.forgeChanges {
-		if filter != "" && !strings.Contains(strings.ToLower(forgeDisplayTitle(ch)+" "+forgeShortID(ch)+" "+ch.SpaceID+" "+string(ch.Status)), filter) {
+		if !forgeMatchesFilter(ch, filter) {
 			continue
 		}
 		g := forgeGroup(ch.Status)
@@ -490,13 +501,11 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 			actions = append(actions, h)
 		}
 	}
-	if w, _ := m.dims(); w >= 100 || sel == nil {
+	if m.forgeZoomed {
+		nav = append(nav, keyHint{id: "hint:forge_back", key: "Esc", label: "back"})
+	} else if w, _ := m.dims(); w >= 100 || sel == nil {
 		open := pick(mode == 0, "inspect", pick(mode == 1, "zoom", "open"))
-		if m.forgeZoomed {
-			nav = append(nav, keyHint{id: "hint:forge_back", key: "Esc", label: "back"})
-		} else {
-			nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
-		}
+		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
 	}
 	nav = append(nav, m.hintFor("help", ""))
 	return actions, nav
@@ -586,9 +595,13 @@ func (m *Model) maybePrefetchForgeDetails() tea.Cmd {
 	}
 	if tab == forgeTabXRay {
 		if m.forgeXRayChangeID != sel.ID {
-			m.forgeXRayEvents, m.forgeXRaySummary, m.forgeXRayChangeID, m.forgeXRayLoading = nil, nil, sel.ID, true
+			m.forgeXRayEvents, m.forgeXRaySummary, m.forgeXRayChangeID = nil, nil, sel.ID
+			m.forgeXRayLoading, m.forgeXRayFailed = false, false
 		}
-		cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
+		if !m.forgeXRayLoading {
+			m.forgeXRayLoading = true
+			cmds = append(cmds, m.cmdFetchForgeXRay(sel.ID))
+		}
 		if runID := strings.TrimSpace(sel.RunID); runID != "" {
 			if m.forgeTraceRunID != runID {
 				m.forgeTraceSpans, m.forgeTraceRunID, m.forgeTraceLoading = nil, runID, true
@@ -654,7 +667,7 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeVie
 		bodyH = max(1, height-len(promptRows))
 	}
 	rows := m.forgeRows()
-	if len(m.forgeChanges) == 0 {
+	if len(m.forgeChanges) == 0 && m.forgeFilterText == "" {
 		msg := pick(m.forgeLoadedOnce, "Nothing in the Forge yet. Ask the Mouth to build something, or use /build in a Space.", "Loading the Forge")
 		lines := padLinesTo([]string{"", " " + theme.MetaText.Render(clipText(msg, width-2))}, bodyH, "")
 		return strings.Join(append(lines, promptRows...), "\n"), meta
@@ -663,6 +676,8 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeVie
 	mode := m.forgeLayoutMode()
 	var lines []string
 	switch {
+	case m.forgeFilterText != "" && len(rows) == 0:
+		lines = m.renderForgeGraph(rows, width, bodyH, bodyH, &meta, 0)
 	case mode == 0:
 		gw := m.forgeGraphWidth()
 		graph := m.renderForgeGraph(rows, gw, bodyH, bodyH, &meta, 0)
@@ -686,18 +701,7 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeVie
 		lines = append(lines, theme.Rule(width))
 		lines = append(lines, m.renderForgeInspector(sel, width, max(1, bodyH-len(graph)-1), &meta, 0, len(graph)+1)...)
 	case m.forgeZoomed && sel != nil:
-		pos, total := 0, 0
-		for _, id := range m.forgeSelectable() {
-			if id != "fold" {
-				total++
-				if id == sel.ID {
-					pos = total
-				}
-			}
-		}
-		crumb := " " + theme.MetaText.Render("‹") + " " + m.forgeGlyph(sel.Status) + " " + theme.KeyCap.Render(forgeShortID(*sel)) + "  " + theme.AsstLabel.Render(clipText(forgeDisplayTitle(*sel), max(8, width-22)))
-		lines = append(lines, rowWithRight(crumb, theme.MetaText.Render(fmt.Sprintf("%d of %d ", pos, total)), width))
-		lines = append(lines, m.renderForgeInspector(sel, width, max(1, bodyH-1), &meta, 0, 1)[1:]...)
+		lines = m.renderForgeInspector(sel, width, bodyH, &meta, 0, 0)
 	default:
 		lines = m.renderForgeGraph(rows, width, bodyH, bodyH, &meta, 0)
 	}
@@ -713,8 +717,10 @@ type forgeZone struct {
 
 // forgeViewMeta carries the click targets and the scroll range of the last render.
 type forgeViewMeta struct {
-	zones     []forgeZone
-	maxScroll int
+	zones                      []forgeZone
+	maxScroll                  int
+	graphW, graphH             int
+	graphStart, graphMaxScroll int
 }
 
 func (m Model) renderForgePrompt(width int) []string {
@@ -735,6 +741,16 @@ func (m Model) renderForgePrompt(width int) []string {
 // renderForgeGraph draws one row per change with a full row band on the selection.
 // With fewer rows than changes it windows around the selection and says how many more there are.
 func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta *forgeViewMeta, yOff int) []string {
+	meta.graphW, meta.graphH = width, height
+	var out []string
+	if m.forgeFilterText != "" {
+		query := sanitizeHumanText(m.forgeFilterText)
+		out = append(out, " "+m.theme.MetaText.Render(clipText("Filter: "+query, width-2)))
+		if len(rows) == 0 {
+			return append(out, " "+m.theme.MetaText.Render(clipText("Nothing matches "+query, width-2)))
+		}
+		height = max(1, height-1)
+	}
 	selRow := 0
 	for i, r := range rows {
 		if r.kind != fgHeader && r.id == m.forgeSel {
@@ -748,6 +764,11 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 			start = max(0, min(len(rows)-height, selRow))
 		}
 	}
+	meta.graphMaxScroll = max(0, len(rows)-height)
+	if m.forgeGraphScroll != nil {
+		start = min(*m.forgeGraphScroll, meta.graphMaxScroll)
+	}
+	meta.graphStart = start
 	end := min(len(rows), start+height)
 	now := m.now()
 	multiSpace := false
@@ -756,17 +777,31 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 			multiSpace = true
 		}
 	}
-	var out []string
+	more := 0
+	for _, r := range rows[end:] {
+		if r.kind != fgHeader {
+			more++
+		}
+	}
+	tail := ""
+	if more > 0 {
+		tail = m.theme.MetaText.Render(fmt.Sprintf("%d more, %s ", more, displayKey(m.keys.First("forge_toggle_graph"))))
+	}
 	for i := start; i < end; i++ {
 		r := rows[i]
 		y := yOff + len(out)
+		rowW := width
+		if i == end-1 && tail != "" {
+			rowW = max(8, width-lipgloss.Width(tail)-2)
+		}
 		switch r.kind {
 		case fgHeader:
-			out = append(out, " "+m.theme.MetaText.Render(clipText(r.label, width-2)))
+			out = append(out, " "+m.theme.MetaText.Render(clipText(r.label, rowW-2)))
 		case fgFold:
 			selected := m.forgeSel == "fold"
-			line := pick(selected, m.theme.UserEdgeAccent, " ") + " " + m.theme.MetaText.Render(r.label)
-			out = append(out, rowWithRight(line, m.theme.KeyCap.Render(displayKey(m.keys.First("forge_show_abandoned")))+m.theme.MetaText.Render(pick(m.forgeShowAbandoned, " fold ", " show ")), width))
+			action := m.theme.KeyCap.Render(displayKey(m.keys.First("forge_show_abandoned"))) + m.theme.MetaText.Render(pick(m.forgeShowAbandoned, " fold ", " show "))
+			line := pick(selected, m.theme.UserEdgeAccent, " ") + " " + m.theme.MetaText.Render(clipText(r.label, rowW-lipgloss.Width(action)-3))
+			out = append(out, rowWithRight(line, action, rowW))
 			meta.zones = append(meta.zones, forgeZone{"forge:row:fold", y, 0, width})
 		default:
 			ch := m.forgeChangeByID(r.id)
@@ -792,31 +827,24 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 				fact = strings.TrimSuffix(formatAgo(ch.UpdatedAt, now), " ago")
 			}
 			space := ""
-			if multiSpace && m.project == "" && width >= 60 {
+			if multiSpace && m.project == "" && rowW >= 60 {
 				space = clipText(ch.SpaceID, 12) + " "
 			}
-			titleW := max(6, width-2-2-4-1-lipgloss.Width(space)-lipgloss.Width(fact)-2)
+			titleW := max(6, rowW-2-2-4-1-lipgloss.Width(space)-lipgloss.Width(fact)-2)
 			title := clipText(forgeDisplayTitle(*ch), titleW)
 			if selected || hov {
 				left := pick(selected, m.theme.UserEdgeAccent, m.theme.RowBand.Render(" ")) + m.theme.RowBand.Render(" ") + rebandGlyph(m, ch.Status) + m.theme.RowBand.Render(" ") + m.theme.RowBandAccent.Render(fmt.Sprintf("%-4s", forgeShortID(*ch))) + m.theme.RowBand.Render(" ") + m.theme.RowBandMeta.Render(space) + m.theme.RowBandBold.Render(title)
-				fill := max(1, width-ansi.StringWidth(left)-lipgloss.Width(fact)-1)
+				fill := max(1, rowW-ansi.StringWidth(left)-lipgloss.Width(fact)-1)
 				out = append(out, left+m.theme.RowBand.Render(strings.Repeat(" ", fill))+m.theme.RowBandMeta.Render(fact+" "))
 			} else {
 				left := "  " + m.forgeGlyph(ch.Status) + " " + m.theme.KeyCap.Render(fmt.Sprintf("%-4s", forgeShortID(*ch))) + " " + m.theme.MetaText.Render(space) + m.theme.TextStyle.Render(title)
-				out = append(out, rowWithRight(left, m.theme.MetaText.Render(fact+" "), width))
+				out = append(out, rowWithRight(left, m.theme.MetaText.Render(fact+" "), rowW))
 			}
 			meta.zones = append(meta.zones, forgeZone{"forge:row:" + ch.ID, y, 0, width})
 		}
 	}
-	if rest := len(rows) - end; rest > 0 && len(out) > 0 {
-		more := 0
-		for _, r := range rows[end:] {
-			if r.kind != fgHeader {
-				more++
-			}
-		}
-		tail := m.theme.MetaText.Render(fmt.Sprintf("%d more, %s ", more, displayKey(m.keys.First("forge_toggle_graph"))))
-		out[len(out)-1] = rowWithRight(strings.TrimRight(ansi.Truncate(out[len(out)-1], max(4, width-lipgloss.Width(tail)-1), ""), " "), tail, width)
+	if tail != "" && len(out) > 0 {
+		out[len(out)-1] = rowWithRight(out[len(out)-1], tail, width)
 	}
 	return out
 }
@@ -835,7 +863,11 @@ func rebandGlyph(m Model, status brain.ForgeChangeStatus) string {
 // Decision card, the tab row directly above the body it switches, and the body.
 func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, meta *forgeViewMeta, xOff, yOff int) []string {
 	if sel == nil {
-		msg := pick(m.forgeSel == "fold", "Abandoned and failed changes are folded. Press "+displayKey(m.keys.First("forge_show_abandoned"))+" to show them.", "Select a change to inspect it.")
+		msg := "Select a change to inspect it."
+		if m.forgeSel == "fold" {
+			key := displayKey(m.keys.First("forge_show_abandoned"))
+			msg = "Abandoned and failed changes are " + pick(m.forgeShowAbandoned, "visible. Press "+key+" to fold them.", "folded. Press "+key+" to show them.")
+		}
 		return []string{"", " " + m.theme.MetaText.Render(clipText(msg, width-2))}
 	}
 	_, termH := m.dims()
@@ -845,19 +877,36 @@ func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, m
 	title := forgeDisplayTitle(ch)
 	badge := m.forgeBadge(ch.Status)
 	shortID := m.theme.KeyCap.Render(forgeShortID(ch)) + " "
-	titleLines := wrapPlainLines(title, max(10, innerW-lipgloss.Width(badge)-lipgloss.Width(shortID)-3))
-	head = append(head, rowWithRight(" "+badge+"  "+m.theme.AsstLabel.Render(titleLines[0]), shortID, width))
-	for _, tl := range titleLines[1:min(len(titleLines), 2)] {
-		head = append(head, " "+strings.Repeat(" ", lipgloss.Width(badge)+2)+m.theme.AsstLabel.Render(tl))
+	if m.forgeZoomed && m.forgeLayoutMode() != 0 {
+		pos, total := 0, 0
+		for _, id := range m.forgeSelectable() {
+			if id != "fold" {
+				total++
+				if id == sel.ID {
+					pos = total
+				}
+			}
+		}
+		left := " " + m.theme.MetaText.Render("‹") + " " + m.forgeGlyph(sel.Status) + " " + shortID + " "
+		right := m.theme.MetaText.Render(fmt.Sprintf("%d of %d ", pos, total))
+		head = append(head, rowWithRight(left+m.theme.AsstLabel.Render(clipText(title, width-lipgloss.Width(left)-lipgloss.Width(right)-1)), right, width))
+	} else {
+		titleW := max(10, innerW-lipgloss.Width(badge)-lipgloss.Width(shortID)-3)
+		titleLines := wrapPlainLines(title, titleW)
+		head = append(head, rowWithRight(" "+badge+"  "+m.theme.AsstLabel.Render(titleLines[0]), shortID, width))
+		if len(titleLines) > 1 {
+			head = append(head, " "+strings.Repeat(" ", lipgloss.Width(badge)+2)+m.theme.AsstLabel.Render(clipText(strings.Join(titleLines[1:], " "), titleW)))
+		}
 	}
-	head = append(head, " "+clampPaneLine(m.forgeFactsRow(ch, innerW), innerW))
+	head = append(head, " "+m.forgeFactsRow(ch, innerW))
 	switch {
 	case ch.Status == brain.ForgeStatusGate && ch.Gate != nil:
 		head = append(head, "")
 		head = append(head, m.renderDecisionCard(ch, width, meta, xOff, yOff+len(head))...)
 		head = append(head, "")
-	case ch.StatusReason != "" && forgeGroup(ch.Status) == 3:
-		for _, wl := range wrapPlainLines(m.forgeReasonLine(ch), innerW)[:min(2, len(wrapPlainLines(m.forgeReasonLine(ch), innerW)))] {
+	case ch.Status == brain.ForgeStatusAbandoned || ch.Status == brain.ForgeStatusFailed:
+		reason := wrapPlainLines(m.forgeReasonLine(ch), innerW)
+		for _, wl := range reason[:min(2, len(reason))] {
 			head = append(head, " "+m.theme.WarnStyle.Render(wl))
 		}
 	case termH >= 24 && strings.TrimSpace(ch.Summary) != "":
@@ -870,9 +919,19 @@ func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, m
 		}
 	}
 	tab := m.effectiveForgeTab(ch)
-	body, tabNote := m.forgeTabBody(ch, tab, width)
+	var body []string
+	var tabNote string
+	var fileOffsets []int
+	if tab == forgeTabDiff {
+		body, tabNote, fileOffsets = m.renderForgeDiffLines(ch, width)
+	} else {
+		body, tabNote = m.forgeTabBody(ch, tab, width)
+	}
 	bodyH := max(1, height-len(head)-1)
 	maxScroll := max(0, len(body)-bodyH)
+	if len(fileOffsets) > 1 {
+		maxScroll = max(maxScroll, fileOffsets[len(fileOffsets)-1])
+	}
 	scroll := max(0, min(maxScroll, m.forgeScroll))
 	if tab == forgeTabSteps && ch.Status == brain.ForgeStatusForging && m.forgeFollow {
 		scroll = maxScroll
@@ -893,6 +952,9 @@ func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, m
 // forgeReasonLine says who ended a change and why.
 func (m Model) forgeReasonLine(ch brain.ForgeChange) string {
 	reason := strings.TrimSpace(sanitizeForgeDisplayText(ch.StatusReason))
+	if reason == "" {
+		return "No status reason was recorded."
+	}
 	if ch.StatusChangedAt != nil && !strings.Contains(reason, ":") {
 		reason = strings.TrimSuffix(reason, ".") + " at " + formatLocalClock(*ch.StatusChangedAt, m.now())
 	}
@@ -903,28 +965,38 @@ func (m Model) forgeReasonLine(ch brain.ForgeChange) string {
 // counts, sensor result, age.
 func (m Model) forgeFactsRow(ch brain.ForgeChange, width int) string {
 	meta := m.forgeMeta[ch.ID]
-	parts := appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), tierLabel(meta.Tier))
-	if width >= 70 && meta.RouteReason != "" {
-		parts = append(parts, clipText(sanitizeForgeDisplayText(meta.RouteReason), 40))
+	var fields []string
+	left := width
+	add := func(field string) bool {
+		w := lipgloss.Width(field) + pick(len(fields) > 0, 2, 0)
+		if field == "" || w > left {
+			return false
+		}
+		fields, left = append(fields, field), left-w
+		return true
 	}
-	styled := m.theme.MetaText.Render(strings.Join(parts, "  "))
+	add(m.theme.MetaText.Render(clipText(m.displayModelName(m.forgeChangeModel(ch)), width)))
+	add(m.theme.MetaText.Render(tierLabel(meta.Tier)))
+	if width >= 70 {
+		add(m.theme.MetaText.Render(sanitizeForgeDisplayText(meta.RouteReason)))
+	}
 	switch ch.Status {
 	case brain.ForgeStatusForging:
 		if done, total := m.forgeStepProgress(ch); total > 0 {
-			styled += m.theme.MetaText.Render(fmt.Sprintf("  step %d of %d", min(total, done+1), total))
+			add(m.theme.MetaText.Render(fmt.Sprintf("step %d of %d", min(total, done+1), total)))
 		}
-		styled += m.theme.MetaText.Render("  " + formatLiveTimer(m.now().Sub(ch.CreatedAt)) + " elapsed")
+		add(m.theme.MetaText.Render(formatLiveTimer(m.now().Sub(ch.CreatedAt)) + " elapsed"))
 	default:
 		if _, diff := forgeDiffStats(m.theme, ch); diff != "" {
 			n := max(meta.FileCount, forgeFileCount(ch))
-			styled += "  " + diff + m.theme.MetaText.Render(pick(n > 0, " in "+pluralize(n, "file", "files"), ""))
+			if !add(diff + m.theme.MetaText.Render(pick(n > 0, " in "+pluralize(n, "file", "files"), ""))) {
+				add(diff)
+			}
 		}
-		if sensors := m.forgeSensorSummary(ch); sensors != "" {
-			styled += "  " + sensors
-		}
-		styled += m.theme.MetaText.Render("  " + formatAgo(ch.UpdatedAt, m.now()))
+		add(m.forgeSensorSummary(ch))
+		add(m.theme.MetaText.Render(formatAgo(ch.UpdatedAt, m.now())))
 	}
-	return styled
+	return strings.Join(fields, "  ")
 }
 
 func (m Model) forgeSensorSummary(ch brain.ForgeChange) string {
@@ -1084,7 +1156,9 @@ func parseUnifiedDiff(diff string) []forgeDiffFile {
 		}
 		cur = nil
 	}
-	for _, ln := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+	lines := strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		ln := lines[i]
 		switch {
 		case strings.HasPrefix(ln, "diff --git "):
 			flush()
@@ -1093,23 +1167,22 @@ func parseUnifiedDiff(diff string) []forgeDiffFile {
 				name = strings.TrimPrefix(fields[3], "b/")
 			}
 			cur = &forgeDiffFile{name: name}
-		case cur == nil:
-			if strings.HasPrefix(ln, "+++ b/") {
-				cur = &forgeDiffFile{name: strings.TrimPrefix(ln, "+++ b/")}
-			}
-		case strings.HasPrefix(ln, "new file mode"), strings.HasPrefix(ln, "--- /dev/null"):
-			cur.isNew = true
-		case strings.HasPrefix(ln, "+++ "):
-			if name := strings.TrimPrefix(strings.TrimPrefix(ln, "+++ "), "b/"); name != "/dev/null" {
-				cur.name = name
-			}
-		case strings.HasPrefix(ln, "--- ") && len(cur.lines) > 0:
+		// Forge emits bare unified headers. Require the paired paths and a hunk so
+		// removed lines beginning with dashes still count as changes.
+		case strings.HasPrefix(ln, "--- ") && i+2 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ") && hunkHeaderRe.MatchString(lines[i+2]):
 			flush()
-			cur = &forgeDiffFile{isNew: strings.HasPrefix(ln, "--- /dev/null")}
-			if name := strings.TrimPrefix(ln, "--- a/"); name != ln {
-				cur.name = name
+			oldPath := strings.TrimPrefix(ln, "--- ")
+			newPath := strings.TrimPrefix(lines[i+1], "+++ ")
+			name := strings.TrimPrefix(newPath, "b/")
+			if newPath == "/dev/null" {
+				name = strings.TrimPrefix(oldPath, "a/")
 			}
-		case strings.HasPrefix(ln, "--- "), strings.HasPrefix(ln, "index "), strings.HasPrefix(ln, "old mode"), strings.HasPrefix(ln, "new mode"), strings.HasPrefix(ln, "similarity "), strings.HasPrefix(ln, "rename "), strings.HasPrefix(ln, "deleted file"), strings.HasPrefix(ln, "Binary files"), strings.HasPrefix(ln, `\ No newline`):
+			cur = &forgeDiffFile{name: name, isNew: oldPath == "/dev/null"}
+			i++
+		case cur == nil || strings.HasPrefix(ln, `\ No newline`):
+		case strings.HasPrefix(ln, "new file mode"):
+			cur.isNew = true
+		case len(cur.lines) == 0 && !strings.HasPrefix(ln, "@@") && !strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "-"):
 		case strings.HasPrefix(ln, "@@"):
 			cur.lines = append(cur.lines, ln)
 		case strings.HasPrefix(ln, "+"):
@@ -1292,18 +1365,28 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 	running := ch.Status == brain.ForgeStatusForging
 	var out []string
 	reached := true
-	for _, ps := range plan {
+	for i, ps := range plan {
+		seq := ps.Seq
+		if seq <= 0 {
+			seq = i + 1
+		}
 		steps := byPhase[ps.Phase]
 		name := defaultIfEmpty(ps.Name, phaseLabel(ps.Phase, ps.Phase))
 		if len(steps) == 0 {
 			note := pick(reached && running, ps.Detail, pick(running, ps.Detail, "not reached"))
-			out = append(out, rowWithRight(fmt.Sprintf(" %s %d  %s  %s", m.theme.MetaText.Render("◌"), ps.Seq, m.theme.MetaText.Render(fmt.Sprintf("%-14s", name)), m.theme.MetaText.Render(clipText(note, max(8, innerW-24)))), "", width))
+			out = append(out, rowWithRight(fmt.Sprintf(" %s %d  %s  %s", m.theme.MetaText.Render("◌"), seq, m.theme.MetaText.Render(fmt.Sprintf("%-14s", name)), m.theme.MetaText.Render(clipText(note, max(8, innerW-24)))), "", width))
 			reached = false
 			continue
+		}
+		if steps[0].Seq > 0 {
+			seq = steps[0].Seq
 		}
 		var groups []stepAttemptGroup
 		for _, st := range steps {
 			sum := firstCleanLine(defaultIfEmpty(st.Summary, st.Detail))
+			if st.Status == "failed" {
+				sum = strings.Join(forgeFailureLines(defaultIfEmpty(st.Summary, st.Detail), 1), "")
+			}
 			if n := len(groups); n > 0 && groups[n-1].model == st.Model && groups[n-1].status == st.Status && (st.Status != "failed" || groups[n-1].summary == sum) {
 				groups[n-1].attempts++
 				groups[n-1].totalMs += st.ElapsedMs
@@ -1342,7 +1425,7 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 		default:
 			headNote = groups[0].summary
 		}
-		out = append(out, rowWithRight(fmt.Sprintf(" %s %d  %s  %s", glyph, ps.Seq, m.theme.AsstLabel.Render(fmt.Sprintf("%-14s", name)), m.theme.MetaText.Render(clipText(headNote, max(8, innerW-30)))), m.theme.MetaText.Render(dur)+" ", width))
+		out = append(out, rowWithRight(fmt.Sprintf(" %s %d  %s  %s", glyph, seq, m.theme.AsstLabel.Render(fmt.Sprintf("%-14s", name)), m.theme.MetaText.Render(clipText(headNote, max(8, innerW-30)))), m.theme.MetaText.Render(dur)+" ", width))
 		if len(groups) > 1 || groups[0].attempts > 1 || groups[0].status == "failed" {
 			for _, g := range groups {
 				gGlyph := pick(g.status == "failed", m.theme.BadgeErr.Render("✕"), pick(g.status == "running", m.theme.CyanPill.Render(m.pulse()), m.theme.BadgeOK.Render("✓")))
@@ -1387,7 +1470,7 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 			out = append(out, m.renderSensorRows(ch, last, width)...)
 		}
 		if last.Status == "failed" {
-			for _, el := range cleanTailLines(last.StderrTail, 2) {
+			for _, el := range forgeFailureLines(last.StderrTail, 2) {
 				out = append(out, "        "+m.theme.MetaText.Render(clipText(el, max(8, innerW-10))))
 			}
 		}
@@ -1409,6 +1492,30 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 		}
 	}
 	return out
+}
+
+// forgeFailureLines extracts test names or human output from Go test events.
+func forgeFailureLines(raw string, limit int) []string {
+	var failed, human []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			human = append(human, line)
+			continue
+		}
+		var event struct{ Action, Test, Output string }
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		if event.Action == "fail" && event.Test != "" {
+			failed = append(failed, event.Test+" failed")
+		}
+		human = append(human, event.Output)
+	}
+	if len(failed) != 0 {
+		return cleanTailLines(strings.Join(failed, "\n"), limit)
+	}
+	return cleanTailLines(strings.Join(human, "\n"), limit)
 }
 
 func waitReasonText(reason string) string {
@@ -1446,7 +1553,7 @@ func (m Model) renderSensorRows(ch brain.ForgeChange, step brain.RunStep, width 
 			}
 			out = append(out, rowWithRight("        "+glyph+" "+st.Render(fmt.Sprintf("%-18s", clipText(sv.Name, 18)))+" "+m.theme.MetaText.Render(clipText(result, max(8, innerW-44))), m.theme.MetaText.Render(formatDurationMs(sv.DurationMs))+" ", width))
 			if !sv.Passed && sv.Status != "skipped" {
-				for _, ol := range cleanTailLines(sv.Output, 3) {
+				for _, ol := range forgeFailureLines(sv.Output, 3) {
 					out = append(out, "          "+m.theme.MetaText.Render(clipText(ol, max(8, innerW-12))))
 				}
 			}
@@ -1499,6 +1606,10 @@ func (m Model) renderForgeXRay(ch brain.ForgeChange, width int) []string {
 	if m.forgeXRayChangeID != ch.ID || (m.forgeXRayLoading && len(m.forgeXRayEvents) == 0) {
 		return []string{" " + m.theme.MetaText.Render("Loading the X-Ray")}
 	}
+	if m.forgeXRayFailed {
+		key := displayKey(m.keys.First("forge_tab_xray"))
+		return []string{" " + m.theme.WarnStyle.Render(clipText("X-Ray did not load. Press "+key+" to retry.", innerW))}
+	}
 	events := slices.Clone(m.forgeXRayEvents)
 	slices.SortStableFunc(events, func(a, b brain.ForgeXRayEvent) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	counts := map[string]int{}
@@ -1516,7 +1627,9 @@ func (m Model) renderForgeXRay(ch brain.ForgeChange, width int) []string {
 	if s := m.forgeXRaySummary; s != nil {
 		blocked = s.Blocked
 		observed = pick(s.ObservedBy == "kernel", "observed by the kernel", "reported by the worker")
-		landlock = "Landlock " + onOff(s.Landlock)
+		if s.Landlock != "" {
+			landlock = "Landlock " + s.Landlock
+		}
 	}
 	summary := strings.Join(appendNonEmpty(nil, pluralize(len(events), "event", "events"), fmt.Sprintf("%d blocked", blocked), landlock,
 		fmt.Sprintf("%d exec", counts["exec"]), pluralize(counts["file"], "write", "writes"), fmt.Sprintf("%d network", counts["net"]), observed), "   ")
@@ -1590,6 +1703,7 @@ func (m *Model) setForgeTab(tab forgeInspectorTab) tea.Cmd {
 
 // moveForgeSelection moves the graph cursor and remembers that the user moved it.
 func (m *Model) moveForgeSelection(delta int, absolute bool) tea.Cmd {
+	m.forgeGraphScroll = nil
 	ids := m.forgeSelectable()
 	if len(ids) == 0 {
 		return nil
@@ -1631,7 +1745,7 @@ func (m Model) submitForgePrompt() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(p.input)
 	sel := m.selectedForgeChange()
 	if p.kind == "filter" {
-		m.forgeFilterText, m.forgePrompt = text, forgePrompt{}
+		m.forgeFilterText, m.forgePrompt, m.forgeGraphScroll = text, forgePrompt{}, nil
 		if ids := m.forgeSelectable(); len(ids) > 0 && !slices.Contains(ids, m.forgeSel) {
 			m.forgeSel = ids[0]
 		}

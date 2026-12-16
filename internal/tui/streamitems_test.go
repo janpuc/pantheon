@@ -18,6 +18,23 @@ func streamOpts() StreamRenderOptions {
 	}
 }
 
+func TestStreamKeepsReplyMetaAtCompactHeights(t *testing.T) {
+	m := testModel(t, 50, 10)
+	m.items = []ChatItem{{Role: "assistant", Text: "Done.", Model: "Local model", DurationMs: 6500, OutputTokens: 9, Thinking: "Thought"}}
+	m.refreshViewportContent()
+	for _, size := range [][2]int{{50, 15}, {60, 18}, {80, 24}} {
+		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = next.(Model)
+		view := ansi.Strip(m.View())
+		if !strings.Contains(view, "Local model  6.5s  9 tok  thought") {
+			t.Errorf("%v: missing reply meta in %s", size, view)
+		}
+		if size[0] == 80 && !strings.Contains(view, "^D quit") {
+			t.Errorf("missing idle quit hint in %s", view)
+		}
+	}
+}
+
 // TestUserPromptCostsOneRowPerLineOfText checks the height of a prompt.
 func TestUserPromptCostsOneRowPerLineOfText(t *testing.T) {
 	items := []ChatItem{{Role: "user", Text: "line one\nline two\nline three"}}

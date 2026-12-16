@@ -79,9 +79,9 @@ pantheon doctor
 Expected output in local SQLite mode:
 
 ```text
-Pantheon Doctor (v1.36.1)
+Pantheon Doctor (v1.36.2)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
-  [  OK] healthz        server=v1.36.1
+  [  OK] healthz        server=v1.36.2
   [  OK] auth/status    db=sqlite restate=false projects=0 spaces=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
@@ -242,7 +242,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.1 \
+  --version 1.36.2 \
   --namespace ai \
   --create-namespace \
   -f values.yaml

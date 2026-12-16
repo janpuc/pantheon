@@ -4,12 +4,14 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // trackedCaret returns the cell the hardware cursor is parked on.
 func trackedCaret(m Model) (row, col int, visible bool) {
 	m.caret = &caretTracker{}
-	m.trackCaret()
+	_ = m.View()
 	return int(m.caret.row.Load()), int(m.caret.col.Load()), m.caret.visible.Load()
 }
 
@@ -120,12 +122,30 @@ func TestTrackedCaretFollowsTheForgePrompt(t *testing.T) {
 
 // TestTrackedCaretIsHiddenWhileAnOverlayIsOpen checks that an overlay owns the keyboard.
 func TestTrackedCaretIsHiddenWhileAnOverlayIsOpen(t *testing.T) {
-	for _, overlay := range []string{"picker", "usage", "keys"} {
+	for _, overlay := range []string{"usage", "settings"} {
 		m := testModel(t, 120, 36)
-		m.openOverlay(overlay)
+		m.openOverlay(pick(overlay == "settings", "keys", overlay))
+		if overlay == "settings" {
+			m.keysTab = 1
+		}
 		m.refreshViewportContent()
 		if _, _, visible := trackedCaret(m); visible {
 			t.Fatalf("%s: expected the caret to be hidden", overlay)
+		}
+	}
+}
+
+func TestTrackedCaretFollowsOverlayFilters(t *testing.T) {
+	for _, size := range [][2]int{{120, 36}, {160, 48}, {80, 24}, {40, 10}} {
+		for _, overlay := range []string{"picker", "keys"} {
+			m := testModel(t, size[0], size[1])
+			m.openOverlay(overlay)
+			m.palette.Query, m.keysFilter = "界 x", "界 x"
+			row, col, visible := trackedCaret(m)
+			lines := strings.Split(stripOSCAndCSI(m.View()), "\n")
+			if !visible || !strings.HasSuffix(ansi.Cut(lines[row], 0, col+1), "界 x"+ghostCaretGlyph) {
+				t.Errorf("%v %s: caret (%d,%d) visible=%v in %q", size, overlay, row, col, visible, lines[row])
+			}
 		}
 	}
 }

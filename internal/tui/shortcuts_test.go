@@ -4,11 +4,44 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/config"
 )
 
 // TestEveryKeyLabelStaysShort keeps the key table readable in the Shortcuts overlay.
+func TestShortcutsPageAndBoundaryKeysScroll(t *testing.T) {
+	m := testModel(t, 80, 24)
+	m.openOverlay("keys")
+	w, _ := m.dims()
+	top, bottom := m.overlayRegion()
+	start, _ := m.renderShortcuts(w, bottom-top)
+	for _, key := range []tea.KeyType{tea.KeyPgDown, tea.KeyEnd, tea.KeyPgUp, tea.KeyHome} {
+		before := m.keysCursor
+		next, _ := m.Update(tea.KeyMsg{Type: key})
+		m = next.(Model)
+		view, _ := m.renderShortcuts(w, bottom-top)
+		switch key {
+		case tea.KeyPgDown:
+			if m.keysCursor <= before || strings.Contains(view, "This screen") {
+				t.Errorf("PgDn did not scroll the first page: %s", view)
+			}
+		case tea.KeyEnd:
+			if m.keysCursor != len(m.shortcutsSelectable(m.shortcutRows()))-1 || !strings.Contains(view, "Refresh the quotas") || strings.Contains(view, " more") {
+				t.Errorf("End did not reach the bottom: %s", view)
+			}
+		case tea.KeyPgUp:
+			if m.keysCursor >= before {
+				t.Error("PgUp did not move up")
+			}
+		case tea.KeyHome:
+			if m.keysCursor != 0 || view != start {
+				t.Error("Home did not restore the first page")
+			}
+		}
+	}
+}
+
 func TestEveryKeyLabelStaysShort(t *testing.T) {
 	for _, spec := range config.DefaultKeyMap().AllActions() {
 		if n := len([]rune(spec.Label)); n > 34 {

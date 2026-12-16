@@ -12,7 +12,7 @@ Install the OCI Helm chart directly from GitHub Container Registry:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.1 \
+  --version 1.36.2 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://litellm.ai.svc.cluster.local:4000/v1 \
@@ -62,7 +62,7 @@ New installs set the flag to `true` from the start. An existing install first or
 ```bash
 kubectl delete deployment pantheon --cascade=orphan
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.1 \
+  --version 1.36.2 \
   --namespace ai \
   --set selectorIncludesComponent=true
 ```

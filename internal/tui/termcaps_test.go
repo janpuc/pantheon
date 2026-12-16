@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -31,6 +32,59 @@ func TestDetectColorProfile(t *testing.T) {
 		if got := DetectColorProfile(true, envFunc(tc.env)); got != tc.want {
 			t.Fatalf("%s: expected profile %v, got %v", tc.name, tc.want, got)
 		}
+	}
+}
+
+func TestTerminalFrameColorProfiles(t *testing.T) {
+	prev := ColorProfile()
+	t.Cleanup(func() { SetColorProfile(prev) })
+	sgr := regexp.MustCompile(`\x1b\[([0-9;]*)m`)
+	for _, tc := range []struct {
+		name, term, colorterm, noColor string
+		want                           string
+	}{
+		{"16", "xterm", "", "", "basic"},
+		{"256", "xterm-256color", "", "", "indexed"},
+		{"truecolor", "xterm", "truecolor", "", "rgb"},
+		{"no color", "xterm-256color", "", "1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ConfigureTerminal("dark", true, envFunc(map[string]string{
+				"TERM": tc.term, "TERM_PROGRAM": "rex", "COLORTERM": tc.colorterm, "NO_COLOR": tc.noColor,
+			}))
+			m := NewModel(nil, "")
+			m.width, m.height = 80, 24
+			var buf bytes.Buffer
+			if _, err := NewTerminalWriter(&buf, nil).Write([]byte(m.View())); err != nil {
+				t.Fatal(err)
+			}
+			families, emphasis := map[string]bool{}, map[string]bool{}
+			for _, seq := range sgr.FindAllStringSubmatch(buf.String(), -1) {
+				parts := strings.Split(seq[1], ";")
+				for i := 0; i < len(parts); i++ {
+					switch p := parts[i]; {
+					case (p == "38" || p == "48") && i+1 < len(parts):
+						if parts[i+1] == "2" {
+							families["rgb"] = true
+							i += 4
+						} else if parts[i+1] == "5" {
+							families["indexed"] = true
+							i += 2
+						}
+					case (p >= "30" && p <= "37") || (p >= "40" && p <= "47") || (p >= "90" && p <= "97") || (p >= "100" && p <= "107"):
+						families["basic"] = true
+					default:
+						emphasis[p] = true
+					}
+				}
+			}
+			if (tc.want == "" && len(families) != 0) || (tc.want != "" && (len(families) != 1 || !families[tc.want])) {
+				t.Errorf("wanted %q SGR family, got %v", tc.want, families)
+			}
+			if tc.noColor != "" && (!emphasis["1"] || !emphasis["4"] || !emphasis["7"]) {
+				t.Errorf("lost emphasis in no color: %v", emphasis)
+			}
+		})
 	}
 }
 

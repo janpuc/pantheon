@@ -788,6 +788,36 @@ func TestDispatchTitleUsesFastRoleAndKeepsWordBoundaries(t *testing.T) {
 	if got := m.dispatchTitle(t.Context(), in); got != good {
 		t.Fatalf("title %q wanted %q", got, good)
 	}
+	// Dispatch stores the clipped brief first. The generated title replaces it
+	// afterwards and never touches a title that changed in the meantime.
+	ctx := t.Context()
+	fallback := fallbackTitle(in)
+	if fallback != "Build a working app" {
+		t.Fatalf("fallback %q", fallback)
+	}
+	for _, id := range []string{"chg-title-run", "chg-renamed"} {
+		if err := m.Brain.Store.UpsertForgeChange(ctx, &brain.ForgeChange{ID: id, SpaceID: "test-space", RunID: id, Title: fallback, Brief: in.Brief}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if changed, err := m.Brain.Store.RetitleForgeChange(ctx, "chg-renamed", fallback, "Renamed by hand"); err != nil || !changed {
+		t.Fatalf("manual retitle changed=%v err=%v", changed, err)
+	}
+	var events []string
+	m.Publish = func(eventType string, payload map[string]any) {
+		events = append(events, eventType+" "+fmt.Sprint(payload["title"]))
+	}
+	m.retitleChange(ctx, "chg-title-run", in)
+	m.retitleChange(ctx, "chg-renamed", in)
+	if ch, err := m.Brain.Store.GetForgeChange(ctx, "chg-title-run"); err != nil || ch.Title != good {
+		t.Fatalf("generated title not stored: %+v %v", ch, err)
+	}
+	if ch, err := m.Brain.Store.GetForgeChange(ctx, "chg-renamed"); err != nil || ch.Title != "Renamed by hand" {
+		t.Fatalf("a changed title must survive: %+v %v", ch, err)
+	}
+	if len(events) != 1 || events[0] != "FORGE_UPDATED "+good {
+		t.Fatalf("events %v", events)
+	}
 	m.Router = nil
 	if got := m.dispatchTitle(t.Context(), in); got != "Build a working app" {
 		t.Fatalf("unbounded fallback %q", got)

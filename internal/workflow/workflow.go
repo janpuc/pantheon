@@ -420,7 +420,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if m.Forge != nil {
 		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
 	}
-	in.Title = m.dispatchTitle(ctx, in)
+	in.Title = fallbackTitle(in)
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	var parentIDs []string
 	if m.Forge != nil {
@@ -446,6 +446,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	} else if err != nil {
 		return nil, err
 	}
+	go m.retitleChange(context.WithoutCancel(ctx), "chg-"+in.RunID, in)
 	if m.ingressClient != nil {
 		payload, err := json.Marshal(in)
 		if err != nil {

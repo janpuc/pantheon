@@ -1440,6 +1440,22 @@ func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 }
 
 // UpsertForgeChange inserts or updates a ForgeChange node and emits a forge_updated pulse.
+// RetitleForgeChange swaps a change title only while it still equals from. It
+// reports whether a row changed. Landed changes keep the title their commit has.
+func (s *Store) RetitleForgeChange(ctx context.Context, id, from, to string) (bool, error) {
+	to = strings.TrimSpace(to)
+	if to == "" || to == from {
+		return false, nil
+	}
+	res, err := s.exec(ctx, `UPDATE forge_changes SET title=?, updated_at=? WHERE id=? AND title=? AND status<>?`,
+		to, time.Now().UTC(), id, from, string(ForgeStatusLanded))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
 	return s.SaveForgeChange(ctx, c, "")
 }

@@ -98,6 +98,16 @@ func TestShortcutsOverlayScrollIsDiscrete(t *testing.T) {
 }
 
 // TestPickerShowsTheScopeAndTheActiveModel checks the rows of the Picker.
+func TestPickerEmptyModelScope(t *testing.T) {
+	m := testModel(t, 120, 36)
+	m.openOverlay("palette")
+	m.palette.Scope, m.palette.Query = pickerScopeModels, "no model here"
+	view := m.renderPicker(120, 30)
+	if !strings.Contains(view, "No models match") || strings.Contains(view, "create a Space") {
+		t.Errorf("unexpected Models empty state: %s", view)
+	}
+}
+
 func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
 	m := testModel(t, 110, 32)
 	m.status = &StatusPayload{
@@ -115,6 +125,34 @@ func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "●") {
 		t.Fatalf("expected the Picker to mark the active model, got:\n%s", rendered)
+	}
+}
+
+func TestNarrowPickerKeepsLabelsAndEscape(t *testing.T) {
+	for _, size := range [][2]int{{60, 18}, {50, 15}, {40, 10}} {
+		m := testModel(t, size[0], size[1])
+		m.palette = PaletteState{Open: true, Scope: pickerScopeModels, Items: []PaletteItem{{
+			Label: "Full model name", Section: "Models for the Mouth", Detail: "Fast   A very long pool name with multiple windows and a long reset time", Kind: "select_model",
+		}}}
+		view := stripOSCAndCSI(m.renderPicker(size[0], size[1]-2))
+		for _, want := range []string{"Models", "Tab scope", "Esc", "Full model name"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("%v: missing %q in %s", size, want, view)
+			}
+		}
+		if strings.Contains(view, "A very long pool") {
+			t.Errorf("%v: overflowing detail was not hidden: %s", size, view)
+		}
+	}
+}
+
+func TestNarrowSlashDescriptionsClipAtWordBoundaries(t *testing.T) {
+	m := testModel(t, 40, 10)
+	m.setComposerValue("/")
+	lines, _, _ := m.renderSlashMenu([]SlashCommand{{Cmd: "/in", Group: "Space", Arg: "<space>", Hint: "mount or create a Space with a long descriptive label", Key: "ctrl+p"}}, 40)
+	plain := stripOSCAndCSI(strings.Join(lines, "\n"))
+	if !strings.Contains(plain, "Esc") || !strings.Contains(plain, "create a→") {
+		t.Errorf("word boundary and Esc not visible in %s", plain)
 	}
 }
 
