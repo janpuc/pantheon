@@ -107,3 +107,39 @@ git:
 		t.Fatalf("unexpected git config: %+v", cfg.Git)
 	}
 }
+
+func TestLoadDeclarativeModelsCatalogAndFrontierEscalation(t *testing.T) {
+	raw := []byte(`models:
+  - id: sub/claude/custom-frontier-x
+    tier: frontier
+  - id: sub/codex/custom-worker-y
+    tier: workhorse
+  - id: local/custom-micro-m
+    tier: micro
+roles:
+  code:
+    primary: sub/codex/custom-worker-y
+  deep:
+    primary: sub/claude/custom-frontier-x
+  escalateToFrontier: gate
+`)
+	cfg, err := ParseYAML(raw)
+	if err != nil {
+		t.Fatalf("ParseYAML: %v", err)
+	}
+	if len(cfg.Models) != 3 {
+		t.Fatalf("expected 3 models, got %d", len(cfg.Models))
+	}
+	if cfg.Models[0].Adapter != "claude-cli" || cfg.Models[0].Pool != "claude" || cfg.Models[0].Tier != "frontier" {
+		t.Fatalf("unexpected model[0] inference: %+v", cfg.Models[0])
+	}
+	if cfg.Models[1].Adapter != "codex-cli" || cfg.Models[1].Pool != "chatgpt" || cfg.Models[1].Tier != "workhorse" {
+		t.Fatalf("unexpected model[1] inference: %+v", cfg.Models[1])
+	}
+	if cfg.Models[2].Adapter != "api" || cfg.Models[2].CostTier != "local" || cfg.Models[2].Tier != "micro" {
+		t.Fatalf("unexpected model[2] inference: %+v", cfg.Models[2])
+	}
+	if cfg.Roles.EffectiveFrontierEscalation() != "gate" {
+		t.Fatalf("expected escalateToFrontier=gate, got %q", cfg.Roles.EffectiveFrontierEscalation())
+	}
+}

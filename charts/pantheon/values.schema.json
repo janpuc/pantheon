@@ -295,6 +295,23 @@
         }
       }
     },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "logical_model": { "type": "string" },
+          "adapter": { "type": "string" },
+          "costTier": { "type": "string", "enum": ["included", "flat", "metered", "local"] },
+          "pool": { "type": "string" },
+          "tier": { "type": "string", "enum": ["frontier", "workhorse", "fast", "micro"] },
+          "priority": { "type": "integer" },
+          "enabled": { "type": "boolean" }
+        }
+      }
+    },
     "roles": {
       "type": "object",
       "additionalProperties": false,
@@ -305,7 +322,8 @@
         "deep": { "$ref": "#/definitions/roleSpec" },
         "review": { "$ref": "#/definitions/roleSpec" },
         "microTask": { "type": "string" },
-        "microTaskFallback": { "type": "string" }
+        "microTaskFallback": { "type": "string" },
+        "escalateToFrontier": { "type": "string", "enum": ["gate", "never", "auto"] }
       }
     },
     "brain": {

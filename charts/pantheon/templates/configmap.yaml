@@ -6,6 +6,10 @@ metadata:
     {{- include "pantheon.labels" . | nindent 4 }}
 data:
   config.yaml: |
+    {{- if .Values.models }}
+    models:
+      {{- toYaml .Values.models | nindent 6 }}
+    {{- end }}
     roles:
       {{- toYaml .Values.roles | nindent 6 }}
     brain:

@@ -775,18 +775,29 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			steerHistory = append(steerHistory, newMsgs...)
 		}
 
-		// Strike-2 cross-family Tier 1 workhorse rotation (NEVER silently escalate to Tier 0 Frontier!).
+		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
 		if iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
+			escMode := m.Router.RolesConfig().EffectiveFrontierEscalation()
 			if rot, _ := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
+				if escMode == "auto" {
+					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
+					if dec.Model != "" && dec.Model != activeModel {
+						return map[string]string{
+							"role":   string(router.RoleDeep),
+							"model":  dec.Model,
+							"reason": "strike-2 frontier escalation (auto)",
+						}, nil
+					}
+				}
 				var candidates []string
 				if pols, err := m.Router.EffectivePolicies(sctx, in.ProjectID); err == nil {
 					for _, p := range pols {
 						if p.Role == router.RoleCode {
-							if p.PrimaryModel != "" && !router.IsFrontierModel(p.PrimaryModel) {
+							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) {
 								candidates = append(candidates, p.PrimaryModel)
 							}
 							for _, fb := range p.Fallbacks {
-								if !router.IsFrontierModel(fb) {
+								if !m.Router.IsFrontier(fb) {
 									candidates = append(candidates, fb)
 								}
 							}
@@ -797,7 +808,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				nextModel := router.NextCrossFamilyFallback(activeModel, candidates)
 				if nextModel == "" {
 					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
-					if dec.Model != "" && dec.Model != activeModel && !router.IsFrontierModel(dec.Model) {
+					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) {
 						nextModel = dec.Model
 					}
 				}
@@ -1135,8 +1146,18 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 		ch.Status = brain.ForgeStatusReady
 	} else {
 		ch.Status = brain.ForgeStatusGate
-		if in.Role != string(router.RoleDeep) && !strings.Contains(strings.ToLower(ch.Summary), "tier 0 frontier") {
-			gateNote := "Workhorse attempts failed; approve escalation to Tier 0 Frontier (claude-fable-5-2 / gpt-6.3-astra)?"
+		escMode := "gate"
+		deepModel := ""
+		if m.Router != nil {
+			rc := m.Router.RolesConfig()
+			escMode = rc.EffectiveFrontierEscalation()
+			deepModel = rc.Deep.Primary
+		}
+		if in.Role != string(router.RoleDeep) && escMode == "gate" && !strings.Contains(strings.ToLower(ch.Summary), "frontier") {
+			gateNote := "Workhorse attempts failed. Approve escalation to Frontier tier?"
+			if deepModel != "" {
+				gateNote = fmt.Sprintf("Workhorse attempts failed. Approve escalation to Frontier tier (%s)?", deepModel)
+			}
 			if strings.TrimSpace(ch.Summary) == "" {
 				ch.Summary = gateNote
 			} else {

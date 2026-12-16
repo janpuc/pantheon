@@ -172,6 +172,11 @@ gateway:
 
 providers: {}
 
+# Declarative model catalog (optional). Adapter, costTier, and quota pool are inferred
+# from model prefixes (sub/claude/*, sub/codex/*, sub/agy/*, sub/google-ai-ultra/*, local/*)
+# when omitted. Set tier to "frontier", "workhorse", "fast", or "micro".
+models: []
+
 roles:
   chat:
     primary: ""
@@ -191,6 +196,8 @@ roles:
     fallbacks: []
   microTask: ""
   microTaskFallback: ""
+  # Frontier escalation mode on repeated workhorse failures: "gate" (default) | "never" | "auto"
+  escalateToFrontier: gate
 
 brain:
   embedUrl: ""

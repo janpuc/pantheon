@@ -45,10 +45,10 @@ export default function CompareDrawer({
 
   useEffect(() => {
     if (!distinctModels.length) return;
-    const [defaultA, defaultB] = pickDefaultCompareModels(distinctModels);
+    const [defaultA, defaultB] = pickDefaultCompareModels(distinctModels, groupedModelOptions);
     setModelA((cur) => (cur && distinctModels.includes(cur) ? cur : defaultA));
     setModelB((cur) => (cur && distinctModels.includes(cur) ? cur : defaultB));
-  }, [distinctModels]);
+  }, [distinctModels, groupedModelOptions]);
 
   const raceProjectOptions = useMemo(
     () => projects.map((p) => ({ value: p.id, label: p.id, sublabel: p.name !== p.id ? p.name : undefined, title: `${p.id} (${p.name})` })),

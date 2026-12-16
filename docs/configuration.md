@@ -473,9 +473,24 @@ providers:
   ollama:
     baseUrl: http://ollama.ai.svc.cluster.local:11434/v1
 
+models:
+  - id: sub/claude/frontier-model
+    tier: frontier
+  - id: sub/codex/workhorse-model
+    tier: workhorse
+  - id: openai/fast-model
+    tier: fast
+  - id: local/micro-model
+    tier: micro
+
 roles:
-  microTask: local/qwen3-1.7b
-  microTaskFallback: openai/gpt-5-nano
+  code:
+    primary: sub/codex/workhorse-model
+  deep:
+    primary: sub/claude/frontier-model
+  microTask: local/micro-model
+  microTaskFallback: openai/fast-model
+  escalateToFrontier: gate
 
 brain:
   embedUrl: https://api.openai.com/v1

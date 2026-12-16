@@ -88,20 +88,21 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 	}))
 	defer llmSrv.Close()
 
-	rt := router.New(store, "openai/gpt-6.2-sol")
-	_ = rt.SeedDefaultTanks(ctx, llmSrv.URL, []string{
-		"openai/gpt-6.2-sol",
-		"anthropic/claude-opus-5-5",
-		"anthropic/claude-fable-5-2",
+	rt := router.New(store, "openai/custom-worker-y")
+	_ = rt.SeedConfiguredModels(ctx, llmSrv.URL, "", []router.ModelConfig{
+		{ID: "openai/custom-worker-y", Tier: router.TierWorkhorse},
+		{ID: "anthropic/custom-worker-z", Tier: router.TierWorkhorse},
+		{ID: "anthropic/custom-frontier-x", Tier: router.TierFrontier},
 	})
 	rt.SetRolesConfig(router.RolesConfig{
 		Code: router.RoleConfig{
-			Primary:   "openai/gpt-6.2-sol",
-			Fallbacks: []string{"anthropic/claude-opus-5-5"},
+			Primary:   "openai/custom-worker-y",
+			Fallbacks: []string{"anthropic/custom-worker-z"},
 		},
 		Deep: router.RoleConfig{
-			Primary: "anthropic/claude-fable-5-2",
+			Primary: "anthropic/custom-frontier-x",
 		},
+		EscalateToFrontier: "gate",
 	})
 
 	br := brain.NewEngine(store, "", "")
@@ -116,7 +117,7 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 	runID := brain.NewID()
 	_ = store.UpsertProject(ctx, &brain.Project{ID: "demo-space", Name: "demo-space"})
 	_ = store.UpsertRun(ctx, &brain.Run{
-		ID: runID, ProjectID: "demo-space", Role: "code", Model: "openai/gpt-6.2-sol", Status: "running",
+		ID: runID, ProjectID: "demo-space", Role: "code", Model: "openai/custom-worker-y", Status: "running",
 		Budget: brain.RunBudget{MaxSteps: 2, MaxStrikes: 3, MaxWallSec: 60}, StartedAt: time.Now().UTC(),
 	})
 
@@ -126,7 +127,7 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 		Title:     "## `demo-space` Build CLI\nSecond line ignored",
 		Brief:     "Build a demo CLI",
 		Role:      string(router.RoleCode),
-		Model:     "openai/gpt-6.2-sol",
+		Model:     "openai/custom-worker-y",
 		Sensors:   []brain.SensorSpec{{Name: "go test", Command: []string{"go", "test", "./..."}}},
 		Budget:    brain.RunBudget{MaxSteps: 2, MaxStrikes: 3, MaxWallSec: 60},
 	}, nil)
@@ -151,23 +152,23 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 		}
 	}
 
-	// 2. Verify cross-family workhorse rotation and ZERO automatic Tier 0 Frontier calls!
+	// 2. Verify cross-family workhorse rotation and ZERO automatic config tier:frontier calls!
 	mu.Lock()
 	models := append([]string(nil), calledModels...)
 	mu.Unlock()
 	if len(models) < 2 {
 		t.Fatalf("expected 2 model attempts, got %v", models)
 	}
-	if models[0] != "openai/gpt-6.2-sol" || models[1] != "anthropic/claude-opus-5-5" {
-		t.Fatalf("expected cross-family workhorse rotation [gpt-6.2-sol -> claude-opus-5-5], got %v", models)
+	if models[0] != "openai/custom-worker-y" || models[1] != "anthropic/custom-worker-z" {
+		t.Fatalf("expected cross-family workhorse rotation [custom-worker-y -> custom-worker-z], got %v", models)
 	}
 	for _, m := range models {
-		if router.IsFrontierModel(m) {
-			t.Fatalf("silent auto-escalation to Tier 0 Frontier model %q is forbidden", m)
+		if rt.IsFrontier(m) {
+			t.Fatalf("silent auto-escalation to configured frontier model %q is forbidden", m)
 		}
 	}
 
-	// 3. Verify Forge change paused at gate asking for explicit Tier 0 Frontier escalation.
+	// 3. Verify Forge change paused at gate asking for explicit Frontier escalation.
 	ch, err := store.GetForgeChangeByRun(ctx, runID)
 	if err != nil || ch == nil {
 		t.Fatalf("expected forge change for run, err=%v", err)
@@ -175,8 +176,8 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 	if ch.Status != brain.ForgeStatusGate {
 		t.Fatalf("expected ForgeStatusGate, got %q", ch.Status)
 	}
-	if !strings.Contains(ch.Summary, "Tier 0 Frontier") {
-		t.Fatalf("expected gate summary mentioning Tier 0 Frontier escalation, got %q", ch.Summary)
+	if !strings.Contains(ch.Summary, "Frontier tier") || !strings.Contains(ch.Summary, "anthropic/custom-frontier-x") {
+		t.Fatalf("expected gate summary referencing configured frontier model, got %q", ch.Summary)
 	}
 }
 

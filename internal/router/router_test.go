@@ -104,7 +104,7 @@ func TestOllamaLocalTierAndZeroCostParity(t *testing.T) {
 	}
 }
 
-func TestBuiltinSubscriptionTanksRegistration(t *testing.T) {
+func TestDeclarativeModelsCatalogAndPrefixInference(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "sub.db"), filepath.Join(tmp, "art"))
@@ -113,34 +113,47 @@ func TestBuiltinSubscriptionTanksRegistration(t *testing.T) {
 	}
 	defer store.Close()
 
-	// 1. Verify exact built-in metadata for the two newly registered subscription tanks.
-	fable, ok := BuiltinSubscriptionTank("sub/claude/claude-fable-5-2")
-	if !ok {
-		t.Fatal("expected sub/claude/claude-fable-5-2 to be registered in built-in subscription tanks")
+	rawYAML := []byte(`
+models:
+  - id: sub/claude/custom-frontier-x
+    tier: frontier
+  - id: sub/codex/custom-worker-y
+    tier: workhorse
+  - id: sub/agy/custom-fast-z
+    tier: fast
+  - id: sub/google-ai-ultra/custom-ultra-u
+    tier: frontier
+  - id: local/custom-micro-m
+    tier: micro
+  - id: acme/custom-api-a
+    tier: workhorse
+`)
+	models, err := ParseModelsConfigYAML(rawYAML)
+	if err != nil {
+		t.Fatalf("ParseModelsConfigYAML: %v", err)
 	}
-	if fable.Adapter != "claude-cli" || fable.CostTier != "included" || fable.Pool != "claude" || fable.Tier != TierFrontier {
-		t.Fatalf("unexpected sub/claude/claude-fable-5-2 spec: %+v", fable)
-	}
-	if got := PoolForModel("sub/claude/claude-fable-5-2"); got != "claude" {
-		t.Fatalf("expected pool claude for claude-fable-5-2, got %q", got)
-	}
-
-	sol, ok := BuiltinSubscriptionTank("sub/codex/gpt-6.2-sol")
-	if !ok {
-		t.Fatal("expected sub/codex/gpt-6.2-sol to be registered in built-in subscription tanks")
-	}
-	if sol.Adapter != "codex-cli" || sol.CostTier != "included" || sol.Pool != "chatgpt" || sol.Tier != TierWorkhorse {
-		t.Fatalf("unexpected sub/codex/gpt-6.2-sol spec: %+v", sol)
-	}
-	if got := PoolForModel("sub/codex/gpt-6.2-sol"); got != "chatgpt" {
-		t.Fatalf("expected pool chatgpt for gpt-6.2-sol, got %q", got)
-	}
-
-	// 2. Verify SeedSubscriptionTanks with empty list seeds the built-in tanks into the store.
 	r := New(store, "")
-	if err := r.SeedSubscriptionTanks(ctx, "http://sub-runner:9090", nil); err != nil {
-		t.Fatalf("SeedSubscriptionTanks: %v", err)
+	if err := r.SeedConfiguredModels(ctx, "http://gw/v1", "http://sub-runner:9090", models); err != nil {
+		t.Fatalf("SeedConfiguredModels: %v", err)
 	}
+
+	// Verify prefix-based inference and declarative tier lookup.
+	if !r.IsFrontier("sub/claude/custom-frontier-x") || !r.IsFrontier("sub/google-ai-ultra/custom-ultra-u") {
+		t.Fatal("expected configured tier: frontier models to report IsFrontier=true")
+	}
+	if r.IsFrontier("sub/codex/custom-worker-y") || r.IsFrontier("sub/agy/custom-fast-z") || r.IsFrontier("local/custom-micro-m") || r.IsFrontier("unknown/model") {
+		t.Fatal("expected non-frontier or unconfigured models to report IsFrontier=false")
+	}
+	if got := r.PoolForModel("sub/claude/custom-frontier-x"); got != "claude" {
+		t.Fatalf("expected inferred pool claude, got %q", got)
+	}
+	if got := r.PoolForModel("sub/codex/custom-worker-y"); got != "chatgpt" {
+		t.Fatalf("expected inferred pool chatgpt, got %q", got)
+	}
+	if got := r.PoolForModel("sub/agy/custom-fast-z"); got != "google" {
+		t.Fatalf("expected inferred pool google, got %q", got)
+	}
+
 	tanks, err := store.ListTanks(ctx)
 	if err != nil {
 		t.Fatalf("ListTanks: %v", err)
@@ -154,8 +167,12 @@ func TestBuiltinSubscriptionTanksRegistration(t *testing.T) {
 		adapter string
 		cost    string
 	}{
-		{"sub/claude/claude-fable-5-2", "claude-cli", "included"},
-		{"sub/codex/gpt-6.2-sol", "codex-cli", "included"},
+		{"sub/claude/custom-frontier-x", "claude-cli", "included"},
+		{"sub/codex/custom-worker-y", "codex-cli", "included"},
+		{"sub/agy/custom-fast-z", "acp", "included"},
+		{"sub/google-ai-ultra/custom-ultra-u", "pi-rpc", "included"},
+		{"local/custom-micro-m", "api", "local"},
+		{"acme/custom-api-a", "api", "metered"},
 	} {
 		tk, exists := byModel[want.model]
 		if !exists {
@@ -163,38 +180,6 @@ func TestBuiltinSubscriptionTanksRegistration(t *testing.T) {
 		}
 		if tk.EngineAdapter != want.adapter || tk.CostTier != want.cost || !tk.Enabled {
 			t.Fatalf("unexpected seeded tank for %s: %+v", want.model, tk)
-		}
-	}
-}
-
-func TestIsFrontierModel(t *testing.T) {
-	cases := []struct {
-		model string
-		want  bool
-	}{
-		{"sub/claude/claude-fable-5-2", true},
-		{"anthropic/claude-fable-5-2", true},
-		{"claude-fable-5-2", true},
-		{"SUB/CLAUDE/CLAUDE-FABLE-5-2", true},
-		{"sub/codex/gpt-6.3-astra", true},
-		{"openai/gpt-6.3-astra", true},
-		{"gpt-6.3-astra", true},
-		{"sub/google-ai-ultra/gemini-4-carbon", true},
-		{"gemini/gemini-4-carbon", true},
-		{"gemini-4-carbon", true},
-		{"sub/codex/gpt-6.2-sol", false},
-		{"sub/agy/gemini-4-neon", false},
-		{"sub/claude/claude-opus-5-5", false},
-		{"sub/claude/claude-sonnet-5-5", false},
-		{"sub/agy/gemini-4-hydrogen", false},
-		{"opencode-go/deepseek-v4.1-flash", false},
-		{"minimax/MiniMax-M3.1-Flash", false},
-		{"local/qwen3-1.7b", false},
-		{"", false},
-	}
-	for _, tc := range cases {
-		if got := IsFrontierModel(tc.model); got != tc.want {
-			t.Errorf("IsFrontierModel(%q) = %v, want %v", tc.model, got, tc.want)
 		}
 	}
 }
@@ -207,28 +192,16 @@ func TestNextCrossFamilyFallback(t *testing.T) {
 		want       string
 	}{
 		{
-			name:       "skips same openai family and picks deepseek",
-			current:    "sub/codex/gpt-6.2-sol",
-			candidates: []string{"sub/codex/gpt-6.3-astra", "openai/gpt-6.2-sol", "opencode-go/deepseek-v4.1-flash", "sub/agy/gemini-4-neon"},
-			want:       "opencode-go/deepseek-v4.1-flash",
+			name:       "skips same openai family and picks custom provider",
+			current:    "sub/codex/worker-a",
+			candidates: []string{"sub/codex/worker-b", "openai/worker-c", "acme/model-fast", "sub/agy/model-g"},
+			want:       "acme/model-fast",
 		},
 		{
 			name:       "skips same anthropic family across prefixes",
-			current:    "sub/claude/claude-opus-5-5",
-			candidates: []string{"sub/claude/claude-sonnet-5-5", "anthropic/claude-fable-5-2", "sub/codex/gpt-6.2-sol", "sub/agy/gemini-4-neon"},
-			want:       "sub/codex/gpt-6.2-sol",
-		},
-		{
-			name:       "skips same gemini family across agy and google-ai-ultra",
-			current:    "sub/agy/gemini-4-neon",
-			candidates: []string{"sub/agy/gemini-4-hydrogen", "sub/google-ai-ultra/gemini-4-carbon", "sub/claude/claude-opus-5-5"},
-			want:       "sub/claude/claude-opus-5-5",
-		},
-		{
-			name:       "returns empty when all candidates are same family",
-			current:    "sub/agy/gemini-4-neon",
-			candidates: []string{"sub/agy/gemini-4-hydrogen", "gemini/gemini-3.5-flash-lite"},
-			want:       "",
+			current:    "sub/claude/worker-a",
+			candidates: []string{"sub/claude/worker-b", "anthropic/claude-c", "sub/codex/worker-x"},
+			want:       "sub/codex/worker-x",
 		},
 		{
 			name:       "handles custom unknown provider prefixes",
@@ -239,8 +212,8 @@ func TestNextCrossFamilyFallback(t *testing.T) {
 		{
 			name:       "empty current returns first non-empty candidate",
 			current:    "",
-			candidates: []string{"", "sub/codex/gpt-6.2-sol"},
-			want:       "sub/codex/gpt-6.2-sol",
+			candidates: []string{"", "sub/codex/custom-worker-y"},
+			want:       "sub/codex/custom-worker-y",
 		},
 	}
 	for _, tc := range cases {

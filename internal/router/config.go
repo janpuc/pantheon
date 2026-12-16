@@ -8,6 +8,142 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// ModelTier classifies a configured model in Pantheon's declarative 4-tier hierarchy.
+type ModelTier string
+
+const (
+	TierFrontier  ModelTier = "frontier"  // Request-only (/deep, explicit override, or approved Forge gate).
+	TierWorkhorse ModelTier = "workhorse" // Primary daily chat/code/review workhorses.
+	TierFast      ModelTier = "fast"      // Fast/bulk sparks and flat-rate flash models.
+	TierMicro     ModelTier = "micro"     // Low-cost micro-task / local models.
+)
+
+// NormalizeModelTier canonicalizes a configured tier string (or returns "" if unset/unknown).
+func NormalizeModelTier(raw string) ModelTier {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "frontier", "tier0", "tier-0":
+		return TierFrontier
+	case "workhorse", "tier1", "tier-1":
+		return TierWorkhorse
+	case "fast", "bulk", "tier2", "tier-2":
+		return TierFast
+	case "micro", "local", "tier3", "tier-3":
+		return TierMicro
+	default:
+		return ""
+	}
+}
+
+// ModelConfig declares one model entry in config.yaml (`models:`).
+// Adapter, costTier, and pool are automatically inferred from the logical model prefix when omitted.
+type ModelConfig struct {
+	ID       string    `yaml:"id,omitempty" json:"id,omitempty"`
+	Model    string    `yaml:"logical_model,omitempty" json:"logical_model,omitempty"`
+	Adapter  string    `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	CostTier string    `yaml:"costTier,omitempty" json:"cost_tier,omitempty"`
+	Pool     string    `yaml:"pool,omitempty" json:"pool,omitempty"`
+	Tier     ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Priority int       `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Enabled  *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+}
+
+// LogicalModel returns the canonical model identifier from either id or logical_model.
+func (m ModelConfig) LogicalModel() string {
+	if s := strings.TrimSpace(m.ID); s != "" {
+		return s
+	}
+	return strings.TrimSpace(m.Model)
+}
+
+// IsEnabled returns true unless explicitly disabled in config.
+func (m ModelConfig) IsEnabled() bool {
+	return m.Enabled == nil || *m.Enabled
+}
+
+// InferModelDefaults derives default adapter, costTier, pool, and windowType purely from
+// a logical model's provider/subscription prefix so any future model works with zero Go changes.
+func InferModelDefaults(logicalModel string) (adapter, costTier, pool, windowType string) {
+	lower := strings.ToLower(strings.TrimSpace(logicalModel))
+	switch {
+	case strings.HasPrefix(lower, "sub/claude/"):
+		return "claude-cli", "included", "claude", "subscription"
+	case strings.HasPrefix(lower, "sub/codex/"):
+		return "codex-cli", "included", "chatgpt", "subscription"
+	case strings.HasPrefix(lower, "sub/agy/"):
+		return "acp", "included", "google", "subscription"
+	case strings.HasPrefix(lower, "sub/google-ai-ultra/"):
+		return "pi-rpc", "included", "google", "subscription"
+	case strings.HasPrefix(lower, "sub/"):
+		parts := strings.Split(lower, "/")
+		p := ""
+		if len(parts) >= 2 {
+			p = parts[1]
+		}
+		return "pi-rpc", "included", p, "subscription"
+	case strings.HasPrefix(lower, "local/"), strings.HasPrefix(lower, "ollama/"):
+		return "api", "local", "local", "unlimited"
+	case strings.HasPrefix(lower, "minimax/"):
+		return "api", "flat", "minimax", "monthly"
+	case strings.HasPrefix(lower, "opencode-go/"):
+		return "api", "flat", "opencode-go", "monthly"
+	case strings.HasPrefix(lower, "alibaba/"):
+		return "api", "flat", "alibaba", "monthly"
+	default:
+		return "api", "metered", "", "unlimited"
+	}
+}
+
+// SanitizeModelsConfig normalizes a declarative models catalog and infers omitted prefix metadata.
+func SanitizeModelsConfig(in []ModelConfig) []ModelConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ModelConfig, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		id := raw.LogicalModel()
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		defAdapter, defCost, defPool, _ := InferModelDefaults(id)
+		adapter := strings.TrimSpace(raw.Adapter)
+		if adapter == "" {
+			adapter = defAdapter
+		}
+		costTier := strings.TrimSpace(raw.CostTier)
+		if costTier == "" {
+			costTier = defCost
+		}
+		pool := strings.TrimSpace(raw.Pool)
+		if pool == "" {
+			pool = defPool
+		}
+		tier := NormalizeModelTier(string(raw.Tier))
+		if tier == "" && costTier == "local" {
+			tier = TierMicro
+		}
+		out = append(out, ModelConfig{
+			ID:       id,
+			Model:    id,
+			Adapter:  adapter,
+			CostTier: costTier,
+			Pool:     pool,
+			Tier:     tier,
+			Priority: raw.Priority,
+			Enabled:  raw.Enabled,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // RoleConfig defines declarative routing defaults for one work role loaded from config.yaml or JSON.
 type RoleConfig struct {
 	Primary   string   `yaml:"primary" json:"primary"`
@@ -15,68 +151,43 @@ type RoleConfig struct {
 	Enabled   *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
-// RolesConfig holds the declarative 5-role routing table plus optional microTask and microTaskFallback models.
+// RolesConfig holds the declarative 5-role routing table plus optional microTask and frontier escalation policy.
 type RolesConfig struct {
-	Chat              RoleConfig `yaml:"chat" json:"chat"`
-	Code              RoleConfig `yaml:"code" json:"code"`
-	Fast              RoleConfig `yaml:"fast" json:"fast"`
-	Deep              RoleConfig `yaml:"deep" json:"deep"`
-	Review            RoleConfig `yaml:"review" json:"review"`
-	MicroTask         string     `yaml:"microTask" json:"microTask"`
-	MicroTaskFallback string     `yaml:"microTaskFallback" json:"microTaskFallback"`
+	Chat               RoleConfig `yaml:"chat" json:"chat"`
+	Code               RoleConfig `yaml:"code" json:"code"`
+	Fast               RoleConfig `yaml:"fast" json:"fast"`
+	Deep               RoleConfig `yaml:"deep" json:"deep"`
+	Review             RoleConfig `yaml:"review" json:"review"`
+	MicroTask          string     `yaml:"microTask" json:"microTask"`
+	MicroTaskFallback  string     `yaml:"microTaskFallback" json:"microTaskFallback"`
+	EscalateToFrontier string     `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
+}
+
+// EffectiveFrontierEscalation returns the normalized Frontier escalation policy ("gate", "never", or "auto").
+func (rc RolesConfig) EffectiveFrontierEscalation() string {
+	switch strings.ToLower(strings.TrimSpace(rc.EscalateToFrontier)) {
+	case "never", "off", "false":
+		return "never"
+	case "auto":
+		return "auto"
+	default:
+		return "gate"
+	}
 }
 
 // ServerConfig is the top-level YAML structure mounted at /etc/pantheon/config.yaml.
 type ServerConfig struct {
-	Roles RolesConfig `yaml:"roles" json:"roles"`
+	Models []ModelConfig `yaml:"models,omitempty" json:"models,omitempty"`
+	Roles  RolesConfig   `yaml:"roles" json:"roles"`
 }
 
-// DefaultRolesConfig returns Pantheon's built-in 4-tier efficiency-first default role template.
-// Tier 0 Frontier models (claude-fable-5-2, gpt-6.3-astra, gemini-4-carbon) are strictly
-// request-only in RoleDeep and are never placed in default chat, code, fast, or review roles.
+// DefaultRolesConfig returns Pantheon's minimal, model-agnostic default role policy.
+// Specific models and fallback chains are supplied declaratively via config.yaml or env vars.
 func DefaultRolesConfig() RolesConfig {
 	reviewDisabled := false
 	return RolesConfig{
-		Chat: RoleConfig{
-			Primary:   "sub/agy/gemini-4-neon",
-			Fallbacks: []string{},
-		},
-		Code: RoleConfig{
-			Primary: "sub/codex/gpt-6.2-sol",
-			Fallbacks: []string{
-				"opencode-go/deepseek-v4.1-flash",
-				"sub/agy/gemini-4-neon",
-				"sub/claude/claude-opus-5-5",
-				"sub/agy/gemini-4-hydrogen",
-				"sub/claude/claude-sonnet-5-5",
-			},
-		},
-		Deep: RoleConfig{
-			Primary: "sub/claude/claude-fable-5-2",
-			Fallbacks: []string{
-				"sub/codex/gpt-6.3-astra",
-				"sub/google-ai-ultra/gemini-4-carbon",
-				"sub/claude/claude-opus-5-5",
-			},
-		},
-		Review: RoleConfig{
-			Enabled: &reviewDisabled,
-			Primary: "sub/claude/claude-opus-5-5",
-			Fallbacks: []string{
-				"sub/codex/gpt-6.2-sol",
-				"sub/agy/gemini-4-neon",
-			},
-		},
-		Fast: RoleConfig{
-			Primary: "opencode-go/deepseek-v4.1-flash",
-			Fallbacks: []string{
-				"minimax/MiniMax-M3.1-Flash",
-				"sub/agy/gemini-4-hydrogen",
-				"sub/google-ai-ultra/gemini-3.5-flash-lite",
-				"gemini/gemini-3.5-flash-lite",
-			},
-		},
-		MicroTask: "local/qwen3-1.7b",
+		Review:             RoleConfig{Enabled: &reviewDisabled},
+		EscalateToFrontier: "gate",
 	}
 }
 
@@ -90,6 +201,18 @@ func ParseRolesConfigYAML(raw []byte) (RolesConfig, error) {
 		return RolesConfig{}, fmt.Errorf("parse pantheon yaml config: %w", err)
 	}
 	return sanitizeRolesConfig(sc.Roles), nil
+}
+
+// ParseModelsConfigYAML parses YAML bytes containing a top-level `models:` catalog.
+func ParseModelsConfigYAML(raw []byte) ([]ModelConfig, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil, nil
+	}
+	var sc ServerConfig
+	if err := yaml.Unmarshal(raw, &sc); err != nil {
+		return nil, fmt.Errorf("parse pantheon models yaml config: %w", err)
+	}
+	return SanitizeModelsConfig(sc.Models), nil
 }
 
 // LoadRolesConfigJSON parses a JSON string (e.g. from PANTHEON_ROLES_JSON).
@@ -124,5 +247,6 @@ func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
 	}
 	rc.MicroTask = strings.TrimSpace(rc.MicroTask)
 	rc.MicroTaskFallback = strings.TrimSpace(rc.MicroTaskFallback)
+	rc.EscalateToFrontier = strings.ToLower(strings.TrimSpace(rc.EscalateToFrontier))
 	return rc
 }

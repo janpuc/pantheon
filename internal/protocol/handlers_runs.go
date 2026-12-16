@@ -243,6 +243,7 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, download 
 type EnrichedTank struct {
 	brain.Tank
 	Pool         string              `json:"pool,omitempty"`
+	Tier         string              `json:"tier,omitempty"`
 	ProbeStatus  usage.QuotaStatus   `json:"probe_status,omitempty"`
 	Stale        bool                `json:"stale,omitempty"`
 	Windows      []usage.QuotaWindow `json:"windows,omitempty"`
@@ -268,7 +269,15 @@ func (s *Server) enrichTanksWithQuotas(tanks []brain.Tank) ([]EnrichedTank, []us
 	out := make([]EnrichedTank, len(tanks))
 	for i, t := range tanks {
 		avgTokSec, lastTTFT := s.getModelSpeed(t.LogicalModel)
-		et := EnrichedTank{Tank: t, Pool: usage.PoolForModel(t.LogicalModel), QuotaNote: usage.QuotaNoteForModel(t.LogicalModel), AvgTokPerSec: avgTokSec, LastTTFTMs: lastTTFT}
+		pool := usage.PoolForModel(t.LogicalModel)
+		tier := ""
+		if s.Router != nil {
+			if p := s.Router.PoolForModel(t.LogicalModel); p != "" {
+				pool = p
+			}
+			tier = string(s.Router.ModelTier(t.LogicalModel))
+		}
+		et := EnrichedTank{Tank: t, Pool: pool, Tier: tier, QuotaNote: usage.QuotaNoteForModel(t.LogicalModel), AvgTokPerSec: avgTokSec, LastTTFTMs: lastTTFT}
 		if pq, ok := snap[et.Pool]; et.Pool != "" && ok && pq.Status != usage.StatusUnconfigured {
 			et.RemainingPct, et.ResetAt, et.Windows = usage.EffectiveForModel(pq, t.LogicalModel, now)
 			et.ProbeStatus, et.Stale = pq.Status, pq.Stale

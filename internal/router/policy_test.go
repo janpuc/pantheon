@@ -235,7 +235,7 @@ func TestYAMLConfigLoadingAndDynamicFallbackWithoutHardcodedModels(t *testing.T)
 	}
 }
 
-func TestFourTierDefaultRolesExcludeFrontierFromWorkhorseRoles(t *testing.T) {
+func TestDeclarativeFourTierRolesExcludeFrontierFromWorkhorseRoles(t *testing.T) {
 	ctx := context.Background()
 	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
 	if err != nil {
@@ -243,78 +243,37 @@ func TestFourTierDefaultRolesExcludeFrontierFromWorkhorseRoles(t *testing.T) {
 	}
 	defer store.Close()
 
-	// 1. Inspect DefaultRolesConfig() template directly.
+	// 1. DefaultRolesConfig() is strictly model-agnostic and defaults frontier escalation to "gate".
 	def := DefaultRolesConfig()
-	if def.Chat.Primary != "sub/agy/gemini-4-neon" || len(def.Chat.Fallbacks) != 0 {
-		t.Fatalf("unexpected default chat config: %+v", def.Chat)
+	if def.Chat.Primary != "" || def.Code.Primary != "" || def.Deep.Primary != "" || def.MicroTask != "" {
+		t.Fatalf("DefaultRolesConfig must not hardcode model IDs: %+v", def)
 	}
-	wantCodeFB := []string{
-		"opencode-go/deepseek-v4.1-flash",
-		"sub/agy/gemini-4-neon",
-		"sub/claude/claude-opus-5-5",
-		"sub/agy/gemini-4-hydrogen",
-		"sub/claude/claude-sonnet-5-5",
-	}
-	if def.Code.Primary != "sub/codex/gpt-6.2-sol" || strings.Join(def.Code.Fallbacks, ",") != strings.Join(wantCodeFB, ",") {
-		t.Fatalf("unexpected default code config: %+v", def.Code)
-	}
-	wantDeepFB := []string{
-		"sub/codex/gpt-6.3-astra",
-		"sub/google-ai-ultra/gemini-4-carbon",
-		"sub/claude/claude-opus-5-5",
-	}
-	if def.Deep.Primary != "sub/claude/claude-fable-5-2" || strings.Join(def.Deep.Fallbacks, ",") != strings.Join(wantDeepFB, ",") {
-		t.Fatalf("unexpected default deep config: %+v", def.Deep)
-	}
-	wantRevFB := []string{"sub/codex/gpt-6.2-sol", "sub/agy/gemini-4-neon"}
-	if def.Review.Primary != "sub/claude/claude-opus-5-5" || strings.Join(def.Review.Fallbacks, ",") != strings.Join(wantRevFB, ",") {
-		t.Fatalf("unexpected default review config: %+v", def.Review)
-	}
-	wantFastFB := []string{
-		"minimax/MiniMax-M3.1-Flash",
-		"sub/agy/gemini-4-hydrogen",
-		"sub/google-ai-ultra/gemini-3.5-flash-lite",
-		"gemini/gemini-3.5-flash-lite",
-	}
-	if def.Fast.Primary != "opencode-go/deepseek-v4.1-flash" || strings.Join(def.Fast.Fallbacks, ",") != strings.Join(wantFastFB, ",") {
-		t.Fatalf("unexpected default fast config: %+v", def.Fast)
-	}
-	if def.MicroTask != "local/qwen3-1.7b" {
-		t.Fatalf("expected default microTask local/qwen3-1.7b, got %q", def.MicroTask)
+	if def.EffectiveFrontierEscalation() != "gate" {
+		t.Fatalf("expected default escalateToFrontier=gate, got %q", def.EffectiveFrontierEscalation())
 	}
 
-	assertNoFrontier := func(label string, primary string, fallbacks []string) {
-		t.Helper()
-		if IsFrontierModel(primary) {
-			t.Fatalf("%s primary must not be a Tier 0 Frontier model, got %q", label, primary)
-		}
-		for _, fb := range fallbacks {
-			if IsFrontierModel(fb) {
-				t.Fatalf("%s fallback must not contain Tier 0 Frontier model %q (all=%v)", label, fb, fallbacks)
-			}
-		}
+	// 2. Seed arbitrary custom models purely from declarative YAML config with tiers.
+	rawYAML := []byte(`
+models:
+  - id: sub/claude/custom-frontier-x
+    tier: frontier
+  - id: sub/codex/custom-worker-y
+    tier: workhorse
+  - id: sub/agy/custom-worker-g
+    tier: workhorse
+  - id: opencode-go/custom-fast-f
+    tier: fast
+  - id: local/custom-micro-m
+    tier: micro
+`)
+	models, err := ParseModelsConfigYAML(rawYAML)
+	if err != nil {
+		t.Fatalf("ParseModelsConfigYAML: %v", err)
 	}
-	assertNoFrontier("DefaultRolesConfig.Chat", def.Chat.Primary, def.Chat.Fallbacks)
-	assertNoFrontier("DefaultRolesConfig.Code", def.Code.Primary, def.Code.Fallbacks)
-	assertNoFrontier("DefaultRolesConfig.Fast", def.Fast.Primary, def.Fast.Fallbacks)
-	assertNoFrontier("DefaultRolesConfig.Review", def.Review.Primary, def.Review.Fallbacks)
-
-	// 2. Seed all built-in subscription + API tanks with NO explicit RolesConfig set;
-	// verify EffectivePolicies produces the exact 4-tier hierarchy and ZERO Frontier models outside deep.
 	r := New(store, "")
-	if err := r.SeedBuiltinSubscriptionTanks(ctx, "http://sub:9090"); err != nil {
-		t.Fatalf("SeedBuiltinSubscriptionTanks: %v", err)
+	if err := r.SeedConfiguredModels(ctx, "http://gw/v1", "http://sub:9090", models); err != nil {
+		t.Fatalf("SeedConfiguredModels: %v", err)
 	}
-	if err := r.SeedDefaultTanks(ctx, "http://gw/v1", []string{
-		"opencode-go/deepseek-v4.1-flash",
-		"minimax/MiniMax-M3.1-Flash",
-		"gemini/gemini-3.5-flash-lite",
-		"local/qwen3-1.7b",
-	}); err != nil {
-		t.Fatalf("SeedDefaultTanks: %v", err)
-	}
-	// Reset foreground so defaultWorkPolicies derives chat from the built-in template.
-	r.SetForegroundModel("")
 
 	pols, err := r.EffectivePolicies(ctx, "")
 	if err != nil {
@@ -326,38 +285,36 @@ func TestFourTierDefaultRolesExcludeFrontierFromWorkhorseRoles(t *testing.T) {
 	}
 	for _, nonDeep := range []Role{RoleChat, RoleCode, RoleFast, RoleReview} {
 		p := byRole[nonDeep]
-		assertNoFrontier("EffectivePolicies."+string(nonDeep), p.PrimaryModel, p.Fallbacks)
+		if r.IsFrontier(p.PrimaryModel) {
+			t.Fatalf("%s primary must not be a frontier model, got %q", nonDeep, p.PrimaryModel)
+		}
+		for _, fb := range p.Fallbacks {
+			if r.IsFrontier(fb) {
+				t.Fatalf("%s fallback must not contain frontier model %q", nonDeep, fb)
+			}
+		}
 	}
-	if byRole[RoleChat].PrimaryModel != "sub/agy/gemini-4-neon" || len(byRole[RoleChat].Fallbacks) != 0 {
-		t.Fatalf("unexpected effective chat policy: %+v", byRole[RoleChat])
+	if byRole[RoleDeep].PrimaryModel != "sub/claude/custom-frontier-x" {
+		t.Fatalf("expected RoleDeep to pick configured frontier model, got %+v", byRole[RoleDeep])
 	}
-	if byRole[RoleCode].PrimaryModel != "sub/codex/gpt-6.2-sol" || strings.Join(byRole[RoleCode].Fallbacks, ",") != strings.Join(wantCodeFB, ",") {
-		t.Fatalf("unexpected effective code policy: %+v", byRole[RoleCode])
+	if byRole[RoleFast].PrimaryModel != "opencode-go/custom-fast-f" {
+		t.Fatalf("expected RoleFast to pick configured fast model, got %+v", byRole[RoleFast])
 	}
-	if byRole[RoleDeep].PrimaryModel != "sub/claude/claude-fable-5-2" || strings.Join(byRole[RoleDeep].Fallbacks, ",") != strings.Join(wantDeepFB, ",") {
-		t.Fatalf("unexpected effective deep policy: %+v", byRole[RoleDeep])
-	}
-	if byRole[RoleReview].PrimaryModel != "sub/claude/claude-opus-5-5" || strings.Join(byRole[RoleReview].Fallbacks, ",") != strings.Join(wantRevFB, ",") {
-		t.Fatalf("unexpected effective review policy: %+v", byRole[RoleReview])
-	}
-	if byRole[RoleFast].PrimaryModel != "opencode-go/deepseek-v4.1-flash" || strings.Join(byRole[RoleFast].Fallbacks, ",") != strings.Join(wantFastFB, ",") {
-		t.Fatalf("unexpected effective fast policy: %+v", byRole[RoleFast])
-	}
-	if micro := r.ResolveMicroTask(ctx); micro.Model != "local/qwen3-1.7b" || micro.Effort != "low" {
-		t.Fatalf("expected built-in microTask local/qwen3-1.7b (low), got %+v", micro)
+	if micro := r.ResolveMicroTask(ctx); micro.Model != "local/custom-micro-m" || micro.Effort != "low" {
+		t.Fatalf("expected ResolveMicroTask to pick configured tier:micro model, got %+v", micro)
 	}
 
-	// 3. Even if all configured code candidates are drained, emergency fallback for RoleCode
-	// must NEVER pick a Tier 0 Frontier tank (e.g. claude-fable-5-2 / gpt-6.3-astra / gemini-4-carbon).
+	// 3. Even if all workhorse tanks are drained, emergency fallback for RoleCode
+	// must NEVER pick a model marked tier: frontier in declarative config.
 	tanks, _ := store.ListTanks(ctx)
 	for _, tk := range tanks {
-		if tk.LogicalModel == byRole[RoleCode].PrimaryModel || strings.Contains(strings.Join(byRole[RoleCode].Fallbacks, ","), tk.LogicalModel) {
+		if !r.IsFrontier(tk.LogicalModel) {
 			tk.RemainingPct = 0
 			_ = store.UpsertTank(ctx, &tk)
 		}
 	}
 	codeDec := r.ResolveRole(ctx, RoleCode, "", "", "")
-	if IsFrontierModel(codeDec.Model) {
-		t.Fatalf("RoleCode emergency fallback must never select Tier 0 Frontier model, got %q (%s)", codeDec.Model, codeDec.Reason)
+	if r.IsFrontier(codeDec.Model) {
+		t.Fatalf("RoleCode emergency fallback must never select config tier:frontier model, got %q (%s)", codeDec.Model, codeDec.Reason)
 	}
 }

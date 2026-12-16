@@ -41,6 +41,7 @@ type GitConfig struct {
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
 // and optionally overridden by environment variables.
 type Config struct {
+	Models    []router.ModelConfig      `yaml:"models,omitempty" json:"models,omitempty"`
 	Roles     router.RolesConfig        `yaml:"roles" json:"roles"`
 	Brain     BrainConfig               `yaml:"brain" json:"brain"`
 	Providers map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
@@ -80,6 +81,7 @@ func ParseYAML(raw []byte) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Roles = roles
+	cfg.Models = router.SanitizeModelsConfig(cfg.Models)
 	return sanitizeConfig(cfg), nil
 }
 
@@ -140,6 +142,7 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 }
 
 func sanitizeConfig(cfg Config) Config {
+	cfg.Models = router.SanitizeModelsConfig(cfg.Models)
 	cfg.Brain = sanitizeBrain(cfg.Brain)
 	cfg.Providers = sanitizeProviders(cfg.Providers)
 	cfg.Git = sanitizeGit(cfg.Git)

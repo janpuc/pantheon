@@ -140,10 +140,16 @@ func main() {
 	brainEngine.RerankModel = srvCfg.Brain.RerankModel
 	brainEngine.RerankAPIKey = srvCfg.Brain.RerankAPIKey
 
+	subRunnerURL := envTrim("PANTHEON_SUB_RUNNER_URL")
+	subRunnerToken := envTrim("PANTHEON_SUB_RUNNER_TOKEN")
+
 	tankRouter := router.New(store, os.Getenv("PANTHEON_DEFAULT_MODEL"))
 	if configPath != "" && cfgErr == nil {
 		tankRouter.SetRolesConfig(srvCfg.Roles)
-		logger.Info("loaded declarative server config", "path", configPath, "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "micro_task", srvCfg.Roles.MicroTask, "micro_task_fallback", srvCfg.Roles.MicroTaskFallback, "embed_model", srvCfg.Brain.EmbedModel, "rerank_model", srvCfg.Brain.RerankModel, "providers", len(srvCfg.Providers))
+		if err := tankRouter.SeedConfiguredModels(ctx, llmURL, subRunnerURL, srvCfg.Models); err != nil {
+			logger.Warn("failed to seed configured models catalog", "err", err)
+		}
+		logger.Info("loaded declarative server config", "path", configPath, "models", len(srvCfg.Models), "chat", srvCfg.Roles.Chat.Primary, "code", srvCfg.Roles.Code.Primary, "fast", srvCfg.Roles.Fast.Primary, "deep", srvCfg.Roles.Deep.Primary, "escalate_to_frontier", srvCfg.Roles.EffectiveFrontierEscalation(), "micro_task", srvCfg.Roles.MicroTask, "micro_task_fallback", srvCfg.Roles.MicroTaskFallback, "embed_model", srvCfg.Brain.EmbedModel, "rerank_model", srvCfg.Brain.RerankModel, "providers", len(srvCfg.Providers))
 	} else if rolesJSON := os.Getenv("PANTHEON_ROLES_JSON"); rolesJSON != "" {
 		if rc, err := router.LoadRolesConfigJSON(rolesJSON); err != nil {
 			logger.Warn("failed to parse PANTHEON_ROLES_JSON", "err", err)
@@ -188,8 +194,6 @@ func main() {
 	defer cmEngine.Close()
 	apiAdapter.CodeMode = cmEngine
 
-	subRunnerURL := envTrim("PANTHEON_SUB_RUNNER_URL")
-	subRunnerToken := envTrim("PANTHEON_SUB_RUNNER_TOKEN")
 	engines := initEngineRegistry(ctx, apiAdapter, tankRouter, subRunnerURL, subRunnerToken, logger)
 	imageVolumes := runtime.ParseImageVolumes(os.Getenv("PANTHEON_WORKER_IMAGE_VOLUMES"))
 	buildKitHost := envTrim("PANTHEON_BUILDKIT_HOST")

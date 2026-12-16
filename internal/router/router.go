@@ -35,12 +35,144 @@ type Router struct {
 	store           *brain.Store
 	foregroundModel string
 	rolesConfig     RolesConfig
+	modelsCatalog   map[string]ModelConfig
 	trials          map[string]TrialWindow
 }
 
 // New creates a Tank Router backed by the Pantheon store.
 func New(store *brain.Store, defaultForeground string) *Router {
-	return &Router{store: store, foregroundModel: strings.TrimSpace(defaultForeground), trials: make(map[string]TrialWindow)}
+	return &Router{
+		store:           store,
+		foregroundModel: strings.TrimSpace(defaultForeground),
+		modelsCatalog:   make(map[string]ModelConfig),
+		trials:          make(map[string]TrialWindow),
+	}
+}
+
+// SetModelsConfig applies the declarative models catalog loaded from config.yaml.
+func (r *Router) SetModelsConfig(models []ModelConfig) {
+	clean := SanitizeModelsConfig(models)
+	cat := make(map[string]ModelConfig, len(clean))
+	for _, mc := range clean {
+		cat[strings.ToLower(mc.LogicalModel())] = mc
+	}
+	r.mu.Lock()
+	r.modelsCatalog = cat
+	r.mu.Unlock()
+}
+
+// ModelsConfig returns a copy of the loaded declarative models catalog.
+func (r *Router) ModelsConfig() []ModelConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]ModelConfig, 0, len(r.modelsCatalog))
+	for _, mc := range r.modelsCatalog {
+		out = append(out, mc)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].LogicalModel() < out[j].LogicalModel()
+	})
+	return out
+}
+
+// ModelConfigFor looks up the declarative ModelConfig for modelID (case-insensitive).
+func (r *Router) ModelConfigFor(modelID string) (ModelConfig, bool) {
+	if r == nil {
+		return ModelConfig{}, false
+	}
+	key := strings.ToLower(strings.TrimSpace(modelID))
+	if key == "" {
+		return ModelConfig{}, false
+	}
+	r.mu.RLock()
+	mc, ok := r.modelsCatalog[key]
+	r.mu.RUnlock()
+	return mc, ok
+}
+
+// ModelTier returns the declarative tier configured for modelID (or "" if unspecified).
+func (r *Router) ModelTier(modelID string) ModelTier {
+	if mc, ok := r.ModelConfigFor(modelID); ok {
+		return mc.Tier
+	}
+	return ""
+}
+
+// IsFrontier reports whether modelID is marked tier: frontier in declarative config.
+func (r *Router) IsFrontier(modelID string) bool {
+	return r.ModelTier(modelID) == TierFrontier
+}
+
+// PoolForModel returns the configured quota pool for modelID, falling back to prefix inference.
+func (r *Router) PoolForModel(modelID string) string {
+	if mc, ok := r.ModelConfigFor(modelID); ok && mc.Pool != "" {
+		return mc.Pool
+	}
+	_, _, pool, _ := InferModelDefaults(modelID)
+	return pool
+}
+
+// SeedConfiguredModels registers the declarative models catalog and upserts tanks for every entry
+// using explicit adapter/costTier/pool metadata or automatic prefix inference.
+func (r *Router) SeedConfiguredModels(ctx context.Context, llmEndpoint, subEndpoint string, models []ModelConfig) error {
+	clean := SanitizeModelsConfig(models)
+	r.SetModelsConfig(clean)
+	if len(clean) == 0 || r.store == nil {
+		return nil
+	}
+	for i, mc := range clean {
+		id := mc.LogicalModel()
+		isSub := strings.HasPrefix(strings.ToLower(id), "sub/")
+		endpoint := llmEndpoint
+		if isSub {
+			if strings.TrimSpace(subEndpoint) == "" {
+				// Keep metadata in modelsCatalog even if sub-runner is not connected yet.
+				continue
+			}
+			endpoint = subEndpoint
+		}
+		_, _, _, winType := InferModelDefaults(id)
+		if mc.CostTier == "included" && isSub {
+			winType = "subscription"
+		} else if mc.CostTier == "flat" {
+			winType = "monthly"
+		} else if mc.CostTier == "local" {
+			winType = "unlimited"
+		}
+		prio := mc.Priority
+		if prio <= 0 {
+			if isSub {
+				prio = 1 + i
+			} else {
+				prio = 10 + i
+			}
+		}
+		tankID := "api-" + sanitizeID(id)
+		if isSub {
+			tankID = "sub-" + sanitizeID(strings.TrimPrefix(id, "sub/"))
+		}
+		t := brain.Tank{
+			ID:            tankID,
+			LogicalModel:  id,
+			EngineAdapter: mc.Adapter,
+			Endpoint:      endpoint,
+			CostTier:      mc.CostTier,
+			WindowType:    winType,
+			RemainingPct:  100.0,
+			Priority:      prio,
+			Enabled:       mc.IsEnabled(),
+		}
+		if r.ForegroundModel() == "" && mc.IsEnabled() && mc.Tier != TierFrontier {
+			r.SetForegroundModel(id)
+		}
+		if err := r.store.UpsertTank(ctx, &t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetRolesConfig applies declarative role defaults (loaded from /etc/pantheon/config.yaml or PANTHEON_ROLES_JSON).
@@ -98,105 +230,10 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 	})
 }
 
-// ModelTier classifies a model in Pantheon's 4-tier efficiency-first hierarchy.
-type ModelTier int
-
-const (
-	TierFrontier  ModelTier = 0 // Request-only (/deep, explicit override); never in default workhorse roles.
-	TierWorkhorse ModelTier = 1 // Primary daily chat/code/review workhorses.
-	TierFast      ModelTier = 2 // Fast/bulk sparks and flat-rate flash models.
-	TierLocal     ModelTier = 3 // Zero-cost local / micro-task models.
-)
-
-// BuiltinTankSpec describes a built-in subscription tank's adapter, cost tier, quota pool, and hierarchy tier.
-type BuiltinTankSpec struct {
-	LogicalModel string
-	Adapter      string
-	CostTier     string
-	Pool         string
-	Tier         ModelTier
-}
-
-var builtinSubTanks = []BuiltinTankSpec{
-	// Tier 0 Frontier (strictly request-only / deep role)
-	{LogicalModel: "sub/claude/claude-fable-5-2", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierFrontier},
-	{LogicalModel: "sub/codex/gpt-6.3-astra", Adapter: "codex-cli", CostTier: "included", Pool: "chatgpt", Tier: TierFrontier},
-	{LogicalModel: "sub/google-ai-ultra/gemini-4-carbon", Adapter: "pi-rpc", CostTier: "included", Pool: "google", Tier: TierFrontier},
-
-	// Tier 1 Workhorse
-	{LogicalModel: "sub/codex/gpt-6.2-sol", Adapter: "codex-cli", CostTier: "included", Pool: "chatgpt", Tier: TierWorkhorse},
-	{LogicalModel: "sub/agy/gemini-4-neon", Adapter: "acp", CostTier: "included", Pool: "google", Tier: TierWorkhorse},
-	{LogicalModel: "sub/claude/claude-opus-5-5", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierWorkhorse},
-	{LogicalModel: "sub/claude/claude-sonnet-5-5", Adapter: "claude-cli", CostTier: "included", Pool: "claude", Tier: TierWorkhorse},
-
-	// Tier 2 Fast / Bulk
-	{LogicalModel: "sub/agy/gemini-4-hydrogen", Adapter: "acp", CostTier: "included", Pool: "google", Tier: TierFast},
-	{LogicalModel: "sub/google-ai-ultra/gemini-3.5-flash-lite", Adapter: "pi-rpc", CostTier: "included", Pool: "google", Tier: TierFast},
-}
-
-var frontierBaseModels = []string{
-	"claude-fable-5-2",
-	"gpt-6.3-astra",
-	"gemini-4-carbon",
-}
-
-// BuiltinSubscriptionTanks returns a copy of Pantheon's built-in subscription tank specifications.
-func BuiltinSubscriptionTanks() []BuiltinTankSpec {
-	out := make([]BuiltinTankSpec, len(builtinSubTanks))
-	copy(out, builtinSubTanks)
-	return out
-}
-
-// BuiltinSubscriptionTank looks up a built-in subscription tank specification by logical model ID.
-func BuiltinSubscriptionTank(model string) (BuiltinTankSpec, bool) {
-	norm := strings.ToLower(strings.TrimSpace(model))
-	for _, spec := range builtinSubTanks {
-		if strings.ToLower(spec.LogicalModel) == norm {
-			return spec, true
-		}
-	}
-	return BuiltinTankSpec{}, false
-}
-
-// BuiltinSubscriptionTankModels returns the logical model IDs of all built-in subscription tanks.
-func BuiltinSubscriptionTankModels() []string {
-	out := make([]string, len(builtinSubTanks))
-	for i, spec := range builtinSubTanks {
-		out[i] = spec.LogicalModel
-	}
-	return out
-}
-
-// PoolForModel maps a logical model name to its backing quota pool, or "" for metered/local models.
+// PoolForModel maps a logical model name to its inferred quota pool using provider/subscription prefixes.
 func PoolForModel(model string) string {
-	if spec, ok := BuiltinSubscriptionTank(model); ok {
-		return spec.Pool
-	}
-	m := strings.ToLower(strings.TrimSpace(model))
-	for _, entry := range [][2]string{
-		{"sub/agy/", "google"}, {"sub/google-ai-ultra/", "google"}, {"sub/claude/", "claude"},
-		{"sub/codex/", "chatgpt"}, {"minimax/", "minimax"}, {"opencode-go/", "opencode-go"},
-	} {
-		if strings.HasPrefix(m, entry[0]) {
-			return entry[1]
-		}
-	}
-	return ""
-}
-
-// IsFrontierModel reports whether modelID refers to a Tier 0 Frontier model
-// (claude-fable-5-2, gpt-6.3-astra, gemini-4-carbon) regardless of provider prefix.
-func IsFrontierModel(modelID string) bool {
-	bare := shortModelName(strings.ToLower(strings.TrimSpace(modelID)))
-	if bare == "" {
-		return false
-	}
-	for _, f := range frontierBaseModels {
-		if bare == f || strings.HasPrefix(bare, f+"-") {
-			return true
-		}
-	}
-	return false
+	_, _, pool, _ := InferModelDefaults(model)
+	return pool
 }
 
 // NextCrossFamilyFallback returns the first candidate from a different provider/model family
@@ -224,34 +261,24 @@ func NextCrossFamilyFallback(currentModel string, candidates []string) string {
 	return ""
 }
 
-// SeedSubscriptionTanks upserts included-tier tanks for configured sub/* models.
-// When models is empty, it seeds Pantheon's built-in subscription tank catalog.
+// SeedSubscriptionTanks upserts included-tier tanks for caller-provided sub/* models,
+// inferring adapter/cost/pool from logical model prefixes or declarative ModelConfig.
 func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
 	if len(models) == 0 {
-		models = BuiltinSubscriptionTankModels()
+		return nil
 	}
 	return r.seedTanks(ctx, models, func(i int, m string) brain.Tank {
-		adapter, costTier := "pi-rpc", "included"
-		if spec, ok := BuiltinSubscriptionTank(m); ok {
-			adapter, costTier = spec.Adapter, spec.CostTier
-		} else {
-			lower := strings.ToLower(m)
-			switch {
-			case strings.HasPrefix(lower, "sub/claude/"):
-				adapter = "claude-cli"
-			case strings.HasPrefix(lower, "sub/codex/"):
-				adapter = "codex-cli"
-			case strings.HasPrefix(lower, "sub/agy/"):
-				adapter = "acp"
+		adapter, costTier, _, _ := InferModelDefaults(m)
+		if mc, ok := r.ModelConfigFor(m); ok {
+			if mc.Adapter != "" {
+				adapter = mc.Adapter
+			}
+			if mc.CostTier != "" {
+				costTier = mc.CostTier
 			}
 		}
 		return brain.Tank{ID: "sub-" + sanitizeID(strings.TrimPrefix(m, "sub/")), EngineAdapter: adapter, Endpoint: subEndpoint, CostTier: costTier, WindowType: "subscription", Priority: 1 + i}
 	})
-}
-
-// SeedBuiltinSubscriptionTanks upserts all built-in subscription tanks for subEndpoint.
-func (r *Router) SeedBuiltinSubscriptionTanks(ctx context.Context, subEndpoint string) error {
-	return r.SeedSubscriptionTanks(ctx, subEndpoint, BuiltinSubscriptionTankModels())
 }
 
 // EstimateCostUSD estimates incremental USD cost for a model turn based on cost tier.
@@ -270,13 +297,11 @@ func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float
 	}
 	inRate, outRate := 2.0, 8.0
 	switch {
-	case containsAny(m, "opus", "fable"):
+	case containsAny(m, "opus", "frontier", "pro-max"):
 		inRate, outRate = 15.0, 75.0
-	case containsAny(m, "flash-lite", "haiku", "minimax", "deepseek"):
+	case containsAny(m, "flash-lite", "haiku", "mini", "nano", "lite", "flash"):
 		inRate, outRate = 0.25, 1.25
-	case containsAny(m, "hydrogen", "carbon", "qwen3.8-flash"):
-		inRate, outRate = 0.50, 2.50
-	case containsAny(m, "sonnet", "neon", "sol", "astra", "qwen3.8-max"):
+	case containsAny(m, "sonnet", "pro", "codex"):
 		inRate, outRate = 3.0, 15.0
 	}
 	return (float64(max(inputTok-cachedTok, 0))*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0

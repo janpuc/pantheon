@@ -8,7 +8,7 @@ export interface AuthInfo {
 export interface QuotaWindow { label: string; remaining_pct: number; reset_at?: string; model_scope?: string; }
 export interface PlanQuota { pool: string; label: string; plan?: string; windows?: QuotaWindow[]; status: "ok" | "stale" | "parse_error" | "unconfigured"; stale?: boolean; limited_until?: string; error?: string; }
 export interface TankUsageLedger { logical_model: string; requests: number; input_tokens: number; cached_tokens: number; output_tokens: number; cost_usd: number; saved_usd: number; }
-export interface Tank { id: string; logical_model: string; cost_tier: string; remaining_pct: number; reset_at?: string; enabled: boolean; pool?: string; stale?: boolean; windows?: QuotaWindow[]; }
+export interface Tank { id: string; logical_model: string; cost_tier: string; tier?: string; remaining_pct: number; reset_at?: string; enabled: boolean; pool?: string; stale?: boolean; windows?: QuotaWindow[]; }
 export interface SensorVerdict { name: string; passed: boolean; exit_code: number; duration_ms: number; output?: string; }
 export interface CardOption { key: string; label: string; description?: string; style?: string; }
 export interface ArtifactMeta { id: string; project_id?: string; run_id?: string; filename: string; mime_type: string; content_type?: string; size_bytes: number; download_url: string; created_at?: string; }

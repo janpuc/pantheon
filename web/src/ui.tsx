@@ -15,64 +15,30 @@ export function formatTTFT(ms?: number): string {
 }
 
 const MODEL_GROUP_ORDER: Record<string, number> = { "Included Subscriptions": 0, "Gateway API": 1, Local: 2 };
+const MODEL_TIER_RANK: Record<string, number> = { workhorse: 0, fast: 1, "": 2, micro: 3, frontier: 100 };
 
-const TIER0_FRONTIER_RE = /(?:^|\/)(?:claude-fable(?:-5-2)?|gpt-6\.3-astra|gemini-4-carbon)(?:$|[-/])/i;
-
-const TIER1_WORKHORSE_PRIORITY = [
-  "sub/codex/gpt-6.2-sol",
-  "sub/claude/claude-opus-5-5",
-  "sub/agy/gemini-4-neon",
-  "sub/claude/claude-sonnet-5-5",
-  "sub/agy/gemini-4-hydrogen",
-  "opencode-go/deepseek-v4.1-flash",
-];
-
-export function isTier0FrontierModel(model?: string): boolean {
-  if (!model) return false;
-  return TIER0_FRONTIER_RE.test(model.trim());
+export function isTier0FrontierModel(model?: string, tanks?: Tank[]): boolean {
+  if (!model || !tanks?.length) return false;
+  const target = model.trim().toLowerCase();
+  return tanks.some((t) => t.logical_model.toLowerCase() === target && t.tier === "frontier");
 }
 
-export function pickDefaultCompareModels(models: string[]): [string, string] {
+export function pickDefaultCompareModels(models: string[], options?: SelectOption[]): [string, string] {
   if (!models.length) return ["", ""];
-  const nonFrontier = models.filter((m) => !isTier0FrontierModel(m));
+  const tierByModel = new Map<string, string>();
+  for (const o of options || []) {
+    if (o.tier) tierByModel.set(o.value, o.tier);
+  }
+  const nonFrontier = models.filter((m) => tierByModel.get(m) !== "frontier");
   const pool = nonFrontier.length > 0 ? nonFrontier : models;
-
-  const findInPool = (preferred: string, exclude?: string): string | undefined => {
-    const exact = pool.find((m) => m === preferred && m !== exclude);
-    if (exact) return exact;
-    const prefShort = shortModelName(preferred).toLowerCase();
-    return pool.find((m) => m !== exclude && shortModelName(m).toLowerCase() === prefShort);
-  };
-
-  let first = "";
-  for (const cand of TIER1_WORKHORSE_PRIORITY) {
-    const match = findInPool(cand);
-    if (match) {
-      first = match;
-      break;
-    }
-  }
-  if (!first) first = pool[0] || "";
-
-  let second = "";
-  for (const cand of TIER1_WORKHORSE_PRIORITY) {
-    const match = findInPool(cand, first);
-    if (match) {
-      second = match;
-      break;
-    }
-  }
-  if (!second) {
-    second = pool.find((m) => m !== first) || first;
-  }
+  const ranked = [...pool].sort((a, b) => {
+    const ra = MODEL_TIER_RANK[tierByModel.get(a) || ""] ?? 2;
+    const rb = MODEL_TIER_RANK[tierByModel.get(b) || ""] ?? 2;
+    return ra - rb;
+  });
+  const first = ranked[0] || "";
+  const second = ranked.find((m) => m !== first) || first;
   return [first, second];
-}
-
-function modelTierSortRank(model: string): number {
-  const exactIdx = TIER1_WORKHORSE_PRIORITY.indexOf(model);
-  if (exactIdx >= 0) return exactIdx;
-  if (isTier0FrontierModel(model)) return 100;
-  return 50;
 }
 
 export function buildGroupedModelOptions(models: string[], tanks?: Tank[]): SelectOption[] {
@@ -81,29 +47,36 @@ export function buildGroupedModelOptions(models: string[], tanks?: Tank[]): Sele
 
   return models
     .map((m): SelectOption => {
-      const frontier = isTier0FrontierModel(m);
-      const rawTier = tankByModel.get(m)?.cost_tier || (m.startsWith("sub/") ? "included" : m.startsWith("local/") ? "local" : "gateway");
-      const group = m.startsWith("sub/") || rawTier === "included" ? "Included Subscriptions" : m.startsWith("local/") || rawTier === "local" ? "Local" : "Gateway API";
+      const tank = tankByModel.get(m);
+      const declaredTier = (tank?.tier || "").toLowerCase();
+      const frontier = declaredTier === "frontier";
+      const rawCost = tank?.cost_tier || (m.startsWith("sub/") ? "included" : m.startsWith("local/") ? "local" : "gateway");
+      const group = m.startsWith("sub/") || rawCost === "included" ? "Included Subscriptions" : m.startsWith("local/") || rawCost === "local" ? "Local" : "Gateway API";
       const parts = m.split("/");
       const sublabel = parts.length > 1 ? parts.slice(0, -1).join("/") : undefined;
       const tier = frontier
         ? "frontier"
-        : rawTier === "included" || rawTier === "flat" || rawTier === "local"
-          ? rawTier
-          : undefined;
+        : declaredTier === "workhorse" || declaredTier === "fast" || declaredTier === "micro"
+          ? declaredTier
+          : rawCost === "included" || rawCost === "flat" || rawCost === "local"
+            ? rawCost
+            : undefined;
       return {
         value: m,
         label: shortModelName(m),
         sublabel,
         group,
         tier,
-        title: frontier ? `${m} (Tier 0 Frontier)` : m,
+        title: frontier ? `${m} (Frontier)` : m,
       };
     })
-    .sort(
-      (a, b) =>
-        (MODEL_GROUP_ORDER[a.group || "Gateway API"] ?? 9) - (MODEL_GROUP_ORDER[b.group || "Gateway API"] ?? 9) ||
-        modelTierSortRank(a.value) - modelTierSortRank(b.value) ||
-        a.value.localeCompare(b.value)
-    );
+    .sort((a, b) => {
+      const ga = MODEL_GROUP_ORDER[a.group || "Gateway API"] ?? 9;
+      const gb = MODEL_GROUP_ORDER[b.group || "Gateway API"] ?? 9;
+      if (ga !== gb) return ga - gb;
+      const ta = MODEL_TIER_RANK[tankByModel.get(a.value)?.tier || ""] ?? 2;
+      const tb = MODEL_TIER_RANK[tankByModel.get(b.value)?.tier || ""] ?? 2;
+      if (ta !== tb) return ta - tb;
+      return a.value.localeCompare(b.value);
+    });
 }
