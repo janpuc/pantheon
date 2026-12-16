@@ -228,7 +228,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "sum(pantheon_forge_changes_total{status=~\"forging|ready|gate\"}) or vector(0)",
+          "expr": "sum(max by (status) (pantheon_forge_changes_total{status=~\"forging|ready|gate|conflict|frozen\"})) or vector(0)",
           "legendFormat": "Open Changes",
           "range": true,
           "refId": "A"
@@ -318,7 +318,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le, model) (rate(pantheon_turn_duration_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.50, sum by (le, model) (rate(pantheon_turn_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (model) (pantheon_turn_duration_seconds_count))",
           "legendFormat": "p50 {{model}}",
           "range": true,
           "refId": "A"
@@ -326,12 +326,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(pantheon_turn_duration_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.95, sum by (le, model) (rate(pantheon_turn_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (model) (pantheon_turn_duration_seconds_count))",
           "legendFormat": "p95 {{model}}",
           "range": true,
           "refId": "B"
         }
       ],
+      "description": "Zero indicates no samples yet.",
       "title": "Turn Latency p50 & p95 by Model",
       "type": "timeseries"
     },
@@ -363,7 +364,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le, model) (rate(pantheon_turn_ttft_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.50, sum by (le, model) (rate(pantheon_turn_ttft_seconds_bucket[5m]))) >= 0) or (0 * sum by (model) (pantheon_turn_ttft_seconds_count))",
           "legendFormat": "p50 {{model}}",
           "range": true,
           "refId": "A"
@@ -371,12 +372,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(pantheon_turn_ttft_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.95, sum by (le, model) (rate(pantheon_turn_ttft_seconds_bucket[5m]))) >= 0) or (0 * sum by (model) (pantheon_turn_ttft_seconds_count))",
           "legendFormat": "p95 {{model}}",
           "range": true,
           "refId": "B"
         }
       ],
+      "description": "Zero indicates no samples yet.",
       "title": "Time to First Token (TTFT) p50 & p95 by Model",
       "type": "timeseries"
     },
@@ -499,7 +501,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "100 * sum(rate(pantheon_tokens_total{kind=\"cached\"}[15m])) / clamp_min(sum(rate(pantheon_tokens_total{kind=~\"input|cached\"}[15m])), 1)",
+          "expr": "100 * sum(rate(pantheon_tokens_total{kind=\"cached\"}[15m])) / clamp_min(sum(rate(pantheon_tokens_total{kind=\"input\"}[15m])), 1e-6)",
           "legendFormat": "Prompt Cache Hit %",
           "range": true,
           "refId": "A"
@@ -588,21 +590,30 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le, driver) (rate(pantheon_sandbox_claim_duration_seconds_bucket[5m])))",
-          "legendFormat": "p50 {{driver}}",
+          "expr": "(histogram_quantile(0.50, sum by (le, driver) (rate(pantheon_sandbox_claim_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (driver) (pantheon_sandbox_claim_duration_seconds_count))",
+          "legendFormat": "Claim p50 {{driver}}",
           "range": true,
           "refId": "A"
         },
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, driver) (rate(pantheon_sandbox_claim_duration_seconds_bucket[5m])))",
-          "legendFormat": "p95 {{driver}}",
+          "expr": "(histogram_quantile(0.95, sum by (le, driver) (rate(pantheon_sandbox_claim_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (driver) (pantheon_sandbox_claim_duration_seconds_count))",
+          "legendFormat": "Claim p95 {{driver}}",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "editorMode": "code",
+          "expr": "(histogram_quantile(0.95, sum by (le, driver) (rate(pantheon_sandbox_ready_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (driver) (pantheon_sandbox_ready_duration_seconds_count))",
+          "legendFormat": "Ready p95 {{driver}}",
+          "range": true,
+          "refId": "C"
         }
       ],
-      "title": "SandboxWarmPool Claim Latency p50 & p95",
+      "description": "Zero indicates no samples yet.",
+      "title": "Sandbox Claim and Ready Latency",
       "type": "timeseries"
     },
     {
@@ -668,12 +679,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pantheon_forge_land_duration_seconds_bucket[15m])))",
+          "expr": "(histogram_quantile(0.95, sum by (le) (rate(pantheon_forge_land_duration_seconds_bucket[15m]))) >= 0) or (0 * sum(pantheon_forge_land_duration_seconds_count))",
           "legendFormat": "p95 Forge Land",
           "range": true,
           "refId": "A"
         }
       ],
+      "description": "Zero indicates no samples yet.",
       "title": "Forge Land Duration p95",
       "type": "timeseries"
     },
@@ -705,7 +717,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(pantheon_codemode_exec_duration_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.50, sum by (le) (rate(pantheon_codemode_exec_duration_seconds_bucket[5m]))) >= 0) or (0 * sum(pantheon_codemode_exec_duration_seconds_count))",
           "legendFormat": "p50 execute_code",
           "range": true,
           "refId": "A"
@@ -713,12 +725,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pantheon_codemode_exec_duration_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.95, sum by (le) (rate(pantheon_codemode_exec_duration_seconds_bucket[5m]))) >= 0) or (0 * sum(pantheon_codemode_exec_duration_seconds_count))",
           "legendFormat": "p95 execute_code",
           "range": true,
           "refId": "B"
         }
       ],
+      "description": "Zero indicates no samples yet.",
       "title": "Code Mode execute_code Latency p50 & p95",
       "type": "timeseries"
     },
@@ -758,12 +771,13 @@
         {
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(pantheon_http_request_duration_seconds_bucket[5m])))",
+          "expr": "(histogram_quantile(0.95, sum by (le, route) (rate(pantheon_http_request_duration_seconds_bucket[5m]))) >= 0) or (0 * sum by (route) (pantheon_http_request_duration_seconds_count))",
           "legendFormat": "{{route}}",
           "range": true,
           "refId": "A"
         }
       ],
+      "description": "Zero indicates no samples yet.",
       "title": "HTTP Request Latency p95 by Route",
       "type": "timeseries"
     },

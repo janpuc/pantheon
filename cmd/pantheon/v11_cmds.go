@@ -108,7 +108,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		if oscEnv == "" {
 			oscEnv = "auto"
 		}
-		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Palette, cfg.KeyBindings.Shortcuts))
+		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Key("palette"), cfg.KeyBindings.Key("help")))
 		detail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
 		if intelSt.FallbackReason != "" {
 			detail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)

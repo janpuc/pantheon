@@ -2,7 +2,10 @@ package tui
 
 import (
 	"fmt"
+	"github.com/muesli/termenv"
 	"math"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,8 @@ type Theme struct {
 	MicroDim, MicroBeamCyan, MicroBeamWarn, MicroPeakCyanStr, MicroPeakWarnStr                 string
 	ForgeEdgeForgingA, ForgeEdgeForgingB, ForgeEdgeWarn, ForgeEdgeOK, ForgeEdgeFrozen          string
 	ForgeEdgeErr                                                                               string
+	PrimaryChip, RowBand, RowBandBold, RowBandMeta, RowBandAccent, RowBandWarn, OverlayFull    lipgloss.Style
+	DiffFileBand                                                                               lipgloss.Style
 }
 
 type paletteSpec struct {
@@ -53,15 +58,15 @@ type paletteSpec struct {
 
 var (
 	darkPalette = paletteSpec{
-		false, "#22d3ee", "#171a22", "#8b92a1", "#2a2f3a", "#f4f4f6", "#34d399", "#f59e0b", "#ef4444", "#111319",
-		"#172033", "#131824", "#111827", "#334155", "#7dd3fc", "#cbd5e1", "#f59e0b", "#22d3ee",
+		false, "#22d3ee", "#171a22", "#8b92a1", "#5f6d85", "#f4f4f6", "#34d399", "#f59e0b", "#f87171", "#111319",
+		"#172033", "#131824", "#111827", "#5f6d85", "#7dd3fc", "#cbd5e1", "#f59e0b", "#22d3ee",
 		"#7dd3fc", "#38bdf8", "#f2f4f8", "#e2e8f0", "#475569", "#221b11",
 		"#f2f4f8", "#fca5a5", "#fcd34d", "#e0f2fe", "#fef3c7", "#e0f2fe", "#d9dde5",
 		"#10261e", "#2b141a",
 	}
 	lightPalette = paletteSpec{
-		true, "#0891b2", "#ecece8", "#5b6270", "#d4d6dc", "#111319", "#059669", "#d97706", "#dc2626", "#ffffff",
-		"#e6ebf1", "#f0f3f7", "#f8fafc", "#d4d6dc", "#0369a1", "#334155", "#b45309", "#0e7490",
+		true, "#0891b2", "#ecece8", "#5b6270", "#8a93a3", "#111319", "#059669", "#d97706", "#dc2626", "#ffffff",
+		"#e6ebf1", "#f0f3f7", "#f8fafc", "#8a93a3", "#0369a1", "#334155", "#b45309", "#0e7490",
 		"#0284c7", "#0284c7", "#111319", "#111319", "#94a3b8", "#fef7e6",
 		"#0f172a", "#dc2626", "#d97706", "#0891b2", "#d97706", "#0284c7", "#111319",
 		"#e6f7ef", "#fce8ea",
@@ -121,7 +126,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ForgeBandRule:      bgFg(p.userBandBg, p.faint),
 		TextStyle:          fg(p.text), WarnStyle: warn, LuminousStyle: fg(p.luminous), LuminousBold: fgB(p.luminous),
 		HoverStyle: hov, HoverBold: fgB(p.hoverCol), HoverUnderline: fgB(p.hoverCol).Underline(true),
-		ActiveTabStyle: fgB(p.activeTabFg).Underline(true), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
+		ActiveTabStyle: fgB(p.activeTabFg).Underline(true).Reverse(reducedColor()), EscBold: fgB(p.escFg), DimBackdrop: fg(p.dimBackdrop),
 		UserBandText: bgFg(p.userBandBg, p.text), UserBandMeta: bgFg(p.userBandBg, p.muted),
 		UserBandFork: bgFg(p.userBandBg, p.warning).Bold(true), UserBandChip: bgFg(p.userBandBg, p.accent),
 		ToolBgTextBold: bgFg(p.toolBg, p.text).Bold(true), ToolBgMuted: bgFg(p.toolBg, p.muted),
@@ -142,6 +147,11 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ForgeEdgeForgingA: acc.Render("▌"), ForgeEdgeForgingB: fgB(p.luminous).Render("▌"),
 		ForgeEdgeWarn: warn.Render("▌"), ForgeEdgeOK: okSt.Render("▌"),
 		ForgeEdgeFrozen: hov.Render("▌"), ForgeEdgeErr: errSt.Render("▌"),
+		PrimaryChip: bgFg(p.accent, p.surface).Bold(true).Reverse(ColorProfile() == termenv.Ascii),
+		RowBand:     bgFg(p.userBandBg, p.text), RowBandBold: bgFg(p.userBandBg, p.text).Bold(true).Reverse(ColorProfile() == termenv.Ascii),
+		RowBandMeta: bgFg(p.userBandBg, p.muted), RowBandAccent: bgFg(p.userBandBg, p.accent).Bold(true),
+		RowBandWarn: bgFg(p.userBandBg, p.warning), OverlayFull: bgFg(p.modalBg, p.text),
+		DiffFileBand: bgFg(p.userBandBg, p.codeFg).Bold(true),
 	}
 }
 
@@ -215,7 +225,7 @@ func getGlamourPool(width int, light bool) *sync.Pool {
 	}
 	styleCfg := editorialGlamourStyle(light)
 	p := &sync.Pool{New: func() any {
-		if r, err := glamour.NewTermRenderer(glamour.WithStyles(styleCfg), glamour.WithWordWrap(width)); err == nil {
+		if r, err := glamour.NewTermRenderer(glamour.WithStyles(styleCfg), glamour.WithWordWrap(width), glamour.WithColorProfile(ColorProfile())); err == nil {
 			return r
 		}
 		return nil
@@ -226,34 +236,53 @@ func getGlamourPool(width int, light bool) *sync.Pool {
 
 func RenderMarkdown(md string, width int) string { return RenderMarkdownWithTheme(md, width, false) }
 
+// mdSegment is one rendered piece of a reply: prose, or a fenced code block with its raw code.
+type mdSegment struct {
+	Rendered, Code string
+	IsCode         bool
+}
+
 func RenderMarkdownWithTheme(md string, width int, light bool) string {
+	segs := renderMarkdownSegments(md, width, light)
+	parts := make([]string, len(segs))
+	for i, sg := range segs {
+		parts[i] = sg.Rendered
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// renderMarkdownSegments renders markdown and keeps fenced code blocks apart, so a block
+// can be copied as clean text without its rail or padding.
+func renderMarkdownSegments(md string, width int, light bool) []mdSegment {
 	md = strings.TrimSpace(md)
 	if md == "" {
-		return ""
+		return nil
 	}
 	width = max(24, width)
 	if !strings.Contains(md, "```") {
-		return renderGlamourProse(md, width, light)
+		return []mdSegment{{Rendered: renderGlamourProse(md, width, light)}}
 	}
-	var parts, proseBuf, codeBuf []string
+	var segs []mdSegment
+	var proseBuf, codeBuf []string
 	inFence, fenceLang := false, ""
 	flushProse := func() {
 		if chunk := strings.TrimSpace(strings.Join(proseBuf, "\n")); chunk != "" {
-			parts = append(parts, renderGlamourProse(chunk, width, light))
+			segs = append(segs, mdSegment{Rendered: renderGlamourProse(chunk, width, light)})
 		}
 		proseBuf = nil
 	}
 	flushCode := func() {
 		th, w := NewTheme(light), max(16, width-1)
 		codeLineStyle := th.CodeBlockLine.Width(w)
+		code := strings.TrimRight(strings.Join(codeBuf, "\n"), "\n")
 		var out []string
 		if fenceLang != "" {
 			out = append(out, th.CodeRail+th.CodeBlockLang.Width(w).Render(fenceLang))
 		}
-		for cl := range strings.SplitSeq(strings.TrimRight(strings.Join(codeBuf, "\n"), "\n"), "\n") {
+		for cl := range strings.SplitSeq(code, "\n") {
 			out = append(out, th.CodeRail+codeLineStyle.Render(cl))
 		}
-		parts, codeBuf, fenceLang = append(parts, strings.Join(out, "\n")), nil, ""
+		segs, codeBuf, fenceLang = append(segs, mdSegment{Rendered: strings.Join(out, "\n"), Code: code, IsCode: true}), nil, ""
 	}
 	for line := range strings.SplitSeq(strings.ReplaceAll(md, "\r\n", "\n"), "\n") {
 		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") {
@@ -277,10 +306,71 @@ func RenderMarkdownWithTheme(md string, width int, light bool) string {
 	} else {
 		flushProse()
 	}
-	return strings.Join(parts, "\n\n")
+	return segs
 }
 
+var mdListItemRe = regexp.MustCompile(`^(\s*)([-*+]|\d+[.)])\s+(.*)$`)
+
+// renderGlamourProse renders prose. List items are laid out here so that wrapped lines
+// hang under the item text instead of under the bullet.
 func renderGlamourProse(md string, width int, light bool) string {
+	lines := strings.Split(md, "\n")
+	if !slices.ContainsFunc(lines, func(l string) bool { return mdListItemRe.MatchString(l) }) {
+		return renderGlamourBlock(md, width, light)
+	}
+	var out, buf []string
+	flush := func() {
+		if chunk := strings.TrimSpace(strings.Join(buf, "\n")); chunk != "" {
+			out = append(out, renderGlamourBlock(chunk, width, light))
+		}
+		buf = nil
+	}
+	for i := 0; i < len(lines); i++ {
+		m := mdListItemRe.FindStringSubmatch(lines[i])
+		if m == nil {
+			buf = append(buf, lines[i])
+			continue
+		}
+		flush()
+		var items []string
+		for i < len(lines) {
+			m = mdListItemRe.FindStringSubmatch(lines[i])
+			if m == nil {
+				if strings.TrimSpace(lines[i]) == "" {
+					if i+1 < len(lines) && mdListItemRe.MatchString(lines[i+1]) {
+						i++
+						continue
+					}
+					break
+				}
+				if len(items) == 0 || !strings.HasPrefix(lines[i], " ") {
+					break
+				}
+				items[len(items)-1] += " " + strings.TrimSpace(lines[i])
+				i++
+				continue
+			}
+			indent := (len(strings.ReplaceAll(m[1], "\t", "  ")) / 2) * 2
+			marker := "• "
+			if m[2] != "-" && m[2] != "*" && m[2] != "+" {
+				marker = strings.TrimRight(m[2], ".)") + ". "
+			}
+			pad := strings.Repeat(" ", indent)
+			body := strings.Split(renderGlamourBlock(m[3], max(16, width-indent-len([]rune(marker))), light), "\n")
+			for bi, bl := range body {
+				body[bi] = pad + pick(bi == 0, marker, strings.Repeat(" ", len([]rune(marker)))) + strings.TrimRight(bl, " ")
+			}
+			items = append(items, strings.Join(body, "\n"))
+			i++
+		}
+		i--
+		out = append(out, strings.Join(items, "\n"))
+	}
+	flush()
+	return strings.Join(out, "\n\n")
+}
+
+func renderGlamourBlock(md string, width int, light bool) string {
 	if strings.Contains(md, "|") && strings.Contains(md, "`") {
 		lines := strings.Split(md, "\n")
 		for i, line := range lines {
@@ -616,7 +706,7 @@ func clamp01(v float64) float64 { return max(0.0, min(1.0, v)) }
 
 func ansiFG(c rgbColor) string {
 	clamp := func(v float64) int { return max(0, min(255, int(math.Round(v)))) }
-	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", clamp(c.r), clamp(c.g), clamp(c.b))
+	return profileFG(clamp(c.r), clamp(c.g), clamp(c.b))
 }
 
 func lerpRGB(c1, c2 rgbColor, t float64) rgbColor {
@@ -762,35 +852,28 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-// RenderEmptyCanvasEmblem renders the responsive animated Pantheon empty-canvas hero.
-func RenderEmptyCanvasEmblem(theme Theme, width, height, frame int, project string, inboxCount int, boost bool, kb config.KeyMap) string {
-	return RenderEmptyCanvasEmblemWithForge(theme, width, height, frame, project, inboxCount, boost, kb, "", 0)
-}
-
-// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas Basilica with live Forge state.
-func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, inboxCount int, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
+// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas with live Forge state.
+// The hint row teaches the first character modes and the Picker, once, on an empty screen.
+func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
 	forgingActive := forging != ""
 	isBoost := boost || forgingActive
-	t, amber, pal := float64(frame)*0.1, !forgingActive && (forgeReadyCount > 0 || inboxCount > 0), emblemPaletteFor(theme.Light)
-	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber) +
-		pick(strings.TrimSpace(project) != "", "  "+theme.MetaText.Render("/in "+strings.TrimSpace(project)), "")
-	hintText := fmt.Sprintf("? ask   ! run   @ file   %s picker", compactKeyCap(kb.Merge().Palette))
+	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
+	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
+	hintText := fmt.Sprintf("/ commands   ? peek   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
 	if lipgloss.Width(hintText) > width {
-		hintText = truncateStr(hintText, width)
+		hintText = fmt.Sprintf("/ commands   ? peek   %s keys", compactKeyCap(kb.First("help")))
 	}
 	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
 	content = append(content, centerLineSpaces(wordmark, width))
 	switch {
 	case forgingActive:
-		statusLine := theme.BadgeInfo.Render(ChevronPulse(frame) + " Forging: " + truncateStr(forging, max(14, width-16)))
-		content = append(content, "", centerLineSpaces(statusLine, width))
+		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, width-16))), width))
 	case forgeReadyCount > 0:
-		statusLine := theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change", "changes") + " ready in Forge")
-		content = append(content, "", centerLineSpaces(statusLine, width))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
 	}
-	content = append(content, "", centerLineSpaces(theme.MetaText.Render(hintText), width))
+	content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width))
 	return padCenteredContent(content, height)
 }
 
@@ -802,38 +885,27 @@ func RenderBootSplashScreen(theme Theme, width, height, frame int, progress floa
 	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, progress > 0.35, false, revealTop)
 	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.55+0.45*progress, false), width))
 	if s := strings.TrimSpace(statusLine); s != "" {
-		content = append(content, "", centerLineSpaces(theme.MetaText.Render(truncateStr(s, max(16, width-4))), width))
+		content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(s, max(16, width-4))), width))
 	}
 	return padCenteredContent(content, height)
 }
 
-// RenderSanctuaryScreen renders the full-screen Living Ambient Sanctuary.
-func RenderSanctuaryScreen(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int) string {
-	return RenderSanctuaryScreenWithForge(theme, width, height, frame, activeWorkerLine, inboxCount, "", 0)
-}
-
-// RenderSanctuaryScreenWithForge renders the full-screen Living Ambient Sanctuary driven by live Forge state.
-func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, activeWorkerLine string, inboxCount int, forgingTitle string, forgeReadyCount int) string {
+// RenderSanctuaryScreenWithForge renders the idle screen. The status line stays visible
+// whenever something runs or needs the user, so idle never hides work.
+func RenderSanctuaryScreenWithForge(theme Theme, width, height, frame int, statusLine string, forgingTitle string, forgeReadyCount int) string {
 	width, height = max(20, width), max(8, height)
-	forging := strings.TrimSpace(forgingTitle)
-	hasForging := forging != ""
-	hasWorker := hasForging || strings.TrimSpace(activeWorkerLine) != ""
-	amber := !hasWorker && (forgeReadyCount > 0 || inboxCount > 0)
+	status := strings.TrimSpace(statusLine)
+	busy := strings.TrimSpace(forgingTitle) != "" || strings.HasPrefix(status, "»") || strings.HasPrefix(status, "›")
+	amber := !busy && (forgeReadyCount > 0 || status != "")
 	t, pal := float64(frame)*0.1, emblemPaletteFor(theme.Light)
-	content := appendBasilicaHero(nil, theme.Light, width, height, 22, 15, t, hasWorker, amber, 0)
-	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(hasWorker, 3.0, 1.4)), amber), width))
-	switch {
-	case hasForging:
-		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render(ChevronPulse(frame)+" Forging: "+truncateStr(forging, max(16, width-16))), width))
-	case strings.TrimSpace(activeWorkerLine) != "":
-		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render(truncateStr(strings.TrimSpace(activeWorkerLine), max(20, width-6))), width))
-	}
-	if forgeReadyCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change", "changes")+" ready in Forge"), width))
-	} else if inboxCount > 0 {
-		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(inboxCount, "decision", "decisions")+" in Inbox"), width))
+	content := appendBasilicaHero(nil, theme.Light, width, height, 22, 15, t, busy, amber, 0)
+	content = append(content, centerLineSpaces(basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(busy, 3.0, 1.4)), amber), width))
+	if status != "" {
+		content = append(content, "", centerLineSpaces(pick(busy, theme.BadgeInfo, theme.BadgeWarn).Render(clipText(status, max(20, width-6))), width))
+	} else if forgeReadyCount > 0 {
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
 	}
 	topPad := max(0, (max(len(content), height-2)-len(content))/2)
 	out := padLinesTo(append(make([]string, topPad, max(height, topPad+len(content)+2)), content...), height-2, "")
-	return strings.Join(append(out, centerLineSpaces(theme.MetaText.Render("Press any key to return"), width)), "\n")
+	return strings.Join(append(out, centerLineSpaces(theme.MetaText.Render("Any key returns"), width)), "\n")
 }

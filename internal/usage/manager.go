@@ -25,6 +25,8 @@ type MetricsSink interface {
 type Manager struct {
 	mu                                      sync.RWMutex
 	store                                   *brain.Store
+	poolForModel                            func(string) string
+	onChange                                func()
 	notifier                                notify.Notifier
 	metrics                                 MetricsSink
 	logger                                  *slog.Logger
@@ -36,6 +38,7 @@ type Manager struct {
 	nowFn                                   func() time.Time
 	fetchSubFn                              func(ctx context.Context) (map[string]PlanQuota, error)
 	probeMinimaxFn, probeOpencodeFn         func(ctx context.Context) PlanQuota
+	samples                                 map[string][]quotaSample
 	quotas                                  map[string]PlanQuota
 	alerted                                 map[string]bool
 }
@@ -43,6 +46,8 @@ type Manager struct {
 // Config configures the quota Manager.
 type Config struct {
 	Store                                   *brain.Store
+	PoolForModel                            func(string) string
+	OnChange                                func()
 	Notifier                                notify.Notifier
 	Metrics                                 MetricsSink
 	Logger                                  *slog.Logger
@@ -59,7 +64,11 @@ func NewManager(cfg Config) *Manager {
 	if cfg.StaleAfter <= 0 {
 		cfg.StaleAfter = 20 * time.Minute
 	}
+	if cfg.PoolForModel == nil {
+		cfg.PoolForModel = PoolForModel
+	}
 	m := &Manager{
+		poolForModel: cfg.PoolForModel, onChange: cfg.OnChange, samples: make(map[string][]quotaSample),
 		store: cfg.Store, notifier: cfg.Notifier, publicURL: cfg.PublicURL, metrics: cfg.Metrics, logger: cfg.Logger,
 		subRunnerURL: cfg.SubRunnerURL, subRunnerToken: cfg.SubRunnerToken, minimaxKey: cfg.MinimaxAPIKey, opencodeKey: cfg.OpencodeAPIKey,
 		httpClient: httpclient.New(35 * time.Second), staleAfter: cfg.StaleAfter, warnThreshold: 85.0, rearmThreshold: 75.0,
@@ -88,7 +97,7 @@ func (m *Manager) Refresh(ctx context.Context) map[string]PlanQuota {
 			defer colMu.Unlock()
 			if err != nil {
 				m.logger.Warn("sub-runner usage fetch failed", "err", err)
-				for _, pool := range []string{"google", "chatgpt", "claude"} {
+				for _, pool := range []string{"google-gemini", "google-claude-gpt", "chatgpt", "claude"} {
 					collected[pool] = PlanQuota{Pool: pool, Label: PoolLabel(pool), Status: StatusStale, Error: err.Error(), CheckedAt: now}
 				}
 				return
@@ -97,7 +106,24 @@ func (m *Manager) Refresh(ctx context.Context) map[string]PlanQuota {
 				if q.Pool == "" {
 					q.Pool = pool
 				}
+				if pool == LegacyGooglePool {
+					for key, bucket := range splitGoogleQuota(q, now) {
+						if key == LegacyGooglePool {
+							collected[key] = bucket
+							continue
+						}
+						if _, supplied := subQuotas[key]; !supplied {
+							collected[key] = bucket
+						}
+					}
+					continue
+				}
 				collected[pool] = q
+			}
+			if _, ok := collected[LegacyGooglePool]; !ok {
+				if agg, ok := mergeGoogleBuckets(now, collected["google-gemini"], collected["google-claude-gpt"]); ok {
+					collected[LegacyGooglePool] = agg
+				}
 			}
 		}()
 	}
@@ -118,10 +144,20 @@ func (m *Manager) Refresh(ctx context.Context) map[string]PlanQuota {
 	for pool, raw := range collected {
 		var prevPtr *PlanQuota
 		if prev, ok := m.quotas[pool]; ok {
+			if prev.CheckedAt.After(now) {
+				continue
+			}
 			prevPtr = &prev
 		}
 		merged := MergePlanQuota(prevPtr, raw, now, m.staleAfter)
 		m.quotas[pool] = merged
+		if w, ok := LimitingWindow(merged.Windows); ok && merged.Status == StatusOK {
+			samples := m.samples[pool]
+			for len(samples) > 0 && samples[0].at.Before(now.Add(-time.Hour)) {
+				samples = samples[1:]
+			}
+			m.samples[pool] = append(samples, quotaSample{at: now, window: w})
+		}
 		if merged.Status != StatusUnconfigured {
 			if merged.EffectiveUsedPct >= m.warnThreshold && !m.alerted[pool] {
 				m.alerted[pool] = true
@@ -143,7 +179,7 @@ func (m *Manager) Refresh(ctx context.Context) map[string]PlanQuota {
 
 // RecordLimitError intercepts a live 429 or quota-exhaustion error and immediately zeroes that pool until reset.
 func (m *Manager) RecordLimitError(ctx context.Context, model, errText string) {
-	pool := PoolForModel(model)
+	pool := m.poolForModel(model)
 	if !IsQuotaError(errText) || pool == "" {
 		return
 	}
@@ -176,7 +212,7 @@ func (m *Manager) Snapshot() map[string]PlanQuota {
 	return m.snapshotLocked(m.nowFn())
 }
 
-// OrderedSnapshot returns configured pools sorted deterministically by pool name.
+// OrderedSnapshot returns configured pools sorted by their binding quota, tightest first.
 func (m *Manager) OrderedSnapshot() []PlanQuota {
 	snap := m.Snapshot()
 	keys := slices.Sorted(maps.Keys(snap))
@@ -184,6 +220,7 @@ func (m *Manager) OrderedSnapshot() []PlanQuota {
 	for i, k := range keys {
 		out[i] = snap[k]
 	}
+	SortPools(out)
 	return out
 }
 
@@ -201,12 +238,18 @@ func (m *Manager) snapshotLocked(now time.Time) map[string]PlanQuota {
 			cp.Status, cp.Stale = StatusStale, true
 		}
 		ComputeEffective(&cp, now)
+		if w, ok := LimitingWindow(cp.Windows); ok && cp.Status == StatusOK && cp.LimitedUntil == nil {
+			cp.BurnPctPerHour, cp.EmptyAt = sampleBurn(m.samples[k], w, now)
+		}
 		out[k] = cp
 	}
 	return out
 }
 
 func (m *Manager) syncDownstream(ctx context.Context, snap map[string]PlanQuota, now time.Time) {
+	if m.onChange != nil {
+		defer m.onChange()
+	}
 	if m.metrics != nil {
 		for pool, q := range snap {
 			if q.Status != StatusUnconfigured {
@@ -222,7 +265,7 @@ func (m *Manager) syncDownstream(ctx context.Context, snap map[string]PlanQuota,
 		return
 	}
 	for i := range tanks {
-		q, ok := snap[PoolForModel(tanks[i].LogicalModel)]
+		q, ok := snap[m.poolForModel(tanks[i].LogicalModel)]
 		if !ok || q.Status == StatusUnconfigured {
 			continue
 		}

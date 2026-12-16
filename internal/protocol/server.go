@@ -30,7 +30,6 @@ import (
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
-	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
@@ -130,15 +129,11 @@ func (m *Metrics) ObserveQuota(pool string, ok bool, windows []usage.QuotaWindow
 	m.QuotaProbeOK.WithLabelValues(pool).Set(v)
 	if m.Telemetry != nil {
 		m.Telemetry.QuotaPoolRemaining.WithLabelValues(pool).Set(effectiveRem)
-		if nextReset != nil {
-			m.Telemetry.QuotaPoolResetTS.WithLabelValues(pool).Set(float64(nextReset.Unix()))
-		}
+		m.Telemetry.QuotaPoolResetTS.WithLabelValues(pool).Set(resetTimestamp(nextReset))
 	}
 	setWin := func(label string, rem float64, reset *time.Time) {
 		m.TankRemainingPct.WithLabelValues(pool, label).Set(rem)
-		if reset != nil {
-			m.TankResetTimestamp.WithLabelValues(pool, label).Set(float64(reset.Unix()))
-		}
+		m.TankResetTimestamp.WithLabelValues(pool, label).Set(resetTimestamp(reset))
 	}
 	setWin("effective", effectiveRem, nextReset)
 	for _, w := range windows {
@@ -148,6 +143,13 @@ func (m *Metrics) ObserveQuota(pool string, ok bool, windows []usage.QuotaWindow
 		}
 		setWin(lbl, w.RemainingPct, w.ResetAt)
 	}
+}
+
+func resetTimestamp(reset *time.Time) float64 {
+	if reset == nil {
+		return 0
+	}
+	return float64(reset.Unix())
 }
 
 // EndpointInfo describes one registered HTTP API endpoint returned by GET /api/v1/endpoints.
@@ -199,17 +201,23 @@ type Server struct {
 	TSNetConfig                                                          fabric.TSNetConfig
 	Namespace, Version                                                   string
 
-	localBridgeOnce   sync.Once
-	forgeOnce         sync.Once
-	blobsOnce         sync.Once
-	webauthnOnce      sync.Once
-	realtimeOnce      sync.Once
-	realtimeStartOnce sync.Once
-	realtimeHub       *RealtimeHub
-	upgrader          websocket.Upgrader
-	routeSpecs        []apiRouteSpec
-	speedMu           sync.RWMutex
-	modelSpeed        map[string]modelSpeedStat
+	status                 statusCache
+	statusSectionOverrides statusSectionFns
+	DefaultTimezone        string
+	clientZones            sync.Map
+	mouthTurns             sync.Map
+	mouthBinding           mouthBindingState
+	localBridgeOnce        sync.Once
+	forgeOnce              sync.Once
+	blobsOnce              sync.Once
+	webauthnOnce           sync.Once
+	realtimeOnce           sync.Once
+	realtimeStartOnce      sync.Once
+	realtimeHub            *RealtimeHub
+	upgrader               websocket.Upgrader
+	routeSpecs             []apiRouteSpec
+	speedMu                sync.RWMutex
+	modelSpeed             map[string]modelSpeedStat
 }
 
 type modelSpeedStat struct {
@@ -275,6 +283,9 @@ func (s *Server) Handler() http.Handler {
 				r = r.WithContext(codemode.WithLocalBridge(r.Context(), br))
 			}
 		}
+		if key := r.URL.Query().Get(mouthBindingParam); key != "" {
+			r = r.WithContext(s.observeMouthDispatches(r.Context(), key))
+		}
 		rawMCP.ServeHTTP(w, r)
 	})
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
@@ -307,20 +318,20 @@ func (s *Server) Handler() http.Handler {
 			}
 			return map[string]any{"endpoints": out, "count": len(out)}, nil
 		}), nil, nil},
-		{"status.get", "GET /api/v1/status", "Control plane status, voice, quotas, runs, and counts", ep(http.StatusOK, func(r *http.Request) (any, error) { return s.buildStatusPayload(r.Context(), true), nil }), nil, nil},
+		{"status.get", "GET /api/v1/status", "Control plane status, voice, quotas, runs, and counts", ep(http.StatusOK, func(r *http.Request) (any, error) { return s.statusPayloadForRequest(r), nil }), ps("all|boolean|Include unconfigured and untiered models", "session_id|Stream session", "project_id|Space for the context meter"), nil},
 		{"auth.subscriptions", "GET /api/v1/auth/subscriptions", "Subscription CLI runner reachability and login status", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			return engine.FetchSubRunnerStatus(r.Context(), s.SubRunnerURL, s.SubRunnerToken), nil
 		}), nil, nil},
 
-		{"projects.list", "GET /api/v1/projects", "List all projects", listEP("projects", func(r *http.Request) ([]brain.Project, error) { return s.Brain.Store.ListProjects(r.Context()) }), nil, nil},
-		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Lifecycle stage (spark, shaping, building, shipping, maintaining, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "wake_condition|Optional wake condition when parked")},
+		{"projects.list", "GET /api/v1/projects", "List all projects", listEP("projects", func(r *http.Request) ([]brain.Project, error) { return s.listProjectsWithNextAction(r.Context()) }), nil, nil},
+		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Space lifecycle stage (idea, building, live, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "wake_condition|Optional wake condition when parked")},
 		{"projects.get", "GET /api/v1/projects/{id}", "Get project details, runs, tasks, and context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			id := r.PathValue("id")
 			v, err := s.loadProjectDetail(r.Context(), id, true)
 			return v, wrapNotFound(err, "project", id, http.StatusInternalServerError)
 		}), nil, nil},
 		{"projects.delete", "DELETE /api/v1/projects/{id}", "Delete a project and its tasks, runs, and claims", s.handleDeleteProject(), nil, nil},
-		{"projects.stage", "POST /api/v1/projects/{id}/stage", "Transition project lifecycle stage or wake condition", s.handleTransitionStage(), nil, ps("stage*|Target lifecycle stage", "wake_condition|Optional wake trigger (after:24h, inbox_clear, url:...)")},
+		{"projects.stage", "POST /api/v1/projects/{id}/stage", "Transition project lifecycle stage or wake condition", s.handleTransitionStage(), nil, ps("stage*|Target Space stage (idea, building, live, parked)", "wake_condition|Optional wake trigger such as after:24h")},
 		{"projects.compile", "POST /api/v1/projects/{id}/compile", "Compile project memory context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			return s.Workflows.CompileProjectContext(r.Context(), r.PathValue("id"))
 		}), nil, nil},
@@ -329,9 +340,9 @@ func (s *Server) Handler() http.Handler {
 		{"sparks.create", "POST /api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark(), nil, ps("idea*|Idea description and constraints", "title|Optional short project title", "auto_build|boolean|Immediately dispatch a worker build run")},
 
 		{"inbox.list", "GET /api/v1/inbox", "List open Inbox decision cards", s.handleListInbox, nil, nil},
-		{"inbox.decide", "POST /api/v1/inbox/{id}/decide", "Resolve an Inbox card (approve, iterate, or park)", s.handleDecideInbox, nil, ps("choice*|Decision choice (approve, iterate, park, retry)", "notes|Optional feedback or iteration instructions", "ship_pr|boolean|Also open a GitHub pull request on approval", "repo_url|Optional repository URL override", "base_branch|Target base branch", "branch_name|Head branch name", "draft|boolean|Open pull request as draft")},
+		{"inbox.decide", "POST /api/v1/inbox/{id}/decide", "Resolve a decision card using a compatible choice key", s.handleDecideInbox, nil, ps("choice*|Decision choice (approve, iterate, park, retry)", "notes|Optional feedback or retry instructions", "ship_pr|boolean|Also request external review on approval", "repo_url|Optional repository URL override", "base_branch|Target base branch", "branch_name|Change branch name", "draft|boolean|Request review as a draft")},
 		{"inbox.audit", "POST /api/v1/inbox/{id}/audit", "Run opt-in cross-family blocker audit on a card", s.handleAuditInbox(), nil, nil},
-		{"inbox.ship", "POST /api/v1/inbox/{id}/ship", "Scan for secrets and open a GitHub pull request", s.handleShipInbox, nil, ps("repo_url|Override GitHub repository URL", "base_branch|Base branch (default main)", "branch_name|Head branch name", "title|Pull request title", "draft|boolean|Open pull request as draft")},
+		{"inbox.ship", "POST /api/v1/inbox/{id}/ship", "Scan a verified change for secrets and request external review", s.handleShipInbox, nil, ps("repo_url|Override external repository URL", "base_branch|Base branch (default main)", "branch_name|Change branch name", "title|Change title", "draft|boolean|Request review as a draft")},
 
 		{"push.key", "GET /api/v1/push/vapid-public-key", "Get Web Push public key and subscription count", s.handleGetVAPIDPublicKey, nil, nil},
 		{"push.subscribe", "POST /api/v1/push/subscribe", "Register a browser Web Push subscription", s.handlePushSubscribe(), nil, ps("endpoint*|Push endpoint URL")},
@@ -341,7 +352,7 @@ func (s *Server) Handler() http.Handler {
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
 			return s.Brain.Store.ListEvents(r.Context(), firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)
 		}), ps("session_id|Session ID (default 'default')", "project_id|Optional project ID filter", "limit|integer|Maximum events to return"), nil},
-		{"stream.chat", "POST /api/v1/stream/chat", "Send a Stream prompt or quick question", s.handleChat, nil, ps("message*|Prompt text", "project_id|Optional project context", "model|Optional explicit model override", "fork|boolean|Run as quick question without saving to thread", "local_context|object|Optional local workspace metadata and @referenced files")},
+		{"stream.chat", "POST /api/v1/stream/chat", "Send a Stream prompt or quick question", s.handleChat, nil, ps("message*|Prompt text", "project_id|Optional project context", "model|Optional explicit model override", "timezone|IANA time zone for this session", "fork|boolean|Run as quick question without saving to thread", "local_context|object|Optional local workspace metadata and @referenced files")},
 		{"stream.undo", "POST /api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn(), nil, ps("session_id|Session ID", "project_id|Optional project ID")},
 		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, command, or next_step")},
 		{"micro.classify_cmd", "POST /api/v1/micro/classify-cmd", "Classify shell command risk level and produce a concise human gloss", s.handleMicroClassifyCmd(), nil, ps("command*|Shell command to classify", "cwd|Optional working directory")},
@@ -372,7 +383,10 @@ func (s *Server) Handler() http.Handler {
 		{"forge.land", "POST /api/v1/forge/changes/{id}/land", "Land a Forge change directly onto the Space main branch and refresh SCIP symbols", s.handleLandForgeChange(), nil, nil},
 		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Atomically undo a landed Forge change back to pre_land_op_id", s.handleUndoForgeChange(), nil, nil},
 		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), nil, nil},
-		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a gate or conflict change to ready", s.handleResolveForgeChange(), nil, ps("notes|Optional resolution notes")},
+		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a conflicted change", s.handleResolveForgeChange(), nil, ps("notes|Optional resolution notes")},
+		{"forge.decide", "POST /api/v1/forge/changes/{id}/decide", "Approve, retry or decline a Forge decision", s.handleDecideForgeChange(), nil, ps("choice|Forge decision")},
+		{"forge.retry", "POST /api/v1/forge/changes/{id}/retry", "Start a new run for a failed or abandoned change", s.handleRetryForgeChange(), nil, ps("model|Optional configured model")},
+		{"forge.restore", "POST /api/v1/forge/changes/{id}/restore", "Restore an abandoned change when no live run was cancelled", s.handleRestoreForgeChange(), nil, nil},
 		{"forge.freeze", "POST /api/v1/forge/changes/{id}/freeze", "Freeze a Forge change into a BLAKE3 checkpoint (CRIU or workspace) at 0 MB RAM", s.handleFreezeForgeChange(), nil, ps("step_num|integer|Optional step number for checkpoint metadata")},
 		{"forge.resume", "POST /api/v1/forge/changes/{id}/resume", "Resume a frozen Forge change from its latest checkpoint", s.handleResumeForgeChange(), nil, nil},
 		{"forge.checkpoints", "GET /api/v1/forge/changes/{id}/checkpoints", "List saved freeze-time checkpoints for a Forge change", s.handleListForgeCheckpoints(), ps("limit|integer|Maximum checkpoints to return"), nil},
@@ -394,6 +408,7 @@ func (s *Server) Handler() http.Handler {
 		{"models.policy", "GET /api/v1/policy", "Get 5-role model routing policy", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			pid := strings.TrimSpace(r.URL.Query().Get("project_id"))
 			pols, err := s.Router.EffectivePolicies(r.Context(), pid)
+			s.addCostHints(pols, s.quotaSnapshot())
 			return map[string]any{"scope": firstNonEmptyStr(resolvePolicyScope("", pid), "global"), "policies": pols}, err
 		}), ps("project_id|Optional project ID to resolve overrides for"), nil},
 		{"models.policy-set", "PUT /api/v1/policy", "Save a global or per-project model role override", s.handleSavePolicy(), nil, ps("role*|Work role (chat, code, fast, deep, review)", "primary_model*|Primary model ID", "scope|Policy scope (global or project:<id>)", "project_id|Project slug shortcut for scope", "fallbacks|array|Ordered fallback model IDs", "enabled|boolean|Whether this role policy is enabled")},
@@ -417,7 +432,7 @@ func (s *Server) Handler() http.Handler {
 		{"artifacts.get", "GET /api/v1/artifacts/{id}", "Inspect artifact metadata or verified bundle", func(w http.ResponseWriter, r *http.Request) { s.serveArtifact(w, r, false) }, nil, nil},
 		{"artifacts.download", "GET /api/v1/artifacts/{id}/download", "Download raw artifact file content", func(w http.ResponseWriter, r *http.Request) { s.serveArtifact(w, r, true) }, nil, nil},
 
-		{"models.quotas", "GET /api/v1/tanks", "List configured models, quota pools, and spend", s.tanksSnapshotHandler(false), nil, nil},
+		{"models.quotas", "GET /api/v1/tanks", "List configured models, quota pools, and spend", s.tanksSnapshotHandler(false), ps("all|boolean|Include unconfigured and untiered models"), nil},
 		{"models.select", "POST /api/v1/tanks/select", "Select foreground chat model", s.handleSelectModel(), nil, ps("model*|Logical model ID")},
 		{"models.refresh", "POST /api/v1/tanks/refresh", "Trigger on-demand refresh of all quota probes", s.tanksSnapshotHandler(true), nil, nil},
 		{"models.evaluations", "GET /api/v1/evaluations", "List recorded model evaluations", listEP("evaluations", func(r *http.Request) ([]brain.Evaluation, error) {
@@ -468,6 +483,11 @@ func (s *Server) Handler() http.Handler {
 	}
 	register(mux, pubRoutes)
 	register(api, apiRoutes)
+	if s.Metrics != nil && s.Metrics.Telemetry != nil {
+		for _, rt := range s.routeSpecs {
+			s.Metrics.Telemetry.InitHTTPRoute(rt.Method, rt.Path)
+		}
+	}
 	mux.Handle("/api/v1/", s.Auth.Middleware(api))
 
 	// Embedded PWA SPA fallback with immutable caching on Vite hashed /assets/* bundles.
@@ -741,57 +761,6 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows.RestateEnabled()})
-}
-
-func (s *Server) buildStatusPayload(ctx context.Context, full bool) map[string]any {
-	projects, _ := s.Brain.Store.ListProjects(ctx)
-	inbox, _ := s.Brain.Store.ListInboxTasks(ctx, false)
-	runs, _ := s.Brain.Store.ListRuns(ctx, "", 10)
-	tanks, _ := s.Brain.Store.ListTanks(ctx)
-	enrichedTanks, quotas := s.enrichTanksWithQuotas(tanks)
-	var fgModel string
-	if s.Router != nil {
-		fgModel = s.Router.ForegroundModel()
-	}
-	var mcpServers []string
-	if s.CodeMode != nil && s.CodeMode.MCP != nil {
-		mcpServers = s.CodeMode.MCP.Servers()
-	}
-	activeRuns := 0
-	for _, r := range runs {
-		if r.Status == "running" || r.Status == "queued" {
-			activeRuns++
-		}
-	}
-	workerDriver := ""
-	if s.Workflows != nil {
-		workerDriver = s.Workflows.DriverName()
-	}
-	fabricStatus := fabric.FabricStatus{
-		HTTP3Enabled: s.HTTP3AltSvcPort != "",
-		TSNet:        fabric.TSNetStatusFor(s.TSNetConfig),
-	}
-	if bs := s.blobs(); bs != nil {
-		fabricStatus.Iroh = bs.ProbeIroh(ctx)
-	}
-	out := map[string]any{
-		"version": s.Version, "namespace": firstNonEmptyStr(s.Namespace, "pantheon"),
-		"database_driver": s.Brain.Store.Driver(), "restate_enabled": s.Workflows != nil && s.Workflows.RestateEnabled(),
-		"worker_driver": workerDriver, "buildkit": runtime.ProbeBuildKit(ctx, s.BuildKitHost),
-		"brain_engines": s.Brain.Store.SearchEngines(), "fabric": fabricStatus, "zero_url": s.ZeroURL,
-		"foreground_model": fgModel, "project_count": len(projects), "inbox_open_count": len(inbox),
-		"active_runs": activeRuns, "mcp_servers": mcpServers, "quotas": quotas,
-	}
-	if full {
-		if s.Metrics != nil {
-			s.Metrics.InboxOpen.Set(float64(len(inbox)))
-		}
-		policies, _ := s.Router.EffectivePolicies(ctx, "")
-		out["status_line"], out["tanks"], out["usage"], out["policies"] = s.Router.StatusLine(ctx), enrichedTanks, s.enrichedTankUsage(ctx), policies
-		out["active_run_steps"], out["recent_runs"] = s.activeRunStepMap(ctx, runs), runs
-		out["subscription_runner"] = engine.FetchSubRunnerStatus(ctx, s.SubRunnerURL, s.SubRunnerToken)
-	}
-	return out
 }
 
 type jsonRPCReq struct {

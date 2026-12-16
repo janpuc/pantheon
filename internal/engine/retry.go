@@ -77,7 +77,10 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 		if statusCode > 0 && cp.StatusCode == 0 {
 			cp.StatusCode = statusCode
 		}
-		if retryAfter > 0 && cp.RetryAfter == 0 {
+		if cp.RefusedModel() {
+			cp.Retryable = false
+			cp.RetryAfter = 0
+		} else if retryAfter > 0 && cp.RetryAfter == 0 {
 			cp.RetryAfter = minDuration(retryAfter, maxRetryAfterWait)
 		}
 		return &cp
@@ -115,24 +118,79 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	case errors.Is(err, context.Canceled):
 		return mk(ErrCodeCancelled, "Request cancelled", false)
 	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
-		containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
+		statusCode == 0 && containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
 		return mk(ErrCodeAuthExpired, "Subscription login expired (run pantheon doctor)", false)
-	case statusCode == http.StatusTooManyRequests ||
-		containsAny(lower, "rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded"):
-		return mk(ErrCodeRateLimited, "Model rate-limited by provider", true)
 	case slices.Contains([]int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusMethodNotAllowed}, statusCode):
 		return mk(ErrCodeInvalidRequest, "Request rejected by model provider", false)
+	case statusCode == http.StatusTooManyRequests ||
+		statusCode == 0 && containsAny(lower, "rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded"):
+		return mk(ErrCodeRateLimited, "Model rate-limited by provider", true)
+	case statusCode == http.StatusRequestTimeout || statusCode == http.StatusConflict || statusCode == http.StatusTooEarly:
+		return mk(ErrCodeUpstreamUnavailable, "Model provider temporarily unavailable", true)
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) ||
 		containsAny(lower, "context deadline exceeded", "client.timeout", "i/o timeout", "idle timeout", "timed out", "tls handshake timeout"):
 		return mk(ErrCodeTimeout, "Model timed out before responding", true)
 	case isSubRunner && (isTransientTransport || slices.Contains([]int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}, statusCode)):
 		return mk(ErrCodeSubRunnerUnreachable, "Subscription runner temporarily unreachable", true)
-	case slices.Contains([]int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529}, statusCode) ||
+	case (statusCode >= 500 && statusCode <= 599) ||
 		isTransientTransport || containsAny(lower, "overloaded", "bad gateway", "service unavailable"):
 		return mk(ErrCodeUpstreamUnavailable, "Model provider temporarily unavailable", true)
 	default:
 		return mk(ErrCodeProviderError, "Model request failed", false)
 	}
+}
+
+// RefusedModel reports whether a provider rejected this model without a retryable status.
+func (e *EngineError) RefusedModel() bool {
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
+
+// WithModelOutcome keeps raw provider diagnostics out of the human summary.
+func (e *EngineError) WithModelOutcome(model, outcome string) *EngineError {
+	cp := *e
+	if e.Code == ErrCodeCancelled || model == "" {
+		return &cp
+	}
+	provider, display, found := strings.Cut(model, "/")
+	if !found {
+		provider, display = "model gateway", model
+	} else if provider == "sub" {
+		provider, display, _ = strings.Cut(display, "/")
+	}
+	if provider == "opencode-go" {
+		provider = "OpenCode Go"
+	}
+	if display == "" {
+		display = model
+	}
+	reason := "provider error"
+	switch {
+	case containsAny(strings.ToLower(e.Detail), "missingsessionid", "missing_session_id", "missing x-opencode-session"):
+		reason = "missing session header"
+	case e.Code == ErrCodeAuthExpired:
+		reason = "authorization refused"
+	case e.Code == ErrCodeInvalidRequest:
+		reason = "invalid request"
+	case e.Code == ErrCodeRateLimited:
+		reason = "provider rate limit"
+	case e.Code == ErrCodeTimeout:
+		reason = "response timed out"
+	case e.Code == ErrCodeSubRunnerUnreachable:
+		reason = "model runner unavailable"
+	case e.Code == ErrCodeUpstreamUnavailable:
+		reason = "provider unavailable"
+	}
+	action := "could not complete the request"
+	if e.RefusedModel() || e.Code == ErrCodeAuthExpired || e.Code == ErrCodeInvalidRequest {
+		action = "refused the request"
+	}
+	cp.Summary = fmt.Sprintf("%s via %s %s (%s), so %s.", display, provider, action, reason, outcome)
+	return &cp
 }
 
 // ParseRetryAfter parses an HTTP Retry-After header (seconds or HTTP-date) and caps it at 10s.
@@ -206,15 +264,32 @@ func retryLoop[T any](ctx context.Context, target string, backoffs []time.Durati
 		if ee == nil {
 			return val, nil
 		}
-		if stop || !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
+		if stop || ee.RefusedModel() || !ee.Retryable || ctx.Err() != nil || attempt >= maxAttempts-1 {
 			return zero, ee
 		}
 		wait := max(JitteredDelay(backoffs[attempt]), minDuration(ee.RetryAfter, maxRetryAfterWait))
+		longWait := wait > 2*time.Second
+		quotaWait := ee.Code == ErrCodeRateLimited && longWait
 		if onStatus != nil {
-			onStatus("retrying", FormatRetryStatus(target, attempt+2, maxAttempts))
+			if quotaWait {
+				onStatus("quota_wait", "Waiting to retry after a provider rate limit")
+			} else {
+				phase := "retrying"
+				if longWait {
+					phase = "retry_wait"
+				}
+				onStatus(phase, FormatRetryStatus(target, attempt+2, maxAttempts))
+			}
 		}
 		if sleepErr := SleepContext(ctx, wait); sleepErr != nil {
 			return zero, ClassifyError(sleepErr, 0)
+		}
+		if onStatus != nil && longWait {
+			phase := "retry_ready"
+			if quotaWait {
+				phase = "quota_ready"
+			}
+			onStatus(phase, "Retrying the model request")
 		}
 	}
 	return zero, ClassifyError(fmt.Errorf("%s unavailable", target), http.StatusServiceUnavailable)

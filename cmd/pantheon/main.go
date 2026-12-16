@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -390,6 +391,10 @@ Config & Environment:
 func fatal(err error) {
 	if err == nil {
 		os.Exit(1)
+	}
+	if errors.Is(err, tui.ErrNoTerminal) {
+		fmt.Fprintln(os.Stderr, err.Error())
+		os.Exit(2)
 	}
 	summary, detail, _ := tui.FormatUserError(err)
 	if summary == "" {

@@ -3,12 +3,12 @@ package tui
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/engine"
 )
 
 func TestFormatProgramStatusExactWireFormat(t *testing.T) {
@@ -159,17 +159,9 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 
 	// 3. Blocked (kind=question) ONLY when Forge has an open ready/gate change (legacy inbox does not ghost-block).
 	buf.Reset()
-	updated, _ = m.Update(inboxMsg{
-		cards: []brain.Task{{ID: "t1", ProjectID: "todo-demo", Title: "Legacy inbox card"}},
-	})
-	m = updated.(Model)
-	if strings.Contains(buf.String(), "state=blocked") {
-		t.Fatalf("legacy inboxMsg must not trigger ghost blocked status, got %q", buf.String())
-	}
-
 	buf.Reset()
 	updated, _ = m.Update(forgeChangesMsg{
-		changes: []brain.ForgeChange{{ID: "chg-1", SpaceID: "todo-demo", Title: "Add SQLite store", Status: brain.ForgeStatusReady}},
+		rows: []ForgeRow{{ForgeChange: brain.ForgeChange{ID: "chg-1", SpaceID: "todo-demo", Title: "Add SQLite store", Status: brain.ForgeStatusReady}}},
 	})
 	m = updated.(Model)
 	wantBlocked := FormatProgramStatus(ProgramStatus{
@@ -185,7 +177,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	// 4. Error when a stream error occurs.
 	buf.Reset()
 	updated, _ = m.handleStreamChunk(streamChunkMsg{
-		chunk: SSEChunk{Event: "error", Err: errString("gateway timeout")},
+		chunk: SSEChunk{Event: "error", Err: errors.New("gateway timeout")},
 	})
 	m = updated.(Model)
 	if !strings.Contains(buf.String(), "\x1b]7501;state=error:app=pantheon:msg=") {
@@ -225,16 +217,10 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	// Verify dynamic tab titles with waiting inbox card (N=1) and zero waiting (N=0).
 	buf.Reset()
 	m.project = ""
-	m.activeTab = TabInbox
+	m.activeTab = TabForge
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Inbox\x1b\\") {
+	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Forge\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Inbox, got %q", buf.String())
-	}
-	buf.Reset()
-	m.activeTab = TabProjects
-	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Projects\x1b\\") {
-		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Projects, got %q", buf.String())
 	}
 	buf.Reset()
 	m.activeTab = TabStream
@@ -259,15 +245,15 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	}
 	buf.Reset()
 	m.project = ""
-	m.activeTab = TabInbox
+	m.activeTab = TabForge
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Inbox\x1b\\") {
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Forge\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon › Inbox, got %q", buf.String())
 	}
 	buf.Reset()
-	m.activeTab = TabProjects
+	m.activeTab = TabStream
 	m.syncProgramStatus()
-	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Projects\x1b\\") {
+	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon › Projects, got %q", buf.String())
 	}
 
@@ -282,5 +268,3 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 }
 
 type errString string
-
-func (e errString) Error() string { return string(e) }

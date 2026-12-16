@@ -10,4 +10,5 @@ export const DOC_TITLES: Record<string, string> = {
   "mobile-and-push": "Mobile PWA and Web Push",
   "subscription-runner": "Subscription Runner",
   security: "Security and Operations",
+  api: "HTTP API Reference",
 };

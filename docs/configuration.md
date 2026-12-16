@@ -67,7 +67,7 @@ restate:
 
 worker:
   driver: k8s-job                 # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.35.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.36.0
   maxConcurrentRuns: 4
   imageVolumes: []                # Optional Kubernetes ImageVolume toolchains at /opt/tc/<name>
   landlock: true                  # Pure-Go Linux Landlock LSM worker confinement
@@ -78,7 +78,7 @@ worker:
     size: 5Gi
 
 sandboxWarmPool:
-  enabled: false                  # Sub-100ms agent-sandbox SandboxWarmPool claims
+  enabled: false                  # agent-sandbox SandboxWarmPool claims, roughly 0.3 to 0.9 seconds
   name: ""
   templateName: ""
   replicas: 1
@@ -171,11 +171,11 @@ notifications:
     userSecretRef: { name: "", key: user }
 
 git:
-  provider: github                # Optional remote mirror/PR forge: github | gitea | forgejo
+  provider: github                # Optional remote mirror forge: github | gitea | forgejo
   host: ""
   apiBase: ""
   tokenSecretRef:
-    name: ""                      # Optional PAT for remote mirror push or PR shipping
+    name: ""                      # Optional PAT for remote mirror push
     key: token
 
 quotaProbes:
@@ -231,7 +231,7 @@ The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and s
 ### 4-Tier Model Routing Summary
 
 - **Tier 0 Frontier (`deep`):** strictly request-only (invoked via explicit `/deep` or user request, never auto-selected by background workflows).
-- **Tier 1 Primary (`chat`, `code`, `review`):** `chat` is pinned for interactive Stream turns; `code` drives worker runs with quota-aware failover; `review` performs opt-in cross-family verification.
+- **Tier 1 Primary (`chat`, `code`, `review`):** `chat` is pinned for interactive Stream turns. `code` drives worker runs with quota-aware failover. `review` performs opt-in cross-family verification.
 - **Tier 2 Utility (`fast`):** handles Sparks, RLM `llm.map`, titles, and asynchronous Brain memory distillation.
 - **Tier 3 Micro-Task (`microTask`):** powers sub-second autocomplete, next-step chips, shell risk glosses, command triage, and terminal tab titles.
 
@@ -292,31 +292,25 @@ hover_cooldown_ms = 80
 scroll_cooldown_ms = 90
 edge_cooldown_ms = 160
 
-# Visual presence settings (Boot Arrival, Ambient Sanctuary, Kitty Inline Images)
+# Visual presence settings (boot splash, idle screen, Kitty inline images)
 [ui]
-boot_splash = true
+boot_splash = false
 boot_splash_ms = 1150
 sanctuary_idle_seconds = 300 # 0 disables automatic idle Sanctuary
 inline_images = true         # Render Kitty Graphics inline thumbnails on Ghostty/Kitty/WezTerm
 
 [keybindings]
-palette = "ctrl+k"
-help = "ctrl+/"
-usage = "ctrl+u"
+palette = "ctrl+p"
+models = "ctrl+l"
+usage = "alt+u,ctrl+g"
+help = "f1,ctrl+/"
+fork_mode = "alt+/"
 toggle_tools = "ctrl+o"
-fork_mode = "alt+f"
 view_stream = "alt+1"
-view_inbox = "alt+2"
-view_projects = "alt+3"
+view_forge = "alt+2"
 next_tab = "shift+tab"
-prev_tab = "ctrl+shift+tab"
-approve = "a"
-iterate = "i"
-park = "p"
-audit = "u"
-cancel_run = "c"
-scroll_top = "home"
-scroll_bottom = "end"
+scroll_top = "ctrl+home"
+scroll_bottom = "ctrl+end"
 undo = "alt+z"
 retry = "alt+r"
 copy_reply = "alt+y"
@@ -427,7 +421,7 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_RERANK_URL` | Cross-encoder reranker endpoint URL (Cohere, llama.cpp, Jina, or HuggingFace TEI) |
 | `PANTHEON_RERANK_MODEL` | Cross-encoder reranker model name |
 | `PANTHEON_RERANK_API_KEY` | Optional Bearer API key for `PANTHEON_RERANK_URL` |
-| `PANTHEON_GIT_PROVIDER` | Git forge provider for PR shipping: `github` (default), `gitea`, or `forgejo` |
+| `PANTHEON_GIT_PROVIDER` | Git forge provider for the optional remote mirror: `github` (default), `gitea`, or `forgejo` |
 | `PANTHEON_GIT_HOST` | Custom forge hostname for GitHub Enterprise, Gitea, or Forgejo |
 | `PANTHEON_GIT_API_BASE` | Explicit forge REST API base URL override |
 | `PANTHEON_PROVIDER_<NAME>_API_KEY` | Bearer key for a named direct provider declared under `providers:` |
@@ -440,7 +434,7 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_SUB_RUNNER_URL` | Internal URL for `pantheon-sub-runner` service |
 | `PANTHEON_SUB_RUNNER_TOKEN` | Shared bearer token for `pantheon-sub-runner` |
 | `PANTHEON_SUB_MODELS` | Comma-separated `sub/<provider>/<model>` IDs routed to `pantheon-sub-runner` |
-| `PANTHEON_GITHUB_TOKEN` | Scoped forge token for optional remote mirroring and PR creation |
+| `PANTHEON_GITHUB_TOKEN` | Scoped forge token for optional remote mirroring |
 | `PANTHEON_PUBLIC_URL` | Public HTTPS URL included in push notifications and links |
 | `PANTHEON_VAPID_SUBJECT` | Web Push VAPID subject (`https://example.com` or `mailto:ops@example.com`) |
 | `PANTHEON_VAPID_PUBLIC_KEY` | Optional explicit VAPID public key (auto-generated in DB if unset) |

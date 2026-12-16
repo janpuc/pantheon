@@ -37,14 +37,14 @@ type projectsArgs struct {
 
 type recallArgs struct {
 	Query string `json:"query" jsonschema:"Search query for hybrid lexical and semantic Brain recall"`
-	Scope string `json:"scope,omitempty" jsonschema:"Optional scope filter (global or project:<id>); omit to search across all scopes"`
+	Scope string `json:"scope,omitempty" jsonschema:"Optional scope filter (global or project:<id>). Omit to search across all scopes"`
 	Limit int    `json:"limit,omitempty" jsonschema:"Maximum number of claims to return (default 10, max 50)"`
 }
 
 type retainArgs struct {
 	Statement  string  `json:"statement" jsonschema:"Durable claim statement to retain in Pantheon Brain"`
 	Scope      string  `json:"scope,omitempty" jsonschema:"Scope (global or project:<id>, defaults to global)"`
-	Layer      string  `json:"layer,omitempty" jsonschema:"Memory layer (world_fact, experience, preference, decision, constraint, procedure, mental_model; defaults to world_fact)"`
+	Layer      string  `json:"layer,omitempty" jsonschema:"Memory layer (world_fact, experience, preference, decision, constraint, procedure, mental_model). Defaults to world_fact"`
 	Confidence float64 `json:"confidence,omitempty" jsonschema:"Optional confidence score between 0 and 1"`
 }
 

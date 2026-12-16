@@ -2,12 +2,16 @@ package forge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -31,11 +35,8 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 	if err != nil {
 		return nil, err
 	}
-	if ch.Status == brain.ForgeStatusAbandoned {
-		return nil, fmt.Errorf("cannot land abandoned change %s", ch.ID)
-	}
-	if ch.HasConflict || ch.Status == brain.ForgeStatusConflict {
-		return nil, fmt.Errorf("change %s has unresolved conflicts; resolve before landing", ch.ID)
+	if err := validateLand(ch); err != nil {
+		return nil, err
 	}
 
 	repoPath, err := m.RepoPath(ch.SpaceID)
@@ -47,6 +48,13 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 	var symbolsIndexed int
 	landErr := func() error {
 		defer unlock()
+		ch, err = m.Store.GetForgeChange(ctx, ch.ID)
+		if err != nil {
+			return err
+		}
+		if err := validateLand(ch); err != nil {
+			return err
+		}
 
 		if _, err := m.ensureRepoUnlocked(ctx, ch.SpaceID, repoPath); err != nil {
 			return err
@@ -56,13 +64,9 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 			return fmt.Errorf("read pre-land head: %w", err)
 		}
 
-		if err := commitChangeToMain(ctx, repoPath, preOpID, ch); err != nil {
-			return err
-		}
-
-		postOpID, err := m.headCommitUnlocked(ctx, repoPath)
+		postOpID, err := commitChangeToMain(ctx, repoPath, preOpID, ch)
 		if err != nil {
-			return fmt.Errorf("read post-land head: %w", err)
+			return err
 		}
 
 		ch.CommitID = postOpID
@@ -71,9 +75,7 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 		ch.Status = brain.ForgeStatusLanded
 		ch.HasConflict = false
 
-		if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
-			// Roll back refs/heads/main if database update fails so git and store stay consistent.
-			_, _ = runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", preOpID)
+		if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusReady, preOpID, postOpID); err != nil {
 			return fmt.Errorf("persist landed change: %w", err)
 		}
 
@@ -116,63 +118,117 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 	return res, nil
 }
 
-func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain.ForgeChange) error {
+func validateLand(ch *brain.ForgeChange) error {
+	if ch.Status != brain.ForgeStatusReady || ch.HasConflict {
+		return fmt.Errorf("Only ready changes can land. This change is %s: %w", ch.Status, brain.ErrStateChanged)
+	}
+	return nil
+}
+
+func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain.ForgeChange) (string, error) {
 	// Fast-forward path when change carries no inline file map and its CommitID already exists in bare repo.
 	if len(ch.Files) == 0 && strings.TrimSpace(ch.CommitID) != "" {
 		commitID := strings.TrimSpace(ch.CommitID)
 		if out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "cat-file", "-t", commitID); err == nil && strings.TrimSpace(string(out)) == "commit" {
 			if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", preOpID, commitID); err == nil {
-				if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", commitID, preOpID); err != nil {
-					return fmt.Errorf("fast-forward main to %s: %w", commitID, err)
+				changed, err := runGit(ctx, "", nil, "--git-dir", repoPath, "diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z", preOpID, commitID, "--")
+				if err != nil {
+					return "", err
 				}
-				return nil
+				for path := range strings.SplitSeq(string(changed), "\x00") {
+					if IsProcessFile(path) {
+						return "", fmt.Errorf("This change contains a Forge process file and cannot land: %w", brain.ErrStateChanged)
+					}
+				}
+				if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", commitID, preOpID); err != nil {
+					return "", fmt.Errorf("fast-forward main to %s: %w", commitID, err)
+				}
+				return commitID, nil
 			}
 		}
 	}
 
+	files := make(map[string]string, len(ch.Files))
+	for raw, content := range ch.Files {
+		if IsProcessFile(raw) {
+			continue
+		}
+		rel, ok := ProductPath(raw)
+		if !ok {
+			return "", fmt.Errorf("invalid file path in forge change: %q", raw)
+		}
+		if _, exists := files[rel]; exists {
+			return "", fmt.Errorf("Two change entries target %q", rel)
+		}
+		files[rel] = content
+	}
+	if len(files) > 0 && len(ch.ParentIDs) == 1 && isCommitID(ch.ParentIDs[0]) && preOpID != ch.ParentIDs[0] {
+		args := []string{"--git-dir", repoPath, "--literal-pathspecs", "diff", "--name-only", ch.ParentIDs[0], preOpID, "--"}
+		for path := range files {
+			args = append(args, path)
+		}
+		diff, err := runGit(ctx, "", nil, args...)
+		if err != nil {
+			return "", fmt.Errorf("Compare the change base with main: %w", err)
+		}
+		if len(diff) > 0 {
+			return "", fmt.Errorf("Main changed the same files after this build started. Abandon and retry the change against main: %w", brain.ErrStateChanged)
+		}
+	}
+	if len(ch.Files) > 0 && len(files) == 0 {
+		return "", fmt.Errorf("This change has no product files to land: %w", brain.ErrStateChanged)
+	}
+
 	tmpDir, err := os.MkdirTemp("", "pantheon-land-*")
 	if err != nil {
-		return fmt.Errorf("create land temp dir: %w", err)
+		return "", fmt.Errorf("create land temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if _, err := runGit(ctx, "", nil, "clone", "--branch", "main", "--single-branch", repoPath, tmpDir); err != nil {
-		return fmt.Errorf("clone bare repo for land: %w", err)
+	if _, err := runGit(ctx, "", nil, "clone", "--no-checkout", "--branch", "main", "--single-branch", repoPath, tmpDir); err != nil {
+		return "", fmt.Errorf("clone bare repo for land: %w", err)
+	}
+	if _, err := runGit(ctx, tmpDir, nil, "checkout", "--detach", preOpID); err != nil {
+		return "", fmt.Errorf("check out the pre-land commit: %w", err)
 	}
 
-	for rawPath, content := range ch.Files {
-		rel, ok := sanitizeRelPath(rawPath)
-		if !ok {
-			return fmt.Errorf("invalid file path in forge change: %q", rawPath)
-		}
+	for rel, content := range files {
 		dst := filepath.Join(tmpDir, rel)
+		for path := dst; path != tmpDir; path = filepath.Dir(path) {
+			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("Cannot write change file through a symbolic link: %q", rel)
+			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-			return fmt.Errorf("create parent dir for %s: %w", rel, err)
+			return "", fmt.Errorf("create parent dir for %s: %w", rel, err)
 		}
 		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
-			return fmt.Errorf("write file %s: %w", rel, err)
+			return "", fmt.Errorf("write file %s: %w", rel, err)
 		}
 	}
 
 	if _, err := runGit(ctx, tmpDir, nil, "add", "-A"); err != nil {
-		return fmt.Errorf("stage change files: %w", err)
+		return "", fmt.Errorf("stage change files: %w", err)
 	}
 
-	msg := strings.TrimSpace(ch.Title)
-	if msg == "" {
-		msg = "Land forge change " + ch.ChangeID
-	}
+	msg := SanitizeChangeTitle(ch.Title, "Land Forge change "+ch.ChangeID)
 	if summary := strings.TrimSpace(ch.Summary); summary != "" {
 		msg += "\n\n" + summary
 	}
 
 	if _, err := runGit(ctx, tmpDir, nil, "commit", "--allow-empty", "-m", msg); err != nil {
-		return fmt.Errorf("commit change: %w", err)
+		return "", fmt.Errorf("commit change: %w", err)
 	}
-	if _, err := runGit(ctx, tmpDir, nil, "push", "origin", "refs/heads/main:refs/heads/main"); err != nil {
-		return fmt.Errorf("push landed commit: %w", err)
+	commit, err := runGit(ctx, tmpDir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("read the landed commit: %w", err)
 	}
-	return nil
+	if _, err := runGit(ctx, tmpDir, nil, "push", "origin", "HEAD:refs/heads/main"); err != nil {
+		return "", fmt.Errorf("push landed commit: %w", err)
+	}
+	return strings.TrimSpace(string(commit)), nil
 }
 
 func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL string) error {
@@ -228,13 +284,14 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 	unlock := m.lockSpace(ch.SpaceID)
 	defer unlock()
 
-	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", ch.PreLandOpID); err != nil {
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", ch.PreLandOpID, ch.PostLandOpID); err != nil {
 		return nil, fmt.Errorf("reset main to %s: %w", ch.PreLandOpID, err)
 	}
 
 	ch.Status = brain.ForgeStatusReady
+	postLand := ch.PostLandOpID
 	ch.PostLandOpID = ""
-	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
+	if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusLanded, postLand, ch.PreLandOpID); err != nil {
 		return nil, fmt.Errorf("persist undone change: %w", err)
 	}
 
@@ -247,6 +304,35 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 	return ch, nil
 }
 
+// persistMainTransition compensates a failed write only when it can confirm the database state.
+func (m *Manager) persistMainTransition(ctx context.Context, repoPath string, ch *brain.ForgeChange, expected brain.ForgeChangeStatus, before, after string) error {
+	writeErr := m.Store.SaveForgeChange(ctx, ch, expected)
+	if writeErr == nil {
+		return nil
+	}
+	fixCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	actual, err := m.Store.GetForgeChange(fixCtx, ch.ID)
+	if err == nil && actual.Status == ch.Status && actual.CommitID == ch.CommitID && actual.PreLandOpID == ch.PreLandOpID && actual.PostLandOpID == ch.PostLandOpID {
+		*ch = *actual
+		m.Logger.Warn("confirmed Forge state after ambiguous database write", "change_id", ch.ID, "err", writeErr)
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		m.Logger.Error("could not determine whether to restore Forge main", "change_id", ch.ID, "before", before, "after", after, "err", err)
+		return errors.Join(writeErr, fmt.Errorf("verify persisted Forge state: %w", err))
+	}
+	_, refErr := runGit(fixCtx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", before, after)
+	head, verifyErr := m.headCommitUnlocked(fixCtx, repoPath)
+	if verifyErr != nil || head != before {
+		err := errors.Join(refErr, verifyErr, fmt.Errorf("expected Forge main at %s, found %s", before, head))
+		m.Logger.Error("could not restore Forge main", "change_id", ch.ID, "err", err)
+		return errors.Join(writeErr, err)
+	}
+	m.Logger.Warn("restored Forge main after database write failure", "change_id", ch.ID, "head", head, "err", writeErr)
+	return writeErr
+}
+
 // AbandonChange marks a ForgeChange as abandoned.
 func (m *Manager) AbandonChange(ctx context.Context, changeID string) (*brain.ForgeChange, error) {
 	if m.Store == nil {
@@ -256,15 +342,28 @@ func (m *Manager) AbandonChange(ctx context.Context, changeID string) (*brain.Fo
 	if err != nil {
 		return nil, err
 	}
-	ch.Status = brain.ForgeStatusAbandoned
-	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
+	if ch.Status == brain.ForgeStatusAbandoned {
+		return ch, nil
+	}
+	if ch.Status == brain.ForgeStatusLanded {
+		return nil, fmt.Errorf("Undo the landing before abandoning this change: %w", brain.ErrStateChanged)
+	}
+	prior := *ch
+	now := time.Now().UTC()
+	ch.PrevStatus, ch.Status = ch.Status, brain.ForgeStatusAbandoned
+	ch.StatusReason, ch.StatusActor, ch.StatusChangedAt = "Abandoned by you.", "user", &now
+	if err := m.Store.AbandonForgeChange(ctx, ch); err != nil {
 		return nil, err
 	}
-	_, _ = m.Store.ResolveTasksForForgeChange(ctx, ch.SpaceID, ch.RunID, "abandoned")
+	if prior.Status == brain.ForgeStatusGate {
+		if err := m.Store.RecordForgeDecisionWait(ctx, &prior, now); err != nil {
+			m.Logger.Warn("could not save Forge decision wait", "change_id", ch.ID, "err", err)
+		}
+	}
 	return ch, nil
 }
 
-// ResolveChange clears conflicts/gates on a ForgeChange, marks it ready, and optionally appends notes.
+// ResolveChange clears a conflict, marks the change ready, and optionally appends notes.
 func (m *Manager) ResolveChange(ctx context.Context, changeID, notes string) (*brain.ForgeChange, error) {
 	if m.Store == nil {
 		return nil, errors.New("forge store is not configured")
@@ -272,6 +371,9 @@ func (m *Manager) ResolveChange(ctx context.Context, changeID, notes string) (*b
 	ch, err := m.Store.GetForgeChange(ctx, changeID)
 	if err != nil {
 		return nil, err
+	}
+	if ch.Status != brain.ForgeStatusConflict {
+		return nil, fmt.Errorf("Only a conflicted change can be resolved: %w", brain.ErrStateChanged)
 	}
 	ch.HasConflict = false
 	ch.Status = brain.ForgeStatusReady
@@ -289,10 +391,58 @@ func (m *Manager) ResolveChange(ctx context.Context, changeID, notes string) (*b
 	return ch, nil
 }
 
-// SanitizeChangeTitle normalizes a Change title into a clean single-line heading (<= 72 chars),
-// stripping markdown headings, backticks, bullets, and forbidden punctuation without mid-word chopping.
+// ProductPath normalizes a change file path shared by checkout comparison and Land.
+func ProductPath(rawPath string) (string, bool) {
+	if IsProcessFile(rawPath) {
+		return "", false
+	}
+	return sanitizeRelPath(rawPath)
+}
+
+// IsProcessFile identifies worker metadata that must not become Space code.
+func IsProcessFile(rawPath string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(rawPath, `\`, "/"))), "/") {
+		switch strings.ToLower(part) {
+		case ".git", ".jj", ".pantheon", "forge_change.md", "forge_review.md":
+			return true
+		}
+	}
+	return false
+}
+
+// IsSecretPath identifies repository paths that look like credentials. Their bodies stay
+// inside the Space and never reach a model prompt or a journal entry.
+func IsSecretPath(rawPath string) bool {
+	clean := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(rawPath, `\`, "/")))
+	parts := strings.Split(strings.Trim(clean, "/"), "/")
+	for _, part := range parts {
+		if strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	base := strings.ToLower(parts[len(parts)-1])
+	switch {
+	case base == ".env" || strings.HasPrefix(base, ".env."):
+		return true
+	case base == ".netrc" || base == ".npmrc":
+		return true
+	case base == "kubeconfig" || strings.HasPrefix(base, "kubeconfig."):
+		return true
+	case strings.HasPrefix(base, "id_rsa"):
+		return true
+	case strings.HasPrefix(base, "secrets."):
+		return true
+	}
+	switch filepath.Ext(base) {
+	case ".pem", ".key", ".p12", ".pfx", ".tfstate":
+		return true
+	}
+	return false
+}
+
+// SanitizeChangeTitle bounds a heading without splitting a word.
 func SanitizeChangeTitle(raw, fallback string) string {
-	const maxRunes = 72
+	const maxRunes = 48
 	clean := ""
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
@@ -311,37 +461,39 @@ func SanitizeChangeTitle(raw, fallback string) string {
 		line = strings.ReplaceAll(line, "__", "")
 		line = strings.ReplaceAll(line, "—", " - ")
 		line = strings.ReplaceAll(line, "–", " - ")
-		line = strings.ReplaceAll(line, "…", "")
-		line = strings.ReplaceAll(line, "·", " ")
+		line = strings.NewReplacer("…", " ", "...", " ", ";", " ", "→", " ", "·", " ").Replace(line)
 		line = strings.Join(strings.Fields(line), " ")
+		end := len(line)
+		for _, stop := range []string{". ", "! ", "? "} {
+			if i := strings.Index(line, stop); i >= 0 {
+				end = min(end, i)
+			}
+		}
+		line = line[:end]
 		if line != "" {
 			clean = line
 			break
 		}
 	}
-	if clean == "" {
-		clean = strings.TrimSpace(fallback)
+	var kept []string
+	size := 0
+	for _, word := range strings.Fields(clean) {
+		size += utf8.RuneCountInString(word)
+		if size+len(kept) > maxRunes || len(kept) == 8 {
+			break
+		}
+		kept = append(kept, word)
 	}
-	if clean == "" {
-		return "Untitled change"
+	out := strings.TrimRightFunc(strings.Join(kept, " "), func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)
+	})
+	if out != "" {
+		return out
 	}
-	runes := []rune(clean)
-	if len(runes) <= maxRunes {
-		return clean
+	if fallback != "" {
+		return SanitizeChangeTitle(fallback, "")
 	}
-	cut := maxRunes
-	for cut > maxRunes/2 && runes[cut] != ' ' {
-		cut--
-	}
-	if cut <= maxRunes/2 {
-		cut = maxRunes
-	}
-	out := strings.TrimSpace(string(runes[:cut]))
-	out = strings.TrimRight(out, ",.;:-/(")
-	if out == "" {
-		return strings.TrimSpace(string(runes[:maxRunes]))
-	}
-	return out
+	return "Untitled change"
 }
 
 // SyncChange ensures the Space repository exists, computes a structural diff when
@@ -352,6 +504,12 @@ func (m *Manager) SyncChange(ctx context.Context, ch *brain.ForgeChange) (*brain
 	}
 	if ch == nil {
 		return nil, errors.New("forge change is required")
+	}
+	for name := range ch.Files {
+		if IsProcessFile(name) {
+			delete(ch.Files, name)
+			ch.DiffAST, ch.DiffText = "", ""
+		}
 	}
 	if strings.TrimSpace(ch.SpaceID) == "" {
 		return nil, errors.New("space_id is required")

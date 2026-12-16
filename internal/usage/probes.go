@@ -184,6 +184,9 @@ func ProbeAllSubRunnerCLIs(ctx context.Context, scriptPath, sdkPath string) map[
 		}(pool, fn)
 	}
 	wg.Wait()
+	for pool, q := range splitGoogleQuota(results["google"], time.Now()) {
+		results[pool] = q
+	}
 	return results
 }
 

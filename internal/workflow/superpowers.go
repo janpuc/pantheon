@@ -13,6 +13,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
@@ -246,10 +247,11 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 			ID: runID, ProjectID: in.ProjectID, Engine: armEngine, Role: string(router.RoleCode),
 			Model: model, TankID: armTankID, RouteReason: "best-of-2 race (" + label + ")",
 			WorkerDriver: driver, Status: "running", Budget: brain.DefaultRunBudget(), StartedAt: start.UTC(),
+			TraceID: telemetry.NewTraceID(), Brief: in.Brief,
 		}
 		_ = m.Brain.Store.UpsertRun(ctx, runRec)
 		verdict, _ := m.executeRunSteps(ctx, RunInput{
-			RunID: runID, ProjectID: in.ProjectID, Title: fmt.Sprintf("Race %s (%s): %s", label, model, in.Title),
+			RunID: runID, ProjectID: in.ProjectID, TraceID: runRec.TraceID, Title: fmt.Sprintf("Race %s (%s): %s", label, model, in.Title),
 			Brief: in.Brief, Role: string(router.RoleCode), Model: model, RouteReason: runRec.RouteReason,
 			RepoURL: in.RepoURL, Branch: in.Branch, Sensors: in.Sensors, Budget: brain.DefaultRunBudget(),
 		}, nil)

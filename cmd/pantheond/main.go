@@ -83,6 +83,10 @@ func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, re
 	})
 }
 
+func (w *workflowRunStarter) CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error) {
+	return w.wf.CancelRun(ctx, runID, reason)
+}
+
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "--dump-openapi" || arg == "-dump-openapi" {
@@ -182,10 +186,11 @@ func main() {
 		apiAdapter.Providers = make(map[string]engine.ProviderEndpoint, len(srvCfg.Providers))
 		for name, p := range srvCfg.Providers {
 			apiAdapter.Providers[name] = engine.ProviderEndpoint{
-				BaseURL:     p.BaseURL,
-				APIKey:      p.APIKey,
-				APIKeyEnv:   p.APIKeyEnv,
-				StripPrefix: p.StripPrefix,
+				BaseURL:       p.BaseURL,
+				APIKey:        p.APIKey,
+				APIKeyEnv:     p.APIKeyEnv,
+				StripPrefix:   p.StripPrefix,
+				SessionHeader: p.SessionHeader,
 			}
 		}
 	}
@@ -244,7 +249,7 @@ func main() {
 		Logger:             logger,
 	})
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
-	cmEngine.Forge = &forgeCodeModeAdapter{fm: forgeMgr}
+	cmEngine.Forge = &forgeCodeModeAdapter{Manager: forgeMgr}
 
 	authenticator, err := auth.New(ctx, auth.Config{
 		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),
@@ -278,6 +283,8 @@ func main() {
 	wfManager.Metrics = metrics.Telemetry
 	usageMgr := usage.NewManager(usage.Config{
 		Store:          store,
+		PoolForModel:   tankRouter.PoolForModel,
+		OnChange:       func() { broker.Publish("STATE_DELTA", map[string]any{"entity": "quotas"}) },
 		Notifier:       notifier,
 		PublicURL:      publicURL,
 		Metrics:        metrics,
@@ -286,6 +293,11 @@ func main() {
 		SubRunnerToken: subRunnerToken,
 		MinimaxAPIKey:  os.Getenv("PANTHEON_MINIMAX_API_KEY"),
 		OpencodeAPIKey: os.Getenv("PANTHEON_OPENCODE_API_KEY"),
+	})
+
+	tankRouter.SetQuotaLookup(func(pool string) (usage.PlanQuota, bool) {
+		q, ok := usageMgr.Snapshot()[pool]
+		return q, ok
 	})
 
 	blobsDir := envOr("PANTHEON_BLOBS_DIR", filepath.Join(filepath.Dir(artifactDir), "blobs"))
@@ -330,12 +342,16 @@ func main() {
 		BuildKitHost:    buildKitHost,
 		HTTP3AltSvcPort: http3AltSvc,
 		TSNetConfig:     tsnetCfg,
+		DefaultTimezone: srvCfg.DefaultTimezone,
 		ZeroURL:         envTrim("PANTHEON_ZERO_URL"),
 		Namespace:       podNamespace,
 		Version:         version,
 		Logger:          logger,
 	}
 	srv.StartRealtime(ctx, dbDSN)
+	initDashboardMetrics(metrics.Telemetry, tankRouter, wfManager.DriverName(),
+		append(splitCSV(os.Getenv("PANTHEON_MODELS")), splitCSV(os.Getenv("PANTHEON_SUB_MODELS"))...))
+	srv.StartStatusRefresh(ctx)
 
 	// Background quota probe loop (default every 5 minutes, non-blocking, zero paid prompts).
 	quotaInterval := time.Duration(envIntOr("PANTHEON_QUOTA_REFRESH_MINUTES", 5)) * time.Minute
@@ -371,10 +387,25 @@ func main() {
 		} else if n > 0 {
 			logger.Info("reconciled stale runs", "phase", phase, "count", n)
 		}
+		if _, err := store.ReconcileForgeTasks(rctx, logger); err != nil {
+			logger.Warn("could not reconcile Forge tasks", "phase", phase, "err", err)
+		}
+		if err := store.BackfillForgeShortIDs(rctx); err != nil {
+			logger.Warn("could not fill the Forge short ids", "phase", phase, "err", err)
+		}
+		if err := store.BackfillForgeFileCounts(rctx); err != nil {
+			logger.Warn("could not fill the Forge file counts", "phase", phase, "err", err)
+		}
 	}
 	reconcileStale(ctx, "startup")
 	runPeriodic(ctx, 10*time.Minute, 15*time.Second, 0, func(rctx context.Context) {
 		reconcileStale(rctx, "periodic")
+	})
+
+	runPeriodic(ctx, 15*time.Second, 12*time.Second, 0, func(rctx context.Context) {
+		if err := wfManager.ReconcileRunCancellations(rctx); err != nil {
+			logger.Warn("could not reconcile run cleanup", "err", err)
+		}
 	})
 
 	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).
@@ -656,13 +687,13 @@ func splitCSV(s string) []string {
 }
 
 type forgeCodeModeAdapter struct {
-	fm *forge.Manager
+	*forge.Manager
 }
 
 func (a *forgeCodeModeAdapter) LandChange(ctx context.Context, changeID string) (any, error) {
-	return a.fm.LandChange(ctx, changeID)
+	return a.Manager.LandChange(ctx, changeID)
 }
 
 func (a *forgeCodeModeAdapter) UndoChange(ctx context.Context, changeID string) (any, error) {
-	return a.fm.UndoChange(ctx, changeID)
+	return a.Manager.UndoChange(ctx, changeID)
 }

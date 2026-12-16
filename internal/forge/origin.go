@@ -4,6 +4,7 @@
 package forge
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -233,7 +234,102 @@ func (m *Manager) ReadHeadFiles(ctx context.Context, spaceID string) (map[string
 }
 
 func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (map[string]string, error) {
-	out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "ls-tree", "-r", "-l", "-z", "refs/heads/main")
+	return m.readFilesAt(ctx, repoPath, "refs/heads/main", nil)
+}
+
+// ReadCommitFiles reads a bounded snapshot of the worker base for the model prompt.
+func (m *Manager) ReadCommitFiles(ctx context.Context, spaceID, commit string) (map[string]string, error) {
+	return m.readCommitFiles(ctx, spaceID, commit, nil)
+}
+
+// ReadCommitPaths reads the actual base entries for changed paths, independent of the prompt limit.
+func (m *Manager) ReadCommitPaths(ctx context.Context, spaceID, commit string, paths []string) (map[string]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	return m.readCommitFiles(ctx, spaceID, commit, paths)
+}
+
+func (m *Manager) readCommitFiles(ctx context.Context, spaceID, commit string, paths []string) (map[string]string, error) {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if !isCommitID(commit) {
+		return nil, errors.New("Invalid Forge base commit")
+	}
+	return m.readFilesAt(ctx, repoPath, commit, paths)
+}
+
+func isCommitID(commit string) bool {
+	return (len(commit) == 40 || len(commit) == 64) && strings.IndexFunc(commit, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) < 0
+}
+
+// WriteWorkerTree streams the pinned Git tree while excluding process files and links.
+func (m *Manager) WriteWorkerTree(ctx context.Context, spaceID, commit string, dst io.Writer) error {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return err
+	}
+	if !isCommitID(commit) {
+		return errors.New("Invalid Forge base commit")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := gitCommand(ctx, "", "--git-dir", repoPath, "archive", "--format=tar", commit)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	err = copyWorkerTree(stdout, dst)
+	if err == nil {
+		_, err = io.Copy(io.Discard, stdout)
+	}
+	if err != nil {
+		cancel()
+	}
+	if waitErr := cmd.Wait(); waitErr != nil && err == nil {
+		return fmt.Errorf("Archive of the Forge base failed: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return err
+}
+
+func copyWorkerTree(src io.Reader, dst io.Writer) error {
+	r, w := tar.NewReader(src), tar.NewWriter(dst)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return w.Close()
+		}
+		if err != nil {
+			return err
+		}
+		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir || IsProcessFile(h.Name) {
+			continue
+		}
+		if _, ok := sanitizeRelPath(h.Name); !ok {
+			return fmt.Errorf("Invalid path in the Forge base: %q", h.Name)
+		}
+		if err := w.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := io.Copy(w, r); err != nil {
+			return err
+		}
+	}
+}
+
+func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths []string) (map[string]string, error) {
+	args := []string{"--git-dir", repoPath, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", ref, "--"}
+	args = append(args, paths...)
+	out, err := runGit(ctx, "", nil, args...)
 	if err != nil {
 		return nil, fmt.Errorf("ls-tree main: %w", err)
 	}
@@ -241,12 +337,19 @@ func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (m
 	type blobEntry struct {
 		sha  string
 		path string
+		size int64
 	}
 	var entries []blobEntry
+	var selectedBytes int64
+	const maxSelectedBytes = 16 << 20
+	selected := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		selected[path] = true
+	}
 
 	records := bytes.Split(out, []byte{0})
 	for _, rec := range records {
-		if len(rec) == 0 || len(entries) >= maxHeadFiles {
+		if len(rec) == 0 || len(paths) == 0 && len(entries) >= maxHeadFiles {
 			continue
 		}
 		tabIdx := bytes.IndexByte(rec, '\t')
@@ -254,18 +357,28 @@ func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (m
 			continue
 		}
 		meta := strings.Fields(string(rec[:tabIdx]))
-		if len(meta) < 4 || meta[1] != "blob" {
+		if len(meta) < 4 || meta[1] != "blob" || meta[0] == "120000" {
 			continue
 		}
 		size, err := strconv.ParseInt(meta[3], 10, 64)
-		if err != nil || size < 0 || size > maxHeadFileBytes {
+		if err != nil || size < 0 {
 			continue
 		}
 		filePath := string(rec[tabIdx+1:])
-		if isLikelyBinaryPath(filePath) {
-			continue
+		if len(paths) == 0 {
+			if size > maxHeadFileBytes || isLikelyBinaryPath(filePath) {
+				continue
+			}
+		} else {
+			if !selected[filePath] {
+				continue
+			}
+			if size > maxSelectedBytes-selectedBytes {
+				return nil, errors.New("The Forge base files are too large to compare with the generated change")
+			}
+			selectedBytes += size
 		}
-		entries = append(entries, blobEntry{sha: meta[2], path: filePath})
+		entries = append(entries, blobEntry{sha: meta[2], path: filePath, size: size})
 	}
 
 	files := make(map[string]string, len(entries))
@@ -279,6 +392,8 @@ func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (m
 		batchIn.WriteByte('\n')
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	cmd := gitCommand(ctx, "", "--git-dir", repoPath, "cat-file", "--batch")
 	cmd.Stdin = &batchIn
 	stdout, err := cmd.StdoutPipe()
@@ -293,26 +408,13 @@ func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (m
 
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for _, e := range entries {
-		header, err := reader.ReadString('\n')
+		buf, err := readBatchBlob(reader, e.sha, e.size)
 		if err != nil {
-			break
+			cancel()
+			_ = cmd.Wait()
+			return nil, fmt.Errorf("read source file %q from Git: %w", e.path, err)
 		}
-		fields := strings.Fields(header)
-		if len(fields) < 3 || fields[1] == "missing" {
-			continue
-		}
-		sz, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || sz < 0 || sz > maxHeadFileBytes {
-			break
-		}
-		buf := make([]byte, sz)
-		if _, err := io.ReadFull(reader, buf); err != nil {
-			break
-		}
-		// Consume trailing newline delimiter after blob content.
-		_, _ = reader.ReadByte()
-
-		if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
+		if len(paths) == 0 && (bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf)) {
 			continue
 		}
 		files[e.path] = string(buf)
@@ -322,6 +424,24 @@ func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (m
 		return nil, fmt.Errorf("git cat-file --batch: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	return files, nil
+}
+
+func readBatchBlob(reader *bufio.Reader, sha string, size int64) ([]byte, error) {
+	header, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if header != fmt.Sprintf("%s blob %d\n", sha, size) {
+		return nil, errors.New("Unexpected Git blob header")
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(reader, buf); err != nil {
+		return nil, err
+	}
+	if delim, err := reader.ReadByte(); err != nil || delim != '\n' {
+		return nil, errors.New("Missing Git blob delimiter")
+	}
+	return buf, nil
 }
 
 // RefreshSymbols reads refs/heads/main, indexes symbols, and persists them in Store.

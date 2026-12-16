@@ -70,9 +70,9 @@ func TestClientIdempotentGETRetryAndNonRetriedPOST(t *testing.T) {
 }
 
 func TestFormatUserErrorSanitizesTransportAndClusterIPs(t *testing.T) {
-	raw := errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+	raw := errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`)
 	clean, detail, retryable := FormatUserError(raw)
-	if strings.Contains(clean, "10.43.88.84") || strings.Contains(clean, "dial tcp") {
+	if strings.Contains(clean, "192.0.2.10") || strings.Contains(clean, "dial tcp") {
 		t.Fatalf("FormatUserError leaked raw transport details: %q", clean)
 	}
 	if clean == "" || detail == "" || !retryable {

@@ -148,8 +148,8 @@ func (s *Server) handleDeletePasskey() http.HandlerFunc {
 // handleSyncSnapshot returns a compact, ETag-versioned snapshot for 0ms offline-first PWA hydration.
 func (s *Server) handleSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	spaces, _ := s.Brain.Store.ListProjects(ctx)
-	changes, _ := s.Brain.Store.ListForgeChanges(ctx, "", "", 80)
+	spaces, _ := s.listProjectsWithNextAction(ctx)
+	changes, _ := s.listForgeRows(ctx, "", "", 80)
 	events, _ := s.Brain.Store.ListEvents(ctx, firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)
 	status := s.buildStatusPayload(ctx, false)
 

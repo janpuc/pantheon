@@ -3,6 +3,7 @@ package telemetry
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ type Metrics struct {
 	WorkerRunsTotal     *prometheus.CounterVec
 	WorkerRunsActive    prometheus.Gauge
 	SandboxClaimSec     *prometheus.HistogramVec
+	SandboxReadySec     *prometheus.HistogramVec
 	ForgeChangesTotal   *prometheus.GaugeVec
 	ForgeLandSec        prometheus.Histogram
 	CodeModeExecSec     prometheus.Histogram
@@ -82,6 +84,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help:    "Duration to claim or provision a worker sandbox in seconds.",
 			Buckets: []float64{0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
 		}, []string{"driver"}),
+		SandboxReadySec: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "pantheon_sandbox_ready_duration_seconds",
+			Help:    "Duration from the start of the workflow sandbox step until the sandbox can be used, in seconds.",
+			Buckets: []float64{0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
+		}, []string{"driver"}),
 		ForgeChangesTotal: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "pantheon_forge_changes_total",
 			Help: "Current count of Forge changes grouped by status.",
@@ -110,7 +117,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}),
 		InboxOpen: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "pantheon_inbox_cards_open",
-			Help: "Current number of open human decision items waiting in Forge or Inbox.",
+			Help: "Current number of open Inbox decision cards waiting for a decision.",
 		}),
 		HTTPRequestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "pantheon_http_requests_total",
@@ -126,7 +133,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	collectors := []prometheus.Collector{
 		m.TurnsTotal, m.TurnDuration, m.TurnTTFT, m.TokensTotal,
 		m.QuotaPoolRemaining, m.QuotaPoolResetTS, m.QuotaProbeOK,
-		m.WorkerRunsTotal, m.WorkerRunsActive, m.SandboxClaimSec,
+		m.WorkerRunsTotal, m.WorkerRunsActive, m.SandboxClaimSec, m.SandboxReadySec,
 		m.ForgeChangesTotal, m.ForgeLandSec,
 		m.CodeModeExecSec, m.CodeModeExecsTotal, m.CodeModePoolReady,
 		m.RealtimeSubscribers, m.InboxOpen,
@@ -141,6 +148,50 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}
 	}
 	return m
+}
+
+// InitModel materializes the turn and token series without recording a turn.
+func (m *Metrics) InitModel(roles []string, model, adapter, driver string) {
+	if model == "" {
+		return
+	}
+	adapter, driver = normLabel(adapter, "api"), normLabel(driver, "k8s-job")
+	for _, role := range roles {
+		for _, status := range []string{"ok", "error"} {
+			m.TurnsTotal.WithLabelValues(role, model, adapter, status)
+		}
+		m.TurnDuration.WithLabelValues(role, model, adapter)
+		m.TurnTTFT.WithLabelValues(role, model)
+	}
+	for _, kind := range []string{"input", "cached", "output"} {
+		m.TokensTotal.WithLabelValues(model, kind)
+	}
+	for _, status := range []string{"succeeded", "failed"} {
+		m.WorkerRunsTotal.WithLabelValues(driver, model, status)
+	}
+}
+
+// InitHTTPRoute materializes dashboard series before any traffic reaches a registered route.
+func (m *Metrics) InitHTTPRoute(method, path string) {
+	route := NormalizeRoute(path)
+	m.HTTPRequestSec.WithLabelValues(route)
+	for _, status := range []int{200, 201, 202, 204, 400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504} {
+		m.HTTPRequestsTotal.WithLabelValues(method, route, strconv.Itoa(status))
+	}
+}
+
+// InitRuntime materializes series whose labels are independent of models.
+// Quota pool gauges stay absent until the first successful reading so a dashboard
+// never plots an empty pool before a probe answered.
+func (m *Metrics) InitRuntime(driver string, forgeStates []string) {
+	m.SandboxClaimSec.WithLabelValues(normLabel(driver, "k8s-job"))
+	m.SandboxReadySec.WithLabelValues(normLabel(driver, "k8s-job"))
+	for _, state := range forgeStates {
+		m.ForgeChangesTotal.WithLabelValues(state)
+	}
+	for _, status := range []string{"ok", "error"} {
+		m.CodeModeExecsTotal.WithLabelValues(status)
+	}
 }
 
 // HandlerFor returns an http.Handler serving reg (or prometheus.DefaultGatherer if nil).
@@ -192,10 +243,17 @@ func (m *Metrics) ObserveHTTP(method, route string, status int, dur time.Duratio
 
 // ObserveSandboxClaim records sandbox provisioning/claim latency.
 func (m *Metrics) ObserveSandboxClaim(driver string, dur time.Duration) {
-	if m == nil || dur < 0 {
+	if m == nil || dur <= 0 {
 		return
 	}
 	m.SandboxClaimSec.WithLabelValues(normLabel(driver, "k8s-job")).Observe(dur.Seconds())
+}
+
+// ObserveSandboxReady records the end to end workflow sandbox step latency.
+func (m *Metrics) ObserveSandboxReady(driver string, dur time.Duration) {
+	if m != nil && dur >= 0 {
+		m.SandboxReadySec.WithLabelValues(normLabel(driver, "k8s-job")).Observe(dur.Seconds())
+	}
 }
 
 // ObserveWorkerRun records a terminal worker run outcome.

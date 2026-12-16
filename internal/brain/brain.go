@@ -83,7 +83,7 @@ func (e *Engine) Retain(ctx context.Context, c *Claim) error {
 	if c.Statement = strings.TrimSpace(c.Statement); c.Statement == "" {
 		return nil
 	}
-	setDefault(&c.Scope, "global")
+	c.Scope = defaultStr(canonicalClaimScope(c.Scope), "global")
 	setDefault(&c.Layer, LayerWorldFact)
 	if existing, err := e.Store.ListClaims(ctx, c.Scope, true); err == nil {
 		for _, ex := range existing {

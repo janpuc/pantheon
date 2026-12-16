@@ -8,7 +8,7 @@ const routes = [
   {
     dir: "docs",
     title: "Documentation | Pantheon",
-    description: "Eleven-chapter operator manual covering quickstart, core concepts, architecture, configuration, routing, Code Mode, durable workflows, CLI, mobile PWA, and security.",
+    description: "Twelve-chapter operator manual covering quickstart, core concepts, architecture, configuration, routing, Code Mode, durable workflows, CLI, mobile PWA, security, and the HTTP API.",
   },
   {
     dir: "docs/quickstart",
@@ -18,7 +18,7 @@ const routes = [
   {
     dir: "docs/concepts",
     title: "Core Concepts | Pantheon Docs",
-    description: "Stream, Inbox, Projects, multi-repo splits, Human Gates, Ephemeral Side-Peek, and Undo semantics.",
+    description: "Stream, the Forge, Space stages, multi-repo splits, decisions on a change, Ephemeral Side-Peek, and Undo semantics.",
   },
   {
     dir: "docs/architecture",
@@ -33,7 +33,7 @@ const routes = [
   {
     dir: "docs/routing-and-quotas",
     title: "Routing and Quotas | Pantheon Docs",
-    description: "Five work roles, quota-aware failover, flat-rate subscription pools, Personal Scoreboard, and Prometheus alerts.",
+    description: "Four model tiers, five work roles, quota pools with independent windows, the Personal Scoreboard, and Prometheus alerts.",
   },
   {
     dir: "docs/code-mode-and-brain",
@@ -43,17 +43,17 @@ const routes = [
   {
     dir: "docs/workflows-and-superpowers",
     title: "Workflows and Superpowers | Pantheon Docs",
-    description: "Restate Virtual Objects, mise-first worker Jobs, multi-language sensors, Watch and Wake, live previews, and Best-of-2 races.",
+    description: "Restate Virtual Objects, mise-first worker Jobs, multi-language sensors, wake conditions, live previews, and Best-of-2 races.",
   },
   {
     dir: "docs/cli-tui",
     title: "CLI and Terminal TUI | Pantheon Docs",
-    description: "Five install channels, nine first-class CLI commands, OpenAPI 3.1 pantheon api, mouse clicks, ghost text, and terminal protocols.",
+    description: "The two surface terminal workspace, the exact key map, slash commands, overlays, the queue, and terminal protocols.",
   },
   {
     dir: "docs/mobile-and-push",
     title: "Mobile PWA and Web Push | Pantheon Docs",
-    description: "Installing Pantheon on iOS Home Screen, RFC 8291 Web Push with auto-generated VAPID keys, Settings drawer, and mobile review.",
+    description: "Installing Pantheon on iOS Home Screen, RFC 8291 Web Push with auto-generated VAPID keys, Settings drawer, and reviewing a decision on your phone.",
   },
   {
     dir: "docs/subscription-runner",
@@ -63,7 +63,12 @@ const routes = [
   {
     dir: "docs/security",
     title: "Security and Operations | Pantheon Docs",
-    description: "Threat model, bearer and OIDC auth, WASM and worker Job hardening, pre-PR secret scanning, SLSA attestations, and backups.",
+    description: "Threat model, bearer and OIDC auth, WASM and worker Job hardening, secret scanning, SLSA attestations, and backups.",
+  },
+  {
+    dir: "docs/api",
+    title: "HTTP API Reference | Pantheon Docs",
+    description: "Live OpenAPI 3.1.0 reference, pantheon api commands, and the operation groups of the control plane.",
   },
   {
     dir: "api",

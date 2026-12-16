@@ -57,6 +57,7 @@
   "properties": {
     "image": { "$ref": "#/definitions/imageSpec" },
     "replicaCount": { "type": "integer", "minimum": 1 },
+    "selectorIncludesComponent": { "type": "boolean" },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
@@ -204,6 +205,9 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "maxTurns": { "type": "integer", "minimum": 1 },
+        "maxTurnsPerAdapter": { "type": "integer", "minimum": 1 },
+        "queueSize": { "type": "integer", "minimum": 0 },
         "image": { "$ref": "#/definitions/imageSpec" },
         "tokenSecretRef": { "$ref": "#/definitions/secretKeyRef" },
         "persistence": { "$ref": "#/definitions/pvcSpec" },
@@ -305,6 +309,8 @@
           "logical_model": { "type": "string" },
           "adapter": { "type": "string" },
           "costTier": { "type": "string", "enum": ["included", "flat", "metered", "local"] },
+          "displayName": { "type": "string", "minLength": 1 },
+          "contextWindow": { "type": "integer", "minimum": 1 },
           "pool": { "type": "string" },
           "tier": { "type": "string", "enum": ["frontier", "workhorse", "fast", "micro"] },
           "priority": { "type": "integer" },

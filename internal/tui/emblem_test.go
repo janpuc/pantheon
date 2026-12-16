@@ -1,13 +1,12 @@
 package tui
 
 import (
-	"strings"
-	"testing"
-	"time"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/config"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestSovereignAndCompactBasilicaExactGeometryAndZeroBackgroundANSI(t *testing.T) {
@@ -72,7 +71,7 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 	kb := config.DefaultKeyMap()
 	for _, th := range []Theme{DefaultTheme(), LightTheme()} {
 		// 1. 120x36 -> full 14-line Sovereign Basilica + Φ  P A N T H E O N
-		full := RenderEmptyCanvasEmblem(th, 120, 30, 5, "", 0, false, kb)
+		full := RenderEmptyCanvasEmblemWithForge(th, 120, 30, 5, "", false, kb, "", 0)
 		if strings.Contains(full, "\x1b[48;") {
 			t.Fatalf("120x30 empty canvas must emit zero background ANSI codes")
 		}
@@ -87,7 +86,7 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 		}
 
 		// 2. 80x18 -> 9-line Compact Monolithic Temple (viewport height < 20)
-		compact := RenderEmptyCanvasEmblem(th, 80, 16, 5, "", 2, false, kb)
+		compact := RenderEmptyCanvasEmblemWithForge(th, 80, 16, 5, "", false, kb, "", 0)
 		if strings.Contains(compact, "\x1b[48;") {
 			t.Fatalf("80x16 compact canvas must emit zero background ANSI codes")
 		}
@@ -100,7 +99,7 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 		}
 
 		// 3. 50x12 -> minimal Φ  P A N T H E O N wordmark with zero overflow
-		tiny := RenderEmptyCanvasEmblem(th, 50, 10, 5, "", 0, false, kb)
+		tiny := RenderEmptyCanvasEmblemWithForge(th, 50, 10, 5, "", false, kb, "", 0)
 		plainTiny := stripOSCAndCSI(tiny)
 		if !strings.Contains(plainTiny, "Φ  P A N T H E O N") {
 			t.Fatalf("expected minimal wordmark at 50x10, got:\n%s", plainTiny)
@@ -116,29 +115,38 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 	}
 }
 
-func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
-	m := NewModel(nil, "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
-	m = updated.(Model)
+func TestHeaderPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
+	m := testModel(t, 120, 36)
 
-	left, right, zones := m.topBarLayout(120)
-	plainTop := stripOSCAndCSI(left + "  " + right)
-	if !strings.Contains(plainTop, "Φ Pantheon") {
-		t.Fatalf("expected 'Φ Pantheon' in top bar, got %q", plainTop)
+	header, zones := m.headerLayout(120)
+	plainTop := stripOSCAndCSI(header)
+	if !strings.Contains(plainTop, BrandGlyph) {
+		t.Fatalf("expected the brand glyph in the header, got %q", plainTop)
 	}
 	if strings.Contains(plainTop, "◎") {
-		t.Fatalf("legacy ◎ glyph must be replaced by Φ in top bar, got %q", plainTop)
+		t.Fatalf("legacy ◎ glyph must be replaced by Φ in the header, got %q", plainTop)
 	}
-	if len(zones) != 5 {
-		t.Fatalf("expected 5 exact top bar hitzones (2 tabs + 3 triggers), got %d", len(zones))
+	for _, tab := range []string{"Stream", "Forge"} {
+		if !strings.Contains(plainTop, tab) {
+			t.Fatalf("expected the header to carry the %s tab, got %q", tab, plainTop)
+		}
 	}
 	if strings.Contains(plainTop, "⇧Tab") {
-		t.Fatalf("top bar must not render ⇧Tab hint, got %q", plainTop)
+		t.Fatalf("the header must not render the ⇧Tab hint, got %q", plainTop)
+	}
+	var tabZones int
+	for _, z := range zones {
+		if strings.HasPrefix(z.ID, "tab:") {
+			tabZones++
+		}
+	}
+	if tabZones != 2 {
+		t.Fatalf("expected exactly 2 tab hitzones in the header, got %d", len(zones))
 	}
 	// Clicking tab:forge using its exact computed X1 hitbox must switch to Forge.
 	for _, z := range zones {
 		if z.ID == "tab:forge" {
-			updated, _ = m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+			updated, _ := m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 			m = updated.(Model)
 			if m.activeTab != TabForge {
 				t.Fatalf("clicking tab:forge zone %+v failed to switch to TabForge", z)
@@ -150,6 +158,7 @@ func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	// Switch back to empty Stream -> tickMsg continues animating the empty canvas.
 	m.activeTab = TabStream
 	m.items = nil
+	m.refreshViewportContent()
 	_, cmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})
 	if cmd == nil {
 		t.Fatalf("expected tickMsg to continue animating while empty Stream canvas is visible")
@@ -157,6 +166,7 @@ func TestTopBarPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 
 	// Once conversation has messages and is idle -> tickMsg MUST return nil (0% idle CPU).
 	m.items = []ChatItem{{Role: "user", Text: "Hello"}, {Role: "assistant", Text: "Hi"}}
+	m.refreshViewportContent()
 	_, idleCmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})
 	if idleCmd != nil {
 		t.Fatalf("expected tickMsg to stop ticking (return nil) on non-empty idle chat")

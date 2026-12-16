@@ -290,6 +290,10 @@ func (k *K8sJobRuntime) StreamExec(ctx context.Context, h SandboxHandle, cmd []s
 	return streamExec(ctx, k, h, cmd, out)
 }
 
+func (k *K8sJobRuntime) DestroyRun(ctx context.Context, namespace, id string) error {
+	return k.Destroy(ctx, SandboxHandle{Namespace: namespace, JobName: sanitizeK8sName("pantheon-w-" + strings.ToLower(id))})
+}
+
 // Destroy deletes the ephemeral Kubernetes Job and its Pod cleanly.
 func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
 	if h.HoldForPreview || h.JobName == "" {

@@ -1,6 +1,13 @@
 # CLI and Terminal TUI
 
-The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive terminal workspace matching the web app, and an OpenAPI 3.1 operation-driven command-line client.
+The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive terminal workspace with two surfaces, and an OpenAPI 3.1 operation-driven command-line client.
+
+The terminal workspace has exactly two surfaces:
+
+- **Stream** is where you talk to the Mouth. It is the chat surface with the transcript, the composer, and the docked Side-Peek.
+- **Forge** is where changes live. Every change is a node in a graph, and you inspect it with the Diff, Steps and X-Ray tabs.
+
+There is no Inbox, no Projects view, no Workers view and no pull request flow. A decision that waits for you is a change in Forge that needs you.
 
 ## Installation Channels
 
@@ -15,7 +22,7 @@ curl -fsSL https://pantheon.is/install.sh | sh
 Pin a specific release tag with `PANTHEON_VERSION`:
 
 ```bash
-PANTHEON_VERSION=v1.35.0 curl -fsSL https://pantheon.is/install.sh | sh
+PANTHEON_VERSION=v1.36.0 curl -fsSL https://pantheon.is/install.sh | sh
 ```
 
 ### 2. mise
@@ -41,26 +48,29 @@ go install github.com/janpuc/pantheon/cmd/pantheon@latest
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.35.0 --namespace ai --create-namespace
+  --version 1.36.0 --namespace ai --create-namespace
 ```
 
 ---
 
-## Nine First-Class Commands
+## The CLI Commands
 
-`pantheon --help` intentionally stays focused on nine interactive and local-filesystem commands. Every server REST operation is served dynamically through `pantheon api`:
+`pantheon --help` stays focused. Every server REST operation is served dynamically through `pantheon api`:
 
 | Command | Purpose |
 | --- | --- |
 | `pantheon` | Launch the interactive terminal TUI (automatically runs `init` if unconfigured) |
-| `pantheon in <project> [-p "<prompt>"]` | Mount a Space in the TUI, or run a single one-shot prompt and exit |
-| `pantheon spark [--project p] [--title t] [--build] "<idea>"` | Capture a Spark into Inbox, optionally dispatching a worker build immediately |
+| `pantheon in <space> [-p "<prompt>"]` | Mount a Space in the TUI, or run a single one-shot prompt and exit |
+| `pantheon spark [--project p] [--title t] [--build] "<idea>"` | Capture an idea as a task, optionally dispatching a build immediately |
 | `pantheon push [--project p] <file>` | Upload a local file as a Pantheon artifact and print its ID and download URL |
 | `pantheon pull <artifact-id> [dest]` | Download an artifact or verified worker bundle to local disk |
 | `pantheon api <resource> <action> [args] [--flags]` | Call any server operation discovered live from OpenAPI 3.1 |
+| `pantheon mcp [--endpoint /mcp]` | Serve the workspace MCP bridge over stdio for external editors and agents |
 | `pantheon init` | Run the interactive first-run setup wizard (`~/.config/pantheon/config.toml`) |
 | `pantheon config [show\|set\|use\|path]` | View masked config, update settings or keybindings, or switch profiles |
 | `pantheon doctor` | Run end-to-end diagnostics against config, server, Restate, quotas, push, intelligence, and terminal |
+| `pantheon completion <shell>` | Print a bash, zsh or fish completion script |
+| `pantheon profile <show\|use\|list>` | List and switch named server profiles |
 
 ### Shell Completions
 
@@ -69,7 +79,7 @@ Generate completions for `bash`, `zsh`, or `fish`:
 ```bash
 pantheon completion zsh > "${fpath[1]}/_pantheon"
 pantheon completion bash > /etc/bash_completion.d/pantheon
-pantheon completion fish > ~/.config/fish/completions/pantheon.fish
+pantheon completion fish > ~/.config/pantheon/completions/pantheon.fish
 ```
 
 ---
@@ -85,8 +95,8 @@ Rather than maintaining dozens of hand-coded CLI subcommands that drift behind t
 pantheon api --list
 
 # Inspect flags, path parameters, and JSON body schema for one operation
-pantheon api runs start --help
-pantheon api inbox ship --help
+pantheon api runs steer --help
+pantheon api forge decide --help
 ```
 
 ### Everyday Examples
@@ -95,9 +105,9 @@ pantheon api inbox ship --help
 # Check cluster status
 pantheon api status get
 
-# List waiting Inbox cards and approve one
-pantheon api inbox list
-pantheon api inbox decide <card-id> --choice approve
+# List the changes in the Forge and decide on one that needs you
+pantheon api forge list
+pantheon api forge decide <change-id> --choice approve
 
 # Inspect live quota windows across pools
 pantheon api models quotas
@@ -121,131 +131,347 @@ pantheon api POST /api/v1/stream/suggest -f project_id="" -f prefix="Can we chec
 
 ---
 
-## Interactive Terminal TUI Guide
+## The Terminal Workspace
 
-Running `pantheon` (or `pantheon in <project>`) opens the full-screen terminal workspace with transparent background styling that inherits your terminal's native palette cleanly (zero hardcoded black boxes and zero runtime OSC 11 queries).
+Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal workspace. The theme is explicit, so the terminal is never asked for its background colour. The boot splash is off by default.
 
-### Layout and Orientation
+### The Chrome
 
-- **Top tab bar**: switches cleanly between two primary surfaces, `Stream` and `Forge` (with waiting count only when non-zero), plus clickable utility triggers (`Spaces`, `Quotas`, `Keys`).
-- **Full-width responsive prose**: assistant Markdown wraps cleanly across your full terminal width (`width - 4` columns) without squeezing text into a narrow column.
-- **Mounted Space indicator**: when inside a Space (`/in <space>`), a subtle cyan indicator above the composer displays `in <space>  (/out for global)`.
-- **Two-line transparent footer**: shows current workspace scope, shortened pinned local path (when pinned), Forge ready/forging counts, active model with live pool remaining percentage and reset countdown, and key hints.
+The workspace uses three pieces of chrome, and every piece is generated from the same tables the handlers use.
 
-### Full Mouse Click Support
+- **Header row**: the brand glyph, the two surface names `Stream` and `Forge`, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. Zero counters are not drawn.
+- **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? peek`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
+- **Status row**: one line at the bottom. On the left it shows the Mouth model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
 
-The TUI enables mouse cell motion (`Alt` + drag still selects native terminal text):
+### Switching Surfaces
 
-- Click top tabs (`Stream`, `Forge`) and top-right utility triggers (`Picker`, `Quotas`, `Keys`).
-- Click any collapsible tool block (`▸ N actions (Ctrl+O)`) on any assistant turn in Stream to expand or collapse Code Mode traces.
-- Click Forge change nodes to inspect them, switch inspector tabs (`Diff`, `Steps`, `X-Ray`), and click inline action pills (`Land`, `Undo`, `Fork`, `Freeze`, `Export`, `Clone`, `Steer`).
-- Scroll smoothly with the mouse wheel, and click the composer to focus.
+| Key | Action |
+| --- | --- |
+| `Shift+Tab` | Switch between Stream and Forge |
+| `Alt+1` | Go to Stream |
+| `Alt+2` | Go to Forge |
 
-### Modal Composer Prefix Modes (`?` and `!`)
+The Picker (`Ctrl+P`) lists Spaces, models for the Mouth and actions. It has no rows for removed surfaces.
 
-Typing `?` or `!` as the first character on an empty Stream composer switches composer mode cleanly without inserting literal `?` or `!` into your text:
+---
 
-- **Question Mode (`?`, or `Alt+F`)**: tints the prompt marker and composer hairlines warm amber (`? `). Press `Enter` to open the Ephemeral Side-Peek overlay without polluting main Stream history. Press `Backspace` on empty input or `Esc` to exit back to normal mode. Inside Side-Peek, press `Esc` to dismiss with zero trace, `p` to promote to Stream, or `s` to save to Brain memory.
-- **Local Command Mode (`!`)**: tints the prompt marker and composer hairlines crimson red (`! `). Press `Enter` to run a shell command locally in your pinned workspace (or current working directory when unpinned in pure cluster mode, cancellable with `Ctrl+C`, output capped at `32 KiB`). Output renders directly in Stream and is recorded via `POST /api/v1/stream/local-cmd` so the Mouth sees the exact exit status and output on your next turn without spending an LLM turn.
+## The Key Map
 
-### Pure Remote-First Default and Ephemeral `/local` Session Access
+One key table drives the handlers, the hint rows and the Shortcuts overlay, so help cannot drift from behaviour. The tables below are that table, split by surface. Rows marked as fixed cannot be remapped.
 
-Pantheon is 100% remote-first and device-agnostic. Projects live exclusively on your remote Kubernetes cluster (Brain, Git workspace, worker runs, and artifacts) and are never coupled to local directories. Plain `pantheon` and `pantheon in <project>` always launch in pure remote mode with zero local directory attached.
+### Everywhere
 
-When you want to move files in or out of your current machine during a session, toggle ephemeral local access on demand via `--local` (current working directory), `--dir <path>`, or `/local [path]` inside the TUI, and revoke it immediately anytime with `/local off`:
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `Shift+Tab` | `next_tab` | Switch Stream and Forge |
+| `Alt+1` | `view_stream` | Go to Stream |
+| `Alt+2` | `view_forge` | Go to Forge |
+| `Ctrl+P` | `palette` | Open the Picker |
+| `Ctrl+L` | `models` | Pick the model for the Mouth |
+| `Alt+U` or `Ctrl+G` | `usage` | Open the Quotas cockpit |
+| `F1` or `Ctrl+/` | `help` | Show these keyboard shortcuts |
+| `Alt+/` | `side_peek` | Ask a quick Side-Peek |
+| `Ctrl+O` | `toggle_tools` | Fold or unfold the blocks |
+| `Esc` | `close` | Close the layer, then stop |
+| `Ctrl+C` | `interrupt` | Stop the turn, then the app |
+| `Ctrl+D` | `quit` | Quit with an empty composer |
 
-- **`@` fuzzy file picker**: while `/local` is active, type `@` in Stream to search `.gitignore`-filtered files in the session directory (or traverse outside with `@../`, `@~/`, or `@/`). Referenced files are SHA-256 cached and uploaded automatically via `/api/v1/artifacts`, with small UTF-8 files (`<= 32 KiB`) inlined cleanly into the Mouth turn.
-- **Session-only Mouth access**: while `/local` is enabled, interactive Mouth turns (and Side-Peek) can call `local.readFile`, `local.listDir`, `local.writeFile`, and `local.exec` on that temporary local staging shelf. Background Kubernetes worker runs never touch your local machine.
-- **Safe local writes and `/revert`**: `local.writeFile` writes atomically inside the active session directory after verifying SHA-256 conflict safety and snapshots previous bytes into a local undo ring. Run `/revert [path]` to restore the exact prior file anytime. Writes outside the session directory always pause for inline confirmation.
-- **Read-only `local.exec` allowlist**: configure `[local] auto_allow_commands` in `~/.config/pantheon/config.toml` (defaults to `git status`, `git diff`, `git log`, `ls`, `rg`, `find`, `cat`, `head`, `tail`, `wc`, `pwd`, `which`). Non-allowlisted or chained commands pause on an inline confirmation bar above the composer.
-- **One-key artifact pull (`d` or click)**: in Inbox or the Worker Inspector, press `d` (or click any listed artifact row) to pull verified diffs and build outputs straight into your current working directory without clobbering existing files.
+### Stream, composer
 
-### Sovereign Basilica Presence and Live Cluster Worker Inspector
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `Enter` | `send` | Send the message or queue it |
+| `Alt+Enter` or `Ctrl+Enter` | `send_now` | Interrupt and send now |
+| `Shift+Enter` or `Ctrl+J` | `newline` | Insert a new line |
+| `Alt+Up` or `F4` | `queue_edit` | Pull the queued message back |
+| `Up`, `Down` | `history` | Previous and next prompt |
+| `Tab` | `complete` | Accept the next word |
+| `?` | `peek_char` | Side-Peek on an empty draft |
+| `!` | `shell_char` | Local shell on an empty draft |
+| `Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+U`, `Ctrl+W`, `Ctrl+Y` | `line_edit` | Readline editing |
+| `Alt+B`, `Alt+F`, `Alt+Left`, `Alt+Right`, `Ctrl+Left`, `Ctrl+Right` | `word_jump` | Jump by word |
 
-- **Boot Arrival and Ambient Sanctuary**: on launch, the animated Sovereign Basilica renders immediately with a quiet connection status (`boot_splash` and `boot_splash_ms` under `[ui]` in `config.toml`, and any keypress or click skips it in `0ms`). Enter full-screen Ambient Sanctuary manually via `/sanctuary` (or automatically after `sanctuary_idle_seconds` of inactivity while idle), and clear the visible Stream canvas anytime with `/clear` (reloading persisted history via `/history`).
-- **Live Cluster Worker Strip and Inspector (`/workers`)**: whenever cluster worker Jobs are active, a 1-line live strip appears above the Stream composer hairline and a clickable active count badge appears in the top bar. Click either, press `w` from Inbox or Projects, or run `/workers` to open the split Worker Inspector overlay with a live auto-refreshing Step Rail, inline `s` steering, `x` cancel confirmation, `d` artifact pull to cwd, and `i` jump to Inbox.
+The composer is a text field, so readline wins every conflict inside it. `Ctrl+K` and `Ctrl+U` kill text, they never open an overlay.
 
-### Local Intelligence Layer (Apple Neural Engine and Remote Micro-Task Parity)
+### Stream, transcript
 
-Pantheon includes a unified client-side Local Intelligence Layer designed purely for terminal UX speed, safety, and polish (never replacing frontier models for coding, Spark spikes, Brain distillation, or RLM `llm.map`):
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `PgUp`, `PgDn` | `scroll_page` | Scroll the transcript |
+| `Ctrl+Home` | `scroll_top` | Jump to the start |
+| `Ctrl+End` | `scroll_bottom` | Jump to the latest output |
+| `Tab` or `Alt+K` | `focus_blocks` | Focus the transcript blocks |
+| `Alt+Y` or `F5` | `copy_reply` | Copy the latest reply |
+| `Alt+Z` or `F6` | `undo` | Undo the last turn |
+| `Alt+R` or `F7` | `retry` | Undo and resend the last turn |
+
+### Stream, transcript blocks
+
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `j`, `k`, `Up`, `Down` | `block_move` | Move between blocks |
+| `y` | `block_copy` | Copy the focused block |
+| `Enter` | `block_fold` | Fold the focused block |
+| `o` | `block_open` | Open the Forge change |
+| `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
+
+### Side-Peek
+
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `Alt+P` or `F2` | `peek_promote` | Promote into Stream |
+| `Alt+S` or `F3` | `peek_save` | Save to the Brain |
+| `Esc` | `peek_discard` | Discard the Side-Peek |
+
+### Forge
+
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `j`, `k`, `Up`, `Down` | `forge_move` | Move in the focused pane |
+| `g`, `Home` | `forge_top` | Jump to the top |
+| `G`, `End` | `forge_bottom` | Jump to the bottom |
+| `Enter`, `l`, `Right` | `forge_open` | Focus the inspector |
+| `Esc`, `h`, `Left` | `forge_back` | Back to the change graph |
+| `PgUp`, `PgDn` | `forge_page` | Scroll the inspector |
+| `Tab` | `forge_toggle_graph` | Show or collapse the graph |
+| `/` | `forge_filter` | Filter the change graph |
+| `.` | `forge_show_abandoned` | Show or fold the old changes |
+| `1` | `forge_tab_diff` | Show the Diff tab |
+| `2` | `forge_tab_steps` | Show the Steps tab |
+| `3` | `forge_tab_xray` | Show the X-Ray tab |
+| `]` | `forge_next_section` | Next file, step or group |
+| `[` | `forge_prev_section` | Previous file or group |
+| `v` | `forge_diff_mode` | Switch the diff mode |
+| `w` | `forge_wrap` | Wrap or clip long diff lines |
+| `t` | `forge_expand` | Unfold the worker thinking |
+| `i` | `forge_compose` | Ask about the change |
+| `s` | `forge_steer` | Steer the change |
+| `S` | `forge_steer_now` | Steer the change right now |
+| `y` | `forge_approve` | Approve the decision |
+| `n` | `forge_decline` | Decline the decision |
+| `r` | `forge_retry` | Retry the change |
+| `R` | `forge_retry_other` | Retry on another model |
+| `L` | `forge_land` | Land the ready change |
+| `u` | `forge_undo` | Undo your last action |
+| `z` | `forge_freeze` | Freeze the change |
+| `f` | `forge_fork` | Fork a sibling change |
+| `e` | `forge_export` | Export the change |
+| `c` | `forge_clone` | Copy the clone command |
+| `A` | `forge_abandon` | Abandon the change |
+| `X` | `forge_cancel` | Cancel the running change |
+| `?` | `forge_help` | Show the keys for this screen |
+
+### Overlays
+
+| Keys | Action | What it does |
+| --- | --- | --- |
+| `Esc` | `overlay_close` | Close the overlay |
+| `Up`, `Down`, `PgUp`, `PgDn` | `overlay_move` | Move or scroll |
+| `Tab` | `overlay_tab` | Next tab or scope |
+| `Enter` | `overlay_select` | Select the highlighted row |
+| `r` | `overlay_refresh` | Refresh the quotas |
+
+### Notes on the Keys
+
+- A key keeps one intent per surface. A capital guards the action that moves `main` or ends work: `L` lands, `A` abandons, `X` cancels.
+- Nothing asks for a confirmation. Landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
+- `Esc` closes the innermost layer first and only then interrupts the running turn.
+- `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
+- On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the Quotas cockpit (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
+
+---
+
+## Slash Commands
+
+The slash menu is grouped. It lists 18 commands in five groups: Space, Model, Stream, Forge and App.
+
+| Group | Command | What it does |
+| --- | --- | --- |
+| Space | `/in <space>` | Mount or create a Space. With no argument it opens the Picker on Spaces |
+| Space | `/out` | Back to the global Stream |
+| Space | `/local [path\|off]` | Let the Mouth and the `!` shell touch files on this machine |
+| Space | `/revert [path]` | Restore a local file from before the Mouth edited it |
+| Model | `/model <model>` | Change the model of the Mouth. With no argument it opens the Picker on models |
+| Model | `/deep <prompt>` | One Frontier answer for this prompt |
+| Model | `/compare <a> <b> <prompt>` | Answer with two models side by side |
+| Stream | `/attach <path>` | Attach a local file to the next message |
+| Stream | `/copy` | Copy the latest reply as clean text |
+| Stream | `/retry` | Undo and resend the last turn |
+| Stream | `/undo` | Undo the last turn back into the composer |
+| Stream | `/clear` | Clear the visible transcript, history is kept |
+| Forge | `/build <brief>` | Send a build to the Forge in the mounted Space |
+| Forge | `/steer <note>` | Steer the running change at its next step |
+| Forge | `/cancel [id]` | Cancel the running change |
+| App | `/quotas` | Open the Quotas cockpit. Also `/usage` |
+| App | `/keys` | Keyboard shortcuts and settings. Also `/help`, `/shortcuts`, `/settings` |
+| App | `/quit` | Leave Pantheon. Also `/exit` |
+
+`/out`, `/revert`, `/steer` and `/cancel` show up only when they apply.
+
+---
+
+## The Forge
+
+Every change is a node in a graph of one Space. A change is in one of these states:
+
+| State | Badge | What it means |
+| --- | --- | --- |
+| running | `» RUNNING` | A build is working on it right now |
+| needs you | `◆ NEEDS YOU` | A decision waits for you |
+| ready | `◇ READY` | The build is verified and ready to land |
+| landed | `○ LANDED` | The change is on the Space main branch |
+| frozen | `❄ FROZEN` | The change is parked at a checkpoint |
+| abandoned | `⊘ ABANDONED` | The change was abandoned |
+| failed | `✕ FAILED` | The change failed and can be retried |
+
+The graph is ordered by what it asks of you. Changes that need you come first, then running work, then landed history. Abandoned and failed changes are folded at the end and `.` shows them.
+
+### Actions by State
+
+The last row of the Forge shows the keys that act on the selected change.
+
+| State | Keys |
+| --- | --- |
+| running | `s` steer at next step, `S` steer now, `z` freeze, `f` fork, `X` cancel |
+| needs you | `y` approve, `r` retry, `n` decline, `f` fork, `A` abandon |
+| ready | `L` land, `f` fork, `z` freeze, `e` export, `A` abandon |
+| landed | `u` undo, `f` fork, `e` export, `c` clone |
+| frozen | `z` resume, `f` fork, `e` export, `A` abandon |
+| failed, abandoned or declined | `r` retry, `R` retry on another model, `f` fork |
+
+### Decisions
+
+A change that needs you shows a decision card with the full question, the cause per model and the options with their price. You answer it on the change itself:
+
+- `y` approves the decision. The run it names starts.
+- `r` retries the change on the configured workhorse models.
+- `n` declines the decision and keeps the change parked.
+
+Land is never offered on a change that needs a decision. The change becomes ready first, and then `L` lands it on the Space main branch.
+
+### Land, Undo and Abandon
+
+- **Land (`L`)** puts a ready change on the Space main branch. The notice that follows offers `u` to undo the landing for 8 seconds.
+- **Abandon (`A`)** gives up on a change. The notice offers `u` to restore it for 8 seconds.
+- **Cancel (`X`)** stops a running change. The notice offers `r` to retry it. The change itself is abandoned, so `r` starts a fresh run from it.
+
+### The Three Tabs
+
+- **Diff** shows the change as a diff. `v` switches between the unified diff and the structural side by side view, `w` wraps or clips long lines, and `[` and `]` jump between files.
+- **Steps** shows the live step rail of the change. `t` unfolds or folds worker thinking.
+- **X-Ray** shows the telemetry events of the change, one row per event. All times are shown in your local time zone.
+
+---
+
+## Overlays
+
+### The Picker
+
+`Ctrl+P` opens the Picker. It lists Spaces recent first, then the models for the Mouth with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
+
+### The Quotas Cockpit
+
+`Alt+U` or `Ctrl+G` opens the Quotas cockpit. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
+
+- **Quotas** lists every pool with its windows, the share left in each window, the reset time in your local time zone, the roles that draw from the pool and the burn rate. `r` refreshes.
+- **Routing** lists the effective policy of every role and marks a live override, with the configured value next to it.
+- **Scoreboard** lists the measured performance of every model on your own workload.
+
+### Shortcuts and Settings
+
+`F1` or `Ctrl+/` opens the Shortcuts overlay. It has two tabs, **Keys** and **Settings**.
+
+- **Keys** starts with the keys that act on the current screen, then the full table by surface. Type to filter. `Ctrl+R` remaps the highlighted action, and `Backspace` restores the default.
+- **Settings** holds the toggles for ghost text suggestions, the next step chip, command risk checks, command triage, the terminal tab title, screenshot text recognition, the local intelligence provider, Force Touch haptics, inline images, the boot splash and the idle screen. Every change is written to `~/.config/pantheon/config.toml`.
+
+### Side-Peek
+
+Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In Stream it is scoped to the mounted Space, in Forge it is scoped to the selected change.
+
+- `Alt+P` promotes the exchange into the Stream.
+- `Alt+S` saves the answer to the Brain.
+- `Esc` discards it with no trace in the Stream.
+
+---
+
+## Sending While a Turn Runs
+
+- `Enter` while the Mouth is working queues the message. The queued text shows above the composer and is sent when the turn ends.
+- `Alt+Up` pulls the queued message back into the composer.
+- `Alt+Enter` or `Ctrl+Enter` interrupts the running turn and sends the text now.
+- `Esc` closes the innermost layer first. When nothing is open it interrupts the turn.
+
+---
+
+## Local Access
+
+Pantheon is remote first. Local access is opt in.
+
+- `/local` with no argument enables the current directory. `/local <path>` enables another directory. `/local off` revokes it for the session.
+- While local access is on, `!` as the first character of an empty composer runs a shell command on this machine. Without `/local` the composer refuses it and says so.
+- `local.exec` commands outside the allowlist pause on an inline confirmation bar.
+- `/revert [path]` restores a local file from before the Mouth edited it.
+
+---
+
+## Terminal Support
+
+- Synchronized output is always on. Terminals that do not know the mode ignore it.
+- The mouse uses cell motion. Full motion tracking is only enabled when Force Touch haptics are on and the session is local.
+- `NO_COLOR` is honoured. A 16 colour terminal and a 256 colour terminal are supported, and truecolor is used only when the terminal says it supports it.
+- The theme is explicit, so the terminal is never asked for its background colour and the workspace never waits for an answer.
+- The Bubble Tea background probe is removed at build time with a Go overlay, so the workspace never waits five seconds for a terminal that does not answer the OSC 11 query. `go install` keeps the upstream Bubble Tea behaviour and `make build` applies the overlay.
+- `TERM=dumb` or no terminal at all prints one line and exits. Use `pantheon in <space> -p "<prompt>"` for a one shot run.
+- The boot splash is off by default. Turn it on with `ui.boot_splash` in `~/.config/pantheon/config.toml`.
+- All times are shown in your local time zone.
+- The smallest supported size is 40 by 10. Below that one row says that Pantheon needs 40 by 10.
+
+---
+
+## Speed
+
+A sandbox claim from the warm pool takes roughly 0.3 to 0.9 seconds. A cold start of a worker image takes much longer. No surface promises a claim under 100 milliseconds.
+
+---
+
+## Local Intelligence Layer (Apple Neural Engine and Remote Parity)
+
+Pantheon includes a unified client-side Local Intelligence Layer designed purely for terminal UX speed, safety, and polish (never replacing frontier models for coding, build briefs, Brain distillation, or RLM `llm.map`):
 
 - **macOS Apple Silicon (`darwin/arm64`)**: compiles a small in-process Swift static library directly into the `pantheon` CLI binary with weak-linked `FoundationModels.framework` (Apple Neural Engine on macOS 26+) and `Vision.framework` (macOS 15+ OCR). Zero extra daemons, zero local ports, and safe launch on older macOS versions.
 - **Linux, Intel macOS, and Remote Parity**: routes the exact same capabilities transparently to your server `roles.microTask` model via `POST /api/v1/stream/suggest` (`mode: "next_step"`), `POST /api/v1/micro/classify-cmd`, `POST /api/v1/micro/triage-output`, and `POST /api/v1/micro/tab-title`, with optional local `tesseract` OCR on Linux.
 
 Five micro-features work automatically in Stream:
 
-1. **Streaming ghost autocomplete and empty-composer next-step chips**: streams inline completions at the cursor (`60ms` debounce on Apple Neural Engine, `300ms` on remote, instant cancel on next keystroke), warms local KV cache right after each reply, and offers a 2-5 word follow-up chip on an empty composer. Press `Tab` for the next word (or full chip when empty), `Right Arrow` or `Shift+Tab` for the full suggestion, and `Esc` to dismiss.
-2. **Command safety risk badges (`read-only`, `mutating`, `destructive`)**: instant 0ms deterministic classification with concise glosses on both `[Run (y) / Deny (n)]` `local.exec` approval bars and a quiet line directly under `!` Command Mode, refined asynchronously for complex pipelines.
-3. **Failed `!` command 1-line triage**: non-zero `!` commands surface a concise root-cause hint directly on the collapsed command header alongside `exit N`.
-4. **Live semantic terminal tab titles**: updates OSC 0 terminal tab titles cleanly (`Pantheon / Fix SQLite Lock` or `Pantheon (2) / Fix SQLite Lock`) without middle dots, dashes, or quotes.
-5. **Pre-upload screenshot OCR and secret guard**: runs local OCR on pasted or attached screenshots (`Vision.framework` on macOS, optional `tesseract` on Linux) and scans both OCR text and text/config/code files for tokens or private keys before uploading. Any match pauses with an amber `[Attach anyway (y) / Drop (n)]` bar. Clean screenshot text feeds bounded context into autocomplete.
+1. **Streaming ghost autocomplete and empty-composer next-step chips**: streams inline completions at the cursor (`60ms` debounce on Apple Neural Engine, `300ms` on remote, instant cancel on next keystroke), warms local KV cache right after each reply, and offers a 2 to 5 word follow-up chip on an empty composer. Press `Tab` for the next word, or `Right Arrow` for the full suggestion, and `Esc` to dismiss.
+2. **Command safety risk badges (`read-only`, `mutating`, `destructive`)**: instant deterministic classification with concise glosses on both `[Run (y) / Deny (n)]` `local.exec` approval bars and a quiet line directly under the `!` shell mode.
+3. **Failed `!` command one line triage**: non-zero `!` commands surface a concise root-cause hint directly on the collapsed command header alongside `exit N`.
+4. **Live semantic terminal tab titles**: updates OSC 0 terminal tab titles (`Pantheon / Fix SQLite Lock` or `Pantheon (2) / Fix SQLite Lock`) without middle dots, dashes, or quotes.
+5. **Pre-upload screenshot OCR and secret guard**: runs local OCR on pasted or attached screenshots (`Vision.framework` on macOS, optional `tesseract` on Linux) and scans both OCR text and text, config and code files for tokens or private keys before uploading. Any match pauses with an amber `[Attach anyway (y) / Drop (n)]` bar. Clean screenshot text feeds bounded context into autocomplete.
 
-Configure `[intelligence]` in `~/.config/pantheon/config.toml`, override with `PANTHEON_INTELLIGENCE_PROVIDER`, inspect status in `pantheon doctor`, or toggle live inside the TUI with `/intelligence` and `/suggest`.
+Configure `[intelligence]` in `~/.config/pantheon/config.toml`, override with `PANTHEON_INTELLIGENCE_PROVIDER`, inspect status in `pantheon doctor`, or toggle every switch in the Settings tab of the Shortcuts overlay.
 
-### Force Touch Haptics and Live `/haptics` Tuning
+## Force Touch Haptics
 
-On macOS Apple Silicon (`darwin/arm64`), Pantheon provides native in-process Force Touch tactile feedback across hover targets, clicks, wheel scroll cadence, scroll boundaries, scroll edges, and alerts. All triggers load calibrated defaults from `[haptics]` in `~/.config/pantheon/config.toml` (`off`, `light`, `medium`, or `strong` per event, plus step cadence and millisecond cooldowns) and stay completely silent on unsupported platforms.
+On macOS Apple Silicon (`darwin/arm64`), Pantheon provides native in-process Force Touch tactile feedback across hover targets, clicks, wheel scroll cadence, scroll boundaries, scroll edges, and alerts. Every trigger loads calibrated defaults from `[haptics]` in `~/.config/pantheon/config.toml` (`off`, `light`, `medium`, or `strong` per event, plus step cadence and millisecond cooldowns) and stays completely silent on unsupported platforms.
 
-Inspect or tune every key live without leaving the TUI:
+Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-event strengths live in `~/.config/pantheon/config.toml` under `[haptics]`.
 
-```text
-/haptics
-/haptics off
-/haptics on
-/haptics scroll_wheel off
-/haptics scroll_edge strong
-/haptics scroll_every_steps 2
-/haptics reset
-```
+## Clipboard, Links, File Drop, and Modern Terminal Protocols
 
-Every `/haptics` edit applies immediately (with a live preview pulse when enabling a pattern on macOS) and persists directly to `~/.config/pantheon/config.toml`.
-
-### Clipboard, Links, File Drop, and Modern Terminal Protocols
-
-- **DEC Mode 2026 Synchronized Output**: automatically wraps frame writes on Ghostty, Kitty, WezTerm, iTerm2, Foot, and Alacritty so Sovereign Basilica animations, Oculus hairline beams, and dimmed-backdrop overlays render with zero tearing or flicker.
-- **OSC 9;4 Native Tab and Taskbar Progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active cluster worker runs (showing exact step percentage when known), resetting cleanly on completion, cancel, and exit.
-- **OSC 99 Kitty Desktop Notifications (with OSC 9 fallback)**: sends desktop alerts with `Approve` and `Inspect` actions when a worker finishes, fails, or opens an Inbox decision gate while unfocused or in Ambient Sanctuary.
-- **Kitty Graphics Inline Images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Inbox cards on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, tab switches, and exit.
-- **Zero-Poll Realtime Pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with automatic SQLite in-process broadcast fallback) so runs, Step Rail updates, Inbox cards, and multi-device Stream events arrive in milliseconds without background polling.
-- **Zero-Install Embedded Wish SSH TUI and Git Origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
-- **Zero-Drop BLAKE3 Blobs and Optional QUIC / Iroh**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`) and work seamlessly over HTTP/3 QUIC, optional `Iroh` P2P replication, or embedded `tsnet`.
+- **Synchronized output**: every frame is wrapped in the synchronized output markers. Terminals that do not know the mode ignore them, so no allow list is needed.
+- **OSC 9;4 native tab and taskbar progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active runs, resetting cleanly on completion, cancel, and exit.
+- **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts with `Approve` and `Inspect` actions when a run finishes, fails, or opens a decision in the Forge while the terminal is not focused.
+- **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Forge changes on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, surface switches, and exit.
+- **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, Forge changes, and multi-device Stream events arrive in milliseconds without background polling.
+- **Zero-install embedded SSH TUI and Git origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), clients connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
+- **Zero-drop BLAKE3 blobs and optional QUIC**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`) and work over HTTP/3 QUIC.
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.
-- **OSC 8 hyperlinks**: PR URLs, live `/preview/` URLs, and artifact download links render as clickable links in supporting terminals.
+- **OSC 8 hyperlinks**: live `/preview/` URLs and artifact download links render as clickable links in supporting terminals.
 - **Drag-and-drop file upload**: dropping a file path into the composer uploads it via `/api/v1/artifacts` and attaches it to the next turn.
-- **OSC 7501 Program Status Protocol**: automatically emits `idle`, `working`, `done`, `blocked`, and `error` status sequences so terminals such as Rex, Ghostty, and iTerm show live tab indicators and jump directly to waiting Pantheon sessions. Override detection with `PANTHEON_PROGRAM_STATUS=1` or `0`.
+- **OSC 7501 program status protocol**: automatically emits `idle`, `working`, `done`, `blocked`, and `error` status sequences so terminals such as Rex, Ghostty, and iTerm show live tab indicators and jump directly to waiting Pantheon sessions. Override detection with `PANTHEON_PROGRAM_STATUS=1` or `0`.
 
-### Default Keyboard Shortcuts (All Remappable)
-
-Press `Ctrl+/` anywhere (or `?` in Forge, or `/keys`) to open the live Shortcuts Overlay, which always reflects your custom `[keybindings]` from `~/.config/pantheon/config.toml`:
-
-| Action | Default Key | Config Key |
-| --- | --- | --- |
-| Command Palette (models, Spaces, commands) | `Ctrl+K` | `palette` |
-| Keyboard Shortcuts Overlay | `Ctrl+/` | `help` |
-| Quotas and Spend Drawer | `Ctrl+U` | `usage` |
-| Toggle Code Mode Tool Traces | `Ctrl+O` | `toggle_tools` |
-| Ephemeral Side-Peek | `Alt+F` | `fork_mode` |
-| Switch between Stream and Forge | `Shift+Tab` or `Alt+1` / `Alt+2` | `next_tab` / `view_stream` / `view_inbox` |
-| Next / Previous Tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `next_tab` / `prev_tab` |
-| Undo / Retry Last Stream Turn | `Alt+Z` / `Alt+R` | `undo` / `retry` |
-| Copy Latest Reply (OSC 52) | `Alt+Y` | `copy_reply` |
-| Forge Land to `main` / Atomic `jj undo` | `l` or `Enter` / `u` | Built-in Forge bindings |
-| Forge Fork Here / Freeze or Resume | `f` / `z` | Built-in Forge bindings |
-| Forge Export to Safe Directory / Copy Clone Command | `e` / `c` | Built-in Forge bindings |
-| Forge Toggle AST vs Raw Diff | `v` | Built-in Forge bindings |
-| Forge Inspector Tabs (`Diff` / `Steps` / `X-Ray`) | `1` / `2` / `3` or click | Built-in Forge bindings |
-| Forge Queue Steer / Steer Now | `s` / `S` | Built-in Forge bindings |
-| Jump to Top / Bottom of Stream | `Home` / `End` | `scroll_top` / `scroll_bottom` |
-
-### Two-Surface TUI and The Forge
-
-The TUI top bar focuses on two primary surfaces: **Stream** and **Forge** (`Φ Pantheon  │  Stream   Forge`), paired with `^K` Picker, `^U` Quotas, and `^/` Keys. Press `Shift+Tab` to toggle directly between Stream and Forge.
-
-- **Living Change Graph (left pane):** renders directed Jujutsu and Git changes with Unicode topology rails (`│`, `├`, `╰`, and `◇` diamond forks for parallel or racing changes), live status glyphs (pulsing cyan `»` while forging, warm amber `◆` when ready or waiting at a gate, emerald `✓` when landed, cyan `❄` when frozen at `0 B` RAM, crimson `⊘` on conflict or abandon), `+A -R` diff stats, and `AST` or `fmt-only` churn badges.
-- **Contextual Living Inspector (right pane):** organizes live inspection into three tabs: **Diff** (`difftastic` syntax-aware AST diff with `v` toggling AST vs Raw diff), **Steps** (live auto-updating Step Rail with `s` to queue a steer for the next turn and `S` to steer immediately), and **X-Ray** (live Landlock and Tetragon kernel telemetry for execs, writes, and blocked calls). Action bindings let you press `l` (or `Enter`) to Land onto `main`, `u` for atomic `jj undo` rollback, `f` to Fork Here into a parallel sibling change, `z` to Freeze with a CRIU + `jj` BLAKE3 checkpoint or Resume, `e` to Export files to a safe local directory, and `c` to Copy the Space `git clone` command via OSC 52. Inline Kitty Graphics screenshots and clickable `/preview/<id>/` links appear directly in the inspector when attached.
-- **Spaces switching:** open `Ctrl+K` or run `/in <space>` to switch or auto-create a Space with its own built-in bare Git origin at `/git/<space>.git`. Legacy `/inbox`, `/workers`, and `/projects` slash commands remain available.
-
-### External MCP Provider (`pantheon mcp`)
+## External MCP Provider (`pantheon mcp`)
 
 Connect external editors and agents such as Claude Desktop, Cursor, Pi, Codex, and Antigravity directly to your Pantheon control plane over stdio:
 
@@ -261,4 +487,3 @@ Connect external editors and agents such as Claude Desktop, Cursor, Pi, Codex, a
 ```
 
 `pantheon mcp` reads your server URL and bearer token from `~/.config/pantheon/config.toml` (or `PANTHEON_URL` and `PANTHEON_TOKEN`) and bridges JSON-RPC over stdio to `/mcp/workspace` by default. Pass `--endpoint /mcp` to expose only the 2 lean Code Mode tools (`discover_apis` and `execute_code`).
-

@@ -23,13 +23,21 @@ type QuotaWindow struct {
 	Label        string     `json:"label"`
 	RemainingPct float64    `json:"remaining_pct"`
 	UsedPct      float64    `json:"used_pct"`
-	ResetAt      *time.Time `json:"reset_at,omitempty"`
+	ResetAt      *time.Time `json:"reset_at"`
+	ResetStatus  string     `json:"reset_status"`
+	DisplayLabel string     `json:"display_label"`
 	LengthSec    int64      `json:"length_sec,omitempty"`
 	ModelScope   string     `json:"model_scope,omitempty"`
 }
 
 // PlanQuota is the normalized, provider-independent quota reading for one subscription or flat-rate pool.
 type PlanQuota struct {
+	LeftPct               int           `json:"left_pct"`
+	ResetAt               *time.Time    `json:"reset_at"`
+	Roles                 []string      `json:"roles"`
+	Active                bool          `json:"active"`
+	BurnPctPerHour        *float64      `json:"burn_pct_per_hour"`
+	EmptyAt               *time.Time    `json:"empty_at"`
 	Pool                  string        `json:"pool"`
 	Label                 string        `json:"label"`
 	Plan                  string        `json:"plan,omitempty"`
@@ -47,7 +55,8 @@ type PlanQuota struct {
 
 var (
 	poolLabels = map[string]string{
-		"google": "Google AI Ultra", "claude": "Claude Subscription", "chatgpt": "ChatGPT / Codex",
+		"google": "Google AI Ultra", "google-gemini": "Google AI Ultra, Gemini models",
+		"google-claude-gpt": "Google AI Ultra, Claude and GPT models", "claude": "Claude", "chatgpt": "ChatGPT",
 		"minimax": "MiniMax Token Plan", "opencode-go": "OpenCode Go",
 	}
 	quotaErrorRe    = regexp.MustCompile(`(?i)(\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota[ _-]?(exceeded|exhausted|reached)|too many requests|hit your limit|out of extra usage|weekly limit|5h limit|token plan.*(exceeded|exhausted))`)
@@ -66,6 +75,15 @@ func PoolLabel(pool string) string {
 // PoolForModel maps a logical model name to its backing quota pool, or "" for metered/local models.
 func PoolForModel(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(m, "sub/agy/") || strings.HasPrefix(m, "sub/google-ai-ultra/") {
+		family := m[strings.LastIndex(m, "/")+1:]
+		switch agyScopeRe.FindString(family) {
+		case "gemini":
+			return "google-gemini"
+		case "claude", "gpt":
+			return "google-claude-gpt"
+		}
+	}
 	for _, entry := range [][2]string{
 		{"sub/agy/", "google"}, {"sub/google-ai-ultra/", "google"}, {"sub/claude/", "claude"},
 		{"sub/codex/", "chatgpt"}, {"minimax/", "minimax"}, {"opencode-go/", "opencode-go"},
@@ -128,9 +146,9 @@ func EffectiveForModel(plan PlanQuota, model string, now time.Time) (float64, *t
 		return 0, plan.LimitedUntil, matched
 	}
 	if len(matched) == 0 {
-		matched = plan.Windows
-	}
-	if len(matched) == 0 {
+		if len(plan.Windows) > 0 {
+			return 100, nil, nil
+		}
 		return plan.EffectiveRemainingPct, plan.NextResetAt, nil
 	}
 	minRem, reset := minWindowRemaining(matched, false)
@@ -144,6 +162,19 @@ func ComputeEffective(p *PlanQuota, now time.Time) {
 	}
 	if p.Label == "" {
 		p.Label = PoolLabel(p.Pool)
+	}
+	defer func() {
+		p.LeftPct, p.ResetAt = int(p.EffectiveRemainingPct), p.NextResetAt
+		if p.Roles == nil {
+			p.Roles = []string{}
+		}
+	}()
+	for i := range p.Windows {
+		p.Windows[i].DisplayLabel = WindowLabel(p.Pool, p.Windows[i])
+		p.Windows[i].ResetStatus = "known"
+		if p.Windows[i].ResetAt == nil {
+			p.Windows[i].ResetStatus = "unknown"
+		}
 	}
 	if p.LimitedUntil != nil && p.LimitedUntil.After(now) {
 		p.EffectiveRemainingPct, p.EffectiveUsedPct, p.NextResetAt = 0, 100, cloneTime(p.LimitedUntil)

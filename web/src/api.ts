@@ -7,8 +7,8 @@ export interface AuthInfo {
 
 export interface QuotaWindow { label: string; remaining_pct: number; reset_at?: string; model_scope?: string; }
 export interface PlanQuota { pool: string; label: string; plan?: string; windows?: QuotaWindow[]; status: "ok" | "stale" | "parse_error" | "unconfigured"; stale?: boolean; limited_until?: string; error?: string; }
-export interface TankUsageLedger { logical_model: string; requests: number; input_tokens: number; cached_tokens: number; output_tokens: number; cost_usd: number; saved_usd: number; }
-export interface Tank { id: string; logical_model: string; cost_tier: string; tier?: string; remaining_pct: number; reset_at?: string; enabled: boolean; pool?: string; stale?: boolean; windows?: QuotaWindow[]; }
+export interface TankUsageLedger { logical_model: string; display_name?: string; requests: number; input_tokens: number; cached_tokens: number; output_tokens: number; cost_usd: number; saved_usd: number; }
+export interface Tank { id: string; logical_model: string; display_name?: string; cost_tier: string; tier?: string; remaining_pct: number; reset_at?: string; enabled: boolean; pool?: string; stale?: boolean; windows?: QuotaWindow[]; }
 export interface SensorVerdict { name: string; passed: boolean; exit_code: number; duration_ms: number; output?: string; }
 export interface CardOption { key: string; label: string; description?: string; style?: string; }
 export interface ArtifactMeta { id: string; project_id?: string; run_id?: string; filename: string; mime_type: string; content_type?: string; size_bytes: number; download_url: string; created_at?: string; }
@@ -23,8 +23,10 @@ export interface InboxCard {
 export interface TaskItem { id: string; project_id: string; title: string; brief: string; kind: string; status: string; card?: InboxCard; created_at: string; }
 export interface ProjectResume { current_state: string; last_verified_artifact?: string; next_suggested_action: string; }
 export interface ProjectRepo { name: string; url: string; default_branch?: string; role?: string; }
+export type SpaceStage = "idea" | "building" | "live" | "parked";
+export type LegacySpaceStage = "spark" | "shaping" | "shipping" | "maintaining" | "archived";
 export interface Project {
-  id: string; name: string; stage: "spark" | "shaping" | "building" | "shipping" | "maintaining" | "parked" | "archived";
+  id: string; name: string; stage: SpaceStage | LegacySpaceStage; stage_label?: string;
   default_branch: string; manifest?: { repos?: ProjectRepo[] }; resume?: ProjectResume; wake_condition?: string;
 }
 export interface VAPIDInfo { enabled: boolean; public_key: string; subject?: string; subscriptions: number; }
@@ -52,7 +54,7 @@ export interface ClaimItem { id: string; scope: string; layer: string; statement
 export interface CompareSide { model: string; text: string; duration_ms: number; tokens: number; cost_usd: number; tool_traces?: ToolTrace[]; error?: string; }
 export interface CompareResponse { prompt: string; a: CompareSide; b: CompareSide; }
 export interface StatusResponse {
-  version: string; namespace?: string; foreground_model: string; status_line: string; tanks: Tank[];
+  version: string; namespace?: string; foreground_model: string; display_name?: string; status_line: string; tanks: Tank[];
   quotas?: PlanQuota[]; usage?: TankUsageLedger[]; policies?: ModelPolicyView[];
   active_runs: number; active_run_steps?: Record<string, RunStep>; recent_runs: RunItem[]; subscription_runner?: SubRunnerStatus;
 }
@@ -73,17 +75,41 @@ export interface ProjectDetail {
   policies?: ModelPolicyView[];
 }
 
-export type ForgeChangeStatus = "forging" | "frozen" | "gate" | "ready" | "landed" | "abandoned" | "conflict";
+export type ForgeChangeStatus = "forging" | "frozen" | "gate" | "ready" | "landed" | "abandoned" | "conflict" | "failed" | "declined";
+
+export interface ForgeGateOption {
+  key: string;
+  label: string;
+  model?: string;
+  tier?: string;
+  description?: string;
+}
+
+export interface ForgeGateCause {
+  model: string;
+  attempts: number;
+  reason: string;
+}
+
+export interface ForgeGate {
+  question: string;
+  causes?: ForgeGateCause[];
+  options?: ForgeGateOption[];
+  at_stake?: string;
+  task_id?: string;
+}
 
 export interface ForgeChange {
   id: string;
   space_id: string;
   change_id: string;
+  short_id?: string;
   commit_id?: string;
   parent_ids?: string[];
   run_id?: string;
   title: string;
   summary?: string;
+  brief?: string;
   status: ForgeChangeStatus;
   has_conflict: boolean;
   behavior_changed: boolean;
@@ -96,8 +122,17 @@ export interface ForgeChange {
   pre_land_op_id?: string;
   post_land_op_id?: string;
   files?: Record<string, string>;
+  gate?: ForgeGate;
   created_at: string;
   updated_at: string;
+  file_count?: number;
+  model?: string;
+  tier?: string;
+  route_reason?: string;
+  step_done?: number;
+  step_total?: number;
+  current_step?: string;
+  elapsed_ms?: number;
 }
 
 export interface SpaceSymbol {
@@ -285,7 +320,18 @@ export function authHeaders(extra?: HeadersInit): Headers {
   const headers = new Headers(extra || {});
   const token = getSavedToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  const zone = clientTimeZone();
+  if (zone) headers.set("X-Client-Timezone", zone);
   return headers;
+}
+
+// clientTimeZone is the browser time zone. The server renders every instant in it.
+export function clientTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
 }
 
 export interface ApiFetchOptions extends RequestInit { json?: unknown; }
@@ -448,6 +494,23 @@ export async function listForgeChanges(opts?: { space_id?: string; status?: Forg
 
 export async function getForgeChange(id: string): Promise<ForgeChange> {
   return apiFetch<ForgeChange>(`/api/v1/forge/changes/${encodeURIComponent(id)}`);
+}
+
+// decideForgeChange answers the decision of a change that needs you.
+export async function decideForgeChange(id: string, choice: "approve" | "retry" | "decline"): Promise<ForgeChange> {
+  const res = await apiFetch<{ change?: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/decide`, {
+    method: "POST",
+    json: { choice },
+  });
+  return (res.change || {}) as ForgeChange;
+}
+
+export async function retryForgeChange(id: string, model?: string): Promise<ForgeChange> {
+  const res = await apiFetch<{ change?: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/retry`, {
+    method: "POST",
+    json: model && model.trim() ? { model: model.trim() } : {},
+  });
+  return (res.change || {}) as ForgeChange;
 }
 
 export async function landForgeChange(id: string): Promise<LandForgeChangeResult> {

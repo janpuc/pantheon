@@ -52,7 +52,7 @@ func TestClassifyAndWriteDomainError(t *testing.T) {
 
 	t.Run("raw ClusterIP dial tcp maps to clean upstream error", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		rawErr := errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+		rawErr := errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`)
 		writeDomainError(rec, http.StatusBadGateway, rawErr)
 		if rec.Code != http.StatusBadGateway {
 			t.Fatalf("expected 502, got %d", rec.Code)
@@ -64,7 +64,7 @@ func TestClassifyAndWriteDomainError(t *testing.T) {
 		if payload.Code != engine.ErrCodeSubRunnerUnreachable || !payload.Retryable {
 			t.Fatalf("expected sub_runner_unreachable retryable, got %+v", payload)
 		}
-		if strings.Contains(payload.Error, "10.43.88.84") || strings.Contains(payload.Error, "dial tcp") {
+		if strings.Contains(payload.Error, "192.0.2.10") || strings.Contains(payload.Error, "dial tcp") {
 			t.Fatalf("primary error leaked internal transport details: %q", payload.Error)
 		}
 	})

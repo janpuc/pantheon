@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -293,7 +294,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_run_steers_run_created ON run_steers(run_id, created_at)`,
 		`CREATE TABLE IF NOT EXISTS pantheon_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, user_agent TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS forge_changes (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, change_id TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', parent_ids_json TEXT NOT NULL DEFAULT '[]', run_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'forging', has_conflict BOOLEAN NOT NULL DEFAULT FALSE, behavior_changed BOOLEAN NOT NULL DEFAULT TRUE, diff_ast TEXT NOT NULL DEFAULT '', diff_text TEXT NOT NULL DEFAULT '', additions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, preview_url TEXT NOT NULL DEFAULT '', screenshot_artifact_id TEXT NOT NULL DEFAULT '', pre_land_op_id TEXT NOT NULL DEFAULT '', post_land_op_id TEXT NOT NULL DEFAULT '', files_json TEXT NOT NULL DEFAULT '{}', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_changes (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, change_id TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', parent_ids_json TEXT NOT NULL DEFAULT '[]', run_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'forging', has_conflict BOOLEAN NOT NULL DEFAULT FALSE, behavior_changed BOOLEAN NOT NULL DEFAULT TRUE, diff_ast TEXT NOT NULL DEFAULT '', diff_text TEXT NOT NULL DEFAULT '', additions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, preview_url TEXT NOT NULL DEFAULT '', screenshot_artifact_id TEXT NOT NULL DEFAULT '', pre_land_op_id TEXT NOT NULL DEFAULT '', post_land_op_id TEXT NOT NULL DEFAULT '', files_json TEXT NOT NULL DEFAULT '{}', file_count INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_changes_space_updated ON forge_changes(space_id, updated_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_changes_run ON forge_changes(run_id)`,
 		`CREATE TABLE IF NOT EXISTS space_symbols (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, file_path TEXT NOT NULL, symbol_name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'symbol', signature TEXT NOT NULL DEFAULT '', line INTEGER NOT NULL DEFAULT 0, callers_json TEXT NOT NULL DEFAULT '[]', updated_at TIMESTAMP NOT NULL)`,
@@ -305,6 +306,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_forge_checkpoints_change_created ON forge_checkpoints(change_id, created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS passkey_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE, public_key_cose BYTEA NOT NULL, sign_count BIGINT NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', prf_supported BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
+		`CREATE TABLE IF NOT EXISTS run_restate_dispatches (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, input_json TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS run_cancellation_cleanup (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, attempted_at TIMESTAMP NULL, completed_at TIMESTAMP NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_gate_retries (change_id TEXT PRIMARY KEY REFERENCES forge_changes(id) ON DELETE CASCADE, choice TEXT NOT NULL, input_json TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS trace_spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', op TEXT NOT NULL, service TEXT NOT NULL DEFAULT 'pantheond', status TEXT NOT NULL DEFAULT 'ok', started_at TIMESTAMP NOT NULL, duration_ms BIGINT NOT NULL DEFAULT 0, attrs_json TEXT NOT NULL DEFAULT '{}')`,
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON trace_spans(trace_id, started_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_run ON trace_spans(run_id, started_at ASC)`,
@@ -322,12 +326,45 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE runs ADD COLUMN route_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE run_steps ADD COLUMN thinking TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE run_steps ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run_steps ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run_steps ADD COLUMN detail TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_steps ADD COLUMN wait_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_steps ADD COLUMN wait_ms BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN brief TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN status_actor TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN status_changed_at TIMESTAMP NULL`,
+		`ALTER TABLE forge_changes ADD COLUMN brief TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN short_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN retry_of TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN prev_status TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN status_actor TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN status_changed_at TIMESTAMP NULL`,
+		`ALTER TABLE forge_changes ADD COLUMN gate_json TEXT NOT NULL DEFAULT ''`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
 	}
 	if s.driver == DriverPostgres {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_recipes_fts ON recipes USING GIN (to_tsvector('english', name || ' ' || description))`)
+	}
+	if err := s.execErr(ctx, `UPDATE claims SET scope = 'project:' || scope
+		WHERE scope NOT IN ('', 'global') AND scope NOT LIKE '%:%'`); err != nil {
+		return fmt.Errorf("normalize Brain claim scopes: %w", err)
+	}
+	if err := s.execErr(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_forge_short_id ON forge_changes(short_id) WHERE short_id <> ''`); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "forge_changes", "file_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.BackfillForgeShortIDs(ctx); err != nil {
+		return err
+	}
+	if err := s.BackfillForgeFileCounts(ctx); err != nil {
+		return err
 	}
 	s.DetectSearchCapabilities(ctx)
 	return nil
@@ -343,7 +380,8 @@ func scanProject(r rowScanner) (Project, error) {
 	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return p, err
 	}
-	p.Stage, p.Resume = ProjectStage(stage), unmarshalPtr[ProjectResume](resumeJSON)
+	setProjectStage(&p, ProjectStage(stage))
+	p.Resume = unmarshalPtr[ProjectResume](resumeJSON)
 	unmarshalInto(manifestJSON, &p.Manifest)
 	return p, nil
 }
@@ -353,7 +391,10 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	setDefault(&p.CreatedAt, now)
 	setDefault(&p.UpdatedAt, now)
 	setDefault(&p.LastTouchedAt, now)
-	setDefault(&p.Stage, StageSpark)
+	if p.Stage != "" && !ValidStage(p.Stage) {
+		return fmt.Errorf("invalid Space stage: %q", p.Stage)
+	}
+	setProjectStage(p, p.Stage)
 	setDefault(&p.DefaultBranch, "main")
 	if err := s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url,
@@ -382,8 +423,9 @@ func (s *Store) TouchProject(ctx context.Context, id string) error {
 
 func (s *Store) UpdateProjectStage(ctx context.Context, id string, stage ProjectStage, wakeCondition string) error {
 	if !ValidStage(stage) {
-		return fmt.Errorf("invalid project stage: %q", stage)
+		return fmt.Errorf("invalid Space stage: %q", stage)
 	}
+	stage = normalizeProjectStage(stage)
 	now := time.Now().UTC()
 	if err := s.execErr(ctx, `UPDATE projects SET stage = ?, wake_condition = ?, last_touched_at = ?, updated_at = ? WHERE id = ?`, string(stage), wakeCondition, now, now, id); err != nil {
 		return err
@@ -622,6 +664,7 @@ func scanClaim(r rowScanner) (Claim, error) {
 	if err := r.Scan(&c.ID, &c.Scope, &layer, &c.Statement, &prov, &status, &c.SupersededBy, &c.Confidence, &c.VerifyCmd, &c.ExpiresAt, &emb, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return c, err
 	}
+	c.Scope = canonicalClaimScope(c.Scope)
 	c.Layer, c.Status, c.Embedding = ClaimLayer(layer), ClaimStatus(status), decodeVector(emb)
 	unmarshalInto(prov, &c.Provenance)
 	return c, nil
@@ -630,7 +673,7 @@ func scanClaim(r rowScanner) (Claim, error) {
 func (s *Store) CreateClaim(ctx context.Context, c *Claim) error {
 	now := time.Now().UTC()
 	setDefault(&c.ID, NewID())
-	setDefault(&c.Scope, "global")
+	c.Scope = defaultStr(canonicalClaimScope(c.Scope), "global")
 	setDefault(&c.Layer, LayerWorldFact)
 	setDefault(&c.Status, ClaimActive)
 	if c.Confidence <= 0 {
@@ -642,8 +685,16 @@ func (s *Store) CreateClaim(ctx context.Context, c *Claim) error {
 }
 
 func (s *Store) ListClaims(ctx context.Context, scope string, activeOnly bool) ([]Claim, error) {
-	return queryFiltered(ctx, s, `SELECT `+claimCols+` FROM claims`, `ORDER BY confidence DESC, updated_at DESC`, 0, scanClaim,
-		filterCond{"scope = ?", scope, scope != ""}, filterCond{"status = 'active'", nil, activeOnly})
+	q := `SELECT ` + claimCols + ` FROM claims WHERE 1 = 1`
+	var args []any
+	if canonical, legacy := claimScopePair(scope); canonical != "" {
+		q += ` AND scope IN (?, ?)`
+		args = append(args, canonical, legacy)
+	}
+	if activeOnly {
+		q += ` AND status = 'active'`
+	}
+	return queryAll(ctx, s, q+` ORDER BY confidence DESC, updated_at DESC`, scanClaim, args...)
 }
 
 func (s *Store) SearchClaims(ctx context.Context, scope, query string, queryVec []float32, limit int) ([]Claim, error) {
@@ -676,12 +727,12 @@ func (s *Store) GetCompiledContext(ctx context.Context, scope string) (*Compiled
 
 // --- Runs ---
 
-const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at`
+const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id`
 
 func scanRun(r rowScanner) (Run, error) {
 	var run Run
 	var budgetJSON, verdictJSON string
-	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt); err != nil {
+	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID); err != nil {
 		return run, err
 	}
 	unmarshalInto(budgetJSON, &run.Budget)
@@ -691,19 +742,33 @@ func scanRun(r rowScanner) (Run, error) {
 
 func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	setDefault(&r.ID, NewID())
-	setDefault(&r.StartedAt, time.Now().UTC())
-	if err := s.execErr(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	now := time.Now().UTC()
+	setDefault(&r.StartedAt, now)
+	setTerminalStatusMetadata(r.Status, "run", &r.StatusReason, &r.StatusActor, &r.StatusChangedAt, now)
+	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET restate_invocation_id=excluded.restate_invocation_id,
 		role=CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
 		model=CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
 		route_reason=CASE WHEN excluded.route_reason != '' THEN excluded.route_reason ELSE runs.route_reason END,
-		status=excluded.status, steps=excluded.steps, input_tokens=excluded.input_tokens, cached_tokens=excluded.cached_tokens,
-		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at`,
-		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt); err != nil {
+		status=excluded.status, steps=(SELECT COUNT(*) FROM run_steps WHERE run_id=runs.id), input_tokens=excluded.input_tokens, cached_tokens=excluded.cached_tokens,
+		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at,
+		status_reason=excluded.status_reason, status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at
+		WHERE runs.status NOT IN ('cancelled', 'timed_out', 'failed', 'succeeded')`,
+		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID)
+	if err := affectedStatus(res, err); err != nil {
 		return err
 	}
 	s.notify(ctx, PulseRunUpdated, r.ProjectID, r.ID)
 	return nil
+}
+
+func (s *Store) ReserveQueuedRun(ctx context.Context, r *Run) error {
+	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID)
+}
+
+func (s *Store) ActivateQueuedRun(ctx context.Context, id, invocationID string) error {
+	return affectedStatus(s.exec(ctx, `UPDATE runs SET status='running', restate_invocation_id=? WHERE id=? AND status='queued'`, invocationID, id))
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
@@ -719,15 +784,38 @@ func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Ru
 
 func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) {
 	run, err := s.GetRun(ctx, id)
-	if err != nil || (run.Status != "running" && run.Status != "queued") {
-		return run, err
+	if err != nil {
+		return nil, err
 	}
-	reason, now := defaultStr(strings.TrimSpace(reason), "cancelled by operator"), time.Now().UTC()
-	run.Status, run.FinishedAt = "cancelled", &now
-	if run.Verdict == nil {
-		run.Verdict = &RunVerdict{Success: false, Summary: reason, Error: reason}
+	reason, now := statusReasonSentence(reason, "Cancelled by you."), time.Now().UTC()
+	verdict := marshalJSON(&RunVerdict{Summary: reason, Error: reason})
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		// Finalization records the run verdict before publishing its Forge change.
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE runs SET status='cancelled', finished_at=?, verdict_json=?, status_reason=?, status_actor='user', status_changed_at=? WHERE id=? AND (status IN ('queued', 'running') OR (status IN ('failed', 'succeeded') AND EXISTS (SELECT 1 FROM forge_changes WHERE run_id=runs.id AND status='forging')))`), now, verdict, reason, now, id)
+		if err := affectedStatus(res, err); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE forge_changes SET prev_status=status, status='abandoned', status_reason=?, status_actor='user', status_changed_at=?, updated_at=? WHERE run_id=? AND status NOT IN ('abandoned', 'landed')`), reason, now, now, id)
+		if err != nil {
+			return err
+		}
+		if _, err := s.resolveTasksForForgeChange(ctx, tx, run.ProjectID, id, "", "cancelled", now); err != nil {
+			return err
+		}
+		return s.queueRunCancellation(ctx, tx, id)
+	})
+	if errors.Is(err, ErrStateChanged) {
+		return s.GetRun(ctx, id)
 	}
-	return run, s.UpsertRun(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	s.notify(ctx, PulseRunUpdated, run.ProjectID, id)
+	s.notify(ctx, PulseForgeUpdated, run.ProjectID, "chg-"+id)
+	s.notify(ctx, PulseInboxUpdated, run.ProjectID, "")
+	readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer stop()
+	return s.GetRun(readCtx, id)
 }
 
 func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (int64, error) {
@@ -736,7 +824,7 @@ func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (i
 	}
 	now := time.Now().UTC()
 	verdictJSON := marshalJSON(&RunVerdict{Success: false, Summary: "run timed out during stale run reconciliation", Error: "stale run exceeded maximum wall time"})
-	res, err := s.exec(ctx, `UPDATE runs SET status='timed_out', finished_at=?, verdict_json=CASE WHEN verdict_json='' THEN ? ELSE verdict_json END WHERE status IN ('running', 'queued') AND started_at < ?`, now, verdictJSON, now.Add(-maxAge))
+	res, err := s.exec(ctx, `UPDATE runs SET status='timed_out', finished_at=?, status_changed_at=?, status_actor='system', status_reason='Pantheon stopped this build after the time limit.', verdict_json=CASE WHEN verdict_json='' THEN ? ELSE verdict_json END WHERE status IN ('running', 'queued') AND started_at < ?`, now, now, verdictJSON, now.Add(-maxAge))
 	if err != nil {
 		return 0, err
 	}
@@ -781,7 +869,20 @@ func (s *Store) SaveArtifact(ctx context.Context, runID, mimeType string, data [
 }
 
 func (s *Store) SaveFileArtifact(ctx context.Context, projectID, runID, filename, mimeType string, data []byte) (*Artifact, error) {
-	mimeType, rawID := defaultStr(mimeType, "application/octet-stream"), NewID()
+	return s.saveFileArtifact(ctx, NewID(), projectID, runID, filename, mimeType, data, false)
+}
+
+// SaveRunOutputArtifact preserves the first artifact for an output slot across finalization retries.
+func (s *Store) SaveRunOutputArtifact(ctx context.Context, projectID, runID, slot, filename, mimeType string, data []byte) (*Artifact, error) {
+	rawID := "run-output-" + sha256Hex([]byte(runID+"\x00"+slot))
+	if artifact, err := s.GetArtifactMeta(ctx, rawID); !errors.Is(err, sql.ErrNoRows) {
+		return artifact, err
+	}
+	return s.saveFileArtifact(ctx, rawID, projectID, runID, filename, mimeType, data, true)
+}
+
+func (s *Store) saveFileArtifact(ctx context.Context, rawID, projectID, runID, filename, mimeType string, data []byte, stable bool) (*Artifact, error) {
+	mimeType = defaultStr(mimeType, "application/octet-stream")
 	cleanName := filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/"))
 	if cleanName == "." || cleanName == "/" || cleanName == ".." || cleanName == "" {
 		cleanName = defaultFilenameForMime(rawID, mimeType)
@@ -794,7 +895,16 @@ func (s *Store) SaveFileArtifact(ctx context.Context, projectID, runID, filename
 		}, cleanName)
 	}
 	path := filepath.Join(s.artifactDir, rawID)
-	if err := os.WriteFile(path, data, 0o640); err != nil {
+	if stable {
+		if err := writeRunOutputFile(path, data); err != nil {
+			return nil, fmt.Errorf("write run output file: %w", err)
+		}
+		var err error
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read run output file: %w", err)
+		}
+	} else if err := os.WriteFile(path, data, 0o640); err != nil {
 		return nil, fmt.Errorf("write artifact file: %w", err)
 	}
 	a := &Artifact{
@@ -802,8 +912,33 @@ func (s *Store) SaveFileArtifact(ctx context.Context, projectID, runID, filename
 		Filename: cleanName, MimeType: mimeType, ContentType: mimeType, SizeBytes: int64(len(data)),
 		SHA256: sha256Hex(data), DownloadURL: "/api/v1/artifacts/" + rawID + "/download", StoragePath: path, CreatedAt: time.Now().UTC(),
 	}
-	return a, s.execErr(ctx, `INSERT INTO artifacts (`+artifactCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.ProjectID, a.RunID, a.Filename, a.MimeType, a.SizeBytes, a.SHA256, a.StoragePath, a.CreatedAt)
+	q := `INSERT INTO artifacts (` + artifactCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if stable {
+		q += ` ON CONFLICT(id) DO NOTHING`
+	}
+	if err := s.execErr(ctx, q, a.ID, a.ProjectID, a.RunID, a.Filename, a.MimeType, a.SizeBytes, a.SHA256, a.StoragePath, a.CreatedAt); err != nil {
+		return nil, err
+	}
+	if stable {
+		return s.GetArtifactMeta(ctx, a.ID)
+	}
+	return a, nil
+}
+
+func writeRunOutputFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".run-output-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(data)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), path); !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 func (s *Store) GetArtifactMeta(ctx context.Context, id string) (*Artifact, error) {
@@ -868,6 +1003,8 @@ func (s *Store) RecordTankUsage(ctx context.Context, model string, inputTok, cac
 	if strings.TrimSpace(model) == "" {
 		return nil
 	}
+	inputTok = max(inputTok, 0)
+	cachedTok = min(max(cachedTok, 0), inputTok)
 	return s.execErr(ctx, `INSERT INTO tank_usage (logical_model, requests, input_tokens, cached_tokens, output_tokens, cost_usd, updated_at) VALUES (?, 1, ?, ?, ?, ?, ?) ON CONFLICT(logical_model) DO UPDATE SET requests=tank_usage.requests+1, input_tokens=tank_usage.input_tokens+excluded.input_tokens, cached_tokens=tank_usage.cached_tokens+excluded.cached_tokens, output_tokens=tank_usage.output_tokens+excluded.output_tokens, cost_usd=tank_usage.cost_usd+excluded.cost_usd, updated_at=excluded.updated_at`,
 		model, inputTok, cachedTok, outputTok, costUSD, time.Now().UTC())
 }
@@ -973,8 +1110,32 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 	setDefault(&st.Status, "running")
 	tail := func(v string) string { return v[max(len(v)-4000, 0):] }
 	thinkTail := func(v string) string { return v[max(len(v)-1500, 0):] }
-	if err := s.execErr(ctx, `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, thinking=excluded.thinking, output_tokens=excluded.output_tokens, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at`,
-		st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), thinkTail(st.Thinking), st.OutputTokens, st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt); err != nil {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE runs SET steps=steps WHERE id=? AND status NOT IN ('cancelled', 'timed_out')`), st.RunID); err != nil {
+			return err
+		}
+		if st.Seq > 0 {
+			// Durable replay can encounter a step written before IDs were derived from the sequence.
+			var id string
+			err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM run_steps WHERE run_id=? AND seq=? ORDER BY started_at DESC, id LIMIT 1`), st.RunID, st.Seq).Scan(&id)
+			if err == nil {
+				st.ID = id
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		const q = `INSERT INTO run_steps (id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at, attempt, detail, wait_reason, wait_ms)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id=? AND status IN ('cancelled', 'timed_out'))
+			ON CONFLICT(id) DO UPDATE SET step_name=excluded.step_name, phase=excluded.phase, attempt=excluded.attempt, status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, thinking=excluded.thinking, output_tokens=excluded.output_tokens, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at, detail=excluded.detail, wait_reason=excluded.wait_reason, wait_ms=excluded.wait_ms`
+		res, err := tx.ExecContext(ctx, s.rebind(q), st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), thinkTail(st.Thinking), st.OutputTokens, st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt, st.Attempt, tail(st.Detail), st.WaitReason, st.WaitMs, st.RunID)
+		if err := affectedStatus(res, err); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE runs SET steps=(SELECT COUNT(*) FROM run_steps WHERE run_id=?) WHERE id=?`), st.RunID, st.RunID)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	s.notify(ctx, PulseRunStep, st.ProjectID, defaultStr(st.RunID, st.ID))
@@ -982,11 +1143,11 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	return queryAll(ctx, s, `SELECT id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at FROM run_steps WHERE run_id = ? ORDER BY seq ASC, started_at ASC`,
+	return queryAll(ctx, s, `SELECT id, run_id, project_id, seq, step_name, phase, status, role, model, route_reason, summary, files_json, stdout_tail, stderr_tail, thinking, output_tokens, tokens_per_sec, elapsed_ms, started_at, finished_at, attempt, detail, wait_reason, wait_ms FROM run_steps WHERE run_id = ? ORDER BY seq ASC, started_at ASC`,
 		func(r rowScanner) (RunStep, error) {
 			var st RunStep
 			var filesJSON string
-			if err := r.Scan(&st.ID, &st.RunID, &st.ProjectID, &st.Seq, &st.StepName, &st.Phase, &st.Status, &st.Role, &st.Model, &st.RouteReason, &st.Summary, &filesJSON, &st.StdoutTail, &st.StderrTail, &st.Thinking, &st.OutputTokens, &st.TokensPerSec, &st.ElapsedMs, &st.StartedAt, &st.FinishedAt); err != nil {
+			if err := r.Scan(&st.ID, &st.RunID, &st.ProjectID, &st.Seq, &st.StepName, &st.Phase, &st.Status, &st.Role, &st.Model, &st.RouteReason, &st.Summary, &filesJSON, &st.StdoutTail, &st.StderrTail, &st.Thinking, &st.OutputTokens, &st.TokensPerSec, &st.ElapsedMs, &st.StartedAt, &st.FinishedAt, &st.Attempt, &st.Detail, &st.WaitReason, &st.WaitMs); err != nil {
 				return st, err
 			}
 			unmarshalInto(filesJSON, &st.FilesTouched)
@@ -1149,13 +1310,13 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE projects SET repo_url=?, manifest_json=?, resume_json=?, updated_at=?, last_touched_at=? WHERE id=?`), src.RepoURL, marshalJSON(src.Manifest), srcResume, now, now, sourceID); err != nil {
 			return fmt.Errorf("update source project %s: %w", sourceID, err)
 		}
-		move := func(ids []string, q, dst, old string) (int, error) {
+		move := func(ids []string, q, dst string, old ...any) (int, error) {
 			n := 0
 			for _, id := range ids {
 				if id = strings.TrimSpace(id); id == "" {
 					continue
 				}
-				res, err := tx.ExecContext(ctx, s.rebind(q), dst, now, id, old)
+				res, err := tx.ExecContext(ctx, s.rebind(q), append([]any{dst, now, id}, old...)...)
 				if err != nil {
 					return 0, err
 				}
@@ -1168,7 +1329,8 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 		if movedTasks, err = move(req.TaskIDs, `UPDATE tasks SET project_id=?, updated_at=? WHERE id=? AND project_id=?`, newID, sourceID); err != nil {
 			return err
 		}
-		movedClaims, err = move(req.ClaimIDs, `UPDATE claims SET scope=?, updated_at=? WHERE id=? AND scope=?`, "project:"+newID, "project:"+sourceID)
+		canonical, legacy := claimScopePair(scopeForProject(sourceID))
+		movedClaims, err = move(req.ClaimIDs, `UPDATE claims SET scope=?, updated_at=? WHERE id=? AND scope IN (?, ?)`, scopeForProject(newID), canonical, legacy)
 		return err
 	})
 	if err != nil {
@@ -1184,7 +1346,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	if id = strings.TrimSpace(id); id == "" {
 		return fmt.Errorf("project id is required")
 	}
-	scope := "project:" + id
+	scope, legacy := claimScopePair(scopeForProject(id))
 	var artifactPaths []string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		rows, qerr := tx.QueryContext(ctx, s.rebind(`SELECT storage_path FROM artifacts WHERE run_id IN (SELECT id FROM runs WHERE project_id = ?)`), id)
@@ -1212,9 +1374,11 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 				return fmt.Errorf("delete project children: %w", err)
 			}
 		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM claims WHERE scope IN (?, ?)`), scope, legacy); err != nil {
+			return fmt.Errorf("delete project claims: %w", err)
+		}
 		for _, q := range []string{
 			`DELETE FROM model_policies WHERE scope = ?`,
-			`DELETE FROM claims WHERE scope = ?`,
 			`DELETE FROM compiled_contexts WHERE scope = ? OR scope = 'global'`,
 		} {
 			if _, err := tx.ExecContext(ctx, s.rebind(q), scope); err != nil {
@@ -1244,18 +1408,23 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 // --- Forge Changes & Space Symbols ---
 
-const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at`
+const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json`
 
 func scanForgeChange(r rowScanner) (ForgeChange, error) {
+	return scanForgeChangeWith(r)
+}
+
+func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 	var c ForgeChange
-	var parentsJSON, status, filesJSON string
-	if err := r.Scan(
+	var parentsJSON, status, filesJSON, gateJSON string
+	if err := r.Scan(append([]any{
 		&c.ID, &c.SpaceID, &c.ChangeID, &c.CommitID, &parentsJSON, &c.RunID,
 		&c.Title, &c.Summary, &status, &c.HasConflict, &c.BehaviorChanged,
 		&c.DiffAST, &c.DiffText, &c.Additions, &c.Deletions,
 		&c.PreviewURL, &c.ScreenshotArtifactID, &c.PreLandOpID, &c.PostLandOpID,
-		&filesJSON, &c.CreatedAt, &c.UpdatedAt,
-	); err != nil {
+		&filesJSON, &c.CreatedAt, &c.UpdatedAt, &c.ShortID, &c.Brief, &c.RetryOf, &c.PrevStatus,
+		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON,
+	}, extra...)...); err != nil {
 		return c, err
 	}
 	c.Status = ForgeChangeStatus(status)
@@ -1264,16 +1433,24 @@ func scanForgeChange(r rowScanner) (ForgeChange, error) {
 		c.ParentIDs = []string{}
 	}
 	unmarshalInto(filesJSON, &c.Files)
+	if c.Status == ForgeStatusGate {
+		c.Gate = unmarshalPtr[ForgeGate](gateJSON)
+	}
 	return c, nil
 }
 
 // UpsertForgeChange inserts or updates a ForgeChange node and emits a forge_updated pulse.
 func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
+	return s.SaveForgeChange(ctx, c, "")
+}
+
+func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected ForgeChangeStatus) error {
 	now := time.Now().UTC()
 	setDefault(&c.ID, NewID())
 	setDefault(&c.SpaceID, "global")
 	setDefault(&c.ChangeID, strings.ToLower(c.ID[:min(12, len(c.ID))]))
 	setDefault(&c.Status, ForgeStatusForging)
+	setTerminalStatusMetadata(string(c.Status), "change", &c.StatusReason, &c.StatusActor, &c.StatusChangedAt, now)
 	if c.ParentIDs == nil {
 		c.ParentIDs = []string{}
 	}
@@ -1285,7 +1462,8 @@ func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
 	if len(c.Files) > 0 {
 		filesJSON = marshalJSON(c.Files)
 	}
-	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id = ? AND status IN ('cancelled', 'timed_out'))
 		ON CONFLICT(id) DO UPDATE SET
 			space_id=excluded.space_id,
 			change_id=excluded.change_id,
@@ -1306,14 +1484,33 @@ func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
 			pre_land_op_id=excluded.pre_land_op_id,
 			post_land_op_id=excluded.post_land_op_id,
 			files_json=excluded.files_json,
-			updated_at=excluded.updated_at`
-	if err := s.execErr(ctx, q,
-		c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
-		c.Title, c.Summary, string(c.Status), c.HasConflict, c.BehaviorChanged,
-		c.DiffAST, c.DiffText, c.Additions, c.Deletions,
-		c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
-		filesJSON, c.CreatedAt, c.UpdatedAt,
-	); err != nil {
+			updated_at=excluded.updated_at,
+			brief=CASE WHEN excluded.brief <> '' THEN excluded.brief ELSE forge_changes.brief END,
+			prev_status=excluded.prev_status, status_reason=excluded.status_reason,
+			status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at,
+			gate_json=CASE WHEN excluded.gate_json <> 'null' THEN excluded.gate_json ELSE forge_changes.gate_json END,
+			short_id=CASE WHEN forge_changes.short_id = '' THEN excluded.short_id ELSE forge_changes.short_id END,
+			file_count=CASE WHEN excluded.file_count > 0 THEN excluded.file_count ELSE forge_changes.file_count END
+		WHERE forge_changes.status NOT IN ('abandoned', 'failed', 'declined')
+		AND (forge_changes.status <> 'landed' OR ? = 'landed' OR ? = 'landed')
+		AND (? = '' OR forge_changes.status = ?)
+		RETURNING short_id`
+	err := s.withForgeShortID(ctx, c.ID, func(shortID string) error {
+		err := s.queryRow(ctx, q,
+			c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
+			c.Title, c.Summary, string(c.Status), c.HasConflict, c.BehaviorChanged,
+			c.DiffAST, c.DiffText, c.Additions, c.Deletions,
+			c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
+			filesJSON, c.CreatedAt, c.UpdatedAt, shortID, c.Brief, c.RetryOf, c.PrevStatus,
+			c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), forgeFileCount(c.Files, c.DiffText, c.DiffAST),
+			c.RunID, c.Status, expected, expected, expected,
+		).Scan(&c.ShortID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrStateChanged
+		}
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	s.notify(ctx, PulseForgeUpdated, c.SpaceID, c.ID)
@@ -1321,7 +1518,10 @@ func (s *Store) UpsertForgeChange(ctx context.Context, c *ForgeChange) error {
 }
 
 func (s *Store) GetForgeChange(ctx context.Context, id string) (*ForgeChange, error) {
-	return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE id = ? OR change_id = ? LIMIT 1`, id, id), scanForgeChange)
+	if space, shortID, ok := strings.Cut(id, ":"); ok {
+		return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE space_id=? AND short_id=? AND short_id<>''`, space, shortID), scanForgeChange)
+	}
+	return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE id=? OR change_id=? OR (short_id=? AND short_id<>'') ORDER BY CASE WHEN id=? THEN 0 WHEN short_id=? THEN 1 ELSE 2 END LIMIT 1`, id, id, id, id, id), scanForgeChange)
 }
 
 func (s *Store) GetForgeChangeByRun(ctx context.Context, runID string) (*ForgeChange, error) {
@@ -1453,9 +1653,9 @@ func (s *Store) ListXRayEvents(ctx context.Context, changeID, runID string, limi
 	}
 	changeID, runID = strings.TrimSpace(changeID), strings.TrimSpace(runID)
 	if changeID != "" && runID != "" {
-		return queryAll(ctx, s, `SELECT `+forgeXRayCols+` FROM forge_xray_events WHERE change_id = ? OR run_id = ? ORDER BY created_at ASC LIMIT ?`, scanForgeXRayEvent, changeID, runID, limit)
+		return queryAll(ctx, s, `SELECT `+forgeXRayCols+xrayObservedEvents+` WHERE change_id = ? OR run_id = ? ORDER BY created_at ASC, id LIMIT ?`, scanForgeXRayEvent, changeID, runID, limit)
 	}
-	return queryFiltered(ctx, s, `SELECT `+forgeXRayCols+` FROM forge_xray_events`, `ORDER BY created_at ASC`, limit, scanForgeXRayEvent,
+	return queryFiltered(ctx, s, `SELECT `+forgeXRayCols+xrayObservedEvents, `ORDER BY created_at ASC, id`, limit, scanForgeXRayEvent,
 		filterCond{"change_id = ?", changeID, changeID != ""},
 		filterCond{"run_id = ?", runID, runID != ""})
 }
@@ -1547,38 +1747,81 @@ func (s *Store) ListPasskeyCredentials(ctx context.Context, userID string) ([]Pa
 		filterCond{"user_id = ?", strings.TrimSpace(userID), strings.TrimSpace(userID) != ""})
 }
 
-// ResolveTasksForForgeChange atomically closes any linked legacy Inbox tasks when a Forge Change is
-// landed, abandoned, or resolved so Inbox waiting badges never stay stuck as ghosts.
+// ResolveTasksForForgeChange closes linked decision tasks as a group.
 func (s *Store) ResolveTasksForForgeChange(ctx context.Context, spaceID, runID, resolution string) (int, error) {
-	spaceID = strings.TrimSpace(spaceID)
-	runID = strings.TrimSpace(runID)
-	if spaceID == "" && runID == "" {
-		return 0, nil
-	}
-	tasks, err := s.ListTasks(ctx, spaceID, TaskStatusWaitingHuman)
+	var resolved int
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		resolved, err = s.resolveTasksForForgeChange(ctx, tx, spaceID, runID, "", resolution, time.Now().UTC())
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
-	resolved := 0
-	for i := range tasks {
-		t := tasks[i]
-		match := runID == "" || strings.TrimSpace(t.ClaimedByRunID) == runID
-		if !match && t.Card != nil && strings.TrimSpace(t.Card.RunID) == runID {
-			match = true
-		}
-		if !match {
-			continue
-		}
-		t.Status = TaskStatusDone
-		if t.Card != nil && strings.TrimSpace(t.Card.ChosenOption) == "" && strings.TrimSpace(resolution) != "" {
-			t.Card.ChosenOption = strings.TrimSpace(resolution)
-		}
-		if err := s.UpdateTask(ctx, &t); err != nil {
-			return resolved, err
-		}
-		resolved++
+	if resolved > 0 {
+		s.notify(ctx, PulseInboxUpdated, spaceID, "")
 	}
 	return resolved, nil
+}
+
+func (s *Store) resolveTasksForForgeChange(ctx context.Context, tx *sql.Tx, spaceID, runID, directTaskID, resolution string, now time.Time) (int, error) {
+	if runID == "" && directTaskID == "" {
+		return 0, nil
+	}
+	gateTaskIDs := make(map[string]bool)
+	if directTaskID != "" {
+		gateTaskIDs[directTaskID] = true
+	}
+	if runID != "" {
+		rows, err := tx.QueryContext(ctx, s.rebind(`SELECT gate_json FROM forge_changes WHERE run_id=?`), runID)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			if gate := unmarshalPtr[ForgeGate](raw); gate != nil && gate.TaskID != "" {
+				gateTaskIDs[gate.TaskID] = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rows.Close()
+	}
+	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT `+taskCols+` FROM tasks WHERE status IN ('waiting_human','blocked') AND (project_id=? OR ?='')`), spaceID, spaceID)
+	if err != nil {
+		return 0, err
+	}
+	var tasks []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if gateTaskIDs[t.ID] || runID != "" && (t.ClaimedByRunID == runID || t.Card != nil && t.Card.RunID == runID) {
+			tasks = append(tasks, t)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	for _, t := range tasks {
+		if t.Card != nil && t.Card.ChosenOption == "" {
+			t.Card.ChosenOption = resolution
+		}
+		if err := execTaskState(ctx, tx, s, t.ID, TaskStatusDone, t.Card, now); err != nil {
+			return 0, err
+		}
+	}
+	return len(tasks), nil
 }
 
 // --- Distributed Trace Spans ---

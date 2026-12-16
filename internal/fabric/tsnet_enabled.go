@@ -28,7 +28,7 @@ func TSNetStatusFor(cfg TSNetConfig) TSNetStatus {
 		Enabled:  true,
 		Compiled: true,
 		Hostname: host,
-		Note:     "embedded tsnet hook compiled; wire tailscale.com/tsnet.Server to join tailnet",
+		Note:     "embedded tsnet hook compiled. Wire tailscale.com/tsnet.Server to join tailnet",
 	}
 }
 

@@ -51,6 +51,7 @@ type RemoteSubRequest struct {
 	History           []Message         `json:"history,omitempty"`
 	UserPrompt        string            `json:"user_prompt"`
 	Images            []ImageAttachment `json:"images,omitempty"`
+	MaxSteps          int               `json:"max_steps,omitempty"`
 	MCPServerURL      string            `json:"mcp_server_url"`
 	MCPToken          string            `json:"mcp_token,omitempty"`
 	WorkDir           string            `json:"work_dir,omitempty"`
@@ -109,7 +110,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	body, err := json.Marshal(RemoteSubRequest{
 		Adapter: r.AdapterName, Command: r.Command, Args: r.Args, Model: req.Model, Effort: req.Effort,
 		SystemPrompt: req.SystemPrompt, CompiledPacket: req.CompiledPacket, LocalSystemPrompt: req.LocalSystemPrompt,
-		History: req.History, UserPrompt: req.UserPrompt, Images: req.Images,
+		History: req.History, UserPrompt: req.UserPrompt, Images: req.Images, MaxSteps: req.MaxSteps,
 		MCPServerURL: req.MCPServerURL, MCPToken: req.MCPToken, WorkDir: req.WorkDir, Stream: onEvent != nil,
 		TraceParent: traceParent,
 	})
@@ -124,7 +125,8 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 		wrapped := onEvent
 		if onEvent != nil {
 			wrapped = func(ev StreamEvent) {
-				if ev.Type == "text_delta" || ev.Type == "thought_delta" || ev.Type == "tool_start" || ev.Type == "tool_result" {
+				switch ev.Type {
+				case "text_delta", "thought_delta", "thought_progress", "tool_start", "tool_result":
 					emittedOutput = true
 				}
 				onEvent(ev)

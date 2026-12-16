@@ -18,12 +18,17 @@ import (
 )
 
 type slashCommandDef struct {
-	cmd, hint, usage string
-	aliases          []string
-	minArgs          int
-	zeroArg, hidden  bool
-	run              func(m Model, rest string) (tea.Model, tea.Cmd)
+	cmd, group, arg, hint, usage string
+	keyAction                    string
+	aliases                      []string
+	minArgs                      int
+	zeroArg, hidden              bool
+	when                         func(m Model) bool
+	run                          func(m Model, rest string) (tea.Model, tea.Cmd)
 }
+
+// slashGroups is the display order of the grouped slash menu.
+var slashGroups = []string{"Space", "Model", "Stream", "Forge", "App"}
 
 var slashCommandRegistry []slashCommandDef
 
@@ -34,205 +39,95 @@ func (m Model) usageErr(usageText string) (tea.Model, tea.Cmd) {
 
 func init() {
 	slashCommandRegistry = []slashCommandDef{
-		{cmd: "/model", hint: "<model-id> switch foreground voice", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/in", group: "Space", arg: "<space>", hint: "mount or create a Space", keyAction: "palette", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if rest == "" {
-				m.palette.Open, m.palette.Query = true, "model"
-				m.refreshPaletteItems()
-				return m, nil
+				return m.openPickerScoped(pickerScopeSpaces), nil
 			}
-			return m, m.cmdSelectModel(rest)
+			return m.mountProject(rest)
 		}},
-		{cmd: "/in", hint: "<space> mount or create Space context", minArgs: 1, usage: "Usage: /in <space-id>", run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.mountProject(rest) }},
-		{cmd: "/out", hint: "return to global stream", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.mountProject("") }},
-		{cmd: "/local", aliases: []string{"/pin"}, hint: "[path|off] toggle ephemeral local session access", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
-		{cmd: "/unpin", zeroArg: true, hidden: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.handleLocalCommand("off") }},
-		{cmd: "/workers", hint: "inspect live and recent cluster worker jobs", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.openWorkersOverlay(strings.TrimSpace(rest)) }},
-		{cmd: "/sanctuary", hint: "enter living Ambient Sanctuary view", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.enterSanctuary() }},
-		{cmd: "/clear", hint: "clear visible stream canvas (keeps history)", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.clearStreamCanvas() }},
-		{cmd: "/history", hint: "reload persisted stream history", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
-			m.notice = "reloading stream history"
-			return m, m.cmdFetchEvents()
-		}},
-		{cmd: "/revert", hint: "[path] restore previous local file before Pantheon edit", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/out", group: "Space", hint: "back to the global Stream", zeroArg: true, when: func(m Model) bool { return m.project != "" }, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.mountProject("") }},
+		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let the Mouth and ! shell touch files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
+		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before the Mouth edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if m.bridge == nil {
 				return m.usageErr("No local edits to revert.")
 			}
 			if msgText, err := m.bridge.RevertFile(rest); err != nil {
 				m.appendError(err.Error())
 			} else {
-				m.notice = "reverted local edit"
 				m.appendSystem(msgText)
+				return m, m.setNotice("Reverted the local edit", noticeTTL)
 			}
 			return m, nil
 		}},
-		{cmd: "/forge", hint: "switch to Forge living change graph", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabForge, false) }},
-		{cmd: "/inbox", hint: "switch to Inbox triage view", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabInbox, false) }},
-		{cmd: "/projects", hint: "switch to Projects and Brain view", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.switchTab(TabProjects, false) }},
-		{cmd: "/run", hint: "<project> <brief> dispatch durable worker run", minArgs: 2, usage: "Usage: /run <project> <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			parts := strings.SplitN(rest, " ", 2)
-			return m, tea.Batch(actionCmd(20*time.Second, func(ctx context.Context) (string, error) {
-				r, err := apiDo[*brain.Run](m.client, ctx, http.MethodPost, "/api/v1/runs", map[string]any{"project_id": parts[0], "brief": parts[1]})
-				if err != nil {
-					return "", err
-				}
-				return "run started: " + r.ID, nil
-			}), m.scheduleWorkerPoll())
-		}},
-		{cmd: "/steer", hint: "[run-id] <msg> steer an active run live", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			runID, steerMsg := parseSteerArgs(rest, m.status)
-			if runID == "" || steerMsg == "" {
-				return m.usageErr("Usage: /steer <run-id> <message> (or /steer <message> when 1 run is active)")
+
+		{cmd: "/model", group: "Model", arg: "<model>", hint: "change the model of the Mouth", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			if rest == "" {
+				return m.openPickerScoped(pickerScopeModels), nil
 			}
-			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
-				st, err := apiKey[*brain.RunSteer](m.client, ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"message": steerMsg}, "steer")
-				if err != nil {
-					return "", err
-				}
-				return fmt.Sprintf("steered %s: %s", truncateStr(runID, 10), truncateStr(st.Message, 50)), nil
-			})
+			return m, m.cmdSelectModel(rest)
 		}},
-		{cmd: "/steps", hint: "[run-id] inspect vertical Step Rail", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			target := strings.TrimSpace(rest)
-			if target == "" && len(m.recentRuns()) > 0 {
-				target = m.recentRuns()[0].ID
-			}
-			if target == "" {
-				return m.usageErr("Usage: /steps <run-id>")
-			}
-			return m, dumpCmd(func(ctx context.Context) (string, error) {
-				steps, steers, err := m.client.FetchRunSteps(ctx, target)
-				if err != nil {
-					return "", err
-				}
-				lines := []string{fmt.Sprintf("Step Rail for run %s (%d steps):", target, len(steps))}
-				for _, st := range steps {
-					mark := pick(st.Status == "done", "✓", pick(st.Status == "failed", "✗", "●"))
-					line := fmt.Sprintf("  %s [%s] %s (%dms)", mark, st.Phase, st.StepName, st.ElapsedMs)
-					if st.Model != "" {
-						line += fmt.Sprintf("  %s / %s", st.Role, shortName(st.Model)) + pick(st.RouteReason != "", " ("+st.RouteReason+")", "")
-					}
-					lines = append(lines, line)
-					if st.Summary != "" {
-						lines = append(lines, "      "+st.Summary)
-					}
-				}
-				for _, sr := range steers {
-					lines = append(lines, fmt.Sprintf("  [steer:%s] %s", pick(sr.AppliedAt != nil, "applied", "queued"), sr.Message))
-				}
-				return strings.Join(lines, "\n"), nil
-			})
-		}},
-		{cmd: "/deep", hint: "<prompt> run explicit deep-role reasoning"},
-		{cmd: "/policy", hint: "inspect 5-role model policy", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
-			proj := m.project
-			return m, dumpCmd(func(ctx context.Context) (string, error) {
-				pols, err := apiKey[[]PolicyView](m.client, ctx, http.MethodGet, withQueryParam("/api/v1/policy", "project_id", proj), nil, "policies")
-				if err != nil {
-					return "", err
-				}
-				lines := []string{fmt.Sprintf("5-Role Model Policy (%s):", pick(proj != "", "project:"+proj, "global"))}
-				for _, p := range pols {
-					lines = append(lines, fmt.Sprintf("  %-6s [%-10s] %s", p.Role, pick(p.Enabled, "on", "opt-in/off"), p.PrimaryModel))
-				}
-				return strings.Join(lines, "\n"), nil
-			})
-		}},
-		{cmd: "/scoreboard", hint: "show personal model scoreboard", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
-			return m, dumpCmd(func(ctx context.Context) (string, error) {
-				rows, err := apiKey[[]brain.ScoreboardRow](m.client, ctx, http.MethodGet, "/api/v1/scoreboard", nil, "rows")
-				if err != nil {
-					return "", err
-				}
-				if len(rows) == 0 {
-					return "Scoreboard is empty.", nil
-				}
-				lines := []string{"Personal Scoreboard (role / model):"}
-				for _, r := range rows {
-					lines = append(lines, fmt.Sprintf("  %-6s %-26s runs=%-3d pass=%3.0f%% tok/s=%5.1f wins=%d spend=$%.4f saved=$%.4f",
-						r.Role, shortName(r.Model), r.Runs, r.PassRate, r.AvgTokPerSec, r.CompareWins, r.ActualSpendUSD, r.SavingsUSD))
-				}
-				return strings.Join(lines, "\n"), nil
-			})
-		}},
-		{cmd: "/compare", hint: "<model-a> <model-b> <prompt> side-by-side A/B", minArgs: 3, usage: "Usage: /compare <model-a> <model-b> <prompt>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/deep", group: "Model", arg: "<prompt>", hint: "one Frontier answer for this prompt"},
+		{cmd: "/compare", group: "Model", arg: "<a> <b> <prompt>", hint: "answer with two models side by side", minArgs: 3, usage: "Usage: /compare <model-a> <model-b> <prompt>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			parts := strings.SplitN(rest, " ", 3)
 			m.streaming = true
-			m.appendSystem(fmt.Sprintf("Comparing %s vs %s", parts[0], parts[1]))
+			m.appendSystem(fmt.Sprintf("Comparing %s and %s", parts[0], parts[1]))
 			return m, withTimeoutCmd(120*time.Second, func(ctx context.Context) tea.Msg {
 				v, err := apiDo[*CompareResult](m.client, ctx, http.MethodPost, "/api/v1/stream/compare",
 					map[string]any{"project_id": m.project, "model_a": parts[0], "model_b": parts[1], "message": parts[2]})
 				return apiMsg[*CompareResult]{v, err}
 			})
 		}},
-		{cmd: "/spark", hint: "<idea> capture a new Spark", minArgs: 1, usage: "Usage: /spark <idea>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			return m, actionCmd(30*time.Second, func(ctx context.Context) (string, error) {
-				t, err := apiKey[*brain.Task](m.client, ctx, http.MethodPost, "/api/v1/sparks", map[string]any{"idea": rest}, "task")
-				if err != nil {
-					return "", err
-				}
-				return "spark created: " + t.ProjectID, nil
-			})
-		}},
-		{cmd: "/attach", hint: "<local-path> upload and attach a file", minArgs: 1, usage: "Usage: /attach <local-file-path>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+
+		{cmd: "/attach", group: "Stream", arg: "<path>", hint: "attach a local file to the next message", minArgs: 1, usage: "Usage: /attach <local-file-path>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			paths := ExtractDroppedFilePaths(rest)
 			if len(paths) == 0 {
-				m.appendError("file not found: " + rest)
+				m.appendError("File not found: " + rest)
 				return m, nil
 			}
 			return m, m.startFileUpload(paths)
 		}},
-		{cmd: "/detach", hint: "[name|index] remove pending attachments", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			m.detachPending(strings.TrimSpace(rest))
-			return m, nil
-		}},
-		{cmd: "/download", hint: "<artifact-id> [dest] download artifact to cwd", minArgs: 1, usage: "Usage: /download <artifact-id> [dest-path]", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			parts := strings.Fields(rest)
-			dest := ""
-			if len(parts) >= 2 {
-				dest = parts[1]
+		{cmd: "/copy", group: "Stream", hint: "copy the latest reply as clean text", keyAction: "copy_reply", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.copyLatestReply() }},
+		{cmd: "/retry", group: "Stream", hint: "undo and resend the last turn", keyAction: "retry", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(true) }},
+		{cmd: "/undo", group: "Stream", hint: "undo the last turn back into the composer", keyAction: "undo", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(false) }},
+		{cmd: "/clear", group: "Stream", hint: "clear the visible transcript, history is kept", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.clearStreamCanvas() }},
+
+		{cmd: "/build", group: "Forge", arg: "<brief>", hint: "send a build to the Forge in the mounted Space", minArgs: 1, usage: "Usage: /build <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			if m.project == "" {
+				return m.usageErr("Mount a Space first with /in <space>, then /build <brief>.")
 			}
-			return m, actionCmd(60*time.Second, func(ctx context.Context) (string, error) {
-				saved, n, err := m.client.DownloadArtifact(ctx, parts[0], dest)
-				return pick(err != nil, "", fmt.Sprintf("downloaded %s (%s)", saved, FormatBytes(n))), err
-			})
-		}},
-		{cmd: "/usage", aliases: []string{"/quotas"}, hint: "open multi-window subscription quotas overlay", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
-		{cmd: "/keys", aliases: []string{"/help", "/shortcuts"}, hint: "open Keyboard Shortcuts overlay", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("keys"); return m, nil }},
-		{cmd: "/bind", hint: "<action> <key> remap and persist a TUI shortcut live", run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleBindCommand(rest) }},
-		{cmd: "/suggest", hint: "[on|off] toggle inline ghost-text autocomplete", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			switch strings.ToLower(strings.TrimSpace(rest)) {
-			case "":
-				m.setAutocomplete(!m.autocompleteEnabled)
-			case "on", "true", "1":
-				m.setAutocomplete(true)
-			case "off", "false", "0":
-				m.setAutocomplete(false)
-			default:
-				return m.usageErr("Usage: /suggest [on|off]")
-			}
-			return m, nil
-		}},
-		{cmd: "/intelligence", hint: "[provider|feature] inspect or configure local intelligence", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleIntelligenceCommand(rest) }},
-		{cmd: "/haptics", hint: "[on|off|reset|<key> <val>] inspect or tune Force Touch haptics", run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleHapticsCommand(rest) }},
-		{cmd: "/copy", hint: "copy latest reply to clipboard (OSC 52)", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.copyLatestReply() }},
-		{cmd: "/undo", hint: "undo last turn back into composer", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(false) }},
-		{cmd: "/retry", hint: "undo and resend last turn", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(true) }},
-		{cmd: "/brain", hint: "<query> hybrid recall from Brain", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			if rest == "" {
-				return m.switchTab(TabProjects, true)
-			}
-			return m, m.trackBgFetch(actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
-				claims, err := apiKey[[]brain.Claim](m.client, ctx, http.MethodPost, "/api/v1/brain/recall", map[string]any{"query": rest, "limit": 12}, "claims")
-				if err != nil {
+			space := m.project
+			return m, tea.Batch(actionCmd(20*time.Second, func(ctx context.Context) (string, error) {
+				if _, err := apiDo[*brain.Run](m.client, ctx, http.MethodPost, "/api/v1/runs", map[string]any{"project_id": space, "brief": rest}); err != nil {
 					return "", err
 				}
-				if len(claims) == 0 {
-					return "brain recall: 0 matches", nil
-				}
-				return fmt.Sprintf("brain recall: %d claims (top: %s)", len(claims), truncateStr(claims[0].Statement, 60)), nil
-			}))
+				return "Sent to Forge in " + space, nil
+			}), m.scheduleWorkerPoll())
 		}},
-		{cmd: "/quit", aliases: []string{"/exit"}, hint: "exit Pantheon TUI", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m, tea.Quit }},
+		{cmd: "/steer", group: "Forge", arg: "<note>", hint: "steer the running change at its next step", when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			runID, steerMsg := m.resolveRunArg(rest)
+			if runID == "" || steerMsg == "" {
+				return m.usageErr("Usage: /steer <note>. With several running changes: /steer <id> <note>.")
+			}
+			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
+				if _, err := apiKey[*brain.RunSteer](m.client, ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"message": steerMsg}, "steer"); err != nil {
+					return "", err
+				}
+				return "Steer queued for the next step", nil
+			})
+		}},
+		{cmd: "/cancel", group: "Forge", arg: "[id]", hint: "cancel the running change", zeroArg: true, when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			runID, _ := m.resolveRunArg(strings.TrimSpace(rest + " cancel"))
+			if runID == "" {
+				return m.usageErr("Several changes are running. Use /cancel <id>, or Shift+X on the change in Forge.")
+			}
+			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
+				return "Cancelled the running change", m.client.post(ctx, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", map[string]any{"reason": "Cancelled by you from Stream"})
+			})
+		}},
+
+		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "open the Quotas cockpit", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
+		{cmd: "/keys", group: "App", aliases: []string{"/help", "/shortcuts", "/settings"}, hint: "keyboard shortcuts and settings", keyAction: "help", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("keys"); return m, nil }},
+		{cmd: "/quit", group: "App", aliases: []string{"/exit"}, hint: "leave Pantheon", keyAction: "quit", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m, tea.Quit }},
 	}
 }
 
@@ -243,19 +138,75 @@ func lookupSlashCommand(cmd string) *slashCommandDef {
 	return nil
 }
 
-func MatchingSlashCommands(input string) []SlashCommand {
-	s := strings.TrimSpace(input)
-	if !strings.HasPrefix(s, "/") || strings.Contains(s, "\n") {
-		return nil
+// fuzzyMatchPositions reports the rune positions of query inside text when query is a
+// subsequence of text, preferring a prefix match. It powers the slash menu highlight.
+func fuzzyMatchPositions(text, query string) ([]int, bool) {
+	if query == "" {
+		return nil, true
 	}
-	first := strings.ToLower(strings.Fields(s)[0])
-	var out []SlashCommand
-	for _, sc := range slashCommandRegistry {
-		if !sc.hidden && strings.HasPrefix(sc.cmd, first) {
-			out = append(out, SlashCommand{sc.cmd, sc.hint})
+	tr, qr := []rune(strings.ToLower(text)), []rune(strings.ToLower(query))
+	pos, qi := make([]int, 0, len(qr)), 0
+	for i := 0; i < len(tr) && qi < len(qr); i++ {
+		if tr[i] == qr[qi] {
+			pos, qi = append(pos, i), qi+1
 		}
 	}
-	return out
+	return pos, qi == len(qr)
+}
+
+// matchingSlashCommands returns the commands that apply now and match the typed prefix,
+// prefix matches first, then fuzzy matches, each in menu order.
+func (m Model) matchingSlashCommands(input string) []SlashCommand {
+	s := strings.TrimSpace(input)
+	if !strings.HasPrefix(s, "/") || strings.Contains(s, "\n") || strings.Contains(s, " ") {
+		return nil
+	}
+	query := strings.ToLower(strings.TrimPrefix(s, "/"))
+	var prefix, fuzzy []SlashCommand
+	for _, group := range slashGroups {
+		for _, sc := range slashCommandRegistry {
+			if sc.hidden || sc.group != group || (sc.when != nil && !sc.when(m)) {
+				continue
+			}
+			pos, ok := fuzzyMatchPositions(strings.TrimPrefix(sc.cmd, "/"), query)
+			if !ok {
+				continue
+			}
+			item := SlashCommand{Cmd: sc.cmd, Hint: sc.hint, Group: sc.group, Arg: sc.arg, Key: pick(sc.keyAction != "", m.keys.First(sc.keyAction), ""), Match: pos}
+			if strings.HasPrefix(strings.TrimPrefix(sc.cmd, "/"), query) {
+				prefix = append(prefix, item)
+			} else {
+				fuzzy = append(fuzzy, item)
+			}
+		}
+	}
+	return append(prefix, fuzzy...)
+}
+
+// MatchingSlashCommands lists the slash commands for an input without a live model, for tests and tools.
+func MatchingSlashCommands(input string) []SlashCommand {
+	return Model{keys: config.DefaultKeyMap()}.matchingSlashCommands(input)
+}
+
+// resolveRunArg splits "<id> <text>" or "<text>" into the target run and the text. A bare
+// text targets the only running change.
+func (m Model) resolveRunArg(rest string) (string, string) {
+	rest = strings.TrimSpace(rest)
+	active := m.activeWorkerRuns()
+	if rest == "" || len(active) == 0 {
+		return "", ""
+	}
+	first, tail, _ := strings.Cut(rest, " ")
+	for _, r := range active {
+		ch := m.forgeChangeForRun(r.ID)
+		if r.ID == first || strings.HasPrefix(r.ID, first) && len(first) >= 6 || (ch != nil && forgeShortID(*ch) == first) {
+			return r.ID, strings.TrimSpace(tail)
+		}
+	}
+	if len(active) == 1 {
+		return active[0].ID, rest
+	}
+	return "", ""
 }
 
 func (m *Model) updateConfig(mutate func(*config.Config) error) (path, saveNote string, err error) {
@@ -277,7 +228,7 @@ func (m Model) handleLocalCommand(rest string) (tea.Model, tea.Cmd) {
 	fields := strings.Fields(rest)
 	if len(fields) == 1 && slices.Contains([]string{"off", "clear", "stop"}, strings.ToLower(fields[0])) {
 		m.stopBridge()
-		m.pinnedDir, m.localFiles, m.localFilesRoot, m.atIdx, m.atDismissedToken, m.notice = "", nil, "", 0, "", "local access off"
+		m.pinnedDir, m.localFiles, m.localFilesRoot, m.atIdx, m.atDismissedToken, m.notice = "", nil, "", 0, "", "Local access off"
 		return m.usageErr("Local session access revoked (pure remote mode).")
 	}
 	rawPath, baseDir := strings.TrimSpace(rest), m.pinnedDir
@@ -296,64 +247,9 @@ func (m Model) handleLocalCommand(rest string) (tea.Model, tea.Cmd) {
 	}
 	m.setPinnedDir(absDir)
 	bridgeCmd := m.ensureBridgeStarted()
-	m.notice = "local: " + ShortenLocalPath(absDir)
+	m.notice = "Local: " + ShortenLocalPath(absDir)
 	m.appendSystem("Local session shelf enabled: " + absDir + " (session-only, run /local off to revoke)")
 	return m, bridgeCmd
-}
-
-func (m Model) handleBindCommand(rest string) (tea.Model, tea.Cmd) {
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return m.usageErr("Usage: /bind <action> <key> or /bind reset\nActions: " + strings.Join(config.ValidKeyActions(), ", "))
-	}
-	if strings.EqualFold(fields[0], "reset") {
-		m.keys = config.DefaultKeyMap()
-		_, saveNote, _ := m.updateConfig(func(cfg *config.Config) error { cfg.KeyBindings = m.keys; return nil })
-		m.notice = pick(saveNote == "saved", "reset keybindings to defaults", "bind "+saveNote)
-		m.refreshPaletteItems()
-		m.refreshViewportContent()
-		return m, nil
-	}
-	if len(fields) < 2 {
-		return m.usageErr("Usage: /bind <action> <key> (example: /bind palette ctrl+p)")
-	}
-	action, newKey := fields[0], fields[1]
-	next := m.keys.Merge()
-	if err := next.Set(action, newKey); err != nil {
-		m.appendError(err.Error())
-		return m, nil
-	}
-	m.keys = next
-	path, saveNote, _ := m.updateConfig(func(cfg *config.Config) error { cfg.KeyBindings = m.keys; return nil })
-	m.notice = fmt.Sprintf("bound %s -> %s (%s)", action, displayKey(newKey), saveNote)
-	m.refreshPaletteItems()
-	return m.usageErr(fmt.Sprintf("Remapped %s -> %s in %s", action, displayKey(newKey), path))
-}
-
-func parseSteerArgs(rest string, st *StatusPayload) (string, string) {
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return "", ""
-	}
-	parts := strings.SplitN(rest, " ", 2)
-	if st != nil {
-		var activeIDs []string
-		for _, r := range st.RecentRuns {
-			if r.Status == "running" || r.Status == "queued" {
-				activeIDs = append(activeIDs, r.ID)
-				if r.ID == parts[0] && len(parts) == 2 {
-					return parts[0], strings.TrimSpace(parts[1])
-				}
-			}
-		}
-		if len(activeIDs) == 1 {
-			return activeIDs[0], rest
-		}
-	}
-	if len(parts) == 2 {
-		return parts[0], strings.TrimSpace(parts[1])
-	}
-	return "", ""
 }
 
 func withTimeoutCmd(d time.Duration, fn func(context.Context) tea.Msg) tea.Cmd {
@@ -378,50 +274,25 @@ func actionCmd(d time.Duration, fn func(context.Context) (string, error)) tea.Cm
 func postNoteCmd(c *Client, d time.Duration, path string, body any, note string) tea.Cmd {
 	return actionCmd(d, func(ctx context.Context) (string, error) { return note, c.post(ctx, path, body) })
 }
-func dumpCmd(fn func(context.Context) (string, error)) tea.Cmd {
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg { text, err := fn(ctx); return apiMsg[string]{text, err} })
-}
-
 func (m Model) cmdFetchStatus() tea.Cmd {
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		st, err := m.client.FetchStatus(ctx)
+		st, err := m.client.FetchStatusFor(ctx, m.project)
 		return statusMsg{st, err}
 	})
 }
 func (m Model) cmdFetchEvents() tea.Cmd {
 	return apiKeyCmd[[]StreamEventPayload](m.client, 15*time.Second, http.MethodGet, withQueryParam("/api/v1/stream/events", "project_id", m.project), nil, "events")
 }
-func (m Model) cmdFetchInbox() tea.Cmd {
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		cards, err := apiKey[[]brain.Task](m.client, ctx, http.MethodGet, "/api/v1/inbox", nil, "cards")
-		return inboxMsg{cards, err}
-	})
-}
-func (m Model) cmdFetchArtifact(id string, inspect bool) tea.Cmd {
-	p := "/api/v1/artifacts/" + url.PathEscape(strings.TrimPrefix(id, "artifact://"))
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		b, err := apiDo[*ArtifactBundle](m.client, ctx, http.MethodGet, p, nil)
-		return artifactMsg{id, b, inspect, err}
-	})
-}
 func (m Model) cmdFetchProjects() tea.Cmd {
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
 		projs, err := apiKey[[]brain.Project](m.client, ctx, http.MethodGet, "/api/v1/projects", nil, "projects")
-		if err != nil {
-			return projectsMsg{err: err}
-		}
-		claims, _ := apiKey[[]brain.Claim](m.client, ctx, http.MethodGet, "/api/v1/brain/claims", nil, "claims")
-		return projectsMsg{projs, claims, nil}
+		return projectsMsg{projs, err}
 	})
 }
 func (m Model) cmdFetchProjectDetail(projectID string) tea.Cmd {
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
 		d, err := apiDo[*ProjectDetail](m.client, ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(projectID), nil)
-		var steps []brain.RunStep
-		if err == nil && d != nil && len(d.Runs) > 0 {
-			steps, _, _ = m.client.FetchRunSteps(ctx, d.Runs[0].ID)
-		}
-		return projectDetailMsg{d, steps, err}
+		return projectDetailMsg{d, err}
 	})
 }
 func (m Model) cmdSelectModel(model string) tea.Cmd {

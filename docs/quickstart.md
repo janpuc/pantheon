@@ -79,14 +79,14 @@ pantheon doctor
 Expected output in local SQLite mode:
 
 ```text
-Pantheon Doctor (v1.34.0)
+Pantheon Doctor (v1.36.0)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
-  [  OK] healthz        server=v1.34.0
-  [  OK] auth/status    db=sqlite restate=false projects=0 inbox=0 active_runs=0
+  [  OK] healthz        server=v1.36.0
+  [  OK] auth/status    db=sqlite restate=false projects=0 spaces=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
   [INFO] web-push       disabled
-  [  OK] terminal       TERM=xterm-256color OSC7501=auto palette=ctrl+k help=ctrl+/
+  [  OK] terminal       TERM=xterm-256color OSC7501=auto palette=ctrl+p help=ctrl+/
 ```
 
 ---
@@ -183,35 +183,35 @@ gateway:
   mcpRoutes:
     - kubectl
     - prometheus
-  defaultModel: anthropic/claude-sonnet
+  defaultModel: anthropic/<model>
   models:
-    - anthropic/claude-sonnet
-    - openai/gpt-4.1
-    - openai/gpt-4.1-mini
+    - anthropic/<model>
+    - openai/<model>
+    - openai/<model>-mini
   apiKeySecretRef:
     name: pantheon-gateway
     key: token
 
 roles:
   chat:
-    primary: anthropic/claude-sonnet
+    primary: anthropic/<model>
     fallbacks: []
   code:
-    primary: anthropic/claude-sonnet
+    primary: anthropic/<model>
     fallbacks:
-      - openai/gpt-4.1
+      - openai/<model>
   fast:
-    primary: openai/gpt-4.1-mini
+    primary: openai/<model>-mini
     fallbacks: []
   deep:
-    primary: anthropic/claude-sonnet
+    primary: anthropic/<model>
     fallbacks:
-      - openai/gpt-4.1
+      - openai/<model>
   review:
     enabled: false
-    primary: openai/gpt-4.1
+    primary: openai/<model>
     fallbacks: []
-  microTask: local/qwen3-1.7b
+  microTask: local/<model>
 
 brain:
   embedUrl: http://embeddings.ai.svc.cluster.local:8080/v1/embeddings
@@ -242,7 +242,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.34.0 \
+  --version 1.36.0 \
   --namespace ai \
   --create-namespace \
   -f values.yaml
@@ -277,7 +277,7 @@ Once `pantheon doctor` is green, walk through the two-surface **Stream** and **T
 - **Zero-Install Wish SSH:** when `ssh.enabled: true`, connect from any machine without installing the CLI: `ssh -p 2222 user@pantheon.example.com`.
 - **0ms Offline-First PWA:** open `https://pantheon.example.com` in your browser or phone, register a WebAuthn `PRF` Passkey for passwordless login and optional client-side E2EE, and browse instantly from local IndexedDB even while offline.
 
-Ask a question in **Stream**, or press `?` (or `Alt+F`) to open an Ephemeral Side-Peek that does not modify your main thread history.
+Ask a question in **Stream**, or press `?` (or `Alt+/`) to open an Ephemeral Side-Peek that does not modify your main thread history.
 
 ### 2. Create a Space with a Native `/git` Origin (Zero GitHub Needed)
 
@@ -317,11 +317,11 @@ pantheon spark --project payments-api --title "Add rate-limit middleware" --buil
 
 Press `Shift+Tab` in the TUI (or open **The Forge** tab in the PWA) to view the living `jj` Change Graph:
 
-- **Inspect AST Diff and Live X-Ray:** press `v` to toggle `difftastic` syntax-aware AST diffs vs raw diffs, and press `x` to inspect live `Landlock` LSM and Tetragon kernel telemetry (`EXEC`, `WRITE`, and blocked secret paths).
+- **Inspect AST Diff and Live X-Ray:** press `v` to toggle `difftastic` syntax-aware AST diffs vs raw diffs, and press `3` for the X-Ray tab with live `Landlock` LSM and Tetragon kernel telemetry (`EXEC`, `WRITE`, and blocked secret paths).
 - **Freeze and Fork Here Time-Travel:** press `z` (or click **Freeze**) to checkpoint the change into the BLAKE3 blob store (`CRIU` + `jj` op) and drop worker compute to `0 B` RAM. Press `f` (or click **Fork Here**) on any active or frozen node to branch a parallel experiment.
-- **1-Click Land to `main` and Atomic `jj undo`:** press `l` or `Enter` (or click **Land**) to commit the verified change straight onto `main` and refresh the SCIP symbol index. Need to revert? Press `u` (or click **Undo**) for instant atomic `jj undo` rollback.
+- **1-Click Land to `main` and Atomic `jj undo`:** press `L` (or click **Land**) to commit the verified change straight onto `main` and refresh the SCIP symbol index. Need to revert? Press `u` (or click **Undo**) for instant atomic `jj undo` rollback.
 
-If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on Land or opens a pull request on demand via `pantheon api inbox ship <card-id>`.
+If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on Land. The legacy pull request endpoint of earlier releases is still served by the server as `pantheon api inbox ship <card-id>`.
 
 ## Docker Compose (Non-Kubernetes)
 

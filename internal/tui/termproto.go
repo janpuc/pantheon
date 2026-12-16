@@ -14,7 +14,8 @@ const (
 	SyncOutputEnd   = "\x1b[?2026l"
 )
 
-// SupportsSyncOutput reports whether the terminal supports DEC Mode 2026 synchronized output.
+// SupportsSyncOutput reports whether synchronized output is emitted. Terminals that do not
+// know private mode 2026 ignore it, so it is on for every interactive terminal.
 func SupportsSyncOutput(isTTY bool, getenv func(string) string) bool {
 	if !isTTY {
 		return false
@@ -22,26 +23,7 @@ func SupportsSyncOutput(isTTY bool, getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	term := strings.ToLower(strings.TrimSpace(getenv("TERM")))
-	if term == "dumb" {
-		return false
-	}
-	if getenv("KITTY_WINDOW_ID") != "" ||
-		getenv("GHOSTTY_RESOURCES_DIR") != "" ||
-		getenv("WEZTERM_EXECUTABLE") != "" ||
-		getenv("WEZTERM_PANE") != "" ||
-		getenv("ITERM_SESSION_ID") != "" ||
-		getenv("ALACRITTY_WINDOW_ID") != "" ||
-		getenv("ALACRITTY_SOCKET") != "" {
-		return true
-	}
-	tp := strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM")))
-	for _, known := range []string{"ghostty", "kitty", "wezterm", "iterm", "foot", "alacritty"} {
-		if strings.Contains(tp, known) || strings.Contains(term, known) {
-			return true
-		}
-	}
-	return false
+	return strings.ToLower(strings.TrimSpace(getenv("TERM"))) != "dumb"
 }
 
 // SyncOutputWriter brackets non-empty writes in DEC Mode 2026 synchronized output sequences.
@@ -165,7 +147,7 @@ func SupportsOSC99(isTTY bool, getenv func(string) string) bool {
 		return true
 	}
 	tp := strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM")))
-	return strings.Contains(tp, "kitty") || strings.Contains(term, "kitty")
+	return strings.Contains(tp, "kitty") || strings.Contains(term, "kitty") || strings.Contains(tp, "rex") || strings.Contains(term, "rex")
 }
 
 // SupportsOSC9 reports whether the terminal supports OSC 9 desktop notifications (iTerm2, Ghostty, WezTerm).
@@ -184,7 +166,7 @@ func SupportsOSC9(isTTY bool, getenv func(string) string) bool {
 		return true
 	}
 	tp := strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM")))
-	for _, known := range []string{"ghostty", "iterm", "wezterm"} {
+	for _, known := range []string{"ghostty", "iterm", "wezterm", "rex"} {
 		if strings.Contains(tp, known) || strings.Contains(term, known) {
 			return true
 		}

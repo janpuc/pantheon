@@ -98,9 +98,9 @@ export function CommandPalette({
 }
 
 const SHORTCUT_SECTIONS: Array<{ category: string; items: Array<[string, string[][]]> }> = [
-  { category: "Navigation", items: [["Switch to Stream", [["1"], ["G", "S"]]], ["Switch to Forge", [["2"], ["G", "F"]]], ["Manage Spaces", [["3"], ["G", "P"]]], ["Open Inbox", [["4"], ["G", "I"]]]] },
+  { category: "Navigation", items: [["Switch to Stream", [["1"], ["G", "S"]]], ["Switch to Forge", [["2"], ["G", "F"]]], ["Manage Spaces", [["3"], ["G", "P"]]]] },
   { category: "Global", items: [["Command and model picker", [["Cmd", "K"], ["Ctrl", "K"]]], ["Toggle keyboard shortcuts", [["Cmd", "/"], ["Ctrl", "/"]]], ["Shortcuts on Forge and Spaces", [["?"]]], ["Capture new Spark", [["N"]]], ["Close active panel", [["Esc"]]]] },
-  { category: "Stream & Inbox", items: [["Focus Stream composer", [["/"]]], ["Accept next suggested word", [["Tab"]]], ["Accept full inline suggestion", [["→"], ["Shift", "Tab"]]], ["Dismiss inline suggestion", [["Esc"]]], ["Undo last turn into composer", [["Alt", "Z"]]], ["Undo and retry last turn", [["Alt", "R"]]], ["Open Side-Peek quick question", [["F"]]], ["Move selection in Inbox", [["J"], ["K"]]]] },
+  { category: "Stream", items: [["Focus Stream composer", [["/"]]], ["Accept next suggested word", [["Tab"]]], ["Accept full inline suggestion", [["→"]]], ["Dismiss inline suggestion", [["Esc"]]], ["Undo last turn into composer", [["Alt", "Z"]]], ["Undo and retry last turn", [["Alt", "R"]]], ["Open Side-Peek quick question", [["?"], ["Alt", "/"]]]] },
 ];
 
 export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {

@@ -1,13 +1,12 @@
 package tui
 
 import (
-	"strings"
-	"testing"
-	"time"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestBootArrivalHoldInstantSkipAndDisable(t *testing.T) {
@@ -77,11 +76,14 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
 	m = updated.(Model)
 
-	// 1. Manual /sanctuary enters Living Ambient Sanctuary.
-	updated, _ = m.submitComposerText("/sanctuary")
+	// 1. The Ambient Sanctuary opens on its own after the idle timeout.
+	idle := 60
+	m.uiCfg = config.UIConfig{SanctuaryIdleSeconds: &idle}.Merge()
+	m.lastInputAt = now.Add(-2 * time.Minute)
+	updated, _ = m.Update(sanctuaryIdleCheckMsg{gen: m.idleCheckGen})
 	m = updated.(Model)
 	if !m.sanctuaryActive {
-		t.Fatalf("expected /sanctuary to activate Ambient Sanctuary")
+		t.Fatalf("expected the idle check to activate the Ambient Sanctuary")
 	}
 
 	// Active worker + open Forge changes renders live worker status line + amber Forge cue + wake hint.
@@ -99,7 +101,7 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 		{ID: "c2", SpaceID: "api", Title: "Schema migration", Status: brain.ForgeStatusGate},
 	}
 	sView := stripOSCAndCSI(m.View())
-	for _, want := range []string{BrandWordmark, "Worker", "todo-go", "step 4", "running tests", "2 changes ready in Forge", "Press any key to return"} {
+	for _, want := range []string{BrandWordmark, "1 change needs you", "Any key returns"} {
 		if !strings.Contains(sView, want) {
 			t.Fatalf("expected Ambient Sanctuary to contain %q, got:\n%s", want, sView)
 		}
@@ -148,35 +150,5 @@ func TestAmbientSanctuaryManualIdleWorkerAmberAndWakeKey(t *testing.T) {
 	m = updated.(Model)
 	if !m.sanctuaryActive {
 		t.Fatalf("expected idle Sanctuary to activate after sanctuary_idle_seconds of inactivity")
-	}
-}
-
-func TestClearCanvasAndEmptyInboxBasilica(t *testing.T) {
-	m := NewModel(nil, "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
-	m = updated.(Model)
-	m.items = []ChatItem{
-		{Role: "user", Text: "Hello"},
-		{Role: "assistant", Text: "World"},
-	}
-	m.refreshViewportContent()
-
-	// /clear clears visible canvas back to Sovereign Basilica without deleting remote history.
-	updated, _ = m.submitComposerText("/clear")
-	m = updated.(Model)
-	if len(m.items) != 0 {
-		t.Fatalf("expected /clear to clear visible items, got %d", len(m.items))
-	}
-	vpView := stripOSCAndCSI(m.viewport.View())
-	if !strings.Contains(vpView, BrandWordmark) {
-		t.Fatalf("expected Sovereign Basilica empty canvas after /clear, got:\n%s", vpView)
-	}
-
-	// Empty Inbox Sanctuary renders 9-line Compact Monolithic Temple Basilica above Inbox clear.
-	emptyInbox := stripOSCAndCSI(RenderInboxView(m.theme, &InboxState{AnimFrame: 5}, 100, 24, m.keys))
-	for _, want := range []string{"▐▌", "Inbox clear", "No decisions waiting", "to Stream"} {
-		if !strings.Contains(emptyInbox, want) {
-			t.Fatalf("expected empty Inbox Sanctuary to contain %q, got:\n%s", want, emptyInbox)
-		}
 	}
 }

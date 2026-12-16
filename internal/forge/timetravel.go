@@ -68,6 +68,9 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 		return nil, err
 	}
 
+	if ch.Status != brain.ForgeStatusReady {
+		return nil, fmt.Errorf("Only ready changes can be frozen: %w", brain.ErrStateChanged)
+	}
 	commitID := strings.TrimSpace(ch.CommitID)
 	if commitID == "" {
 		if head, headErr := m.HeadCommit(ctx, ch.SpaceID); headErr == nil {
@@ -143,7 +146,7 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 	}
 
 	ch.Status = brain.ForgeStatusFrozen
-	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
+	if err := m.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusReady); err != nil {
 		return nil, fmt.Errorf("mark forge change frozen: %w", err)
 	}
 
@@ -164,6 +167,9 @@ func (m *Manager) ResumeChange(ctx context.Context, changeID string) (*FreezeRes
 		return nil, err
 	}
 
+	if ch.Status != brain.ForgeStatusFrozen {
+		return nil, fmt.Errorf("Only frozen changes can be resumed: %w", brain.ErrStateChanged)
+	}
 	cp, err := m.Store.GetLatestForgeCheckpoint(ctx, ch.ID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -177,7 +183,7 @@ func (m *Manager) ResumeChange(ctx context.Context, changeID string) (*FreezeRes
 	}
 
 	ch.Status = brain.ForgeStatusReady
-	if err := m.Store.UpsertForgeChange(ctx, ch); err != nil {
+	if err := m.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusFrozen); err != nil {
 		return nil, fmt.Errorf("resume forge change: %w", err)
 	}
 

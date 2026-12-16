@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.35.1"
+    "version": "v1.36.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1218,6 +1218,54 @@
         ]
       }
     },
+    "/api/v1/forge/changes/{id}/decide": {
+      "post": {
+        "operationId": "forge.decide",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "choice": {
+                    "description": "Forge decision",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Approve, retry or decline a Forge decision",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
     "/api/v1/forge/changes/{id}/fork": {
       "post": {
         "operationId": "forge.fork",
@@ -1400,7 +1448,39 @@
             "description": "Success"
           }
         },
-        "summary": "Resolve a gate or conflict change to ready",
+        "summary": "Resolve a conflicted change",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/restore": {
+      "post": {
+        "operationId": "forge.restore",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Restore an abandoned change when no live run was cancelled",
         "tags": [
           "forge"
         ]
@@ -1433,6 +1513,54 @@
           }
         },
         "summary": "Resume a frozen Forge change from its latest checkpoint",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
+    "/api/v1/forge/changes/{id}/retry": {
+      "post": {
+        "operationId": "forge.retry",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "model": {
+                    "description": "Optional configured model",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Start a new run for a failed or abandoned change",
         "tags": [
           "forge"
         ]
@@ -1588,7 +1716,7 @@
                     "type": "string"
                   },
                   "branch_name": {
-                    "description": "Head branch name",
+                    "description": "Change branch name",
                     "type": "string"
                   },
                   "choice": {
@@ -1596,11 +1724,11 @@
                     "type": "string"
                   },
                   "draft": {
-                    "description": "Open pull request as draft",
+                    "description": "Request review as a draft",
                     "type": "boolean"
                   },
                   "notes": {
-                    "description": "Optional feedback or iteration instructions",
+                    "description": "Optional feedback or retry instructions",
                     "type": "string"
                   },
                   "repo_url": {
@@ -1608,7 +1736,7 @@
                     "type": "string"
                   },
                   "ship_pr": {
-                    "description": "Also open a GitHub pull request on approval",
+                    "description": "Also request external review on approval",
                     "type": "boolean"
                   }
                 },
@@ -1633,7 +1761,7 @@
             "description": "Success"
           }
         },
-        "summary": "Resolve an Inbox card (approve, iterate, or park)",
+        "summary": "Resolve a decision card using a compatible choice key",
         "tags": [
           "inbox"
         ]
@@ -1663,19 +1791,19 @@
                     "type": "string"
                   },
                   "branch_name": {
-                    "description": "Head branch name",
+                    "description": "Change branch name",
                     "type": "string"
                   },
                   "draft": {
-                    "description": "Open pull request as draft",
+                    "description": "Request review as a draft",
                     "type": "boolean"
                   },
                   "repo_url": {
-                    "description": "Override GitHub repository URL",
+                    "description": "Override external repository URL",
                     "type": "string"
                   },
                   "title": {
-                    "description": "Pull request title",
+                    "description": "Change title",
                     "type": "string"
                   }
                 },
@@ -1697,7 +1825,7 @@
             "description": "Success"
           }
         },
-        "summary": "Scan for secrets and open a GitHub pull request",
+        "summary": "Scan a verified change for secrets and request external review",
         "tags": [
           "inbox"
         ]
@@ -2069,7 +2197,7 @@
                     "type": "string"
                   },
                   "stage": {
-                    "description": "Lifecycle stage (spark, shaping, building, shipping, maintaining, parked)",
+                    "description": "Space lifecycle stage (idea, building, live, parked)",
                     "type": "string"
                   },
                   "wake_condition": {
@@ -2348,11 +2476,11 @@
               "schema": {
                 "properties": {
                   "stage": {
-                    "description": "Target lifecycle stage",
+                    "description": "Target Space stage (idea, building, live, parked)",
                     "type": "string"
                   },
                   "wake_condition": {
-                    "description": "Optional wake trigger (after:24h, inbox_clear, url:...)",
+                    "description": "Optional wake trigger such as after:24h",
                     "type": "string"
                   }
                 },
@@ -2999,6 +3127,35 @@
     "/api/v1/status": {
       "get": {
         "operationId": "status.get",
+        "parameters": [
+          {
+            "description": "Include unconfigured and untiered models",
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Stream session",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for the context meter",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3043,6 +3200,10 @@
                   },
                   "project_id": {
                     "description": "Optional project context",
+                    "type": "string"
+                  },
+                  "timezone": {
+                    "description": "IANA time zone for this session",
                     "type": "string"
                   }
                 },
@@ -3586,6 +3747,17 @@
     "/api/v1/tanks": {
       "get": {
         "operationId": "models.quotas",
+        "parameters": [
+          {
+            "description": "Include unconfigured and untiered models",
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

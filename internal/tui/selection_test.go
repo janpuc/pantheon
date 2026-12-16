@@ -2,14 +2,6 @@ package tui
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -17,6 +9,13 @@ import (
 	"github.com/janpuc/pantheon/internal/localai"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/muesli/termenv"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestDragToSelectAutoCopyAndClickPassthrough(t *testing.T) {
@@ -252,19 +251,16 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	m = updated.(Model)
 
-	// 2. Consistent Title Case in top bar without ⇧Tab clutter (5 exact hitzones).
-	topL, topR, zonesStream := m.topBarLayout(120)
-	plainTop := ansi.Strip(topL + "  " + topR)
-	for _, want := range []string{"Φ Pantheon", "Stream", "Forge", "^K Picker", "^U Quotas", "^/ Keys"} {
+	// 2. Consistent Title Case in the header without ⇧Tab clutter.
+	header, zonesStream := m.headerLayout(120)
+	plainTop := ansi.Strip(header)
+	for _, want := range []string{"Φ", "Stream", "Forge"} {
 		if !strings.Contains(plainTop, want) {
-			t.Fatalf("top bar missing Title Case element %q, got %q", want, plainTop)
+			t.Fatalf("the header is missing the element %q, got %q", want, plainTop)
 		}
 	}
 	if strings.Contains(plainTop, "⇧Tab") {
-		t.Fatalf("top bar must omit ⇧Tab, got %q", plainTop)
-	}
-	if len(zonesStream) != 5 {
-		t.Fatalf("expected 5 exact top bar hitzones, got %d", len(zonesStream))
+		t.Fatalf("the header must omit ⇧Tab, got %q", plainTop)
 	}
 
 	// 3. Fixed horizontal X coordinates across both primary tabs (zero button layout shift).
@@ -278,7 +274,7 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	}
 	streamX := [2]int{xOf(zonesStream, "tab:stream"), xOf(zonesStream, "tab:forge")}
 	m.activeTab = TabForge
-	_, _, zonesForge := m.topBarLayout(120)
+	_, zonesForge := m.headerLayout(120)
 	forgeX := [2]int{xOf(zonesForge, "tab:stream"), xOf(zonesForge, "tab:forge")}
 	if streamX != forgeX {
 		t.Fatalf("tab X coordinates shifted on tab switch: stream=%v forge=%v", streamX, forgeX)
@@ -295,12 +291,6 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	m = updated.(Model)
 	if m.activeTab != TabStream {
 		t.Fatalf("2nd Shift+Tab expected TabStream, got %v", m.activeTab)
-	}
-	m.activeTab = TabInbox
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	m = updated.(Model)
-	if m.activeTab != TabStream {
-		t.Fatalf("Shift+Tab from legacy TabInbox expected TabStream, got %v", m.activeTab)
 	}
 }
 
@@ -329,35 +319,36 @@ func TestCompositeOverlayQuarterScreenAndScrollableModals(t *testing.T) {
 		t.Fatalf("expected composited overlay height 18 at 60x18, got %d", len(lines))
 	}
 	plain := ansi.Strip(v)
-	if !strings.Contains(plain, "Φ Shortcuts") || !strings.Contains(plain, "Φ │ Stream") {
-		t.Fatalf("expected Shortcuts modal composited over visible dimmed top bar, got:\n%s", plain)
+	if !strings.Contains(plain, "Φ") || !strings.Contains(plain, "Keys") || !strings.Contains(plain, "Settings") {
+		t.Fatalf("expected the Shortcuts modal composited over the visible base view, got:\n%s", plain)
 	}
-	if !strings.Contains(plain, "↓ more") {
-		t.Fatalf("expected scrollable ↓ more cue on 60x18 Shortcuts modal, got:\n%s", plain)
+	if !strings.Contains(plain, "↓") || !strings.Contains(plain, "more") {
+		t.Fatalf("expected a scrollable overflow cue on the 60x18 Shortcuts modal, got:\n%s", plain)
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = updated.(Model)
-	if m.shortcutsScroll != 1 {
-		t.Fatalf("expected Down key to scroll Shortcuts modal, got scroll=%d", m.shortcutsScroll)
+	if m.keysCursor != 1 {
+		t.Fatalf("expected the Down key to move the Shortcuts cursor, got cursor=%d", m.keysCursor)
 	}
 	m.shortcutsOpen = false
 
 	// 2. Quotas overlay at 60x18 has no square brackets on plans and scrolls via mouse wheel.
 	m.usageOpen = true
 	uv := ansi.Strip(m.View())
-	if !strings.Contains(uv, "Φ Quotas") || strings.Contains(uv, "[plus]") || strings.Contains(uv, "[max]") {
-		t.Fatalf("expected clean Φ Quotas without square brackets, got:\n%s", uv)
+	if !strings.Contains(uv, "Quotas") || !strings.Contains(uv, "Routing") || !strings.Contains(uv, "Scoreboard") {
+		t.Fatalf("expected the cockpit tabs, got:\n%s", uv)
 	}
-	updated, _ = m.Update(tea.MouseMsg{X: 30, Y: 9, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	m = updated.(Model)
-	if m.usageScroll == 0 {
-		t.Fatalf("expected wheel down to scroll Quotas modal on 60x18")
+	if strings.Contains(uv, "[plus]") || strings.Contains(uv, "[max]") {
+		t.Fatalf("expected the cockpit without square brackets, got:\n%s", uv)
+	}
+	if !strings.Contains(uv, "% left") {
+		t.Fatalf("expected the cockpit to print the share that is left, got:\n%s", uv)
 	}
 	m.usageOpen = false
 
 	// 3. Picker overlay at 60x18 fits strictly inside 60x18 with clean copy.
 	m.palette.Open = true
-	m.palette.Items = BuildPaletteItemsWithContext(m.status, true, "", nil, m.keys)
+	m.refreshPaletteItems()
 	pv := ansi.Strip(m.View())
 	if strings.Contains(pv, "POST /api/v1/tanks/refresh") || strings.Contains(pv, "Side-Fork") {
 		t.Fatalf("picker leaked internal endpoint or legacy Side-Fork copy:\n%s", pv)
@@ -387,10 +378,12 @@ func TestSidePeekBreathingGapAndPositionAwareScroll(t *testing.T) {
 		Question: "Quick question",
 		Answer:   strings.Repeat("Detailed peek answer line.\n\n", 12),
 	}}
-	peekY := m.peekTopY(30)
+	vpEndY, _ := m.streamViewportEndY(m.bodyTopY(), 100, 30)
+	sheet := m.renderPeekSheet(100, m.layout().bodyH)
+	peekY := vpEndY - len(sheet)
 	viewLines := strings.Split(ansi.Strip(m.View()), "\n")
 	if peekY <= 3 || peekY >= len(viewLines) {
-		t.Fatalf("unexpected peekTopY=%d for height=30", peekY)
+		t.Fatalf("unexpected peek top row %d for height=30", peekY)
 	}
 	if strings.TrimSpace(viewLines[peekY-1]) != "" {
 		t.Fatalf("expected 1 clean breathing blank line directly above Side-Peek amber hairline (row %d), got %q", peekY-1, viewLines[peekY-1])
@@ -526,65 +519,23 @@ func TestInlineAttachmentAtomicCursorPendingSubmitAndUserBandPills(t *testing.T)
 	if !m.pendingSubmit {
 		t.Fatalf("expected Enter while uploading to arm pendingSubmit")
 	}
-	dock := ansi.Strip(m.renderStreamBottomDock(100))
-	if !strings.Contains(dock, "Sending once upload finishes") {
+	dock, _ := m.streamBottomDockLayout(100)
+	dock = ansi.Strip(dock)
+	if !strings.Contains(dock, "Sending once the upload finishes") {
 		t.Fatalf("expected 'Sending once upload finishes' in Oculus hairline notch, got:\n%s", dock)
 	}
 
 	// 3. Rendered user prompt band turns expanded "[Attachment #1: screen.png (artifact://01TESTART9999)]" into clean OSC 8 filename pill with zero raw ULID.
-	band := renderUserBand(DefaultTheme(), ChatItem{
+	band := renderUserRows(DefaultTheme(), ChatItem{
 		Role:        "user",
 		Text:        "Check [Attachment #1: screen.png (artifact://01TESTART9999)] now",
 		Attachments: []brain.Artifact{art},
-	}, 90, "https://pantheon.example")
+	}, 90, StreamRenderOptions{BaseURL: "https://pantheon.example"})
 	plainBand := ansi.Strip(band)
 	if strings.Contains(plainBand, "01TESTART9999") || strings.Contains(plainBand, "Attachment #1") {
 		t.Fatalf("user band must hide raw ULIDs and Attachment #N wrapper, got:\n%s", plainBand)
 	}
 	if !strings.Contains(plainBand, "Check screen.png now") || !strings.Contains(band, "\x1b]8;;https://pantheon.example/api/v1/artifacts/01TESTART9999/download") {
 		t.Fatalf("expected clean clickable OSC 8 filename pill in user band, got plain=%q raw=%q", plainBand, band)
-	}
-}
-
-func TestDeepAuditViewsCopyAndMarkdownTables(t *testing.T) {
-	th := DefaultTheme()
-
-	// 1. Centered Inbox empty state with compact 9-line Monolithic Temple Basilica.
-	emptyInbox := ansi.Strip(RenderInboxView(th, &InboxState{}, 100, 20))
-	for _, want := range []string{"▐▌", "Inbox clear", "No decisions waiting", "⇧Tab to Stream"} {
-		if !strings.Contains(emptyInbox, want) {
-			t.Fatalf("Inbox empty state missing %q:\n%s", want, emptyInbox)
-		}
-	}
-
-	// 2. Projects split view: │ divider, zero square brackets on stage/layer, Summary/Runs/Memory, Mount in Stream hint.
-	projSt := &ProjectsState{
-		Projects: []brain.Project{{
-			ID:            "demo",
-			Name:          "Demo App",
-			Stage:         brain.StageBuilding,
-			DefaultBranch: "main",
-			Resume:        &brain.ProjectResume{CurrentState: "Ready", NextSuggestedAction: "Deploy"},
-		}},
-		Claims: []brain.Claim{{Layer: brain.LayerExperience, Statement: "Always verify Flux sync."}},
-	}
-	projView := ansi.Strip(RenderProjectsView(th, projSt, nil, 100, 24))
-	for _, want := range []string{"│", "Summary", "Runs", "Memory (1)", "Mount in Stream", "experience"} {
-		if !strings.Contains(projView, want) {
-			t.Fatalf("Projects view missing %q:\n%s", want, projView)
-		}
-	}
-	if strings.Contains(projView, "[building]") || strings.Contains(projView, "[experience]") {
-		t.Fatalf("Projects view must drop square brackets around stage/layer:\n%s", projView)
-	}
-
-	// 3. Markdown tables strip inline backticks inside cells so columns don't turn loud inline-code cyan.
-	prevProfile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(prevProfile)
-	mdTable := "| Name | Status | Updated |\n| --- | --- | --- |\n| `pantheon` | `ready` | 2m ago |"
-	renderedTable := RenderMarkdownWithTheme(mdTable, 80, false)
-	if strings.Contains(renderedTable, "38;2;125;211;252") {
-		t.Fatalf("markdown table cells must render in calm normal text instead of inline-code cyan #7dd3fc, got %q", renderedTable)
 	}
 }

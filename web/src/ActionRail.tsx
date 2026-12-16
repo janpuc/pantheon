@@ -17,7 +17,7 @@ const ACTION_RULES: Array<[RegExp | string, string | ((c: string) => string)]> =
   ["pantheon.recallAcrossProjects", "Recalling across projects"],
   ["pantheon.readProjectResume", "Reading project resume"],
   ["pantheon.proposeClaim", "Retaining durable claim"],
-  ["pantheon.emitCard", "Creating Inbox decision card"],
+  ["pantheon.emitCard", "Creating a decision card"],
   [/mcp\.flux|"flux"/, "Querying Flux status"],
   [/mcp\.kubectl|"kubectl"/, "Inspecting Kubernetes state"],
   [/mcp\.prometheus|"prometheus"/, "Querying Prometheus metrics"],

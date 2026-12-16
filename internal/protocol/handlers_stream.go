@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -47,12 +48,14 @@ type localContext struct {
 
 type chatRequest struct {
 	SessionID    string        `json:"session_id"`
+	Timezone     string        `json:"timezone,omitempty"`
 	ProjectID    string        `json:"project_id"`
 	Message      string        `json:"message"`
 	Role         string        `json:"role"`
 	Model        string        `json:"model"`
 	Engine       string        `json:"engine"`
 	Fork         bool          `json:"fork"`
+	Peek         bool          `json:"peek,omitempty"`
 	Stream       bool          `json:"stream"`
 	Attachments  []string      `json:"attachments"`
 	LocalContext *localContext `json:"local_context,omitempty"`
@@ -152,6 +155,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.SessionID = firstNonEmptyStr(req.SessionID, "default")
+	r = s.requestWithClientLocation(r, req.SessionID, req.Timezone)
 	if rest, has := strings.CutPrefix(trimmed, "? "); has {
 		req.Fork, req.Message = true, strings.TrimSpace(rest)
 	} else if rest, has := strings.CutPrefix(trimmed, "/deep "); has {
@@ -164,19 +168,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if res, err := s.runMouthTurnWithObserver(r.Context(), req, sendSSE); err != nil {
-			sendSSE("error", engineErrPayload(engine.ClassifyError(err, 0)))
+			if r.Context().Err() == nil {
+				sendSSE("error", mouthTurnError(engine.ClassifyError(err, 0), res))
+			}
 		} else {
-			sendSSE("done", res)
+			sendSSE("done", s.chatResultPayload(res))
 		}
 		return
 	}
 	res, err := s.runMouthTurnWithObserver(r.Context(), req, nil)
 	if err != nil {
 		ee := engine.ClassifyError(err, 0)
-		writeJSON(w, resolveErrStatus(0, ee.StatusCode, http.StatusBadGateway), engineErrPayload(ee))
+		writeJSON(w, resolveErrStatus(0, ee.StatusCode, http.StatusBadGateway), mouthTurnError(ee, res))
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, s.chatResultPayload(res))
 }
 
 func (s *Server) resolveEngineAdapter(candModel, overrideEngine string, tank *brain.Tank) (engine.EngineAdapter, error) {
@@ -243,7 +249,13 @@ func calcTurnSpeed(turnStart, firstTokenAt time.Time, tokens int, minSec float64
 func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, emit func(event string, payload any)) (*engine.TurnResult, error) {
 	ctx = telemetry.WithScope(ctx, "", req.ProjectID)
 	workRole := router.RoleChat
-	if strings.TrimSpace(req.Role) != "" {
+	claimLimit, symbolLimit, stepLimit := 5, 10, 8
+	switch {
+	case req.Peek:
+		req.Fork, req.Model, req.Engine = true, "", ""
+		workRole = router.RoleFast
+		claimLimit, symbolLimit, stepLimit = 3, 5, 3
+	case strings.TrimSpace(req.Role) != "":
 		workRole = router.NormalizeRole(router.Role(req.Role))
 	}
 	dec := s.Router.ResolveRole(ctx, workRole, req.ProjectID, req.Model, "")
@@ -273,21 +285,29 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	var (
 		packet         string
 		symbolCtx      string
+		forgeCtx       string
 		rawClaims      []brain.Claim
 		pastEvents     []brain.Event
 		hydratedImages []engine.ImageAttachment
 	)
 	runParallel(
 		func() {
-			if cc, cerr := s.Brain.Store.GetCompiledContext(ctx, scope); cerr == nil && cc != nil {
-				packet = cc.PacketMarkdown
+			if !req.Peek {
+				if cc, cerr := s.Brain.Store.GetCompiledContext(ctx, scope); cerr == nil && cc != nil {
+					packet = cc.PacketMarkdown
+				}
 			}
 		},
 		func() {
 			if req.ProjectID != "" && s.Brain != nil && s.Brain.Store != nil {
 				sctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 				defer cancel()
-				symbolCtx = forge.BuildSymbolContext(sctx, s.Brain.Store, req.ProjectID, req.Message, 10)
+				symbolCtx = forge.BuildSymbolContext(sctx, s.Brain.Store, req.ProjectID, req.Message, symbolLimit)
+			}
+		},
+		func() {
+			if !req.Peek {
+				forgeCtx = s.mouthForgeContext(ctx, req.ProjectID)
 			}
 		},
 		func() {
@@ -295,7 +315,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				rctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 				defer cancel()
 				rctx, rsp := telemetry.StartSpan(rctx, "brain.recall", map[string]any{"scope": scope})
-				if c, rerr := s.Brain.Recall(rctx, scope, req.Message, 5); rerr == nil {
+				if c, rerr := s.Brain.Recall(rctx, scope, req.Message, claimLimit); rerr == nil {
 					rawClaims = c
 					rsp.SetAttr("hits", len(c))
 					rsp.End(nil)
@@ -315,8 +335,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	)
 
 	packet, recalledClaims := mergeRecalledMemories(packet, scope, req.ProjectID, rawClaims)
-	if symbolCtx != "" {
-		packet = strings.TrimSpace(packet + "\n\n" + symbolCtx)
+	for _, section := range []string{symbolCtx, forgeCtx} {
+		if section != "" {
+			packet = strings.TrimSpace(packet + "\n\n" + section)
+		}
 	}
 	history := buildMouthHistory(pastEvents)
 	turnID, msgID := brain.NewID(), brain.NewID()
@@ -335,7 +357,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	if emit != nil {
 		startPayload := map[string]any{
 			"turn_id": turnID, "message_id": msgID, "role": string(dec.Role), "model": model,
-			"route_reason": dec.Reason, "quota_warning": dec.QuotaWarning, "engine": adapter.Name(), "project_id": req.ProjectID, "fork": req.Fork,
+			"route_reason": dec.Reason, "route_reason_code": dec.ReasonCode, "quota_warning": dec.QuotaWarning, "engine": adapter.Name(), "project_id": req.ProjectID, "fork": req.Fork,
 		}
 		if len(recalledClaims) > 0 {
 			startPayload["recalled_claims"] = recalledClaims
@@ -349,7 +371,15 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		}
 	}
 
+	key := mouthBindingKey(req)
+	bindingKey := s.claimMouthKey(key)
+	dispatches := &mouthDispatches{id: turnID, emit: emit}
+	s.bindMouthTurn(bindingKey, dispatches)
+	defer s.releaseMouthKey(key)
+	defer s.mouthTurns.CompareAndDelete(bindingKey, dispatches)
 	turnCtx, mcpURL, localSysPrompt := s.wireLocalBridgeContext(ctx, req.LocalContext)
+	mcpURL = withMouthBindingURL(mcpURL, bindingKey)
+	turnCtx = engine.WithProviderSession(s.withMouthDispatchObserver(turnCtx, bindingKey, dispatches), turnID)
 	var res *engine.TurnResult
 	var fallbackFrom string
 
@@ -373,16 +403,24 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				candPacket = strings.TrimSpace(batchPrompt + "\n\n" + candPacket)
 			}
 		}
+		candSysPrompt += "\n\n" + mouthLocalTime(ctx, s.DefaultTimezone)
 		emittedAnyOutput := false
 		res, err = candAdapter.RunTurn(turnCtx, engine.TurnRequest{
 			Model: candModel, Effort: dec.Effort, SystemPrompt: candSysPrompt, CompiledPacket: candPacket,
 			LocalSystemPrompt: localSysPrompt, History: history, UserPrompt: effectivePrompt, Images: hydratedImages,
-			MaxSteps: 8, ProjectID: req.ProjectID, MCPServerURL: mcpURL, MCPToken: s.InternalMCPTok,
+			MaxSteps: stepLimit, ProjectID: req.ProjectID, MCPServerURL: mcpURL, MCPToken: s.InternalMCPTok,
 		}, func(ev engine.StreamEvent) {
 			switch ev.Type {
 			case "status":
 				if emit != nil && strings.TrimSpace(ev.Message) != "" {
 					emit("status", map[string]any{"phase": firstNonEmptyStr(ev.Phase, "retrying"), "message": ev.Message, "model": candModel})
+				}
+			case "thought_progress":
+				if ev.Tokens > 0 {
+					emittedAnyOutput = true
+					if emit != nil {
+						emit("thought", map[string]any{"text": "", "tokens": ev.Tokens})
+					}
 				}
 			case "thought_delta":
 				if ev.Text != "" {
@@ -421,6 +459,13 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				fanOut("TOOL_CALL_RESULT", "tool_result", map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": ev.ToolName, "result": ev.ToolResult})
 			}
 		})
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || err != nil && engine.ClassifyError(err, 0).Code == engine.ErrCodeCancelled {
+			ee := engine.ClassifyError(context.Canceled, 0)
+			s.recordCancelledMouthTurn(ctx, req, turnID, msgID, string(dec.Role), candModel, candAdapter.Name(), turnStart)
+			turnSpan.SetAttr("status", "cancelled")
+			turnSpan.End(ee)
+			return &engine.TurnResult{Dispatches: dispatches.finish()}, ee
+		}
 		if err == nil {
 			model = candModel
 			if candIdx > 0 {
@@ -432,9 +477,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		if s.Usage != nil && usage.IsQuotaError(ee.Detail) {
 			s.Usage.RecordLimitError(ctx, candModel, ee.Detail)
 		}
-		if !emittedAnyOutput && ee.Retryable && ctx.Err() == nil && candIdx+1 < len(candidateModels) {
+		if !emittedAnyOutput && !dispatches.hasStarted() && (ee.Retryable || ee.RefusedModel()) && ctx.Err() == nil && candIdx+1 < len(candidateModels) {
 			continue
 		}
+		ee = providerTurnError(ee, candModel)
 		s.Logger.Warn("stream_turn_error",
 			"trace_id", telemetry.TraceIDFromContext(ctx),
 			"model", candModel,
@@ -446,18 +492,31 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			s.Metrics.Telemetry.ObserveTurn(string(dec.Role), candModel, "api", "error", time.Since(turnStart), 0, 0, 0, 0)
 		}
 		turnSpan.End(ee)
-		s.Broker.Publish("RUN_ERROR", map[string]any{"turn_id": turnID, "error": ee.Summary, "code": ee.Code, "detail": ee.Detail, "retryable": ee.Retryable})
-		return nil, ee
-	}
-	if err != nil || res == nil {
-		if ee := engine.ClassifyError(err, 0); ee != nil {
-			turnSpan.End(ee)
-			return nil, ee
+		failed := &engine.TurnResult{Dispatches: dispatches.finish()}
+		payload := mouthTurnError(ee, failed)
+		event := map[string]any{"turn_id": turnID, "error": payload.Error, "code": payload.Code, "detail": payload.Detail, "retryable": payload.Retryable}
+		if len(payload.Dispatches) > 0 {
+			event["dispatches"], event["survived"] = payload.Dispatches, payload.Survived
+			if !req.Fork {
+				saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				event["detail"] = redact.RedactText(payload.Detail)
+				_, _ = s.appendEventJSON(saveCtx, req.SessionID, req.ProjectID, brain.EventTurnError, event)
+				cancel()
+			}
 		}
-		ee := engine.ClassifyError(fmt.Errorf("no healthy model candidate available"), http.StatusServiceUnavailable)
-		turnSpan.End(ee)
-		return nil, ee
+		s.Broker.Publish("RUN_ERROR", event)
+		return failed, ee
 	}
+	finishedDispatches := dispatches.finish()
+	if err != nil || res == nil {
+		ee := engine.ClassifyError(err, 0)
+		if ee == nil {
+			ee = engine.ClassifyError(fmt.Errorf("no healthy model candidate available"), http.StatusServiceUnavailable)
+		}
+		turnSpan.End(ee)
+		return &engine.TurnResult{Dispatches: finishedDispatches}, ee
+	}
+	res.Dispatches = finishedDispatches
 	s.finalizeMouthTurn(ctx, req, dec, res, turnID, msgID, model, fallbackFrom, packet, history, recalledClaims, streamedThinking.String(), turnStart, firstTokenAt)
 	turnSpan.SetAttr("model", model)
 	turnSpan.SetAttr("in_tok", res.InputTokens)
@@ -466,6 +525,23 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	turnSpan.SetAttr("ttft_ms", res.TTFTMs)
 	turnSpan.End(nil)
 	return res, nil
+}
+
+func (s *Server) recordCancelledMouthTurn(ctx context.Context, req chatRequest, turnID, msgID, role, model, adapter string, start time.Time) {
+	elapsed := time.Since(start)
+	s.Logger.Info("stream_turn_cancelled", "trace_id", telemetry.TraceIDFromContext(ctx), "turn_id", turnID, "model", model, "role", role, "duration_ms", elapsed.Milliseconds())
+	if s.Metrics != nil && s.Metrics.Telemetry != nil {
+		s.Metrics.Telemetry.ObserveTurn(role, model, adapter, "cancelled", elapsed, 0, 0, 0, 0)
+	}
+	s.Broker.Publish("TEXT_MESSAGE_END", map[string]any{"message_id": msgID})
+	s.Broker.Publish("RUN_FINISHED", map[string]any{"turn_id": turnID, "model": model, "status": "cancelled"})
+	if !req.Fork {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = s.appendEventJSON(saveCtx, req.SessionID, req.ProjectID, brain.EventAssistantMsg, map[string]any{
+			"text": "Turn cancelled.", "status": "cancelled", "turn_id": turnID, "role": role, "model": model,
+		})
+	}
 }
 
 func mergeRecalledMemories(packet, scope, projectID string, rawClaims []brain.Claim) (string, []string) {
@@ -569,6 +645,12 @@ func (s *Server) finalizeMouthTurn(
 		"output_tokens": res.OutputTokens, "cost_usd": costUSD, "ttft_ms": res.TTFTMs, "duration_ms": res.DurationMs,
 		"tokens_per_sec": res.TokensPerSec, "tool_traces": res.ToolTraces,
 	}
+	if res.ContextTokens > 0 {
+		payloadMap["context_tokens"] = res.ContextTokens
+	}
+	if len(res.Dispatches) > 0 {
+		payloadMap["dispatches"] = res.Dispatches
+	}
 	if res.Thinking != "" {
 		payloadMap["thinking"] = res.Thinking
 	}
@@ -596,13 +678,18 @@ func extractChatEvent(ev brain.Event) (role, text string, ok bool) {
 	if ev.Kind != brain.EventUserMsg && ev.Kind != brain.EventAssistantMsg {
 		return "", "", false
 	}
-	var p struct{ Text string }
-	if json.Unmarshal(ev.Payload, &p) != nil || p.Text == "" {
+	var p struct{ Text, Status string }
+	if json.Unmarshal(ev.Payload, &p) != nil || p.Text == "" || p.Status == "cancelled" {
 		return "", "", false
 	}
 	role = "user"
 	if ev.Kind == brain.EventAssistantMsg {
 		role = "assistant"
+		const limit = 8 << 10
+		const notice = "\n[Earlier assistant message truncated.]"
+		if len(p.Text) > limit {
+			p.Text = truncateUTF8Bytes(p.Text, limit-len(notice)) + notice
+		}
 	}
 	return role, p.Text, true
 }

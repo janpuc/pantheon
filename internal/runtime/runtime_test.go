@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -19,7 +20,7 @@ func TestLoopBreakerAndLocalSensors(t *testing.T) {
 		t.Fatalf("strike 3 should trip breaker: tripped=%v n=%d", tripped, n)
 	}
 
-	rt := &LocalRuntime{BaseDir: t.TempDir()}
+	rt := &LocalRuntime{BaseDir: filepath.Join(t.TempDir(), "workspace")}
 	h, err := rt.Create(context.Background(), SandboxSpec{RunID: "test-1"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)

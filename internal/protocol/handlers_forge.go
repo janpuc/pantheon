@@ -27,14 +27,21 @@ func (s *Server) forge() *forge.Manager {
 	return s.Forge
 }
 
+// publishForgeChange announces a Forge transition and marks the status snapshot dirty
+// so a later read never observes the previous change counters.
+func (s *Server) publishForgeChange(payload map[string]any) {
+	s.markStatusDirty()
+	s.Broker.Publish("FORGE_UPDATED", payload)
+}
+
 func (s *Server) handleListForgeChanges() http.HandlerFunc {
-	return listEP("changes", func(r *http.Request) ([]brain.ForgeChange, error) {
+	return listEP("changes", func(r *http.Request) ([]forgeListRow, error) {
 		spaceID := strings.TrimSpace(r.URL.Query().Get("space_id"))
 		if spaceID == "" {
 			spaceID = strings.TrimSpace(r.URL.Query().Get("project_id"))
 		}
 		status := brain.ForgeChangeStatus(strings.TrimSpace(r.URL.Query().Get("status")))
-		return s.Brain.Store.ListForgeChanges(r.Context(), spaceID, status, parseLimitQuery(r, 80))
+		return s.listForgeRows(r.Context(), spaceID, status, parseLimitQuery(r, 80))
 	})
 }
 
@@ -58,7 +65,7 @@ func (s *Server) handleSyncForgeChange() http.HandlerFunc {
 		if err != nil {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": synced.ID, "space_id": synced.SpaceID, "status": synced.Status})
+		s.publishForgeChange(map[string]any{"change_id": synced.ID, "space_id": synced.SpaceID, "status": synced.Status})
 		return synced, nil
 	})
 }
@@ -75,7 +82,7 @@ func (s *Server) handleLandForgeChange() http.HandlerFunc {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
-			return nil, wrapErr(http.StatusBadRequest, err)
+			return nil, forgeActionError(err)
 		}
 		sp.SetAttr("space_id", res.Change.SpaceID)
 		sp.SetAttr("symbols_indexed", res.SymbolsIndexed)
@@ -92,7 +99,7 @@ func (s *Server) handleLandForgeChange() http.HandlerFunc {
 			"symbols_indexed", res.SymbolsIndexed,
 			"duration_ms", dur.Milliseconds(),
 		)
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "land"})
+		s.publishForgeChange(map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "land"})
 		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": res.Change.SpaceID, "resolved": true})
 		s.refreshForgeMetrics(ctx)
 		return res, nil
@@ -115,7 +122,7 @@ func (s *Server) handleUndoForgeChange() http.HandlerFunc {
 		sp.SetAttr("space_id", ch.SpaceID)
 		sp.End(nil)
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "undo", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "undo"})
+		s.publishForgeChange(map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "undo"})
 		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
 	})
@@ -126,18 +133,30 @@ func (s *Server) handleAbandonForgeChange() http.HandlerFunc {
 		start := time.Now()
 		id := strings.TrimSpace(r.PathValue("id"))
 		ctx, sp := telemetry.StartSpan(r.Context(), "forge.abandon", map[string]any{"change_id": id})
-		ch, err := s.forge().AbandonChange(ctx, id)
+		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
+		if err == nil && ch.RunID != "" {
+			if run, lookupErr := s.Brain.Store.GetRun(ctx, ch.RunID); lookupErr == nil && (run.Status == "queued" || run.Status == "running") {
+				cancel := s.Brain.Store.CancelRun
+				if s.Workflows != nil {
+					cancel = s.Workflows.CancelRun
+				}
+				_, err = cancel(ctx, run.ID, "Abandoned by you while the build was running.")
+			}
+		}
+		if err == nil {
+			ch, err = s.forge().AbandonChange(ctx, ch.ID)
+		}
 		if err != nil {
 			sp.End(err)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
-			return nil, wrapErr(http.StatusBadRequest, err)
+			return nil, forgeActionError(err)
 		}
 		sp.SetAttr("space_id", ch.SpaceID)
 		sp.End(nil)
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "abandon", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "abandon"})
+		s.publishForgeChange(map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "abandon"})
 		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "resolved": true})
 		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
@@ -158,12 +177,12 @@ func (s *Server) handleResolveForgeChange() http.HandlerFunc {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, wrapNotFound(err, "forge change", id, http.StatusNotFound)
 			}
-			return nil, wrapErr(http.StatusBadRequest, err)
+			return nil, forgeActionError(err)
 		}
 		sp.SetAttr("space_id", ch.SpaceID)
 		sp.End(nil)
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "resolve", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "resolve"})
+		s.publishForgeChange(map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "resolve"})
 		s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "resolved": true})
 		s.refreshForgeMetrics(ctx)
 		return map[string]any{"change": ch}, nil
@@ -181,17 +200,18 @@ func (s *Server) handleSearchSpaceSymbols() http.HandlerFunc {
 }
 
 func (s *Server) handleGetForgeXRay() http.HandlerFunc {
-	return listEP("events", func(r *http.Request) ([]brain.ForgeXRayEvent, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" {
-			return nil, errStatus(http.StatusBadRequest, "change id is required")
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), strings.TrimSpace(r.PathValue("id"))
+		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
 		}
-		runID := ""
-		if ch, err := s.Brain.Store.GetForgeChange(r.Context(), id); err == nil && ch != nil {
-			id = ch.ID
-			runID = ch.RunID
+		events, err := s.Brain.Store.ListXRayEvents(ctx, ch.ID, ch.RunID, parseLimitQuery(r, 200))
+		if err != nil {
+			return nil, err
 		}
-		return s.Brain.Store.ListXRayEvents(r.Context(), id, runID, parseLimitQuery(r, 200))
+		summary, err := s.Brain.Store.SummarizeForgeXRay(ctx, ch.ID, ch.RunID)
+		return map[string]any{"events": nonNil(events), "summary": summary}, err
 	})
 }
 
@@ -209,7 +229,7 @@ func (s *Server) handleFreezeForgeChange() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "freeze", "change_id", res.Change.ID, "space_id", res.Change.SpaceID, "status", res.Change.Status)
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "freeze"})
+		s.publishForgeChange(map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "freeze"})
 		s.refreshForgeMetrics(r.Context())
 		return res, nil
 	})
@@ -226,7 +246,7 @@ func (s *Server) handleResumeForgeChange() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "resume", "change_id", res.Change.ID, "space_id", res.Change.SpaceID, "status", res.Change.Status)
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "resume"})
+		s.publishForgeChange(map[string]any{"change_id": res.Change.ID, "space_id": res.Change.SpaceID, "status": res.Change.Status, "action": "resume"})
 		s.refreshForgeMetrics(r.Context())
 		return res, nil
 	})
@@ -238,10 +258,11 @@ func (s *Server) handleListForgeCheckpoints() http.HandlerFunc {
 		if id == "" {
 			return nil, errStatus(http.StatusBadRequest, "change id is required")
 		}
-		if ch, err := s.Brain.Store.GetForgeChange(r.Context(), id); err == nil && ch != nil {
-			id = ch.ID
+		ch, err := s.Brain.Store.GetForgeChange(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
 		}
-		return s.Brain.Store.ListForgeCheckpoints(r.Context(), id, parseLimitQuery(r, 50))
+		return s.Brain.Store.ListForgeCheckpoints(r.Context(), ch.ID, parseLimitQuery(r, 50))
 	})
 }
 
@@ -256,7 +277,7 @@ func (s *Server) handleForkForgeChange() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(r.Context()), "action", "fork", "change_id", forked.ID, "space_id", forked.SpaceID, "status", forked.Status, "parent_id", id)
-		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
+		s.publishForgeChange(map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
 		s.refreshForgeMetrics(r.Context())
 		return map[string]any{"change": forked}, nil
 	})

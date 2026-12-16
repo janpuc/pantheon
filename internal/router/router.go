@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/usage"
 )
 
 // Role identifies a background capability routing class.
@@ -37,6 +38,7 @@ type Router struct {
 	rolesConfig     RolesConfig
 	modelsCatalog   map[string]ModelConfig
 	trials          map[string]TrialWindow
+	quotaLookup     func(string) (usage.PlanQuota, bool)
 }
 
 // New creates a Tank Router backed by the Pantheon store.
@@ -52,8 +54,18 @@ func New(store *brain.Store, defaultForeground string) *Router {
 // SetModelsConfig applies the declarative models catalog loaded from config.yaml.
 func (r *Router) SetModelsConfig(models []ModelConfig) {
 	clean := SanitizeModelsConfig(models)
+	counts := make(map[string]int, len(clean))
+	for i := range clean {
+		if clean[i].DisplayName == "" {
+			clean[i].DisplayName = shortModelName(clean[i].LogicalModel())
+		}
+		counts[strings.ToLower(clean[i].DisplayName)]++
+	}
 	cat := make(map[string]ModelConfig, len(clean))
 	for _, mc := range clean {
+		if counts[strings.ToLower(mc.DisplayName)] > 1 {
+			mc.DisplayName += " (" + providerName(mc.LogicalModel()) + ")"
+		}
 		cat[strings.ToLower(mc.LogicalModel())] = mc
 	}
 	r.mu.Lock()
@@ -93,6 +105,22 @@ func (r *Router) ModelConfigFor(modelID string) (ModelConfig, bool) {
 	return mc, ok
 }
 
+// DisplayName returns the configured short name, or the last segment of the model ID.
+func (r *Router) DisplayName(model string) string {
+	if mc, ok := r.ModelConfigFor(model); ok {
+		return mc.DisplayName
+	}
+	return shortModelName(model)
+}
+
+func providerName(model string) string {
+	parts := strings.Split(model, "/")
+	if len(parts) > 2 && parts[0] == "sub" {
+		return parts[1]
+	}
+	return parts[0]
+}
+
 // ModelTier returns the declarative tier configured for modelID (or "" if unspecified).
 func (r *Router) ModelTier(modelID string) ModelTier {
 	if mc, ok := r.ModelConfigFor(modelID); ok {
@@ -101,9 +129,41 @@ func (r *Router) ModelTier(modelID string) ModelTier {
 	return ""
 }
 
+func (r *Router) configuredTieredModel(id string) bool {
+	mc, ok := r.ModelConfigFor(id)
+	return ok && mc.IsEnabled() && mc.Tier != ""
+}
+
 // IsFrontier reports whether modelID is marked tier: frontier in declarative config.
 func (r *Router) IsFrontier(modelID string) bool {
 	return r.ModelTier(modelID) == TierFrontier
+}
+
+// SetQuotaLookup lets route explanations name the binding window already cached by the probe manager.
+func (r *Router) SetQuotaLookup(lookup func(string) (usage.PlanQuota, bool)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.quotaLookup = lookup
+}
+
+func (r *Router) limitingQuotaLabel(model string) string {
+	pool := r.PoolForModel(model)
+	label := usage.PoolLabel(pool)
+	if label == "" {
+		return "quota"
+	}
+	r.mu.RLock()
+	lookup := r.quotaLookup
+	r.mu.RUnlock()
+	if lookup != nil {
+		if q, ok := lookup(pool); ok && q.LimitedUntil == nil {
+			_, _, windows := usage.EffectiveForModel(q, model, time.Now())
+			if w, ok := usage.LimitingWindow(windows); ok {
+				label += " " + w.Label
+			}
+		}
+	}
+	return label
 }
 
 // PoolForModel returns the configured quota pool for modelID, falling back to prefix inference.
@@ -304,7 +364,9 @@ func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float
 	case containsAny(m, "sonnet", "pro", "codex"):
 		inRate, outRate = 3.0, 15.0
 	}
-	return (float64(max(inputTok-cachedTok, 0))*inRate + float64(cachedTok)*inRate*0.1 + float64(outputTok)*outRate) / 1_000_000.0
+	inputTok = max(inputTok, 0)
+	cachedTok = min(max(cachedTok, 0), inputTok)
+	return (float64(inputTok-cachedTok)*inRate + float64(cachedTok)*inRate*0.1 + float64(max(outputTok, 0))*outRate) / 1_000_000.0
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.
@@ -408,8 +470,16 @@ func (r *Router) SelectForRole(ctx context.Context, role Role, scope, avoidModel
 // StatusLine builds a compact human-readable model and tank headroom summary.
 func (r *Router) StatusLine(ctx context.Context) string {
 	tanks, err := r.store.ListTanks(ctx)
-	if err != nil || len(tanks) == 0 {
-		return fmt.Sprintf("%s [direct]", shortModelName(r.ForegroundModel()))
+	if err != nil {
+		tanks = nil
+	}
+	return r.StatusLineForTanks(r.ForegroundModel(), tanks)
+}
+
+// StatusLineForTanks formats supplied headroom without reading the store.
+func (r *Router) StatusLineForTanks(fg string, tanks []brain.Tank) string {
+	if len(tanks) == 0 {
+		return fmt.Sprintf("%s [direct]", r.DisplayName(fg))
 	}
 	byModel := make(map[string][]brain.Tank)
 	var order []string
@@ -422,18 +492,20 @@ func (r *Router) StatusLine(ctx context.Context) string {
 		}
 		byModel[t.LogicalModel] = append(byModel[t.LogicalModel], t)
 	}
-	fg := r.ForegroundModel()
 	var parts []string
+	seen := make(map[string]bool)
 	addModel := func(m string) {
 		list, ok := byModel[m]
-		if !ok {
+		name := r.DisplayName(m)
+		if !ok || seen[strings.ToLower(name)] {
 			return
 		}
 		sub := make([]string, len(list))
 		for i, t := range list {
-			sub[i] = fmt.Sprintf("%s %.0f%%", t.CostTier, t.RemainingPct)
+			sub[i] = fmt.Sprintf("%s %d%% left", t.CostTier, int(t.RemainingPct))
 		}
-		parts = append(parts, fmt.Sprintf("%s [%s]", shortModelName(m), strings.Join(sub, " + ")))
+		seen[strings.ToLower(name)] = true
+		parts = append(parts, fmt.Sprintf("%s [%s]", name, strings.Join(sub, " + ")))
 	}
 	addModel(fg)
 	for _, m := range order {

@@ -192,15 +192,16 @@ func (s *Store) pgLexicalBoosts(ctx context.Context, scope, query string) map[st
 	if s.driver != DriverPostgres || s.db == nil || q == "" {
 		return out
 	}
+	canonical, legacy := claimScopePair(scope)
 	var sqlStr string
 	var args []any
 	switch {
-	case s.searchCaps.PgSearch && scope != "":
-		sqlStr = `SELECT id, paradedb.score(id) FROM claims WHERE scope = $1 AND status = 'active' AND statement @@@ $2 ORDER BY 2 DESC LIMIT 40`
-		args = []any{scope, q}
-	case s.searchCaps.PgTrgm && scope != "":
-		sqlStr = `SELECT id, GREATEST(similarity(statement, $2), ts_rank_cd(to_tsvector('english', statement), plainto_tsquery('english', $2))) AS s FROM claims WHERE scope = $1 AND status = 'active' AND (statement % $2 OR to_tsvector('english', statement) @@ plainto_tsquery('english', $2)) ORDER BY s DESC LIMIT 40`
-		args = []any{scope, q}
+	case s.searchCaps.PgSearch && canonical != "":
+		sqlStr = `SELECT id, paradedb.score(id) FROM claims WHERE scope IN ($1, $3) AND status = 'active' AND statement @@@ $2 ORDER BY 2 DESC LIMIT 40`
+		args = []any{canonical, q, legacy}
+	case s.searchCaps.PgTrgm && canonical != "":
+		sqlStr = `SELECT id, GREATEST(similarity(statement, $2), ts_rank_cd(to_tsvector('english', statement), plainto_tsquery('english', $2))) AS s FROM claims WHERE scope IN ($1, $3) AND status = 'active' AND (statement % $2 OR to_tsvector('english', statement) @@ plainto_tsquery('english', $2)) ORDER BY s DESC LIMIT 40`
+		args = []any{canonical, q, legacy}
 	case s.searchCaps.PgTrgm:
 		sqlStr = `SELECT id, GREATEST(similarity(statement, $1), ts_rank_cd(to_tsvector('english', statement), plainto_tsquery('english', $1))) AS s FROM claims WHERE status = 'active' AND (statement % $1 OR to_tsvector('english', statement) @@ plainto_tsquery('english', $1)) ORDER BY s DESC LIMIT 40`
 		args = []any{q}

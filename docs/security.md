@@ -1,6 +1,6 @@
 # Security and Operations
 
-Pantheon is built for self-hosted operation on private infrastructure with zero external telemetry. Every execution boundary (authentication, inline Code Mode scripting, background worker pods, PR shipping, and supply-chain verification) is enforced deterministically in code.
+Pantheon is built for self-hosted operation on private infrastructure with zero external telemetry. Every execution boundary (authentication, inline Code Mode scripting, background worker pods, the optional remote mirror, and supply-chain verification) is enforced deterministically in code.
 
 ## Threat Model and Trust Boundaries
 
@@ -9,7 +9,7 @@ Pantheon separates untrusted or semi-trusted model outputs from cluster secrets 
 1. **Ingress and API boundary**: all HTTP API, SSE, artifact download, and `/preview/{run_id}/` endpoints require authentication (`token` or `oidc`) unless explicitly set to `auth.mode=none` for local loopback development.
 2. **Inline script boundary**: model-generated JavaScript inside `execute_code` runs in an embedded `wazero` QuickJS-WASM sandbox capped at `64 MiB` linear memory with zero host filesystem access, zero shell execution, and SSRF protection on `pantheon.webFetch`.
 3. **Worker execution boundary**: background coding runs execute inside ephemeral non-root Kubernetes Jobs (`uid=1000`), never inside the `pantheond` control plane pod.
-4. **Repository delivery boundary**: workers never push directly to protected branches. Code enters your repository only after passing deterministic checks, deterministic secret scanning, and explicit human approval.
+4. **Repository delivery boundary**: workers never push directly to protected branches. Code enters your repository only after passing deterministic checks and your explicit decision in the Forge.
 
 ---
 
@@ -75,13 +75,13 @@ containers:
 ```
 
 - **Ephemeral workspaces**: source checkouts live on `emptyDir` volumes destroyed when the Job finishes.
-- **No cluster credentials**: worker Jobs do not mount a Kubernetes API token (`automountServiceAccountToken: false`) and never receive your `PANTHEON_GITHUB_TOKEN` or database credentials. Git push and PR creation happen solely inside `pantheond` after your explicit Approve and Ship decision.
+- **No cluster credentials**: worker Jobs do not mount a Kubernetes API token (`automountServiceAccountToken: false`) and never receive your `PANTHEON_GITHUB_TOKEN` or database credentials. A git push happens solely inside `pantheond`, after your explicit decision in the Forge.
 
 ---
 
-## Pre-PR Deterministic Secret Scanning
+## Deterministic Secret Scanning
 
-Before `pantheond` pushes any worker-generated branch to GitHub, `internal/gitship/` runs a deterministic scanner over every added diff line, blocking patterns including:
+Before `pantheond` pushes any worker-generated branch to a remote forge, `internal/gitship/` runs a deterministic scanner over every added diff line, blocking patterns including:
 
 - PEM private key headers (`BEGIN RSA PRIVATE KEY`, `BEGIN OPENSSH PRIVATE KEY`, `BEGIN EC PRIVATE KEY`)
 - Cloud provider keys (AWS access keys, GCP service account JSON keys)
@@ -114,7 +114,7 @@ gh attestation verify oci://ghcr.io/janpuc/pantheon:v1.13.0 --repo janpuc/panthe
 
 Pantheon's persistent state lives in three places:
 
-1. **PostgreSQL database**: projects, Brain claims and vectors, runs, Step Rails, Inbox cards, policies, usage ledger, and auto-generated VAPID keys. Back up continuously with CloudNativePG scheduled backups or `pg_dump`.
+1. **PostgreSQL database**: Spaces, Brain claims and vectors, runs, Step Rails, Forge changes, policies, usage ledger, and auto-generated VAPID keys. Back up continuously with CloudNativePG scheduled backups or `pg_dump`.
 2. **`pantheon-data` PVC (`/data`)**: uploaded artifacts, verified worker bundles, and global `/data/skills`. Snapshot periodically (for example with Kopiur or VolSync running as `uid=1000`).
 3. **`pantheon-sub-runner` PVC (`/home/pantheon`)**: optional subscription CLI OAuth credentials. Back up with PVC snapshots or re-run `pantheon-login.sh` on recovery.
 

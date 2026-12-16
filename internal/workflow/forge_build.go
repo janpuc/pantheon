@@ -1,0 +1,288 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
+)
+
+var (
+	errNoChangedFiles = errors.New("The model returned no changed product files")
+	errInvalidBundle  = errors.New("Invalid generated file bundle")
+)
+
+func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string) (string, string, error) {
+	if _, err := m.Forge.EnsureRepo(ctx, spaceID); err != nil {
+		return "", "", err
+	}
+	if commit == "" {
+		var err error
+		commit, err = m.Forge.HeadCommit(ctx, spaceID)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	files, err := m.Forge.ReadCommitFiles(ctx, spaceID, commit)
+	if err != nil {
+		return "", "", err
+	}
+	for name := range files {
+		if forge.IsProcessFile(name) {
+			delete(files, name)
+		}
+	}
+	reader, writer := io.Pipe()
+	archiveErr := make(chan error, 1)
+	go func() {
+		err := m.Forge.WriteWorkerTree(ctx, spaceID, commit, writer)
+		_ = writer.CloseWithError(err)
+		archiveErr <- err
+	}()
+	res, err := m.Runtime.Exec(ctx, h, []string{"tar", "-xf", "-"}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 90 * time.Second, Stdin: reader})
+	_ = reader.Close()
+	streamErr := <-archiveErr
+	if err != nil || res.ExitCode != 0 {
+		return "", "", fmt.Errorf("Could not unpack the Forge base (exit %d): %v %s", res.ExitCode, err, res.Stderr)
+	}
+	if streamErr != nil {
+		return "", "", streamErr
+	}
+	var outline strings.Builder
+	fmt.Fprintf(&outline, "Forge main at %s\nFiles: %s\n", commit, strings.Join(mapKeys(files), ", "))
+	if res, err := m.Runtime.Exec(ctx, h, []string{"code-intel", "outline"}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second}); err == nil && res.ExitCode == 0 {
+		outline.WriteString(strings.TrimSpace(res.Stdout[:min(2400, len(res.Stdout))]))
+	}
+	// API models cannot read the sandbox directly. Include small existing files in their prompt.
+	// Secret looking paths stay in the sandbox and are listed by name only, every other body
+	// is redacted before it leaves the Space.
+	const maxSourceBytes = 16 << 10
+	var omitted []string
+	for _, name := range mapKeys(files) {
+		if forge.IsSecretPath(name) {
+			omitted = append(omitted, name)
+			continue
+		}
+		data := redact.RedactText(files[name])
+		if outline.Len()+len(name)+len(data)+20 < maxSourceBytes {
+			fmt.Fprintf(&outline, "\n\nFile %s:\n%s", name, data)
+		}
+	}
+	if len(omitted) > 0 {
+		outline.WriteString("\n\nFiles left out of this outline:")
+		for _, name := range omitted {
+			fmt.Fprintf(&outline, "\n- %s: omitted, may hold secrets", name)
+		}
+	}
+	return commit, outline.String(), nil
+}
+
+// restoreForgeBase puts the pinned Forge base back into the sandbox for the paths a
+// previous attempt wrote. Without it a failed attempt leaves its files behind and the
+// next attempt verifies against files the Land step will not publish.
+func (m *Manager) restoreForgeBase(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string, previous map[string]string) error {
+	if commit == "" || len(previous) == 0 || m.Forge == nil {
+		return nil
+	}
+	paths := mapKeys(previous)
+	base, err := m.Forge.ReadCommitPaths(ctx, spaceID, commit, paths)
+	if err != nil {
+		return fmt.Errorf("read the Forge base for the sandbox restore: %w", err)
+	}
+	for _, relPath := range paths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		clean := filepath.Clean(relPath)
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || clean == "." || forge.IsProcessFile(clean) {
+			continue
+		}
+		fullPath := filepath.Join(h.WorkDir, clean)
+		content, inBase := base[relPath]
+		if !inBase {
+			if res, err := m.Runtime.Exec(ctx, h, []string{"rm", "-f", fullPath}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 15 * time.Second}); err != nil || res.ExitCode != 0 {
+				return fmt.Errorf("remove the leftover file %s failed (exit %d): %s %s %v", relPath, res.ExitCode, res.Stdout, res.Stderr, err)
+			}
+			continue
+		}
+		cmd := []string{"sh", "-c", `mkdir -p "$1" && cat > "$2"`, "_", filepath.Dir(fullPath), fullPath}
+		opts := runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second, Stdin: strings.NewReader(content)}
+		if res, err := m.Runtime.Exec(ctx, h, cmd, opts); err != nil || res.ExitCode != 0 {
+			return fmt.Errorf("restore the base file %s failed (exit %d): %s %s %v", relPath, res.ExitCode, res.Stdout, res.Stderr, err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, refused map[string]bool) string {
+	if m.Router == nil {
+		return ""
+	}
+	policies, err := m.Router.EffectivePolicies(ctx, spaceID)
+	if err != nil {
+		return ""
+	}
+	for _, p := range policies {
+		if string(p.Role) != role || !p.Enabled {
+			continue
+		}
+		candidates := append([]string{p.PrimaryModel}, p.Fallbacks...)
+		if i := slices.Index(candidates, current); i >= 0 {
+			candidates = candidates[i+1:]
+		}
+		for _, model := range candidates {
+			if model != "" && model != current && !refused[model] && (role == string(router.RoleDeep) || !m.Router.IsFrontier(model)) {
+				return model
+			}
+		}
+	}
+	return ""
+}
+
+func verifiedBuildSummary(summary string, n int, sensors []brain.SensorVerdict) string {
+	summary = strings.TrimSpace(summary)
+	lower := strings.ToLower(summary)
+	if summary != "" && !strings.ContainsAny(summary, "—–;…") && !strings.Contains(summary, "...") &&
+		!strings.Contains(lower, "unverified") && !strings.Contains(lower, "verif") && !strings.Contains(lower, "not run") && !strings.Contains(lower, "not test") {
+		return summary
+	}
+	for _, sensor := range sensors {
+		if sensor.Passed {
+			return fmt.Sprintf("Updated %d files and passed verification.", n)
+		}
+	}
+	return fmt.Sprintf("Updated %d files. No verification sensors passed.", n)
+}
+
+func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
+	fallback := forge.SanitizeChangeTitle(in.Brief, "Worker change for "+in.ProjectID)
+	if in.Title != "" {
+		fallback = forge.SanitizeChangeTitle(in.Title, fallback)
+	}
+	if m.Router == nil {
+		return fallback
+	}
+	dec := m.Router.ResolveRole(ctx, router.RoleFast, in.ProjectID, "", "")
+	if dec.Model == "" || dec.Tank == nil {
+		return fallback
+	}
+	callCtx, cancel := context.WithTimeout(engine.WithProviderSession(ctx, in.RunID), 2*time.Second)
+	defer cancel()
+	res, err := m.completeForWorkflow(callCtx, dec.Model, string(router.RoleFast), "Write a concise change title of six to eight words and at most 48 characters. Return only the title without punctuation at the end.", in.Brief)
+	if err != nil {
+		return fallback
+	}
+	title := forge.SanitizeChangeTitle(res.Text, fallback)
+	if len(strings.Fields(title)) < 6 {
+		return fallback
+	}
+	return title
+}
+
+func summarizeSensors(sensors []brain.SensorVerdict) string {
+	passed, failed, skipped := 0, 0, 0
+	for _, sensor := range sensors {
+		switch {
+		case sensor.Status == "skipped":
+			skipped++
+		case sensor.Passed:
+			passed++
+		default:
+			failed++
+		}
+	}
+	if passed+failed == 0 {
+		return "No verification sensors ran."
+	}
+	if skipped > 0 {
+		return fmt.Sprintf("%d of %d verification sensors passed. %d skipped.", passed, passed+failed, skipped)
+	}
+	return fmt.Sprintf("%d of %d verification sensors passed.", passed, passed+failed)
+}
+
+func (m *Manager) buildForgeGate(ctx context.Context, in RunInput, ch *brain.ForgeChange, taskID string) (*brain.ForgeGate, error) {
+	if m.Router == nil || in.Role == string(router.RoleDeep) || m.Router.RolesConfig().EffectiveFrontierEscalation() != "gate" {
+		return nil, nil
+	}
+	deep := m.Router.ResolveRole(ctx, router.RoleDeep, in.ProjectID, "", "")
+	if !m.Router.IsFrontier(deep.Model) {
+		return nil, nil
+	}
+	option := func(key, label string, dec router.RouteDecision) brain.ForgeGateOption {
+		opt := brain.ForgeGateOption{Key: key, Label: label, Model: dec.Model, Tier: string(m.Router.ModelTier(dec.Model)), Pool: m.Router.PoolForModel(dec.Model)}
+		if dec.Tank != nil {
+			opt.PoolLeftPct = &dec.Tank.RemainingPct
+			opt.PoolWindow = dec.Tank.WindowType
+		}
+		return opt
+	}
+	code := m.Router.ResolveRole(ctx, router.RoleCode, in.ProjectID, "", "")
+	gate := &brain.ForgeGate{
+		Question: fmt.Sprintf("Workhorse attempts failed. Approve escalation to Frontier tier (%s)?", deep.Model),
+		Causes:   []brain.ForgeGateCause{},
+		Options: []brain.ForgeGateOption{
+			option("approve", "Approve Frontier", deep),
+			option("retry", "Retry on Workhorse", code),
+			{Key: "decline", Label: "Decline"},
+		},
+		AtStake: "Nothing has landed and there is no recorded diff.", TaskID: taskID,
+	}
+	if ch.Additions+ch.Deletions > 0 {
+		gate.AtStake = fmt.Sprintf("Nothing has landed and the diff adds %d lines and removes %d lines.", ch.Additions, ch.Deletions)
+	}
+	steps, err := m.Brain.Store.ListRunSteps(ctx, in.RunID)
+	if err != nil {
+		return nil, err
+	}
+	attempts := make(map[string]int)
+	indexes := make(map[string]int)
+	for _, st := range steps {
+		if st.Model == "" {
+			continue
+		}
+		if st.Phase == "generate" {
+			attempts[st.Model]++
+		}
+		if st.Status != "failed" || st.Phase != "generate" && st.Phase != "verify" {
+			continue
+		}
+		reason := st.Summary
+		if _, tail, ok := strings.Cut(reason, "refused the request ("); ok {
+			if plain, _, ok := strings.Cut(tail, ")"); ok {
+				reason = plain
+			}
+		}
+		if i, ok := indexes[st.Model]; ok {
+			gate.Causes[i].Reason = reason
+		} else {
+			indexes[st.Model] = len(gate.Causes)
+			gate.Causes = append(gate.Causes, brain.ForgeGateCause{Model: st.Model, Reason: reason})
+		}
+	}
+	for i := range gate.Causes {
+		gate.Causes[i].Attempts = attempts[gate.Causes[i].Model]
+	}
+	return gate, nil
+}
+
+func (m *Manager) runStopped(ctx context.Context, id string) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if run, err := m.Brain.Store.GetRun(ctx, id); err == nil && (run.Status == "cancelled" || run.Status == "timed_out") {
+		return true
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, id)
+	return err == nil && ch.Status == brain.ForgeStatusAbandoned
+}

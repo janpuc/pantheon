@@ -42,16 +42,31 @@ func NewXRayRecorder(store *brain.Store) *XRayRecorder {
 	return &XRayRecorder{store: store}
 }
 
+// RecordSandbox records the sandbox's reported Landlock state without inventing an exec event.
+func (r *XRayRecorder) RecordSandbox(ctx context.Context, changeID, runID string, landlock bool) error {
+	state := "off"
+	if landlock {
+		state = "on"
+	}
+	return r.record(ctx, &brain.ForgeXRayEvent{ChangeID: changeID, RunID: runID, Source: "worker", Kind: "sandbox", Target: "landlock", Detail: state})
+}
+
 // RecordExec records a process execution event for a Forge Change.
 func (r *XRayRecorder) RecordExec(ctx context.Context, changeID, runID, binary, target, detail string) error {
+	return r.RecordExecAt(ctx, changeID, runID, binary, target, detail, time.Now().UTC())
+}
+
+// RecordExecAt keeps the observed execution time when the result arrives later.
+func (r *XRayRecorder) RecordExecAt(ctx context.Context, changeID, runID, binary, target, detail string, startedAt time.Time) error {
 	return r.record(ctx, &brain.ForgeXRayEvent{
-		ChangeID: strings.TrimSpace(changeID),
-		RunID:    strings.TrimSpace(runID),
-		Source:   "worker",
-		Kind:     "exec",
-		Binary:   strings.TrimSpace(binary),
-		Target:   strings.TrimSpace(target),
-		Detail:   strings.TrimSpace(detail),
+		ChangeID:  strings.TrimSpace(changeID),
+		RunID:     strings.TrimSpace(runID),
+		Source:    "worker",
+		Kind:      "exec",
+		Binary:    strings.TrimSpace(binary),
+		Target:    strings.TrimSpace(target),
+		Detail:    strings.TrimSpace(detail),
+		CreatedAt: startedAt.UTC(),
 	})
 }
 
@@ -208,7 +223,11 @@ func ParseTetragonEvent(raw []byte) (*brain.ForgeXRayEvent, bool) {
 		return nil, false
 	}
 
-	createdAt := parseTetragonTime(env.Time)
+	createdAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(env.Time))
+	if err != nil {
+		return nil, false
+	}
+	createdAt = createdAt.UTC()
 
 	switch {
 	case env.ProcessExec != nil:
@@ -338,20 +357,6 @@ func ParseTetragonEvent(raw []byte) (*brain.ForgeXRayEvent, bool) {
 	}
 
 	return nil, false
-}
-
-func parseTetragonTime(raw string) time.Time {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Now().UTC()
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t.UTC()
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC()
-	}
-	return time.Now().UTC()
 }
 
 func extractPantheonLabels(proc *tetragonProcess) (changeID, runID string) {

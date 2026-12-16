@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -238,12 +237,14 @@ func composerModeString(mode ComposerMode) string {
 	return pick(mode == modeQuestion, "question", pick(mode == modeCommand, "command", "normal"))
 }
 
+// composerModePromptAndColor returns the composer marker and its colour. The marker stays
+// the same in every mode. The mode itself is named by the chip left of it.
 func composerModePromptAndColor(mode ComposerMode, theme Theme) (string, lipgloss.Color) {
 	switch mode {
 	case modeQuestion:
-		return "? ", theme.Warning
+		return "› ", theme.Warning
 	case modeCommand:
-		return "! ", theme.Command
+		return "› ", theme.Command
 	default:
 		return "› ", theme.Accent
 	}
@@ -258,7 +259,7 @@ func renderGhostFirstRune(s string, ulStyle, restStyle lipgloss.Style) string {
 	return ""
 }
 
-func renderComposerWithGhostAndAttachments(ta textarea.Model, theme Theme, ghost string, width int, mode ComposerMode, atts []ComposerAttachment, armedDeleteID, frame int) string {
+func renderComposerWithGhostAndAttachments(ta textarea.Model, theme Theme, ghost string, width int, mode ComposerMode, atts []ComposerAttachment, armedDeleteID, frame, maxRows int) string {
 	if !ta.Focused() {
 		return ta.View()
 	}
@@ -280,12 +281,12 @@ func renderComposerWithGhostAndAttachments(ta textarea.Model, theme Theme, ghost
 		return ta.View()
 	}
 	wrapped := wrapComposerLines(val, contentW)
-	startIdx := max(0, len(wrapped)-6)
+	startIdx := max(0, len(wrapped)-max(1, maxRows))
 	visible := wrapped[startIdx:]
 	avail := max(0, contentW-lipgloss.Width(visible[len(visible)-1]))
 	rendered := make([]string, 0, len(visible)+1)
 	for i, ln := range visible {
-		prompt := promptStyle.Render(pick(startIdx+i == 0, marker, "  "))
+		prompt := promptStyle.Render(pick(i == 0, marker, "  "))
 		typed := styleComposerLineWithAttachments(ln, ta.FocusedStyle.Text, theme, atts, armedDeleteID, frame)
 		if i < len(visible)-1 {
 			rendered = append(rendered, prompt+typed)
@@ -319,14 +320,6 @@ func (m *Model) setComposerValue(val string) {
 	m.syncComposerHeight()
 }
 
-func (m *Model) syncComposerHeight() {
-	lines := min(6, max(1, len(wrapComposerLines(m.composer.Value(), composerContentWidth(m.width)))))
-	if m.composer.Height() != lines {
-		m.composer.SetHeight(lines)
-		m.resizeLayout()
-	}
-}
-
 func (m *Model) setComposerMode(mode ComposerMode) {
 	if m.composerMode != mode {
 		m.clearGhost()
@@ -339,7 +332,7 @@ func (m *Model) setComposerMode(mode ComposerMode) {
 	marker, col := composerModePromptAndColor(mode, m.theme)
 	m.composer.FocusedStyle.Prompt = m.theme.boldStyleForColor(col)
 	m.composer.SetPromptFunc(2, func(lineIdx int) string { return pick(lineIdx == 0, marker, "  ") })
-	m.composer.Placeholder = map[ComposerMode]string{modeNormal: defaultComposerPlaceholder, modeQuestion: "Quick question", modeCommand: "Run local command"}[mode]
+	m.composer.Placeholder = map[ComposerMode]string{modeNormal: defaultComposerPlaceholder, modeQuestion: "Quick question, gone on Esc", modeCommand: "Command to run on this machine"}[mode]
 	m.resizeLayout()
 }
 
@@ -438,18 +431,6 @@ func (m *Model) recordRecentLocalFile(path string) {
 	}
 }
 
-func (m *Model) setAutocomplete(enabled bool) {
-	m.autocompleteEnabled, m.intelCfg.Autocomplete, m.notice = enabled, &enabled, pick(enabled, "Autocomplete on", "Autocomplete off")
-	if !enabled {
-		m.clearGhost()
-	}
-	_, _, _ = m.updateConfig(func(cfg *config.Config) error {
-		cfg.Autocomplete, cfg.Intelligence.Autocomplete = &enabled, &enabled
-		return nil
-	})
-	m.refreshPaletteItems()
-}
-
 func (m *Model) scheduleGhostDebounce(prefix string, delay time.Duration) tea.Cmd {
 	trimmed, prov := strings.TrimSpace(prefix), m.activeLocalAI()
 	if !m.autocompleteEnabled || prov == nil || m.streaming || len(trimmed) < 1 || strings.HasPrefix(trimmed, "/") || m.hasActiveAtPicker() || (prov.Name() == "remote" && m.client == nil) {
@@ -519,7 +500,7 @@ func (m *Model) onComposerTextChanged(prevVal, newVal string) tea.Cmd {
 		return nil
 	}
 	if m.composerMode == modeNormal {
-		if local := localGhostMatch(newVal, m.history, m.projects.Projects); local != "" {
+		if local := localGhostMatch(newVal, m.history, m.spaces); local != "" {
 			m.ghostSuffix = local
 			return nil
 		}
@@ -879,57 +860,4 @@ func renderRiskBadge(theme Theme, r *localai.CommandRisk) string {
 		pick(r.Risk == localai.RiskMutating, theme.BadgeWarn.Render("mutating"), theme.MetaText.Render("read-only")))
 	gloss := strings.TrimSpace(r.Gloss)
 	return pill + pick(gloss != "", "  "+theme.MetaText.Render(gloss), "")
-}
-
-func (m Model) handleIntelligenceCommand(rest string) (tea.Model, tea.Cmd) {
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		st := m.effectiveLocalAI().Status()
-		lines := appendNonEmpty([]string{
-			fmt.Sprintf("Local intelligence: active=%s requested=%s", st.Active, st.Requested),
-			fmt.Sprintf("  apple_ane=%v  vision=%v", st.AppleAvailable, st.VisionAvailable),
-		}, pick(st.FallbackReason != "", "  note: "+st.FallbackReason, ""))
-		return m.usageErr(strings.Join(append(lines,
-			fmt.Sprintf("  autocomplete=%v  next_step_chip=%v  command_risk=%v", m.intelCfg.AutocompleteEnabled(), m.intelCfg.NextStepChipEnabled(), m.intelCfg.CommandRiskEnabled()),
-			fmt.Sprintf("  command_triage=%v  semantic_tab_title=%v  screenshot_ocr=%v", m.intelCfg.CommandTriageEnabled(), m.intelCfg.SemanticTabTitleEnabled(), m.intelCfg.ScreenshotOCREnabled()),
-			"Usage: /intelligence provider <auto|apple|remote|off> | /intelligence <feature> <on|off>",
-		), "\n"))
-	}
-	key := strings.ToLower(strings.TrimSpace(fields[0]))
-	if len(fields) == 1 && slices.Contains([]string{"auto", "apple", "remote", "off"}, key) {
-		fields, key = []string{"provider", key}, "provider"
-	}
-	if len(fields) < 2 {
-		return m.usageErr("Usage: /intelligence provider <auto|apple|remote|off> or /intelligence <autocomplete|next_step_chip|command_risk|command_triage|semantic_tab_title|screenshot_ocr> <on|off>")
-	}
-	val := strings.TrimSpace(fields[1])
-	var updatedCfg config.Config
-	_, saveNote, err := m.updateConfig(func(cfg *config.Config) error {
-		cfg.Intelligence = m.intelCfg
-		if err := cfg.SetField("intelligence."+key, val); err != nil {
-			return err
-		}
-		updatedCfg = *cfg
-		return nil
-	})
-	if err != nil {
-		m.appendError(err.Error())
-		return m, nil
-	}
-	m.intelCfg, m.autocompleteEnabled = updatedCfg.Intelligence, updatedCfg.AutocompleteEnabled()
-	m.initLocalAI(m.intelCfg)
-	if !m.autocompleteEnabled {
-		m.clearGhost()
-	}
-	if !m.intelCfg.SemanticTabTitleEnabled() {
-		m.semanticTitle = ""
-		m.syncProgramStatus()
-	}
-	if !m.intelCfg.CommandRiskEnabled() {
-		m.cmdRiskPreview, m.approvalRisk = nil, nil
-	}
-	st := m.effectiveLocalAI().Status()
-	m.notice = fmt.Sprintf("intelligence.%s = %s (active=%s)", key, val, st.Active)
-	m.refreshPaletteItems()
-	return m.usageErr(fmt.Sprintf("Updated intelligence.%s = %s (active=%s, %s)", key, val, st.Active, saveNote))
 }

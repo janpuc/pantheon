@@ -82,6 +82,7 @@ sleep 5
 }
 
 func TestClaudeCLIAdapter(t *testing.T) {
+	t.Setenv("PANTHEON_CLAUDE_WARM_STANDBY", "0")
 	tmp := t.TempDir()
 	script := filepath.Join(tmp, "mock-claude.sh")
 	body := `#!/bin/sh

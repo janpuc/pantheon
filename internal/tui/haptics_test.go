@@ -2,16 +2,14 @@ package tui
 
 import (
 	"encoding/json"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/muesli/termenv"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestHapticsEngineCadenceCooldownsAndHoverDedupe(t *testing.T) {
@@ -117,62 +115,6 @@ func TestHapticsEngineCadenceCooldownsAndHoverDedupe(t *testing.T) {
 	}
 	if len(fired) != 2 || fired[0] != config.HapticPatternMedium || fired[1] != config.HapticPatternMedium {
 		t.Fatalf("expected medium pulses for click and alert, got %v", fired)
-	}
-}
-
-func TestHapticsSlashCommandLiveTuningAndPersistence(t *testing.T) {
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.toml")
-	m := NewModel(nil, "")
-	m.configPath = cfgPath
-
-	var previewed []int
-	m.haptics.performFn = func(pattern int) bool {
-		previewed = append(previewed, pattern)
-		return true
-	}
-
-	// Inspect current values.
-	updated, _ := m.handleHapticsCommand("")
-	m = updated.(Model)
-	if len(m.items) == 0 || !strings.Contains(m.items[len(m.items)-1].Text, "scroll_every_steps=6") {
-		t.Fatalf("expected /haptics status output with scroll_every_steps=6, got %+v", m.items)
-	}
-
-	// Tune individual keys live and verify persistence.
-	for _, arg := range []string{
-		"scroll_wheel light",
-		"scroll_edge strong",
-		"scroll_every_steps 2",
-	} {
-		updated, _ = m.handleHapticsCommand(arg)
-		m = updated.(Model)
-	}
-	hp := m.haptics.Config()
-	if hp.ScrollWheel != "light" || hp.ScrollEdge != "strong" || hp.EffectiveScrollEverySteps() != 2 {
-		t.Fatalf("unexpected live haptics config after /haptics commands: %+v", hp)
-	}
-	if len(previewed) == 0 || previewed[len(previewed)-1] != config.HapticPatternStrong {
-		t.Fatalf("expected strong preview pulse when setting scroll_edge strong, got %v", previewed)
-	}
-
-	reloaded := config.LoadFromDir(dir)
-	if reloaded.Haptics.ScrollWheel != "light" || reloaded.Haptics.ScrollEdge != "strong" || reloaded.Haptics.EffectiveScrollEverySteps() != 2 {
-		t.Fatalf("expected /haptics edits persisted to config.toml, got %+v", reloaded.Haptics)
-	}
-
-	// Toggle off, then reset back to calibrated defaults.
-	updated, _ = m.handleHapticsCommand("off")
-	m = updated.(Model)
-	if m.haptics.Config().IsEnabled() {
-		t.Fatalf("expected /haptics off to disable haptics")
-	}
-
-	updated, _ = m.handleHapticsCommand("reset")
-	m = updated.(Model)
-	resetCfg := m.haptics.Config()
-	if !resetCfg.IsEnabled() || resetCfg.ScrollWheel != "off" || resetCfg.ScrollEdge != "strong" || resetCfg.EffectiveScrollEverySteps() != 6 {
-		t.Fatalf("expected /haptics reset to restore calibrated defaults, got %+v", resetCfg)
 	}
 }
 
@@ -385,7 +327,7 @@ func TestHoverHapticsStrictlyPairedWithVisibleHeaderHighlight(t *testing.T) {
 	}
 
 	// 4. Hovering a topbar tab fires 1 light hover tick AND visibly highlights the tab in Oculus ice (#7dd3fc).
-	_, _, zones := m.topBarLayout(110)
+	_, zones := m.headerLayout(110)
 	var forgeZone HitZone
 	for _, z := range zones {
 		if z.ID == "tab:forge" {
@@ -399,7 +341,7 @@ func TestHoverHapticsStrictlyPairedWithVisibleHeaderHighlight(t *testing.T) {
 	if len(fired) != 2 || m.hoveredTarget != "tab:forge" {
 		t.Fatalf("expected hover tick on tab:forge, got fired=%v target=%q", fired, m.hoveredTarget)
 	}
-	topL, _, _ := m.topBarLayout(110)
+	topL, _ := m.headerLayout(110)
 	if !strings.Contains(topL, "38;2;125;211;252") {
 		t.Fatalf("expected hovered topbar tab to visibly highlight in Oculus ice #7dd3fc, got %q", topL)
 	}

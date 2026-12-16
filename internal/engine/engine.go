@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -79,6 +80,7 @@ type StreamEvent struct {
 	ToolName   string `json:"tool_name,omitempty"`
 	ToolArgs   string `json:"tool_args,omitempty"`
 	ToolResult string `json:"tool_result,omitempty"`
+	Tokens     int    `json:"tokens,omitempty"`
 }
 
 type TurnRequest struct {
@@ -126,6 +128,23 @@ type TurnResult struct {
 	TTFTMs         int64       `json:"ttft_ms,omitempty"`
 	DurationMs     int64       `json:"duration_ms,omitempty"`
 	TokensPerSec   float64     `json:"tokens_per_sec,omitempty"`
+	// ContextTokens is the input size of the last model call of the turn, which is what
+	// fills the context window. InputTokens sums every call of an agent loop.
+	ContextTokens int `json:"context_tokens,omitempty"`
+	// WarmReused reports that a prepared CLI process or session served the turn.
+	WarmReused bool `json:"warm_reused,omitempty"`
+	// Dispatches lists the builds this turn sent to the Forge.
+	Dispatches []TurnDispatch `json:"dispatches,omitempty"`
+}
+
+// TurnDispatch is a build a Mouth turn sent to the Forge.
+type TurnDispatch struct {
+	RunID    string `json:"run_id"`
+	ChangeID string `json:"change_id,omitempty"`
+	ShortID  string `json:"short_id,omitempty"`
+	SpaceID  string `json:"space_id,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 type EngineAdapter interface {
@@ -222,11 +241,43 @@ var scannerBufPool = sync.Pool{
 	},
 }
 
+// maxStreamLineBytes bounds one line of a subscription CLI stream. A longer line stops
+// the turn instead of growing the scanner buffer without bound.
+const maxStreamLineBytes = 4 << 20
+
+// cappedBuffer keeps the first bytes of a stream so a noisy CLI cannot grow the runner memory.
+type cappedBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func newCappedBuffer(limit int) *cappedBuffer { return &cappedBuffer{limit: limit} }
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if room := c.limit - c.buf.Len(); room > 0 {
+		if len(p) > room {
+			c.buf.Write(p[:room])
+		} else {
+			c.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
 func scanLines(r io.Reader, onLine func(string) error) error {
 	bp := scannerBufPool.Get().(*[]byte)
 	defer scannerBufPool.Put(bp)
 	sc := bufio.NewScanner(r)
-	sc.Buffer((*bp)[:0], 4*1024*1024)
+	sc.Buffer((*bp)[:0], maxStreamLineBytes)
 	for sc.Scan() {
 		if err := onLine(strings.TrimSpace(sc.Text())); err != nil {
 			return err

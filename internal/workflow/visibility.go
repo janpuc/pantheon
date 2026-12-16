@@ -11,23 +11,34 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
+
+type stepSpanKey struct{}
+
+type stepSpanStatus struct {
+	span   *telemetry.Span
+	failed bool
+}
 
 func (m *Manager) saveAndEmitStep(ctx context.Context, eventType string, st *brain.RunStep) {
 	if st == nil {
 		return
 	}
 	if m.Brain != nil && m.Brain.Store != nil {
-		_ = m.Brain.Store.UpsertRunStep(ctx, st)
+		if err := m.Brain.Store.UpsertRunStep(ctx, st); err != nil {
+			return
+		}
 	}
 	payload := map[string]any{
 		"id": st.ID, "run_id": st.RunID, "project_id": st.ProjectID, "seq": st.Seq,
 		"step_name": st.StepName, "phase": st.Phase, "status": st.Status, "role": st.Role,
 		"model": st.Model, "route_reason": st.RouteReason, "summary": st.Summary,
 		"files_touched": st.FilesTouched, "stdout_tail": st.StdoutTail, "stderr_tail": st.StderrTail,
-		"thinking": st.Thinking, "output_tokens": st.OutputTokens,
+		"thinking": st.Thinking, "output_tokens": st.OutputTokens, "attempt": st.Attempt,
+		"detail": st.Detail, "wait_reason": st.WaitReason, "wait_ms": st.WaitMs,
 		"tokens_per_sec": st.TokensPerSec, "elapsed_ms": st.ElapsedMs, "started_at": st.StartedAt,
 	}
 	if st.FinishedAt != nil {
@@ -38,8 +49,11 @@ func (m *Manager) saveAndEmitStep(ctx context.Context, eventType string, st *bra
 
 func (m *Manager) beginVisibleStep(ctx context.Context, runID, projectID string, seq int, stepName, phase, role, model, routeReason, summary string) *brain.RunStep {
 	st := &brain.RunStep{
-		ID: brain.NewID(), RunID: runID, ProjectID: projectID, Seq: seq, StepName: stepName,
+		ID: fmt.Sprintf("%s:%d", runID, seq), RunID: runID, ProjectID: projectID, Seq: seq, StepName: stepName,
 		Phase: phase, Status: "running", Role: role, Model: model, RouteReason: routeReason, Summary: summary, StartedAt: time.Now().UTC(),
+	}
+	if phase == "generate" {
+		_, _ = fmt.Sscanf(stepName, "generate_code_%d", &st.Attempt)
 	}
 	m.saveAndEmitStep(ctx, "RUN_STEP_STARTED", st)
 	return st
@@ -79,8 +93,17 @@ func (m *Manager) finishVisibleStep(ctx context.Context, st *brain.RunStep, ok b
 		st.Status = "done"
 	}
 	applyStepPatch(st, summary, files, stdoutTail, stderrTail)
-	if tokSec > 0 {
+	if trace, ok := ctx.Value(stepSpanKey{}).(*stepSpanStatus); ok {
+		trace.failed = st.Status == "failed"
+		trace.span.SetAttr("phase", st.Phase)
+		trace.span.SetAttr("model", st.Model)
+		trace.span.SetAttr("attempt", st.Attempt)
+	}
+	if st.Phase == "generate" && tokSec > 0 {
 		st.TokensPerSec = tokSec
+	}
+	if st.Phase == "sandbox" && st.ElapsedMs > 2000 {
+		st.WaitReason, st.WaitMs = "sandbox", st.ElapsedMs
 	}
 	m.saveAndEmitStep(ctx, "RUN_STEP_DONE", st)
 }
@@ -97,6 +120,9 @@ func (m *Manager) SteerRunImmediate(ctx context.Context, runID, message string, 
 	if err != nil {
 		return nil, err
 	}
+	if run.Status != "queued" && run.Status != "running" {
+		return nil, brain.ErrStateChanged
+	}
 	st, err := m.Brain.Store.AddRunSteer(ctx, run.ID, message)
 	if err != nil {
 		return nil, err
@@ -110,6 +136,49 @@ func (m *Manager) SteerRunImmediate(ctx context.Context, runID, message string, 
 		"message": st.Message, "immediate": immediate, "interrupted": interrupted,
 	})
 	return st, nil
+}
+
+// CancelRun first seals persisted state, then interrupts local and durable execution.
+func (m *Manager) CancelRun(ctx context.Context, id, reason string) (*brain.Run, error) {
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer stop()
+	run, err := m.Brain.Store.CancelRun(ctx, id, reason)
+	if run == nil || run.Status != "cancelled" {
+		return run, err
+	}
+	m.interruptInflightRun(id)
+	if m.inflight != nil {
+		m.inflight.mu.Lock()
+		cancel := m.inflight.runCancel[id]
+		m.inflight.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	if err := m.Brain.Store.EnsureRunCancellation(ctx, id); err != nil {
+		return run, err
+	}
+	if err := m.cleanupCancelledRun(ctx, id); err != nil {
+		return run, fmt.Errorf("Pantheon saved the cancellation and will retry cleanup: %w", err)
+	}
+	return m.Brain.Store.GetRun(ctx, id)
+}
+
+func (m *Manager) registerRunContext(id string, cancel context.CancelFunc) {
+	if m.inflight != nil {
+		m.inflight.mu.Lock()
+		m.inflight.runCancel[id] = cancel
+		m.inflight.mu.Unlock()
+	}
+}
+
+func (m *Manager) clearRunContext(id string) {
+	if m.inflight != nil {
+		m.inflight.mu.Lock()
+		delete(m.inflight.runCancel, id)
+		delete(m.inflight.interrupt, id)
+		m.inflight.mu.Unlock()
+	}
 }
 
 func (m *Manager) registerInflightRun(runID string, cancel context.CancelFunc) {
@@ -159,6 +228,8 @@ func (m *Manager) consumeSteerInterrupt(runID string) bool {
 	return true
 }
 
+type modelAttemptKey struct{}
+
 type workflowCompletion struct {
 	Text                                    string
 	InputTokens, CachedTokens, OutputTokens int
@@ -176,13 +247,12 @@ func makeCompletion(text string, inTok, cachedTok, outTok int, start, firstAt ti
 			genDur = g
 		}
 	}
-	estOut := outTok
-	if estOut <= 0 && len(text) > 0 {
-		estOut = max(1, len(text)/4)
+	if outTok <= 0 && len(text) > 0 {
+		outTok = max(1, len(text)/4)
 	}
 	var tokSec float64
-	if genDur.Seconds() >= 0.05 && estOut > 0 {
-		rate := float64(estOut) / genDur.Seconds()
+	if genDur.Seconds() >= 0.05 && outTok > 0 {
+		rate := float64(outTok) / genDur.Seconds()
 		if rate <= 500 {
 			tokSec = rate
 		}
@@ -197,10 +267,13 @@ func (m *Manager) completeForWorkflow(ctx context.Context, model, role, sysPromp
 func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sysPrompt, userPrompt string, onEvent func(engine.StreamEvent)) (*workflowCompletion, error) {
 	start := time.Now()
 	adapterName := "api"
-	ctx, sp := telemetry.StartSpan(ctx, "model.turn", map[string]any{
-		"role":  role,
-		"model": model,
-	})
+	attrs := map[string]any{"role": role, "model": model}
+	if attempt, ok := ctx.Value(modelAttemptKey{}).(int); ok {
+		attrs["attempt"] = attempt
+	}
+	ctx, sp := telemetry.StartSpan(ctx, "model.turn", attrs)
+	traceScope, _ := telemetry.FromContext(ctx)
+	turnReq := engine.TurnRequest{Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
 	var firstAt time.Time
 	wrapEvent := func(ev engine.StreamEvent) {
 		if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {
@@ -215,9 +288,7 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 		subAdapter, _, _ := engine.ResolveSubModel(model)
 		adapterName = subAdapter
 		if adapter, err := m.Engines.Get(subAdapter); err == nil {
-			res, err := adapter.RunTurn(ctx, engine.TurnRequest{
-				Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1,
-			}, wrapEvent)
+			res, err := adapter.RunTurn(ctx, turnReq, wrapEvent)
 			if err != nil {
 				sp.End(err)
 				if m.Metrics != nil {
@@ -242,9 +313,7 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 		return nil, err
 	}
 	if onEvent != nil {
-		res, err := m.LLM.RunTurn(ctx, engine.TurnRequest{
-			Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1,
-		}, wrapEvent)
+		res, err := m.LLM.RunTurn(ctx, turnReq, wrapEvent)
 		if err == nil && strings.TrimSpace(res.Text) != "" {
 			comp := makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
 			sp.SetAttr("in_tok", comp.InputTokens)
@@ -256,10 +325,14 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 			}
 			return comp, nil
 		}
-		if err != nil && ctx.Err() != nil {
-			sp.End(err)
-			return nil, err
+		if err == nil {
+			err = fmt.Errorf("Model returned an empty response")
 		}
+		sp.End(err)
+		if m.Metrics != nil {
+			m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
+		}
+		return nil, err
 	}
 	raw, u, err := m.LLM.CompleteWithUsage(ctx, model, sysPrompt, userPrompt)
 	if err != nil {
@@ -285,15 +358,19 @@ var streamFileKeyRe = regexp.MustCompile(`"([A-Za-z0-9._/\-]+\.[A-Za-z0-9]+)"\s*
 
 // liveGenTracker parses streaming text_delta + thought_delta into throttled Glass-Cockpit RunStep updates.
 type liveGenTracker struct {
-	mu           sync.Mutex
-	mgr          *Manager
-	step         *brain.RunStep
-	textBuf      strings.Builder
-	thinkBuf     strings.Builder
-	filesOrder   []string
-	filesSeen    map[string]bool
-	lastFlush    time.Time
-	approxOutTok int
+	mu            sync.Mutex
+	mgr           *Manager
+	step          *brain.RunStep
+	textBuf       strings.Builder
+	thinkBuf      strings.Builder
+	filesOrder    []string
+	filesSeen     map[string]bool
+	lastFlush     time.Time
+	approxOutTok  int
+	thoughtTokens int
+	dirty         bool
+	waitAt        time.Time
+	waitReason    string
 }
 
 func newLiveGenTracker(mgr *Manager, step *brain.RunStep) *liveGenTracker {
@@ -309,24 +386,47 @@ func (lt *liveGenTracker) onEvent(ctx context.Context, ev engine.StreamEvent) {
 		return
 	}
 	lt.mu.Lock()
-	changed := false
+	defer lt.mu.Unlock()
 	switch ev.Type {
+	case "status":
+		switch ev.Phase {
+		case "queued", "quota_wait", "retry_wait":
+			reason := "model_queue"
+			if ev.Phase == "quota_wait" {
+				reason = "quota"
+			} else if ev.Phase == "retry_wait" {
+				reason = "provider_retry"
+			}
+			if lt.waitAt.IsZero() || lt.waitReason != reason {
+				lt.updateWait()
+				lt.waitAt, lt.waitReason = time.Now(), reason
+			}
+			lt.step.Summary, lt.dirty = ev.Message, true
+		case "model_slot", "quota_ready", "retry_ready":
+			lt.updateWait()
+			lt.waitAt = time.Time{}
+			lt.step.Summary, lt.dirty = "Generating code", true
+		}
+	case "thought_progress":
+		if ev.Tokens > lt.thoughtTokens {
+			lt.thoughtTokens, lt.dirty = ev.Tokens, true
+		}
 	case "thought_delta":
 		if ev.Text != "" {
 			lt.thinkBuf.WriteString(ev.Text)
-			changed = true
+			lt.dirty = true
 		}
 	case "text_delta":
 		if ev.Text != "" {
 			lt.textBuf.WriteString(ev.Text)
 			lt.approxOutTok = max(1, lt.textBuf.Len()/4)
-			changed = true
+			lt.dirty = true
 			// Scan for newly started file keys in the JSON payload.
 			raw := lt.textBuf.String()
 			if idx := strings.Index(raw, `"files"`); idx >= 0 {
 				matches := streamFileKeyRe.FindAllStringSubmatch(raw[idx:], -1)
 				for _, m := range matches {
-					if len(m) >= 2 && !lt.filesSeen[m[1]] {
+					if len(m) >= 2 && !forge.IsProcessFile(m[1]) && !lt.filesSeen[m[1]] {
 						lt.filesSeen[m[1]] = true
 						lt.filesOrder = append(lt.filesOrder, m[1])
 					}
@@ -334,33 +434,72 @@ func (lt *liveGenTracker) onEvent(ctx context.Context, ev engine.StreamEvent) {
 			}
 		}
 	}
-	now := time.Now()
-	if !changed || (!lt.lastFlush.IsZero() && now.Sub(lt.lastFlush) < 250*time.Millisecond) {
-		lt.mu.Unlock()
+	if time.Since(lt.lastFlush) >= 250*time.Millisecond {
+		lt.flushLocked(ctx)
+	}
+}
+
+func (lt *liveGenTracker) flushLocked(ctx context.Context) {
+	if !lt.dirty {
 		return
 	}
-	lt.lastFlush = now
+	lt.dirty = false
+	lt.lastFlush = time.Now()
 	if think := strings.TrimSpace(lt.thinkBuf.String()); think != "" {
 		if len(think) > 240 {
 			think = think[len(think)-240:]
 		}
 		lt.step.Thinking = think
 	}
-	if len(lt.filesOrder) > 0 {
-		lt.step.FilesTouched = append([]string(nil), lt.filesOrder...)
-		curFile := lt.filesOrder[len(lt.filesOrder)-1]
-		lt.step.Summary = fmt.Sprintf("Writing %s (%d file(s))", curFile, len(lt.filesOrder))
-	} else if lt.approxOutTok > 0 {
-		lt.step.Summary = fmt.Sprintf("Streaming generation (%d tok)", lt.approxOutTok)
-	} else if lt.step.Thinking != "" {
-		lt.step.Summary = "Reasoning on implementation"
+	lt.step.OutputTokens = lt.approxOutTok + max(lt.thoughtTokens, lt.thinkBuf.Len()/4)
+	if lt.waitAt.IsZero() {
+		if len(lt.filesOrder) > 0 {
+			lt.step.FilesTouched = append([]string(nil), lt.filesOrder...)
+			curFile := lt.filesOrder[len(lt.filesOrder)-1]
+			lt.step.Summary = fmt.Sprintf("Generating %s (%d files)", curFile, len(lt.filesOrder))
+		} else if lt.approxOutTok > 0 {
+			lt.step.Summary = fmt.Sprintf("Streaming generation (%d tokens)", lt.step.OutputTokens)
+		} else if lt.step.Thinking != "" || lt.thoughtTokens > 0 {
+			lt.step.Summary = "Reasoning on implementation"
+		}
 	}
-	lt.step.OutputTokens = lt.approxOutTok
 	lt.step.ElapsedMs = time.Since(lt.step.StartedAt).Milliseconds()
-	snap := *lt.step
-	lt.mu.Unlock()
+	lt.mgr.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", lt.step)
+}
 
-	lt.mgr.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", &snap)
+func (lt *liveGenTracker) start(ctx context.Context) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				lt.mu.Lock()
+				lt.updateWait()
+				lt.flushLocked(ctx)
+				lt.mu.Unlock()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		lt.mu.Lock()
+		defer lt.mu.Unlock()
+		lt.updateWait()
+		lt.flushLocked(ctx)
+	}
+}
+
+func (lt *liveGenTracker) updateWait() {
+	if waited := time.Since(lt.waitAt); !lt.waitAt.IsZero() && waited > 2*time.Second {
+		lt.step.WaitReason, lt.step.WaitMs = lt.waitReason, waited.Milliseconds()
+		lt.dirty = true
+	}
 }
 
 type stepStreamWriter struct {

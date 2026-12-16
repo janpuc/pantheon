@@ -2,13 +2,12 @@ package tui
 
 import (
 	"bytes"
-	"strings"
-	"testing"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
+	"strings"
+	"testing"
 )
 
 func TestSupportsSyncOutputAndWriter(t *testing.T) {
@@ -40,8 +39,8 @@ func TestSupportsSyncOutputAndWriter(t *testing.T) {
 	if SupportsSyncOutput(true, env(map[string]string{"TERM": "dumb", "TERM_PROGRAM": "ghostty"})) {
 		t.Fatal("expected SupportsSyncOutput=false on TERM=dumb")
 	}
-	if SupportsSyncOutput(true, env(map[string]string{"TERM": "xterm-256color"})) {
-		t.Fatal("expected SupportsSyncOutput=false on generic xterm")
+	if !SupportsSyncOutput(true, env(map[string]string{"TERM": "xterm-256color"})) {
+		t.Fatal("expected SupportsSyncOutput=true on a generic terminal, the mode is ignored when unknown")
 	}
 
 	var buf bytes.Buffer
@@ -237,8 +236,8 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 		t.Fatal("expected model to start focused=true")
 	}
 	// Initial Forge load seeds knownForgeWaitingIDs without spamming notifications.
-	updated, _ := m.Update(forgeChangesMsg{changes: []brain.ForgeChange{
-		{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady},
+	updated, _ := m.Update(forgeChangesMsg{rows: []ForgeRow{
+		{ForgeChange: brain.ForgeChange{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady}},
 	}})
 	m = updated.(Model)
 	if strings.Contains(notifyBuf.String(), "]99;") {
@@ -252,40 +251,33 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 		t.Fatal("expected BlurMsg to set focused=false")
 	}
 	notifyBuf.Reset()
-	updated, _ = m.Update(inboxMsg{cards: []brain.Task{{ID: "t2", ProjectID: "legacy", Title: "Ghost card"}}})
-	m = updated.(Model)
-	if strings.Contains(notifyBuf.String(), "]99;") {
-		t.Fatalf("legacy inboxMsg must not fire ghost OSC 99 notification, got %q", notifyBuf.String())
-	}
-
 	notifyBuf.Reset()
-	updated, _ = m.Update(forgeChangesMsg{changes: []brain.ForgeChange{
-		{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady},
-		{ID: "c2", SpaceID: "payments", Title: "Ship payments v2", Status: brain.ForgeStatusReady},
-		{ID: "c3", SpaceID: "billing", Title: "Approve Stripe migration", Status: brain.ForgeStatusGate},
+	updated, _ = m.Update(forgeChangesMsg{rows: []ForgeRow{
+		{ForgeChange: brain.ForgeChange{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady}},
+		{ForgeChange: brain.ForgeChange{ID: "c2", SpaceID: "payments", Title: "Ship payments v2", Status: brain.ForgeStatusReady}},
+		{ForgeChange: brain.ForgeChange{ID: "c3", SpaceID: "billing", Title: "Approve Stripe migration", Status: brain.ForgeStatusGate}},
 	}})
 	m = updated.(Model)
 	out99 := notifyBuf.String()
-	if !strings.Contains(out99, "i=pantheon-forge-c2") || !strings.Contains(out99, "payments ready to land in Forge") {
+	if !strings.Contains(out99, "i=pantheon-forge-c2") || !strings.Contains(out99, "payments is ready to land: Ship payments v2") {
 		t.Fatalf("expected explicit ready OSC 99 notification, got %q", out99)
 	}
-	if !strings.Contains(out99, "i=pantheon-forge-c3") || !strings.Contains(out99, "billing needs decision: Approve Stripe migration") {
+	if !strings.Contains(out99, "i=pantheon-forge-c3") || !strings.Contains(out99, "billing needs you: Approve Stripe migration") {
 		t.Fatalf("expected explicit gate OSC 99 notification, got %q", out99)
 	}
 
 	// Incoming OSC 99 activation for Forge focuses the corresponding change and switches to TabForge.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-forge-c2;")})
 	m = updated.(Model)
-	if m.activeTab != TabForge || m.forgeIdx != 1 {
-		t.Fatalf("expected OSC 99 activation to focus Forge change index 1, got tab=%v idx=%d", m.activeTab, m.forgeIdx)
+	if m.activeTab != TabForge || m.forgeSel != "c2" {
+		t.Fatalf("expected OSC 99 activation to focus Forge change c2, got tab=%v sel=%q", m.activeTab, m.forgeSel)
 	}
 
-	// Incoming OSC 99 activation for a worker opens Worker Inspector on that run.
-	m.workers.Runs = []brain.Run{{ID: "r42", ProjectID: "demo", Status: "succeeded"}}
+	// Incoming OSC 99 activation for a run opens the Forge on that run.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-run-r42;Inspect")})
 	m = updated.(Model)
-	if !m.workers.Open || m.workers.SelectedRunID != "r42" {
-		t.Fatalf("expected OSC 99 run activation to open Worker Inspector on r42, got open=%v id=%q", m.workers.Open, m.workers.SelectedRunID)
+	if m.activeTab != TabForge {
+		t.Fatalf("expected OSC 99 run activation to open the Forge, got tab=%v", m.activeTab)
 	}
 
 	// Focus restores focused=true; OSC 9 fallback fires when osc99=false, osc9=true in Sanctuary.

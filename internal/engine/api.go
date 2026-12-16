@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,15 +16,17 @@ import (
 
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/httpclient"
+	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
 const defaultAPIStreamIdleTimeout = 180 * time.Second
 
 type ProviderEndpoint struct {
-	BaseURL     string
-	APIKey      string
-	APIKeyEnv   string
-	StripPrefix *bool
+	BaseURL       string
+	APIKey        string
+	APIKeyEnv     string
+	StripPrefix   *bool
+	SessionHeader string
 }
 
 // APIAdapter speaks OpenAI-compatible HTTP (gateway.llmUrl and/or direct providers) with native 2-tool Code Mode loop.
@@ -76,6 +79,37 @@ func (a *APIAdapter) client() *http.Client {
 		return a.HTTPClient
 	}
 	return httpclient.Stream(45 * time.Second)
+}
+
+var providerSessionHeaders = map[string]string{
+	"opencode-go": "x-opencode-session",
+}
+
+type providerSessionKey struct{}
+
+// WithProviderSession shares a provider session across calls for a run or turn.
+func WithProviderSession(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, providerSessionKey{}, id)
+}
+
+func (a *APIAdapter) providerSession(ctx context.Context, model string) (string, string) {
+	prefix, _, hasPrefix := strings.Cut(model, "/")
+	if !hasPrefix {
+		return "", ""
+	}
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	header := firstNonEmpty(a.Providers[prefix].SessionHeader, providerSessionHeaders[prefix])
+	if header == "" {
+		return "", ""
+	}
+	id, _ := ctx.Value(providerSessionKey{}).(string)
+	if id == "" {
+		id = rand.Text()
+	}
+	return header, id
 }
 
 func defaultStripProviderPrefix(provider string) bool {
@@ -156,7 +190,7 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 	}, nil
 }
 
-func (a *APIAdapter) postOnce(ctx context.Context, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
+func (a *APIAdapter) postOnce(ctx context.Context, model, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, err
@@ -168,6 +202,9 @@ func (a *APIAdapter) postOnce(ctx context.Context, endpoint, apiKey string, payl
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	if header, session := a.providerSession(ctx, model); header != "" {
+		req.Header.Set(header, session)
 	}
 	resp, err := a.client().Do(req)
 	if err != nil {
@@ -193,7 +230,7 @@ func (a *APIAdapter) CompleteRaw(ctx context.Context, model, prompt string, maxT
 	if len(stop) > 0 {
 		payload["stop"] = stop
 	}
-	status, raw, err := a.postOnce(ctx, baseURL+"/completions", apiKey, payload, 256<<10)
+	status, raw, err := a.postOnce(ctx, model, baseURL+"/completions", apiKey, payload, 256<<10)
 	if err != nil {
 		return RawCompletionResult{}, fmt.Errorf("raw completion request failed: %w", err)
 	}
@@ -238,7 +275,7 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 	if !IsAnthropicModel(model) {
 		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
 	}
-	status, raw, err := a.postOnce(ctx, baseURL+"/chat/completions", apiKey, payload, 256<<10)
+	status, raw, err := a.postOnce(ctx, model, baseURL+"/chat/completions", apiKey, payload, 256<<10)
 	if err != nil {
 		return "", fmt.Errorf("suggest request failed: %w", err)
 	}
@@ -259,6 +296,11 @@ func (a *APIAdapter) CompleteSuggest(ctx context.Context, model, systemPrompt, u
 func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	if !a.CanRoute(req.Model) {
 		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", req.Model)
+	}
+	if req.RunID != "" {
+		ctx = WithProviderSession(ctx, req.RunID)
+	} else if ctx.Value(providerSessionKey{}) == nil {
+		ctx = WithProviderSession(ctx, rand.Text())
 	}
 	maxSteps := req.MaxSteps
 	if maxSteps <= 0 {
@@ -315,6 +357,7 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 			emitEvent(onEvent, StreamEvent{Type: "tool_start", ToolCallID: tc.ID, ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
 			tStart := time.Now()
 			out, isErr := a.dispatchTool(ctx, req, tc)
+			out = codemode.LimitModelToolResult(out)
 			res.ToolTraces = append(res.ToolTraces, ToolTrace{
 				Name: tc.Function.Name, Arguments: json.RawMessage(tc.Function.Arguments),
 				Output: out, DurationMs: time.Since(tStart).Milliseconds(), IsError: isErr,
@@ -436,9 +479,21 @@ func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
 	}
 }
 
-func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKey string, body []byte, accept string, onStatus func(phase, msg string)) (*http.Response, error) {
-	return retryLoop(ctx, "model provider", a.retryBackoffs(), onStatus, func() (*http.Response, *EngineError, bool) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, model, endpoint, apiKey string, body []byte, accept string, onStatus func(phase, msg string)) (*http.Response, error) {
+	header, session := a.providerSession(ctx, model)
+	attempt := 0
+	return retryLoop(ctx, "model provider", a.retryBackoffs(), onStatus, func() (_ *http.Response, failure *EngineError, _ bool) {
+		attempt++
+		callCtx, span := telemetry.StartSpan(ctx, "model.request", map[string]any{"model": model, "request_attempt": attempt})
+		defer func() {
+			if failure != nil {
+				span.SetAttr("status_code", failure.StatusCode)
+				span.End(failure)
+			} else {
+				span.End(nil)
+			}
+		}()
+		req, err := http.NewRequestWithContext(callCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return nil, ClassifyError(err, 0), true
 		}
@@ -448,6 +503,9 @@ func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, endpoint, apiKe
 		}
 		if apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		if header != "" {
+			req.Header.Set(header, session)
 		}
 		resp, err := a.client().Do(req)
 		if err == nil && resp.StatusCode < 300 {
@@ -512,7 +570,7 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.doChatRequestWithRetry(ctx, baseURL+"/chat/completions", apiKey, body, "", nil)
+	resp, err := a.doChatRequestWithRetry(ctx, model, baseURL+"/chat/completions", apiKey, body, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +595,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 	if err != nil {
 		return nil, false, false, err
 	}
-	resp, err := a.doChatRequestWithRetry(ctx, baseURL+"/chat/completions", apiKey, body, "text/event-stream, application/json", onStatus)
+	resp, err := a.doChatRequestWithRetry(ctx, model, baseURL+"/chat/completions", apiKey, body, "text/event-stream, application/json", onStatus)
 	if err != nil {
 		return nil, false, false, err
 	}

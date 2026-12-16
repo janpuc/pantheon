@@ -4,6 +4,7 @@ metadata:
   name: {{ include "pantheon.fullname" . }}
   labels:
     {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
 spec:
   replicas: {{ .Values.replicaCount }}
   strategy:
@@ -11,6 +12,9 @@ spec:
   selector:
     matchLabels:
       {{- include "pantheon.selectorLabels" . | nindent 6 }}
+      {{- if .Values.selectorIncludesComponent }}
+      app.kubernetes.io/component: server
+      {{- end }}
   template:
     metadata:
       annotations:

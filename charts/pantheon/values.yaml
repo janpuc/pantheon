@@ -5,6 +5,11 @@ image:
 
 replicaCount: 1
 
+# Add app.kubernetes.io/component to the server Deployment selector.
+# The selector of a Deployment is immutable, so an existing install has to
+# orphan its Deployment before it turns this on. See the chart README.
+selectorIncludesComponent: false
+
 serviceAccount:
   create: true
   name: ""
@@ -60,7 +65,7 @@ restate:
 
 worker:
   driver: k8s-job # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.31.0
+  image: ghcr.io/janpuc/pantheon-worker:v1.36.0
   toolCachePvc: ""
   toolCache:
     enabled: false
@@ -70,6 +75,7 @@ worker:
   imageVolumes: []
   landlock: true
 
+# Warm sandbox claims have taken roughly 0.3 to 0.9 seconds in observed runs.
 sandboxWarmPool:
   enabled: false
   name: ""
@@ -112,6 +118,9 @@ tetragon:
 subscriptionRunner:
   enabled: false
   models: []
+  maxTurns: 3
+  maxTurnsPerAdapter: 2
+  queueSize: 12
   image:
     repository: ghcr.io/janpuc/pantheon-sub-runner
     tag: ""
@@ -126,9 +135,9 @@ subscriptionRunner:
   resources:
     requests:
       cpu: 50m
-      memory: 192Mi
+      memory: 768Mi
     limits:
-      memory: 1Gi
+      memory: 3Gi
 
 notifications:
   publicUrl: ""

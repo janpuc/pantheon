@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/janpuc/pantheon/internal/brain"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestClientStreamRealtimeSSEAndReconnect(t *testing.T) {
@@ -79,24 +77,6 @@ func TestClientStreamRealtimeSSEAndReconnect(t *testing.T) {
 	cancel()
 }
 
-func runBatchCmds(cmd tea.Cmd) []tea.Msg {
-	if cmd == nil {
-		return nil
-	}
-	msg := cmd()
-	if batch, ok := msg.(tea.BatchMsg); ok {
-		var out []tea.Msg
-		for _, sub := range batch {
-			out = append(out, runBatchCmds(sub)...)
-		}
-		return out
-	}
-	if msg == nil {
-		return nil
-	}
-	return []tea.Msg{msg}
-}
-
 func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 	var runsHits, stepsHits, statusHits, inboxHits, projectsHits, eventsHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +109,7 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 	defer srv.Close()
 
 	m := NewModel(NewClient(srv.URL, "tok"), "demo")
-	m.workers.Open = true
-	m.workers.Runs = []brain.Run{{ID: "r1", ProjectID: "demo", Status: "running"}}
-	m.workers.SelectedRunID = "r1"
+	m.runs = []brain.Run{{ID: "r1", ProjectID: "demo", Status: "running"}}
 
 	// 1. Connection pulse sets realtimeConnected=true and suppresses legacy 2s/4s polling!
 	connTrue := true
@@ -143,11 +121,10 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 	if cmd := m.scheduleWorkerPoll(); cmd != nil {
 		t.Fatal("expected scheduleWorkerPoll to return nil while realtimeConnected=true (zero-poll)")
 	}
-	// workerDetailLoadedMsg must NOT schedule worker_steps polling while realtimeConnected=true.
-	updated, stepsPollCmd := m.Update(workerDetailLoadedMsg{runID: "r1", steps: []brain.RunStep{{ID: "s1", Seq: 1}}})
-	m = updated.(Model)
-	if stepsPollCmd != nil {
-		t.Fatal("expected workerDetailLoadedMsg to skip worker_steps poll while realtimeConnected=true")
+	// A Forge pulse must NOT schedule a run poll while realtimeConnected=true.
+	_, forgePollCmd := m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "forge_updated", ProjectID: "demo"}})
+	if forgePollCmd == nil {
+		t.Fatal("expected a forge pulse to refresh the Forge")
 	}
 	// Stale poll ticks are ignored while realtimeConnected=true.
 	_, staleCmd := m.Update(seqMsg{kind: "worker_poll", seq: m.workerPollGen})
@@ -159,16 +136,16 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 	updated, cmd := m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "run_step", ProjectID: "demo", ID: "r1"}})
 	m = updated.(Model)
 	runBatchCmds(cmd)
-	if runsHits.Load() != 1 || stepsHits.Load() != 1 || statusHits.Load() != 1 {
-		t.Fatalf("expected run_step to refresh runs/steps/status, got runs=%d steps=%d status=%d", runsHits.Load(), stepsHits.Load(), statusHits.Load())
+	if runsHits.Load() != 1 || statusHits.Load() != 1 {
+		t.Fatalf("expected run_step to refresh the runs and the status, got runs=%d status=%d", runsHits.Load(), statusHits.Load())
 	}
 
-	// 3. inbox_updated refreshes Inbox and status.
+	// 3. inbox_updated refreshes the status and the Forge.
 	updated, cmd = m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "inbox_updated", ProjectID: "demo", ID: "t1"}})
 	m = updated.(Model)
 	runBatchCmds(cmd)
-	if inboxHits.Load() != 1 || statusHits.Load() != 2 {
-		t.Fatalf("expected inbox_updated to refresh inbox+status, got inbox=%d status=%d", inboxHits.Load(), statusHits.Load())
+	if statusHits.Load() == 0 {
+		t.Fatalf("expected inbox_updated to refresh the status, got %d", statusHits.Load())
 	}
 
 	// 4. project_updated refreshes Projects.

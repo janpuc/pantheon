@@ -3,14 +3,17 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,20 +38,25 @@ import (
 
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	RunID        string             `json:"run_id"`
-	ProjectID    string             `json:"project_id"`
-	TaskID       string             `json:"task_id,omitempty"`
-	Title        string             `json:"title,omitempty"`
-	Brief        string             `json:"brief"`
-	Role         string             `json:"role,omitempty"`
-	Model        string             `json:"model,omitempty"`
-	RouteReason  string             `json:"route_reason,omitempty"`
-	RequestAudit bool               `json:"request_audit,omitempty"`
-	RepoURL      string             `json:"repo_url,omitempty"`
-	Branch       string             `json:"branch,omitempty"`
-	Attachments  []string           `json:"attachments,omitempty"`
-	Sensors      []brain.SensorSpec `json:"sensors,omitempty"`
-	Budget       brain.RunBudget    `json:"budget,omitempty"`
+	// JournalVersion is zero for inputs dispatched before native Forge checkout.
+	JournalVersion int                `json:"journal_version,omitempty"`
+	RunID          string             `json:"run_id"`
+	ProjectID      string             `json:"project_id"`
+	TaskID         string             `json:"task_id,omitempty"`
+	Title          string             `json:"title,omitempty"`
+	Brief          string             `json:"brief"`
+	Role           string             `json:"role,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	RouteReason    string             `json:"route_reason,omitempty"`
+	RequestAudit   bool               `json:"request_audit,omitempty"`
+	RepoURL        string             `json:"repo_url,omitempty"`
+	Branch         string             `json:"branch,omitempty"`
+	BaseCommit     string             `json:"base_commit,omitempty"`
+	RetryOf        string             `json:"retry_of,omitempty"`
+	TraceID        string             `json:"trace_id,omitempty"`
+	Attachments    []string           `json:"attachments,omitempty"`
+	Sensors        []brain.SensorSpec `json:"sensors,omitempty"`
+	Budget         brain.RunBudget    `json:"budget,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -125,6 +133,7 @@ type Manager struct {
 type inflightRegistry struct {
 	mu        sync.Mutex
 	cancel    map[string]context.CancelFunc
+	runCancel map[string]context.CancelFunc
 	interrupt map[string]bool
 }
 
@@ -139,6 +148,7 @@ func NewManager(m Manager) *Manager {
 	if m.inflight == nil {
 		m.inflight = &inflightRegistry{
 			cancel:    make(map[string]context.CancelFunc),
+			runCancel: make(map[string]context.CancelFunc),
 			interrupt: make(map[string]bool),
 		}
 	}
@@ -316,10 +326,13 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 
 // CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
 func (m *Manager) CancelInvocation(ctx context.Context, invocationID string) error {
-	if m.RestateAdmin == "" || strings.TrimSpace(invocationID) == "" {
+	if strings.TrimSpace(invocationID) == "" {
 		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(m.RestateAdmin, "/")+"/invocations/"+invocationID+"?mode=cancel", nil)
+	if m.RestateAdmin == "" {
+		return fmt.Errorf("Restate administration is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(m.RestateAdmin, "/")+"/invocations/"+url.PathEscape(invocationID)+"?mode=kill", nil)
 	if err != nil {
 		return err
 	}
@@ -371,6 +384,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
+	in.JournalVersion = 1
 	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
 	if in.Budget.MaxSteps <= 0 {
 		in.Budget = brain.DefaultRunBudget()
@@ -385,48 +399,106 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageBuilding, "")
 	}
 
+	in.TraceID = telemetry.NewTraceID()
 	run := &brain.Run{
-		ID: in.RunID, TaskID: in.TaskID, ProjectID: in.ProjectID, Engine: runEngine, TankID: tankID,
+		TraceID: in.TraceID,
+		ID:      in.RunID, TaskID: in.TaskID, ProjectID: in.ProjectID, Engine: runEngine, TankID: tankID,
 		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, WorkerDriver: m.driverName(),
-		Status: "queued", Budget: in.Budget, StartedAt: time.Now().UTC(),
+		Status: "queued", Brief: in.Brief, Budget: in.Budget, StartedAt: time.Now().UTC(),
 	}
-	if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
+	if err := m.Brain.Store.ReserveQueuedRun(ctx, run); err != nil {
 		return nil, err
 	}
+	run, err := m.Brain.Store.GetRun(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != "queued" {
+		return run, nil
+	}
+	in.TraceID = run.TraceID
 	if m.Forge != nil {
 		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
 	}
-	changeTitle := forge.SanitizeChangeTitle(firstNonEmpty(in.Title, in.Brief), "Worker change for "+in.ProjectID)
+	in.Title = m.dispatchTitle(ctx, in)
+	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	var parentIDs []string
 	if m.Forge != nil {
 		if head, err := m.Forge.HeadCommit(ctx, in.ProjectID); err == nil && head != "" {
 			parentIDs = []string{head}
+			if in.RepoURL == "" {
+				in.BaseCommit = head
+			}
 		}
 	}
-	_ = m.Brain.Store.UpsertForgeChange(ctx, &brain.ForgeChange{
+	if err := m.Brain.Store.SaveForgeChange(ctx, &brain.ForgeChange{
 		ID:        "chg-" + run.ID,
 		SpaceID:   in.ProjectID,
 		ChangeID:  strings.ToLower(run.ID[:min(12, len(run.ID))]),
 		ParentIDs: parentIDs,
 		RunID:     run.ID,
-		Title:     changeTitle,
-		Summary:   strings.TrimSpace(in.Brief),
+		Title:     in.Title,
+		Brief:     in.Brief,
+		RetryOf:   in.RetryOf,
 		Status:    brain.ForgeStatusForging,
-	})
+	}, brain.ForgeStatusForging); errors.Is(err, brain.ErrStateChanged) {
+		return m.Brain.Store.GetRun(ctx, run.ID)
+	} else if err != nil {
+		return nil, err
+	}
 	if m.ingressClient != nil {
-		if resp, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", in.RunID, "Run").Send(ctx, in); err == nil {
-			run.RestateInvocationID, run.Status = resp.Id(), "running"
-			_ = m.Brain.Store.UpsertRun(ctx, run)
-			m.emit("RUN_STARTED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "restate_id": run.RestateInvocationID})
-			return run, nil
-		} else {
-			m.Logger.Warn("restate RunWorkflow send failed, falling back to async execution", "err", err)
+		payload, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
 		}
+		saved, err := m.Brain.Store.RecordRunDispatch(ctx, run.ID, string(payload))
+		if errors.Is(err, brain.ErrStateChanged) {
+			return m.Brain.Store.GetRun(ctx, run.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		dispatchCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer stop()
+		run, err = m.sendRecordedRun(dispatchCtx, run.ID, saved)
+		if err != nil {
+			return nil, err
+		}
+		if run.Status == "cancelled" {
+			return run, m.cleanupCancelledRun(dispatchCtx, run.ID)
+		}
+		m.emit("RUN_STARTED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "restate_id": run.RestateInvocationID})
+		return run, nil
+	}
+	if err := m.Brain.Store.ActivateQueuedRun(ctx, run.ID, ""); errors.Is(err, brain.ErrStateChanged) {
+		return m.Brain.Store.GetRun(ctx, run.ID)
+	} else if err != nil {
+		return nil, err
 	}
 	run.Status = "running"
-	_ = m.Brain.Store.UpsertRun(ctx, run)
 	go func() { _, _ = m.executeRunSteps(context.Background(), in, nil) }()
 	return run, nil
+}
+
+func (m *Manager) sendRecordedRun(ctx context.Context, id, payload string) (*brain.Run, error) {
+	if m.ingressClient == nil {
+		return nil, errors.New("Restate ingress is not configured")
+	}
+	var input RunInput
+	if err := json.Unmarshal([]byte(payload), &input); err != nil {
+		return nil, err
+	}
+	response, err := ingress.WorkflowSend[RunInput](m.ingressClient, "RunWorkflow", id, "Run").Send(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if response.Id() == "" {
+		return nil, errors.New("Restate did not return an invocation ID")
+	}
+	if err := m.Brain.Store.RecordRunInvocation(ctx, id, response.Id()); err != nil {
+		return nil, err
+	}
+	return m.Brain.Store.GetRun(ctx, id)
 }
 
 // TransitionProjectStage invokes ProjectObject.TransitionStage via Restate when enabled.
@@ -502,24 +574,34 @@ func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes st
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
 	return m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
-		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) { return fn(rctx) }, restate.WithName(name))
+		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
+			out, err := fn(rctx)
+			if errors.Is(err, context.Canceled) {
+				return out, restate.ToTerminalError(err)
+			}
+			return out, err
+		}, restate.WithName(name))
 	})
 }
 
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
 
+var errLegacySteerInterrupted = errors.New("steer_interrupted")
+
 type generatedBundle struct {
-	Summary      string             `json:"summary"`
-	Files        map[string]string  `json:"files"`
-	Sensors      []brain.SensorSpec `json:"sensors,omitempty"`
-	InputTokens  int                `json:"input_tokens,omitempty"`
-	CachedTokens int                `json:"cached_tokens,omitempty"`
-	OutputTokens int                `json:"output_tokens,omitempty"`
-	TokensPerSec float64            `json:"tokens_per_sec,omitempty"`
-	TTFTMs       int64              `json:"ttft_ms,omitempty"`
-	Role         string             `json:"role,omitempty"`
-	Model        string             `json:"model,omitempty"`
-	RouteReason  string             `json:"route_reason,omitempty"`
+	Summary      string              `json:"summary"`
+	Files        map[string]string   `json:"files"`
+	Sensors      []brain.SensorSpec  `json:"sensors,omitempty"`
+	InputTokens  int                 `json:"input_tokens,omitempty"`
+	CachedTokens int                 `json:"cached_tokens,omitempty"`
+	OutputTokens int                 `json:"output_tokens,omitempty"`
+	TokensPerSec float64             `json:"tokens_per_sec,omitempty"`
+	TTFTMs       int64               `json:"ttft_ms,omitempty"`
+	Role         string              `json:"role,omitempty"`
+	Model        string              `json:"model,omitempty"`
+	RouteReason  string              `json:"route_reason,omitempty"`
+	Failure      *engine.EngineError `json:"failure,omitempty"`
+	Interrupted  bool                `json:"interrupted,omitempty"`
 }
 
 type sensorStepResult struct {
@@ -535,16 +617,23 @@ type runUsage struct {
 	TTFTMs                                  int64
 }
 
-func (m *Manager) writeFilesToSandbox(ctx context.Context, h runtime.SandboxHandle, files map[string]string) error {
-	for relPath, content := range files {
+func (m *Manager) writeFilesToSandbox(ctx context.Context, h runtime.SandboxHandle, files map[string]string, onWrite func(string)) error {
+	for _, relPath := range mapKeys(files) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		clean := filepath.Clean(relPath)
-		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+		if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) || clean == "." || forge.IsProcessFile(clean) {
 			continue
 		}
 		fullPath := filepath.Join(h.WorkDir, clean)
-		script := fmt.Sprintf("mkdir -p %q && printf '%%s' %q | base64 -d > %q", filepath.Dir(fullPath), base64.StdEncoding.EncodeToString([]byte(content)), fullPath)
-		if res, err := m.execSh(ctx, h, 30*time.Second, script); err != nil {
-			return fmt.Errorf("write %s failed (%w): stdout=%q stderr=%q", relPath, err, res.Stdout, res.Stderr)
+		cmd := []string{"sh", "-c", `mkdir -p "$1" && cat > "$2"`, "_", filepath.Dir(fullPath), fullPath}
+		opts := runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second, Stdin: strings.NewReader(files[relPath])}
+		if res, err := m.Runtime.Exec(ctx, h, cmd, opts); err != nil || res.ExitCode != 0 {
+			return fmt.Errorf("write %s failed (exit %d): %s %s %v", relPath, res.ExitCode, res.Stdout, res.Stderr, err)
+		}
+		if onWrite != nil {
+			onWrite(relPath)
 		}
 	}
 	return nil
@@ -563,8 +652,8 @@ func runStepJSON[T any](runStep stepRunner, name string, fn func(context.Context
 		return zero, err
 	}
 	var out T
-	_ = json.Unmarshal(b, &out)
-	return out, nil
+	err = json.Unmarshal(b, &out)
+	return out, err
 }
 
 func (m *Manager) loadInboxCardTask(ctx context.Context, taskID, verb string) (*brain.Task, error) {
@@ -579,6 +668,9 @@ func (m *Manager) loadInboxCardTask(ctx context.Context, taskID, verb string) (*
 }
 
 func formatSensorStatus(v brain.SensorVerdict) string {
+	if v.Status == "skipped" {
+		return "SKIPPED"
+	}
 	if v.Passed {
 		return "PASS"
 	}
@@ -590,6 +682,9 @@ func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority 
 }
 
 func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
+	if in.TraceID != "" {
+		ctx = telemetry.WithTraceContext(ctx, telemetry.TraceContext{TraceID: in.TraceID, Flags: "01"})
+	}
 	ctx = telemetry.WithScope(ctx, in.RunID, in.ProjectID)
 	ctx, runSpan := telemetry.StartSpan(ctx, "worker.run", map[string]any{
 		"run_id":   in.RunID,
@@ -598,6 +693,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		"model":    in.Model,
 		"driver":   m.driverName(),
 	})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m.registerRunContext(in.RunID, cancel)
+	defer m.clearRunContext(in.RunID)
+	traceCtx, _ := telemetry.FromContext(ctx)
 	if m.Metrics != nil {
 		m.Metrics.WorkerRunsActive.Inc()
 		defer m.Metrics.WorkerRunsActive.Dec()
@@ -612,10 +712,35 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		"driver", m.driverName(),
 	)
 	runStep := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
-		if step != nil {
-			return step(name, fn)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		return fn(ctx)
+		guarded := func(sctx context.Context) ([]byte, error) {
+			sctx, stop := context.WithCancel(sctx)
+			unwatch := context.AfterFunc(ctx, stop)
+			defer stop()
+			defer unwatch()
+			sctx = engine.WithProviderSession(telemetry.WithTraceContext(sctx, traceCtx), in.RunID)
+			if name != "destroy_sandbox" && m.runStopped(sctx, in.RunID) {
+				return nil, context.Canceled
+			}
+			if strings.HasPrefix(name, "generate_code_") || strings.HasPrefix(name, "write_and_verify_") || name == "create_sandbox" || name == "checkout_forge_main" || name == "clone_git_workspace" || strings.HasPrefix(name, "finalize_") {
+				sctx, span := telemetry.StartSpan(sctx, "worker.step", map[string]any{"step": name})
+				status := stepSpanStatus{span: span}
+				out, err := fn(context.WithValue(sctx, stepSpanKey{}, &status))
+				if err == nil && status.failed {
+					span.End(errors.New("Worker step failed"))
+				} else {
+					span.End(err)
+				}
+				return out, err
+			}
+			return fn(sctx)
+		}
+		if step != nil {
+			return step(name, guarded)
+		}
+		return guarded(ctx)
 	}
 	stepSeq := 0
 	nextSeq := func() int { stepSeq++; return stepSeq }
@@ -647,6 +772,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		if m.Metrics != nil {
 			m.Metrics.ObserveSandboxClaim(h.Driver, time.Duration(h.ClaimMs)*time.Millisecond)
+			m.Metrics.ObserveSandboxReady(h.Driver, time.Since(st.StartedAt))
 		}
 		m.Logger.Info("worker_step_done",
 			"trace_id", telemetry.TraceIDFromContext(sctx),
@@ -658,19 +784,25 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			"claim_ms", h.ClaimMs,
 			"duration_ms", time.Since(st.StartedAt).Milliseconds(),
 		)
-		detail := fmt.Sprintf("driver=%s claim_ms=%d landlock=%v", h.Driver, h.ClaimMs, h.LandlockActive)
 		if m.XRay != nil {
-			_ = m.XRay.RecordExec(sctx, "chg-"+in.RunID, in.RunID, h.Driver, firstNonEmpty(h.PodName, h.ID), detail)
+			_ = m.XRay.RecordSandbox(sctx, "chg-"+in.RunID, in.RunID, h.LandlockActive)
 		}
 		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s, %dms)", h.Driver, h.ClaimMs), nil, "", "", 0)
 		return h, nil
 	})
 	if err != nil {
-		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Error: err.Error()}
-		_, _ = runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
-			m.finalizeRun(sctx, in, 1, "", "", nil, runUsage{}, verdict)
-			return nil, nil
-		})
+		if m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+			runSpan.End(context.Canceled)
+			return nil, context.Canceled
+		}
+		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Detail: err.Error()}
+		if _, finErr := runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
+			_, err := m.finalizeRun(sctx, in, 1, "", "", nil, runUsage{}, verdict)
+			return nil, err
+		}); finErr != nil {
+			runSpan.End(finErr)
+			return nil, finErr
+		}
 		if m.Metrics != nil {
 			m.Metrics.ObserveWorkerRun(m.driverName(), in.Model, "failed")
 		}
@@ -678,12 +810,47 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return verdict, nil
 	}
 
+	defer func() {
+		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			_ = m.Runtime.Destroy(cleanupCtx, handle)
+		}
+	}()
 	var repoOutline string
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
+	legacyJournal := in.JournalVersion == 0
+	if !legacyJournal && in.RepoURL == "" && m.Forge != nil {
+		type nativeCheckout struct{ Commit, Outline, Detail string }
+		checkout, checkoutErr := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (nativeCheckout, error) {
+			commit, outline, err := m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
+			if err != nil {
+				return nativeCheckout{Detail: err.Error()}, nil
+			}
+			return nativeCheckout{Commit: commit, Outline: outline}, nil
+		})
+		if checkoutErr != nil || checkout.Detail != "" {
+			if checkoutErr != nil {
+				checkout.Detail = checkoutErr.Error()
+			}
+			verdict := &brain.RunVerdict{Summary: "Pantheon could not load the Space code. No files were changed.", Detail: checkout.Detail}
+			if _, finErr := runStep("finalize_checkout_error", func(sctx context.Context) ([]byte, error) {
+				_, err := m.finalizeRun(sctx, in, stepSeq, "", "", nil, runUsage{}, verdict)
+				return nil, err
+			}); finErr != nil {
+				runSpan.End(finErr)
+				return nil, finErr
+			}
+			_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+			runSpan.End(fmt.Errorf("Space checkout failed"))
+			return verdict, nil
+		}
+		in.BaseCommit, repoOutline = checkout.Commit, checkout.Outline
+	}
 	if in.RepoURL != "" {
 		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
 		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "plan", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
 			if m.XRay != nil {
 				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+branch)
 			}
@@ -741,42 +908,67 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	breaker := runtime.NewLoopBreaker(in.Budget.MaxStrikes)
 
 	var (
-		lastError, diffStat, diffPatch string
-		lastBundle                     generatedBundle
-		lastVerdict                    []brain.SensorVerdict
-		allPassed, loopBroken          bool
-		stepsUsed                      int
-		totalIn, totalCached, totalOut int
-		lastTokSec                     float64
-		lastTTFTMs                     int64
-		activeRole                     = firstNonEmpty(in.Role, string(router.RoleCode))
-		activeModel, activeReason      = in.Model, in.RouteReason
-		steerHistory                   []string
+		lastError, lastDetail, diffStat, diffPatch string
+		lastBundle                                 generatedBundle
+		lastVerdict                                []brain.SensorVerdict
+		sandboxWritten                             map[string]string
+		allPassed, loopBroken                      bool
+		totalIn, totalCached, totalOut             int
+		lastTokSec                                 float64
+		lastTTFTMs                                 int64
+		activeRole                                 = firstNonEmpty(in.Role, string(router.RoleCode))
+		activeModel, activeReason                  = in.Model, in.RouteReason
+		steerHistory                               []string
 	)
 
-	steerInterrupts := 0
+	steerInterrupts, attempt := 0, 0
+	refused := make(map[string]bool)
+	var nextModel string
 	for iter := 1; iter <= maxIter; iter++ {
-		stepsUsed = iter
-		// Only allocate a step sequence number when pending steers actually exist (fixes 1 -> 3 skipped numbering).
-		if newMsgs, _ := runStepJSON(runStep, fmt.Sprintf("consume_steers_%d", iter), func(sctx context.Context) ([]string, error) {
-			pending, err := m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, fmt.Sprintf("generate_code_%d", iter))
-			if err != nil || len(pending) == 0 {
-				return nil, nil
+		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+			runSpan.End(context.Canceled)
+			return nil, context.Canceled
+		}
+		attempt++
+		if nextModel != "" {
+			activeModel, activeReason = nextModel, "Previous model refused the request"
+		}
+		stepAttempt := attempt
+		if legacyJournal {
+			stepAttempt = iter
+		}
+		genName, consumeName := fmt.Sprintf("generate_code_%d", stepAttempt), fmt.Sprintf("consume_steers_%d", stepAttempt)
+		var steerWaitMs int64
+		if legacyJournal {
+			messages, _ := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]string, error) {
+				pending, err := m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, genName)
+				if err != nil || len(pending) == 0 {
+					return nil, nil
+				}
+				msgs := make([]string, len(pending))
+				for i, p := range pending {
+					msgs[i] = p.Message
+				}
+				return msgs, nil
+			})
+			if len(messages) > 0 {
+				nextSeq()
 			}
-			steerSeq := nextSeq()
-			msgs := make([]string, len(pending))
-			for i, p := range pending {
-				msgs[i] = p.Message
+			steerHistory = append(steerHistory, messages...)
+		} else {
+			steers, _ := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]brain.RunSteer, error) {
+				return m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, genName)
+			})
+			for _, steer := range steers {
+				steerHistory = append(steerHistory, steer.Message)
+				if steer.AppliedAt != nil {
+					steerWaitMs = max(steerWaitMs, steer.AppliedAt.Sub(steer.CreatedAt).Milliseconds())
+				}
 			}
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, steerSeq, fmt.Sprintf("apply_steer_%d", iter), "steering", activeRole, activeModel, activeReason, fmt.Sprintf("Applying %d operator steering note(s)", len(msgs)))
-			m.finishVisibleStep(sctx, st, true, "Applied operator steering: "+strings.Join(msgs, " | "), nil, strings.Join(msgs, "\n"), "", 0)
-			return msgs, nil
-		}); len(newMsgs) > 0 {
-			steerHistory = append(steerHistory, newMsgs...)
 		}
 
 		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
-		if iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
+		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
 			escMode := m.Router.RolesConfig().EffectiveFrontierEscalation()
 			if rot, _ := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
 				if escMode == "auto" {
@@ -812,7 +1004,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 						nextModel = dec.Model
 					}
 				}
-				if nextModel == "" {
+				if nextModel == "" || refused[nextModel] {
 					return nil, nil
 				}
 				return map[string]string{
@@ -825,55 +1017,103 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 		}
 
+		nextModel = ""
 		codeSeq := nextSeq()
-		bundle, berr := runStepJSON(runStep, fmt.Sprintf("generate_code_%d", iter), func(sctx context.Context) (generatedBundle, error) {
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, fmt.Sprintf("generate_code_%d", iter), "code", activeRole, activeModel, activeReason, fmt.Sprintf("Generating code (attempt %d)", iter))
-			genCtx, genCancel := context.WithCancel(sctx)
+		bundle, berr := runStepJSON(runStep, genName, func(sctx context.Context) (generatedBundle, error) {
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, genName, "generate", activeRole, activeModel, activeReason, fmt.Sprintf("Generating code (attempt %d)", attempt))
+			if steerWaitMs > 2000 {
+				st.WaitReason, st.WaitMs = "steer", steerWaitMs
+				m.saveAndEmitStep(sctx, "RUN_STEP_PROGRESS", st)
+			}
+			genCtx, genCancel := context.WithCancel(context.WithValue(sctx, modelAttemptKey{}, attempt))
 			m.registerInflightRun(in.RunID, genCancel)
 			defer func() {
 				m.clearInflightRun(in.RunID)
 				genCancel()
 			}()
 			tracker := newLiveGenTracker(m, st)
+			stopTracker := tracker.start(sctx)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
 			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, lastError, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
+			stopTracker()
 			if err != nil {
-				msg := "Code generation failed"
-				if m.consumeSteerInterrupt(in.RunID) {
-					msg = "Interrupted for immediate operator steer"
-					m.finishVisibleStep(sctx, st, true, msg, st.FilesTouched, "", "", 0)
-					return generatedBundle{}, errSteerInterrupted
+				if m.consumeSteerInterrupt(in.RunID) && !m.runStopped(context.WithoutCancel(sctx), in.RunID) {
+					m.finishVisibleStep(sctx, st, true, "Interrupted for immediate operator steer", nil, "", "", 0)
+					if legacyJournal {
+						return generatedBundle{}, errLegacySteerInterrupted
+					}
+					return generatedBundle{Interrupted: true}, nil
 				}
-				m.finishVisibleStep(sctx, st, false, msg, st.FilesTouched, "", err.Error(), 0)
-				return generatedBundle{}, err
+				if legacyJournal {
+					m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
+					return generatedBundle{}, err
+				}
+				ee := engine.ClassifyError(err, 0)
+				outcome := "Pantheon could not generate files"
+				if ee.RefusedModel() && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused) != "" {
+					outcome = "Pantheon switched to the next model"
+				}
+				ee = ee.WithModelOutcome(activeModel, outcome)
+				if errors.Is(err, errNoChangedFiles) {
+					ee.Summary = "The model did not change any product files. No verification ran."
+				} else if errors.Is(err, errInvalidBundle) {
+					ee.Summary = "Pantheon could not read the generated file bundle. No verification ran."
+				}
+				st.FilesTouched, st.Detail = nil, ee.Detail
+				m.finishVisibleStep(sctx, st, false, ee.Summary, nil, "", "", 0)
+				return generatedBundle{Failure: ee}, nil
 			}
 			b.Role, b.Model, b.RouteReason = activeRole, activeModel, activeReason
-			st.OutputTokens = b.OutputTokens
+			if b.OutputTokens > 0 {
+				st.OutputTokens = b.OutputTokens
+			}
 			m.finishVisibleStep(sctx, st, true, b.Summary, mapKeys(b.Files), "", "", b.TokensPerSec)
 			m.Logger.Info("worker_step_done",
 				"trace_id", telemetry.TraceIDFromContext(sctx),
 				"run_id", in.RunID,
 				"space_id", in.ProjectID,
 				"step", codeSeq,
-				"phase", "code",
+				"phase", "generate",
 				"model", activeModel,
 				"duration_ms", time.Since(st.StartedAt).Milliseconds(),
 				"out_tok", b.OutputTokens,
 			)
 			return *b, nil
 		})
-		if berr != nil {
-			if strings.Contains(berr.Error(), errSteerInterrupted.Error()) && steerInterrupts < 2 {
-				steerInterrupts++
-				iter--
-				continue
+		interrupted := bundle.Interrupted || (legacyJournal && berr != nil && strings.Contains(berr.Error(), errLegacySteerInterrupted.Error()))
+		if interrupted && steerInterrupts < 2 {
+			steerInterrupts++
+			iter--
+			continue
+		}
+		if bundle.Interrupted || berr != nil || bundle.Failure != nil {
+			ee := bundle.Failure
+			if ee == nil {
+				if berr == nil {
+					berr = context.Canceled
+				}
+				ee = engine.ClassifyError(berr, 0)
 			}
-			ee := engine.ClassifyError(berr, 0)
-			lastError = ee.Summary
-			if tripped, _ := breaker.Record(lastError, ""); tripped || (!ee.Retryable && (ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest || ee.Code == engine.ErrCodeCancelled)) {
+			lastError, lastDetail = ee.Summary, ee.Detail
+			if !legacyJournal && ee.RefusedModel() {
+				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
+					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused), nil
+				}); next != "" {
+					refused[activeModel], nextModel = true, next
+					iter--
+					continue
+				}
+				break
+			}
+			tripped, _ := breaker.Record(lastError, "")
+			stop := ee.Code == engine.ErrCodeCancelled
+			if legacyJournal {
+				stop = !ee.Retryable && (stop || ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest)
+			}
+			if tripped || stop {
 				loopBroken = true
 				break
 			}
@@ -887,10 +1127,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if lastBundle.TTFTMs > 0 {
 			lastTTFTMs = lastBundle.TTFTMs
 		}
-		if len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
+
+		if legacyJournal && len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
 			sensors, autoSensors = lastBundle.Sensors, false
 		}
-
 		verifySeq := nextSeq()
 		sr, serr := runStepJSON(runStep, fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) (sensorStepResult, error) {
 			files, activeSensors := mapKeys(lastBundle.Files), sensors
@@ -898,18 +1138,38 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
 			}
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", activeRole, activeModel, activeReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors)))
-			if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files); err != nil {
+			var onWrite func(string)
+			if m.XRay != nil {
+				onWrite = func(path string) { _ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, path, "write") }
+			}
+			// Restore the pinned base so the sensors see only the files of this attempt.
+			if err := m.restoreForgeBase(sctx, handle, in.ProjectID, in.BaseCommit, sandboxWritten); err != nil {
+				m.finishVisibleStep(sctx, st, false, "Failed restoring the Space code into the sandbox", files, "", err.Error(), 0)
+				return sensorStepResult{}, err
+			}
+			if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite); err != nil {
+				if sctx.Err() != nil || m.runStopped(context.WithoutCancel(sctx), in.RunID) {
+					return sensorStepResult{}, context.Canceled
+				}
 				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
 					RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
 				}); cerr == nil {
 					handle = recreated
-					err = m.writeFilesToSandbox(sctx, handle, lastBundle.Files)
+					if in.BaseCommit != "" {
+						_, _, err = m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
+					} else {
+						err = nil
+					}
+					if err == nil {
+						err = m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite)
+					}
 				}
 				if err != nil {
 					m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err.Error(), 0)
 					return sensorStepResult{}, err
 				}
 			}
+			sandboxWritten = maps.Clone(lastBundle.Files)
 			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
 				m.progressVisibleStep(sctx, st, "Running go mod tidy", files, "", "")
 				sw := &stepStreamWriter{mgr: m, ctx: sctx, step: st}
@@ -918,37 +1178,43 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 			}
 			var verdicts []brain.SensorVerdict
+			if len(activeSensors) == 0 {
+				verdicts = []brain.SensorVerdict{{Name: "auto", Status: "skipped", Reason: "No verification sensors matched the workspace."}}
+			}
 			ok := true
 			var liveOut strings.Builder
 			for idx, sensor := range activeSensors {
 				m.progressVisibleStep(sctx, st, fmt.Sprintf("Running sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
-				sv, sok := runtime.RunSensors(sctx, m.Runtime, handle, []brain.SensorSpec{sensor})
+				sensorCtx, span := telemetry.StartSpan(sctx, "worker.sensor", map[string]any{"sensor": sensor.Name})
+				sv, sok := runtime.RunSensors(sensorCtx, m.Runtime, handle, []brain.SensorSpec{sensor})
+				span.SetAttr("passed", sok)
+				if sok {
+					span.End(nil)
+				} else {
+					span.End(fmt.Errorf("Sensor failed"))
+				}
 				verdicts = append(verdicts, sv...)
 				if !sok {
 					ok = false
 				}
 				for _, v := range sv {
 					fmt.Fprintf(&liveOut, "[%s] %s (%dms)\n%s\n", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output))
+					if m.XRay != nil {
+						if v.ExitCode == 126 {
+							_ = m.XRay.RecordBlocked(sctx, "chg-"+in.RunID, in.RunID, "worker", v.Name, v.Name, v.Output)
+						} else if !v.StartedAt.IsZero() && len(sensor.Command) > 0 {
+							_ = m.XRay.RecordExecAt(sctx, "chg-"+in.RunID, in.RunID, sensor.Command[0], firstNonEmpty(sensor.Workdir, handle.WorkDir), fmt.Sprintf("%s exit=%d duration_ms=%d", v.Name, v.ExitCode, v.DurationMs), v.StartedAt)
+						}
+					}
 				}
 				m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
 			}
-			if m.XRay != nil {
-				for _, f := range files {
-					_ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, f, "write")
-				}
-				for _, v := range verdicts {
-					if v.ExitCode == 126 {
-						_ = m.XRay.RecordBlocked(sctx, "chg-"+in.RunID, in.RunID, "worker", v.Name, v.Name, v.Output)
-					} else {
-						_ = m.XRay.RecordExec(sctx, "chg-"+in.RunID, in.RunID, v.Name, handle.WorkDir, fmt.Sprintf("exit=%d %dms", v.ExitCode, v.DurationMs))
-					}
-				}
-			}
 			var dStat, dPatch string
 			if in.RepoURL != "" {
-				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N . 2>/dev/null || true")
-				stRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff --stat; git -c safe.directory='*' status -s")
-				ptRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff | head -c 32768")
+				const codeOnly = ` -- . ':(exclude,glob)**/FORGE_CHANGE.md' ':(exclude,glob)**/FORGE_REVIEW.md' ':(exclude).pantheon'`
+				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N"+codeOnly)
+				stRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff --stat"+codeOnly)
+				ptRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff"+codeOnly+" | head -c 32768")
 				dStat, dPatch = strings.TrimSpace(stRes.Stdout), ptRes.Stdout
 			}
 			var outParts []string
@@ -957,7 +1223,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			tail := strings.Join(outParts, "\n")
 			if ok {
-				m.finishVisibleStep(sctx, st, true, fmt.Sprintf("All %d verification sensor(s) passed", len(verdicts)), files, tail, "", 0)
+				m.finishVisibleStep(sctx, st, true, summarizeSensors(verdicts), files, tail, "", 0)
 			} else {
 				m.finishVisibleStep(sctx, st, false, "Verification sensor(s) failed", files, "", tail, 0)
 			}
@@ -982,38 +1248,67 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				errParts = append(errParts, fmt.Sprintf("%s (exit %d): %s", v.Name, v.ExitCode, v.Output))
 			}
 		}
-		lastError = strings.Join(errParts, "\n")
+		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
+		if legacyJournal {
+			lastError = lastDetail
+		}
 		if tripped, _ := breaker.Record(lastError, strings.Join(mapKeys(lastBundle.Files), ",")); tripped {
 			loopBroken = true
 			break
 		}
 	}
 
+	if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+		runSpan.End(context.Canceled)
+		return nil, context.Canceled
+	}
 	finSeq := nextSeq()
-	finalVerdict, _ := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
-		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finalize", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
-		outputArtifacts := m.collectSandboxOutputs(sctx, handle, in.ProjectID, in.RunID)
+	finalVerdict, finishErr := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
+		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finish", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
+		run, err := m.Brain.Store.GetRun(sctx, in.RunID)
+		if err != nil {
+			return brain.RunVerdict{}, err
+		}
 		var artID string
-		if len(lastBundle.Files) > 0 {
+		var outputArtifacts []brain.Artifact
+		if finalizedRunVerdict(run) {
+			artID, outputArtifacts = run.Verdict.ArtifactID, run.Verdict.OutputArtifacts
+		} else {
+			outputArtifacts, err = m.collectSandboxOutputs(sctx, handle, in.ProjectID, in.RunID)
+			if err != nil {
+				return brain.RunVerdict{}, err
+			}
+		}
+		if !finalizedRunVerdict(run) && len(lastBundle.Files) > 0 {
 			bundleDump, _ := json.MarshalIndent(map[string]any{
 				"run_id": in.RunID, "project_id": in.ProjectID, "repo_url": in.RepoURL, "branch": in.Branch,
 				"summary": lastBundle.Summary, "diff_stat": diffStat, "diff_patch": diffPatch, "files": lastBundle.Files, "sensors": lastVerdict,
 			}, "", "  ")
-			if art, aerr := m.Brain.Store.SaveFileArtifact(sctx, in.ProjectID, in.RunID, in.ProjectID+"-bundle.json", "application/json", bundleDump); aerr == nil {
-				artID = art.ID
+			art, err := m.Brain.Store.SaveRunOutputArtifact(sctx, in.ProjectID, in.RunID, "bundle", in.ProjectID+"-bundle.json", "application/json", bundleDump)
+			if err != nil {
+				return brain.RunVerdict{}, err
 			}
+			artID = art.ID
 		}
-		summary := lastBundle.Summary
-		if summary == "" {
-			if allPassed {
-				summary = fmt.Sprintf("Verified worker build for %s (%d files)", in.ProjectID, len(lastBundle.Files))
-			} else {
-				summary = fmt.Sprintf("Worker build failed verification for %s", in.ProjectID)
-			}
+		summary := verifiedBuildSummary(lastBundle.Summary, len(lastBundle.Files), lastVerdict)
+		if !allPassed {
+			summary = firstNonEmpty(lastError, "Pantheon could not finish this build.")
 		}
 		verdict := brain.RunVerdict{
 			Success: allPassed, Summary: summary, ArtifactID: artID, OutputArtifacts: outputArtifacts,
-			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken, Error: lastError,
+			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken,
+		}
+		if !allPassed {
+			verdict.Error, verdict.Detail = summary, lastDetail
+			activeSensors := in.Sensors
+			if len(verdict.Sensors) == 0 {
+				if len(activeSensors) == 0 {
+					activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
+				}
+				for _, sensor := range activeSensors {
+					verdict.Sensors = append(verdict.Sensors, brain.SensorVerdict{Name: sensor.Name, Status: "skipped", Reason: "Generation did not produce files to verify."})
+				}
+			}
 		}
 		inFinal := in
 		inFinal.Role, inFinal.Model, inFinal.RouteReason = activeRole, activeModel, activeReason
@@ -1023,12 +1318,20 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			ListValueUSD: router.EstimateListCostUSD(activeModel, totalIn, totalCached, totalOut),
 			TokensPerSec: lastTokSec, TTFTMs: lastTTFTMs,
 		}
-		if cardID := m.finalizeRun(sctx, inFinal, stepsUsed, diffStat, diffPatch, lastBundle.Files, u, &verdict); in.RequestAudit && cardID != "" {
+		m.finishVisibleStep(sctx, st, allPassed, summary, nil, "", "", 0)
+		cardID, err := m.finalizeRun(sctx, inFinal, finSeq, diffStat, diffPatch, lastBundle.Files, u, &verdict)
+		if err != nil {
+			return brain.RunVerdict{}, err
+		}
+		if in.RequestAudit && cardID != "" {
 			_, _, _ = m.AuditInboxCard(sctx, cardID)
 		}
-		m.finishVisibleStep(sctx, st, allPassed, summary, verdict.FilesCreated, "", lastError, lastTokSec)
 		return verdict, nil
 	})
+	if finishErr != nil {
+		runSpan.End(finishErr)
+		return nil, finishErr
+	}
 	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
 	finalStatus := "failed"
 	if finalVerdict.Success {
@@ -1043,7 +1346,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		"space_id", in.ProjectID,
 		"model", activeModel,
 		"status", finalStatus,
-		"steps", stepsUsed,
+		"steps", finSeq,
 		"duration_ms", time.Since(runStart).Milliseconds(),
 	)
 	runSpan.SetAttr("status", finalStatus)
@@ -1051,11 +1354,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	return &finalVerdict, nil
 }
 
-func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.SandboxHandle, projectID, runID string) []brain.Artifact {
+func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.SandboxHandle, projectID, runID string) ([]brain.Artifact, error) {
 	outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
 	listRes, lerr := m.execSh(ctx, handle, 15*time.Second, fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir))
 	if lerr != nil {
-		return nil
+		return nil, nil
 	}
 	var out []brain.Artifact
 	for fpath := range strings.SplitSeq(strings.TrimSpace(listRes.Stdout), "\n") {
@@ -1069,33 +1372,56 @@ func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.Sand
 		}
 		fname := filepath.Base(fpath)
 		ctype := firstNonEmpty(mime.TypeByExtension(filepath.Ext(fname)), http.DetectContentType(rawData))
-		if art, aerr := m.Brain.Store.SaveFileArtifact(ctx, projectID, runID, fname, ctype, rawData); aerr == nil {
-			out = append(out, *art)
+		slot := "file:" + strings.TrimPrefix(fpath, outDir+string(filepath.Separator))
+		art, err := m.Brain.Store.SaveRunOutputArtifact(ctx, projectID, runID, slot, fname, ctype, rawData)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, *art)
 	}
-	return out
+	return out, nil
 }
 
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, u runUsage, verdict *brain.RunVerdict) string {
-	now, status := time.Now().UTC(), "failed"
-	if verdict.Success {
-		status = "succeeded"
+func finalizedRunVerdict(run *brain.Run) bool {
+	return run.Verdict != nil && (run.Status == "succeeded" || run.Status == "failed")
+}
+
+// Finalization advances the run, then the change, then its decision task. Each
+// write can already be committed when Restate retries the step.
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, u runUsage, verdict *brain.RunVerdict) (string, error) {
+	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil {
+		return "", err
 	}
-	if run, err := m.Brain.Store.GetRun(ctx, in.RunID); err == nil {
+	if run.Status == "cancelled" || run.Status == "timed_out" {
+		return "", context.Canceled
+	}
+	if finalizedRunVerdict(run) {
+		*verdict = *run.Verdict
+	} else {
+		now, status := time.Now().UTC(), "failed"
+		if verdict.Success {
+			status = "succeeded"
+		}
 		run.Role, run.Model, run.RouteReason, run.Status, run.Steps = in.Role, in.Model, in.RouteReason, status, steps
 		run.InputTokens, run.CachedTokens, run.OutputTokens, run.CostUSD = u.InputTokens, u.CachedTokens, u.OutputTokens, u.CostUSD
-		run.Verdict, run.FinishedAt = verdict, &now
-		_ = m.Brain.Store.UpsertRun(ctx, run)
+		run.Verdict, run.FinishedAt, run.StatusChangedAt = verdict, &now, &now
+		if !verdict.Success {
+			run.StatusReason, run.StatusActor = verdict.Summary, "system"
+		}
+		if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
+			return "", err
+		}
+		m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
 	}
-	m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
 
 	title := in.Title
-	options := []brain.CardOption{{Key: "retry", Label: "Retry Run", Style: "primary"}, {Key: "park", Label: "Park", Style: "secondary"}}
+	options := []brain.CardOption{{Key: "retry", Label: "Retry", Style: "primary"}, {Key: "park", Label: "Decline", Style: "secondary"}}
 	if verdict.Success {
-		title = firstNonEmpty(title, "Verified build ready: "+in.ProjectID)
-		options = []brain.CardOption{{Key: "approve", Label: "Approve & Ship", Style: "primary"}, {Key: "iterate", Label: "Request Changes", Style: "secondary"}, {Key: "park", Label: "Park Project", Style: "secondary"}}
+		title = firstNonEmpty(title, "Change ready for Forge: "+in.ProjectID)
+		options = []brain.CardOption{{Key: "approve", Label: "Land", Style: "primary"}, {Key: "iterate", Label: "Retry", Style: "secondary"}, {Key: "park", Label: "Decline", Style: "secondary"}}
 	} else {
-		title = firstNonEmpty(title, "Build blocked: "+in.ProjectID)
+		title = firstNonEmpty(title, "Build blocked in Forge: "+in.ProjectID)
 	}
 	diffSummary := diffStat
 	if diffSummary == "" && len(verdict.FilesCreated) > 0 {
@@ -1110,66 +1436,79 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		ArtifactID: verdict.ArtifactID, Artifacts: verdict.OutputArtifacts, DiffSummary: diffSummary,
 		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, Sensors: verdict.Sensors, Options: options,
 	})
-	_ = m.Brain.Store.CreateTask(ctx, cardTask)
+	cardTask.ID = "review-" + in.RunID
+	cardTask.ClaimedByRunID = in.RunID
+	ch, err := m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, verdict, cardTask.ID)
+	if err != nil {
+		return "", err
+	}
+	switch ch.Status {
+	case brain.ForgeStatusGate, brain.ForgeStatusReady, brain.ForgeStatusConflict:
+		if ch.Gate != nil && ch.Gate.TaskID != "" {
+			cardTask.ID = ch.Gate.TaskID
+		}
+		if err := m.Brain.Store.CreateForgeDecisionTask(ctx, ch.ID, cardTask); errors.Is(err, brain.ErrStateChanged) {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
+	case brain.ForgeStatusFailed:
+		cardTask.ID = ""
+	default:
+		return "", nil
+	}
 	if verdict.Success {
-		_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
+		if err := m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, ""); err != nil {
+			return "", err
+		}
 		m.retainVerifiedClaim(ctx, in.ProjectID, verdict)
-		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Build verified (%d/%d checks passed) via %s.", len(verdict.Sensors), len(verdict.Sensors), in.Model), verdict.ArtifactID, "Approve & Ship the open Inbox card or run an optional cross-family Audit.")
+		m.RefreshProjectResume(ctx, in.ProjectID, summarizeSensors(verdict.Sensors), verdict.ArtifactID, "Review and land the change in Forge.")
 	} else {
 		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary), verdict.ArtifactID, "Inspect the Step Rail logs and retry or steer the next build.")
 	}
-	m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, verdict)
 	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
 	m.notifyAsync(title, verdict.Summary)
-	return cardTask.ID
+	return cardTask.ID, nil
 }
 
-func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, verdict *brain.RunVerdict) {
-	if m.Brain == nil || m.Brain.Store == nil {
-		return
-	}
+func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, verdict *brain.RunVerdict, taskID string) (*brain.ForgeChange, error) {
 	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
-	if err != nil || ch == nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		ch = &brain.ForgeChange{
 			ID:       "chg-" + in.RunID,
 			SpaceID:  in.ProjectID,
 			ChangeID: strings.ToLower(in.RunID[:min(12, len(in.RunID))]),
 			RunID:    in.RunID,
 			Title:    forge.SanitizeChangeTitle(firstNonEmpty(in.Title, in.Brief), "Worker change for "+in.ProjectID),
+			Brief:    in.Brief,
 		}
-	} else {
-		ch.Title = forge.SanitizeChangeTitle(ch.Title, "Worker change for "+in.ProjectID)
+	} else if err != nil {
+		return nil, err
+	} else if ch.Status != brain.ForgeStatusForging {
+		return ch, nil
+	}
+	if in.BaseCommit != "" {
+		ch.ParentIDs = []string{in.BaseCommit}
 	}
 	ch.Summary = verdict.Summary
-	if verdict.Success {
-		ch.Status = brain.ForgeStatusReady
-	} else {
-		ch.Status = brain.ForgeStatusGate
-		escMode := "gate"
-		deepModel := ""
-		if m.Router != nil {
-			rc := m.Router.RolesConfig()
-			escMode = rc.EffectiveFrontierEscalation()
-			deepModel = rc.Deep.Primary
-		}
-		if in.Role != string(router.RoleDeep) && escMode == "gate" && !strings.Contains(strings.ToLower(ch.Summary), "frontier") {
-			gateNote := "Workhorse attempts failed. Approve escalation to Frontier tier?"
-			if deepModel != "" {
-				gateNote = fmt.Sprintf("Workhorse attempts failed. Approve escalation to Frontier tier (%s)?", deepModel)
-			}
-			if strings.TrimSpace(ch.Summary) == "" {
-				ch.Summary = gateNote
-			} else {
-				ch.Summary = gateNote + " (" + strings.TrimSpace(ch.Summary) + ")"
-			}
-		}
+	changedAt := time.Now().UTC()
+	ch.Status, ch.StatusChangedAt = brain.ForgeStatusReady, &changedAt
+	if !verdict.Success {
+		ch.Status, ch.StatusReason, ch.StatusActor = brain.ForgeStatusFailed, verdict.Summary, "system"
 	}
 	if len(bundleFiles) > 0 {
 		ch.Files = maps.Clone(bundleFiles)
 		var before map[string]string
 		if m.Forge != nil {
-			if headFiles, ferr := m.Forge.ReadHeadFiles(ctx, in.ProjectID); ferr == nil {
+			var headFiles map[string]string
+			var ferr error
+			if in.BaseCommit != "" {
+				headFiles, ferr = m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundleFiles))
+			} else {
+				headFiles, ferr = m.Forge.ReadHeadFiles(ctx, in.ProjectID)
+			}
+			if ferr == nil {
 				before = make(map[string]string, len(bundleFiles))
 				for k := range bundleFiles {
 					if orig, ok := headFiles[k]; ok {
@@ -1200,7 +1539,20 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 			break
 		}
 	}
-	_ = m.Brain.Store.UpsertForgeChange(ctx, ch)
+	if !verdict.Success {
+		ch.Gate, err = m.buildForgeGate(ctx, in, ch, taskID)
+		if err != nil {
+			return nil, err
+		}
+		if ch.Gate != nil {
+			ch.Status = brain.ForgeStatusGate
+			ch.Summary = ch.Gate.Question + " " + verdict.Summary
+		}
+	}
+	if err := m.Brain.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusForging); err != nil {
+		return nil, err
+	}
+	return ch, nil
 }
 
 func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, verdict *brain.RunVerdict) {
@@ -1242,8 +1594,6 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
 }
 
-var errSteerInterrupted = fmt.Errorf("steer_interrupted")
-
 func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
 	return m.generateProjectFilesStream(ctx, in, repoOutline, previousError, steers, nil)
 }
@@ -1263,7 +1613,8 @@ Important sandbox constraints:
 - The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible).
 - The worker container also bundles jj (Jujutsu), ast-grep (sg), and difftastic (difft). Prefer anonymous jj revisions and structural AST edits over fragile text patches.
 - Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
-- Ensure every file compiles cleanly and all unit tests in go test -v ./... pass on the first run.`
+- Return only product files that you changed. Do not write Forge review drafts or files under .pantheon.
+- Describe code changes, not verification or landing status.`
 
 	var up strings.Builder
 	fmt.Fprintf(&up, "Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
@@ -1280,7 +1631,7 @@ Important sandbox constraints:
 		}
 	}
 	if previousError != "" {
-		fmt.Fprintf(&up, "\nThe previous attempt failed verification with this output. Fix all errors:\n%s\n", previousError)
+		fmt.Fprintf(&up, "\nThe previous attempt failed. Use this information to address the cause:\n%s\n", previousError)
 	}
 	comp, err := m.completeForWorkflowStream(ctx, in.Model, in.Role, sysPrompt, up.String(), onEvent)
 	if err != nil {
@@ -1288,10 +1639,33 @@ Important sandbox constraints:
 	}
 	var bundle generatedBundle
 	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &bundle); err != nil {
-		return nil, fmt.Errorf("parse generated file bundle JSON: %w", err)
+		return nil, fmt.Errorf("%w: %w", errInvalidBundle, err)
+	}
+	files := make(map[string]string, len(bundle.Files))
+	for p, content := range bundle.Files {
+		path, ok := forge.ProductPath(p)
+		if !ok {
+			continue
+		}
+		if _, exists := files[path]; exists {
+			return nil, fmt.Errorf("%w: two entries target %q", errInvalidBundle, path)
+		}
+		files[path] = content
+	}
+	bundle.Files = files
+	if in.BaseCommit != "" && m.Forge != nil {
+		base, err := m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundle.Files))
+		if err != nil {
+			return nil, err
+		}
+		for path, generated := range bundle.Files {
+			if prior, exists := base[path]; exists && generated == prior {
+				delete(bundle.Files, path)
+			}
+		}
 	}
 	if len(bundle.Files) == 0 {
-		return nil, fmt.Errorf("model returned zero files in bundle")
+		return nil, errNoChangedFiles
 	}
 	bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	return &bundle, nil

@@ -3,12 +3,12 @@ import { Activity, Check, CheckCircle2, ChevronDown, ChevronRight, Code2, Cpu, F
 import { Button, Kbd, SegmentedTabs } from "@pantheon/ui";
 
 type StageSurface = "stream" | "forge" | "tui";
-type ForgeInspectorTab = "diff" | "xray" | "timetravel";
+type ForgeInspectorTab = "diff" | "steps" | "xray";
 
 const DEMO_PREFIX = "Check why the flux";
 const DEMO_GHOST = " deployment paused in staging.";
 const FORGE_STEPS = [
-  ["WarmPool", "68ms claim"],
+  ["WarmPool", "0.4s claim"],
   ["Landlock + AST", "14.2s"],
   ["Sensors", "4.8s race"],
   ["Ready", "verified"],
@@ -194,7 +194,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                   <h3 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">Add rate-limit middleware and tests</h3>
                 </div>
                 <div className="flex items-center gap-1 font-mono text-[11px] shrink-0">
-                  {([["diff", "Diff"], ["xray", "X-Ray"], ["timetravel", "Time-Travel"]] as const).map(([id, label]) => (
+                  {([["diff", "Diff"], ["steps", "Steps"], ["xray", "X-Ray"]] as const).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
@@ -255,15 +255,15 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                 </div>
               )}
 
-              {forgeTab === "timetravel" && (
+              {forgeTab === "steps" && (
                 <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5 font-mono text-xs space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--ink-secondary)]">
-                    <span>BLAKE3 Checkpoint Blob</span>
-                    <span className="text-[var(--oculus)]">b3:9f4a8c12e7d1</span>
+                    <span>Step Rail</span>
+                    <span className="text-[var(--ink-primary)]">{FORGE_STEPS.map(([name]) => name).join("  ")}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--ink-secondary)]">
-                    <span>CRIU + jj Operation State</span>
-                    <span className="text-[var(--ink-primary)]">{forgeFrozen ? "Frozen at 0 B worker RAM" : "WarmPool ready for checkpoint"}</span>
+                    <span>Checkpoint</span>
+                    <span className="text-[var(--oculus)]">{forgeFrozen ? "BLAKE3 blob b3:9f4a8c12e7d1, frozen at 0 B worker RAM" : "WarmPool ready for checkpoint"}</span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--ink-secondary)]">
                     <span>Parallel Fork Branch</span>
@@ -282,10 +282,10 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                     <RotateCcw className="w-3.5 h-3.5 text-[var(--oculus)]" /><span>jj undo</span>
                   </Button>
                 )}
-                <Button variant="secondary" size="md" onClick={() => { setForgeFrozen((v) => !v); setForgeTab("timetravel"); }}>
+                <Button variant="secondary" size="md" onClick={() => { setForgeFrozen((v) => !v); setForgeTab("steps"); }}>
                   <Snowflake className="w-3.5 h-3.5 text-[var(--oculus)]" /><span>{forgeFrozen ? "Resume" : "Freeze"}</span>
                 </Button>
-                <Button variant="secondary" size="md" onClick={() => { setForgeForked((v) => !v); setForgeTab("timetravel"); }}>
+                <Button variant="secondary" size="md" onClick={() => { setForgeForked((v) => !v); setForgeTab("steps"); }}>
                   <GitFork className="w-3.5 h-3.5 text-[var(--oculus)]" /><span>{forgeForked ? "Drop Fork" : "Fork Here"}</span>
                 </Button>
                 <Button variant="secondary" size="md" onClick={() => setForgeTab((t) => (t === "xray" ? "diff" : "xray"))}>
@@ -313,7 +313,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                   <span className="text-[#22d3ee] font-semibold">▸ Stream</span>
                   <span className="text-[#a6adc8]">Forge <span className="text-[#f9e2af]">(1)</span></span>
                 </div>
-                <span className="hidden sm:inline text-[11px] text-[#6c7086]">Ctrl+K Spaces   Ctrl+U Quotas   Ctrl+/ Keys</span>
+                <span className="hidden sm:inline text-[11px] text-[#6c7086]">Ctrl+P Picker   Alt+U Quotas   F1 Keys</span>
               </div>
 
               <div className="space-y-3.5 leading-relaxed">
@@ -358,7 +358,7 @@ export function ProductStage({ embedded = false }: { embedded?: boolean }) {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[#6c7086]">
                   <span className="truncate"><span className="text-[#22d3ee]">claude-sonnet</span> [included] week 63%  5d9h</span>
-                  <span className="hidden sm:inline shrink-0 whitespace-pre">z freeze   f fork   l land   u undo</span>
+                  <span className="hidden sm:inline shrink-0 whitespace-pre">z freeze   f fork   L land   u undo</span>
                 </div>
               </div>
             </div>

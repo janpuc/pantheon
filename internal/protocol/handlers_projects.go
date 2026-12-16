@@ -29,6 +29,7 @@ func (s *Server) handleCreateProject() http.HandlerFunc {
 			_, _ = fm.EnsureRepo(r.Context(), p.ID)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": p.ID})
+		s.applyNextAction(r.Context(), &p)
 		return p, nil
 	})
 }
@@ -41,12 +42,13 @@ func (s *Server) loadProjectDetail(ctx context.Context, id string, full bool) (m
 	tasks, _ := s.Brain.Store.ListTasks(ctx, id, "")
 	claims, _ := s.Brain.Store.ListClaims(ctx, "project:"+id, true)
 	runs, _ := s.Brain.Store.ListRuns(ctx, id, 15)
-	proj.Resume = buildFallbackProjectResume(proj, runs, tasks)
+	s.applyNextAction(ctx, proj)
 	out := map[string]any{"project": proj, "tasks": nonNil(tasks), "claims": nonNil(claims), "runs": nonNil(runs)}
 	if full {
 		recipes, _ := s.Brain.Store.ListRecipes(ctx, true)
 		compiled, _ := s.Brain.Store.GetCompiledContext(ctx, "project:"+id)
 		policies, _ := s.Router.EffectivePolicies(ctx, id)
+		s.addCostHints(policies, s.quotaSnapshot())
 		out["recipes"], out["compiled_context"], out["policies"] = nonNil(recipes), compiled, nonNil(policies)
 	}
 	return out, nil
@@ -74,6 +76,7 @@ func (s *Server) handleTransitionStage() http.HandlerFunc {
 			return nil, wrapNotFound(err, "project", id, http.StatusBadRequest)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "stage": proj.Stage})
+		s.applyNextAction(r.Context(), proj)
 		return proj, nil
 	})
 }
@@ -87,6 +90,7 @@ func (s *Server) handleUpdateProjectRepos() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "id": proj.ID, "repos": len(proj.Manifest.Repos)})
+		s.applyNextAction(r.Context(), proj)
 		return map[string]any{"project": proj}, nil
 	})
 }
@@ -99,35 +103,32 @@ func (s *Server) handleSplitProject() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "split_from": sourceID, "new_id": res.NewProject.ID})
+		s.applyNextAction(r.Context(), res.SourceProject)
+		s.applyNextAction(r.Context(), res.NewProject)
 		return res, nil
 	})
 }
 
-func buildFallbackProjectResume(proj *brain.Project, runs []brain.Run, tasks []brain.Task) *brain.ProjectResume {
+func (s *Server) listProjectsWithNextAction(ctx context.Context) ([]brain.Project, error) {
+	projects, err := s.Brain.Store.ListProjects(ctx)
+	for i := range projects {
+		s.applyNextAction(ctx, &projects[i])
+	}
+	return projects, err
+}
+
+func (s *Server) applyNextAction(ctx context.Context, proj *brain.Project) {
 	if proj == nil {
-		return nil
+		return
 	}
-	if proj.Resume != nil && strings.TrimSpace(proj.Resume.CurrentState) != "" {
-		return proj.Resume
+	if proj.Resume == nil {
+		proj.Resume = &brain.ProjectResume{CurrentState: "Stage: " + proj.StageLabel, UpdatedAt: proj.UpdatedAt}
 	}
-	curState, lastVerified, nextAction := fmt.Sprintf("Stage %s (branch %s).", proj.Stage, proj.DefaultBranch), "", "Start a focused build run or mount /in "+proj.ID+" in Stream."
-	for _, r := range runs {
-		if r.Status == "running" || r.Status == "queued" {
-			curState, nextAction = fmt.Sprintf("Active %s run in progress (%s).", r.Role, r.Model), "Inspect the live Step Rail or send mid-run steering."
-			break
-		}
-		if r.Verdict != nil && r.Verdict.Success {
-			curState, lastVerified = fmt.Sprintf("Latest run passed (%d/%d sensors).", len(r.Verdict.Sensors), len(r.Verdict.Sensors)), r.Verdict.ArtifactID
-			break
-		}
+	if action, err := s.Brain.Store.NextActionForSpace(ctx, proj.ID); err == nil {
+		proj.Resume.NextSuggestedAction = action
+	} else {
+		proj.Resume.NextSuggestedAction = "Check Forge for the Space's latest changes."
 	}
-	for _, t := range tasks {
-		if t.Status == brain.TaskStatusWaitingHuman {
-			nextAction = "Decide open Inbox card: " + t.Title
-			break
-		}
-	}
-	return &brain.ProjectResume{CurrentState: curState, LastVerifiedArtifact: lastVerified, NextSuggestedAction: nextAction, UpdatedAt: proj.UpdatedAt}
 }
 
 func (s *Server) submitSparkAndBuild(ctx context.Context, req workflow.SparkInput, repoURL string, strictRunErr bool) (map[string]any, error) {
@@ -156,9 +157,7 @@ func (s *Server) handleCreateSpark() http.HandlerFunc {
 func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	includeAll := r.URL.Query().Get("all") == "true"
 	cards, err := s.Brain.Store.ListInboxTasks(r.Context(), includeAll)
-	if err == nil && s.Metrics != nil && !includeAll {
-		s.Metrics.InboxOpen.Set(float64(len(cards)))
-	}
+
 	writeEP(w, http.StatusOK, map[string]any{"cards": nonNil(cards)}, err)
 }
 
@@ -332,7 +331,7 @@ func (b *protocolWorkspaceBackend) Status(ctx context.Context) (any, error) {
 }
 
 func (b *protocolWorkspaceBackend) ListProjects(ctx context.Context) ([]brain.Project, error) {
-	p, err := b.srv.Brain.Store.ListProjects(ctx)
+	p, err := b.srv.listProjectsWithNextAction(ctx)
 	return nonNil(p), err
 }
 

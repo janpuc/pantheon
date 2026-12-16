@@ -1,10 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Inbox as InboxIcon, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime, TaskItem } from "./api";
+import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime } from "./api";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
 import { NowRunningBar } from "./NowRunningBar";
-import { InboxView } from "./components/InboxView";
 import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
 import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, Select, shortModelName, Toast } from "./ui";
@@ -66,8 +65,6 @@ export default function App() {
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState("");
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [inbox, setInbox] = useState<TaskItem[]>([]);
-  const [inboxCursor, setInboxCursor] = useState(0);
   const [forgeChanges, setForgeChanges] = useState<ForgeChange[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -166,13 +163,6 @@ export default function App() {
     } catch (err) { console.error("refresh status error:", err); }
   }, [schedulePersistReplica]);
 
-  const refreshInbox = useCallback(async () => {
-    try {
-      const inb = await apiFetch<{ cards: TaskItem[] }>("/api/v1/inbox");
-      setInbox(inb.cards || []);
-    } catch (err) { console.error("refresh inbox error:", err); }
-  }, []);
-
   const refreshForge = useCallback(async () => {
     try {
       const changes = await listForgeChanges();
@@ -261,8 +251,8 @@ export default function App() {
   }, [refreshForge, refreshStatus]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshStatus(), refreshInbox(), refreshForge(), refreshProjects(), refreshEvents(mountedProject)]);
-  }, [mountedProject, refreshEvents, refreshForge, refreshInbox, refreshProjects, refreshStatus]);
+    await Promise.all([refreshStatus(), refreshForge(), refreshProjects(), refreshEvents(mountedProject)]);
+  }, [mountedProject, refreshEvents, refreshForge, refreshProjects, refreshStatus]);
 
   useEffect(() => {
     let cancelled = false;
@@ -368,7 +358,7 @@ export default function App() {
           }
           break;
         case "inbox_updated":
-          void Promise.all([refreshInbox(), refreshStatus()]);
+          void refreshStatus();
           break;
         case "project_updated":
           void refreshProjects();
@@ -383,7 +373,7 @@ export default function App() {
           break;
       }
     }, setRealtimeConnected);
-  }, [auth?.authenticated, refreshEvents, refreshForge, refreshInbox, refreshInspectedSteps, refreshProjects, refreshSelectedProject, refreshStatus]);
+  }, [auth?.authenticated, refreshEvents, refreshForge, refreshInspectedSteps, refreshProjects, refreshSelectedProject, refreshStatus]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -392,11 +382,11 @@ export default function App() {
       if (document.visibilityState === "hidden") return;
       void refreshStatus();
       if (!realtimeConnected) {
-        void Promise.all([refreshInbox(), refreshForge()]);
+        void refreshForge();
       }
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [auth?.authenticated, realtimeConnected, refreshForge, refreshInbox, refreshStatus]);
+  }, [auth?.authenticated, realtimeConnected, refreshForge, refreshStatus]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -439,11 +429,9 @@ export default function App() {
     const surfaceLabel =
       view === "forge"
         ? "Forge"
-        : view === "inbox"
-          ? "Inbox"
-          : view === "projects"
-            ? "Spaces"
-            : mountedProject || "Stream";
+        : view === "projects"
+          ? "Spaces"
+          : mountedProject || "Stream";
     document.title = `${prefix}${surfaceLabel} - Pantheon`;
   }, [view, mountedProject, forgeWaitingCount]);
 
@@ -475,15 +463,12 @@ export default function App() {
       const now = Date.now();
       if (e.key === "g") { gPressedRef.current = now; return; }
       if (now - gPressedRef.current < 900) {
-        const gMap: Record<string, View> = { s: "stream", f: "forge", i: "inbox", p: "projects" };
+        const gMap: Record<string, View> = { s: "stream", f: "forge", p: "projects" };
         if (gMap[e.key]) { setView(gMap[e.key]); gPressedRef.current = 0; return; }
       }
       if (e.key === "1") setView("stream");
       else if (e.key === "2") setView("forge");
       else if (e.key === "3") setView("projects");
-      else if (e.key === "4") setView("inbox");
-      else if (view === "inbox" && e.key === "j") setInboxCursor((c) => Math.min(Math.max(inbox.length - 1, 0), c + 1));
-      else if (view === "inbox" && e.key === "k") setInboxCursor((c) => Math.max(0, c - 1));
       else if (e.key === "?") { e.preventDefault(); setPanel((p) => (view === "stream" ? "peek" : p === "shortcuts" ? null : "shortcuts")); }
       else if (e.key === "f") { e.preventDefault(); setView("stream"); setPanel("peek"); }
       else if (e.key === "n") { e.preventDefault(); setPanel("spark"); }
@@ -491,7 +476,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [view, inbox.length, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId]);
+  }, [view, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId]);
 
   const handleTokenSignIn = async (e: FormEvent) => {
     e.preventDefault();
@@ -602,7 +587,6 @@ export default function App() {
     { label: "Go to Stream (1)", group: "Navigation", run: () => setView("stream") },
     { label: "Go to Forge (2)", group: "Navigation", run: () => setView("forge") },
     { label: "Manage Spaces (G P)", group: "Navigation", run: () => setView("projects") },
-    { label: "Open Inbox (G I)", group: "Navigation", run: () => setView("inbox") },
     { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setPanel("shortcuts") },
     { label: "Capture New Spark (n)", group: "Actions", run: () => setPanel("spark") },
     { label: "Compare Two Models Side by Side", group: "Actions", run: () => setPanel("compare") },
@@ -627,7 +611,6 @@ export default function App() {
 
   const secondaryViews: Array<{ id: View; label: string; icon: ReactNode; badge?: number }> = [
     { id: "projects", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" /> },
-    { id: "inbox", label: "Inbox", icon: <InboxIcon className="w-3.5 h-3.5" /> },
   ];
 
   const railTools: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
@@ -640,7 +623,7 @@ export default function App() {
   const liveConnected = realtimeConnected || sseConnected;
   const closePanel = () => setPanel(null);
   const viewFallback = <OculusBeam variant="shaft" tone="oculus" label="Loading view" />;
-  const viewTitle = view === "projects" ? "Spaces" : view === "forge" ? "Forge" : view === "inbox" ? "Inbox" : "Stream";
+  const viewTitle = view === "projects" ? "Spaces" : view === "forge" ? "Forge" : "Stream";
 
   return (
     <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[var(--ink-primary)]">
@@ -684,7 +667,7 @@ export default function App() {
         <div className="space-y-2 pt-3 border-t border-[var(--hairline)]">
           {(status?.foreground_model || status?.version) && (
             <div className="px-2.5 text-[11px] text-[var(--ink-muted)] space-y-0.5">
-              {status?.foreground_model && <div className="flex items-center gap-1.5 font-mono truncate" title={status.foreground_model}><Cpu className="w-3 h-3 shrink-0 text-[var(--ink-secondary)]" /><span className="truncate">{shortModelName(status.foreground_model)}</span></div>}
+              {status?.foreground_model && <div className="flex items-center gap-1.5 font-mono truncate" title={status.foreground_model}><Cpu className="w-3 h-3 shrink-0 text-[var(--ink-secondary)]" /><span className="truncate">{status.display_name || shortModelName(status.foreground_model)}</span></div>}
               {status?.version && <div className="font-mono text-[10px]">{status.version}</div>}
             </div>
           )}
@@ -707,7 +690,7 @@ export default function App() {
               {distinctModels.length > 0 && (
                 <>
                   <button type="button" onClick={() => setPanel("cmd")} className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 text-[11px] font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-[var(--ink-primary)] max-w-36 truncate">
-                    <Cpu className="w-3 h-3 text-[var(--oculus)] shrink-0" /><span className="truncate">{shortModelName(status?.foreground_model)}</span>
+                    <Cpu className="w-3 h-3 text-[var(--oculus)] shrink-0" /><span className="truncate">{status?.display_name || shortModelName(status?.foreground_model)}</span>
                   </button>
                   <Select size="sm" align="right" value={status?.foreground_model || ""} onChange={(val) => { handleSelectModel(val); showToast(`Voice: ${shortModelName(val)}`); }} options={groupedModelOptions} className="hidden sm:block w-52" title={status?.status_line} ariaLabel="Foreground model" />
                 </>
@@ -762,12 +745,9 @@ export default function App() {
               />
             </Suspense>
           )}
-          {view === "inbox" && (
-            <InboxView inbox={inbox} inboxCursor={inboxCursor} setInboxCursor={setInboxCursor} status={status} openCardMenuId={openCardMenuId} setOpenCardMenuId={setOpenCardMenuId} onOpenSpark={() => setPanel("spark")} onRefresh={refreshAll} onOpenArtifact={(id, tab) => void openArtifactInspector(id, tab)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />
-          )}
           {view === "projects" && (
             <Suspense fallback={viewFallback}>
-              <ProjectsView projects={projects} inbox={inbox} onOpenSpark={() => setPanel("spark")} onOpenProject={(id) => void openProjectDetail(id)} />
+              <ProjectsView projects={projects} changes={forgeChanges} onOpenSpark={() => setPanel("spark")} onOpenProject={(id) => void openProjectDetail(id)} />
             </Suspense>
           )}
         </main>
@@ -809,7 +789,7 @@ export default function App() {
         )}
         {panel === "cmd" && <CommandPalette open onClose={closePanel} actions={commandActions} />}
         {panel === "shortcuts" && <ShortcutsDialog open onClose={closePanel} />}
-        {panel === "spark" && <SparkDialog open onClose={closePanel} onCreated={async () => { setView("inbox"); await refreshAll(); }} showToast={showToast} />}
+        {panel === "spark" && <SparkDialog open onClose={closePanel} onCreated={async () => { setView("forge"); await refreshAll(); }} showToast={showToast} />}
         {panel === "compare" && <CompareDrawer open onClose={closePanel} distinctModels={distinctModels} groupedModelOptions={groupedModelOptions} projects={projects} mountedProject={mountedProject} onRefresh={refreshAll} showToast={showToast} />}
         {panel === "brain" && <BrainDrawer open onClose={closePanel} projects={projects} mountedProject={mountedProject} showToast={showToast} />}
         {selectedProject && <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} onOpenInStream={(id) => { setMountedProject(id); setSelectedProject(null); setView("stream"); }} onReloadProject={openProjectDetail} onRefresh={refreshAll} onDeletedProject={(pid) => { if (mountedProject === pid) setMountedProject(""); setSelectedProject(null); }} onOpenArtifact={(id) => void openArtifactInspector(id)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />}

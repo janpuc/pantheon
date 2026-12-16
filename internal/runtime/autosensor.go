@@ -36,7 +36,8 @@ func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSp
 	}
 
 	if has("go.mod") || hasSuffix(".go") {
-		add("go-test", 120, "go", "test", "-v", "./...")
+		add("go-vet", 120, "go", "vet", "./...")
+		add("go-test-race", 120, "go", "test", "-race", "-json", "./...")
 	}
 	if pkgRaw, ok := findFile(files, "package.json"); ok {
 		var pkg struct {
@@ -70,9 +71,6 @@ func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSp
 	}
 	if len(sensors) == 0 && has("index.html") {
 		add("web-bundle-check", 30, "sh", "-c", "test -s index.html && grep -qi '<html\\|<!doctype' index.html")
-	}
-	if len(sensors) == 0 {
-		add("go-test", 120, "go", "test", "-v", "./...")
 	}
 	return sensors
 }

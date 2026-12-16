@@ -5,6 +5,7 @@ metadata:
   name: {{ include "pantheon.fullname" . }}
   labels:
     {{- include "pantheon.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
 spec:
   selector:
     matchLabels:

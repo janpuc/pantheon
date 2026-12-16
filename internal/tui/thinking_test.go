@@ -3,15 +3,14 @@ package tui
 import (
 	"context"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/brain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
@@ -55,12 +54,16 @@ func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
 	if got := strings.Count(vpBefore, "Thinking"); got != 0 {
 		t.Fatalf("expected zero synthetic 'Thinking' placeholder lines in viewport before chunks arrive, got %d:\n%s", got, vpBefore)
 	}
-	dockBefore := stripOSCAndCSI(m.renderStreamBottomDock(120))
+	dockRaw, _ := m.streamBottomDockLayout(120)
+	dockBefore := stripOSCAndCSI(dockRaw)
 	if !strings.Contains(dockBefore, "Thinking") {
 		t.Fatalf("expected embedded Oculus hairline notch to show Thinking phase, got:\n%s", dockBefore)
 	}
-	if !strings.Contains(vpBefore, "▸ Thought  2.1s  8 lines") {
-		t.Fatalf("expected long (>6 line) completed thought on item #0 to start collapsed with duration + line count, got:\n%s", vpBefore)
+	if !strings.Contains(vpBefore, "thought ▸") {
+		t.Fatalf("expected the completed thought on item #0 to start collapsed, got:\n%s", vpBefore)
+	}
+	if strings.Contains(vpBefore, "Earlier secret reasoning line 1.") {
+		t.Fatalf("expected the long completed thought to stay folded, got:\n%s", vpBefore)
 	}
 
 	// 2. Receive live thought_delta SSE chunks (>6 lines) -> streams latest 6 lines inline in italic!
@@ -95,7 +98,7 @@ func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
 	var zone0, zone2 *LineRange
 	for i := range m.streamToolLines {
 		z := &m.streamToolLines[i]
-		if z.Kind == "thinking" && z.ItemIdx == 0 {
+		if z.Kind == "tools" && z.ItemIdx == 0 {
 			zone0 = z
 		}
 		if z.Kind == "thinking" && z.ItemIdx == 2 {
@@ -103,7 +106,7 @@ func TestStreamThinkingRenderedOnceAndClickablePerItem(t *testing.T) {
 		}
 	}
 	if zone0 == nil || zone2 == nil {
-		t.Fatalf("expected thinking hit zones for items 0 and 2, got %+v", m.streamToolLines)
+		t.Fatalf("expected a fold zone for item 0 and a thinking zone for item 2, got %+v", m.streamToolLines)
 	}
 
 	// 3. Clicking live item #2 thinking zone expands ONLY item #2 to full reasoning text.
@@ -188,13 +191,19 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	if strings.Contains(docClean, "\nyou\n") || strings.Contains(docClean, "pantheon") {
 		t.Fatalf("expected zero 'you' or 'pantheon' labels in Platinum Stream, got:\n%s", docClean)
 	}
-	if !strings.Contains(docClean, "/in todo-demo") {
-		t.Fatalf("expected right-aligned /in todo-demo inside user band, got:\n%s", docClean)
+	if strings.Contains(docClean, "/in ") {
+		t.Fatalf("expected no legacy scope label inside the user band, got:\n%s", docClean)
+	}
+	if header, _ := m.headerLayout(110); !strings.Contains(stripOSCAndCSI(header), "todo-demo") {
+		t.Fatalf("expected the mounted Space in the header, got:\n%s", stripOSCAndCSI(header))
 	}
 
 	// 2. Concise (<=6 line) completed thought renders inline in italic with subtle ┆ hair-rail directly above answer.
-	if !strings.Contains(docClean, "  ┆ Short concise reasoning directly above the answer.") {
-		t.Fatalf("expected concise completed thought rendered inline with ┆ hair-rail, got:\n%s", docClean)
+	if !strings.Contains(docClean, "thought ▸") {
+		t.Fatalf("expected the completed thought to fold behind one row, got:\n%s", docClean)
+	}
+	if strings.Contains(docClean, "Short concise reasoning directly above the answer.") {
+		t.Fatalf("expected the completed thought to stay folded, got:\n%s", docClean)
 	}
 	if !m.theme.ThinkingText.GetItalic() {
 		t.Fatalf("expected ThinkingText style to be italic")
@@ -205,7 +214,7 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	}
 
 	// 3. Ultra-quiet clickable "✓ 2 memories" line (no redundant "recalled") expands ONLY when clicked.
-	if !strings.Contains(docClean, "  ✓ 2 memories") || strings.Contains(docClean, "memories recalled") {
+	if !strings.Contains(docClean, "recalled 2 memories") || strings.Contains(docClean, "memories recalled") {
 		t.Fatalf("expected ultra-quiet '✓ 2 memories' line without redundant word, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "Cluster uses Flux GitOps") {
@@ -231,8 +240,8 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 
 	// 4. Footer shows architectural scope pill and exact ctx percentage (14%).
 	fullView := stripOSCAndCSI(m.View())
-	if !strings.Contains(fullView, "todo-demo") || !strings.Contains(fullView, "14%") {
-		t.Fatalf("expected footer scope pill 'todo-demo' and exact ctx percentage '14%%', got:\n%s", fullView)
+	if !strings.Contains(fullView, "todo-demo") || !strings.Contains(fullView, "ctx 9%") {
+		t.Fatalf("expected the mounted Space and the exact ctx percentage, got:\n%s", fullView)
 	}
 
 	// 5. Floating centered "↓ Jump to latest" pill appears when scrolled up.
@@ -246,8 +255,8 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	m.viewport.GotoTop()
 	m.autoScroll = false
 	vScrolled := stripOSCAndCSI(m.View())
-	if !strings.Contains(vScrolled, "↓ Jump to latest") {
-		t.Fatalf("expected centered '↓ Jump to latest' pill when scrolled up, got:\n%s", vScrolled)
+	if !strings.Contains(vScrolled, "lines below") {
+		t.Fatalf("expected the rail to say how many lines are below when scrolled up, got:\n%s", vScrolled)
 	}
 }
 
@@ -319,14 +328,12 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "? ask   ! run   @ file   ^K picker") {
+	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "/ commands   ? peek   ! shell   @ file   ^P picker   F1 keys") {
 		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
 	}
-	if strings.Contains(emptyView, "Inbox (0)") {
-		t.Fatalf("top bar must hide (0) when Inbox has zero cards, got:\n%s", emptyView)
-	}
-	if !strings.Contains(emptyView, "Φ Pantheon") || !strings.Contains(emptyView, "Stream") || strings.Contains(emptyView, "⇧Tab") {
-		t.Fatalf("top bar must show Φ Pantheon and Stream tab without ⇧Tab, got:\n%s", emptyView)
+	headerLine, _ := m.headerLayout(110)
+	if !strings.Contains(stripOSCAndCSI(headerLine), "Stream") || strings.Contains(stripOSCAndCSI(headerLine), "⇧Tab") {
+		t.Fatalf("the header must show the Stream tab without ⇧Tab, got:\n%s", stripOSCAndCSI(headerLine))
 	}
 
 	// 4. Amber waiting badge pill appears ONLY when open Forge ready/gate > 0, and topbar hitboxes remain exact.
@@ -340,23 +347,24 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 		{ID: "c1", SpaceID: "api", Title: "Change 1", Status: brain.ForgeStatusReady},
 		{ID: "c2", SpaceID: "web", Title: "Change 2", Status: brain.ForgeStatusGate},
 	}
-	topL, topR, zones := m.topBarLayout(110)
-	topLine := stripOSCAndCSI(topL + " " + topR)
-	if !strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "2") || strings.Contains(topLine, "(2)") {
-		t.Fatalf("expected high-contrast amber badge pill ' 2 ' beside Forge without parens, got %q", topLine)
+	header, zones := m.headerLayout(110)
+	topLine := stripOSCAndCSI(header)
+	if !strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "needs you") {
+		t.Fatalf("expected the Forge counters on the header, got %q", topLine)
 	}
-	if len(zones) != 6 {
-		t.Fatalf("expected 6 exact topbar hitzones when activeRuns > 0 (2 tabs + workers pill + 3 triggers), got %+v", zones)
-	}
+	var counterZone HitZone
 	for _, z := range zones {
-		if z.ID == "util:keys" {
-			updated, _ = m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-			m = updated.(Model)
-			if !m.shortcutsOpen {
-				t.Fatalf("expected clicking util:keys key-cap zone %+v to open shortcuts", z)
-			}
-			m.shortcutsOpen = false
+		if z.ID == "count:needs" {
+			counterZone = z
 		}
+	}
+	if counterZone.ID == "" {
+		t.Fatalf("expected a hitzone for the needs-you counter, got %+v", zones)
+	}
+	updated, _ = m.Update(tea.MouseMsg{X: counterZone.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if m.activeTab != TabForge {
+		t.Fatalf("expected clicking the needs-you counter to open the Forge, got tab %v", m.activeTab)
 	}
 
 	// 5. Fenced code block gets crisp ▎ rail + language header; zero tutorial parentheticals on expanded tools.
@@ -365,7 +373,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	if !strings.Contains(rendered, "▎") || !strings.Contains(rendered, "go") || !strings.Contains(rendered, `fmt.Println("ok")`) {
 		t.Fatalf("expected fenced code block with ▎ rail and language header, got:\n%s", rendered)
 	}
-	expandedTools := renderToolTracesWithHover(th, nil, 80, true, false, m.keys)
+	expandedTools := renderToolTraceCards(th, nil, 80)
 	if strings.Contains(expandedTools, "Ctrl+O") || strings.Contains(expandedTools, "click to collapse") {
 		t.Fatalf("expanded tools must never print tutorial parentheticals, got %q", expandedTools)
 	}

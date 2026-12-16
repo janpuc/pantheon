@@ -2,12 +2,13 @@ package tui
 
 import (
 	"encoding/json"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/muesli/termenv"
 	"strings"
 	"testing"
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/engine"
 )
 
 func TestPerItemToolExpansionLiveClickAndCtrlO(t *testing.T) {
@@ -121,7 +122,7 @@ func TestLiveToolStartDeduplicationResultCheckmarkAndHumanizeLabels(t *testing.T
 		t.Fatalf("expected empty tool_result to mark Output='done' and positive DurationMs, got %+v", m.items[0].ToolTraces[0])
 	}
 	vp := stripOSCAndCSI(m.viewport.View())
-	if !strings.Contains(vp, "✓") || !strings.Contains(vp, "Read local README.md") {
+	if !strings.Contains(vp, "✓") || !strings.Contains(vp, "local README.md") {
 		t.Fatalf("expected ✓ checkmark with completed label in live stream, got:\n%s", vp)
 	}
 
@@ -144,5 +145,125 @@ func TestLiveToolStartDeduplicationResultCheckmarkAndHumanizeLabels(t *testing.T
 	}
 	if got := extractTraceSnippet(engine.ToolTrace{Arguments: json.RawMessage(`{"code":"return 1;"}`)}); got != "return 1;" {
 		t.Fatalf("extractTraceSnippet code = %q, want 'return 1;'", got)
+	}
+}
+
+func TestStackedLiveStreamingToolRowsClickableHoverAndCleanNames(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+
+	// Verify cleanToolDisplayName and humanizeToolLabel strip "MCP Tool " / "mcp tool:" cleanly.
+	if got := cleanToolDisplayName("MCP Tool discover_apis"); got != "discover_apis" {
+		t.Fatalf("cleanToolDisplayName('MCP Tool discover_apis') = %q, want 'discover_apis'", got)
+	}
+	if got := cleanToolDisplayName("mcp tool: execute_code"); got != "execute_code" {
+		t.Fatalf("cleanToolDisplayName('mcp tool: execute_code') = %q, want 'execute_code'", got)
+	}
+	if got := humanizeToolLabel(engine.ToolTrace{Name: "MCP Tool discover_apis"}, true); strings.Contains(strings.ToLower(got), "mcp tool") {
+		t.Fatalf("humanizeToolLabel leaked 'MCP Tool' prefix: %q", got)
+	}
+	if got := humanizeToolLabel(engine.ToolTrace{Name: "MCP Tool list_pods"}, false); got != "list pods" {
+		t.Fatalf("humanizeToolLabel('MCP Tool list_pods') = %q, want 'list pods'", got)
+	}
+
+	m := NewModel(nil, "")
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = updated.(Model)
+
+	now := time.Now()
+	m.items = []ChatItem{
+		{Role: "user", Text: "Inspect workspace"},
+		{
+			Role:      "assistant",
+			Streaming: true,
+			StartedAt: now,
+			ToolTraces: []engine.ToolTrace{
+				{
+					ToolCallID: "t0",
+					Name:       "MCP Tool discover_apis",
+					Arguments:  json.RawMessage(`{"query":"local files"}`),
+					Output:     "discover ok",
+					DurationMs: 27,
+				},
+				{
+					ToolCallID: "t1",
+					Name:       "execute_code",
+					Arguments:  json.RawMessage(`{"code":"return local.readFile('README.md');"}`),
+					Output:     "readme body",
+					DurationMs: 1800,
+				},
+				{
+					ToolCallID: "t2",
+					Name:       "execute_code",
+					Arguments:  json.RawMessage(`{"code":"return local.exec('find . -path');"}`),
+					Output:     "find output",
+					DurationMs: 2900,
+				},
+				{
+					ToolCallID: "t3",
+					Name:       "MCP Tool list_pods",
+					Arguments:  json.RawMessage(`{"namespace":"ai"}`),
+				},
+			},
+			ToolStarts: []time.Time{now, now, now, now},
+		},
+	}
+	m.refreshViewportContent()
+
+	if len(m.streamToolLines) != 4 {
+		t.Fatalf("expected 4 distinct live_tool hitzones for 4 stacked rows, got %+v", m.streamToolLines)
+	}
+	seenLines := make(map[int]bool)
+	for i, z := range m.streamToolLines {
+		if z.Kind != "live_tool" || z.ItemIdx != 1 || z.ToolIdx != i {
+			t.Fatalf("zone[%d] = %+v, want Kind='live_tool' ItemIdx=1 ToolIdx=%d", i, z, i)
+		}
+		if seenLines[z.Start] {
+			t.Fatalf("duplicate Start line %d across stacked live tool zones: %+v", z.Start, m.streamToolLines)
+		}
+		seenLines[z.Start] = true
+	}
+
+	plainDoc := stripOSCAndCSI(m.viewport.View())
+	if strings.Contains(strings.ToLower(plainDoc), "mcp tool") {
+		t.Fatalf("live streaming tool tree must never show 'MCP Tool' prefix, got:\n%s", plainDoc)
+	}
+
+	// Hovering row #2 (third stacked row) highlights ONLY row #2 in Oculus ice (#7dd3fc -> 38;2;125;211;252).
+	row2Y := m.bodyTopY() + m.streamToolLines[2].Start - m.viewport.YOffset
+	updated, _ = m.Update(tea.MouseMsg{X: 12, Y: row2Y, Action: tea.MouseActionMotion})
+	m = updated.(Model)
+	if m.hoveredTarget != "stream:live_tool:1:2" {
+		t.Fatalf("expected hoveredTarget 'stream:live_tool:1:2', got %q", m.hoveredTarget)
+	}
+	rawVP := m.viewport.View()
+	if !strings.Contains(rawVP, "38;2;125;211;252") {
+		t.Fatalf("expected Oculus ice #7dd3fc highlight on hovered stacked live tool row #2")
+	}
+
+	// Clicking row #2 expands ONLY row #2 independently (rows 0, 1, 3 stay collapsed).
+	updated, _ = m.Update(tea.MouseMsg{X: 12, Y: row2Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.isLiveToolExpanded(1, 2) {
+		t.Fatalf("expected live tool row #2 to expand on click")
+	}
+	if m.isLiveToolExpanded(1, 0) || m.isLiveToolExpanded(1, 1) || m.isLiveToolExpanded(1, 3) {
+		t.Fatalf("expanding row #2 must not expand sibling live tool rows")
+	}
+	afterRow2 := stripOSCAndCSI(m.viewport.View())
+	if !strings.Contains(afterRow2, "find . -path") {
+		t.Fatalf("expected row #2 snippet visible after clicking row #2, got:\n%s", afterRow2)
+	}
+	if strings.Contains(afterRow2, "local.readFile('README.md')") {
+		t.Fatalf("expected row #1 snippet to stay hidden while only row #2 is expanded, got:\n%s", afterRow2)
+	}
+
+	// Clicking row #3 (shifted downward after row #2 expanded!) independently expands row #3 as well.
+	row3Y := m.bodyTopY() + m.streamToolLines[3].Start - m.viewport.YOffset
+	updated, _ = m.Update(tea.MouseMsg{X: 12, Y: row3Y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	m = updated.(Model)
+	if !m.isLiveToolExpanded(1, 3) || !m.isLiveToolExpanded(1, 2) {
+		t.Fatalf("expected both row #2 and row #3 independently expanded")
 	}
 }

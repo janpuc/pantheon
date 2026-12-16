@@ -12,11 +12,11 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 	path := filepath.Join(dir, "config.toml")
 
 	kb := DefaultKeyMap()
-	kb.Palette = "ctrl+p"
-	kb.Usage = "ctrl+g"
-	kb.Shortcuts = "f2"
-	kb.Approve = "y"
-	kb.ViewInbox = "alt+i"
+	for action, key := range map[string]string{"palette": "ctrl+t", "usage": "ctrl+g", "help": "f2", "forge_land": "M"} {
+		if err := kb.Set(action, key); err != nil {
+			t.Fatalf("Set %s: %v", action, err)
+		}
+	}
 
 	in := Config{
 		ServerURL:   "https://pantheon.example.com/",
@@ -34,18 +34,18 @@ func TestConfigTOMLSaveLoadAndEnvPrecedence(t *testing.T) {
 	if loaded.ServerURL != "https://pantheon.example.com" || loaded.Token != "tok-123" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
-	if loaded.KeyBindings.Palette != "ctrl+p" || loaded.KeyBindings.Usage != "ctrl+g" || loaded.KeyBindings.Shortcuts != "f2" || loaded.KeyBindings.Approve != "y" || loaded.KeyBindings.ViewInbox != "alt+i" {
+	if loaded.KeyBindings.Key("palette") != "ctrl+t" || loaded.KeyBindings.Key("usage") != "ctrl+g" || loaded.KeyBindings.Key("help") != "f2" || loaded.KeyBindings.Key("forge_land") != "M" {
 		t.Fatalf("unexpected keybindings: %+v", loaded.KeyBindings)
 	}
-	if !loaded.KeyBindings.IsCustomized("palette") || !loaded.KeyBindings.IsCustomized("approve") || loaded.KeyBindings.IsCustomized("park") {
-		t.Fatalf("expected palette and approve customized, park default")
+	if !loaded.KeyBindings.IsCustomized("palette") || !loaded.KeyBindings.IsCustomized("forge_land") || loaded.KeyBindings.IsCustomized("forge_abandon") {
+		t.Fatalf("expected palette and forge_land customized, forge_abandon default")
 	}
 
-	if err := loaded.SetField("keybindings.cancel_run", "x"); err != nil {
-		t.Fatalf("SetField keybindings.cancel_run: %v", err)
+	if err := loaded.SetField("keybindings.forge_cancel", "K"); err != nil {
+		t.Fatalf("SetField keybindings.forge_cancel: %v", err)
 	}
-	if loaded.KeyBindings.CancelRun != "x" {
-		t.Fatalf("expected cancel_run=x, got %q", loaded.KeyBindings.CancelRun)
+	if loaded.KeyBindings.Key("forge_cancel") != "K" {
+		t.Fatalf("expected forge_cancel=K, got %q", loaded.KeyBindings.Key("forge_cancel"))
 	}
 	if !loaded.AutocompleteEnabled() {
 		t.Fatalf("expected autocomplete to default to true")

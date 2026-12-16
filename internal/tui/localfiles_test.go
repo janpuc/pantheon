@@ -2,6 +2,8 @@ package tui
 
 import (
 	"encoding/json"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestWorkspaceScannerGitignoreAndExclusions(t *testing.T) {
@@ -186,12 +185,12 @@ func TestLocalToggleAndRemoteProjectNeverMountsLocalDir(t *testing.T) {
 	if m.pinnedDir != dirA {
 		t.Fatalf("expected pinnedDir=%q after /local, got %q", dirA, m.pinnedDir)
 	}
-	footer := m.renderPiFooter(110)
+	footer := m.notice
 	if strings.Contains(footer, "·") {
 		t.Fatalf("expected zero middle dots in footer, got %q", footer)
 	}
-	if !strings.Contains(footer, "local: "+ShortenLocalPath(dirA)) {
-		t.Fatalf("expected 'local: %s' badge in footer, got %q", ShortenLocalPath(dirA), footer)
+	if !strings.Contains(footer, "Local: "+ShortenLocalPath(dirA)) {
+		t.Fatalf("expected 'Local: %s' badge in footer, got %q", ShortenLocalPath(dirA), footer)
 	}
 
 	// Switching to another remote project via /in never swaps or overrides local dir.
@@ -207,16 +206,16 @@ func TestLocalToggleAndRemoteProjectNeverMountsLocalDir(t *testing.T) {
 	if m.pinnedDir != "" {
 		t.Fatalf("expected empty pinnedDir after /local off, got %q", m.pinnedDir)
 	}
-	// Legacy /pin and /unpin aliases continue working silently.
-	updated, _ = m.submitComposerText("/pin " + dirA)
+	// The /local alias keeps working and /local off clears the session again.
+	updated, _ = m.submitComposerText("/local " + dirA)
 	m = updated.(Model)
 	if m.pinnedDir != dirA {
-		t.Fatalf("expected /pin alias to set pinnedDir=%q, got %q", dirA, m.pinnedDir)
+		t.Fatalf("expected /local to set pinnedDir=%q, got %q", dirA, m.pinnedDir)
 	}
-	updated, _ = m.submitComposerText("/unpin")
+	updated, _ = m.submitComposerText("/local off")
 	m = updated.(Model)
 	if m.pinnedDir != "" {
-		t.Fatalf("expected /unpin alias to clear pinnedDir, got %q", m.pinnedDir)
+		t.Fatalf("expected /local off to clear pinnedDir, got %q", m.pinnedDir)
 	}
 }
 
@@ -331,5 +330,34 @@ func TestInboundAtFileUploadDeduplicationAndLocalContext(t *testing.T) {
 	_ = updated
 	if atomic.LoadInt32(&uploadCalls) != 2 {
 		t.Fatalf("expected 2nd upload after modifying app.go, got %d", uploadCalls)
+	}
+}
+
+// TestUTF8FuzzyScoreAndSpacedAtFiles checks the file picker with UTF-8 names.
+func TestUTF8FuzzyScoreAndSpacedAtFiles(t *testing.T) {
+	score := fuzzyPathScore("źródło/zażółć_gęślą_jaźń.go", "źzgj")
+	if score <= 0 {
+		t.Fatalf("expected a positive fuzzyPathScore for a UTF-8 path, got %d", score)
+	}
+
+	dir := t.TempDir()
+	spacedRel := filepath.Join("docs", "my design notes.md")
+	if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, spacedRel), []byte("notes"), 0o644); err != nil {
+		t.Fatalf("write spaced file: %v", err)
+	}
+	m := NewModel(nil, "")
+	m.setPinnedDir(dir)
+	m.composer.SetValue("Review @notes")
+	m.composer.CursorEnd()
+	m.applyAtSelection(7, 13, []string{"docs/my design notes.md"})
+	if m.composer.Value() != `Review @"docs/my design notes.md" ` {
+		t.Fatalf("expected a quoted spaced @path insertion, got %q", m.composer.Value())
+	}
+	refs := ExtractReferencedLocalFiles(`Check @"docs/my design notes.md" please`, dir)
+	if len(refs) != 1 || refs[0].DisplayPath != "docs/my design notes.md" {
+		t.Fatalf("expected the spaced quoted @file to resolve, got %+v", refs)
 	}
 }

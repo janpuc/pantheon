@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -396,6 +397,18 @@ func (d *AgentSandboxDriver) StreamExec(ctx context.Context, h SandboxHandle, cm
 		return d.cfg.Fallback.StreamExec(ctx, h, cmd, out)
 	}
 	return streamExec(ctx, d, h, cmd, out)
+}
+
+func (d *AgentSandboxDriver) DestroyRun(ctx context.Context, namespace, id string) error {
+	claimName := sanitizeK8sName("pantheon-c-" + sanitizeK8sName(id))
+	err := d.deleteClaim(ctx, defaultStr(namespace, d.cfg.Namespace), claimName)
+	if isCRDMissingError(err) {
+		err = nil
+	}
+	if d.cfg.Fallback != nil {
+		err = errors.Join(err, d.cfg.Fallback.DestroyRun(ctx, namespace, id))
+	}
+	return err
 }
 
 // Destroy deletes the SandboxClaim unless HoldForPreview is set, or delegates to K8sJobRuntime fallback.

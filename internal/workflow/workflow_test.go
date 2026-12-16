@@ -44,7 +44,10 @@ func (f *fakeRuntime) Driver() string { return "fake" }
 func (f *fakeRuntime) Create(_ context.Context, spec runtime.SandboxSpec) (runtime.SandboxHandle, error) {
 	return runtime.SandboxHandle{ID: "sb-" + spec.RunID, Driver: "fake", WorkDir: "/workspace", ClaimMs: 12}, nil
 }
-func (f *fakeRuntime) Exec(_ context.Context, _ runtime.SandboxHandle, cmd []string, _ runtime.ExecOpts) (runtime.ExecResult, error) {
+func (f *fakeRuntime) Exec(_ context.Context, _ runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	if opts.Stdin != nil {
+		_, _ = io.Copy(io.Discard, opts.Stdin)
+	}
 	if f.failSensors && len(cmd) > 0 && (cmd[0] == "go" || (len(cmd) > 2 && strings.Contains(cmd[2], "go test"))) {
 		return runtime.ExecResult{ExitCode: 1, Stderr: "compile error"}, nil
 	}

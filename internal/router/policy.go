@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,8 +28,8 @@ var roleDescriptions = map[Role]string{
 	RoleChat:   "Strictly pinned foreground voice. Never silently swapped on quota.",
 	RoleCode:   "Quota-aware builder. Fails over across configured models when a pool reaches 90% used.",
 	RoleFast:   "Background Sparks, parallel sub-queries, titles, and memory compaction.",
-	RoleDeep:   "Explicit /deep reasoning and automatic Loop-Breaker strike-2 escalation.",
-	RoleReview: "Strictly opt-in cross-family blocker audit (OFF by default). Never blocks Approve & Ship.",
+	RoleDeep:   "Explicit /deep reasoning.",
+	RoleReview: "Optional review by another model family. Off by default and not required to land a change.",
 }
 
 // ValidWorkRole returns true if r is one of the 5 canonical work roles.
@@ -50,13 +51,38 @@ func NormalizeRole(r Role) Role {
 
 // PolicyView is the resolved policy returned by GET /api/v1/policy.
 type PolicyView struct {
-	Scope        string   `json:"scope"`
-	Role         Role     `json:"role"`
-	PrimaryModel string   `json:"primary_model"`
-	Fallbacks    []string `json:"fallbacks"`
-	Enabled      bool     `json:"enabled"`
-	IsOverride   bool     `json:"is_override"`
-	Description  string   `json:"description"`
+	Scope             string     `json:"scope"`
+	Role              Role       `json:"role"`
+	PrimaryModel      string     `json:"primary_model"`
+	Fallbacks         []string   `json:"fallbacks"`
+	Enabled           bool       `json:"enabled"`
+	IsOverride        bool       `json:"is_override"`
+	Description       string     `json:"description"`
+	DisplayName       string     `json:"display_name"`
+	ConfigPrimary     string     `json:"config_primary"`
+	ConfigFallbacks   []string   `json:"config_fallbacks"`
+	EffectiveScope    string     `json:"effective_scope"`
+	OverrideScope     *string    `json:"override_scope"`
+	OverrideUpdatedAt *time.Time `json:"override_updated_at"`
+	CostHint          *CostHint  `json:"cost_hint,omitempty"`
+}
+
+// CostHint describes the model and quota a deliberate deep turn may use.
+type CostHint struct {
+	DisplayName string `json:"display_name"`
+	PoolLabel   string `json:"pool_label"`
+	LeftPct     *int   `json:"left_pct"`
+}
+
+func deepDescription(mode string) string {
+	switch mode {
+	case "never":
+		return "Explicit /deep reasoning. Forge never escalates to Frontier automatically."
+	case "auto":
+		return "Explicit /deep reasoning. Forge can use the deep policy automatically starting with the second build attempt after a failure."
+	default:
+		return "Explicit /deep reasoning. Forge retries on other workhorse models and asks for approval before escalating to Frontier."
+	}
 }
 
 // EffortForRole returns the role-bound reasoning effort level (zero manual /effort UI knob).
@@ -83,6 +109,7 @@ type RouteDecision struct {
 	Effort       string      `json:"effort,omitempty"`
 	Tank         *brain.Tank `json:"tank,omitempty"`
 	Reason       string      `json:"reason"`
+	ReasonCode   string      `json:"route_reason_code,omitempty"`
 	QuotaWarning string      `json:"quota_warning,omitempty"`
 }
 
@@ -101,10 +128,11 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 	var workhorseSub, workhorseOther, workhorseAll, fastModels, frontierModels []string
 	seen := make(map[string]bool)
 	if r.store != nil {
+		hasCatalog := len(r.ModelsConfig()) > 0
 		if tanks, err := r.store.ListTanks(ctx); err == nil {
 			for _, t := range tanks {
 				m := strings.TrimSpace(t.LogicalModel)
-				if !t.Enabled || m == "" || seen[m] {
+				if !t.Enabled || m == "" || seen[m] || hasCatalog && !r.configuredTieredModel(m) {
 					continue
 				}
 				seen[m] = true
@@ -223,7 +251,13 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 		if fb == nil {
 			fb = []string{}
 		}
-		return PolicyView{Scope: "global", Role: role, PrimaryModel: primary, Fallbacks: fb, Enabled: enabled, Description: roleDescriptions[role]}
+		configured := map[Role]RoleConfig{RoleChat: rc.Chat, RoleCode: rc.Code, RoleFast: rc.Fast, RoleDeep: rc.Deep, RoleReview: rc.Review}[role]
+		description := roleDescriptions[role]
+		if role == RoleDeep {
+			description = deepDescription(rc.EffectiveFrontierEscalation())
+		}
+		return PolicyView{Scope: "global", EffectiveScope: "config", Role: role, PrimaryModel: primary, Fallbacks: fb, Enabled: enabled,
+			Description: description, ConfigPrimary: configured.Primary, ConfigFallbacks: append([]string{}, configured.Fallbacks...)}
 	}
 	return map[Role]PolicyView{
 		RoleChat:   mk(RoleChat, chatPrimary, chatFB, true),
@@ -236,35 +270,44 @@ func (r *Router) defaultWorkPolicies(ctx context.Context) map[Role]PolicyView {
 
 // EffectivePolicies returns all 5 Work Roles merged from dynamic defaults <- config.yaml <- global DB <- project DB override.
 func (r *Router) EffectivePolicies(ctx context.Context, projectID string) ([]PolicyView, error) {
-	merged := r.defaultWorkPolicies(ctx)
-	applyScope := func(scope string, isOverride bool) {
+	defaults := r.defaultWorkPolicies(ctx)
+	merged := make(map[Role]PolicyView, len(defaults))
+	for role, p := range defaults {
+		merged[role] = p
+	}
+	applyScope := func(scope string) {
 		rows, err := r.store.ListModelPolicies(ctx, scope)
 		if err != nil {
 			return
 		}
 		for _, row := range rows {
 			role := NormalizeRole(Role(row.Role))
-			cur, ok := merged[role]
+			base, ok := merged[role]
 			if !ok {
 				continue
 			}
+			cur := base
 			if row.PrimaryModel != "" {
 				cur.PrimaryModel = row.PrimaryModel
 			}
+			// A legacy row with an empty fallback list inherits the configured chain.
 			if len(row.Fallbacks) > 0 || role == RoleChat {
 				cur.Fallbacks = row.Fallbacks
 			}
-			cur.Enabled, cur.Scope = role != RoleReview || row.Enabled, scope
-			if isOverride {
-				cur.IsOverride = true
+			cur.Enabled, cur.Scope, cur.EffectiveScope = role != RoleReview || row.Enabled, scope, scope
+			// A project row is compared against the inherited parent policy, not against config.
+			cur.IsOverride = cur.PrimaryModel != base.PrimaryModel || !slices.Equal(cur.Fallbacks, base.Fallbacks) || cur.Enabled != base.Enabled
+			cur.OverrideScope, cur.OverrideUpdatedAt = nil, nil
+			if cur.IsOverride {
+				cur.OverrideScope, cur.OverrideUpdatedAt = &scope, &row.UpdatedAt
 			}
 			merged[role] = cur
 		}
 	}
 	if r.store != nil {
-		applyScope("global", false)
+		applyScope("global")
 		if pid := strings.TrimSpace(projectID); pid != "" {
-			applyScope("project:"+pid, true)
+			applyScope("project:" + pid)
 		}
 	}
 	out := make([]PolicyView, 0, len(WorkRoles))
@@ -273,6 +316,7 @@ func (r *Router) EffectivePolicies(ctx context.Context, projectID string) ([]Pol
 		if p.Fallbacks == nil {
 			p.Fallbacks = []string{}
 		}
+		p.DisplayName = r.DisplayName(p.PrimaryModel)
 		out = append(out, p)
 	}
 	return out, nil
@@ -295,7 +339,6 @@ func (r *Router) SavePolicy(ctx context.Context, scope string, role Role, primar
 		enabled = true
 	}
 	if normRole == RoleChat {
-		fallbacks = []string{}
 		if scope == "global" && primary != "" {
 			r.SetForegroundModel(primary)
 		}
@@ -366,7 +409,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		if pinned == "" {
 			pinned = r.ForegroundModel()
 		}
-		if pol.IsOverride {
+		if strings.HasPrefix(pol.Scope, "project:") {
 			reason = "project pinned"
 		}
 		return pinnedChatDecision(pinned, reason, effort, r.findBestTankAnyHeadroom(ctx, pinned), "chat is strictly pinned and will not silently swap; switch model explicitly with /model")
@@ -397,7 +440,7 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	byModel := indexEnabledTanks(tanks)
 
 	pickCandidate := func(ordered []string, minHeadroom float64, recordUnavailable bool) (RouteDecision, bool) {
-		var skipReason string
+		var skipReason, skipDetail string
 		for idx, m := range ordered {
 			if avoidFam != "" && modelFamily(m) == avoidFam {
 				skipReason = "cross-family vs " + avoidFam
@@ -407,12 +450,14 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 			if t == nil {
 				if recordUnavailable && idx == 0 && m == pol.PrimaryModel && skipReason == "" {
 					skipReason = shortPoolLabel(m) + " unavailable"
+					skipDetail = r.DisplayName(m) + " skipped (unavailable)"
 				}
 				continue
 			}
 			if t.RemainingPct <= minHeadroom {
 				if skipReason == "" {
 					skipReason = fmt.Sprintf("%s at %.0f%%", shortPoolLabel(m), math.Round(100.0-t.RemainingPct))
+					skipDetail = fmt.Sprintf("%s skipped (%s %.0f%% used)", r.DisplayName(m), r.limitingQuotaLabel(m), 100-t.RemainingPct)
 				}
 				continue
 			}
@@ -422,14 +467,21 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 				reason = "cross-family vs " + avoidFam
 			case normRole == RoleFast && strings.HasPrefix(m, "local/"):
 				reason = "offline local fallback"
-			case pol.IsOverride && m == pol.PrimaryModel:
+			case strings.HasPrefix(pol.Scope, "project:") && m == pol.PrimaryModel:
 				reason = "project policy"
 			case skipReason != "":
 				reason = skipReason
 			case m != pol.PrimaryModel:
 				reason = "policy fallback"
 			}
-			return RouteDecision{Role: normRole, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: reason}, true
+			code := reason
+			if skipDetail != "" && reason == skipReason {
+				reason = skipDetail + ", using " + r.DisplayName(m)
+				if tier := string(r.ModelTier(m)); tier != "" {
+					reason += ", " + strings.ToUpper(tier[:1]) + tier[1:]
+				}
+			}
+			return RouteDecision{Role: normRole, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: reason, ReasonCode: code}, true
 		}
 		return RouteDecision{}, false
 	}
@@ -451,8 +503,9 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		return dec
 	}
 
+	hasCatalog := len(r.ModelsConfig()) > 0
 	for _, t := range tanks {
-		if !t.Enabled || t.RemainingPct <= 0 {
+		if !t.Enabled || t.RemainingPct <= 0 || hasCatalog && !r.configuredTieredModel(t.LogicalModel) {
 			continue
 		}
 		if normRole != RoleDeep && r.IsFrontier(t.LogicalModel) {

@@ -1,6 +1,6 @@
 # Mobile PWA and Web Push
 
-Pantheon embeds a responsive progressive web app directly inside `pantheond` with zero separate frontend deployment. On iOS and Android, it installs onto your Home Screen as a full-screen standalone app with native RFC 8291 Web Push notifications for completed builds and waiting Inbox cards.
+Pantheon embeds a responsive progressive web app directly inside `pantheond` with zero separate frontend deployment. On iOS and Android, it installs onto your Home Screen as a full-screen standalone app with native RFC 8291 Web Push notifications for completed builds and for changes that need you.
 
 ## Installing on iOS Home Screen
 
@@ -10,7 +10,7 @@ Safari on iOS 16.4+ supports full standalone PWA installation and native Web Pus
 2. Sign in with your bearer token or OIDC provider.
 3. Tap the **Share** button in Safari's toolbar and select **Add to Home Screen**.
 4. Launch Pantheon from the new Home Screen icon (it opens edge-to-edge without browser chrome, honoring iOS safe-area insets automatically).
-5. Open the menu (`≡`) -> **Settings** -> **Enable Push** and approve the iOS notification prompt.
+5. Open the menu (`≡`) and pick **Settings**, then **Enable Push** and approve the iOS notification prompt.
 
 > **Important for iOS Web Push**: Apple requires the app to be launched from the Home Screen icon over valid HTTPS before `Notification.requestPermission()` and `PushManager.subscribe()` become available.
 
@@ -59,19 +59,20 @@ If you also want Pushover delivery alongside Web Push, enable `notifications.pus
 
 ## Mobile Navigation and Controls
 
-The mobile layout is built around thumb-reachable controls and progressive disclosure so small screens stay calm and fast:
+The mobile layout is built around thumb-reachable controls and progressive disclosure so small screens stay calm and fast.
 
-### Bottom Navigation Bar (3 Primary Tabs)
+### Bottom Navigation Bar (2 Primary Tabs)
 
-- **Inbox**: displays a subtle amber waiting counter strictly when one or more Decision Cards require review. When empty, no counter is rendered.
-- **Stream**: your active chat thread with live SSE streaming, expandable Action Rail, file upload/camera attachment button, `?` Side-Peek button, and composer.
-- **Projects**: list of projects with current stage, wake conditions, and tap-to-open Project Inspector drawers.
+- **Stream**: your active chat thread with live SSE streaming, expandable Action Rail, file upload and camera attachment button, `?` Side-Peek button, and composer.
+- **Forge**: the changes of your Spaces. A counter on the tab shows how many changes need you. The Forge has the Diff, Steps and X-Ray tabs of every change, and it is where you answer a decision.
+
+The Spaces list, the Brain, Compare, Quotas, Settings and Shortcuts live in the menu sheet (`≡`), so the bottom bar stays on the two surfaces.
 
 ### Top Bar Quick Actions
 
 - **Model chip**: tap to switch foreground models quickly via the Command Picker.
-- **`+` Spark button**: opens the Capture Spark dialog from any tab so you can jot an idea or start a background build in two taps.
-- **Menu (`≡`)**: opens the secondary tools sheet (`Brain`, `Compare`, `Policy`, `Quotas`) and the **Settings** drawer.
+- **`+` button**: capture an idea and optionally start a build in the Forge.
+- **Menu (`≡`)**: opens the tools sheet (Spaces, Brain, Compare, Policy, Quotas, Settings, Shortcuts).
 
 ### Settings Drawer
 
@@ -93,14 +94,17 @@ Mobile keyboards lack `Tab` and `Right Arrow` keys. Whenever a ghost-text sugges
 - Tap `→` to accept the full suggestion without dismissing the iOS keyboard.
 - Continue typing to refine or replace the suggestion naturally.
 
-### Reviewing Human Gates and Live Previews on Mobile
+### Reviewing a Decision and Live Previews on Mobile
 
-When a background build completes overnight, tapping the iOS push notification opens Pantheon directly to the waiting Inbox card:
+When a background build completes overnight, tapping the iOS push notification opens Pantheon directly on the change that needs you in the Forge:
 
-1. Check the deterministic sensor pass badges (`go test`, `npm build`, `helm lint`) directly on the card.
-2. Tap any modified filename or **Inspect** to open the full syntax-colored unified diff inside a slide-up drawer.
-3. If the worker produced a frontend or HTML preview, tap **Preview** to open the authenticated `/preview/{run_id}/` view right on your phone.
-4. Tap **Approve & Ship PR** to push the branch and open the GitHub PR, or tap **Request Changes** to wake the suspended Restate workflow with follow-up feedback.
+1. Read the question of the decision and the cause of every failed attempt.
+2. Check the deterministic sensor pass badges (`go test`, `npm build`, `helm lint`) on the change.
+3. Tap any modified filename or **Inspect** to open the full syntax-colored unified diff inside a slide-up drawer.
+4. If the worker produced a frontend or HTML preview, tap **Preview** to open the authenticated `/preview/{run_id}/` view right on your phone.
+5. Answer the decision on the change itself: **Approve**, **Retry** or **Decline**. Land is offered once the change is ready, never while it waits for your decision.
+
+Times in the Forge and in the notifications are shown in the time zone of your device.
 
 ---
 
@@ -110,10 +114,10 @@ Pantheon sends high-signal push notifications strictly for actionable events and
 
 | Event | Notification Title | Click Action |
 | --- | --- | --- |
-| Build ready for review | `Ready for review: <project>` | Opens Inbox focused on the Decision Card |
-| Loop-Breaker strike-3 blocker | `Needs input: <project>` | Opens Inbox card with failure logs and Iterate option |
-| Watch and Wake condition fired | `Watch triggered: <project>` | Opens the triggered run or Inbox card |
-| Best-of-2 Race finished | `Race complete: <project>` | Opens the winning verified card in Inbox |
+| Build ready for review | `Ready for review: <space>` | Opens the Forge focused on the change |
+| Build blocked by a decision | `Needs you: <space>` | Opens the change that needs you |
+| Wake condition fired | `Watch triggered: <space>` | Opens the woken Space in the Forge |
+| Best-of-2 race finished | `Race complete: <space>` | Opens the winning verified change |
 | Manual test push | `Pantheon Web Push active` | Confirms end-to-end delivery |
 
 ## Verifying Push Subscriptions via API
@@ -130,8 +134,8 @@ pantheon api notifications test
 
 ## Offline and Poor-Connectivity Behavior
 
-Mobile networks drop frequently while commuting or switching between Wi-Fi and cellular:
+Mobile networks drop frequently while commuting or switching between Wi-Fi and mobile data:
 
-- **Automatic SSE reconnect**: when the app returns to the foreground on iOS, it immediately reconnects `GET /api/v1/events` and reconciles Inbox cards, running Step Rails, and Stream history via `GET /api/v1/status`.
+- **Automatic SSE reconnect**: when the app returns to the foreground on iOS, it immediately reconnects `GET /api/v1/events` and reconciles Forge changes, running Step Rails, and Stream history via `GET /api/v1/status`.
 - **Safe retries on form submits**: bearer tokens and OIDC cookies persist across app restarts, and active worker runs continue uninterrupted on your cluster even if your phone goes completely offline.
 - **No accidental zooming**: composer inputs and drawer fields use `16px` font sizing on mobile viewports so Safari never auto-zooms when focusing an input.

@@ -6,7 +6,7 @@ Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired
 
 - **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with RRF hybrid search (`pgvector` HNSW or `pgvectorscale` DiskANN plus `ParadeDB` BM25, `pg_trgm`, or full-text recall), journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
 - **The Mouth (`Stream`, `The Forge`, TUI, Embedded SSH, Mobile PWA):** Gives you two calm surfaces across phone, browser, and terminal. Delivers 0ms offline-first IndexedDB PWA sync, PostgreSQL `LISTEN / NOTIFY` realtime pulses, modern terminal protocols (`DEC 2026`, `OSC 9;4`, `OSC 99`, Kitty Graphics), and WebAuthn `PRF` Passkeys.
-- **The Hands (`SandboxWarmPool`, `k8s-job` workers, Code Mode, Landlock):** Claims sub-100ms pre-warmed sandboxes with modular Kubernetes `ImageVolume` toolchains and Linux `Landlock` LSM confinement, executes QuickJS-WASM Code Mode, runs sensors automatically, breaks stuck loops, and lands verified changes directly in The Forge.
+- **The Hands (`SandboxWarmPool`, `k8s-job` workers, Code Mode, Landlock):** Claims pre-warmed sandboxes in roughly 0.3 to 0.9 seconds with modular Kubernetes `ImageVolume` toolchains and Linux `Landlock` LSM confinement, executes QuickJS-WASM Code Mode, runs sensors automatically, breaks stuck loops, and lands verified changes directly in The Forge.
 
 Live execution loop:
 
@@ -84,8 +84,8 @@ Pantheon uses two distinct execution paths depending on whether work is interact
    - **Plan and route**: resolves the `code` role (failing over across included pools when usage crosses `90%`).
    - **Provision worker**: creates a hardened non-root Kubernetes Job (`pantheon-worker`) with ephemeral emptyDir workspace and optional shared `mise` tool cache PVC.
    - **Generate, test, and iterate**: applies changes, runs auto-detected language sensors (`go test`, `npm test`, `pytest`, `cargo test`, `ruff`, `tsc`), records every step to the vertical Step Rail, and injects any live human Steer messages between turns.
-   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, escalates reasoning effort within the active `code` pool. After three failed strikes, stops safely and emits an Inbox card explaining the blocker so you can trigger an explicit Tier 0 `/deep` pass if desired.
-   - **Human Gate**: bundles the verified diff, files, and sensor logs into an artifact, sends an RFC 8291 Web Push notification, and suspends at `0 B` worker RAM until you decide in Inbox.
+   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, rotates to the next workhorse model of another family. After three failed strikes, stops safely and turns the change into a change that needs you, so you can approve an explicit Frontier pass or retry it.
+   - **Decision gate**: bundles the verified diff, files, and sensor logs into an artifact, sends an RFC 8291 Web Push notification, and suspends at `0 B` worker RAM until you answer in The Forge.
 
 ## Storage Schema (SQLite vs PostgreSQL)
 
@@ -104,7 +104,7 @@ Core tables maintained by `pantheond`:
 - `projects`: manifests, attached repo lists, stage, wake condition, compiled resume JSON, and hashed `AGENTS.md` / `SKILL.md` metadata.
 - `claims`: durable Brain memories scoped to `global` or `project:<id>` with layer (`decision`, `constraint`, `world_fact`, `experience`), `embedding` (`bytea` / vector), `tsvector`, and provenance references.
 - `runs`, `run_steps`, `run_steers`: durable run state, model and route reason, token and cost totals, per-step Step Rail telemetry, and mid-run steer log.
-- `inbox_cards`: structured Decision Cards, sensor outputs, audit verdicts, artifact references, and shipped PR URLs.
+- `tasks`: legacy decision cards of the older Inbox API, with sensor outputs, audit verdicts, artifact references, and shipped pull request URLs. The product surface is `forge_changes`.
 - `stream_messages`: ordered conversation history per scope (`global` or project ID) supporting deterministic Undo.
 - `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts` or content-addressed `/data/blobs`).
 - `passkey_credentials`: registered WebAuthn `ES256` and `RS256` Passkey credentials with `prf_supported` flags for client-side E2EE key derivation.
@@ -117,7 +117,7 @@ Core tables maintained by `pantheond`:
 Pantheon exposes two SSE channels for real-time updates without polling:
 
 1. **Per-turn Stream SSE (`POST /api/v1/stream/chat`)**: emits `start`, `delta` (incremental text chunks), `tool_start`, `tool_end` (duration, output preview, sub-call counts), and `done` (`ttft_ms`, `duration_ms`, `tokens_per_sec`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd`, `saved_usd`, `work_role`, `model`, `route_reason`).
-2. **Global Workspace SSE (`GET /api/v1/events`)**: broadcasts live state transitions to all connected PWA tabs and TUI sessions, including `inbox_updated`, `run_started`, `run_step`, `run_completed`, `project_updated`, and `quotas_updated`. Clients reconnect automatically with exponential backoff and reconcile state via `GET /api/v1/status`.
+2. **Global Workspace SSE (`GET /api/v1/events`)**: broadcasts live state transitions to all connected PWA tabs and TUI sessions, including `forge_updated`, `run_started`, `run_step`, `run_completed`, `project_updated`, and `quotas_updated`. The legacy decision card pulse is still published as `inbox_updated`. Clients reconnect automatically with exponential backoff and reconcile state via `GET /api/v1/status`.
 
 ---
 
@@ -126,7 +126,7 @@ Pantheon exposes two SSE channels for real-time updates without polling:
 Clients consuming `POST /api/v1/stream/chat` with `Accept: text/event-stream` receive structured JSON frames:
 
 ```text
-data: {"type":"start","work_role":"chat","model":"sub/claude/claude-sonnet","route_reason":"pinned"}
+data: {"type":"start","work_role":"chat","model":"sub/claude/<model>","route_reason":"pinned"}
 
 data: {"type":"tool_start","tool":"execute_code","code":"const ks = mcp.call(\"flux\",\"get_kustomization\",{namespace:\"staging\",name:\"payments-api\"}); return ks;"}
 
@@ -150,14 +150,16 @@ Pantheon is engineered to run comfortably on small self-hosted or edge Kubernete
 
 ## 4-Tier Model Routing Policy
 
-Pantheon routes every turn and background job through a declarative 4-Tier model hierarchy so everyday speed, coding throughput, and frontier reasoning stay cleanly separated:
+Pantheon routes every turn and background job through a declarative model hierarchy so everyday speed, coding throughput, and frontier reasoning stay cleanly separated. Every configured model carries one of four tiers:
 
-| Tier | Roles | Behavior |
+| Model tier | Meaning | Typical use |
 | --- | --- | --- |
-| Tier 0 (Frontier, strictly request-only) | `deep` | Never auto-routed in the background; invoked strictly on explicit user request (for example `/deep`) |
-| Tier 1 (Primary Workhorse) | `chat`, `code`, `review` | `chat` stays strictly pinned; `code` drives worker builds with quota-aware pool failover; `review` runs opt-in independent cross-family audits |
-| Tier 2 (Fast Utility) | `fast` | Handles Sparks, RLM `llm.map` fan-out, titles, and asynchronous Brain distillation |
-| Tier 3 (Micro-Task) | `microTask` | Sub-second ghost autocomplete, next-step chips, shell risk glosses, command triage, and semantic tab titles |
+| `frontier` | The strongest models. They are never picked silently | Explicit `/deep` answers, an explicit model choice, and a decision you approve in the Forge |
+| `workhorse` | The daily drivers of chat, code and review | Interactive work and background builds |
+| `fast` | Cheap and quick models for bulk work | Build briefs, parallel sub-queries, titles, and memory compaction |
+| `micro` | Tiny local or remote models for micro tasks | Inline ghost text, short slugs, command classification |
+
+Five work roles decide what a call is for: `chat`, `code`, `fast`, `deep` and `review`. A sixth helper role, `microTask`, serves the micro tier only. `roles.escalateToFrontier` decides whether a build may reach the `frontier` tier on its own (`gate`, the default, `never`, or `auto`). See [routing-and-quotas.md](routing-and-quotas.md).
 
 ## Full-Stack Observability (Logs, Traces, Metrics, and Grafana)
 
@@ -170,10 +172,10 @@ Pantheon ships unified structured logging, W3C distributed tracing, Prometheus m
   - Overview KPIs: `pantheon_worker_runs_active`, `pantheon_realtime_subscribers`, `pantheon_codemode_pool_ready`, `pantheon_forge_changes_total`, and HTTP 5xx error rate.
   - Turns and Latency: `pantheon_turn_duration_seconds`, `pantheon_turn_ttft_seconds`, and `pantheon_turns_total` by role and status.
   - Tokens and Quota Pools: `pantheon_tokens_total` (rate and prompt cache hit ratio) and `pantheon_quota_pool_remaining_pct`.
-  - Workers, Sandboxes, and Forge: `pantheon_sandbox_claim_duration_seconds`, `pantheon_worker_runs_total`, `pantheon_forge_land_duration_seconds`, and `pantheon_codemode_exec_duration_seconds`.
+  - Runs, Sandboxes, and Forge: `pantheon_sandbox_claim_duration_seconds`, `pantheon_worker_runs_total`, `pantheon_forge_land_duration_seconds`, and `pantheon_codemode_exec_duration_seconds`.
   - HTTP and Pod Resources: `pantheon_http_request_duration_seconds`, `pantheon_http_requests_total`, and pod CPU and memory working set.
 
-## The Forge (Post-PR Change Graph and Native Origin)
+## The Forge (Change Graph and Native Origin)
 
 Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`jj`) and Git change graph built directly into `pantheond`:
 
@@ -182,11 +184,11 @@ Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`j
 3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `jj` (Jujutsu), `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
 4. **Portable Previews:** `/preview/<change-id>/` serves sandboxed static previews directly from `pantheond` with zero external ingress lock-in, automatically expiring after 15 minutes or immediately on Land or Abandon.
 
-## Sub-100ms Modular Cluster Runtime and Kernel Shield
+## Modular Cluster Runtime and Kernel Shield
 
 Pantheon decouples worker startup latency, language toolchains, container builds, and kernel confinement into clean, opt-in Kubernetes-native layers:
 
-1. **Sub-100ms `agent-sandbox` WarmPool Driver (`PANTHEON_WORKER_DRIVER=agent-sandbox`):** claims pre-warmed worker pods from a `kubernetes-sigs/agent-sandbox` `SandboxWarmPool` (`extensions.agents.x-k8s.io/v1beta1`) via `SandboxClaim` with `shutdownPolicy: Delete`, falling back transparently to `k8s-job` whenever the CRDs are not installed on a cluster.
+1. **Warm pool driver (`PANTHEON_WORKER_DRIVER=agent-sandbox`):** claims pre-warmed worker pods from a `kubernetes-sigs/agent-sandbox` `SandboxWarmPool` (`extensions.agents.x-k8s.io/v1beta1`) via `SandboxClaim` with `shutdownPolicy: Delete`, falling back transparently to `k8s-job` whenever the CRDs are not installed on a cluster. A claim takes roughly 0.3 to 0.9 seconds.
 2. **Modular OCI Toolchains via Kubernetes `ImageVolume` (KEP-4639):** attaches OCI image volumes read-only at `/opt/tc/<name>` across both `agent-sandbox` and `k8s-job` workers (global `worker.imageVolumes` or per-Space `manifest.toolchains`) and prepends `/opt/tc/<name>/bin` to `PATH`.
 3. **Rootless BuildKit Shared Cluster Cache:** optional rootless `moby/buildkit` Deployment + Service (`buildkit.enabled: true`) exposed via `BUILDKIT_HOST` to workers bundled with `buildctl` and checked automatically by `pantheon doctor`.
 4. **Linux Landlock LSM + Live Kernel X-Ray:** worker commands execute inside `pantheon-landlock` (pure-Go Linux Landlock ABI v1 to v6 self-confinement allowing read-only system roots and read-write `/workspace` + `/tmp` while blocking `~/.ssh` and `/var/run/secrets` at the kernel level). Every process, file write, outbound target, and blocked operation streams into `forge_xray_events` (from worker telemetry plus optional Cilium Tetragon ingestion) and renders live in the TUI and PWA Forge `X-Ray` inspector (`GET /api/v1/forge/changes/{id}/xray`).

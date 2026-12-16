@@ -843,9 +843,9 @@ func ShortenLocalPath(absPath string) string {
 		return p
 	}
 	if parts := strings.Split(p, "/"); len(parts) >= 4 {
-		return parts[0] + "/.../" + parts[len(parts)-2] + "/" + parts[len(parts)-1]
+		return parts[0] + "/" + clipMarker + "/" + parts[len(parts)-2] + "/" + parts[len(parts)-1]
 	}
-	return truncateStr(p, 34)
+	return clipText(p, 34)
 }
 
 func DetectLocalGitBranch(dir string) string {

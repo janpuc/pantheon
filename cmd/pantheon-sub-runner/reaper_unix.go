@@ -88,7 +88,7 @@ func findPID1Zombies() map[int]bool {
 		if err != nil {
 			continue
 		}
-		// Format: "<pid> (<comm>) <state> <ppid> ..." — find last ')' because comm may contain spaces/parens.
+		// Format: "<pid> (<comm>) <state> <ppid>" and more fields. Find the last ")" because comm may contain spaces or parens.
 		s := string(raw)
 		rparen := strings.LastIndexByte(s, ')')
 		if rparen < 0 || rparen+2 >= len(s) {

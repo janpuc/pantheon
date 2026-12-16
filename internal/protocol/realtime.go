@@ -153,6 +153,10 @@ func (s *Server) Realtime() *RealtimeHub {
 			hub := s.realtimeHub
 			store := s.Brain.Store
 			store.SetNotifier(func(ev brain.PulseEvent) {
+				switch ev.Kind {
+				case brain.PulseForgeUpdated, brain.PulseRunUpdated, brain.PulseInboxUpdated, brain.PulseProjectUpdated:
+					s.markStatusDirty()
+				}
 				if store.Driver() == brain.DriverPostgres && hub.PostgresConnected() {
 					return
 				}
@@ -171,6 +175,24 @@ func (s *Server) StartRealtime(ctx context.Context, pgDSN string) {
 			hub.StartPostgresListener(ctx, pgDSN, s.Logger)
 		}
 	})
+}
+
+func (s *Server) broadcastStatusChange(p map[string]any) {
+	data, err := json.Marshal(map[string]any{
+		"quotas": p["quotas"], "counters": p["counters"], "inbox_open_count": p["inbox_open_count"],
+		"project_count": p["project_count"], "active_runs": p["active_runs"], "low_pool_warning": p["low_pool_warning"],
+		"foreground_model": p["foreground_model"], "display_name": p["display_name"],
+	})
+	if err != nil {
+		return
+	}
+	s.status.pulseMu.Lock()
+	defer s.status.pulseMu.Unlock()
+	if string(data) == s.status.lastPulse {
+		return
+	}
+	s.status.lastPulse = string(data)
+	s.Realtime().Broadcast(brain.PulseEvent{Kind: brain.PulseStatus, Data: data})
 }
 
 func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {

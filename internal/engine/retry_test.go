@@ -24,7 +24,7 @@ func TestClassifyErrorCategories(t *testing.T) {
 	}{
 		{
 			name:      "subscription runner connection refused hides ClusterIP",
-			err:       errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`),
+			err:       errors.New(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`),
 			wantCode:  ErrCodeSubRunnerUnreachable,
 			wantRetry: true,
 			wantText:  "Subscription runner temporarily unreachable",
@@ -91,7 +91,7 @@ func TestClassifyErrorCategories(t *testing.T) {
 			if ee.Code != tc.wantCode || ee.Retryable != tc.wantRetry || ee.Summary != tc.wantText {
 				t.Fatalf("ClassifyError(%q, %d) = %+v, want code=%s retryable=%v summary=%q", tc.err, tc.status, ee, tc.wantCode, tc.wantRetry, tc.wantText)
 			}
-			if strings.Contains(ee.Summary, "10.43.") {
+			if strings.Contains(ee.Summary, "192.0.2.") {
 				t.Fatalf("summary must never expose internal ClusterIP: %q", ee.Summary)
 			}
 		})
@@ -107,7 +107,7 @@ type flakyRoundTripper struct {
 func (f *flakyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	n := f.attempts.Add(1)
 	if n <= f.failFor {
-		return nil, errors.New(`Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+		return nil, errors.New(`Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`)
 	}
 	return f.base.RoundTrip(req)
 }

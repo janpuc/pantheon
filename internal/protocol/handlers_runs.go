@@ -18,7 +18,6 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
-	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
 
@@ -28,6 +27,9 @@ func (s *Server) handleStartRun() http.HandlerFunc {
 			return nil, errStatus(http.StatusBadRequest, "project_id and brief are required")
 		}
 		run, err := s.Workflows.StartRun(r.Context(), in)
+		if err == nil {
+			s.markStatusDirty()
+		}
 		if err == nil && s.Metrics != nil {
 			s.Metrics.RunsTotal.WithLabelValues(run.WorkerDriver, run.Status).Inc()
 		}
@@ -38,6 +40,9 @@ func (s *Server) handleStartRun() http.HandlerFunc {
 func (s *Server) handleStartRace() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req workflow.RaceInput) (any, error) {
 		out, err := s.Workflows.RunBestOf2Race(r.Context(), req)
+		if err == nil {
+			s.markStatusDirty()
+		}
 		if err != nil && errors.Is(err, sql.ErrNoRows) {
 			return nil, wrapErr(http.StatusNotFound, err)
 		}
@@ -55,6 +60,19 @@ func (s *Server) loadRunWithRail(ctx context.Context, id string) (*brain.Run, []
 	return run, nonNil(steps), nonNil(steers), serr
 }
 
+type plannedWorkerStep struct {
+	Phase  string `json:"phase"`
+	Name   string `json:"name"`
+	Detail string `json:"detail"`
+}
+
+var workerStepPlan = [...]plannedWorkerStep{
+	{"sandbox", "Sandbox", "Provision a sandbox and load the Space code."},
+	{"generate", "Generate code", "Ask the configured model to prepare changes."},
+	{"verify", "Verify", "Run project sensors such as go vet and go test -race."},
+	{"finish", "Finish", "Save the verdict and prepare the Forge change."},
+}
+
 func (s *Server) handleGetRun() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		run, steps, steers, err := s.loadRunWithRail(r.Context(), r.PathValue("id"))
@@ -63,9 +81,10 @@ func (s *Server) handleGetRun() http.HandlerFunc {
 		}
 		return struct {
 			*brain.Run
-			RunSteps  []brain.RunStep  `json:"run_steps"`
-			RunSteers []brain.RunSteer `json:"run_steers"`
-		}{Run: run, RunSteps: steps, RunSteers: steers}, nil
+			RunSteps  []brain.RunStep     `json:"run_steps"`
+			RunSteers []brain.RunSteer    `json:"run_steers"`
+			StepPlan  []plannedWorkerStep `json:"step_plan"`
+		}{Run: run, RunSteps: steps, RunSteers: steers, StepPlan: workerStepPlan[:]}, nil
 	})
 }
 
@@ -73,7 +92,7 @@ func (s *Server) handleGetRunSteps() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		id := r.PathValue("id")
 		_, steps, steers, err := s.loadRunWithRail(r.Context(), id)
-		return map[string]any{"run_id": id, "steps": steps, "steers": steers}, err
+		return map[string]any{"run_id": id, "steps": steps, "steers": steers, "step_plan": workerStepPlan}, err
 	})
 }
 
@@ -94,18 +113,21 @@ func (s *Server) handleSteerRun() http.HandlerFunc {
 func (s *Server) handleCancelRun() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		id := r.PathValue("id")
-		run, err := s.Brain.Store.CancelRun(r.Context(), id, decodeOptionalJSON[struct{ Reason string }](r).Reason)
+		ctx := r.Context()
+		reason := decodeOptionalJSON[struct{ Reason string }](r).Reason
+		cancel := s.Brain.Store.CancelRun
+		if s.Workflows != nil {
+			cancel = s.Workflows.CancelRun
+		}
+		run, err := cancel(ctx, id, reason)
+		s.markStatusDirty()
+		if run != nil && run.Status == "cancelled" {
+			s.Broker.Publish("RUN_FINISHED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "status": run.Status})
+			s.Broker.Publish("INBOX_UPDATED", map[string]any{"project_id": run.ProjectID, "resolved": true})
+		}
 		if err != nil {
-			return nil, wrapNotFound(err, "run", id, http.StatusInternalServerError)
+			return nil, wrapNotFound(err, "run", id, http.StatusBadGateway)
 		}
-		if s.Workflows != nil && run.RestateInvocationID != "" {
-			_ = s.Workflows.CancelInvocation(r.Context(), run.RestateInvocationID)
-		}
-		if ch, cerr := s.Brain.Store.GetForgeChangeByRun(r.Context(), run.ID); cerr == nil && ch != nil && ch.Status == brain.ForgeStatusForging {
-			ch.Status = brain.ForgeStatusAbandoned
-			_ = s.Brain.Store.UpsertForgeChange(r.Context(), ch)
-		}
-		s.Broker.Publish("RUN_FINISHED", map[string]any{"run_id": run.ID, "project_id": run.ProjectID, "status": run.Status})
 		return run, nil
 	})
 }
@@ -239,84 +261,6 @@ func (s *Server) serveArtifact(w http.ResponseWriter, r *http.Request, download 
 	http.ServeContent(w, r, safeName, art.CreatedAt, f)
 }
 
-// EnrichedTank augments a persisted brain.Tank with live quota windows, probe status, and rolling speed.
-type EnrichedTank struct {
-	brain.Tank
-	Pool         string              `json:"pool,omitempty"`
-	Tier         string              `json:"tier,omitempty"`
-	ProbeStatus  usage.QuotaStatus   `json:"probe_status,omitempty"`
-	Stale        bool                `json:"stale,omitempty"`
-	Windows      []usage.QuotaWindow `json:"windows,omitempty"`
-	QuotaNote    string              `json:"quota_note,omitempty"`
-	AvgTokPerSec float64             `json:"avg_tok_per_sec,omitempty"`
-	LastTTFTMs   int64               `json:"last_ttft_ms,omitempty"`
-}
-
-// EnrichedTankUsage adds estimated API list-price value and subscription savings to TankUsage.
-type EnrichedTankUsage struct {
-	brain.TankUsage
-	ListCostUSD float64 `json:"list_cost_usd"`
-	SavedUSD    float64 `json:"saved_usd"`
-}
-
-func (s *Server) enrichTanksWithQuotas(tanks []brain.Tank) ([]EnrichedTank, []usage.PlanQuota) {
-	now := time.Now().UTC()
-	var snap map[string]usage.PlanQuota
-	var ordered []usage.PlanQuota
-	if s.Usage != nil {
-		snap, ordered = s.Usage.Snapshot(), s.Usage.OrderedSnapshot()
-	}
-	out := make([]EnrichedTank, len(tanks))
-	for i, t := range tanks {
-		avgTokSec, lastTTFT := s.getModelSpeed(t.LogicalModel)
-		pool := usage.PoolForModel(t.LogicalModel)
-		tier := ""
-		if s.Router != nil {
-			if p := s.Router.PoolForModel(t.LogicalModel); p != "" {
-				pool = p
-			}
-			tier = string(s.Router.ModelTier(t.LogicalModel))
-		}
-		et := EnrichedTank{Tank: t, Pool: pool, Tier: tier, QuotaNote: usage.QuotaNoteForModel(t.LogicalModel), AvgTokPerSec: avgTokSec, LastTTFTMs: lastTTFT}
-		if pq, ok := snap[et.Pool]; et.Pool != "" && ok && pq.Status != usage.StatusUnconfigured {
-			et.RemainingPct, et.ResetAt, et.Windows = usage.EffectiveForModel(pq, t.LogicalModel, now)
-			et.ProbeStatus, et.Stale = pq.Status, pq.Stale
-		}
-		out[i] = et
-	}
-	return out, nonNil(ordered)
-}
-
-func (s *Server) enrichedTankUsage(ctx context.Context) []EnrichedTankUsage {
-	raw, _ := s.Brain.Store.ListTankUsage(ctx)
-	out := make([]EnrichedTankUsage, len(raw))
-	for i, u := range raw {
-		listUSD := router.EstimateListCostUSD(u.LogicalModel, int(u.InputTokens), int(u.CachedTokens), int(u.OutputTokens))
-		out[i] = EnrichedTankUsage{TankUsage: u, ListCostUSD: listUSD, SavedUSD: max(listUSD-u.CostUSD, 0)}
-	}
-	return out
-}
-
-func (s *Server) tanksSnapshotHandler(refresh bool) http.HandlerFunc {
-	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		if refresh && s.Usage != nil {
-			s.Usage.Refresh(r.Context())
-		}
-		tanks, err := s.Brain.Store.ListTanks(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		enriched, quotas := s.enrichTanksWithQuotas(tanks)
-		if refresh {
-			s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "quotas"})
-		}
-		return map[string]any{
-			"foreground_model": s.Router.ForegroundModel(), "status_line": s.Router.StatusLine(r.Context()),
-			"tanks": enriched, "quotas": quotas, "usage": s.enrichedTankUsage(r.Context()),
-		}, nil
-	})
-}
-
 func (s *Server) handleSelectModel() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct{ Model string }) (any, error) {
 		if strings.TrimSpace(req.Model) == "" {
@@ -324,6 +268,7 @@ func (s *Server) handleSelectModel() http.HandlerFunc {
 		}
 		s.Router.SetForegroundModel(req.Model)
 		_, _ = s.Router.SavePolicy(r.Context(), "global", router.RoleChat, req.Model, nil, true)
+		s.markStatusDirty()
 		payload := map[string]any{"foreground_model": s.Router.ForegroundModel(), "status_line": s.Router.StatusLine(r.Context())}
 		s.Broker.Publish("STATE_DELTA", payload)
 		return payload, nil
@@ -354,8 +299,11 @@ func (s *Server) handleSavePolicy() http.HandlerFunc {
 		if err != nil {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
+		s.markStatusDirty()
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "policy", "scope": scope, "role": saved.Role, "primary_model": saved.PrimaryModel})
-		return map[string]any{"policy": saved}, nil
+		policies := []router.PolicyView{*saved}
+		s.addCostHints(policies, s.quotaSnapshot())
+		return map[string]any{"policy": policies[0]}, nil
 	})
 }
 
@@ -368,6 +316,7 @@ func (s *Server) handleDeletePolicy() http.HandlerFunc {
 		if err := s.Brain.Store.DeleteModelPolicy(r.Context(), scope, role); err != nil {
 			return nil, err
 		}
+		s.markStatusDirty()
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "policy", "scope": scope, "role": role, "deleted": true})
 		return map[string]any{"deleted": true, "scope": scope, "role": role}, nil
 	})
@@ -377,10 +326,11 @@ func (s *Server) handleGetScoreboard() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		rows, err := s.Brain.Store.ListScoreboard(r.Context())
 		var actual, list, saved float64
-		for _, row := range rows {
+		for i, row := range rows {
 			actual, list, saved = actual+row.ActualSpendUSD, list+row.ListValueUSD, saved+row.SavingsUSD
+			rows[i].ActualSpendUSD, rows[i].ListValueUSD, rows[i].SavingsUSD = roundUSD(row.ActualSpendUSD), roundUSD(row.ListValueUSD), roundUSD(row.SavingsUSD)
 		}
-		return map[string]any{"rows": nonNil(rows), "totals": map[string]any{"actual_spend_usd": actual, "list_value_usd": list, "savings_usd": saved}}, err
+		return map[string]any{"rows": nonNil(rows), "totals": map[string]any{"actual_spend_usd": roundUSD(actual), "list_value_usd": roundUSD(list), "savings_usd": roundUSD(saved)}}, err
 	})
 }
 

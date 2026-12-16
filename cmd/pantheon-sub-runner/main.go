@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,60 +24,11 @@ import (
 
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/redact"
+	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
 var version = "v0.2.0"
-
-type subRunnerMetrics struct {
-	turnsTotal   *prometheus.CounterVec
-	turnDuration *prometheus.HistogramVec
-	tokensTotal  *prometheus.CounterVec
-	inflight     prometheus.Gauge
-}
-
-func newSubRunnerMetrics(reg prometheus.Registerer) *subRunnerMetrics {
-	m := &subRunnerMetrics{
-		turnsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "pantheon_turns_total",
-			Help: "Total subscription runner turns completed by role, model, adapter, and status.",
-		}, []string{"role", "model", "adapter", "status"}),
-		turnDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "pantheon_turn_duration_seconds",
-			Help:    "Duration of subscription runner turns in seconds.",
-			Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 160, 320},
-		}, []string{"role", "model", "adapter"}),
-		tokensTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "pantheon_tokens_total",
-			Help: "Total tokens consumed by model and kind (input, cached, output).",
-		}, []string{"model", "kind"}),
-		inflight: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "pantheon_sub_runner_inflight",
-			Help: "Number of currently in-flight /v1/turn requests.",
-		}),
-	}
-	if reg != nil {
-		reg.MustRegister(m.turnsTotal, m.turnDuration, m.tokensTotal, m.inflight)
-	}
-	return m
-}
-
-func (m *subRunnerMetrics) observeTurn(role, model, adapter, status string, dur time.Duration, inTok, cachedTok, outTok int) {
-	if m == nil {
-		return
-	}
-	m.turnsTotal.WithLabelValues(role, model, adapter, status).Inc()
-	m.turnDuration.WithLabelValues(role, model, adapter).Observe(dur.Seconds())
-	if inTok > 0 {
-		m.tokensTotal.WithLabelValues(model, "input").Add(float64(inTok))
-	}
-	if cachedTok > 0 {
-		m.tokensTotal.WithLabelValues(model, "cached").Add(float64(cachedTok))
-	}
-	if outTok > 0 {
-		m.tokensTotal.WithLabelValues(model, "output").Add(float64(outTok))
-	}
-}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -124,7 +76,11 @@ func main() {
 		_ = os.Setenv("PATH", localBin+string(os.PathListSeparator)+curPath)
 	}
 
-	metrics := newSubRunnerMetrics(prometheus.DefaultRegisterer)
+	metrics := telemetry.NewSubRunnerMetrics(prometheus.DefaultRegisterer)
+	queue := newTurnQueue(queueLimit("PANTHEON_SUB_RUNNER_MAX_TURNS", 3, 1),
+		queueLimit("PANTHEON_SUB_RUNNER_MAX_TURNS_PER_ADAPTER", 2, 1),
+		queueLimit("PANTHEON_SUB_RUNNER_QUEUE_SIZE", 12, 0))
+	queue.metrics(prometheus.DefaultRegisterer)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -190,8 +146,13 @@ func main() {
 			return
 		}
 
-		metrics.inflight.Inc()
-		defer metrics.inflight.Dec()
+		slot, queued := queue.admitRequest(w, adapter.Name())
+		if slot == nil {
+			return
+		}
+		defer queue.release(slot)
+		metrics.Inflight.Inc()
+		defer metrics.Inflight.Dec()
 
 		logger.Info("turn_start",
 			"trace_id", traceID,
@@ -205,6 +166,7 @@ func main() {
 			var inTok, cachedTok, outTok, steps int
 			if res != nil {
 				inTok, cachedTok, outTok, steps = res.InputTokens, res.CachedTokens, res.OutputTokens, res.Steps
+				warmReused = warmReused || res.WarmReused
 			}
 			role := strings.TrimSpace(req.Role)
 			if res != nil && strings.TrimSpace(res.Role) != "" {
@@ -214,10 +176,16 @@ func main() {
 				role = "sub"
 			}
 			status := "ok"
-			if turnErr != nil {
+			if errors.Is(r.Context().Err(), context.Canceled) || errors.Is(turnErr, context.Canceled) {
+				status = "cancelled"
+			} else if turnErr != nil {
 				status = "error"
 			}
-			metrics.observeTurn(role, req.Model, req.Adapter, status, elapsed, inTok, cachedTok, outTok)
+			metrics.ObserveTurn(role, req.Model, req.Adapter, status, elapsed, inTok, cachedTok, outTok)
+			if status == "cancelled" {
+				logger.Info("turn_cancelled", "trace_id", traceID, "adapter", req.Adapter, "model", req.Model, "duration_ms", elapsed.Milliseconds())
+				return
+			}
 			if turnErr != nil {
 				logger.Error("turn_error",
 					"trace_id", traceID,
@@ -256,6 +224,7 @@ func main() {
 			History:           req.History,
 			UserPrompt:        req.UserPrompt,
 			Images:            req.Images,
+			MaxSteps:          req.MaxSteps,
 			MCPServerURL:      req.MCPServerURL,
 			MCPToken:          req.MCPToken,
 			WorkDir:           req.WorkDir,
@@ -275,32 +244,51 @@ func main() {
 				}
 			}
 			// Send lightweight 15s keepalive pings during long thinking/tool steps so idle stream deadlines never trip prematurely.
-			keepaliveDone := make(chan struct{})
+			stopKeepalive, keepaliveDone := make(chan struct{}), make(chan struct{})
+			defer func() {
+				close(stopKeepalive)
+				<-keepaliveDone
+			}()
 			go func() {
+				defer close(keepaliveDone)
 				ticker := time.NewTicker(15 * time.Second)
 				defer ticker.Stop()
 				for {
 					select {
 					case <-ticker.C:
 						writeEv(engine.RemoteSubStreamEvent{Type: "ping"})
-					case <-keepaliveDone:
+					case <-stopKeepalive:
 						return
 					case <-r.Context().Done():
 						return
 					}
 				}
 			}()
+			writeStatus := func(phase, message string) {
+				writeEv(engine.RemoteSubStreamEvent{Type: "event", Event: &engine.StreamEvent{Type: "status", Phase: phase, Message: message}})
+			}
+			if queued {
+				writeStatus("queued", "Waiting for a model slot")
+			}
+			if !slot.wait(r.Context()) {
+				return
+			}
+			if queued {
+				writeStatus("model_slot", "Model slot ready")
+			}
 			res, err := adapter.RunTurn(r.Context(), turnReq, func(ev engine.StreamEvent) {
 				cp := ev
 				writeEv(engine.RemoteSubStreamEvent{Type: "event", Event: &cp})
 			})
-			close(keepaliveDone)
 			finishTurn(res, err)
 			if err != nil {
 				writeEv(engine.RemoteSubStreamEvent{Type: "error", Error: err.Error()})
 				return
 			}
 			writeEv(engine.RemoteSubStreamEvent{Type: "result", Result: res})
+			return
+		}
+		if !slot.wait(r.Context()) {
 			return
 		}
 		res, err := adapter.RunTurn(r.Context(), turnReq, nil)
@@ -319,15 +307,22 @@ func main() {
 		Handler:           mux,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shCtx)
+		if err := srv.Shutdown(shCtx); err != nil {
+			_ = srv.Close()
+		}
+		engine.StopClaudeStandby()
 	}()
 
 	logger.Info("pantheon-sub-runner listening", "addr", listenAddr, "version", version, "home", homeDir)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := srv.ListenAndServe(); err == http.ErrServerClosed {
+		<-shutdownDone
+	} else if err != nil {
 		fmt.Fprintf(os.Stderr, "pantheon-sub-runner error: %v\n", err)
 		os.Exit(1)
 	}

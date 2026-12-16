@@ -1,6 +1,34 @@
-import { ArtifactBundle, ArtifactMeta, ClaimItem, formatApiError, TaskItem, ToolTrace } from "./api";
+import { ArtifactBundle, ArtifactMeta, ClaimItem, formatApiError, Project, SpaceStage, ToolTrace } from "./api";
 
-export type View = "stream" | "forge" | "inbox" | "projects";
+export type View = "stream" | "forge" | "projects";
+
+// canonicalSpaceStage maps a stage to one of the four stages of a Space. The server writes the
+// new values. The older values are read as their new equivalent.
+export function canonicalSpaceStage(stage?: string): SpaceStage {
+  switch ((stage || "").trim().toLowerCase()) {
+    case "building":
+      return "building";
+    case "live":
+    case "shipping":
+    case "maintaining":
+      return "live";
+    case "parked":
+    case "archived":
+      return "parked";
+    case "idea":
+    case "spark":
+    case "shaping":
+    default:
+      return "idea";
+  }
+}
+
+// spaceStageLabel prefers the label the server sends and falls back to the stage itself.
+export function spaceStageLabel(project: Project): string {
+  const label = (project.stage_label || "").trim();
+  if (label) return label;
+  return canonicalSpaceStage(project.stage);
+}
 
 export interface ChatMessage {
   id: string;
@@ -118,13 +146,6 @@ export function extractTraceCode(tr: ToolTrace): string {
     }
   } catch { /* ignore malformed args */ }
   return "";
-}
-
-export function extractCardFiles(card?: TaskItem["card"]): string[] {
-  if (!card) return [];
-  if (card.files_created?.length) return card.files_created;
-  const line = card.body?.split("\n").find((l) => l.startsWith("Files:"));
-  return line ? line.slice(6).split(",").map((f) => f.trim()).filter(Boolean) : [];
 }
 
 export function downloadArtifactBundle(id: string, bundle: ArtifactBundle): void {

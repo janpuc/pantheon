@@ -2,80 +2,14 @@ package tui
 
 import (
 	"context"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/localai"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/config"
-	"github.com/janpuc/pantheon/internal/localai"
 )
-
-type stubLocalAIProvider struct {
-	name      string
-	deltas    []string
-	nextStep  string
-	risk      localai.CommandRisk
-	triage    string
-	tabTitle  string
-	ocrText   string
-	prewarmed bool
-}
-
-func (s *stubLocalAIProvider) Name() string {
-	if s.name == "" {
-		return "apple"
-	}
-	return s.name
-}
-
-func (s *stubLocalAIProvider) Status() localai.ProviderStatus {
-	return localai.ProviderStatus{
-		Requested:       "auto",
-		Active:          s.Name(),
-		Available:       true,
-		NativeCompiled:  s.Name() == "apple",
-		AppleAvailable:  s.Name() == "apple",
-		VisionAvailable: s.Name() == "apple",
-	}
-}
-
-func (s *stubLocalAIProvider) Prewarm(_ context.Context, _ localai.PrewarmRequest) {
-	s.prewarmed = true
-}
-
-func (s *stubLocalAIProvider) StreamComplete(_ context.Context, _ localai.CompleteRequest, onDelta func(string)) (string, error) {
-	var b strings.Builder
-	for _, d := range s.deltas {
-		b.WriteString(d)
-		if onDelta != nil {
-			onDelta(d)
-		}
-	}
-	return b.String(), nil
-}
-
-func (s *stubLocalAIProvider) NextStep(_ context.Context, _ localai.NextStepRequest) (string, error) {
-	return s.nextStep, nil
-}
-
-func (s *stubLocalAIProvider) ClassifyCommand(_ context.Context, _ localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
-	return s.risk, nil
-}
-
-func (s *stubLocalAIProvider) TriageOutput(_ context.Context, _ localai.TriageOutputRequest) (string, error) {
-	return s.triage, nil
-}
-
-func (s *stubLocalAIProvider) SummarizeTitle(_ context.Context, _ localai.TabTitleRequest) (string, error) {
-	return s.tabTitle, nil
-}
-
-func (s *stubLocalAIProvider) OCRImage(_ context.Context, _ string) (string, error) {
-	return s.ocrText, nil
-}
 
 func TestNextStepChipEmptyComposerAndTabAccept(t *testing.T) {
 	m := NewModel(nil, "")
@@ -91,7 +25,7 @@ func TestNextStepChipEmptyComposerAndTabAccept(t *testing.T) {
 	if m.ghostSuffix != "Run the unit tests" {
 		t.Fatalf("ghostSuffix = %q, want %q", m.ghostSuffix, "Run the unit tests")
 	}
-	dock := m.renderStreamBottomDock(100)
+	dock, _ := m.streamBottomDockLayout(100)
 	if !strings.Contains(dock, "Run the unit tests") {
 		t.Fatalf("empty composer dock should render next-step chip, got:\n%s", dock)
 	}
@@ -129,7 +63,7 @@ func TestCommandModeRiskBadgeAndApprovalRiskBadge(t *testing.T) {
 	if m.cmdRiskPreview == nil || m.cmdRiskPreview.Risk != localai.RiskDestructive {
 		t.Fatalf("expected instant destructive risk preview, got %+v", m.cmdRiskPreview)
 	}
-	dock := m.renderStreamBottomDock(110)
+	dock, _ := m.streamBottomDockLayout(110)
 	if !strings.Contains(dock, "destructive") {
 		t.Fatalf("expected destructive badge under ! composer, got:\n%s", dock)
 	}
@@ -146,8 +80,8 @@ func TestCommandModeRiskBadgeAndApprovalRiskBadge(t *testing.T) {
 	if m.approvalRisk == nil || m.approvalRisk.Risk != localai.RiskReadOnly {
 		t.Fatalf("expected instant read-only risk on approval bar, got %+v", m.approvalRisk)
 	}
-	dock = m.renderStreamBottomDock(110)
-	if !strings.Contains(dock, "read-only") || !strings.Contains(dock, "Enter/y Allow") || strings.Contains(dock, "[Run (y)]") {
+	dock, _ = m.streamBottomDockLayout(110)
+	if !strings.Contains(dock, "read-only") || !strings.Contains(dock, "Enter or y allow") || strings.Contains(dock, "[Run (y)]") {
 		t.Fatalf("approval bar should render clean 2-row Platinum card without [Run (y)] brackets, got:\n%s", dock)
 	}
 }
@@ -230,8 +164,8 @@ func TestAttachmentSecretGuardPauseAndDrop(t *testing.T) {
 	if m.pendingSecret == nil {
 		t.Fatalf("expected secret guard to pause upload before attaching")
 	}
-	dock := m.renderStreamBottomDock(110)
-	if !strings.Contains(dock, "Possible secret in") || !strings.Contains(dock, "GitHub token") || !strings.Contains(dock, "[Drop (n)]") {
+	dock, _ := m.streamBottomDockLayout(110)
+	if !strings.Contains(dock, "Possible secret in") || !strings.Contains(dock, "GitHub token") || !strings.Contains(dock, "n drop") {
 		t.Fatalf("expected amber secret confirmation bar, got:\n%s", dock)
 	}
 
@@ -241,36 +175,8 @@ func TestAttachmentSecretGuardPauseAndDrop(t *testing.T) {
 	if m.pendingSecret != nil {
 		t.Fatalf("expected pendingSecret to clear after pressing n")
 	}
-	if !strings.Contains(m.notice, "dropped leak.env") {
+	if !strings.Contains(strings.ToLower(m.notice), "dropped leak.env") {
 		t.Fatalf("expected dropped notice, got %q", m.notice)
-	}
-}
-
-func TestIntelligenceSlashCommandPersistsConfig(t *testing.T) {
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.toml")
-
-	m := NewModel(nil, "")
-	m.width = 100
-	m.height = 30
-	m.configPath = cfgPath
-
-	nextModel, _ := m.submitComposerText("/intelligence provider off")
-	m = nextModel.(Model)
-	if m.effectiveLocalAI().Name() != "off" {
-		t.Fatalf("expected active provider off, got %q", m.effectiveLocalAI().Name())
-	}
-
-	loaded := config.LoadFromDir(dir)
-	if loaded.Intelligence.EffectiveProvider() != "off" {
-		t.Fatalf("persisted intelligence.provider = %q, want off", loaded.Intelligence.EffectiveProvider())
-	}
-
-	nextModel, _ = m.submitComposerText("/intelligence command_risk false")
-	m = nextModel.(Model)
-	loaded = config.LoadFromDir(dir)
-	if loaded.Intelligence.CommandRiskEnabled() {
-		t.Fatalf("expected persisted intelligence.command_risk = false")
 	}
 }
 

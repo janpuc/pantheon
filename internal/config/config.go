@@ -116,10 +116,10 @@ type UIConfig struct {
 }
 
 func DefaultUIConfig() UIConfig {
-	return UIConfig{BootSplash: boolPtr(true), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300), InlineImages: boolPtr(true)}
+	return UIConfig{BootSplash: boolPtr(false), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300), InlineImages: boolPtr(true)}
 }
 
-func (u UIConfig) BootSplashEnabled() bool   { return boolOrDefault(u.BootSplash, true) }
+func (u UIConfig) BootSplashEnabled() bool   { return boolOrDefault(u.BootSplash, false) }
 func (u UIConfig) InlineImagesEnabled() bool { return boolOrDefault(u.InlineImages, true) }
 
 func (u UIConfig) EffectiveBootSplashMs() int {
@@ -231,7 +231,7 @@ func LoadFromDirWithProfile(dir, profileOverride string) Config {
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = "http://127.0.0.1:8080"
 	}
-	cfg.UI, cfg.Haptics, cfg.KeyBindings = cfg.UI.Merge(), cfg.Haptics.Merge(), cfg.KeyBindings.Merge()
+	cfg.UI, cfg.Haptics, cfg.KeyBindings = cfg.UI.Merge(), cfg.Haptics.Merge(), cfg.KeyBindings.Overrides()
 	return cfg
 }
 
@@ -250,7 +250,7 @@ func SaveTOML(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	kb, ui, hp, theme := cfg.KeyBindings.Merge(), cfg.UI.Merge(), cfg.Haptics.Merge(), cfg.Theme
+	kb, ui, hp, theme := cfg.KeyBindings.Overrides(), cfg.UI.Merge(), cfg.Haptics.Merge(), cfg.Theme
 	if theme == "" {
 		theme = "dark"
 	}
@@ -296,9 +296,11 @@ func SaveTOML(path string, cfg Config) error {
 	for _, f := range hapticIntFields {
 		fmt.Fprintf(&b, "%s = %d\n", f.key, **f.ptr(&hp))
 	}
-	b.WriteString("\n[keybindings]\n")
+	b.WriteString("\n[keybindings]\n# Only your own remaps are stored here. Every other action follows the built in key table (F1 or Ctrl+/ shows it).\n")
 	for _, d := range keyDescriptors {
-		fmt.Fprintf(&b, "%s = %q\n", d.action, *d.ptr(&kb))
+		if v, ok := kb[d.action]; ok {
+			fmt.Fprintf(&b, "%s = %q\n", d.action, v)
+		}
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
@@ -311,7 +313,7 @@ func (c *Config) SetField(key, value string) error {
 		case "keybindings":
 			return c.KeyBindings.Set(sub, v)
 		case "project_dirs":
-			return fmt.Errorf("project_dirs has been removed; Pantheon is remote-first and uses ephemeral /local per session")
+			return fmt.Errorf("project_dirs has been removed. Pantheon is remote-first and uses ephemeral /local per session")
 		case "haptics":
 			return c.Haptics.SetField(sub, v)
 		case "ui":
@@ -488,6 +490,10 @@ func parseTOML(raw string, cfg *Config) {
 			}
 		default:
 			if val == "" && (secLower == "keybindings" || secLower == "haptics") {
+				continue
+			}
+			if secLower == "keybindings" {
+				_ = cfg.KeyBindings.LoadBinding(key, val)
 				continue
 			}
 			fullKey := key

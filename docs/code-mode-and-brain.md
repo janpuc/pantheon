@@ -51,7 +51,7 @@ const findings = llm.map(logChunks, "Return JSON {error, service} or null", {
 | --- | --- |
 | `pantheon.readState(projectId)` | Read project manifest, resume, tasks, and recent runs |
 | `pantheon.proposeClaim(obj)` | Propose a durable Brain claim (`scope`, `layer`, `statement`) |
-| `pantheon.emitCard(obj)` | Emit a structured Decision Card into Inbox |
+| `pantheon.emitCard(obj)` | Emit a structured decision card for the older card API |
 | `pantheon.listProjects()` | List all workspace projects and their stages |
 | `pantheon.readProjectResume(projectId)` | Read another project's concise "Where we left off" resume |
 | `pantheon.recallAcrossProjects(query, limit)` | Search Brain claims across all projects |
@@ -186,10 +186,10 @@ return { errorCount: logs.length, priorMatches: prior.length, artifactId: art.id
 
 Internal model turns connect to `/mcp` (alias `/mcp/codemode`), which stays strictly at 2 tools (`discover_apis` and `execute_code`) for maximum token efficiency. External MCP clients can connect directly over StreamableHTTP to `/mcp/workspace` (or over stdio via `pantheon mcp`), which exposes typed high-signal workspace tools alongside `discover_apis` and `execute_code`:
 
-- `pantheon_status`: server version, namespace, database, Restate status, project/inbox/run counts, and quota pools.
+- `pantheon_status`: server version, namespace, database, Restate status, Space, change and run counts, and quota pools.
 - `pantheon_projects`: list projects or inspect one project with attached repos, resume, claims, tasks, and runs.
 - `pantheon_recall` and `pantheon_retain`: hybrid Brain search and durable claim retention.
 - `pantheon_spark`: capture a Spark or pass `build: true` to start a durable Restate worker run.
-- `pantheon_inbox` and `pantheon_steer`: list or inspect pending Human Gate cards and steer active worker runs mid-flight.
+- `pantheon_inbox` and `pantheon_steer`: list or inspect the pending decision cards of the legacy card API and steer active worker runs mid-flight.
 - `pantheon_ask`: run an ephemeral side-question against Pantheon's Mouth without writing to main Stream history.
 

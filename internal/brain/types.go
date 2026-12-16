@@ -3,6 +3,7 @@ package brain
 import (
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,24 +22,45 @@ func NewID() string {
 	return ulid.MustNew(ulid.Timestamp(time.Now().UTC()), ulidEntropy).String()
 }
 
+// ProjectStage is the Space lifecycle across Stream and Forge: idea, building, live, or parked.
 type ProjectStage string
 
 const (
-	StageSpark       ProjectStage = "spark"
-	StageShaping     ProjectStage = "shaping"
-	StageBuilding    ProjectStage = "building"
-	StageShipping    ProjectStage = "shipping"
-	StageMaintaining ProjectStage = "maintaining"
-	StageParked      ProjectStage = "parked"
-	StageArchived    ProjectStage = "archived"
+	StageIdea     ProjectStage = "idea"     // A Space with no build underway.
+	StageBuilding ProjectStage = "building" // A Space being implemented.
+	StageLive     ProjectStage = "live"     // A Space with a working result.
+	StageParked   ProjectStage = "parked"   // A Space set aside for later.
+
+	StageSpark       = StageIdea
+	StageShaping     = StageIdea
+	StageShipping    = StageLive
+	StageMaintaining = StageLive
+	StageArchived    = StageParked
 )
 
-func ValidStage(s ProjectStage) bool {
-	switch s {
-	case StageSpark, StageShaping, StageBuilding, StageShipping, StageMaintaining, StageParked, StageArchived:
-		return true
+func normalizeProjectStage(s ProjectStage) ProjectStage {
+	switch strings.ToLower(strings.TrimSpace(string(s))) {
+	case "idea", "spark", "shaping":
+		return StageIdea
+	case "building":
+		return StageBuilding
+	case "live", "shipping", "maintaining":
+		return StageLive
+	case "parked", "archived":
+		return StageParked
 	}
-	return false
+	return ""
+}
+
+func ValidStage(s ProjectStage) bool { return normalizeProjectStage(s) != "" }
+
+func setProjectStage(p *Project, stage ProjectStage) {
+	p.Stage = normalizeProjectStage(stage)
+	if p.Stage == "" {
+		p.Stage = StageIdea
+	}
+	label := string(p.Stage)
+	p.StageLabel = strings.ToUpper(label[:1]) + label[1:]
 }
 
 type SensorSpec struct {
@@ -76,6 +98,7 @@ type Project struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
 	Stage         ProjectStage    `json:"stage"`
+	StageLabel    string          `json:"stage_label"`
 	RepoURL       string          `json:"repo_url,omitempty"`
 	DefaultBranch string          `json:"default_branch"`
 	Manifest      ProjectManifest `json:"manifest"`
@@ -116,11 +139,16 @@ type CardOption struct {
 }
 
 type SensorVerdict struct {
-	Name       string `json:"name"`
-	Passed     bool   `json:"passed"`
-	ExitCode   int    `json:"exit_code"`
-	DurationMs int64  `json:"duration_ms"`
-	Output     string `json:"output,omitempty"`
+	Name       string    `json:"name"`
+	Passed     bool      `json:"passed"`
+	ExitCode   int       `json:"exit_code"`
+	DurationMs int64     `json:"duration_ms"`
+	Output     string    `json:"output,omitempty"`
+	Status     string    `json:"status,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	PassCount  *int      `json:"pass_count,omitempty"`
+	TotalCount *int      `json:"total_count,omitempty"`
+	StartedAt  time.Time `json:"-"`
 }
 
 type AuditReport struct {
@@ -177,6 +205,7 @@ type EventKind string
 const (
 	EventUserMsg      EventKind = "user_msg"
 	EventAssistantMsg EventKind = "assistant_msg"
+	EventTurnError    EventKind = "turn_error"
 	EventLocalCmd     EventKind = "local_cmd"
 	EventCodeExec     EventKind = "code_exec"
 	EventWorkerEvent  EventKind = "worker_event"
@@ -274,6 +303,7 @@ type RunVerdict struct {
 	LoopBroken      bool            `json:"loop_broken,omitempty"`
 	BudgetHit       string          `json:"budget_hit,omitempty"`
 	Error           string          `json:"error,omitempty"`
+	Detail          string          `json:"detail,omitempty"`
 }
 
 type Run struct {
@@ -287,7 +317,12 @@ type Run struct {
 	Model               string      `json:"model"`
 	RouteReason         string      `json:"route_reason,omitempty"`
 	WorkerDriver        string      `json:"worker_driver"`
+	TraceID             string      `json:"trace_id,omitempty"`
 	Status              string      `json:"status"`
+	Brief               string      `json:"brief,omitempty"`
+	StatusReason        string      `json:"status_reason,omitempty"`
+	StatusActor         string      `json:"status_actor,omitempty"`
+	StatusChangedAt     *time.Time  `json:"status_changed_at,omitempty"`
 	Steps               int         `json:"steps"`
 	InputTokens         int         `json:"input_tokens"`
 	CachedTokens        int         `json:"cached_tokens"`
@@ -353,6 +388,10 @@ type RunStep struct {
 	StdoutTail   string     `json:"stdout_tail,omitempty"`
 	StderrTail   string     `json:"stderr_tail,omitempty"`
 	Thinking     string     `json:"thinking,omitempty"`
+	Attempt      int        `json:"attempt,omitempty"`
+	Detail       string     `json:"detail,omitempty"`
+	WaitReason   string     `json:"wait_reason,omitempty"`
+	WaitMs       int64      `json:"wait_ms,omitempty"`
 	OutputTokens int        `json:"output_tokens,omitempty"`
 	TokensPerSec float64    `json:"tokens_per_sec,omitempty"`
 	ElapsedMs    int64      `json:"elapsed_ms,omitempty"`
@@ -462,6 +501,8 @@ const (
 	ForgeStatusLanded    ForgeChangeStatus = "landed"
 	ForgeStatusAbandoned ForgeChangeStatus = "abandoned"
 	ForgeStatusConflict  ForgeChangeStatus = "conflict"
+	ForgeStatusFailed    ForgeChangeStatus = "failed"
+	ForgeStatusDeclined  ForgeChangeStatus = "declined"
 )
 
 // ForgeChange represents one node in a Space's living Jujutsu change graph.
@@ -469,6 +510,14 @@ type ForgeChange struct {
 	ID                   string            `json:"id"`
 	SpaceID              string            `json:"space_id"`
 	ChangeID             string            `json:"change_id"`
+	ShortID              string            `json:"short_id"`
+	Brief                string            `json:"brief,omitempty"`
+	RetryOf              string            `json:"retry_of,omitempty"`
+	PrevStatus           ForgeChangeStatus `json:"prev_status,omitempty"`
+	StatusReason         string            `json:"status_reason,omitempty"`
+	StatusActor          string            `json:"status_actor,omitempty"`
+	StatusChangedAt      *time.Time        `json:"status_changed_at,omitempty"`
+	Gate                 *ForgeGate        `json:"gate,omitempty"`
 	CommitID             string            `json:"commit_id,omitempty"`
 	ParentIDs            []string          `json:"parent_ids,omitempty"`
 	RunID                string            `json:"run_id,omitempty"`
@@ -488,6 +537,30 @@ type ForgeChange struct {
 	Files                map[string]string `json:"files,omitempty"`
 	CreatedAt            time.Time         `json:"created_at"`
 	UpdatedAt            time.Time         `json:"updated_at"`
+}
+
+type ForgeGate struct {
+	Question string            `json:"question"`
+	Causes   []ForgeGateCause  `json:"causes"`
+	Options  []ForgeGateOption `json:"options"`
+	AtStake  string            `json:"at_stake"`
+	TaskID   string            `json:"task_id"`
+}
+
+type ForgeGateCause struct {
+	Model    string `json:"model"`
+	Attempts int    `json:"attempts"`
+	Reason   string `json:"reason"`
+}
+
+type ForgeGateOption struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Model       string   `json:"model,omitempty"`
+	Tier        string   `json:"tier,omitempty"`
+	Pool        string   `json:"pool,omitempty"`
+	PoolLeftPct *float64 `json:"pool_left_pct,omitempty"`
+	PoolWindow  string   `json:"pool_window,omitempty"`
 }
 
 // SpaceSymbol stores a SCIP or structural AST symbol definition and caller summary for zero-grep context.

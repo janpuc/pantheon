@@ -19,15 +19,15 @@ pantheon api runs steer --help
 # Invoke operations with positional path args and typed flags
 pantheon api status
 pantheon api runs steer <id> --message "Keep it minimal"
-pantheon api inbox ship <id> --draft
+pantheon api forge decide <change-id> --choice approve
 pantheon api harvest set --enabled true --min-remaining-pct 40
 
 # Preview exact HTTP method, URL, and JSON body without executing
-pantheon api inbox ship --draft --dry-run
+pantheon api forge land --dry-run
 
 # Raw path fallback and jq piping (compact JSON automatically when piped)
 pantheon api GET /status | jq '{version, active_runs}'
-pantheon api POST /inbox/<id>/ship -F draft=true
+pantheon api POST /forge/changes/<id>/decide -F choice=approve
 ```
 
 ## Interactive Browser Docs (`/api/docs`)
@@ -41,10 +41,11 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 | Resource | Operations | Purpose |
 | --- | --- | --- |
 | `status` | `get` | Control plane status, voice, quotas, runs, and counts |
-| `inbox` | `list`, `decide`, `audit`, `ship` | Review cards, approve or iterate, run blocker audits, and ship PRs |
+| `forge` | `list`, `get`, `sync`, `land`, `undo`, `abandon`, `resolve`, `decide`, `retry`, `restore`, `freeze`, `resume`, `checkpoints`, `fork`, `xray` | The changes of the Forge, their decisions, and the landing actions |
+| `inbox` | `list`, `decide`, `audit`, `ship` | Legacy decision cards of the older API. Approve, iterate, park, run a blocker audit, or ship a pull request |
 | `runs` | `list`, `start`, `race`, `get`, `steps`, `steer`, `cancel` | Manage durable worker runs, Step Rails, mid-run steering, and model races |
 | `projects` | `list`, `create`, `get`, `delete`, `stage`, `compile`, `repos`, `split` | Manage project lifecycle, multi-repo links, memory compilation, and splits |
-| `sparks` | `create` | Capture a spark and optionally dispatch a build |
+| `sparks` | `create` | Capture an idea and optionally dispatch a build |
 | `models` | `policy`, `policy-set`, `policy-delete`, `scoreboard`, `quotas`, `select`, `refresh`, `compare`, `vote`, `evaluations`, `evaluate` | Configure 5-role routing, inspect quotas and scoreboard, and compare models |
 | `brain` | `claims`, `retain`, `recall`, `claim-status`, `reflect`, `compact` | Hybrid memory recall, claim curation, reflection, and compaction |
 | `stream` | `events`, `chat`, `undo`, `suggest`, `agui` | Foreground stream turns, undo, ghost-text suggest, and live SSE events |

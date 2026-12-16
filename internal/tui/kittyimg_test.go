@@ -4,44 +4,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"image"
-	"image/color"
 	"image/png"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/janpuc/pantheon/internal/brain"
 )
-
-func makeTestPNG(t *testing.T, w, h int, noisy bool) []byte {
-	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	var seed uint32 = 0x12345678
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			if noisy {
-				seed ^= seed << 13
-				seed ^= seed >> 17
-				seed ^= seed << 5
-				img.SetNRGBA(x, y, color.NRGBA{
-					R: uint8(seed),
-					G: uint8(seed >> 8),
-					B: uint8(seed >> 16),
-					A: 255,
-				})
-			} else {
-				img.SetNRGBA(x, y, color.NRGBA{R: uint8(x % 256), G: uint8(y % 256), B: 180, A: 255})
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("encode png: %v", err)
-	}
-	return buf.Bytes()
-}
 
 func TestSupportsKittyGraphicsGating(t *testing.T) {
 	env := func(m map[string]string) func(string) string {
@@ -153,72 +119,5 @@ func TestKittyImgCacheBoundedLRU(t *testing.T) {
 	}
 	if _, ok := c.Get(kittyImgCacheKey{artifactID: "art-00", maxCols: 40}); !ok {
 		t.Fatal("expected recently touched art-00 to remain cached")
-	}
-}
-
-func TestKittyCaptionClearAllAndAsyncModelRender(t *testing.T) {
-	// Clean caption must have ZERO forbidden middle dots.
-	cap := FormatInlineImageCaption("screenshot.png", 1280, 720)
-	if cap != "screenshot.png  1280x720" || strings.Contains(cap, "·") {
-		t.Fatalf("unexpected inline image caption: %q", cap)
-	}
-	if KittyClearAllSeq != "\x1b_Ga=d,d=A,q=2\x1b\\" {
-		t.Fatalf("unexpected KittyClearAllSeq: %q", KittyClearAllSeq)
-	}
-
-	pngBytes := makeTestPNG(t, 120, 80, false)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/artifacts/img-1/download" {
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write(pngBytes)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	var clearBuf bytes.Buffer
-	m := NewModel(NewClient(srv.URL, ""), "")
-	m.width, m.height, m.ready = 100, 32, true
-	m.inlineImagesEnabled = true
-	m.inbox.InlineImagesEnabled = true
-	m.statusReporter = NewStatusReporter(&clearBuf, true)
-
-	art := brain.Artifact{ID: "img-1", Filename: "diagram.png", MimeType: "image/png", SizeBytes: int64(len(pngBytes))}
-	m.items = []ChatItem{{Role: "user", Text: "Look at this", Attachments: []brain.Artifact{art}}}
-	cmd := m.cmdFetchInlineImagesForItems(m.items)
-	if cmd == nil {
-		t.Fatal("expected cmdFetchInlineImagesForItems to return async fetch command")
-	}
-	msg := cmd()
-	updated, _ := m.Update(msg)
-	m = updated.(Model)
-
-	// Rendered Stream document now embeds the Kitty Graphics sequence + clean caption.
-	streamDoc := strings.Join(m.streamDocLines, "\n")
-	if !strings.Contains(streamDoc, "\x1b_Ga=T,f=100,t=d,i=") {
-		t.Fatalf("expected Stream doc to include Kitty Graphics sequence")
-	}
-	if !strings.Contains(stripOSCAndCSI(streamDoc), "diagram.png  120x80") {
-		t.Fatalf("expected Stream doc to include clean caption, got %q", stripOSCAndCSI(streamDoc))
-	}
-	if strings.Contains(stripOSCAndCSI(streamDoc), "·") {
-		t.Fatalf("forbidden middle dot found in inline image Stream output")
-	}
-
-	// /clear emits KittyClearAllSeq.
-	clearBuf.Reset()
-	updated, _ = m.clearStreamCanvas()
-	m = updated.(Model)
-	if !strings.Contains(clearBuf.String(), KittyClearAllSeq) {
-		t.Fatalf("expected /clear to emit KittyClearAllSeq, got %q", clearBuf.String())
-	}
-
-	// Tab switch away from Stream emits KittyClearAllSeq.
-	clearBuf.Reset()
-	updated, _ = m.switchTab(TabProjects, false)
-	m = updated.(Model)
-	if !strings.Contains(clearBuf.String(), KittyClearAllSeq) {
-		t.Fatalf("expected tab switch away from Stream to emit KittyClearAllSeq, got %q", clearBuf.String())
 	}
 }

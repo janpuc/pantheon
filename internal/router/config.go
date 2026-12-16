@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/janpuc/pantheon/internal/usage"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -37,14 +38,16 @@ func NormalizeModelTier(raw string) ModelTier {
 // ModelConfig declares one model entry in config.yaml (`models:`).
 // Adapter, costTier, and pool are automatically inferred from the logical model prefix when omitted.
 type ModelConfig struct {
-	ID       string    `yaml:"id,omitempty" json:"id,omitempty"`
-	Model    string    `yaml:"logical_model,omitempty" json:"logical_model,omitempty"`
-	Adapter  string    `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	CostTier string    `yaml:"costTier,omitempty" json:"cost_tier,omitempty"`
-	Pool     string    `yaml:"pool,omitempty" json:"pool,omitempty"`
-	Tier     ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
-	Priority int       `yaml:"priority,omitempty" json:"priority,omitempty"`
-	Enabled  *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	ID            string    `yaml:"id,omitempty" json:"id,omitempty"`
+	Model         string    `yaml:"logical_model,omitempty" json:"logical_model,omitempty"`
+	Adapter       string    `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	CostTier      string    `yaml:"costTier,omitempty" json:"cost_tier,omitempty"`
+	Pool          string    `yaml:"pool,omitempty" json:"pool,omitempty"`
+	DisplayName   string    `yaml:"displayName,omitempty" json:"display_name,omitempty"`
+	ContextWindow int       `yaml:"contextWindow,omitempty" json:"context_window,omitempty"`
+	Tier          ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Priority      int       `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Enabled       *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
 // LogicalModel returns the canonical model identifier from either id or logical_model.
@@ -70,9 +73,9 @@ func InferModelDefaults(logicalModel string) (adapter, costTier, pool, windowTyp
 	case strings.HasPrefix(lower, "sub/codex/"):
 		return "codex-cli", "included", "chatgpt", "subscription"
 	case strings.HasPrefix(lower, "sub/agy/"):
-		return "acp", "included", "google", "subscription"
+		return "acp", "included", usage.PoolForModel(lower), "subscription"
 	case strings.HasPrefix(lower, "sub/google-ai-ultra/"):
-		return "pi-rpc", "included", "google", "subscription"
+		return "pi-rpc", "included", usage.PoolForModel(lower), "subscription"
 	case strings.HasPrefix(lower, "sub/"):
 		parts := strings.Split(lower, "/")
 		p := ""
@@ -91,6 +94,21 @@ func InferModelDefaults(logicalModel string) (adapter, costTier, pool, windowTyp
 	default:
 		return "api", "metered", "", "unlimited"
 	}
+}
+
+// NormalizeLegacyPool maps an explicit legacy aggregate Google pool onto the bucket that
+// matches a recognized model family. Aliases without a recognized family keep the aggregate
+// pool so they still receive the compatibility reading.
+func NormalizeLegacyPool(pool, logicalModel string) string {
+	pool = strings.TrimSpace(pool)
+	if !strings.EqualFold(pool, usage.LegacyGooglePool) {
+		return pool
+	}
+	switch bucket := usage.PoolForModel(logicalModel); bucket {
+	case "google-gemini", "google-claude-gpt":
+		return bucket
+	}
+	return pool
 }
 
 // SanitizeModelsConfig normalizes a declarative models catalog and infers omitted prefix metadata.
@@ -123,19 +141,22 @@ func SanitizeModelsConfig(in []ModelConfig) []ModelConfig {
 		if pool == "" {
 			pool = defPool
 		}
+		pool = NormalizeLegacyPool(pool, id)
 		tier := NormalizeModelTier(string(raw.Tier))
 		if tier == "" && costTier == "local" {
 			tier = TierMicro
 		}
 		out = append(out, ModelConfig{
-			ID:       id,
-			Model:    id,
-			Adapter:  adapter,
-			CostTier: costTier,
-			Pool:     pool,
-			Tier:     tier,
-			Priority: raw.Priority,
-			Enabled:  raw.Enabled,
+			ID:            id,
+			Model:         id,
+			Adapter:       adapter,
+			CostTier:      costTier,
+			Pool:          pool,
+			DisplayName:   strings.TrimSpace(raw.DisplayName),
+			ContextWindow: raw.ContextWindow,
+			Tier:          tier,
+			Priority:      raw.Priority,
+			Enabled:       raw.Enabled,
 		})
 	}
 	if len(out) == 0 {

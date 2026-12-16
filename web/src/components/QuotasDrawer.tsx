@@ -125,7 +125,7 @@ export default function QuotasDrawer({
             <div className="divide-y divide-[var(--hairline)] max-h-36 overflow-y-auto">
               {ledger.slice(0, 6).map((u) => (
                 <div key={u.logical_model} className="py-1.5 flex items-center justify-between text-[11px] font-mono">
-                  <span className="truncate pr-2 text-[var(--ink-primary)]/85" title={u.logical_model}>{shortModelName(u.logical_model)}</span>
+                  <span className="truncate pr-2 text-[var(--ink-primary)]/85" title={u.logical_model}>{u.display_name || shortModelName(u.logical_model)}</span>
                   <span className="shrink-0 text-[var(--ink-muted)]">
                     {u.cost_usd > 0 ? `$${u.cost_usd.toFixed(4)}` : u.saved_usd > 0 ? `$0 (saved $${u.saved_usd.toFixed(4)})` : `${u.requests} req`}
                   </span>

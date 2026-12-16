@@ -21,11 +21,11 @@ Enable the sidecar in `values.yaml` and declare the `sub/<provider>/<model>` ide
 subscriptionRunner:
   enabled: true
   models:
-    - sub/agy/gemini-pro
-    - sub/claude/claude-sonnet
-    - sub/claude/claude-opus
-    - sub/codex/gpt-5-codex
-    - sub/google-ai-ultra/gemini-flash
+    - sub/agy/<model>
+    - sub/claude/<model>
+    - sub/claude/<model>-large
+    - sub/codex/<model>
+    - sub/google-ai-ultra/<model>
   tokenSecretRef:
     name: pantheon-sub-runner-token
     key: token
@@ -107,7 +107,7 @@ When `serviceMonitor.enabled=true`, `pantheond` exports live pool health and rem
 
 If an OAuth refresh token expires or a provider forces re-authentication:
 
-1. **Check status**: run `pantheon doctor` or inspect the **Quotas & Workers** drawer in the PWA. Any unauthenticated CLI displays a `login needed` badge along with a copyable `kubectl exec` command.
+1. **Check status**: run `pantheon doctor` or inspect the **Quotas** drawer in the PWA. Any unauthenticated CLI displays a `login needed` badge along with a copyable `kubectl exec` command.
 2. **Re-authenticate in place**: run `kubectl -n <namespace> exec -it deploy/pantheon-sub-runner -- pantheon-login.sh <cli>` without restarting the pod or wiping the PVC.
 3. **Refresh probes**: run `pantheon api models refresh` to clear any `stale` or `limited_until` state immediately.
 4. **Verify PVC ownership**: if a storage migration changed volume permissions, confirm `/home/pantheon` is owned by `uid=1000:1000` (`kubectl -n <namespace> exec deploy/pantheon-sub-runner -- ls -ld /home/pantheon`).

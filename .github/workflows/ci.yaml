@@ -38,7 +38,8 @@ jobs:
           go vet ./...
           go test -race ./...
           CGO_ENABLED=0 go build ./cmd/pantheond
-          CGO_ENABLED=0 go build ./cmd/pantheon
+          OVERLAY="$(./scripts/go-overlay.sh)"
+          GOWORK="$PWD/bin/overlay/go.work" CGO_ENABLED=0 go build -overlay="$OVERLAY" ./cmd/pantheon
 
   helm-lint:
     runs-on: ubuntu-24.04
@@ -75,7 +76,9 @@ jobs:
           CGO_ENABLED: "1"
           GOOS: darwin
           GOARCH: arm64
-        run: go build -trimpath -ldflags="-s -w" -o ./pantheon ./cmd/pantheon
+        run: |
+          OVERLAY="$(./scripts/go-overlay.sh)"
+          GOWORK="$PWD/bin/overlay/go.work" go build -trimpath -overlay="$OVERLAY" -ldflags="-s -w" -o ./pantheon ./cmd/pantheon
 
       - name: Verify dynamic linking and weak-linked FoundationModels
         run: |

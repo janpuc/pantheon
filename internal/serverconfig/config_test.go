@@ -143,3 +143,19 @@ roles:
 		t.Fatalf("expected escalateToFrontier=gate, got %q", cfg.Roles.EffectiveFrontierEscalation())
 	}
 }
+
+func TestDefaultTimezoneEnvValidation(t *testing.T) {
+	for raw, want := range map[string]string{
+		"": "UTC", "invalid/zone": "UTC", "Local": "UTC", " Europe/Paris ": "Europe/Paris",
+	} {
+		cfg := ApplyEnv(Config{}, func(key string) string {
+			if key == "PANTHEON_DEFAULT_TIMEZONE" {
+				return raw
+			}
+			return ""
+		})
+		if cfg.DefaultTimezone != want {
+			t.Errorf("timezone %q became %q, want %q", raw, cfg.DefaultTimezone, want)
+		}
+	}
+}

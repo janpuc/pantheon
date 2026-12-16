@@ -127,7 +127,7 @@ func (s *Shipper) Ship(ctx context.Context, req ShipRequest) (*ShipResult, error
 	}
 	if findings := ScanFiles(req.Files); len(findings) > 0 {
 		msg := FormatFindings(findings)
-		return &ShipResult{Secrets: findings, Message: "blocked by pre-PR secret scan: " + msg}, fmt.Errorf("pre-PR secret scan blocked shipping (%d finding(s)): %s", len(findings), msg)
+		return &ShipResult{Secrets: findings, Message: "The secret scan blocked external review: " + msg}, fmt.Errorf("the secret scan blocked external review (%d findings): %s", len(findings), msg)
 	}
 	expectedHost := strings.TrimSpace(s.Host)
 	if expectedHost == "" && s.providerName() == "github" {
@@ -144,7 +144,7 @@ func (s *Shipper) Ship(ctx context.Context, req ShipRequest) (*ShipResult, error
 
 	res := &ShipResult{Owner: owner, Repo: repo, BaseBranch: baseBranch, Branch: branch}
 	if !s.Configured() {
-		res.DryRun, res.Message = true, fmt.Sprintf("Pre-PR secret scan passed (%d files). Configure git.tokenSecretRef to open PR on %s/%s (%s -> %s).", len(req.Files), owner, repo, branch, baseBranch)
+		res.DryRun, res.Message = true, fmt.Sprintf("The secret scan passed for %d files. Configure git.tokenSecretRef to request external review on %s/%s (%s to %s).", len(req.Files), owner, repo, branch, baseBranch)
 		return res, nil
 	}
 	cleanFiles, paths := make(map[string]string, len(req.Files)), make([]string, 0, len(req.Files))
@@ -216,9 +216,9 @@ func (s *Shipper) openPR(ctx context.Context, apiBase, repoPrefix, owner, repo, 
 		HTMLURL string `json:"html_url"`
 	}
 	if err := s.doJSON(ctx, apiBase, http.MethodPost, repoPrefix+"/pulls", payload, &prResp); err != nil {
-		return nil, fmt.Errorf("create pull request: %w", err)
+		return nil, fmt.Errorf("request external review: %w", err)
 	}
-	res.PRNumber, res.PRURL, res.Message = prResp.Number, prResp.HTMLURL, fmt.Sprintf("Opened PR #%d on %s/%s", prResp.Number, owner, repo)
+	res.PRNumber, res.PRURL, res.Message = prResp.Number, prResp.HTMLURL, fmt.Sprintf("Opened external review #%d on %s/%s.", prResp.Number, owner, repo)
 	return res, nil
 }
 
@@ -340,7 +340,7 @@ func classifyForgeHTTPStatus(provider string, statusCode int, endpoint, rawBody 
 	case http.StatusConflict:
 		fe.Code, fe.Summary = "forge_conflict", "Branch already exists"
 	case http.StatusUnprocessableEntity:
-		fe.Code, fe.Summary = "forge_unprocessable", "Forge rejected branch or pull request"
+		fe.Code, fe.Summary = "forge_unprocessable", "The external repository rejected the change or review request."
 		if strings.Contains(lower, "already exists") || strings.Contains(lower, "reference already exists") {
 			fe.Summary = "Branch already exists"
 		}

@@ -1,0 +1,795 @@
+package workflow
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/sandboxsec"
+	"github.com/janpuc/pantheon/internal/telemetry"
+)
+
+func buildTestManager(t *testing.T, srv *httptest.Server) *Manager {
+	t.Helper()
+	return buildTestManagerAt(t, srv, t.TempDir())
+}
+
+func buildTestManagerAt(t *testing.T, srv *httptest.Server, dir string) *Manager {
+	t.Helper()
+	store, err := brain.OpenStore(t.Context(), brain.DriverSQLite, filepath.Join(dir, "store.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(t.Context(), &brain.Project{ID: "test-space"}); err != nil {
+		t.Fatal(err)
+	}
+	r := router.New(store, "openai/primary-test")
+	r.SetRolesConfig(router.RolesConfig{
+		Code:               router.RoleConfig{Primary: "openai/primary-test", Fallbacks: []string{"openai/fallback-test"}},
+		Fast:               router.RoleConfig{Primary: "opencode-go/title-test"},
+		Deep:               router.RoleConfig{Primary: "openai/frontier-test"},
+		EscalateToFrontier: "gate",
+	})
+	if err := r.SeedConfiguredModels(t.Context(), srv.URL, "", []router.ModelConfig{
+		{ID: "openai/primary-test", Tier: router.TierWorkhorse},
+		{ID: "openai/fallback-test", Tier: router.TierWorkhorse},
+		{ID: "opencode-go/title-test", Tier: router.TierFast},
+		{ID: "openai/frontier-test", Tier: router.TierFrontier},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	llm := engine.NewAPIAdapter(srv.URL, "", nil)
+	llm.RetryBackoffs = []time.Duration{time.Millisecond}
+	return NewManager(Manager{Brain: brain.NewEngine(store, "", ""), Router: r, LLM: llm, Runtime: &fakeRuntime{}, Forge: forge.NewManager(store, filepath.Join(dir, "repos"), "", nil), XRay: sandboxsec.NewXRayRecorder(store)})
+}
+
+func testBuildInput(t *testing.T, m *Manager, brief string) RunInput {
+	t.Helper()
+	in := RunInput{
+		JournalVersion: 1,
+		RunID:          brain.NewID(), ProjectID: "test-space", Brief: brief, Model: "openai/primary-test", Role: string(router.RoleCode), TraceID: telemetry.NewTraceID(),
+		Sensors: []brain.SensorSpec{{Name: "main exists", Command: []string{"test", "-f", "main.go"}}},
+		Budget:  brain.RunBudget{MaxSteps: 2, MaxStrikes: 2, MaxWallSec: 60},
+	}
+	if err := m.Brain.Store.UpsertRun(t.Context(), &brain.Run{ID: in.RunID, ProjectID: in.ProjectID, Brief: brief, Status: "running", TraceID: in.TraceID}); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func respondBundle(w http.ResponseWriter, summary string, files map[string]string) {
+	data, _ := json.Marshal(generatedBundle{Summary: summary, Files: files})
+	_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": string(data), "reasoning_content": "Checking existing code"}}}})
+}
+
+type freshLocalRuntime struct {
+	runtime.LocalRuntime
+	root         string
+	sensorStarts map[string]time.Time
+}
+
+func (r freshLocalRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	if slices.Equal(cmd, []string{"code-intel", "outline"}) {
+		if data, err := os.ReadFile(filepath.Join(opts.WorkDir, "main.go")); err == nil && len(data) > 0 {
+			return runtime.ExecResult{Stdout: "symbol Label in main.go"}, nil
+		}
+	}
+	if slices.Equal(cmd, []string{"test", "-f", "main.go"}) && r.sensorStarts != nil {
+		r.sensorStarts[h.ID] = time.Now().UTC()
+	}
+	return r.LocalRuntime.Exec(ctx, h, cmd, opts)
+}
+
+func (r freshLocalRuntime) Create(_ context.Context, spec runtime.SandboxSpec) (runtime.SandboxHandle, error) {
+	dir := filepath.Join(r.root, spec.RunID)
+	return runtime.SandboxHandle{ID: spec.RunID, WorkDir: dir, Driver: "local", LandlockActive: true}, os.MkdirAll(dir, 0o750)
+}
+
+func TestNativeForgeFollowupReadsLandedMainAndDiffsAgainstIt(t *testing.T) {
+	root := t.TempDir()
+	const before = "package main\nfunc Label() string { return \"before\" }\n"
+	const after = "package main\nfunc Label() string { return \"after\" }\n"
+	followupID := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "Update the label") {
+			id := <-followupID
+			b, err := os.ReadFile(filepath.Join(root, id, "main.go"))
+			if err != nil || string(b) != before || !strings.Contains(string(body), "Forge main at") || !strings.Contains(string(body), "symbol Label in main.go") || !strings.Contains(string(body), "before") {
+				t.Errorf("follow-up did not receive landed code: file=%q err=%v prompt=%s", b, err, body)
+			}
+			respondBundle(w, "The change remains unverified.", map[string]string{"./main.go": after, "FORGE_CHANGE.md": "draft", ".pantheon/private": "draft"})
+			return
+		}
+		respondBundle(w, "Added the initial label.", map[string]string{"main.go": before})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	sensorStarts := make(map[string]time.Time)
+	m.Runtime = &freshLocalRuntime{root: root, sensorStarts: sensorStarts}
+	first := testBuildInput(t, m, "Create the label function.")
+	first.Title = "Create the initial label function"
+	if v, err := m.executeRunSteps(t.Context(), first, nil); err != nil || !v.Success {
+		t.Fatalf("initial build: %+v %v", v, err)
+	}
+	card, err := m.Brain.Store.GetTask(t.Context(), "review-"+first.RunID)
+	if err != nil || card.Card == nil || !slices.Equal(card.Card.Options, []brain.CardOption{
+		{Key: "approve", Label: "Land", Style: "primary"},
+		{Key: "iterate", Label: "Retry", Style: "secondary"},
+		{Key: "park", Label: "Decline", Style: "secondary"},
+	}) {
+		t.Fatalf("Forge labels or compatibility keys changed: %+v %v", card, err)
+	}
+	landed, err := m.Forge.LandChange(t.Context(), "chg-"+first.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := testBuildInput(t, m, "Update the label returned by Label.")
+	second.Title = "Update the text returned by Label"
+	followupID <- second.RunID
+	if v, err := m.executeRunSteps(t.Context(), second, nil); err != nil || !v.Success {
+		t.Fatalf("follow-up build: %+v %v", v, err)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), second.RunID)
+	if err != nil || !slices.Equal(ch.ParentIDs, []string{landed.Change.CommitID}) || ch.Additions != 1 || ch.Deletions != 1 || len(ch.Files) != 1 || !strings.Contains(ch.DiffText, "before") || strings.Contains(ch.DiffText, "FORGE_CHANGE") || strings.Contains(ch.Summary, "unverified") {
+		t.Fatalf("untruthful follow-up change: %+v %v", ch, err)
+	}
+	for _, name := range []string{"FORGE_CHANGE.md", ".pantheon/private"} {
+		if _, err := os.Stat(filepath.Join(root, second.RunID, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("process file %q reached the sandbox: %v", name, err)
+		}
+	}
+	if _, err := m.Forge.LandChange(t.Context(), ch.ShortID); err != nil {
+		t.Fatal(err)
+	}
+	files, err := m.Forge.ReadHeadFiles(t.Context(), second.ProjectID)
+	if err != nil || files["main.go"] != after || files["FORGE_CHANGE.md"] != "" {
+		t.Fatalf("incorrect main: %+v %v", files, err)
+	}
+	repo, _ := m.Forge.RepoPath(second.ProjectID)
+	commitMsg, err := exec.CommandContext(t.Context(), "git", "--git-dir", repo, "log", "-1", "--format=%s%n%b", "main").Output()
+	if err != nil || strings.TrimSpace(string(commitMsg)) != ch.Title+"\n"+ch.Summary {
+		t.Fatalf("untruthful commit message: %q %v", commitMsg, err)
+	}
+	events, err := m.Brain.Store.ListXRayEvents(t.Context(), ch.ID, second.RunID, 99)
+	if err != nil || len(events) < 3 || events[0].Kind != "sandbox" || events[1].Kind != "file" || events[1].Target != "main.go" || events[2].Kind != "exec" || events[2].Source != "worker" || events[2].CreatedAt.After(sensorStarts[second.RunID]) || events[1].CreatedAt.After(events[2].CreatedAt) {
+		t.Fatalf("incorrect event order: %+v %v", events, err)
+	}
+}
+
+func TestNativeVerificationDoesNotReuseFilesFromAFailedAttempt(t *testing.T) {
+	root := t.TempDir()
+	var mu sync.Mutex
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		attempts++
+		n := attempts
+		mu.Unlock()
+		switch n {
+		case 1:
+			respondBundle(w, "Added the first file.", map[string]string{"a.go": "package a\n"})
+		default:
+			respondBundle(w, "Added the second file.", map[string]string{"b.go": "package b\n"})
+		}
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: root}
+	in := testBuildInput(t, m, "Add the second file")
+	in.Sensors = []brain.SensorSpec{{Name: "only the current attempt", Command: []string{"sh", "-c", "test -f b.go && test ! -e a.go"}}}
+	v, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Success {
+		t.Fatalf("the second attempt was verified against the files of the first attempt: %+v", v)
+	}
+	if len(v.FilesCreated) != 1 || v.FilesCreated[0] != "b.go" {
+		t.Fatalf("unexpected published files: %+v", v.FilesCreated)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if err != nil || len(ch.Files) != 1 || ch.Files["b.go"] == "" {
+		t.Fatalf("unexpected change files: %+v %v", ch, err)
+	}
+	steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	for _, st := range steps {
+		if st.Phase == "verify" && st.Status == "failed" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("expected one failed verification attempt: %+v", steps)
+	}
+}
+
+func TestNativeBuildPromptOmitsSecretFilesAndRedactsBodies(t *testing.T) {
+	root := t.TempDir()
+	const envBody = "DATABASE_PASSWORD=super-secret-database-value\n"
+	const pat = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+	var prompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "Read the Space code") {
+			prompt = string(body)
+			respondBundle(w, "Changed the label.", map[string]string{"main.go": "package main\n\nfunc Label() string { return \"next\" }\n"})
+			return
+		}
+		respondBundle(w, "Added the initial files.", map[string]string{
+			".env":    envBody,
+			"main.go": "package main\n\nconst token = \"" + pat + "\"\n",
+		})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: root}
+	first := testBuildInput(t, m, "Write the initial files")
+	first.Sensors = []brain.SensorSpec{{Name: "main exists", Command: []string{"test", "-f", "main.go"}}}
+	if v, err := m.executeRunSteps(t.Context(), first, nil); err != nil || !v.Success {
+		t.Fatalf("initial build: %+v %v", v, err)
+	}
+	if _, err := m.Forge.LandChange(t.Context(), "chg-"+first.RunID); err != nil {
+		t.Fatal(err)
+	}
+	second := testBuildInput(t, m, "Read the Space code")
+	if v, err := m.executeRunSteps(t.Context(), second, nil); err != nil || !v.Success {
+		t.Fatalf("follow-up build: %+v %v", v, err)
+	}
+	if prompt == "" {
+		t.Fatal("the follow-up did not reach the model")
+	}
+	if strings.Contains(prompt, "super-secret-database-value") {
+		t.Error("the prompt carried the body of a secret file")
+	}
+	if !strings.Contains(prompt, ".env: omitted, may hold secrets") {
+		t.Errorf("the prompt did not list the omitted file by name: %s", prompt)
+	}
+	if strings.Contains(prompt, pat) {
+		t.Error("the prompt carried an unredacted credential")
+	}
+	if !strings.Contains(prompt, "[REDACTED") {
+		t.Errorf("the prompt did not carry the redacted credential: %s", prompt)
+	}
+	sandbox, err := os.ReadFile(filepath.Join(root, second.RunID, ".env"))
+	if err != nil || string(sandbox) != envBody {
+		t.Fatalf("the secret file did not stay in the sandbox: %q %v", sandbox, err)
+	}
+}
+
+func TestRunWorkflowReplaysV135Journal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "Keep the legacy feature") {
+			t.Error("Recorded steer did not reach generation")
+		}
+		respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Create a package")
+	in.JournalVersion = 0
+	journal := []struct{ name, result string }{
+		{"create_sandbox", `{"id":"legacy","work_dir":"/workspace"}`},
+		{"consume_steers_1", `["Keep the legacy feature"]`},
+		{"generate_code_1", ""},
+		{"write_and_verify_1", `{"ok":true}`},
+		{"finalize_and_emit_card", `{"success":true,"summary":"Verified"}`},
+		{"destroy_sandbox", ""},
+	}
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		if len(journal) == 0 || name != journal[0].name {
+			t.Fatalf("Unexpected journal operation %q, remaining entries: %+v", name, journal)
+		}
+		entry := journal[0]
+		journal = journal[1:]
+		if name == "generate_code_1" {
+			return fn(t.Context())
+		}
+		return []byte(entry.result), nil
+	})
+	if err != nil || v == nil || !v.Success || len(journal) != 0 {
+		t.Fatalf("Legacy replay: verdict=%+v err=%v remaining=%+v", v, err, journal)
+	}
+}
+
+func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
+	for _, tc := range []struct{ name, trigger string }{
+		{"after_artifact", "BEFORE UPDATE OF status ON runs WHEN NEW.status='succeeded'"},
+		{"after_run", "BEFORE UPDATE OF status ON forge_changes WHEN NEW.status='ready'"},
+		{"after_change", "BEFORE INSERT ON tasks WHEN NEW.id LIKE 'review-%'"},
+		{"after_task", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			m := buildTestManagerAt(t, srv, dir)
+			in := testBuildInput(t, m, "Create a package")
+			if err := m.Brain.Store.UpsertForgeChange(ctx, &brain.ForgeChange{ID: "chg-" + in.RunID, RunID: in.RunID, SpaceID: in.ProjectID, Status: brain.ForgeStatusForging}); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(dir, "store.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if tc.trigger != "" {
+				if _, err := db.ExecContext(ctx, `CREATE TRIGGER finalization_crash `+tc.trigger+` BEGIN SELECT RAISE(FAIL, 'injected crash'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			journal := make(map[string][]byte)
+			fail := true
+			step := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+				if out, ok := journal[name]; ok {
+					return out, nil
+				}
+				if name == "destroy_sandbox" && fail {
+					t.Error("Sandbox destroyed before finalization was journaled")
+				}
+				out, err := fn(ctx)
+				if name == "finalize_and_emit_card" && fail && tc.trigger == "" {
+					return nil, errors.New("injected crash before journal write")
+				}
+				if err == nil {
+					journal[name] = out
+				}
+				return out, err
+			}
+			if v, err := m.executeRunSteps(ctx, in, step); err == nil || !strings.Contains(err.Error(), "injected crash") {
+				t.Errorf("Failure was swallowed: %+v %v", v, err)
+			}
+			before, err := m.Brain.Store.ListArtifacts(ctx, in.ProjectID, 10)
+			if err != nil || len(before) != 1 {
+				t.Fatalf("Expected one artifact before replay: %+v %v", before, err)
+			}
+			if tc.trigger != "" {
+				if _, err := db.ExecContext(ctx, `DROP TRIGGER finalization_crash`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fail = false
+			v, err := m.executeRunSteps(ctx, in, step)
+			if err != nil || v == nil || !v.Success || v.ArtifactID != before[0].ID {
+				t.Fatalf("Replay failed: %+v %v", v, err)
+			}
+			run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+			if err != nil || run.Status != "succeeded" || run.Verdict.ArtifactID != v.ArtifactID {
+				t.Fatalf("Run not finalized: %+v %v", run, err)
+			}
+			ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+			if err != nil || ch.Status != brain.ForgeStatusReady || ch.Files["main.go"] != "package main" {
+				t.Fatalf("Change not finalized: %+v %v", ch, err)
+			}
+			cards, err := m.Brain.Store.ListInboxTasks(ctx, true)
+			if err != nil || len(cards) != 1 || cards[0].Card.ArtifactID != v.ArtifactID {
+				t.Fatalf("Expected one review card: %+v %v", cards, err)
+			}
+			arts, err := m.Brain.Store.ListArtifacts(ctx, in.ProjectID, 10)
+			if err != nil || len(arts) != 1 {
+				t.Fatalf("Expected one artifact: %+v %v", arts, err)
+			}
+		})
+	}
+}
+
+func TestDurableGenerateRefusalRotatesImmediatelyAndPersistsCleanFailure(t *testing.T) {
+	var mu sync.Mutex
+	var models []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		models = append(models, req.Model)
+		mu.Unlock()
+		if req.Model == "openai/primary-test" {
+			http.Error(w, "MissingSessionID https://example.com/help", http.StatusBadRequest)
+			return
+		}
+		respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Create a package")
+	in.Budget.MaxSteps, in.Budget.MaxStrikes = 1, 1
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		out, err := fn(t.Context())
+		if strings.HasPrefix(name, "generate") && err != nil {
+			t.Fatalf("generation escaped as a retryable durable step: %v", err)
+		}
+		return out, err
+	})
+	if err != nil || !v.Success {
+		t.Fatalf("fallback build: %+v %v", v, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(models, []string{"openai/primary-test", "openai/fallback-test"}) {
+		t.Fatalf("wrong model call order: %v", models)
+	}
+	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if len(steps) != 5 || run.Steps != len(steps) || steps[1].Attempt != 1 || steps[2].Attempt != 2 || steps[1].Phase != "generate" || steps[2].Thinking == "" || steps[2].OutputTokens == 0 {
+		t.Fatalf("rail and run disagree: run=%+v steps=%+v", run, steps)
+	}
+	for i, st := range steps {
+		if st.Seq != i+1 || st.Model == "" {
+			t.Fatalf("bad step %+v", st)
+		}
+	}
+	if !strings.Contains(steps[1].Summary, "switched to the next model") || strings.Contains(steps[1].Summary, "https://") || !strings.Contains(steps[1].Detail, "https://example.com/help") {
+		t.Fatalf("bad human failure: %+v", steps[1])
+	}
+}
+
+func TestNoProductChangesLeadVerdictAndDoNotCreateVerifyStep(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "No work", map[string]string{"FORGE_CHANGE.md": "process draft"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Make a change")
+	v, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || v.Success || !strings.Contains(v.Summary, "did not change any product files") || len(v.FilesCreated) != 0 || len(v.Sensors) != 1 || v.Sensors[0].Status != "skipped" {
+		t.Fatalf("misleading verdict: %+v %v", v, err)
+	}
+	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	for i, st := range steps {
+		if st.Seq != i+1 || st.Phase == "verify" || strings.Contains(st.Summary, "Verification sensor(s) failed") {
+			t.Fatalf("unexpected step: %+v", st)
+		}
+	}
+	ch, _ := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if ch.Gate == nil || len(ch.Gate.Causes) == 0 || len(ch.Gate.Options) != 3 || ch.Gate.TaskID == "" {
+		t.Fatalf("missing gate data: %+v", ch)
+	}
+	if closed, err := m.Brain.Store.ReconcileForgeTasks(t.Context(), nil); closed != 0 || err != nil {
+		t.Fatalf("live gate was closed: %d %v", closed, err)
+	}
+}
+
+func TestStopLiveInvocationAndRejectLateWorkflowReplay(t *testing.T) {
+	started, killed := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			if r.URL.Path != "/invocations/inv-test" || r.URL.Query().Get("mode") != "kill" {
+				t.Errorf("unexpected Restate request: %s %s", r.Method, r.URL)
+			}
+			close(killed)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.RestateAdmin = srv.URL
+	in := testBuildInput(t, m, "Build then cancel")
+	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	run.RestateInvocationID = "inv-test"
+	if err := m.Brain.Store.UpsertRun(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	ch := &brain.ForgeChange{ID: "chg-" + in.RunID, SpaceID: in.ProjectID, RunID: in.RunID, Status: brain.ForgeStatusForging}
+	if err := m.Brain.Store.UpsertForgeChange(t.Context(), ch); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := m.executeRunSteps(t.Context(), in, nil); done <- err }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("generation did not start")
+	}
+	cancelCtx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	m.Brain.Store.SetNotifier(func(ev brain.PulseEvent) {
+		if ev.Kind == brain.PulseRunUpdated {
+			disconnect()
+		}
+	})
+	if _, err := m.CancelRun(cancelCtx, in.RunID, "Cancelled by you."); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-killed:
+	default:
+		t.Fatal("disconnect prevented the Restate kill request after cancellation was saved")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected live interruption, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled run did not stop")
+	}
+	if _, err := m.executeRunSteps(t.Context(), in, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late replay was not stopped: %v", err)
+	}
+	ch, _ = m.Brain.Store.GetForgeChange(t.Context(), ch.ID)
+	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if ch.Status != brain.ForgeStatusAbandoned || ch.Gate != nil || len(ch.Files) > 0 || len(steps) != 2 {
+		t.Fatalf("late work resurrected the change: %+v steps=%+v", ch, steps)
+	}
+}
+
+type runCleanupRuntime struct {
+	fakeRuntime
+	attempts []string
+}
+
+func (r *runCleanupRuntime) DestroyRun(_ context.Context, _, id string) error {
+	r.attempts = append(r.attempts, id)
+	if len(r.attempts) == 1 {
+		return errors.New("cleanup temporarily unavailable")
+	}
+	return nil
+}
+
+func TestCancelRunRecoversLostDispatchAndRetriesSandboxCleanup(t *testing.T) {
+	ctx := t.Context()
+	var mu sync.Mutex
+	var sends, kills int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodDelete {
+			kills++
+			if r.URL.Path != "/invocations/inv-lost" {
+				t.Errorf("unexpected kill endpoint: %s", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		sends++
+		if sends == 1 {
+			http.Error(w, "Response lost after acceptance", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"invocationId":"inv-lost","status":"PreviouslyAccepted"}`)
+	}))
+	defer srv.Close()
+	base := buildTestManager(t, srv)
+	rt := &runCleanupRuntime{}
+	m := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt, RestateIngress: srv.URL, RestateAdmin: srv.URL})
+	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Title: "Build a package", Brief: "Build a package", RetryOf: "earlier-change"}
+	if _, err := m.StartRun(ctx, in); err == nil {
+		t.Fatal("expected dispatch error")
+	}
+	if _, err := m.CancelRun(ctx, in.RunID, "Cancelled by you."); err == nil {
+		t.Fatal("expected the temporary cleanup failure")
+	}
+	fresh := NewManager(Manager{Brain: base.Brain, Router: base.Router, Runtime: rt, RestateIngress: srv.URL, RestateAdmin: srv.URL})
+	if err := fresh.ReconcileRunCancellations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.ReconcileRunCancellations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := base.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil || stored.Status != "cancelled" || stored.RestateInvocationID != "inv-lost" || !slices.Equal(rt.attempts, []string{in.RunID, in.RunID}) {
+		t.Fatalf("cleanup did not persist across restart: run=%+v err=%v attempts=%v", stored, err, rt.attempts)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sends != 2 || kills < 1 {
+		t.Fatalf("unexpected dispatch or kill counts: sends=%d kills=%d", sends, kills)
+	}
+}
+
+type buildSpanSink struct{ store *brain.Store }
+
+func (s buildSpanSink) RecordSpan(ctx context.Context, span telemetry.SpanRecord) error {
+	return s.store.InsertTraceSpan(ctx, &brain.TraceSpan{
+		TraceID: span.TraceID, SpanID: span.SpanID, ParentSpanID: span.ParentSpanID, RunID: span.RunID,
+		Op: span.Op, Status: span.Status, StartedAt: span.StartedAt, DurationMs: span.DurationMs, Attrs: span.Attrs,
+	})
+}
+
+func TestWorkerTraceContainsStepsModelAndSensorInSameWaterfall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	prior := telemetry.DefaultTracer()
+	tracer := telemetry.NewTracer(telemetry.TracerConfig{Stdout: io.Discard, Sink: buildSpanSink{m.Brain.Store}})
+	telemetry.SetDefaultTracer(tracer)
+	t.Cleanup(func() {
+		telemetry.SetDefaultTracer(prior)
+		tracer.Close()
+	})
+	in := testBuildInput(t, m, "Trace this build")
+	if _, err := m.executeRunSteps(t.Context(), in, func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		return fn(context.Background())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spans, err := m.Brain.Store.ListTraceSpansByRunID(t.Context(), in.RunID, 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]brain.TraceSpan)
+	counts := make(map[string]int)
+	for _, sp := range spans {
+		counts[sp.Op]++
+		ids[sp.SpanID] = sp
+		if sp.TraceID != in.TraceID {
+			t.Fatalf("span escaped the worker trace: %+v", sp)
+		}
+	}
+	if counts["worker.run"] != 1 || counts["worker.step"] < 4 || counts["model.turn"] != 1 || counts["worker.sensor"] != 1 {
+		t.Fatalf("missing spans: %+v", counts)
+	}
+	for _, sp := range spans {
+		if sp.Op == "worker.run" && sp.ParentSpanID != "" {
+			t.Fatalf("worker root refers to a nonexistent parent: %+v", sp)
+		}
+		if sp.Op == "model.turn" || sp.Op == "worker.sensor" || sp.Op == "worker.step" {
+			parent, ok := ids[sp.ParentSpanID]
+			if !ok || sp.StartedAt.Before(parent.StartedAt) {
+				t.Fatalf("invalid parent or timing: %+v", sp)
+			}
+		}
+		if sp.Op == "model.turn" && (sp.Attrs["attempt"] != float64(1) || sp.Attrs["out_tok"] == nil || sp.Attrs["model"] != in.Model) {
+			t.Fatalf("missing call facts: %+v", sp)
+		}
+	}
+}
+
+func TestWorkerPersistsLiveAPISSEAndSubscriptionNDJSON(t *testing.T) {
+	for _, model := range []string{"opencode-go/worker-test", "sub/claude/worker-test"} {
+		t.Run(model, func(t *testing.T) {
+			remote := strings.HasPrefix(model, "sub/")
+			finish := make(chan struct{})
+			progress := make(chan struct{})
+			var runID string
+			bundle := `{"summary":"Added the entry point.","files":{"main.go":"package main"}}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				flush := w.(http.Flusher)
+				wait := func(ch <-chan struct{}) bool {
+					select {
+					case <-ch:
+						return true
+					case <-r.Context().Done():
+						return false
+					}
+				}
+				if remote {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					enc := json.NewEncoder(w)
+					emit := func(ev engine.StreamEvent) {
+						_ = enc.Encode(engine.RemoteSubStreamEvent{Type: "event", Event: &ev})
+						flush.Flush()
+					}
+					emit(engine.StreamEvent{Type: "status", Phase: "queued", Message: "Waiting for a model slot"})
+					if !wait(progress) {
+						return
+					}
+					emit(engine.StreamEvent{Type: "status", Phase: "model_slot"})
+					emit(engine.StreamEvent{Type: "thought_progress", Tokens: 64})
+					emit(engine.StreamEvent{Type: "thought_delta", Text: "Reviewing modules"})
+					if wait(finish) {
+						emit(engine.StreamEvent{Type: "text_delta", Text: bundle})
+						_ = enc.Encode(engine.RemoteSubStreamEvent{Type: "result", Result: &engine.TurnResult{Text: bundle, OutputTokens: 90}})
+					}
+					return
+				}
+				if got := r.Header.Get("x-opencode-session"); got != runID {
+					t.Errorf("worker lost its provider session: %q", got)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Reviewing modules\"}}]}\n\n")
+				flush.Flush()
+				if wait(finish) {
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", bundle)
+				}
+			}))
+			defer srv.Close()
+			m := buildTestManager(t, srv)
+			m.Engines = engine.NewRegistry(engine.NewRemoteSubAdapter("claude-cli", srv.URL, "", ""))
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			in := testBuildInput(t, m, "Create main")
+			in.Model, runID = model, in.RunID
+			done := make(chan error, 1)
+			go func() {
+				v, err := m.executeRunSteps(ctx, in, nil)
+				if err == nil && !v.Success {
+					err = fmt.Errorf("generation failed: %+v", v)
+				}
+				done <- err
+			}()
+			defer func() {
+				cancel()
+				if done != nil {
+					<-done
+				}
+			}()
+			await := func(accept func(brain.RunStep) bool) {
+				t.Helper()
+				ticker := time.NewTicker(20 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					steps, _ := m.Brain.Store.ListRunSteps(ctx, in.RunID)
+					for _, step := range steps {
+						if step.Phase == "generate" && step.Status == "running" && accept(step) {
+							return
+						}
+					}
+					select {
+					case <-ticker.C:
+					case <-ctx.Done():
+						t.Fatalf("progress not persisted before stream ended: %+v", steps)
+					}
+				}
+			}
+			if remote {
+				await(func(s brain.RunStep) bool { return s.WaitMs > 2000 && s.WaitReason == "model_queue" })
+				close(progress)
+			}
+			await(func(s brain.RunStep) bool {
+				return s.Thinking == "Reviewing modules" && s.OutputTokens > 0 && (!remote || s.OutputTokens >= 64)
+			})
+			close(finish)
+			err := <-done
+			done = nil
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDispatchTitleUsesFastRoleAndKeepsWordBoundaries(t *testing.T) {
+	const good = "Add edit support to existing todo app"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model != "opencode-go/title-test" || r.Header.Get("x-opencode-session") != "title-run" {
+			t.Errorf("wrong title model or session: %s %q", req.Model, r.Header.Get("x-opencode-session"))
+		}
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, good+".")
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := RunInput{RunID: "title-run", ProjectID: "test-space", Brief: "Build a working app. Here are all the detailed requirements."}
+	if got := m.dispatchTitle(t.Context(), in); got != good {
+		t.Fatalf("title %q wanted %q", got, good)
+	}
+	m.Router = nil
+	if got := m.dispatchTitle(t.Context(), in); got != "Build a working app" {
+		t.Fatalf("unbounded fallback %q", got)
+	}
+}

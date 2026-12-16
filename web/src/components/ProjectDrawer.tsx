@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, GitBranch, Layers, Play, Plus, Trash2 } from "lucide-react";
 import { apiFetch, ProjectDetail, RunItem } from "../api";
 import { Button, SlideDrawer } from "../ui";
-import { formatRelativeTime, formatRouteBadge, runWithToast, sanitizeHumanText } from "../utils";
+import { canonicalSpaceStage, formatRelativeTime, formatRouteBadge, runWithToast, sanitizeHumanText, spaceStageLabel } from "../utils";
 
 const INPUT_CLS = "rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]";
 
@@ -61,7 +61,7 @@ export default function ProjectDrawer({
 
   const updateWake = (nextWake: string) =>
     void mutate(async (pid) => {
-      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/stage`, { method: "POST", json: { stage: nextWake ? "parked" : project!.project.stage, wake_condition: nextWake } });
+      await apiFetch(`/api/v1/projects/${encodeURIComponent(pid)}/stage`, { method: "POST", json: { stage: nextWake ? "parked" : canonicalSpaceStage(project!.project.stage), wake_condition: nextWake } });
       await onReloadProject(pid);
       await onRefresh();
       showToast(nextWake ? `Parked with wake: ${nextWake}` : "Cleared wake condition");
@@ -119,7 +119,7 @@ export default function ProjectDrawer({
       loading={busy}
       loadingTone="oculus"
       title={project?.project.name}
-      subtitle={project ? `${project.project.id} / ${project.project.stage}` : undefined}
+      subtitle={project ? `${project.project.id} / ${spaceStageLabel(project.project)}` : undefined}
       headerActions={project ? <Button variant="primary" size="sm" onClick={() => onOpenInStream(project.project.id)}><Play className="w-3 h-3" /> Open in Stream</Button> : undefined}
     >
       {project && (

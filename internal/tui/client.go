@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -38,20 +39,78 @@ func NewClient(baseURL, token string) *Client {
 
 type EnrichedTank struct {
 	brain.Tank
+	Configured   bool                `json:"configured"`
+	DisplayName  string              `json:"display_name,omitempty"`
+	Status       string              `json:"status,omitempty"`
 	Pool         string              `json:"pool,omitempty"`
+	Tier         string              `json:"tier,omitempty"`
 	Windows      []usage.QuotaWindow `json:"windows,omitempty"`
 	AvgTokPerSec float64             `json:"avg_tok_per_sec,omitempty"`
 }
 
 type TankUsageLedger struct {
-	CostUSD  float64 `json:"cost_usd"`
-	SavedUSD float64 `json:"saved_usd"`
+	LogicalModel string  `json:"logical_model,omitempty"`
+	Requests     int64   `json:"requests,omitempty"`
+	CostUSD      float64 `json:"cost_usd"`
+	SavedUSD     float64 `json:"saved_usd"`
 }
 
+// PolicyView is one role of the routing policy with its GitOps value and any live override.
 type PolicyView struct {
-	Role         string `json:"role"`
-	PrimaryModel string `json:"primary_model"`
-	Enabled      bool   `json:"enabled"`
+	Scope             string     `json:"scope,omitempty"`
+	Role              string     `json:"role"`
+	PrimaryModel      string     `json:"primary_model"`
+	Fallbacks         []string   `json:"fallbacks,omitempty"`
+	Enabled           bool       `json:"enabled"`
+	IsOverride        bool       `json:"is_override"`
+	Description       string     `json:"description,omitempty"`
+	DisplayName       string     `json:"display_name,omitempty"`
+	ConfigPrimary     string     `json:"config_primary,omitempty"`
+	ConfigFallbacks   []string   `json:"config_fallbacks,omitempty"`
+	OverrideScope     *string    `json:"override_scope,omitempty"`
+	OverrideUpdatedAt *time.Time `json:"override_updated_at,omitempty"`
+	CostHint          *CostHint  `json:"cost_hint,omitempty"`
+}
+
+// CostHint names the model and pool a deliberate Frontier turn would draw on.
+type CostHint struct {
+	DisplayName string `json:"display_name"`
+	PoolLabel   string `json:"pool_label"`
+	LeftPct     *int   `json:"left_pct"`
+}
+
+// AttentionCounter counts Forge changes in one state and names the oldest of them.
+type AttentionCounter struct {
+	Count   int    `json:"count"`
+	ID      string `json:"id,omitempty"`
+	SpaceID string `json:"space_id,omitempty"`
+}
+
+// AttentionCounters is the one attention vocabulary: running, needs you, ready.
+type AttentionCounters struct {
+	Running  AttentionCounter `json:"running"`
+	NeedsYou AttentionCounter `json:"needs_you"`
+	Ready    AttentionCounter `json:"ready"`
+}
+
+// LowPoolWarning is set when the pool behind the Mouth is close to empty.
+type LowPoolWarning struct {
+	Pool      string     `json:"pool"`
+	PoolLabel string     `json:"pool_label"`
+	Window    string     `json:"window"`
+	LeftPct   int        `json:"left_pct"`
+	ResetAt   *time.Time `json:"reset_at"`
+	NextModel *struct {
+		Model       string `json:"model"`
+		DisplayName string `json:"display_name"`
+	} `json:"next_model"`
+}
+
+// ContextMeter is the input size of the last Mouth turn in a Space over the model window.
+type ContextMeter struct {
+	InputTokens int `json:"input_tokens"`
+	Window      int `json:"window"`
+	Pct         int `json:"pct"`
 }
 
 type StatusPayload struct {
@@ -64,6 +123,14 @@ type StatusPayload struct {
 	ActiveRuns      int                      `json:"active_runs"`
 	ActiveRunSteps  map[string]brain.RunStep `json:"active_run_steps"`
 	RecentRuns      []brain.Run              `json:"recent_runs"`
+	Policies        []PolicyView             `json:"policies,omitempty"`
+	Counters        *AttentionCounters       `json:"counters,omitempty"`
+	LowPoolWarning  *LowPoolWarning          `json:"low_pool_warning,omitempty"`
+	Context         *ContextMeter            `json:"context,omitempty"`
+	Timezone        string                   `json:"timezone,omitempty"`
+	Warming         bool                     `json:"warming,omitempty"`
+	StaleMs         int64                    `json:"stale_ms,omitempty"`
+	contextSpace    string
 }
 
 type StreamEventPayload struct {
@@ -78,6 +145,13 @@ type StreamEventPayload struct {
 		Output      string           `json:"output"`
 		Truncated   bool             `json:"truncated"`
 		Attachments []brain.Artifact `json:"attachments"`
+		Error       string           `json:"error"`
+		Code        string           `json:"code"`
+		Detail      string           `json:"detail"`
+		Retryable   bool             `json:"retryable"`
+		Status      string           `json:"status"`
+		Survived    string           `json:"survived"`
+		Dispatches  []DispatchRef    `json:"dispatches"`
 	} `json:"payload"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -146,11 +220,14 @@ type SSEChunk struct {
 	StatusMessage  string             `json:"message"`
 	TTFTMs         int64              `json:"ttft_ms"`
 	ApproxTokens   int                `json:"approx_tokens"`
+	Tokens         int                `json:"tokens"`
 	TokPerSec      float64            `json:"tok_per_sec"`
 	ToolCallID     string             `json:"tool_call_id"`
 	ToolName       string             `json:"tool_name"`
 	ToolArgs       string             `json:"args"`
 	ToolResult     string             `json:"result"`
+	Dispatches     []DispatchRef      `json:"dispatches"`
+	Survived       string             `json:"survived"`
 	Final          *engine.TurnResult `json:"-"`
 	Err            error              `json:"-"`
 	ErrCode        string             `json:"code"`
@@ -160,11 +237,23 @@ type SSEChunk struct {
 
 // RealtimePulse represents a server-sent cluster event from GET /api/v1/realtime.
 type RealtimePulse struct {
-	Kind      string `json:"kind"`
-	ProjectID string `json:"project_id,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Timestamp int64  `json:"ts,omitempty"`
-	Connected *bool  `json:"-"`
+	Kind      string          `json:"kind"`
+	ProjectID string          `json:"project_id,omitempty"`
+	ID        string          `json:"id,omitempty"`
+	Timestamp int64           `json:"ts,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Connected *bool           `json:"-"`
+}
+
+// StatusPulse is the part of the status snapshot the server pushes when it changes, so
+// clients do not poll for counters, quotas or the Mouth model.
+type StatusPulse struct {
+	Quotas          []usage.PlanQuota  `json:"quotas"`
+	Counters        *AttentionCounters `json:"counters"`
+	LowPoolWarning  *LowPoolWarning    `json:"low_pool_warning"`
+	InboxOpenCount  *int               `json:"inbox_open_count"`
+	ActiveRuns      *int               `json:"active_runs"`
+	ForegroundModel string             `json:"foreground_model"`
 }
 
 type SuggestRequest = localai.CompleteRequest
@@ -270,8 +359,34 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if zone := localZoneName(); zone != "" {
+		req.Header.Set("X-Client-Timezone", zone)
+	}
 	return req, nil
 }
+
+var localZoneOnce = sync.OnceValue(func() string {
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" && tz != "Local" {
+		if _, err := time.LoadLocation(strings.TrimPrefix(tz, ":")); err == nil {
+			return strings.TrimPrefix(tz, ":")
+		}
+	}
+	if name := time.Local.String(); name != "" && name != "Local" {
+		return name
+	}
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if _, zone, ok := strings.Cut(target, "zoneinfo/"); ok {
+			if _, err := time.LoadLocation(zone); err == nil {
+				return zone
+			}
+		}
+	}
+	return ""
+})
+
+// localZoneName returns the IANA name of the user's zone so the server and the Mouth can
+// speak in local time. It is empty when the zone can not be named.
+func localZoneName() string { return localZoneOnce() }
 
 func (c *Client) doRaw(ctx context.Context, method, path string, body io.Reader, ct string) (*http.Response, error) {
 	req, err := c.newRequest(ctx, method, path, body, ct)
@@ -369,7 +484,16 @@ func withQueryParam(path, key, val string) string {
 }
 
 func (c *Client) FetchStatus(ctx context.Context) (*StatusPayload, error) {
-	return apiDo[*StatusPayload](c, ctx, http.MethodGet, "/api/v1/status", nil)
+	return c.FetchStatusFor(ctx, "")
+}
+
+// FetchStatusFor reads the status snapshot with the context meter of one Space.
+func (c *Client) FetchStatusFor(ctx context.Context, spaceID string) (*StatusPayload, error) {
+	st, err := apiDo[*StatusPayload](c, ctx, http.MethodGet, withQueryParam("/api/v1/status", "project_id", spaceID), nil)
+	if st != nil {
+		st.contextSpace = spaceID
+	}
+	return st, err
 }
 func (c *Client) FetchRunSteps(ctx context.Context, runID string) ([]brain.RunStep, []brain.RunSteer, error) {
 	out, err := apiDo[struct {
@@ -704,8 +828,23 @@ func (c *Client) StreamChat(ctx context.Context, projectID, message, model strin
 	return c.StreamChatWithContext(ctx, projectID, message, model, fork, attachments, nil)
 }
 
+// ChatOptions describes one chat turn. Peek asks for a light Side-Peek answer: the fast
+// role with a slim context that is not stored in the Stream.
+type ChatOptions struct {
+	ProjectID, Message, Model string
+	Fork, Peek                bool
+	Attachments               []string
+	LocalCtx                  *LocalContext
+}
+
 // StreamChatWithContext opens an SSE stream to POST /api/v1/stream/chat with optional local_context metadata.
 func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, model string, fork bool, attachments []string, localCtx *LocalContext) <-chan SSEChunk {
+	return c.StreamChatOpts(ctx, ChatOptions{ProjectID: projectID, Message: message, Model: model, Fork: fork, Attachments: attachments, LocalCtx: localCtx})
+}
+
+// StreamChatOpts opens an SSE stream to POST /api/v1/stream/chat.
+func (c *Client) StreamChatOpts(ctx context.Context, opts ChatOptions) <-chan SSEChunk {
+	projectID, message, model, fork, attachments, localCtx := opts.ProjectID, opts.Message, opts.Model, opts.Fork || opts.Peek, opts.Attachments, opts.LocalCtx
 	ch := make(chan SSEChunk, 64)
 	go func() {
 		defer close(ch)
@@ -715,6 +854,12 @@ func (c *Client) StreamChatWithContext(ctx context.Context, projectID, message, 
 			}
 		}()
 		payload := map[string]any{"project_id": projectID, "message": message, "model": model, "fork": fork, "stream": true, "attachments": attachments}
+		if opts.Peek {
+			payload["peek"] = true
+		}
+		if zone := localZoneName(); zone != "" {
+			payload["timezone"] = zone
+		}
 		if localCtx != nil {
 			payload["local_context"] = localCtx
 		}
@@ -805,22 +950,42 @@ func decodeSSEStream(r io.Reader, ch chan<- SSEChunk) (receivedContent, sawTermi
 				var chunk SSEChunk
 				_ = json.Unmarshal([]byte(data), &chunk)
 				chunk.Event = curEvent
-				if (curEvent == "status" && chunk.StatusMessage == "") || (curEvent == "thought" && chunk.Text == "") {
+				if (curEvent == "status" && chunk.StatusMessage == "") || (curEvent == "thought" && chunk.Text == "" && chunk.Tokens == 0) {
 					continue
 				}
 				if curEvent == "thought" || curEvent == "tool_start" || curEvent == "tool_result" || (curEvent == "delta" && chunk.Text != "") {
 					receivedContent = true
 				}
 				ch <- chunk
+			case "dispatch":
+				var dispatch DispatchRef
+				if json.Unmarshal([]byte(data), &dispatch) == nil && (dispatch.RunID != "" || dispatch.ChangeID != "") {
+					receivedContent = true
+					ch <- SSEChunk{Event: "dispatch", Dispatches: []DispatchRef{dispatch}}
+				}
 			case "done":
-				var res engine.TurnResult
+				var res struct {
+					engine.TurnResult
+					Dispatches []DispatchRef `json:"dispatches"`
+				}
 				if json.Unmarshal([]byte(data), &res) == nil {
 					receivedContent, sawTerminal = true, true
-					ch <- SSEChunk{Event: "done", Final: &res}
+					ch <- SSEChunk{Event: "done", Final: &res.TurnResult, Dispatches: res.Dispatches}
 				}
+			case "cancelled":
+				sawTerminal = true
+				ch <- SSEChunk{Event: "cancelled"}
 			case "error":
 				sawTerminal = true
-				ch <- errChunk(parseStructuredErr(0, []byte(data)))
+				chunk := errChunk(parseStructuredErr(0, []byte(data)))
+				var payload struct {
+					Dispatches []DispatchRef `json:"dispatches"`
+					Survived   string        `json:"survived"`
+				}
+				if json.Unmarshal([]byte(data), &payload) == nil {
+					chunk.Dispatches, chunk.Survived = payload.Dispatches, payload.Survived
+				}
+				ch <- chunk
 			}
 		}
 	}

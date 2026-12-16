@@ -162,7 +162,7 @@ func TestSchemaDriftFaultIsolationAndStaleRetention(t *testing.T) {
 			return map[string]PlanQuota{
 				"google": {
 					Pool: "google", Status: StatusOK,
-					Windows: []QuotaWindow{{Label: "5h", RemainingPct: 80, UsedPct: 20}},
+					Windows: []QuotaWindow{{Label: "5h", RemainingPct: 80, UsedPct: 20, ModelScope: "gemini"}},
 				},
 				"chatgpt": {
 					Pool: "chatgpt", Status: StatusOK,
@@ -183,8 +183,8 @@ func TestSchemaDriftFaultIsolationAndStaleRetention(t *testing.T) {
 	}
 
 	snap1 := mgr.Refresh(context.Background())
-	if snap1["google"].Status != StatusOK || snap1["google"].EffectiveRemainingPct != 80 {
-		t.Fatalf("expected google ok 80%%, got %+v", snap1["google"])
+	if snap1["google-gemini"].Status != StatusOK || snap1["google-gemini"].EffectiveRemainingPct != 80 {
+		t.Fatalf("expected google ok 80%%, got %+v", snap1["google-gemini"])
 	}
 	if snap1["minimax"].Status != StatusOK || snap1["minimax"].EffectiveRemainingPct != 90 {
 		t.Fatalf("expected minimax ok 90%%, got %+v", snap1["minimax"])
@@ -192,15 +192,15 @@ func TestSchemaDriftFaultIsolationAndStaleRetention(t *testing.T) {
 
 	now = now.Add(5 * time.Minute)
 	snap2 := mgr.Refresh(context.Background())
-	g := snap2["google"]
+	g := snap2["google-gemini"]
 	if g.Status != StatusParseError || !g.Stale || g.EffectiveRemainingPct != 80 || len(g.Windows) != 1 {
 		t.Fatalf("expected google parse_error retaining stale 80%% window, got %+v", g)
 	}
 	if snap2["chatgpt"].Status != StatusOK || snap2["chatgpt"].EffectiveRemainingPct != 92 {
 		t.Fatalf("expected chatgpt unaffected ok 92%%, got %+v", snap2["chatgpt"])
 	}
-	if recMetrics.probeOK["google"] {
-		t.Fatal("expected prometheus probe_ok{pool=google} to be false after parse_error")
+	if recMetrics.probeOK["google-gemini"] {
+		t.Fatal("expected prometheus probe_ok{pool=google-gemini} to be false after parse_error")
 	}
 	if !recMetrics.probeOK["chatgpt"] {
 		t.Fatal("expected prometheus probe_ok{pool=chatgpt} to remain true")

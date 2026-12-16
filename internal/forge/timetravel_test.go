@@ -42,6 +42,17 @@ func TestFreezeResumeAndCRIUCheckpoint(t *testing.T) {
 		t.Fatalf("SyncChange: %v", err)
 	}
 
+	if _, err := mgr.FreezeChange(ctx, ch.ID, blobs, FreezeInput{StepNum: 2}); !errors.Is(err, brain.ErrStateChanged) {
+		t.Fatalf("FreezeChange accepted a running change: %v", err)
+	}
+	if _, err := store.GetLatestForgeCheckpoint(ctx, ch.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("FreezeChange recorded a checkpoint for a running change: %v", err)
+	}
+	ch.Status = brain.ForgeStatusReady
+	if err := store.SaveForgeChange(ctx, ch, brain.ForgeStatusForging); err != nil {
+		t.Fatal(err)
+	}
+
 	// Workspace freeze with BlobStore.
 	res, err := mgr.FreezeChange(ctx, ch.ID, blobs, FreezeInput{StepNum: 2})
 	if err != nil {
@@ -57,7 +68,8 @@ func TestFreezeResumeAndCRIUCheckpoint(t *testing.T) {
 		t.Fatalf("expected checkpoint blob %s in BlobStore (ok=%v sz=%d)", res.Checkpoint.Blake3Hash, ok, sz)
 	}
 
-	// Simulate workspace drift on stored change, then ResumeChange restores checkpointed files.
+	// Simulate workspace drift while the stored change remains frozen.
+	ch = res.Change
 	ch.Files = map[string]string{"retry.go": "corrupted-later-edit"}
 	if err := store.UpsertForgeChange(ctx, ch); err != nil {
 		t.Fatalf("UpsertForgeChange drift: %v", err)
@@ -113,7 +125,7 @@ func TestForkChangeTimeTravelAndAllStatuses(t *testing.T) {
 		SpaceID: "fork-space",
 		Title:   "API Gateway",
 		Summary: "Base change",
-		Status:  brain.ForgeStatusForging,
+		Status:  brain.ForgeStatusReady,
 		Files: map[string]string{
 			"gw.go": "package gw\nfunc Version() int { return 1 }\n",
 		},
@@ -131,7 +143,7 @@ func TestForkChangeTimeTravelAndAllStatuses(t *testing.T) {
 	src.Files = map[string]string{
 		"gw.go": "package gw\nfunc Version() int { return 2 }\n",
 	}
-	src.Status = brain.ForgeStatusForging
+	src.Status = brain.ForgeStatusReady
 	if err := store.UpsertForgeChange(ctx, src); err != nil {
 		t.Fatalf("UpsertForgeChange step 5: %v", err)
 	}

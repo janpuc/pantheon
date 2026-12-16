@@ -84,6 +84,7 @@ func (s *Server) forEachMicroModel(ctx context.Context, timeout time.Duration, t
 	if fb := strings.TrimSpace(s.Router.RolesConfig().MicroTaskFallback); fb != "" && fb != candidates[0] {
 		candidates = append(candidates, fb)
 	}
+	ctx = engine.WithProviderSession(ctx, brain.NewID())
 	for _, model := range candidates {
 		if !apiAdapter.CanRoute(model) {
 			continue

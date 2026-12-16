@@ -25,6 +25,7 @@ import (
 
 const (
 	MaxInlineOutputBytes    = 4096
+	MaxModelToolResultBytes = 24 << 10
 	DefaultTimeoutMs        = 30000
 	IsolateMemoryLimitBytes = 64 * 1024 * 1024
 	DefaultIsolatePoolSize  = 3
@@ -72,9 +73,16 @@ type RunStarter interface {
 	StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error)
 }
 
+type RunCanceller interface {
+	CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error)
+}
+
 type ForgeController interface {
 	LandChange(ctx context.Context, changeID string) (any, error)
 	UndoChange(ctx context.Context, changeID string) (any, error)
+	GitLog(ctx context.Context, spaceID string, limit int) (string, error)
+	GitShow(ctx context.Context, spaceID, ref string) (string, error)
+	GitRead(ctx context.Context, spaceID, path, ref string) (string, error)
 }
 
 type ExecRequest struct {
@@ -265,8 +273,12 @@ declare const pantheon: {
   retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number }, scope?: string, layer?: string, confidence?: number): { id: string };
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   startRun(projectId: string, prompt: string, repoUrl?: string): { id: string; project_id: string; status: string; model?: string };
+  cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
-  listInbox(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
+  listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
+  gitLog(spaceId: string, limit?: number): string;
+  gitShow(spaceId: string, ref: string): string;
+  gitRead(spaceId: string, path: string, ref?: string): string;
   listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
   landChange(changeId: string): { change: any; symbols_indexed: number; mirrored: boolean };
   undoChange(changeId: string): any;
@@ -365,9 +377,7 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 			fmt.Fprintf(&b, "  %q: {\n", srv)
 			for _, t := range byServer[srv] {
 				if desc := strings.ReplaceAll(strings.TrimSpace(t.Description), "\n", " "); desc != "" {
-					if len(desc) > 120 {
-						desc = desc[:120] + "..."
-					}
+					desc = capToolText(desc, 120, " [trimmed]")
 					fmt.Fprintf(&b, "    /** %s */\n", desc)
 				}
 				fmt.Fprintf(&b, "    %q(args?: %s): any;\n", t.Name, formatSchemaProps(t.InputSchema))
@@ -395,7 +405,24 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 			b.WriteString("};\n")
 		}
 	}
-	return b.String(), nil
+	return LimitModelToolResult(b.String()), nil
+}
+
+// LimitModelToolResult bounds the text passed from Code Mode to a model.
+func LimitModelToolResult(text string) string {
+	const notice = "\n[Tool result truncated. Narrow the query by tool name, file, or result limit.]"
+	return capToolText(text, MaxModelToolResultBytes, notice)
+}
+
+func capToolText(text string, limit int, notice string) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit - len(notice)
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + notice
 }
 
 func formatSchemaProps(schema map[string]any) string {
@@ -496,10 +523,11 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 				artID = art.ID
 			}
 		}
-		preview := fullPayload
-		if len(preview) > 2048 {
-			preview = preview[:1024] + "\n...[overflow saved to artifact]...\n" + preview[len(preview)-768:]
+		notice := "\n[Tool result truncated. Request fewer results or narrower fields.]"
+		if artID != "" {
+			notice = "\n[Tool result truncated. Read the saved artifact or narrow the query.]"
 		}
+		preview := capToolText(fullPayload, 2048, notice)
 		res = &ExecResult{Stdout: preview, ArtifactID: artID, Truncated: true, DurationMs: time.Since(start).Milliseconds()}
 	}
 	return res, nil
@@ -811,6 +839,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 
 	reg("web", map[string]hostMethod{"fetch": webFetchFn, "search": webSearchFn})
 
+	listDecisions := hostMethod{softBrain: true, emptyList: true, fn: func(_ hostArgs) (any, error) {
+		return e.Brain.Store.ListInboxTasks(ctx, false)
+	}}
 	reg("pantheon", map[string]hostMethod{
 		"readState": bindHostMethod(0, false, func(a hostArgs) (any, error) {
 			state := map[string]any{}
@@ -832,8 +863,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			} else {
 				projects, err := e.Brain.Store.ListProjects(ctx)
 				setIf("projects", projects, err)
-				inbox, err := e.Brain.Store.ListInboxTasks(ctx, false)
-				setIf("inbox", inbox, err)
+				decisions, err := e.Brain.Store.ListInboxTasks(ctx, false)
+				setIf("forge_decisions", decisions, err)
+				setIf("inbox", decisions, err)
 			}
 			return state, nil
 		}),
@@ -986,13 +1018,28 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("pantheon.startRun requires non-empty projectId and prompt")
 			}
 			if e.Runs != nil {
-				return e.Runs.StartRun(ctx, pid, prompt, repoURL)
+				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL)
+				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
+					observeRunDispatch(ctx, run)
+				}
+				return run, err
 			}
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
 			}
 			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", StartedAt: time.Now().UTC()}
 			return run, e.Brain.Store.UpsertRun(ctx, run)
+		}),
+		"cancelRun": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.cancelRun requires a run ID")
+			}
+			runs, ok := e.Runs.(RunCanceller)
+			if !ok {
+				return nil, fmt.Errorf("Forge run cancellation is not configured")
+			}
+			return runs.CancelRun(ctx, id, router.RedactSecrets(a.trimStr(1, "")))
 		}),
 		"getRun": {minArgs: 1, softBrain: true, fn: func(a hostArgs) (any, error) {
 			runID := a.trimStr(0, "")
@@ -1013,9 +1060,26 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			return map[string]any{"run": run, "steps": steps, "steers": steers}, nil
 		}},
-		"listInbox": {softBrain: true, emptyList: true, fn: func(_ hostArgs) (any, error) {
-			return e.Brain.Store.ListInboxTasks(ctx, false)
-		}},
+		"listDecisions": listDecisions,
+		"listInbox":     listDecisions,
+		"gitLog": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("Forge is not configured")
+			}
+			return e.Forge.GitLog(ctx, a.trimStr(0, ""), a.int32(1, 10))
+		}),
+		"gitShow": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("Forge is not configured")
+			}
+			return e.Forge.GitShow(ctx, a.trimStr(0, ""), a.trimStr(1, ""))
+		}),
+		"gitRead": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			if e.Forge == nil {
+				return nil, fmt.Errorf("Forge is not configured")
+			}
+			return e.Forge.GitRead(ctx, a.trimStr(0, ""), a.trimStr(1, ""), a.trimStr(2, ""))
+		}),
 		"listChanges": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			var opts struct {
 				SpaceID string `json:"space_id"`

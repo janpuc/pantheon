@@ -17,14 +17,16 @@ const (
 	PulseInboxUpdated   = "inbox_updated"
 	PulseProjectUpdated = "project_updated"
 	PulseForgeUpdated   = "forge_updated"
+	PulseStatus         = "status"
 )
 
 // PulseEvent is a compact state-change notification emitted after Store writes.
 type PulseEvent struct {
-	Kind      string `json:"kind"` // stream_event | run_updated | run_step | inbox_updated | project_updated | forge_updated
-	ProjectID string `json:"project_id,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Timestamp int64  `json:"ts"`
+	Kind      string          `json:"kind"` // stream_event | run_updated | run_step | inbox_updated | project_updated | forge_updated
+	ProjectID string          `json:"project_id,omitempty"`
+	ID        string          `json:"id,omitempty"`
+	Timestamp int64           `json:"ts"`
+	Data      json.RawMessage `json:"data,omitempty"`
 }
 
 // SetNotifier registers an in-process callback invoked whenever Store mutates watched state.

@@ -64,14 +64,25 @@ func (s *Server) handleGetRunTrace() http.HandlerFunc {
 		}
 		spans = nonNil(spans)
 		traceID := ""
+		if run, err := s.Brain.Store.GetRun(r.Context(), runID); err == nil {
+			traceID = run.TraceID
+		}
+		type timedSpan struct {
+			brain.TraceSpan
+			StartOffsetMs int64 `json:"start_offset_ms"`
+		}
+		waterfall := make([]timedSpan, 0, len(spans))
 		if len(spans) > 0 {
-			traceID = spans[0].TraceID
+			traceID = firstNonEmptyStr(traceID, spans[0].TraceID)
+			for _, sp := range spans {
+				waterfall = append(waterfall, timedSpan{sp, sp.StartedAt.Sub(spans[0].StartedAt).Milliseconds()})
+			}
 		}
 		return map[string]any{
 			"run_id":   runID,
 			"trace_id": traceID,
-			"spans":    spans,
-			"count":    len(spans),
+			"spans":    waterfall,
+			"count":    len(waterfall),
 		}, nil
 	})
 }
@@ -80,25 +91,12 @@ func (s *Server) refreshForgeMetrics(ctx context.Context) {
 	if s.Metrics == nil || s.Metrics.Telemetry == nil || s.Brain == nil || s.Brain.Store == nil {
 		return
 	}
-	changes, err := s.Brain.Store.ListForgeChanges(ctx, "", "", 500)
+	counts, err := s.Brain.Store.ForgeStatusCounts(ctx)
 	if err != nil {
 		return
 	}
-	counts := map[brain.ForgeChangeStatus]int{
-		brain.ForgeStatusForging:   0,
-		brain.ForgeStatusFrozen:    0,
-		brain.ForgeStatusGate:      0,
-		brain.ForgeStatusReady:     0,
-		brain.ForgeStatusLanded:    0,
-		brain.ForgeStatusAbandoned: 0,
-		brain.ForgeStatusConflict:  0,
+	for _, st := range []brain.ForgeChangeStatus{brain.ForgeStatusForging, brain.ForgeStatusFrozen, brain.ForgeStatusGate,
+		brain.ForgeStatusReady, brain.ForgeStatusLanded, brain.ForgeStatusAbandoned, brain.ForgeStatusConflict} {
+		s.Metrics.Telemetry.ForgeChangesTotal.WithLabelValues(string(st)).Set(float64(counts[st]))
 	}
-	for _, ch := range changes {
-		counts[ch.Status]++
-	}
-	for st, n := range counts {
-		s.Metrics.Telemetry.ForgeChangesTotal.WithLabelValues(string(st)).Set(float64(n))
-	}
-	openHuman := counts[brain.ForgeStatusGate] + counts[brain.ForgeStatusReady]
-	s.Metrics.InboxOpen.Set(float64(openHuman))
 }

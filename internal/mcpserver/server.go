@@ -74,7 +74,7 @@ func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
 			}
 			dts, err := cm.DiscoverAPIs(ctx, args.Query, args.Namespaces)
 			if err != nil {
-				return nil, err
+				return textToolResult(codemode.LimitModelToolResult(sanitizeMCPError(err)), true), nil
 			}
 			return textToolResult(dts, false), nil
 		})
@@ -85,10 +85,11 @@ func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
 			if cm == nil {
 				return nil, fmt.Errorf("code mode engine not configured")
 			}
-			return cm.ExecuteCode(ctx, codemode.ExecRequest{
-				Code:      args.Code,
-				TimeoutMs: args.TimeoutMs,
-			})
+			result, err := cm.ExecuteCode(ctx, codemode.ExecRequest{Code: args.Code, TimeoutMs: args.TimeoutMs})
+			if err != nil {
+				return textToolResult(codemode.LimitModelToolResult(sanitizeMCPError(err)), true), nil
+			}
+			return result, nil
 		})
 }
 

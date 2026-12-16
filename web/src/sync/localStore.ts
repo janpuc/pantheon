@@ -1,3 +1,4 @@
+import { clientTimeZone } from "../api";
 import type { ForgeChange, Project, StatusResponse, StreamEventRecord, SyncSnapshot } from "../api";
 
 const DB_NAME = "pantheon_v2_replica";
@@ -206,6 +207,8 @@ export async function syncSnapshotFromServer(apiBase = "", token = ""): Promise<
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+  const zone = clientTimeZone();
+  if (zone) headers.set("X-Client-Timezone", zone);
   if (existing?.etag) {
     headers.set("If-None-Match", existing.etag);
   }

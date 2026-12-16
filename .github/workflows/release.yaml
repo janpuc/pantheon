@@ -142,13 +142,15 @@ jobs:
         run: |
           mkdir -p dist
           TAG="${{ needs.meta.outputs.tag }}"
+          OVERLAY="$(./scripts/go-overlay.sh)"
+          export GOWORK="$PWD/bin/overlay/go.work"
           PIDS=""
           for target in "darwin/amd64" "linux/amd64" "linux/arm64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             OUT="dist/pantheon_${TAG}_${GOOS}_${GOARCH}"
             (CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-              go build -trimpath -ldflags="-s -w -X main.version=${TAG}" \
+              go build -trimpath -overlay="$OVERLAY" -ldflags="-s -w -X main.version=${TAG}" \
               -o "$OUT" ./cmd/pantheon) &
             PIDS="$PIDS $!"
           done
@@ -191,7 +193,8 @@ jobs:
           mkdir -p dist
           TAG="${{ needs.meta.outputs.tag }}"
           OUT="dist/pantheon_${TAG}_darwin_arm64"
-          go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o "$OUT" ./cmd/pantheon
+          OVERLAY="$(./scripts/go-overlay.sh)"
+          GOWORK="$PWD/bin/overlay/go.work" go build -trimpath -overlay="$OVERLAY" -ldflags="-s -w -X main.version=${TAG}" -o "$OUT" ./cmd/pantheon
           otool -L "$OUT"
           otool -L "$OUT" | grep -q "Vision.framework"
           otool -L "$OUT" | grep "FoundationModels.framework" | grep -q "weak"
@@ -352,6 +355,64 @@ jobs:
           VERSION="${{ needs.meta.outputs.version }}"
           NOTES=$(cat <<EOF
           Release ${TAG} of Pantheon.
+
+          ## Builds that work
+
+          - The worker clones the Space repository before it writes, so a second build starts from the base commit and not from an empty module. (F1)
+          - OpenCode Go calls carry the session header it demands, so the fast role and the fallback chain answer again. (F2)
+          - A provider that refuses a request is skipped to the next model at once instead of retried eight times. (F3)
+          - The subscription runner gets more memory and caps the turns it runs at the same time. (H1)
+
+          ## Two surfaces
+
+          - Stream and Forge are the only surfaces. The Inbox view, the Projects view and the Cluster Workers overlay are gone with their keys, their slash commands and their Picker rows. (Batch I)
+          - The slash menu lists 18 grouped commands instead of 35. (G3)
+          - The PWA and the site follow the same two surfaces and the same copy. (D6, D7)
+
+          ## Keys and composer
+
+          - Land is \`L\`, Abandon is \`A\` and Cancel is \`X\`. A capital key moves \`main\` or ends work, and \`u\` undoes it for a few seconds. (Wave 3)
+          - The Picker moved to \`Ctrl+P\`, the Quotas cockpit to \`Alt+U\` or \`Ctrl+G\` and the Side-Peek to \`Alt+/\`. Readline keeps \`Ctrl+K\`, \`Ctrl+U\` and \`Ctrl+A\`. (G28)
+          - \`Alt+Enter\` interrupts the running turn and sends now. A new line is \`Shift+Enter\` or \`Ctrl+J\`. (Wave 3)
+
+          ## Streaming and the glass cockpit
+
+          - The server streams text and thought deltas over the realtime channel, so a reply arrives in pieces. (B5)
+          - The Stream shows the live tool rows, the thinking tail and the builds that a turn sent to the Forge. (G26, C5)
+          - A cancelled turn leaves a clean marker and the reply that was already saved survives. (F6)
+          - The raw transport error is gone. The Stream says what happened and what survived. (H2, F4)
+
+          ## Forge
+
+          - The change graph groups the work by need, folds the abandoned and failed changes and keeps the selection on new work. (G23, G24)
+          - The inspector opens on the tab that fits the state, the diff is unified and coloured, and the step rail names the model that ran each step. (T5, G25, G6)
+          - A gate offers the decision with the price of the escalation. Land, Undo and Abandon are instant and the undo stays available for a few seconds. (F9, G22)
+
+          ## Chrome and sizes
+
+          - The chrome is one header row, the composer band and one status row. The hints moved into the Shortcuts overlay and the toasts into the notice slot. (Batch J)
+          - Overlays go full screen under 24 rows and the workspace holds together from 40 by 10 up. (G20, G33)
+          - The hardware cursor sits at the composer caret and the layout rules line up. (G30, G14)
+
+          ## Terminal manners and speed
+
+          - The Bubble Tea background probe is removed at build time, so the workspace starts without the five second wait. (G18)
+          - Synchronized output is on for every interactive terminal, the mouse uses cell motion and \`NO_COLOR\` is honoured. (G13, G19, G29)
+          - Times are shown in your own time zone and the status snapshot comes from a cache that the server refreshes. (G8, B1)
+
+          ## Routing truth and observability
+
+          - The route reason names the model that was skipped and the pool that was full. (A5)
+          - The model catalog, the tiers and the frontier policy live in the declarative configuration only.
+          - The dashboard starts with zero series, the runner telemetry is separate from the server telemetry and the live routing state is published over the realtime channel. (E1, E3)
+          - The server Deployment can select on \`app.kubernetes.io/component\`, so \`kubectl logs deploy/pantheon\` lands on the server and not on Restate. Set \`selectorIncludesComponent=true\` on a new install. An existing install runs \`kubectl delete deployment pantheon --cascade=orphan\` first and upgrades with the flag on. (E4)
+
+          ## Breaking key changes
+
+          - Land is \`L\` (was \`l\`), Abandon is \`A\` (was \`a\`) and Cancel is \`X\` (was \`x\`).
+          - The Picker is \`Ctrl+P\` (was \`Ctrl+K\`) and the Quotas cockpit is \`Alt+U\` or \`Ctrl+G\` (was \`Ctrl+U\`).
+          - \`Alt+Enter\` sends now (was a new line). A new line is \`Shift+Enter\` or \`Ctrl+J\`.
+          - The Side-Peek is \`Alt+/\` (was \`Alt+F\`) and Forge is \`Alt+2\`.
 
           ## Artifacts
           - Control plane image: \`ghcr.io/${{ github.repository_owner }}/pantheon:${TAG}@${{ steps.manifests.outputs.pantheon }}\`

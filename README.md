@@ -27,20 +27,20 @@
 
 - **Pantheon is every mind, one roof.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, declarative 5-role routing, and live quota awareness.
 - **Pantheon is a brain that endures.** Decisions, constraints, repository rules (`AGENTS.md`, `SKILL.md`), and multi-repo project context are compiled into durable memory shared across every session and device.
-- **Pantheon is hands that outlast the night.** Restate journals every workflow and Human Gate across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before shipping Pull Requests.
+- **Pantheon is hands that outlast the night.** Restate journals every workflow and every pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
 - **Pantheon is one voice, nothing hidden.** Live Step Rails, token speeds, routing reasons, inline ghost text, and mid-run steering keep every foreground turn and background worker open to inspection.
 - **Pantheon is yours, on your metal.** One Apache-2.0 Go control plane (`pantheond`), zero telemetry, and verifiable SLSA v1 build provenance running on your own cluster.
-- **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready PWA (`Inbox`, `Stream`, `Projects`), and one OpenAPI 3.1 CLI united under a single roof.
+- **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready PWA (`Stream`, `Forge`), and one OpenAPI 3.1 CLI united under a single roof.
 
 ## Architecture
 
 Every piece of Pantheon plays one clear physical role inside your cluster. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
 - **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every workflow step in Restate, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
-- **The Mouth (`Stream`, `Inbox`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks (`?`), inline completions, and RFC 8291 Web Push alerts only when a decision waits on you.
-- **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and ships clean pull requests after a deterministic secret scan.
+- **The Mouth (`Stream`, `Forge`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks (`?`), inline completions, and RFC 8291 Web Push alerts only when a decision waits on you.
+- **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and lands verified changes on the Space main branch.
 
-Live loop: `Mouth (Stream, Inbox, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job Workers) -> Inbox (Human Gate & Ship PR)`.
+Live loop: `Mouth (Stream, Forge, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job workers) -> Forge (Decide, Land, Undo)`.
 
 ```mermaid
 flowchart TB
@@ -66,23 +66,23 @@ flowchart TB
     subgraph Hands["The Hands (Restate + Isolated Workers)"]
         ControlPlane <-->|"Durable RPC"| Restate["Restate 1.8 (ProjectObject, RunWorkflow, HumanGate, Momentum)"]
         ControlPlane -->|"Checks + Auto-Sync"| Workers["Non-Root Kubernetes Workers (AGENTS.md sync, mise cache)"]
-        ControlPlane -->|"Pre-PR Secret Scan"| GitShip["GitHub Pull Request Shipper"]
+        ControlPlane -->|"Secret Scan"| GitShip["Optional Remote Mirror"]
     end
 ```
 
 ## Capabilities
 
 - **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
-- **Approve & Ship PRs with Pre-PR Secret Scan:** Run `pantheon api inbox ship <id> --draft` or pick `Ship PR` in Inbox to scan every file for keys or tokens, commit onto a branch, and open a Pull Request with check and audit summaries.
+- **Decide and Land in the Forge:** A change that needs you shows the question, the cause per model and the options with their price. Answer it on the change with `y` approve, `r` retry or `n` decline, then land a ready change with `L`. Undo is offered for 8 seconds.
 - **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
-- **Watch & Wake Conditions:** Park any project with a wake condition (`after:24h`, `inbox_clear`, or a URL check). Pantheon evaluates conditions automatically and wakes projects back to `shaping` with an Inbox card.
+- **Wake Conditions:** Park any Space with a wake condition (`after:24h`, `always`, `url:<url>`, or `inbox_clear`). Pantheon evaluates the conditions automatically and wakes the Space back to `idea`.
 - **Opt-In Spare-Quota Harvesting:** Disabled by default. When enabled, Pantheon checks expiring quota windows near reset (never touching pinned `chat` headroom) to run low-priority memory compaction and maintenance tasks.
-- **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab from Inbox or Step Rail.
+- **Live `/preview/<run>/` Proxy:** Open verified web builds directly in a sandboxed browser tab from the change in the Forge or from the Step Rail.
 - **Race Two Models:** Trigger `pantheon api runs race --project-id <id> --brief "<brief>"` or open Compare in the PWA to run two distinct models in parallel and promote the first passing build while recording Scoreboard wins.
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes an interactive terminal TUI (full mouse clicks on tabs, utility triggers, Inbox action pills, Projects/Runs rows, and collapsible Stream tool blocks, remappable `[keybindings]` with live `/bind`, `Ctrl+/` / `?` / `/keys` Shortcuts overlay, `Ctrl+K` Command Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+The single static `pantheon` binary includes an interactive terminal TUI with two surfaces, Stream and Forge (full mouse clicks on the surface names, the counters, the change graph and the tabs, collapsible Stream tool blocks, remappable `[keybindings]`, the `F1` or `Ctrl+/` Shortcuts and Settings overlay, the `Ctrl+P` Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
 
 ### With `mise`
 
@@ -147,21 +147,20 @@ payments-api = "~/Dev/payments-api"
 auto_allow_commands = ["git status", "git diff", "git log", "ls", "rg", "find", "cat", "head", "tail", "wc", "pwd", "which"]
 
 [keybindings]
-palette = "ctrl+k"
-help = "ctrl+/"
-usage = "ctrl+u"
+palette = "ctrl+p"
+models = "ctrl+l"
+usage = "alt+u,ctrl+g"
+help = "f1,ctrl+/"
+fork_mode = "alt+/"
 toggle_tools = "ctrl+o"
-fork_mode = "alt+f"
 view_stream = "alt+1"
-view_inbox = "alt+2"
-view_projects = "alt+3"
-approve = "a"
-iterate = "i"
-park = "p"
-audit = "u"
-cancel_run = "c"
-scroll_top = "home"
-scroll_bottom = "end"
+view_forge = "alt+2"
+next_tab = "shift+tab"
+scroll_top = "ctrl+home"
+scroll_bottom = "ctrl+end"
+undo = "alt+z"
+retry = "alt+r"
+copy_reply = "alt+y"
 ```
 
 ## Quickstart with Helm
@@ -170,7 +169,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.15.0 \
+  --version 1.36.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \
@@ -185,7 +184,7 @@ helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 ### Production Values Highlights
 
 - **PostgreSQL + pgvector:** Set `database.driver=postgres` and `database.dsnSecretRef`, plus `brain.embedUrl` and `brain.rerankUrl` for hybrid vector recall and reranking.
-- **GitHub PR Shipping:** Set `git.tokenSecretRef` pointing to a Secret holding a scoped GitHub token so `Ship PR` opens Pull Requests directly from verified Inbox bundles.
+- **Optional Remote Mirror:** Set `git.tokenSecretRef` pointing to a Secret holding a scoped forge token so a landed change is mirrored to your remote repository.
 - **Shared Worker Tool Cache (`worker.toolCache.enabled=true`):** Provisions a persistent PVC mounted at `/opt/tool-cache` (`GOMODCACHE`, `GOCACHE`, `MISE_DATA_DIR`) with automatic `PodAffinity` co-location for zero `Multi-Attach` failures.
 - **OIDC Authentication:** Set `auth.mode=oidc` with `auth.oidc.issuerUrl`, `auth.oidc.redirectUrl`, and `auth.oidc.credentialsSecretRef` for browser/PWA login alongside Bearer API tokens for the CLI.
 
@@ -205,8 +204,8 @@ Check live login state and resilient fault-isolated quota probes from the PWA, `
 
 ```bash
 pantheon                          # Open interactive TUI
-pantheon in <project> [-p "..."]  # Open a project in TUI (or run one prompt)
-pantheon spark [--build] "<idea>" # Capture a spark
+pantheon in <project> [-p "<prompt>"]  # Open a project in TUI (or run one prompt)
+pantheon spark [--build] "<idea>" # Capture an idea and optionally start a build
 pantheon push [--project p] <f>   # Upload a local file
 pantheon pull <id> [dest]         # Download an artifact
 pantheon api [resource action]    # Call any API operation dynamically from OpenAPI 3.1
@@ -220,7 +219,7 @@ Every server operation is dynamically driven by `/api/v1/openapi.json` (browse i
 ```bash
 pantheon api
 pantheon api runs steer <id> --message "Keep it minimal"
-pantheon api inbox ship <id> --draft
+pantheon api forge decide <change-id> --choice approve
 pantheon api harvest set --enabled true
 ```
 

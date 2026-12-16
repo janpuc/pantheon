@@ -118,8 +118,8 @@ func TestParseTetragonEvent(t *testing.T) {
 		if ev.Target != "test ./internal/sandboxsec/..." {
 			t.Errorf("target = %q, want test ./internal/sandboxsec/...", ev.Target)
 		}
-		if ev.CreatedAt.Year() != 2026 {
-			t.Errorf("created_at = %v, want year 2026", ev.CreatedAt)
+		if got := ev.CreatedAt.Format(time.RFC3339); got != "2026-12-15T23:40:00Z" {
+			t.Errorf("created_at = %s, want exact event time", got)
 		}
 	})
 
@@ -171,10 +171,11 @@ func TestParseTetragonEvent(t *testing.T) {
 				},
 				"function_name": "tcp_connect",
 				"args": [
-					{"sock_arg": {"saddr": "10.244.0.12", "daddr": "140.82.121.6", "sport": 52100, "dport": 443}}
+					{"sock_arg": {"saddr": "192.0.2.12", "daddr": "140.82.121.6", "sport": 52100, "dport": 443}}
 				],
 				"action": "KPROBE_ACTION_POST"
-			}
+			},
+			"time": "2026-12-15T23:40:02Z"
 		}`
 		ev, ok := ParseTetragonEvent([]byte(raw))
 		if !ok || ev == nil {
@@ -204,7 +205,8 @@ func TestParseTetragonEvent(t *testing.T) {
 					{"file_arg": {"path": "/etc/shadow"}}
 				],
 				"action": "KPROBE_ACTION_OVERRIDE"
-			}
+			},
+			"time": "2026-12-15T23:40:03Z"
 		}`
 		ev, ok := ParseTetragonEvent([]byte(raw))
 		if !ok || ev == nil {
@@ -234,7 +236,8 @@ func TestParseTetragonEvent(t *testing.T) {
 					{"sock_arg": {"daddr": "169.254.169.254", "dport": 80}}
 				],
 				"action": "SIGKILL"
-			}
+			},
+			"time": "2026-12-15T23:40:04Z"
 		}`
 		ev, ok := ParseTetragonEvent([]byte(raw))
 		if !ok || ev == nil {
@@ -260,7 +263,8 @@ func TestParseTetragonEvent(t *testing.T) {
 				"destination_ip": "1.1.1.1",
 				"destination_port": 443,
 				"protocol": "TCP"
-			}
+			},
+			"time": "2026-12-15T23:40:05Z"
 		}`
 		ev, ok := ParseTetragonEvent([]byte(raw))
 		if !ok || ev == nil {
@@ -268,6 +272,15 @@ func TestParseTetragonEvent(t *testing.T) {
 		}
 		if ev.Kind != "net" || ev.Target != "1.1.1.1:443" {
 			t.Errorf("got {kind:%q target:%q}, want {net, 1.1.1.1:443}", ev.Kind, ev.Target)
+		}
+	})
+
+	t.Run("does_not_invent_event_time", func(t *testing.T) {
+		for _, clock := range []string{"", "invalid"} {
+			raw := fmt.Sprintf(`{"process_exec":{"process":{"binary":"git","pod":{"pod_labels":{"pantheon.dev/change-id":"chg-test"}}}},"time":%q}`, clock)
+			if ev, ok := ParseTetragonEvent([]byte(raw)); ok || ev != nil {
+				t.Fatalf("accepted invented time for %q: %+v", clock, ev)
+			}
 		}
 	})
 
@@ -301,9 +314,9 @@ func TestTetragonIngestorFileTail(t *testing.T) {
 	}
 	defer ing.Stop()
 
-	line1 := `{"process_exec":{"process":{"binary":"/usr/bin/go","arguments":"build","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_tail","pantheon.dev/run-id":"run_tail"}}}}}` + "\n"
+	line1 := `{"process_exec":{"process":{"binary":"/usr/bin/go","arguments":"build","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_tail","pantheon.dev/run-id":"run_tail"}}}},"time":"2026-12-15T23:40:00Z"}` + "\n"
 	ignored := `{"process_exec":{"process":{"binary":"/bin/sh","pod":{"pod_labels":{"app":"kube-dns"}}}}}` + "\n"
-	line2 := `{"process_lsm":{"process":{"binary":"/bin/cat","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_tail","pantheon.dev/run-id":"run_tail"}}},"function_name":"file_open","args":[{"file_arg":{"path":"/etc/shadow"}}],"action":"Override"}}` + "\n"
+	line2 := `{"process_lsm":{"process":{"binary":"/bin/cat","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_tail","pantheon.dev/run-id":"run_tail"}}},"function_name":"file_open","args":[{"file_arg":{"path":"/etc/shadow"}}],"action":"Override"},"time":"2026-12-15T23:40:01Z"}` + "\n"
 
 	// Create file after ingestor starts and write first batch + partial line.
 	f, err := os.Create(logPath)
@@ -351,7 +364,7 @@ func TestTetragonIngestorHTTPStream(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		flusher, _ := w.(http.Flusher)
-		fmt.Fprintln(w, `{"process_kprobe":{"process":{"binary":"/usr/bin/curl","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_http","pantheon.dev/run-id":"run_http"}}},"function_name":"tcp_connect","args":[{"sock_arg":{"daddr":"93.184.216.34","dport":443}}]}}`)
+		fmt.Fprintln(w, `{"process_kprobe":{"process":{"binary":"/usr/bin/curl","pod":{"pod_labels":{"pantheon.dev/change-id":"chg_http","pantheon.dev/run-id":"run_http"}}},"function_name":"tcp_connect","args":[{"sock_arg":{"daddr":"93.184.216.34","dport":443}}]},"time":"2026-12-15T23:40:01Z"}`)
 		if flusher != nil {
 			flusher.Flush()
 		}

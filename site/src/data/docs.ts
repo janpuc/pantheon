@@ -9,6 +9,7 @@ import cliTuiMd from "../../../docs/cli-tui.md?raw";
 import mobileAndPushMd from "../../../docs/mobile-and-push.md?raw";
 import subscriptionRunnerMd from "../../../docs/subscription-runner.md?raw";
 import securityMd from "../../../docs/security.md?raw";
+import apiMd from "../../../docs/api.md?raw";
 import { DOC_TITLES } from "./docTitles";
 
 export type DocGroup = "Getting Started" | "Core Architecture" | "Interfaces" | "Operations";
@@ -20,16 +21,17 @@ export interface DocSearchHit { page: DocPage; headingId?: string; headingText?:
 
 const RAW_PAGES: Array<[string, DocGroup, string, string]> = [
   ["quickstart", "Getting Started", "Local two-minute SQLite startup and production Kubernetes Helm deployment.", quickstartMd],
-  ["concepts", "Getting Started", "Stream, Inbox, Projects, multi-repo splits, Human Gates, Side-Peek, and Undo semantics.", conceptsMd],
+  ["concepts", "Getting Started", "Stream, the Forge, Space stages, multi-repo splits, decisions, Side-Peek, and Undo semantics.", conceptsMd],
   ["architecture", "Core Architecture", "Control plane topology, interactive Stream vs Restate workflows, storage, and SSE.", architectureMd],
   ["configuration", "Core Architecture", "Helm values, JSON Schema validation, XDG config.toml, haptics, keybindings, and env vars.", configurationMd],
-  ["routing-and-quotas", "Core Architecture", "Five work roles, quota-aware failover, subscription pools, and Personal Scoreboard.", routingAndQuotasMd],
+  ["routing-and-quotas", "Core Architecture", "Four model tiers, five work roles, quota pools with independent windows, and the Personal Scoreboard.", routingAndQuotasMd],
   ["code-mode-and-brain", "Core Architecture", "QuickJS-WASM sandbox helpers, AGENTS.md and SKILL.md sync, and hybrid vector recall.", codeModeAndBrainMd],
-  ["workflows-and-superpowers", "Core Architecture", "Restate Virtual Objects, mise workers, sensors, Watch and Wake, previews, and races.", workflowsAndSuperpowersMd],
-  ["cli-tui", "Interfaces", "Install channels, pantheon api, Local Intelligence Layer, Force Touch haptics, and terminal protocols.", cliTuiMd],
-  ["mobile-and-push", "Interfaces", "iOS Home Screen install, RFC 8291 VAPID Web Push, Settings drawer, and touch workflows.", mobileAndPushMd],
+  ["workflows-and-superpowers", "Core Architecture", "Restate Virtual Objects, mise workers, sensors, wake conditions, previews, and races.", workflowsAndSuperpowersMd],
+  ["cli-tui", "Interfaces", "The two surface terminal workspace, the exact key map, slash commands, overlays, and terminal protocols.", cliTuiMd],
+  ["mobile-and-push", "Interfaces", "iOS Home Screen install, RFC 8291 VAPID Web Push, Settings drawer, and reviewing a decision on your phone.", mobileAndPushMd],
   ["subscription-runner", "Operations", "Non-root CLI sidecar, interactive OAuth login, drift-tolerant quota probes, and metrics.", subscriptionRunnerMd],
   ["security", "Operations", "Threat model, auth modes, WASM and Job hardening, secret scanning, SLSA, and backups.", securityMd],
+  ["api", "Operations", "Live OpenAPI 3.1 reference, pantheon api, and the operation groups of the control plane.", apiMd],
 ];
 
 export const DOC_PAGES: DocPage[] = RAW_PAGES.map(([slug, group, summary, content]) => ({

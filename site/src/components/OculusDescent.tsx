@@ -5,9 +5,9 @@ import { clamp01, handleSheenMove, useRafScroll } from "../utils";
 
 const CHAPTERS = [
   { id: "council", layer: "The Council", predicate: "every mind, one roof.", description: "Route across flat-rate subscription CLIs and OpenAI-compatible gateways under one declarative policy. Pin your chat voice strictly and fail over background coders automatically when a pool hits 90%." },
-  { id: "brain", layer: "The Brain", predicate: "a brain that endures.", description: "Keep repository rules hashed and synced, retrieve project history with pgvector and full-text cross-encoder reranking, and journal every workflow step in Restate so restarts lose nothing." },
+  { id: "brain", layer: "The Brain", predicate: "a brain that endures.", description: "Keep repository rules hashed and synced, retrieve Space history with pgvector and full-text cross-encoder reranking, and journal every workflow step in Restate so restarts lose nothing." },
   { id: "hands", layer: "The Hands", predicate: "hands that outlast the night.", description: "Dispatch isolated non-root Kubernetes Jobs with mise toolchains, run multi-language checks automatically, break stuck loops, scan diffs for secrets, and hold verified bundles at zero RAM until morning." },
-  { id: "mouth", layer: "The Mouth", predicate: "one voice, nothing hidden.", description: "Move across Stream, Inbox, and Projects from phone, browser, or terminal. Expand live QuickJS-WASM tool traces, review diffs with one tap, and get Web Push alerts only when a decision waits on you." },
+  { id: "mouth", layer: "The Mouth", predicate: "one voice, nothing hidden.", description: "Move between Stream and the Forge from phone, browser, or terminal. Expand live QuickJS-WASM tool traces, review diffs with one tap, and get Web Push alerts only when a decision waits on you." },
   { id: "sovereignty", layer: "Sovereignty", predicate: "yours, on your metal.", description: "Run one Apache-2.0 Go binary inside your own Kubernetes cluster with zero external telemetry. Every CLI archive and container digest ships with verifiable SLSA v1 build provenance." },
 ];
 
@@ -22,13 +22,13 @@ const STEP_RAIL_NODES = [
   { title: "Write in k8s-job", detail: "Non-root uid=1000, mise toolchain cached", time: "18.4s", at: 0.28 },
   { title: "Run checks", detail: "5/5 passed, go vet, go test -race", time: "6.3s", at: 0.48 },
   { title: "Secret scan", detail: "0 findings, clean unified diff verified", time: "0.2s", at: 0.68 },
-  { title: "Ready in Inbox", detail: "Human Gate suspended, 0 B worker RAM", time: "waiting", at: 0.84, gate: true },
+  { title: "Ready in the Forge", detail: "Decision suspended, 0 B worker RAM", time: "waiting", at: 0.84, gate: true },
 ];
 
 const SOVEREIGNTY_PILLARS = [
   { name: "Brain", icon: <Database className="w-3.5 h-3.5" />, detail: "pantheond, Postgres or SQLite, Restate state on your volumes" },
   { name: "Mouth", icon: <Terminal className="w-3.5 h-3.5" />, detail: "Token or OIDC auth, embedded PWA, native CLI, RFC 8291 push" },
-  { name: "Hands", icon: <ShieldCheck className="w-3.5 h-3.5" />, detail: "64 MiB QuickJS-WASM sandbox, non-root Jobs, pre-PR secret scan" },
+  { name: "Hands", icon: <ShieldCheck className="w-3.5 h-3.5" />, detail: "64 MiB QuickJS-WASM sandbox, non-root Jobs, secret scan before a push" },
 ];
 
 const SOVEREIGNTY_SPECS = [

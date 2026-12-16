@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -103,8 +104,20 @@ func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteCode overflow: %v", err)
 	}
-	if !bigRes.Truncated || !strings.HasPrefix(bigRes.ArtifactID, "artifact://") {
-		t.Fatalf("expected artifact:// overflow, got %+v", bigRes)
+	if !bigRes.Truncated || !strings.HasPrefix(bigRes.ArtifactID, "artifact://") || !strings.Contains(bigRes.Stdout, "narrow the query") {
+		t.Fatalf("expected artifact overflow with narrowing guidance, got %+v", bigRes)
+	}
+}
+
+func TestDiscoverAPIsCapsLargeCatalogResult(t *testing.T) {
+	props := make(map[string]any)
+	for n := range 300 {
+		props[fmt.Sprintf("field_%03d_%s", n, strings.Repeat("界", 32))] = map[string]any{"type": "string"}
+	}
+	m := NewEngine(nil, &fakeMCP{tools: []MCPToolMeta{{Server: "test", Name: "large_schema", InputSchema: map[string]any{"properties": props}}}}, nil)
+	got, err := m.DiscoverAPIs(t.Context(), "", nil)
+	if err != nil || len(got) > MaxModelToolResultBytes || !utf8.ValidString(got) || !strings.Contains(got, "Narrow the query") {
+		t.Fatalf("catalog result was not bounded: bytes=%d valid=%v err=%v", len(got), utf8.ValidString(got), err)
 	}
 }
 
@@ -143,7 +156,11 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		"recall(query: string, scope?: string, limit?: number)",
 		"startRun(projectId: string, prompt: string, repoUrl?: string)",
 		"getRun(runId: string)",
-		"listInbox()",
+		"listDecisions()",
+		"cancelRun(runId: string, reason?: string)",
+		"gitLog(spaceId: string, limit?: number)",
+		"gitShow(spaceId: string, ref: string)",
+		"gitRead(spaceId: string, path: string, ref?: string)",
 	} {
 		if !strings.Contains(dts, want) {
 			t.Fatalf("expected DiscoverAPIs to declare %q, got:\n%s", want, dts)
@@ -155,11 +172,11 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		Code: `
 			const keys = Object.keys(mcp);
 			const recalled = pantheon.recall("PostgreSQL", "project:demo", 5);
-			const inbox = pantheon.listInbox();
+			const decisions = pantheon.listDecisions();
 			const run = pantheon.startRun("demo", "Verify migrations");
 			const fetched = pantheon.getRun(run.id);
 			const q = llm.query("classify", "ok");
-			return { keys, recalledLen: recalled.length, inboxLen: inbox.length, runStatus: fetched.run.status, q };
+			return { keys, recalledLen: recalled.length, decisionCount: decisions.length, runStatus: fetched.run.status, q };
 		`,
 	})
 	if err != nil {
@@ -175,7 +192,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	if !strings.Contains(joined, "call") || !strings.Contains(joined, "flux") || !strings.Contains(joined, "prometheus") {
 		t.Fatalf("expected Object.keys(mcp) to include call, flux, prometheus, got %v", gotKeys)
 	}
-	if int(m["recalledLen"].(float64)) != 1 || int(m["inboxLen"].(float64)) != 1 || m["runStatus"] != "queued" {
+	if int(m["recalledLen"].(float64)) != 1 || int(m["decisionCount"].(float64)) != 1 || m["runStatus"] != "queued" {
 		t.Fatalf("unexpected pantheon helper results: %+v", m)
 	}
 	if !strings.HasPrefix(m["q"].(string), "[fast]") {

@@ -284,7 +284,10 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 		"- pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})\n" +
 		"- pantheon.listProjects(), pantheon.getProject(id), pantheon.deleteProject(id)\n" +
 		"- pantheon.recall(query, scope?, limit?), pantheon.retain(statement, scope?, layer?, confidence?)\n" +
-		"- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.emitCard({project_id?, title, summary, body?, options?})\n" +
+		"- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.listDecisions()\n" +
+		"- Stop a Forge run with pantheon.cancelRun(runId, reason?). Never suggest kubectl or Restate admin calls for this.\n" +
+		"- Inspect Space Git with pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), and pantheon.gitRead(spaceId, path, ref?). These tools are read only.\n" +
+		"- Post a Forge decision with pantheon.emitCard({project_id?, title, summary, body?, options?}).\n" +
 		localAPIs +
 		"Batch Execution Protocol:\n" +
 		"- Skip discover_apis for the built-in pantheon.* and local.* APIs listed above; only call discover_apis for external mcp.* cluster tools.\n" +

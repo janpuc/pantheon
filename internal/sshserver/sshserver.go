@@ -132,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	if len(authorizedKeys) == 0 {
-		logger.Warn("ssh server configured with zero authorized keys; rejecting all SSH connections (fail-closed)", "addr", addr)
+		logger.Warn("ssh server configured with zero authorized keys. Rejecting all SSH connections (fail-closed)", "addr", addr)
 	} else {
 		logger.Info("ssh server loaded authorized keys", "count", len(authorizedKeys), "addr", addr)
 	}

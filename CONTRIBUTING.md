@@ -40,6 +40,8 @@ go build ./cmd/pantheon-sub-runner
 go build ./cmd/code-intel
 ```
 
+The CLI build drops the Bubble Tea background colour probe with a Go overlay. Run `./scripts/go-overlay.sh` and pass the printed JSON with `go build -overlay` when you build `./cmd/pantheon` by hand, and keep the workspace file it writes next to that JSON.
+
 ## Code and Documentation Conventions
 
 - Format Go code with `gofmt` and keep TypeScript/YAML/JSON consistent with `.editorconfig`.

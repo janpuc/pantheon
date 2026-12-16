@@ -83,6 +83,10 @@ func classifyDomainError(statusCode int, err error) (int, DomainErrorPayload) {
 	return statusCode, DomainErrorPayload{Error: firstNonEmptyStr(raw, "Internal server error"), Code: "internal_error", Detail: raw, Retryable: retryable}
 }
 
+func providerTurnError(err error, model string) *engine.EngineError {
+	return engine.ClassifyError(err, 0).WithModelOutcome(model, "Pantheon stopped this turn")
+}
+
 func writeDomainError(w http.ResponseWriter, statusCode int, err error) {
 	code, payload := classifyDomainError(statusCode, err)
 	writeJSON(w, code, payload)

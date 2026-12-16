@@ -113,7 +113,7 @@ func TestV10ShipPushMultiRepoSplitAndCompactAPI(t *testing.T) {
 		t.Fatalf("POST split status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Approve & Ship PR from a verified Inbox Artifact Card.
+	// 2. Request external review of a verified artifact.
 	bundleBytes, _ := json.Marshal(map[string]any{
 		"run_id":   "run-1",
 		"repo_url": "https://github.com/octocat/demo",
@@ -147,8 +147,9 @@ func TestV10ShipPushMultiRepoSplitAndCompactAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST ship status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "https://github.com/octocat/demo/pull/101") {
-		t.Fatalf("expected PR URL in ship response, got %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"pr_url":"https://github.com/octocat/demo/pull/101"`) ||
+		!strings.Contains(rec.Body.String(), "Opened external review #101") || strings.Contains(rec.Body.String(), "Opened PR") {
+		t.Fatalf("expected compatible fields and current review wording, got %s", rec.Body.String())
 	}
 
 	// 3. Native Web Push endpoints (VAPID key, subscribe, unsubscribe).

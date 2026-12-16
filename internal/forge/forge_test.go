@@ -39,6 +39,49 @@ func newTestForge(t *testing.T) (*Manager, *brain.Store) {
 	return mgr, store
 }
 
+func TestReadCommitPathsAndLandUseThePinnedBase(t *testing.T) {
+	m, store := newTestForge(t)
+	ctx := t.Context()
+	const space = "pinned-base"
+	body := strings.Repeat("sample source line\n", maxHeadFileBytes/10)
+	land := func(id, parent string, files map[string]string) *LandResult {
+		t.Helper()
+		ch := &brain.ForgeChange{ID: id, SpaceID: space, Title: id, Status: brain.ForgeStatusReady, Files: files}
+		if parent != "" {
+			ch.ParentIDs = []string{parent}
+		}
+		if err := store.UpsertForgeChange(ctx, ch); err != nil {
+			t.Fatal(err)
+		}
+		result, err := m.LandChange(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	base := land("initial", "", map[string]string{"sample.txt": body, "other.txt": "original\n"}).Change.CommitID
+	old, err := m.ReadCommitPaths(ctx, space, base, []string{"sample.txt"})
+	if err != nil || len(old) != 1 || old["sample.txt"] != body {
+		t.Fatalf("pinned comparison lost its base content: paths=%d bytes=%d error=%v", len(old), len(old["sample.txt"]), err)
+	}
+	updated := land("newer", base, map[string]string{"sample.txt": "newer copy\n"})
+	spaced := land("unrelated", base, map[string]string{"other.txt": "independent edit\n"})
+	if spaced.Change.PreLandOpID != updated.Change.CommitID {
+		t.Fatalf("unrelated landed change did not preserve the current parent: %+v", spaced.Change)
+	}
+	stale := &brain.ForgeChange{ID: "stale", SpaceID: space, ParentIDs: []string{base}, Status: brain.ForgeStatusReady, Files: map[string]string{"sample.txt": "stale edit\n"}}
+	if err := store.UpsertForgeChange(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.LandChange(ctx, stale.ID); !errors.Is(err, brain.ErrStateChanged) {
+		t.Fatalf("stale concurrent edit was not rejected: %v", err)
+	}
+	head, err := m.HeadCommit(ctx, space)
+	if err != nil || head != spaced.Change.CommitID {
+		t.Fatalf("unsafe change moved main: %q %v", head, err)
+	}
+}
+
 func TestValidSpaceIDAndRepoPath(t *testing.T) {
 	mgr, _ := newTestForge(t)
 
@@ -629,11 +672,11 @@ func TestSanitizeChangeTitleAndLandClosesLegacyInbox(t *testing.T) {
 	}
 	long := "Implement a comprehensive distributed SQLite CLI application with Requirements and multi-line output"
 	trunc := SanitizeChangeTitle(long, "fallback")
-	if len([]rune(trunc)) > 72 {
-		t.Fatalf("expected <=72 runes, got %d (%q)", len([]rune(trunc)), trunc)
+	if trunc != "Implement a comprehensive distributed SQLite CLI" {
+		t.Fatalf("must keep whole words within 48 characters: %q", trunc)
 	}
-	if strings.HasSuffix(trunc, "Requiremen") {
-		t.Fatalf("must not chop mid-word: %q", trunc)
+	if got := SanitizeChangeTitle("Add a new todo edit command?\tExtra requirements. Do not include those.", "fallback"); got != "Add a new todo edit command" {
+		t.Fatalf("must stop at the first sentence: %q", got)
 	}
 
 	ctx := context.Background()
@@ -681,5 +724,26 @@ func TestSanitizeChangeTitleAndLandClosesLegacyInbox(t *testing.T) {
 	}
 	if len(openTasks) != 0 {
 		t.Fatalf("expected LandChange to close legacy waiting_human tasks, still found %d", len(openTasks))
+	}
+}
+
+func TestIsSecretPathCoversCredentialPatterns(t *testing.T) {
+	for _, path := range []string{
+		".env", ".env.local", ".env.production", "config/.env.staging",
+		"certs/server.pem", "certs/tls.key", "id_rsa", "id_rsa.pub", "home/id_rsa_old",
+		"cert.p12", "cert.pfx", ".netrc", ".npmrc", "kubeconfig", "kubeconfig.yaml",
+		"terraform.tfstate", "deploy/secrets.yaml", "secrets.json", ".git/config", ".git/objects/ab/cd",
+	} {
+		if !IsSecretPath(path) {
+			t.Errorf("%q was not treated as a secret path", path)
+		}
+	}
+	for _, path := range []string{
+		"main.go", "app.env.example", "keys.go", "publickey.go", "README.md",
+		"config/app.yaml", "secretsmanager.go", "docs/notes.txt",
+	} {
+		if IsSecretPath(path) {
+			t.Errorf("%q was treated as a secret path", path)
+		}
 	}
 }

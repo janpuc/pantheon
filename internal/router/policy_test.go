@@ -94,10 +94,10 @@ func TestFiveRolePoliciesAndFailover(t *testing.T) {
 	if codeDec.Model != "sub/codex/coder-1" {
 		t.Fatalf("expected code failover to sub/codex/coder-1, got %q (%s)", codeDec.Model, codeDec.Reason)
 	}
-	if !strings.Contains(codeDec.Reason, "agy at 91%") {
-		t.Fatalf("expected transparent failover reason containing 'agy at 91%%', got %q", codeDec.Reason)
+	if codeDec.ReasonCode != "agy at 91%" || !strings.Contains(codeDec.Reason, "pro-1 skipped (Google AI Ultra 91% used), using coder-1") {
+		t.Fatalf("unexpected failover reason: %+v", codeDec)
 	}
-	if !strings.Contains(codeDec.Badge(), "code · coder-1 (agy at 91%)") {
+	if !strings.Contains(codeDec.Badge(), "code · coder-1 (pro-1 skipped") {
 		t.Fatalf("unexpected badge: %q", codeDec.Badge())
 	}
 
@@ -316,5 +316,136 @@ models:
 	codeDec := r.ResolveRole(ctx, RoleCode, "", "", "")
 	if r.IsFrontier(codeDec.Model) {
 		t.Fatalf("RoleCode emergency fallback must never select config tier:frontier model, got %q (%s)", codeDec.Model, codeDec.Reason)
+	}
+}
+
+func TestPolicyRowWithEmptyFallbackListInheritsConfiguredChain(t *testing.T) {
+	ctx := context.Background()
+	r, store := newTestRouter(t)
+
+	// A saved row that pins only its primary keeps the configured fallback chain.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "global", Role: "code", PrimaryModel: "sub/claude/sonnet-1", Fallbacks: []string{}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	pols, err := r.EffectivePolicies(ctx, "")
+	if err != nil {
+		t.Fatalf("EffectivePolicies: %v", err)
+	}
+	byRole := make(map[Role]PolicyView, len(pols))
+	for _, p := range pols {
+		byRole[p.Role] = p
+	}
+	code := byRole[RoleCode]
+	if code.PrimaryModel != "sub/claude/sonnet-1" {
+		t.Fatalf("row primary not applied: %+v", code)
+	}
+	if len(code.Fallbacks) != 2 || code.Fallbacks[0] != "sub/codex/coder-1" || code.Fallbacks[1] != "sub/claude/sonnet-1" {
+		t.Fatalf("configured fallback chain not inherited: %+v", code.Fallbacks)
+	}
+
+	// A row that carries its own chain still replaces the configured one.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "global", Role: "code", PrimaryModel: "sub/claude/sonnet-1", Fallbacks: []string{"sub/codex/coder-1"}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	pols, err = r.EffectivePolicies(ctx, "")
+	if err != nil {
+		t.Fatalf("EffectivePolicies: %v", err)
+	}
+	for _, p := range pols {
+		byRole[p.Role] = p
+	}
+	if got := byRole[RoleCode].Fallbacks; len(got) != 1 || got[0] != "sub/codex/coder-1" {
+		t.Fatalf("row fallback chain not applied: %+v", got)
+	}
+
+	// The chat role keeps its own meaning: an empty list clears the chain.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "global", Role: "chat", PrimaryModel: "gemini/model-chat", Fallbacks: []string{}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	pols, err = r.EffectivePolicies(ctx, "")
+	if err != nil {
+		t.Fatalf("EffectivePolicies: %v", err)
+	}
+	for _, p := range pols {
+		byRole[p.Role] = p
+	}
+	if got := byRole[RoleChat].Fallbacks; len(got) != 0 {
+		t.Fatalf("chat fallback list not cleared: %+v", got)
+	}
+}
+
+func TestPolicyProvenanceExposesWinningScopeAndProjectOverride(t *testing.T) {
+	ctx := context.Background()
+	r, store := newTestRouter(t)
+
+	policyFor := func(projectID string, role Role) PolicyView {
+		t.Helper()
+		pols, err := r.EffectivePolicies(ctx, projectID)
+		if err != nil {
+			t.Fatalf("EffectivePolicies: %v", err)
+		}
+		for _, p := range pols {
+			if p.Role == role {
+				return p
+			}
+		}
+		t.Fatalf("role %s missing", role)
+		return PolicyView{}
+	}
+
+	// A role without any persisted row comes from config.
+	if got := policyFor("", RoleFast); got.EffectiveScope != "config" || got.IsOverride {
+		t.Fatalf("config policy provenance: %+v", got)
+	}
+
+	// A global row wins over config and names its own scope.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "global", Role: "code", PrimaryModel: "sub/claude/sonnet-1", Fallbacks: []string{}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	global := policyFor("", RoleCode)
+	if global.PrimaryModel != "sub/claude/sonnet-1" || !global.IsOverride || global.EffectiveScope != "global" {
+		t.Fatalf("global provenance: %+v", global)
+	}
+	if global.OverrideScope == nil || *global.OverrideScope != "global" || global.OverrideUpdatedAt == nil {
+		t.Fatalf("global override details: %+v", global)
+	}
+
+	// A project row that pins a value different from the inherited parent is an override.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "project:demo", Role: "code", PrimaryModel: "sub/agy/pro-1", Fallbacks: []string{}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	project := policyFor("demo", RoleCode)
+	if project.PrimaryModel != "sub/agy/pro-1" || !project.IsOverride {
+		t.Fatalf("project override not reported: %+v", project)
+	}
+	if project.EffectiveScope != "project:demo" {
+		t.Fatalf("winning scope not exposed: %+v", project)
+	}
+	if project.OverrideScope == nil || *project.OverrideScope != "project:demo" {
+		t.Fatalf("project override scope: %+v", project)
+	}
+
+	// A project row that repeats the inherited value is not an override but still owns the scope.
+	if err := store.UpsertModelPolicy(ctx, brain.ModelPolicy{
+		Scope: "project:demo", Role: "code", PrimaryModel: "sub/claude/sonnet-1", Fallbacks: []string{}, Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertModelPolicy: %v", err)
+	}
+	same := policyFor("demo", RoleCode)
+	if same.IsOverride {
+		t.Fatalf("row matching the inherited parent reported as override: %+v", same)
+	}
+	if same.EffectiveScope != "project:demo" {
+		t.Fatalf("winning scope not exposed: %+v", same)
 	}
 }

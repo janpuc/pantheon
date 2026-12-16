@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/router"
 	"go.yaml.in/yaml/v3"
@@ -25,10 +26,11 @@ type BrainConfig struct {
 
 // ProviderConfig defines one optional direct upstream LLM provider (e.g. openai, openrouter, anthropic, ollama).
 type ProviderConfig struct {
-	BaseURL     string `yaml:"baseUrl" json:"baseUrl"`
-	APIKey      string `yaml:"apiKey,omitempty" json:"-"`
-	APIKeyEnv   string `yaml:"apiKeyEnv,omitempty" json:"apiKeyEnv,omitempty"`
-	StripPrefix *bool  `yaml:"stripPrefix,omitempty" json:"stripPrefix,omitempty"`
+	BaseURL       string `yaml:"baseUrl" json:"baseUrl"`
+	APIKey        string `yaml:"apiKey,omitempty" json:"-"`
+	APIKeyEnv     string `yaml:"apiKeyEnv,omitempty" json:"apiKeyEnv,omitempty"`
+	StripPrefix   *bool  `yaml:"stripPrefix,omitempty" json:"stripPrefix,omitempty"`
+	SessionHeader string `yaml:"sessionHeader,omitempty" json:"sessionHeader,omitempty"`
 }
 
 // GitConfig configures PR shipping forge provider, host, and API base URL.
@@ -41,11 +43,12 @@ type GitConfig struct {
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
 // and optionally overridden by environment variables.
 type Config struct {
-	Models    []router.ModelConfig      `yaml:"models,omitempty" json:"models,omitempty"`
-	Roles     router.RolesConfig        `yaml:"roles" json:"roles"`
-	Brain     BrainConfig               `yaml:"brain" json:"brain"`
-	Providers map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
-	Git       GitConfig                 `yaml:"git,omitempty" json:"git,omitempty"`
+	DefaultTimezone string                    `yaml:"defaultTimezone,omitempty" json:"defaultTimezone,omitempty"`
+	Models          []router.ModelConfig      `yaml:"models,omitempty" json:"models,omitempty"`
+	Roles           router.RolesConfig        `yaml:"roles" json:"roles"`
+	Brain           BrainConfig               `yaml:"brain" json:"brain"`
+	Providers       map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
+	Git             GitConfig                 `yaml:"git,omitempty" json:"git,omitempty"`
 }
 
 // Load reads Config from path (if non-empty) and overlays environment variable overrides.
@@ -95,6 +98,7 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 		dst  *string
 		trim bool
 	}{
+		{"PANTHEON_DEFAULT_TIMEZONE", &cfg.DefaultTimezone, true},
 		{"PANTHEON_EMBED_URL", &cfg.Brain.EmbedURL, true},
 		{"PANTHEON_EMBED_MODEL", &cfg.Brain.EmbedModel, true},
 		{"PANTHEON_EMBED_API_KEY", &cfg.Brain.EmbedAPIKey, true},
@@ -142,6 +146,10 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 }
 
 func sanitizeConfig(cfg Config) Config {
+	cfg.DefaultTimezone = strings.TrimSpace(cfg.DefaultTimezone)
+	if _, err := time.LoadLocation(cfg.DefaultTimezone); err != nil || cfg.DefaultTimezone == "" || cfg.DefaultTimezone == "Local" {
+		cfg.DefaultTimezone = "UTC"
+	}
 	cfg.Models = router.SanitizeModelsConfig(cfg.Models)
 	cfg.Brain = sanitizeBrain(cfg.Brain)
 	cfg.Providers = sanitizeProviders(cfg.Providers)
@@ -177,6 +185,7 @@ func sanitizeProviders(in map[string]ProviderConfig) map[string]ProviderConfig {
 		}
 		v.APIKey = strings.TrimSpace(v.APIKey)
 		v.APIKeyEnv = strings.TrimSpace(v.APIKeyEnv)
+		v.SessionHeader = strings.TrimSpace(v.SessionHeader)
 		out[name] = v
 	}
 	if len(out) == 0 {

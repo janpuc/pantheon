@@ -126,6 +126,11 @@ func stdoutIsTTY() bool {
 	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
+func stdinIsTTY() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
+}
+
 // FormatTerminalTitle builds an OSC 0 title using the canonical "Φ Pantheon › <topic>" motif.
 func FormatTerminalTitle(contextLabel string) string {
 	clean := sanitizeProgramStatusMessage(contextLabel)
@@ -134,11 +139,11 @@ func FormatTerminalTitle(contextLabel string) string {
 	case clean == "" || strings.EqualFold(clean, "Pantheon") || clean == BrandGlyph+" Pantheon":
 		title = BrandGlyph + " Pantheon"
 	case strings.HasPrefix(clean, BrandGlyph+" "):
-		title = truncateStr(clean, 72)
+		title = clipText(clean, 72)
 	case strings.HasPrefix(clean, "Pantheon"):
-		title = truncateStr(BrandGlyph+" "+clean, 72)
+		title = clipText(BrandGlyph+" "+clean, 72)
 	default:
-		title = BrandGlyph + " Pantheon › " + truncateStr(clean, 58)
+		title = BrandGlyph + " Pantheon › " + clipText(clean, 58)
 	}
 	return "\x1b]0;" + title + "\x1b\\"
 }
@@ -238,7 +243,7 @@ func (r *StatusReporter) CopyClipboard(text string) bool {
 func FirstLine(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		if s := strings.TrimSpace(line); s != "" {
-			return truncateStr(s, 140)
+			return clipText(s, 140)
 		}
 	}
 	return ""
@@ -567,128 +572,8 @@ func crossedTurnBoundary(turnLines []int, prevOffset, nextOffset int) bool {
 	})
 }
 
-func (m Model) hoverTargetAt(x, y, w, h int) string {
-	switch {
-	case m.bootSplashActive || m.sanctuaryActive || m.shortcutsOpen || m.usageOpen || m.peek.Open:
-		return ""
-	case m.workers.Open:
-		if idx, _ := m.workerRowAt(x, y, w, h); idx >= 0 {
-			return fmt.Sprintf("workers:run:%d", idx)
-		}
-		return ""
-	case m.palette.Open:
-		if idx, _ := m.paletteRowAt(x, y, w, h); idx >= 0 {
-			return fmt.Sprintf("palette:%d", idx)
-		}
-		return ""
-	case y == 0:
-		_, _, zones := m.topBarLayout(w)
-		for _, z := range zones {
-			if z.Contains(x, y) {
-				return z.ID
-			}
-		}
-		return ""
-	}
-	topY := m.bodyTopY()
-	if m.activeTab == TabStream {
-		vpEndY, hit := m.streamViewportEndY(topY, w, h)
-		if y >= topY && y < vpEndY {
-			docLine := m.viewport.YOffset + (y - topY)
-			for _, rng := range m.streamToolLines {
-				if docLine == rng.Start {
-					return pick(rng.Kind == "live_tool", fmt.Sprintf("stream:live_tool:%d:%d", rng.ItemIdx, rng.ToolIdx), fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx))
-				}
-			}
-			for li, lh := range m.streamLinks {
-				if lh.Line == docLine && x >= lh.StartCol && x < lh.EndCol {
-					return fmt.Sprintf("stream:link:%d", li)
-				}
-			}
-			return ""
-		}
-		if kind, idx := m.streamDockTargetAt(y, vpEndY, hit); kind != "" {
-			return pick(idx >= 0, fmt.Sprintf("stream:%s:%d", kind, idx), "stream:"+kind)
-		}
-		return ""
-	}
-	if m.activeTab == TabForge {
-		return m.forgeHoverAt(x, y, topY, w, h)
-	}
-	if m.activeTab == TabInbox && m.inbox.Inspecting == nil && len(m.inbox.Cards) > 0 {
-		kind, idx, pillID, _, _ := m.inboxTargetAt(x, y, topY, w, h)
-		switch kind {
-		case "card", "artifact":
-			return fmt.Sprintf("inbox:%s:%d", kind, idx)
-		case "pill":
-			return "inbox:pill:" + pillID
-		}
-	}
-	return ""
-}
-
 func isViewportHoverTarget(id string) bool {
 	return slices.ContainsFunc([]string{"stream:tools:", "stream:live_tool:", "stream:tools_expand:", "stream:thinking:", "stream:memories:", "stream:error:", "stream:link:"}, func(p string) bool {
 		return strings.HasPrefix(id, p)
 	})
-}
-
-func (m Model) handleHapticsCommand(rest string) (tea.Model, tea.Cmd) {
-	fields, hp := strings.Fields(rest), m.haptics.Config()
-	if len(fields) == 0 {
-		supported := pick(localai.HapticsSupported(), "macOS Force Touch ready", "inactive on this platform (macOS Apple Silicon native build required)")
-		return m.usageErr(strings.Join([]string{
-			fmt.Sprintf("Haptics: enabled=%v (%s)", hp.IsEnabled(), supported),
-			fmt.Sprintf("  hover=%s  click=%s  alert=%s", hp.Hover, hp.Click, hp.Alert),
-			fmt.Sprintf("  scroll_wheel=%s  scroll_boundary=%s  scroll_edge=%s", hp.ScrollWheel, hp.ScrollBoundary, hp.ScrollEdge),
-			fmt.Sprintf("  tab_accept=%s  mode_switch=%s", hp.TabAccept, hp.ModeSwitch),
-			fmt.Sprintf("  scroll_every_steps=%d  hover_cooldown_ms=%d  scroll_cooldown_ms=%d  edge_cooldown_ms=%d",
-				hp.EffectiveScrollEverySteps(), hp.EffectiveHoverCooldownMs(), hp.EffectiveScrollCooldownMs(), hp.EffectiveEdgeCooldownMs()),
-			"Usage: /haptics [on|off|reset|<key> <value>]  (patterns: off, light, medium, strong)",
-		}, "\n"))
-	}
-	first := strings.ToLower(strings.TrimSpace(fields[0]))
-	applyAndSave := func(mutate func(*config.HapticsConfig) error, notice, sysMsg string, previewFn func(config.HapticsConfig) string) (tea.Model, tea.Cmd) {
-		var updated config.HapticsConfig
-		_, saveNote, err := m.updateConfig(func(cfg *config.Config) error {
-			cfg.Haptics = hp
-			if err := mutate(&cfg.Haptics); err != nil {
-				return err
-			}
-			cfg.Haptics = cfg.Haptics.Merge()
-			updated = cfg.Haptics
-			return nil
-		})
-		if err != nil {
-			m.appendError(err.Error())
-			return m, nil
-		}
-		m.haptics.SetConfig(updated)
-		if preview := previewFn(updated); preview != "" {
-			m.haptics.PreviewPattern(preview)
-		}
-		m.notice = notice
-		return m.usageErr(fmt.Sprintf("%s (%s)", sysMsg, saveNote))
-	}
-	switch first {
-	case "on", "enable", "true":
-		return applyAndSave(func(h *config.HapticsConfig) error { return h.SetField("enabled", "true") },
-			"haptics enabled", "Haptics enabled", func(h config.HapticsConfig) string { return h.Click })
-	case "off", "disable", "false":
-		return applyAndSave(func(h *config.HapticsConfig) error { return h.SetField("enabled", "false") },
-			"haptics disabled", "Haptics disabled", func(config.HapticsConfig) string { return "" })
-	case "reset", "defaults":
-		return applyAndSave(func(h *config.HapticsConfig) error { *h = config.DefaultHapticsConfig(); return nil },
-			"haptics reset to defaults", "Reset [haptics] to calibrated defaults", func(h config.HapticsConfig) string { return h.Click })
-	}
-	if len(fields) < 2 {
-		return m.usageErr("Usage: /haptics [on|off|reset|<key> <value>]\nKeys: " + strings.Join(config.ValidHapticsKeys(), ", "))
-	}
-	val := strings.TrimSpace(fields[1])
-	return applyAndSave(func(h *config.HapticsConfig) error { return h.SetField(first, val) },
-		fmt.Sprintf("haptics.%s = %s", first, val), fmt.Sprintf("Updated haptics.%s = %s", first, val),
-		func(config.HapticsConfig) string {
-			p, ok := config.ParseHapticPattern(val, "light")
-			return pick(ok && p != "off", p, "")
-		})
 }

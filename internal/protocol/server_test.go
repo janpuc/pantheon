@@ -186,7 +186,7 @@ func TestQuotaRefreshEndpointAndPrometheusGauges(t *testing.T) {
 
 	foundGoogle, foundChatGPTParseErr := false, false
 	for _, q := range out.Quotas {
-		if q.Pool == "google" && q.Status == usage.StatusOK && q.EffectiveRemainingPct == 96 {
+		if q.Pool == "google-gemini" && q.Status == usage.StatusOK && q.EffectiveRemainingPct == 96 {
 			foundGoogle = true
 		}
 		if q.Pool == "chatgpt" && q.Status == usage.StatusParseError {
@@ -194,7 +194,7 @@ func TestQuotaRefreshEndpointAndPrometheusGauges(t *testing.T) {
 		}
 	}
 	if !foundGoogle || !foundChatGPTParseErr {
-		t.Fatalf("expected google=ok(96) and chatgpt=parse_error, got %+v", out.Quotas)
+		t.Fatalf("expected google-gemini=ok(96) and chatgpt=parse_error, got %+v", out.Quotas)
 	}
 
 	mfs, err := reg.Gather()
@@ -396,14 +396,14 @@ func TestStreamChatFallbackChainAndStructuredErrorSSE(t *testing.T) {
 	acpStub := &stubFallbackEngine{
 		name: "acp",
 		fn: func(_ context.Context, _ engine.TurnRequest, _ func(engine.StreamEvent)) (*engine.TurnResult, error) {
-			return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+			return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`)
 		},
 	}
 	apiStub := &stubFallbackEngine{
 		name: "api",
 		fn: func(_ context.Context, req engine.TurnRequest, onEvent func(engine.StreamEvent)) (*engine.TurnResult, error) {
 			if failFallback {
-				return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 10.43.88.84:9090: connect: connection refused`)
+				return nil, fmt.Errorf(`call subscription runner: Post "http://pantheon-sub-runner:9090/v1/turn": dial tcp 192.0.2.10:9090: connect: connection refused`)
 			}
 			if onEvent != nil {
 				onEvent(engine.StreamEvent{Type: "text_delta", Text: "Fallback reply from " + req.Model})
@@ -460,10 +460,10 @@ func TestStreamChatFallbackChainAndStructuredErrorSSE(t *testing.T) {
 	if !strings.Contains(errSSE, "event: error") {
 		t.Fatalf("expected error SSE event, got:\n%s", errSSE)
 	}
-	if !strings.Contains(errSSE, `"error":"Subscription runner temporarily unreachable"`) ||
+	if !strings.Contains(errSSE, `"error":"fallback-1 via gemini could not complete the request (model runner unavailable), so Pantheon stopped this turn."`) ||
 		!strings.Contains(errSSE, `"code":"sub_runner_unreachable"`) ||
 		!strings.Contains(errSSE, `"retryable":true`) ||
-		!strings.Contains(errSSE, `10.43.88.84:9090`) {
+		!strings.Contains(errSSE, `192.0.2.10:9090`) {
 		t.Fatalf("expected structured error SSE with clean summary + preserved detail, got:\n%s", errSSE)
 	}
 }

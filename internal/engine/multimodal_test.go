@@ -211,6 +211,7 @@ sleep 2
 }
 
 func TestClaudeCLIAdapterMultimodalStreamJSON(t *testing.T) {
+	t.Setenv("PANTHEON_CLAUDE_WARM_STANDBY", "0")
 	_, b64 := makeTestRedPNGBase64(t)
 	tmp := t.TempDir()
 	captureStdin := filepath.Join(tmp, "claude-stdin.json")

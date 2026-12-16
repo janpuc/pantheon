@@ -18,14 +18,14 @@ const V2_PILLARS = [
     icon: GitBranch,
     eyebrow: "Two-Surface Architecture",
     title: "Stream + The Forge",
-    description: "Replace pull-request ceremony with a living jj Change Graph, built-in /git origins, 1-click Land to main, atomic jj undo, Freeze and Fork Here time-travel, and live X-Ray telemetry.",
+    description: "Replace pull request ceremony with a living jj Change Graph, built-in /git origins, 1-click Land to main, atomic jj undo, Freeze and Fork Here time-travel, and live X-Ray telemetry.",
     specs: ["jj Change Graph", "1-click Land / Undo", "Freeze + Fork Here", "Live X-Ray"],
   },
   {
     icon: ShieldCheck,
     eyebrow: "Modular Cluster Runtime",
-    title: "Sub-100ms Sandboxes",
-    description: "Claim pre-warmed SandboxWarmPool pods in milliseconds, mount modular Kubernetes ImageVolume toolchains read-only, share rootless BuildKit cache, and confine every worker with Linux Landlock LSM.",
+    title: "Warm Sandboxes",
+    description: "Claim pre-warmed SandboxWarmPool pods in roughly 0.3 to 0.9 seconds, mount modular Kubernetes ImageVolume toolchains read-only, share rootless BuildKit cache, and confine every worker with Linux Landlock LSM.",
     specs: ["SandboxWarmPool", "ImageVolume", "Rootless BuildKit", "Landlock LSM"],
   },
   {
@@ -199,7 +199,7 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
                 </span>
               </h1>
               <p className="mt-4 sm:mt-6 max-w-2xl text-sm sm:text-lg leading-relaxed text-[var(--ink-secondary)]">
-                A self-hosted Kubernetes AI operating system with two surfaces (Stream and The Forge), sub-100ms Landlock sandboxes, a living jj Change Graph, and 0ms offline-first sync.
+                A self-hosted Kubernetes AI operating system with two surfaces (Stream and The Forge), Landlock sandboxes claimed in under a second, a living jj Change Graph, and 0ms offline-first sync.
               </p>
               <CtaStrip primaryLabel="Get Started" onNavigate={onNavigate} compact className="mt-5 sm:mt-8" />
               <InstallBar className="mt-5 sm:mt-10" />
@@ -222,7 +222,7 @@ export function LandingPage({ onNavigate }: { onNavigate: (path: string) => void
           <div className="mx-auto max-w-6xl px-4 sm:px-6">
             <div className="max-w-2xl mb-10 sm:mb-12">
               <div className="font-mono text-xs text-[var(--oculus)] mb-2">Pantheon V2 Architecture</div>
-              <h2 className="font-display text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">Built for post-PR velocity on your own metal</h2>
+              <h2 className="font-display text-2xl sm:text-4xl font-semibold tracking-[-0.025em] text-[var(--ink-primary)]">Built for verified change velocity on your own metal</h2>
               <p className="mt-3 text-sm sm:text-base leading-relaxed text-[var(--ink-secondary)]">
                 Every layer from kernel confinement to browser storage runs inside your boundary with zero external forge lock-in and zero background polling.
               </p>

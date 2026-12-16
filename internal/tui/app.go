@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,8 +31,6 @@ type ViewTab int
 const (
 	TabStream ViewTab = iota
 	TabForge
-	TabInbox
-	TabProjects
 )
 
 const (
@@ -53,30 +49,13 @@ type (
 		status *StatusPayload
 		err    error
 	}
-	inboxMsg struct {
-		cards []brain.Task
-		err   error
-	}
-	artifactMsg struct {
-		id      string
-		bundle  *ArtifactBundle
-		inspect bool
-		err     error
-	}
 	projectsMsg struct {
 		projects []brain.Project
-		claims   []brain.Claim
 		err      error
 	}
 	projectDetailMsg struct {
-		detail   *ProjectDetail
-		stepRail []brain.RunStep
-		err      error
-	}
-	runStepsMsg struct {
-		runID string
-		steps []brain.RunStep
-		err   error
+		detail *ProjectDetail
+		err    error
 	}
 	actionNoteMsg struct {
 		note    string
@@ -123,23 +102,7 @@ type (
 	bridgeEventMsg        struct{ ev LocalBridgeEvent }
 	bootSplashDoneMsg     struct{}
 	sanctuaryIdleCheckMsg struct{ gen int }
-	workerDetailLoadedMsg struct {
-		runID  string
-		steps  []brain.RunStep
-		steers []brain.RunSteer
-		err    error
-	}
-	workerActionDoneMsg struct {
-		note, runID               string
-		err                       error
-		refreshRuns, refreshSteps bool
-	}
-	artifactPulledMsg struct {
-		filenames []string
-		err       error
-		target    string
-	}
-	localRefsUploadedMsg struct {
+	localRefsUploadedMsg  struct {
 		prompt, projectID, modelName string
 		fork                         bool
 		attached                     []brain.Artifact
@@ -177,7 +140,7 @@ type Model struct {
 	appleRecoveryArmed, usageOpen, shortcutsOpen        bool
 	refreshingQ, pendingSubmit, exitArmed, hadActiveRun bool
 	focused, inlineImagesEnabled, isSSH                 bool
-	realtimeConnected, inboxLoadedOnce                  bool
+	realtimeConnected                                   bool
 	activeTab                                           ViewTab
 	project, ghostSuffix, ghostPrefetchKey              string
 	lastLocalCmdSummary, streamStatusPhase              string
@@ -222,17 +185,17 @@ type Model struct {
 	uploadedFileCache                                   map[string]brain.Artifact
 	bridge                                              *LocalBridgeClient
 	pendingApproval                                     *LocalApprovalRequest
-	workers                                             WorkerInspectorState
+	runs                                                []brain.Run
 	localAI                                             localai.Provider
 	haptics                                             *HapticsEngine
 	cmdRiskPreview, approvalRisk                        *localai.CommandRisk
 	pendingSecret                                       *pendingSecretAttachment
-	inbox                                               InboxState
-	projects                                            ProjectsState
+	spaces                                              []brain.Project
+	spaceDetail                                         *ProjectDetail
 	palette                                             PaletteState
 	peek                                                PeekState
 	streamToolLines                                     []LineRange
-	streamTurnLines                                     []int
+	streamTurnLines, streamTurnStarts                   []int
 	streamLinks                                         []LinkHit
 	selection                                           TextSelection
 	pendingAttachments                                  []brain.Artifact
@@ -241,39 +204,45 @@ type Model struct {
 	progressReporter                                    *ProgressReporter
 	kittyCache                                          *kittyImgCache
 	kittyFetching                                       map[string]bool
-	knownInboxIDs                                       map[string]bool
 	knownForgeWaitingIDs                                map[string]brain.ForgeChangeStatus
 	forgeLoadedOnce                                     bool
 	forgeChanges                                        []brain.ForgeChange
-	forgeIdx                                            int
+	forgeMeta                                           map[string]forgeRowMeta
+	forgeSel                                            string
 	forgeTab                                            forgeInspectorTab
-	forgeShowRawDiff                                    bool
-	forgeScroll                                         int
-	forgeActionPending                                  string
-	forgeHoverTarget                                    string
+	forgeScroll, forgeFileIdx                           int
+	forgeActionPending, forgeHoverTarget                string
 	forgeRunSteps                                       []brain.RunStep
 	forgeRunSteers                                      []brain.RunSteer
+	forgeStepPlan                                       []PlannedStep
+	forgeRun                                            *brain.Run
 	forgeRunStepsID                                     string
-	forgeSteerMode                                      bool
-	forgeSteerImmediate                                 bool
-	forgeSteerInput                                     string
-	forgeCancelConfirm                                  bool
-	forgeExportMode                                     bool
-	forgeExportInput                                    string
-	forgeStatusNote                                     string
-	forgeXRayMode                                       bool
+	forgePrompt                                         forgePrompt
 	forgeXRayEvents                                     []brain.ForgeXRayEvent
+	forgeXRaySummary                                    *XRaySummary
 	forgeXRayChangeID                                   string
-	forgeXRayLoading                                    bool
+	forgeXRayLoading, forgeXRayOpen                     bool
 	forgeTraceSpans                                     []brain.TraceSpan
 	forgeTraceRunID                                     string
-	forgeTraceLoading                                   bool
-	forgeForkMode                                       bool
-	forgeForkInput                                      string
-	forgeForkStepNum                                    int
+	forgeTraceLoading, forgeSideBySide, forgeFollow     bool
 	forgePendingSelectID                                string
 	forgeCheckpoints                                    map[string][]brain.ForgeCheckpoint
 	forgeSymbolsCount                                   map[string]int
+	forgeZoomed, forgeGraphOpen, forgeShowAbandoned     bool
+	forgeWrapDiff, forgeThinkingOpen                    bool
+	forgeFilterText                                     string
+	forgeDetail                                         map[string]*brain.ForgeChange
+	forgeLastMoveAt                                     time.Time
+	queued                                              []string
+	transcriptFocus, keysRemapping                      bool
+	blockIdx, cockpitTab, keysCursor, keysTab           int
+	killRing, slashDismissed, keysFilter                string
+	escClosedAt                                         time.Time
+	scoreboard                                          []brain.ScoreboardRow
+	spacePreview                                        map[string]*ProjectDetail
+	peekUndo                                            *PeekState
+	undo                                                *undoOffer
+	caret                                               *caretTracker
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -320,8 +289,6 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 		haptics:       NewHapticsEngine(config.DefaultHapticsConfig()),
 		kittyCache:    kCache,
 		kittyFetching: make(map[string]bool),
-		knownInboxIDs: make(map[string]bool),
-		inbox:         InboxState{PreviewBundles: make(map[string]*ArtifactBundle), KittyCache: kCache},
 	}
 	m.initLocalAI(m.intelCfg)
 	return m
@@ -350,7 +317,6 @@ func NewSSHModel(opts RunOptions, renderer *lipgloss.Renderer) Model {
 	m.pinnedDir, m.bridge, m.localFiles, m.localFilesRoot = "", nil, nil, ""
 	m.isSSH = true
 	m.inlineImagesEnabled = false
-	m.inbox.InlineImagesEnabled = false
 	m.statusReporter = NewStatusReporter(nil, false)
 	m.progressReporter = NewProgressReporter(nil, false)
 	return m
@@ -359,6 +325,10 @@ func NewSSHModel(opts RunOptions, renderer *lipgloss.Renderer) Model {
 // RunWithConfig starts the Pantheon TUI with full workspace, keybinding, theme, and autocomplete options.
 func RunWithConfig(opts RunOptions) (retErr error) {
 	isTTY := stdoutIsTTY()
+	if !isTTY || !stdinIsTTY() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return ErrNoTerminal
+	}
+	ConfigureTerminal(opts.Theme, isTTY, os.Getenv)
 	reporter := NewDefaultStatusReporter()
 	defer reporter.Reset()
 	progReporter := NewDefaultProgressReporter()
@@ -378,7 +348,6 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 	m.autocompleteEnabled = opts.Autocomplete && m.intelCfg.AutocompleteEnabled()
 	m.uiCfg = opts.UI.Merge()
 	m.inlineImagesEnabled = SupportsKittyGraphics(isTTY, m.uiCfg.InlineImagesEnabled(), false, os.Getenv)
-	m.inbox.InlineImagesEnabled = m.inlineImagesEnabled
 	if m.inlineImagesEnabled {
 		defer reporter.ClearKittyImages()
 	}
@@ -408,16 +377,20 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 			retErr = fmt.Errorf("terminal UI recovered from an unexpected error: %v", r)
 		}
 	}()
-	progOpts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus()}
-	if SupportsSyncOutput(isTTY, os.Getenv) {
-		progOpts = append(progOpts, tea.WithOutput(NewSyncOutputWriter(os.Stdout)))
+	// Hover feedback needs every motion event, which floods remote sessions. Buttons, drags
+	// and the wheel are enough everywhere else.
+	mouseOpt := tea.WithMouseCellMotion()
+	if m.haptics.Config().IsEnabled() && localai.HapticsSupported() {
+		mouseOpt = tea.WithMouseAllMotion()
 	}
+	m.caret = &caretTracker{}
+	progOpts := []tea.ProgramOption{tea.WithAltScreen(), mouseOpt, tea.WithReportFocus(), tea.WithOutput(NewTerminalWriter(os.Stdout, m.caret))}
 	_, err := tea.NewProgram(m, progOpts...).Run()
 	return err
 }
 
 func (m Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink, tickAnimAfter(m.tickGen), m.cmdFetchStatus(), m.cmdFetchEvents(), m.cmdFetchInbox(), m.cmdFetchProjects(), m.cmdFetchForgeChanges()}
+	cmds := []tea.Cmd{textarea.Blink, tickAnimAfter(m.tickGen), m.cmdFetchStatus(), m.cmdFetchEvents(), m.cmdFetchProjects(), m.cmdFetchForgeChanges()}
 	if m.client != nil && strings.TrimSpace(m.client.BaseURL) != "" {
 		cmds = append(cmds, m.cmdStartRealtime())
 	}
@@ -481,15 +454,6 @@ func (m Model) recentRuns() []brain.Run {
 	}
 	return nil
 }
-func (m Model) renderUsageBox(w, h int) (string, int) {
-	var quotas []usage.PlanQuota
-	var ledger []TankUsageLedger
-	if m.status != nil {
-		quotas, ledger = m.status.Quotas, m.status.Usage
-	}
-	return RenderUsageBox(m.theme, quotas, ledger, m.refreshingQ, w, h, m.usageScroll)
-}
-
 func (m *Model) pushItem(it ChatItem) {
 	m.items = append(m.items, it)
 	m.refreshViewportContent()
@@ -538,7 +502,17 @@ func (m Model) needsViewportTickRebuild() bool {
 	})
 }
 
+// Update gives every notice a lifetime and then runs the message through update.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	prevNotice, prevSeq := m.notice, m.noticeSeq
+	next, cmd := m.update(msg)
+	if nm, ok := next.(Model); ok {
+		return nm.updateNoticeExpiry(prevNotice, prevSeq, cmd)
+	}
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height, m.ready = msg.Width, msg.Height, true
@@ -568,13 +542,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.tickGen {
 			return m, nil
 		}
-		if m.bootSplashActive || m.sanctuaryActive || m.workers.Open || m.streaming || m.localCmdRunning || m.peek.Streaming ||
+		if m.bootSplashActive || m.sanctuaryActive || m.streaming || m.localCmdRunning || m.peek.Streaming ||
 			m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() ||
 			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading || m.forgeTraceLoading ||
-			m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) || (m.activeTab == TabInbox && len(m.inbox.Cards) == 0) {
+			m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
-			m.inbox.AnimFrame, m.projects.AnimFrame = m.animFrame, m.animFrame
 			if m.needsViewportTickRebuild() {
 				m.refreshViewportContent()
 			}
@@ -602,19 +575,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case seqMsg:
 		switch msg.kind {
 		case "worker_poll":
-			if !m.realtimeConnected && msg.seq == m.workerPollGen && (m.workers.Open || m.hasActiveRuns()) {
+			if !m.realtimeConnected && msg.seq == m.workerPollGen && m.hasActiveRuns() {
 				return m, m.cmdFetchWorkerRuns()
-			}
-		case "worker_steps":
-			if !m.realtimeConnected && msg.seq == m.workerStepsPollGen && m.workers.Open {
-				if sel := m.workers.selectedRun(); sel != nil && sel.ID == msg.id && isRunActiveStatus(sel.Status) {
-					return m, m.cmdFetchWorkerDetail(sel.ID)
-				}
 			}
 		case "realtime_fallback":
 			if !m.realtimeConnected && msg.seq == m.realtimeFallbackGen && m.client != nil && m.client.BaseURL != "" {
-				cmds := []tea.Cmd{m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchForgeChanges(), m.scheduleRealtimeFallbackPoll()}
-				if m.workers.Open || m.hasActiveRuns() {
+				cmds := []tea.Cmd{m.cmdFetchStatus(), m.cmdFetchForgeChanges(), m.scheduleRealtimeFallbackPoll()}
+				if m.hasActiveRuns() {
 					cmds = append(cmds, m.cmdFetchWorkerRuns())
 				}
 				return m, batchNonNil(cmds...)
@@ -645,117 +612,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleAppleRecoveryTick()
 		}
 	case apiMsg[[]brain.Run]:
-		m.workers.Loading = false
 		if msg.err != nil {
-			if m.workers.Open {
-				m.workers.StatusNote = FormatUserErrorSummary(msg.err)
-			}
 			return m, nil
 		}
-		m.mergeWorkerRuns(msg.val)
-		var cmds []tea.Cmd
-		if sel := m.workers.selectedRun(); m.workers.Open && sel != nil && sel.ID != m.workers.SelectedRunID {
-			m.workers.SelectedRunID = sel.ID
-			cmds = append(cmds, m.cmdFetchWorkerDetail(sel.ID))
+		m.runs = msg.val
+		if m.hasActiveRuns() {
+			return m, batchNonNil(m.scheduleWorkerPoll(), m.ensureAnimTick())
 		}
-		if m.hasActiveRuns() || m.workers.Open {
-			cmds = append(cmds, m.scheduleWorkerPoll(), m.ensureAnimTick())
-		}
-		return m, batchNonNil(cmds...)
-	case workerDetailLoadedMsg:
-		if msg.err != nil {
-			if m.workers.Open {
-				m.workers.StatusNote = FormatUserErrorSummary(msg.err)
-			}
-		} else if sel := m.workers.selectedRun(); sel != nil && sel.ID == msg.runID {
-			m.workers.Steps, m.workers.Steers = msg.steps, msg.steers
-			if !m.realtimeConnected && m.workers.Open && isRunActiveStatus(sel.Status) {
-				m.workerStepsPollGen++
-				return m, tickSeqIDAfter("worker_steps", sel.ID, m.workerStepsPollGen, 60*time.Second)
-			}
-		}
-	case workerActionDoneMsg:
-		if msg.err != nil {
-			clean := "error: " + FormatUserErrorSummary(msg.err)
-			m.workers.StatusNote, m.notice = clean, clean
-			return m, nil
-		}
-		m.workers.StatusNote, m.notice = msg.note, msg.note
-		var cmds []tea.Cmd
-		if msg.refreshRuns {
-			cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus())
-		}
-		if msg.refreshSteps && msg.runID != "" {
-			cmds = append(cmds, m.cmdFetchWorkerDetail(msg.runID))
-		}
-		return m, batchNonNil(cmds...)
 	case forgeChangesMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
 			if m.activeTab == TabForge {
-				clean := "forge error: " + FormatUserErrorSummary(msg.err)
-				m.forgeStatusNote = clean
-				return m, m.setNotice(clean, 4*time.Second)
+				return m, m.setNotice("The Forge did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 			}
 			return m, nil
 		}
 		if m.knownForgeWaitingIDs == nil {
-			m.knownForgeWaitingIDs = make(map[string]brain.ForgeChangeStatus, len(msg.changes))
+			m.knownForgeWaitingIDs = make(map[string]brain.ForgeChangeStatus, len(msg.rows))
 		}
 		if m.forgeLoadedOnce && (!m.focused || m.sanctuaryActive) && m.statusReporter != nil {
-			for _, ch := range msg.changes {
-				if ch.ID == "" || (ch.Status != brain.ForgeStatusReady && ch.Status != brain.ForgeStatusGate) {
+			for _, row := range msg.rows {
+				ch := row.ForgeChange
+				if ch.ID == "" || (ch.Status != brain.ForgeStatusReady && ch.Status != brain.ForgeStatusGate && ch.Status != brain.ForgeStatusConflict) {
 					continue
 				}
 				if prevSt, seen := m.knownForgeWaitingIDs[ch.ID]; !seen || prevSt != ch.Status {
-					space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge")
-					title := forgeDisplayTitle(ch)
-					var body string
-					var acts []NotifyAction
-					if ch.Status == brain.ForgeStatusGate {
-						body = fmt.Sprintf("%s needs decision: %s", space, title)
-						acts = []NotifyAction{{ID: "inspect", Label: "Inspect"}, {ID: "land", Label: "Land"}}
+					space, title := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge"), forgeDisplayTitle(ch)
+					if ch.Status == brain.ForgeStatusReady {
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s is ready to land: %s", space, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
 					} else {
-						body = fmt.Sprintf("%s ready to land in Forge", space)
-						acts = []NotifyAction{{ID: "land", Label: "Land"}, {ID: "inspect", Label: "Inspect"}}
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s needs you: %s", space, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
 					}
-					m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", body, acts)
 				}
 			}
 		}
 		clear(m.knownForgeWaitingIDs)
-		for _, ch := range msg.changes {
-			if ch.ID != "" && (ch.Status == brain.ForgeStatusReady || ch.Status == brain.ForgeStatusGate) {
-				m.knownForgeWaitingIDs[ch.ID] = ch.Status
+		for _, row := range msg.rows {
+			if st := row.Status; row.ID != "" && (st == brain.ForgeStatusReady || st == brain.ForgeStatusGate || st == brain.ForgeStatusConflict) {
+				m.knownForgeWaitingIDs[row.ID] = st
 			}
 		}
+		m.applyForgeRows(msg.rows)
 		m.forgeLoadedOnce = true
-
-		var prevSelectedID string
-		selectingNew := false
-		if m.forgePendingSelectID != "" {
-			prevSelectedID = m.forgePendingSelectID
-			m.forgePendingSelectID = ""
-			selectingNew = true
-		} else if sel := m.selectedForgeChange(); sel != nil {
-			prevSelectedID = sel.ID
-		}
-		m.forgeChanges = msg.changes
-		if prevSelectedID != "" {
-			if idx := slices.IndexFunc(m.forgeChanges, func(ch brain.ForgeChange) bool { return ch.ID == prevSelectedID }); idx >= 0 {
-				m.forgeIdx = idx
-				if selectingNew {
-					m.forgeScroll = 0
-				}
-			} else {
-				m.forgeIdx = clampSlashIdx(m.forgeIdx, len(m.forgeChanges))
-			}
-		} else {
-			m.forgeIdx = clampSlashIdx(m.forgeIdx, len(m.forgeChanges))
-		}
-		if m.emptyCanvasVisible() {
+		if m.emptyCanvasVisible() || len(m.items) > 0 {
 			m.refreshViewportContent()
 		}
+		m.resizeLayout()
 		m.syncProgramStatus()
 		var cmds []tea.Cmd
 		if m.activeTab == TabForge {
@@ -765,36 +667,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.ensureAnimTick())
 		}
 		return m, batchNonNil(cmds...)
-	case forgeActionDoneMsg:
-		m.forgeActionPending = ""
-		if msg.err != nil {
-			clean := "error: " + FormatUserErrorSummary(msg.err)
-			m.forgeStatusNote = clean
-			return m, m.setNotice(clean, 4*time.Second)
-		}
-		m.forgeStatusNote = msg.note
-		m.haptics.PreviewPattern("light")
-		if msg.symbolsIndexed > 0 && msg.changeID != "" {
-			if m.forgeSymbolsCount == nil {
-				m.forgeSymbolsCount = make(map[string]int)
+	case forgeDetailMsg:
+		if msg.err == nil && msg.change != nil {
+			if m.forgeDetail == nil {
+				m.forgeDetail = make(map[string]*brain.ForgeChange)
 			}
-			m.forgeSymbolsCount[msg.changeID] = msg.symbolsIndexed
+			m.forgeDetail[msg.id] = msg.change
 		}
-		if msg.selectID != "" {
-			m.forgePendingSelectID = msg.selectID
-		}
-		if msg.checkpoint != nil && msg.changeID != "" {
-			m.recordForgeCheckpoint(msg.changeID, *msg.checkpoint)
-		}
-		var cmds []tea.Cmd
-		cmds = append(cmds, m.setNotice(msg.note, 4*time.Second), m.cmdFetchForgeChanges(), m.cmdFetchStatus())
-		if msg.action == "steer" && msg.changeID != "" {
-			cmds = append(cmds, m.cmdFetchForgeRunSteps(msg.changeID))
-		}
-		if msg.action == "freeze" && msg.changeID != "" {
-			cmds = append(cmds, m.cmdFetchForgeCheckpoints(msg.changeID))
-		}
-		return m, batchNonNil(cmds...)
+	case forgeActionDoneMsg:
+		return m.handleForgeActionDone(msg)
 	case forgeCheckpointsMsg:
 		if msg.err == nil && msg.changeID != "" {
 			if m.forgeCheckpoints == nil {
@@ -804,74 +685,51 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case forgeRunStepsMsg:
 		if msg.err == nil {
-			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers = msg.runID, msg.steps, msg.steers
+			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers, m.forgeStepPlan, m.forgeRun = msg.runID, msg.steps, msg.steers, msg.plan, msg.run
 		}
 	case forgeXRayMsg:
 		m.forgeXRayLoading = false
 		if msg.err != nil {
-			if m.activeTab == TabForge && m.forgeXRayMode {
-				clean := "xray error: " + FormatUserErrorSummary(msg.err)
-				m.forgeStatusNote = clean
-				return m, m.setNotice(clean, 4*time.Second)
+			if m.activeTab == TabForge {
+				return m, m.setNotice("The X-Ray did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 			}
 			return m, nil
 		}
 		if sel := m.selectedForgeChange(); sel == nil || sel.ID == msg.changeID {
-			m.forgeXRayChangeID = msg.changeID
-			m.forgeXRayEvents = msg.events
+			m.forgeXRayChangeID, m.forgeXRayEvents, m.forgeXRaySummary = msg.changeID, msg.events, msg.summary
 		}
 	case forgeTraceMsg:
 		m.forgeTraceLoading = false
 		if msg.err == nil {
 			if sel := m.selectedForgeChange(); sel == nil || sel.RunID == msg.runID {
-				m.forgeTraceRunID = msg.runID
-				m.forgeTraceSpans = msg.spans
+				m.forgeTraceRunID, m.forgeTraceSpans = msg.runID, msg.spans
 			}
 		}
 	case forgeExportDoneMsg:
 		m.forgeActionPending = ""
 		if msg.err != nil {
-			clean := "export error: " + FormatUserErrorSummary(msg.err)
-			m.forgeStatusNote = clean
-			return m, m.setNotice(clean, 4*time.Second)
+			return m, m.setNotice("The export failed: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 		}
 		m.haptics.PreviewPattern("light")
 		shortDir := defaultIfEmpty(ShortenLocalPath(msg.dir), msg.dir)
-		note := fmt.Sprintf("✓ Exported %s to %s", pluralize(msg.count, "file", "files"), shortDir)
+		note := fmt.Sprintf("Exported %s to %s", pluralize(msg.count, "file", "files"), shortDir)
 		if msg.patchName != "" {
-			note = fmt.Sprintf("✓ Exported %s to %s", msg.patchName, shortDir)
+			note = fmt.Sprintf("Exported %s to %s", msg.patchName, shortDir)
 		}
-		m.forgeStatusNote = note
-		return m, m.setNotice(note, 4*time.Second)
+		return m, m.setNotice(note, 2*noticeTTL)
 	case spaceCreatedMsg:
 		if msg.err != nil {
-			m.notice = "space sync: " + FormatUserErrorSummary(msg.err)
+			m.notice = "Space sync failed: " + FormatUserErrorSummary(msg.err)
 			return m, nil
 		}
 		if msg.project.ID != "" {
-			if idx := slices.IndexFunc(m.projects.Projects, func(p brain.Project) bool { return p.ID == msg.project.ID }); idx >= 0 {
-				m.projects.Projects[idx] = msg.project
+			if idx := slices.IndexFunc(m.spaces, func(p brain.Project) bool { return p.ID == msg.project.ID }); idx >= 0 {
+				m.spaces[idx] = msg.project
 			} else {
-				m.projects.Projects = append(m.projects.Projects, msg.project)
+				m.spaces = append(m.spaces, msg.project)
 			}
 			m.refreshPaletteItems()
 		}
-	case artifactPulledMsg:
-		note := pick(len(msg.filenames) == 1, "✓ Saved "+strings.Join(msg.filenames, ""), fmt.Sprintf("✓ Saved %d files (%s)", len(msg.filenames), strings.Join(msg.filenames, ", ")))
-		if msg.err != nil {
-			note = "pull error: " + FormatUserErrorSummary(msg.err)
-		} else {
-			m.haptics.PreviewPattern("light")
-		}
-		switch msg.target {
-		case "inbox":
-			m.inbox.StatusNote = note
-		case "workers":
-			m.workers.StatusNote = note
-		case "forge":
-			m.forgeStatusNote = note
-		}
-		return m, m.setNotice(note, 4*time.Second)
 	case bridgeEventMsg:
 		return m.handleBridgeEvent(msg.ev)
 	case localCmdDoneMsg:
@@ -881,7 +739,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.exitArmed, m.exitHint = false, ""
 		}
 	case linkOpenedMsg:
-		return m, m.setNotice(pick(msg.err != nil, "open failed: "+FormatUserErrorSummary(msg.err), "Opened "+msg.label), 2500*time.Millisecond)
+		return m, m.setNotice(pick(msg.err != nil, "Open failed: "+FormatUserErrorSummary(msg.err), "Opened "+msg.label), 2500*time.Millisecond)
 	case ghostDebounceMsg:
 		if prov := m.activeLocalAI(); prov != nil && (prov.Name() != "remote" || m.client != nil) && m.matchesGhostContext(msg.seq, msg.scope, msg.mode, msg.prefix) {
 			cancelAndClear(&m.ghostCancel)
@@ -945,7 +803,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case undoDoneMsg:
 		if msg.err != nil && !(msg.retry && len(m.items) > 0 && m.items[len(m.items)-1].Role == "error") {
-			m.notice = "undo failed: " + FormatUserErrorSummary(msg.err)
+			m.notice = "Undo failed: " + FormatUserErrorSummary(msg.err)
 			return m, nil
 		}
 		return m.applyUndoResult(msg.prompt, msg.retry, false)
@@ -953,7 +811,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleStatusMsg(msg)
 	case apiMsg[[]StreamEventPayload]:
 		if msg.err == nil && !m.streaming {
-			m.items = mapEventsToChatItems(msg.val)
+			m.items = m.mapEventsToChatItems(msg.val)
 			m.resetExpandedStates()
 			if len(m.history) == 0 {
 				for _, it := range m.items {
@@ -978,58 +836,30 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, batchNonNil(cmds...)
 		}
-	case inboxMsg:
-		m.bgFetching = max(0, m.bgFetching-1)
-		if msg.err == nil {
-			if m.knownInboxIDs == nil {
-				m.knownInboxIDs = make(map[string]bool, len(msg.cards))
-			}
-			clear(m.knownInboxIDs)
-			for _, card := range msg.cards {
-				if card.ID != "" {
-					m.knownInboxIDs[card.ID] = true
-				}
-			}
-			m.inboxLoadedOnce = true
-			m.inbox.Cards = msg.cards
-			m.syncProgramStatus()
-			return m, batchNonNil(m.maybePrefetchInboxArtifact(), m.maybePrefetchInboxImages())
-		}
-	case artifactMsg:
-		if msg.err != nil {
-			m.inbox.StatusNote = "artifact error: " + FormatUserErrorSummary(msg.err)
-		} else {
-			if m.inbox.PreviewBundles == nil {
-				m.inbox.PreviewBundles = make(map[string]*ArtifactBundle)
-			}
-			m.inbox.PreviewBundles[msg.id] = msg.bundle
-			if msg.inspect {
-				m.inbox.Inspecting, m.inbox.InspectArtifact, m.inbox.InspectTab, m.inbox.InspectScroll = msg.bundle, msg.id, 0, 0
-			}
-		}
 	case projectsMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err == nil {
-			m.projects.Projects, m.projects.Claims = msg.projects, msg.claims
+			m.spaces = msg.projects
 			m.refreshPaletteItems()
-			if len(msg.projects) > 0 {
-				return m, m.trackBgFetch(m.cmdFetchProjectDetail(msg.projects[min(m.projects.Cursor, len(msg.projects)-1)].ID))
+			if m.project != "" {
+				return m, m.trackBgFetch(m.cmdFetchProjectDetail(m.project))
 			}
 		}
 	case projectDetailMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
-		if msg.err == nil {
-			m.projects.Detail, m.projects.StepRail = msg.detail, msg.stepRail
-			if msg.detail != nil && len(msg.detail.Runs) > 0 && m.projects.SelectedRunID == "" {
-				m.projects.SelectedRunID = msg.detail.Runs[0].ID
+		if msg.err == nil && msg.detail != nil {
+			if msg.detail.Project.ID == m.project {
+				m.spaceDetail = msg.detail
 			}
+			if m.spacePreview == nil {
+				m.spacePreview = make(map[string]*ProjectDetail)
+			}
+			m.spacePreview[msg.detail.Project.ID] = msg.detail
 		}
-	case runStepsMsg:
-		m.bgFetching = max(0, m.bgFetching-1)
-		if msg.err != nil {
-			m.projects.StatusNote = "steps error: " + FormatUserErrorSummary(msg.err)
-		} else {
-			m.projects.SelectedRunID, m.projects.StepRail, m.projects.StatusNote = msg.runID, msg.steps, ""
+	case scoreboardMsg:
+		m.refreshingQ = false
+		if msg.err == nil {
+			m.scoreboard = msg.rows
 		}
 	case apiMsg[string]:
 		m.bgFetching = max(0, m.bgFetching-1)
@@ -1045,15 +875,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		maps.Copy(m.uploadedFileCache, msg.cacheAdds)
 		if msg.err != nil {
-			m.notice = "upload warning: " + FormatUserErrorSummary(msg.err)
+			m.notice = "Upload warning: " + FormatUserErrorSummary(msg.err)
 		}
 		return m.launchStreamTurn(msg.prompt, msg.projectID, msg.modelName, msg.fork, msg.attached, msg.attachIDs, msg.ctxFiles)
 	case apiMsg[[]usage.PlanQuota]:
 		m.refreshingQ = false
 		if msg.err != nil {
-			m.notice = "quota refresh failed: " + FormatUserErrorSummary(msg.err)
+			m.notice = "Quota refresh failed: " + FormatUserErrorSummary(msg.err)
 		} else if m.status != nil {
-			m.status.Quotas, m.notice = msg.val, "quotas refreshed"
+			m.status.Quotas, m.notice = msg.val, "Quotas refreshed"
 		}
 		return m, m.cmdFetchStatus()
 	case apiMsg[*CompareResult]:
@@ -1069,9 +899,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case actionNoteMsg:
 		if msg.err != nil {
 			if msg.refresh {
-				m.setErrNotice("error: ", msg.err)
+				m.setErrNotice("Error: ", msg.err)
 			} else {
-				m.notice = "error: " + FormatUserErrorSummary(msg.err)
+				m.notice = "Error: " + FormatUserErrorSummary(msg.err)
 			}
 		} else {
 			m.notice = msg.note
@@ -1081,7 +911,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.refresh {
 			m.syncProgramStatus()
-			return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchInbox(), m.cmdFetchProjects(), m.cmdFetchForgeChanges())
+			return m, tea.Batch(m.cmdFetchStatus(), m.cmdFetchProjects(), m.cmdFetchForgeChanges())
 		}
 	case filesUploadedMsg:
 		if msg.err != nil {
@@ -1125,7 +955,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.handleKeyMsg(msg)
 	default:
-		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.workers.Open && !m.bootSplashActive && !m.sanctuaryActive {
+		if m.activeTab == TabStream && !m.palette.Open && !m.usageOpen && !m.bootSplashActive && !m.sanctuaryActive {
 			var cmd tea.Cmd
 			m.composer, cmd = m.composer.Update(msg)
 			return m, cmd
@@ -1230,7 +1060,7 @@ func (m *Model) abortUpload(onlyFilename, notice string, err error) {
 	m.removeUploadingInlineTokens(onlyFilename)
 	m.clearUploadState()
 	if err != nil && !errors.Is(err, context.Canceled) {
-		m.setErrNotice("upload error: ", err)
+		m.setErrNotice("Upload error: ", err)
 	} else if notice != "" {
 		m.notice = notice
 	}
@@ -1251,7 +1081,7 @@ func (m Model) handleAttachmentScanDone(msg attachmentScanDoneMsg) (tea.Model, t
 		if msg.flagged != nil {
 			m.pendingSecret = msg.flagged
 			m.haptics.TriggerAlert()
-			m.abortUpload(msg.flagged.Filename, "possible secret in "+msg.flagged.Filename, nil)
+			m.abortUpload(msg.flagged.Filename, "Possible secret in "+msg.flagged.Filename, nil)
 		} else {
 			m.abortUpload("", "", msg.err)
 		}
@@ -1265,7 +1095,7 @@ func (m Model) finishUploadedArtifacts(arts []brain.Artifact) (tea.Model, tea.Cm
 	if len(arts) > 0 {
 		m.pendingAttachments = append(m.pendingAttachments, arts...)
 		m.attachArtifactsToInlineTokens(arts)
-		m.notice = pick(len(arts) == 1, fmt.Sprintf("attached %s (%s)", arts[0].Filename, FormatBytes(arts[0].SizeBytes)), fmt.Sprintf("attached %d files", len(arts)))
+		m.notice = pick(len(arts) == 1, fmt.Sprintf("Attached %s (%s)", arts[0].Filename, FormatBytes(arts[0].SizeBytes)), fmt.Sprintf("Attached %d files", len(arts)))
 	}
 	m.resizeLayout()
 	m.syncProgramStatus()
@@ -1282,14 +1112,20 @@ func (m Model) finishUploadedArtifacts(arts []brain.Artifact) (tea.Model, tea.Cm
 
 func (m Model) handleStatusMsg(msg statusMsg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+	if m.bootSplashActive && msg.err == nil {
+		m.dismissSplashOrSanctuary()
+	}
 	if msg.err != nil {
-		m.setErrNotice("offline: ", msg.err)
+		m.setErrNotice("offline, ", msg.err)
 	} else {
 		wasRunning := m.hadActiveRun
-		m.status, m.notice = msg.status, ""
+		if m.lastOutcome == ProgramStateError && strings.HasPrefix(m.notice, "offline") {
+			m.notice = ""
+		}
+		m.status = msg.status
 		m.refreshPaletteItems()
 		if msg.status != nil && len(msg.status.RecentRuns) > 0 {
-			m.mergeWorkerRuns(msg.status.RecentRuns)
+			m.runs = msg.status.RecentRuns
 		}
 		if msg.status != nil && msg.status.ActiveRuns > 0 {
 			m.hadActiveRun, m.lastOutcome, m.lastOutcomeMsg = true, "", ""
@@ -1396,7 +1232,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		cur = &m.items[len(m.items)-1]
 	}
 	finishThinkDur := func() {
-		if cur.Thinking != "" && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
+		if (cur.Thinking != "" || cur.ThinkTokens > 0) && cur.ThinkDurationMs == 0 && !cur.StartedAt.IsZero() {
 			cur.ThinkDurationMs = max(int64(1), time.Since(cur.StartedAt).Milliseconds())
 		}
 	}
@@ -1419,6 +1255,12 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 				cur.StartedAt = time.Now()
 			}
 			cur.Thinking += ch.Text
+		}
+		if ch.Tokens > 0 {
+			cur.ThinkTokens = ch.Tokens
+			if cur.StartedAt.IsZero() {
+				cur.StartedAt = time.Now()
+			}
 		}
 	case "delta":
 		m.streamStatusPhase, m.streamStatusMessage = "", ""
@@ -1454,6 +1296,12 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case "dispatch":
+		for _, d := range ch.Dispatches {
+			if !slices.ContainsFunc(cur.Dispatches, func(existing DispatchRef) bool { return existing.RunID == d.RunID && existing.ChangeID == d.ChangeID }) {
+				cur.Dispatches = append(cur.Dispatches, d)
+			}
+		}
 	case "done":
 		ended = true
 		if f := ch.Final; f != nil {
@@ -1461,7 +1309,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			if len(f.RecalledClaims) > 0 {
 				cur.RecalledClaims = f.RecalledClaims
 			}
-			if cur.Thinking != "" && cur.ThinkDurationMs == 0 {
+			if (cur.Thinking != "" || cur.ThinkTokens > 0) && cur.ThinkDurationMs == 0 {
 				switch {
 				case f.TTFTMs > 0:
 					cur.ThinkDurationMs = f.TTFTMs
@@ -1479,6 +1327,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 				cur.ToolTraces = filterVisibleToolTraces(f.ToolTraces)
 			}
 			finalizePendingToolTraces(cur)
+			if len(ch.Dispatches) > 0 {
+				cur.Dispatches = ch.Dispatches
+			}
 			m.lastTokSec, m.lastTTFTMs = rate, cur.TTFTMs
 		}
 		m.lastOutcome = ProgramStateDone
@@ -1487,9 +1338,18 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			extraCmds = append(extraCmds, m.cmdFetchWorkerRuns())
 		}
 		extraCmds = append(extraCmds, m.cmdPostTurnIntelligence(m.lastUserPrompt(), cur.Text))
+	case "cancelled":
+		ended = true
+		cur.Streaming = false
+		cur.Cancelled = true
+		if cur.CancelledAfter == 0 && !cur.StartedAt.IsZero() {
+			cur.CancelledAfter = time.Since(cur.StartedAt)
+		}
+		finalizePendingToolTraces(cur)
+		m.lastOutcome, m.lastOutcomeMsg = ProgramStateIdle, ""
 	case "error":
 		ended = true
-		if n := len(m.items); n > 0 && m.items[n-1].Role == "assistant" && strings.TrimSpace(m.items[n-1].Text) == "" && strings.TrimSpace(m.items[n-1].Thinking) == "" && len(m.items[n-1].ToolTraces) == 0 {
+		if n := len(m.items); n > 0 && m.items[n-1].Role == "assistant" && strings.TrimSpace(m.items[n-1].Text) == "" && strings.TrimSpace(m.items[n-1].Thinking) == "" && len(m.items[n-1].ToolTraces) == 0 && len(m.items[n-1].Dispatches) == 0 {
 			m.items = m.items[:n-1]
 		}
 		if ch.Err != nil {
@@ -1498,7 +1358,11 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 				ee := engine.ClassifyError(ch.Err, 0)
 				summary, code, retryable, detail = ee.Summary, ee.Code, retryable || ee.Retryable, defaultIfEmpty(detail, ee.Detail)
 			}
-			m.items = append(m.items, ChatItem{Role: "error", Text: summary, ErrCode: code, ErrDetail: detail, ErrRetryable: retryable})
+			errItem := ChatItem{Role: "error", Text: summary, ErrCode: code, ErrDetail: detail, ErrRetryable: retryable, Survived: ch.Survived, Dispatches: ch.Dispatches}
+			if len(ch.Dispatches) > 0 {
+				errItem.Advice = displayKey(m.keys.First("next_tab")) + " watch the build"
+			}
+			m.items = append(m.items, errItem)
 			m.lastOutcome, m.lastOutcomeMsg = ProgramStateError, FirstLine(summary)
 			extraCmds = append(extraCmds, m.scheduleProgressErrClear())
 		}
@@ -1508,7 +1372,13 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 		cur.Streaming = false
 		m.syncProgramStatus()
 		m.refreshViewportContent()
-		return m, batchNonNil(append([]tea.Cmd{m.cmdFetchStatus()}, extraCmds...)...)
+		endCmd := batchNonNil(append([]tea.Cmd{m.cmdFetchStatus(), m.cmdFetchForgeChanges()}, extraCmds...)...)
+		if ch.Event != "done" {
+			m.restoreQueueToComposer()
+			return m, endCmd
+		}
+		next, queueCmd := m.drainQueue()
+		return next, batchNonNil(endCmd, queueCmd)
 	}
 	m.syncProgramStatus()
 	m.refreshViewportContent()
@@ -1554,19 +1424,9 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m.handleKeyMsgCore(msg)
 }
 
-func (m *Model) cancelActiveStream() {
-	cancelAndClear(&m.streamCancel)
-	m.streaming, m.exitArmed, m.exitHint, m.notice = false, false, "", "stream cancelled"
-	if len(m.items) > 0 {
-		m.items[len(m.items)-1].Streaming = false
-	}
-	m.syncProgramStatus()
-	m.refreshViewportContent()
-}
-
 func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
 	prevTab := m.activeTab
-	if m.inlineImagesEnabled && prevTab != tab && (prevTab == TabStream || prevTab == TabInbox || prevTab == TabForge) {
+	if m.inlineImagesEnabled && prevTab != tab {
 		m.statusReporter.ClearKittyImages()
 	}
 	m.activeTab = tab
@@ -1589,240 +1449,6 @@ func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
 			extra = m.ensureAnimTick()
 		}
 		return m, batchNonNil(cmd, m.maybePrefetchForgeDetails(), extra)
-	default:
-		cmd := pick(tab == TabInbox, m.cmdFetchInbox(), m.cmdFetchProjects())
-		if tracked {
-			cmd = m.trackBgFetch(cmd)
-		}
-		if tab == TabInbox {
-			return m, batchNonNil(cmd, m.maybePrefetchInboxImages())
-		}
-		return m, cmd
-	}
-}
-
-func (m *Model) handleScrollableOverlayKey(key string, open *bool, scroll *int, maxS int, extra func(string) tea.Cmd) tea.Cmd {
-	switch key {
-	case "esc", "q":
-		*open = false
-	case "up", "k":
-		m.scrollOverlay(scroll, -1, maxS, -1)
-	case "down", "j":
-		m.scrollOverlay(scroll, 1, maxS, 1)
-	case "pgup":
-		m.scrollOverlay(scroll, -6, maxS, -1)
-	case "pgdown":
-		m.scrollOverlay(scroll, 6, maxS, 1)
-	default:
-		if extra != nil {
-			return extra(key)
-		}
-	}
-	return nil
-}
-
-func (m *Model) armExit(hint string) tea.Cmd {
-	m.exitArmed, m.exitHint = true, hint
-	m.exitSeq++
-	seq := m.exitSeq
-	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return ctrlCResetMsg{seq} })
-}
-
-func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
-		return m, nil
-	}
-	key := msg.String()
-	if key != "backspace" {
-		m.armedDeleteAttID = 0
-	}
-	if key == "ctrl+c" {
-		if m.localCmdRunning && m.localCmdCancel != nil {
-			cancelAndClear(&m.localCmdCancel)
-			m.localCmdRunning, m.notice = false, "local command cancelled"
-			m.syncProgramStatus()
-			m.refreshViewportContent()
-			return m, nil
-		}
-		if m.streaming && m.streamCancel != nil {
-			m.cancelActiveStream()
-			return m, nil
-		}
-		if m.activeTab == TabStream && strings.TrimSpace(m.composer.Value()) != "" {
-			m.resetComposerDraft()
-			return m, m.armExit("Cleared input. Press Ctrl+C again to exit")
-		}
-		if m.exitArmed {
-			return m, tea.Quit
-		}
-		return m, m.armExit("Press Ctrl+C again to exit Pantheon")
-	}
-	if m.exitArmed {
-		m.exitArmed, m.exitHint = false, ""
-	}
-	kb := m.keys.Merge()
-
-	if m.pendingApproval != nil && slices.Contains([]string{"y", "Y", "enter", "n", "N", "esc"}, key) {
-		allow, ap := key == "y" || key == "Y" || key == "enter", m.pendingApproval
-		m.pendingApproval, m.approvalRisk = nil, nil
-		m.resizeLayout()
-		select {
-		case ap.Decision <- allow:
-		default:
-		}
-		m.notice = pick(allow, "approved local action", "denied local action")
-		return m, nil
-	}
-	if m.pendingSecret != nil {
-		switch key {
-		case "y", "Y":
-			p := m.pendingSecret
-			m.pendingSecret = nil
-			m.appendOCRContext(p.OCRText)
-			m.beginUploadBatch(append([]string{p.Filename}, p.Remaining...), "attaching "+p.Filename)
-			proj, client := m.project, m.client
-			uploadOne := withTimeoutCmd(90*time.Second, func(ctx context.Context) tea.Msg {
-				art, err := client.UploadArtifact(ctx, p.Path, proj)
-				if err != nil {
-					return filesUploadedMsg{err: err}
-				}
-				return filesUploadedMsg{artifacts: []brain.Artifact{*art}}
-			})
-			return m, batchNonNil(uploadOne, m.ensureAnimTick(), m.launchUploadScan(p.Remaining))
-		case "n", "N", "esc":
-			p := m.pendingSecret
-			m.pendingSecret, m.notice = nil, "dropped "+p.Filename
-			m.resizeLayout()
-			return m, m.startFileUpload(p.Remaining)
-		}
-	}
-
-	for _, ov := range []struct {
-		bind string
-		open bool
-		kind string
-	}{{kb.Palette, m.palette.Open, "picker"}, {kb.Usage, m.usageOpen, "usage"}, {kb.Shortcuts, m.shortcutsOpen, "keys"}} {
-		if config.MatchesKey(key, ov.bind) {
-			m.closeAllOverlays()
-			if !ov.open {
-				m.openOverlay(ov.kind)
-			}
-			return m, nil
-		}
-	}
-	switch {
-	case config.MatchesKey(key, kb.ToggleOut):
-		m.toggleAllToolsExpanded()
-		m.refreshViewportContent()
-		return m, nil
-	case config.MatchesKey(key, kb.ForkMode):
-		m.closeAllOverlays()
-		if m.peek.Open {
-			m.peek.Reset()
-		} else {
-			m.peek.Open, m.peek.Input = true, ""
-		}
-		return m, nil
-	case config.MatchesKey(key, kb.CopyReply):
-		return m.copyLatestReply()
-	}
-	w, h := m.dims()
-	switch {
-	case m.workers.Open:
-		return m.handleWorkersKey(msg)
-	case m.peek.Open:
-		return m.handlePeekKey(msg)
-	case m.palette.Open:
-		return m.handlePaletteKey(msg)
-	case m.shortcutsOpen:
-		_, maxS := RenderShortcutsBox(m.theme, m.keys, m.configPath, w, h, m.shortcutsScroll)
-		return m, m.handleScrollableOverlayKey(key, &m.shortcutsOpen, &m.shortcutsScroll, maxS, nil)
-	case m.usageOpen:
-		_, maxS := m.renderUsageBox(w, h)
-		return m, m.handleScrollableOverlayKey(key, &m.usageOpen, &m.usageScroll, maxS, func(k string) tea.Cmd {
-			if k == "r" {
-				m.refreshingQ = true
-				return batchNonNil(m.cmdRefreshQuotas(), m.ensureAnimTick())
-			}
-			return nil
-		})
-	}
-
-	if key == "esc" {
-		switch {
-		case m.streaming && m.streamCancel != nil:
-			m.cancelActiveStream()
-		case m.uploadingFiles > 0:
-			cancelAndClear(&m.uploadCancel)
-			m.pendingSubmit = false
-			m.abortUpload("", "upload cancelled", nil)
-		case m.activeTab == TabForge && (m.forgeSteerMode || m.forgeCancelConfirm || m.forgeForkMode || m.forgeExportMode):
-			m.clearForgeInlineModes()
-		case m.activeTab == TabInbox && m.inbox.Inspecting != nil:
-			m.inbox.Inspecting = nil
-		case m.activeTab == TabStream && m.composerMode != modeNormal:
-			m.setComposerMode(modeNormal)
-		case m.activeTab == TabStream && m.hasActiveAtPicker():
-			_, _, q, _ := m.activeAtMatches()
-			m.atDismissedToken, m.atIdx = "@"+q, 0
-		case m.activeTab == TabStream && m.ghostSuffix != "":
-			m.clearGhost()
-		case m.activeTab == TabStream && m.composer.Value() == "" && len(m.pendingAttachments) > 0:
-			m.removePendingAttachment(len(m.pendingAttachments) - 1)
-		}
-		return m, nil
-	}
-
-	switch {
-	case config.MatchesKey(key, kb.ViewStream):
-		return m.switchTab(TabStream, false)
-	case config.MatchesKey(key, kb.ViewInbox):
-		return m.switchTab(TabInbox, true)
-	case config.MatchesKey(key, kb.ViewProjects):
-		return m.switchTab(TabProjects, true)
-	case config.MatchesKey(key, kb.NextTab) && !(m.activeTab == TabStream && kb.NextTab == "tab" && (strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/") || m.hasActiveAtPicker())):
-		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
-	case config.MatchesKey(key, kb.PrevTab):
-		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
-	}
-	if key == "?" && ((m.activeTab == TabForge && !m.forgeSteerMode && !m.forgeForkMode && !m.forgeExportMode) || m.activeTab == TabInbox || m.activeTab == TabProjects) {
-		m.openOverlay("keys")
-		return m, nil
-	}
-	switch m.activeTab {
-	case TabForge:
-		return m.handleForgeKey(msg)
-	case TabInbox:
-		return m.handleInboxKey(msg)
-	case TabProjects:
-		return m.handleProjectsKey(msg)
-	default:
-		return m.handleStreamKey(msg)
-	}
-}
-
-func (m Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if len(msg.Runes) > 0 && isLeakedMouseSequence(msg.Runes) {
-		return m, nil
-	}
-	n := len(m.palette.Filtered())
-	switch msg.Type {
-	case tea.KeyEsc:
-		m.palette.Open = false
-	case tea.KeyUp:
-		m.stepListCursor(&m.palette.Cursor, -1, n)
-	case tea.KeyDown:
-		m.stepListCursor(&m.palette.Cursor, 1, n)
-	case tea.KeyPgUp:
-		m.scrollOverlay(&m.palette.Cursor, -6, max(0, n-1), -1)
-	case tea.KeyPgDown:
-		m.scrollOverlay(&m.palette.Cursor, 6, max(0, n-1), 1)
-	case tea.KeyEnter:
-		return m.executePaletteSelection()
-	default:
-		if editLineInput(&m.palette.Query, msg) {
-			m.palette.Cursor = 0
-		}
 	}
 	return m, nil
 }
@@ -1831,8 +1457,8 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 	projectID = strings.TrimSpace(projectID)
 	var createCmd tea.Cmd
 	createdNew := false
-	if projectID != "" && !slices.ContainsFunc(m.projects.Projects, func(p brain.Project) bool { return p.ID == projectID }) {
-		m.projects.Projects = append(m.projects.Projects, brain.Project{
+	if projectID != "" && !slices.ContainsFunc(m.spaces, func(p brain.Project) bool { return p.ID == projectID }) {
+		m.spaces = append(m.spaces, brain.Project{
 			ID:            projectID,
 			Name:          projectID,
 			Stage:         brain.StageBuilding,
@@ -1848,273 +1474,6 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 	msgText := pick(projectID == "", "Returned to global stream.", pick(createdNew, "Created and mounted Space /in "+projectID, "Mounted Space /in "+projectID))
 	m.appendSystem(msgText)
 	return m, batchNonNil(m.cmdFetchEvents(), createCmd)
-}
-
-func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
-	filtered := m.palette.Filtered()
-	m.palette.Open = false
-	if len(filtered) == 0 || m.palette.Cursor >= len(filtered) {
-		return m, nil
-	}
-	chosen := filtered[m.palette.Cursor]
-	switch chosen.Kind {
-	case "view":
-		switch chosen.Payload {
-		case "forge":
-			return m.switchTab(TabForge, false)
-		case "inbox":
-			return m.switchTab(TabInbox, false)
-		case "projects":
-			return m.switchTab(TabProjects, false)
-		default:
-			return m.switchTab(TabStream, false)
-		}
-	case "workers":
-		return m.openWorkersOverlay("")
-	case "sanctuary":
-		return m.enterSanctuary()
-	case "clear_canvas":
-		return m.clearStreamCanvas()
-	case "shortcuts":
-		m.openOverlay("keys")
-	case "usage":
-		m.openOverlay("usage")
-	case "refresh_quotas":
-		m.refreshingQ = true
-		return m, batchNonNil(m.cmdRefreshQuotas(), m.ensureAnimTick())
-	case "toggle_tools":
-		m.toggleAllToolsExpanded()
-		m.refreshViewportContent()
-	case "fork":
-		m.peek.Open, m.peek.Input = true, ""
-	case "leave_project":
-		return m.mountProject("")
-	case "mount_project", "create_space":
-		return m.mountProject(chosen.Payload)
-	case "toggle_autocomplete":
-		m.setAutocomplete(!m.autocompleteEnabled)
-	case "select_model":
-		return m, m.cmdSelectModel(chosen.Payload)
-	}
-	return m, nil
-}
-
-func (m Model) handleStreamKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if len(msg.Runes) > 0 && (isLeakedMouseSequence(msg.Runes) || isStrayTerminalReply(string(msg.Runes))) {
-		return m, nil
-	}
-	if msg.Paste && len(msg.Runes) > 0 {
-		rawPaste := string(msg.Runes)
-		if paths := ExtractDroppedFilePaths(rawPaste); len(paths) > 0 {
-			return m, m.startFileUpload(paths)
-		}
-		if norm := strings.ReplaceAll(strings.ReplaceAll(rawPaste, "\r\n", "\n"), "\r", "\n"); norm != rawPaste {
-			msg.Runes = []rune(norm)
-		}
-	}
-	if m.composerMode == modeNormal && m.composer.Value() == "" && !msg.Paste && len(msg.Runes) == 1 && (msg.Runes[0] == '?' || msg.Runes[0] == '!') {
-		m.setComposerMode(pick(msg.Runes[0] == '!', modeCommand, modeQuestion))
-		m.clearGhost()
-		return m, nil
-	}
-	key, kb := msg.String(), m.keys.Merge()
-	switch {
-	case config.MatchesKey(key, kb.ScrollTop):
-		m.viewport.GotoTop()
-		m.autoScroll = m.viewport.AtBottom()
-		return m, nil
-	case config.MatchesKey(key, kb.ScrollBottom):
-		m.viewport.GotoBottom()
-		m.autoScroll = true
-		return m, nil
-	case config.MatchesKey(key, kb.Undo), config.MatchesKey(key, kb.Retry):
-		return m.triggerUndoOrRetry(config.MatchesKey(key, kb.Retry))
-	}
-	switch key {
-	case "pgup", "pgdown":
-		if key == "pgup" {
-			m.viewport.HalfViewUp()
-		} else {
-			m.viewport.HalfViewDown()
-		}
-		m.autoScroll = m.viewport.AtBottom()
-		return m, nil
-	case "tab", "left", "right":
-		val := m.composer.Value()
-		if key == "tab" {
-			if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
-				m.applyAtSelection(start, end, matches)
-				m.haptics.TriggerTabAccept()
-				return m, nil
-			}
-			if matches := MatchingSlashCommands(val); len(matches) > 0 {
-				m.selectSlashCommand(matches[clampSlashIdx(m.slashIdx, len(matches))].Cmd)
-				m.haptics.TriggerTabAccept()
-				return m, nil
-			}
-		}
-		if key != "left" && m.ghostSuffix != "" && ((val == "" && m.composerMode == modeNormal) || composerCursorAtEnd(m.composer)) {
-			if key == "right" {
-				nextVal := val + m.ghostSuffix
-				m.setComposerValue(nextVal)
-				m.clearGhost()
-				if val != "" {
-					return m, m.scheduleGhostDebounce(nextVal, ghostDebounceChain)
-				}
-				return m, nil
-			}
-			if accepted, rest := nextWordFromSuffix(pick(val == "", strings.TrimLeft(m.ghostSuffix, " "), m.ghostSuffix)); accepted != "" {
-				m.haptics.TriggerTabAccept()
-				nextVal := val + accepted
-				m.setComposerValue(nextVal)
-				m.ghostSuffix = rest
-				if val != "" {
-					return m, m.advanceGhostTail(nextVal)
-				}
-				return m, nil
-			}
-		}
-		if key != "tab" && len(m.composerAttachments) > 0 && !strings.Contains(val, "\n") {
-			cur := m.composer.LineInfo().CharOffset
-			for _, sp := range findInlineTokenRuneBounds(val, m.composerAttachments) {
-				if key == "left" && cur > sp[0] && cur <= sp[1] {
-					m.composer.SetCursor(sp[0])
-					return m, nil
-				}
-				if key == "right" && cur >= sp[0] && cur < sp[1] {
-					m.composer.SetCursor(sp[1])
-					return m, nil
-				}
-			}
-		}
-	case "backspace":
-		if m.composer.Value() == "" && m.composerMode != modeNormal {
-			m.setComposerMode(modeNormal)
-			return m, nil
-		}
-		if composerCursorAtEnd(m.composer) {
-			if att, _, ok := trailingInlineAttachmentAtEnd(m.composer.Value(), m.composerAttachments); ok {
-				if m.armedDeleteAttID == att.ID {
-					m.setComposerValue(removeInlineToken(m.composer.Value(), att.Token()))
-					m.removeComposerAttachmentByID(att.ID)
-					m.armedDeleteAttID, m.notice = 0, "removed "+att.Filename
-					m.haptics.TriggerClick()
-					m.resizeLayout()
-					return m, nil
-				}
-				m.armedDeleteAttID, m.notice = att.ID, "Backspace again to remove "+att.Filename
-				return m, nil
-			}
-		}
-		if m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
-			m.removePendingAttachment(len(m.pendingAttachments) - 1)
-			return m, nil
-		}
-	case "shift+enter", "alt+enter", "ctrl+j":
-		m.clearGhost()
-		m.composer.InsertString("\n")
-		m.syncComposerHeight()
-		return m, m.scheduleGhostDebounce(m.composer.Value(), m.ghostTypingDebounce())
-	case "up", "down":
-		delta := pick(key == "down", 1, -1)
-		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
-			m.atIdx = (clampSlashIdx(m.atIdx, len(matches)) + delta + len(matches)) % len(matches)
-			return m, nil
-		}
-		if matches := MatchingSlashCommands(m.composer.Value()); len(matches) > 0 {
-			m.slashIdx = (clampSlashIdx(m.slashIdx, len(matches)) + delta + len(matches)) % len(matches)
-			return m, nil
-		}
-		if key == "up" && m.composer.Line() == 0 && len(m.history) > 0 {
-			m.historyIdx = pick(m.historyIdx == -1, len(m.history)-1, max(0, m.historyIdx-1))
-			m.applyHistoryEntry(m.history[m.historyIdx])
-		} else if key == "down" && m.historyIdx >= 0 && m.composer.Line() >= m.composer.LineCount()-1 {
-			if m.historyIdx < len(m.history)-1 {
-				m.historyIdx++
-				m.applyHistoryEntry(m.history[m.historyIdx])
-			} else {
-				m.historyIdx = -1
-				m.setComposerMode(modeNormal)
-				m.composer.SetValue("")
-			}
-		} else {
-			break
-		}
-		m.clearGhost()
-		m.composer.CursorEnd()
-		m.syncComposerHeight()
-		return m, nil
-	case "enter":
-		if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
-			m.applyAtSelection(start, end, matches)
-			return m, nil
-		}
-		rawVal := m.composer.Value()
-		text := strings.TrimSpace(rawVal)
-		if m.composerMode == modeQuestion {
-			m.setComposerMode(modeNormal)
-			m.resetComposerDraft()
-			m.peek.Open, m.peek.Input = true, ""
-			return m.askInPeek(text)
-		}
-		if m.composerMode == modeCommand || (strings.HasPrefix(text, "!") && len(strings.TrimSpace(text[1:])) > 0) {
-			cmdText := pick(m.composerMode == modeCommand, text, strings.TrimSpace(strings.TrimPrefix(text, "!")))
-			m.setComposerMode(modeNormal)
-			m.resetComposerDraft()
-			if cmdText == "" || m.localCmdRunning {
-				return m, nil
-			}
-			m.history, m.historyIdx = append(m.history, "!"+cmdText), -1
-			return m.startLocalCommand(cmdText)
-		}
-		if text == "" || m.streaming {
-			return m, nil
-		}
-		if m.uploadingFiles > 0 {
-			m.pendingSubmit, m.notice = true, "sending once upload finishes"
-			return m, nil
-		}
-		if matches := MatchingSlashCommands(rawVal); len(matches) > 0 && !strings.Contains(text, " ") {
-			if chosen := matches[clampSlashIdx(m.slashIdx, len(matches))].Cmd; text != chosen {
-				if d := lookupSlashCommand(strings.ToLower(chosen)); d != nil && d.zeroArg {
-					m.resetComposerDraft()
-					return m.submitComposerText(chosen)
-				}
-				m.selectSlashCommand(chosen)
-				return m, nil
-			}
-		}
-		m.resetComposerDraft()
-		m.history, m.historyIdx = append(m.history, text), -1
-		return m.submitComposerText(text)
-	}
-
-	prevVal := m.composer.Value()
-	var cmd tea.Cmd
-	m.composer, cmd = m.composer.Update(msg)
-	m.syncComposerHeight()
-	newVal := m.composer.Value()
-	if m.composerMode == modeNormal && prevVal == "" && !strings.Contains(newVal, "\n") && strings.HasPrefix(newVal, "!") && len(strings.TrimSpace(newVal[1:])) > 0 {
-		newVal = strings.TrimLeft(newVal[1:], " ")
-		m.setComposerMode(modeCommand)
-		m.setComposerValue(newVal)
-	}
-	if newVal != prevVal {
-		m.slashIdx, m.atIdx = 0, 0
-		if m.atDismissedToken != "" {
-			if _, _, q, ok := ExtractActiveAtToken(newVal, m.composerCursorByte()); !ok || "@"+q != m.atDismissedToken {
-				m.atDismissedToken = ""
-			}
-		}
-		var riskCmd tea.Cmd
-		if m.composerMode == modeCommand {
-			riskCmd = m.scheduleCommandRiskCheck(newVal)
-		}
-		return m, batchNonNil(cmd, m.onComposerTextChanged(prevVal, newVal), riskCmd)
-	} else if !composerCursorAtEnd(m.composer) && m.ghostSuffix != "" {
-		m.clearGhost()
-	}
-	return m, cmd
 }
 
 var (
@@ -2207,7 +1566,7 @@ func (m *Model) startFileUpload(paths []string) tea.Cmd {
 		sep := pick(curVal == "" || strings.HasSuffix(curVal, " ") || strings.HasSuffix(curVal, "\n"), "", " ")
 		m.setComposerValue(curVal + sep + tok + " ")
 	}
-	m.beginUploadBatch(paths, pick(len(paths) == 1, "uploading "+filepath.Base(paths[0]), fmt.Sprintf("uploading %d files", len(paths))))
+	m.beginUploadBatch(paths, pick(len(paths) == 1, "Uploading "+filepath.Base(paths[0]), fmt.Sprintf("Uploading %d files", len(paths))))
 	m.syncProgramStatus()
 	return batchNonNil(m.launchUploadScan(paths), m.ensureAnimTick())
 }
@@ -2272,9 +1631,9 @@ func (m *Model) removeComposerAttachmentByID(id int) {
 func (m *Model) detachPending(target string) {
 	switch {
 	case len(m.pendingAttachments) == 0:
-		m.notice = "no pending attachments"
+		m.notice = "No pending attachments"
 	case target == "":
-		m.notice, m.pendingAttachments = fmt.Sprintf("removed %d pending attachment(s)", len(m.pendingAttachments)), nil
+		m.notice, m.pendingAttachments = fmt.Sprintf("Removed %d pending attachments", len(m.pendingAttachments)), nil
 		m.resizeLayout()
 	default:
 		for i, a := range m.pendingAttachments {
@@ -2283,13 +1642,13 @@ func (m *Model) detachPending(target string) {
 				return
 			}
 		}
-		m.notice = "attachment not found: " + target
+		m.notice = "Attachment not found: " + target
 	}
 }
 
 func (m *Model) removePendingAttachment(idx int) {
 	if idx >= 0 && idx < len(m.pendingAttachments) {
-		m.notice = "removed " + m.pendingAttachments[idx].Filename
+		m.notice = "Removed " + m.pendingAttachments[idx].Filename
 		m.pendingAttachments = slices.Delete(m.pendingAttachments, idx, idx+1)
 		m.resizeLayout()
 	}
@@ -2313,10 +1672,6 @@ func (m Model) terminalTitleContext() string {
 		topic = defaultIfEmpty(m.semanticTitle, m.project)
 	case strings.TrimSpace(m.project) != "":
 		topic = strings.TrimSpace(m.project)
-	case m.activeTab == TabInbox:
-		topic = "Inbox"
-	case m.activeTab == TabProjects:
-		topic = "Projects"
 	}
 	busy := m.streaming || m.localCmdRunning || m.uploadingFiles > 0
 	sep := pick(busy && (m.animFrame/5)%2 == 1, "»", "›")
@@ -2435,7 +1790,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 	}
 	if len(toUpload) > 0 && m.client != nil {
 		m.uploadingFiles += len(toUpload)
-		m.notice = fmt.Sprintf("uploading %d referenced file(s)", len(toUpload))
+		m.notice = fmt.Sprintf("Uploading %d referenced files", len(toUpload))
 		m.syncProgramStatus()
 		client, projID := m.client, m.project
 		return m, withTimeoutCmd(60*time.Second, func(ctx context.Context) tea.Msg {
@@ -2459,7 +1814,7 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 
 func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, attached []brain.Artifact, attachIDs []string, ctxFiles []LocalContextFile) (tea.Model, tea.Cmd) {
 	m.items = append(m.items,
-		ChatItem{Role: "user", Text: text, ProjectID: projectID, Fork: fork, Attachments: attached},
+		ChatItem{Role: "user", Text: text, ProjectID: projectID, Fork: fork, Attachments: attached, CreatedAt: time.Now()},
 		ChatItem{Role: "assistant", Model: modelName, Streaming: true, StartedAt: time.Now()},
 	)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2472,59 +1827,6 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick(), m.cmdFetchInlineImagesForArtifacts(attached))
 }
 
-func (m Model) triggerInboxAction(actionID string) (tea.Model, tea.Cmd) {
-	if len(m.inbox.Cards) == 0 {
-		return m, nil
-	}
-	c := m.inbox.Cards[clampSlashIdx(m.inbox.Cursor, len(m.inbox.Cards))]
-	card := c.Card
-	switch actionID {
-	case "approve", "iterate", "park":
-		return m, postNoteCmd(m.client, 15*time.Second, "/api/v1/inbox/"+url.PathEscape(c.ID)+"/decide", map[string]any{"choice": actionID, "notes": ""}, "decided "+actionID)
-	case "audit":
-		m.inbox.StatusNote = "Running opt-in cross-family blocker audit"
-		return m, actionCmd(90*time.Second, func(ctx context.Context) (string, error) {
-			rep, err := apiKey[*brain.AuditReport](m.client, ctx, http.MethodPost, "/api/v1/inbox/"+url.PathEscape(c.ID)+"/audit", map[string]any{}, "audit")
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("audit %s (%s): %s", pick(rep.Clean, "CLEAN", fmt.Sprintf("%d blocker(s)", len(rep.Blockers))), shortName(rep.Model), truncateStr(rep.Summary, 60)), nil
-		})
-	case "pull":
-		arts := inboxCardArtifacts(card, c.ProjectID)
-		if len(arts) == 0 {
-			m.inbox.StatusNote = "No downloadable artifacts on this card"
-			return m, nil
-		}
-		m.inbox.StatusNote = fmt.Sprintf("Pulling %s to current directory", arts[0].Filename)
-		return m, m.cmdPullArtifactsToCwd(arts, "inbox")
-	case "worker":
-		runID := ""
-		if card != nil {
-			runID = card.RunID
-		}
-		return m.openWorkersOverlay(runID)
-	case "preview":
-		if card != nil && card.RunID != "" && m.baseURL() != "" {
-			m.inbox.StatusNote = "Live preview: " + strings.TrimRight(m.baseURL(), "/") + "/preview/" + card.RunID + "/"
-			return m, nil
-		}
-		if card != nil && card.ArtifactID != "" {
-			return m.triggerInboxAction("inspect")
-		}
-		m.inbox.StatusNote = "No preview bundle available for this card"
-	case "inspect":
-		if card != nil && card.ArtifactID != "" {
-			if b := m.inbox.PreviewBundles[card.ArtifactID]; b != nil {
-				m.inbox.Inspecting, m.inbox.InspectArtifact, m.inbox.InspectTab, m.inbox.InspectScroll = b, card.ArtifactID, 0, 0
-				return m, nil
-			}
-			return m, m.cmdFetchArtifact(card.ArtifactID, true)
-		}
-	}
-	return m, nil
-}
-
 func listNavDir(key string) int {
 	switch key {
 	case "j", "down":
@@ -2533,89 +1835,6 @@ func listNavDir(key string) int {
 		return -1
 	}
 	return 0
-}
-
-func (m Model) handleInboxKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key, kb := msg.String(), m.keys.Merge()
-	if m.inbox.Inspecting != nil {
-		switch key {
-		case "h", "left", "shift+tab":
-			m.inbox.InspectTab, m.inbox.InspectScroll = m.inbox.InspectTab-1, 0
-		case "l", "right", "tab":
-			m.inbox.InspectTab, m.inbox.InspectScroll = m.inbox.InspectTab+1, 0
-		case "j", "down":
-			m.inbox.InspectScroll++
-		case "k", "up":
-			m.inbox.InspectScroll = max(0, m.inbox.InspectScroll-1)
-		case "d":
-			if m.inbox.InspectArtifact != "" {
-				fname := fmt.Sprintf("%s-bundle.json", defaultIfEmpty(m.inbox.Inspecting.ProjectID, "pantheon"))
-				return m, m.cmdPullArtifactsToCwd([]brain.Artifact{{ID: m.inbox.InspectArtifact, Filename: fname}}, "inbox")
-			}
-		case "q":
-			m.inbox.Inspecting = nil
-		}
-		return m, nil
-	}
-	if dir := listNavDir(key); dir != 0 {
-		if m.stepListCursor(&m.inbox.Cursor, dir, len(m.inbox.Cards)) {
-			return m, batchNonNil(m.maybePrefetchInboxArtifact(), m.maybePrefetchInboxImages())
-		}
-		return m, nil
-	}
-	if key == "r" {
-		return m, m.cmdFetchInbox()
-	}
-	for _, b := range []struct{ bind, act string }{
-		{"d", "pull"}, {"w", "worker"}, {"enter", "inspect"},
-		{kb.Approve, "approve"}, {kb.Iterate, "iterate"}, {kb.Park, "park"}, {kb.Audit, "audit"},
-	} {
-		if config.MatchesKey(key, b.bind) {
-			return m.triggerInboxAction(b.act)
-		}
-	}
-	return m, nil
-}
-
-func (m Model) handleProjectsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key, kb := msg.String(), m.keys.Merge()
-	if dir := listNavDir(key); dir != 0 {
-		if m.stepListCursor(&m.projects.Cursor, dir, len(m.projects.Projects)) {
-			m.projects.SelectedRunID = ""
-			return m, m.cmdFetchProjectDetail(m.projects.Projects[m.projects.Cursor].ID)
-		}
-		return m, nil
-	}
-	switch {
-	case key == "r":
-		return m, m.cmdFetchProjects()
-	case key == "w":
-		return m.openWorkersOverlay(m.projects.SelectedRunID)
-	case key == "enter" && len(m.projects.Projects) > 0:
-		m.project = m.projects.Projects[m.projects.Cursor].ID
-		next, _ := m.switchTab(TabStream, false)
-		return next, m.cmdFetchEvents()
-	case config.MatchesKey(key, kb.CancelRun):
-		var target *brain.Run
-		if m.projects.Detail != nil {
-			target = findActiveRun(m.projects.Detail.Runs)
-		}
-		if target = pick(target != nil, target, m.firstActiveRun()); target != nil {
-			return m, postNoteCmd(m.client, 15*time.Second, "/api/v1/runs/"+url.PathEscape(target.ID)+"/cancel", map[string]any{"reason": "cancelled from TUI"}, "cancelled run "+target.ID)
-		}
-	}
-	return m, nil
-}
-
-func (m *Model) maybePrefetchInboxArtifact() tea.Cmd {
-	if len(m.inbox.Cards) == 0 || m.inbox.Cursor >= len(m.inbox.Cards) {
-		return nil
-	}
-	c := m.inbox.Cards[m.inbox.Cursor]
-	if c.Card == nil || c.Card.ArtifactID == "" || m.inbox.PreviewBundles[c.Card.ArtifactID] != nil {
-		return nil
-	}
-	return m.cmdFetchArtifact(c.Card.ArtifactID, false)
 }
 
 func readNextStreamChunk(ch <-chan SSEChunk, peek bool) tea.Cmd {
@@ -2641,10 +1860,10 @@ func (m Model) copyLatestReply() (tea.Model, tea.Cmd) {
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		m.notice = "nothing to copy"
+		m.notice = "Nothing to copy"
 	} else {
 		m.statusReporter.CopyClipboard(text)
-		m.notice = "copied"
+		m.notice = "Copied the reply"
 	}
 	return m, nil
 }
@@ -2751,10 +1970,6 @@ func batchNonNil(cmds ...tea.Cmd) tea.Cmd {
 		return tea.Batch(valid...)
 	}
 }
-func (m *Model) refreshPaletteItems() {
-	m.palette.Items = BuildPaletteItemsWithContext(m.status, m.autocompleteEnabled, m.project, m.projects.Projects, m.keys)
-}
-
 func (m Model) lastUserPrompt() string {
 	for i := len(m.items) - 1; i >= 0; i-- {
 		if m.items[i].Role == "user" && strings.TrimSpace(m.items[i].Text) != "" {
@@ -2786,7 +2001,7 @@ func (m Model) applyUndoResult(prompt string, retry, offline bool) (tea.Model, t
 	m.clearGhost()
 	m.refreshViewportContent()
 	if retry && strings.TrimSpace(prompt) != "" {
-		m.notice = "retrying last turn"
+		m.notice = "Retrying the last turn"
 		if offline {
 			m.pushItem(ChatItem{Role: "user", Text: prompt, ProjectID: m.project})
 			return m, nil
@@ -2796,18 +2011,18 @@ func (m Model) applyUndoResult(prompt string, retry, offline bool) (tea.Model, t
 	if strings.TrimSpace(prompt) != "" {
 		m.setComposerValue(prompt)
 	}
-	m.notice = "undid last turn"
+	m.notice = "Undid the last turn"
 	return m, nil
 }
 
 func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
 	if m.streaming {
-		m.notice = "wait for stream to finish before undoing"
+		m.notice = "Wait for the stream to finish before undoing"
 		return m, nil
 	}
 	prompt := m.lastUserPrompt()
 	if prompt == "" {
-		m.notice = "nothing to undo"
+		m.notice = "Nothing to undo"
 		return m, nil
 	}
 	if m.client == nil {
@@ -2820,20 +2035,37 @@ func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
 	})
 }
 
-func mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
+// mapEventsToChatItems turns the stored Stream events into the items of the transcript.
+// A turn the server marked as cancelled keeps its interrupted marker, and a failed turn
+// keeps the builds that survived it.
+func (m Model) mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 	var out []ChatItem
 	for _, ev := range events {
 		p := ev.Payload
 		switch ev.Kind {
 		case "local_cmd":
-			out = append(out, ChatItem{ID: ev.ID, Role: "local_cmd", Command: p.Command, Cwd: p.Cwd, ExitCode: p.ExitCode, DurationMs: p.DurationMs, Text: p.Output, Truncated: p.Truncated, ProjectID: ev.ProjectID})
+			out = append(out, ChatItem{ID: ev.ID, Role: "local_cmd", Command: p.Command, Cwd: p.Cwd, ExitCode: p.ExitCode, DurationMs: p.DurationMs, Text: p.Output, Truncated: p.Truncated, ProjectID: ev.ProjectID, CreatedAt: ev.CreatedAt})
 		case "user_msg", "assistant_msg":
-			out = append(out, ChatItem{
+			item := ChatItem{
 				ID: ev.ID, Role: pick(ev.Kind == "assistant_msg", "assistant", "user"), WorkRole: p.Role, Text: p.Text, Thinking: p.Thinking, RecalledClaims: p.RecalledClaims,
 				Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine, ProjectID: ev.ProjectID,
 				InputTokens: p.InputTokens, CachedTokens: p.CachedTokens, OutputTokens: p.OutputTokens, CostUSD: p.CostUSD,
-				TTFTMs: p.TTFTMs, DurationMs: p.DurationMs, TokensPerSec: p.TokensPerSec, ToolTraces: p.ToolTraces, Attachments: p.Attachments,
-			})
+				TTFTMs: p.TTFTMs, DurationMs: p.DurationMs, TokensPerSec: p.TokensPerSec, ToolTraces: p.ToolTraces, Attachments: p.Attachments, CreatedAt: ev.CreatedAt,
+				Dispatches: p.Dispatches,
+			}
+			if strings.EqualFold(strings.TrimSpace(p.Status), "cancelled") {
+				item.Cancelled = true
+			}
+			out = append(out, item)
+		case "turn_error":
+			item := ChatItem{
+				ID: ev.ID, Role: "error", Text: defaultIfEmpty(p.Error, "The reply was lost"), ErrCode: p.Code, ErrDetail: p.Detail,
+				ErrRetryable: p.Retryable, Survived: p.Survived, Dispatches: p.Dispatches, CreatedAt: ev.CreatedAt,
+			}
+			if len(p.Dispatches) > 0 {
+				item.Advice = displayKey(m.keys.First("next_tab")) + " watch the build"
+			}
+			out = append(out, item)
 		}
 	}
 	return out
@@ -2844,16 +2076,6 @@ func shortName(model string) string {
 		return model[idx+1:]
 	}
 	return model
-}
-
-func truncateStr(s string, maxLen int) string {
-	if maxLen <= 3 {
-		return s
-	}
-	if r := []rune(s); len(r) > maxLen {
-		return string(r[:maxLen-1]) + "…"
-	}
-	return s
 }
 
 func (m Model) cmdStartRealtime() tea.Cmd {
@@ -2933,19 +2155,6 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 		}
 	case "run_updated", "run_step":
 		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus(), m.cmdFetchForgeChanges())
-		targetRun := ""
-		if m.workers.Open {
-			if sel := m.workers.selectedRun(); sel != nil {
-				targetRun = sel.ID
-			} else {
-				targetRun = defaultIfEmpty(m.workers.SelectedRunID, msg.pulse.ID)
-			}
-		} else if msg.pulse.ID != "" && m.workers.SelectedRunID == msg.pulse.ID {
-			targetRun = msg.pulse.ID
-		}
-		if targetRun != "" {
-			cmds = append(cmds, m.cmdFetchWorkerDetail(targetRun))
-		}
 		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil && sel.RunID != "" {
 			activeTab := m.effectiveForgeTab(*sel)
 			if sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps {
@@ -2956,7 +2165,31 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "inbox_updated":
-		cmds = append(cmds, m.cmdFetchInbox(), m.cmdFetchStatus())
+		cmds = append(cmds, m.cmdFetchStatus(), m.cmdFetchForgeChanges())
+	case "status":
+		var sp StatusPulse
+		if m.status != nil && len(msg.pulse.Data) > 0 && json.Unmarshal(msg.pulse.Data, &sp) == nil {
+			prevModel := m.status.ForegroundModel
+			if sp.Quotas != nil {
+				m.status.Quotas = sp.Quotas
+			}
+			m.status.Counters, m.status.LowPoolWarning = sp.Counters, sp.LowPoolWarning
+			if sp.InboxOpenCount != nil {
+				m.status.InboxOpenCount = *sp.InboxOpenCount
+			}
+			if sp.ActiveRuns != nil {
+				m.status.ActiveRuns = *sp.ActiveRuns
+			}
+			if sp.ForegroundModel != "" {
+				m.status.ForegroundModel = sp.ForegroundModel
+			}
+			if prevModel != m.status.ForegroundModel || m.status.Counters != nil {
+				cmds = append(cmds, m.cmdFetchStatus())
+			}
+			m.resizeLayout()
+		} else {
+			cmds = append(cmds, m.cmdFetchStatus())
+		}
 	case "project_updated":
 		cmds = append(cmds, m.cmdFetchProjects())
 	case "stream_event":
@@ -2970,49 +2203,16 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 func (m Model) handleOSC99Activation(id, action string) (tea.Model, tea.Cmd) {
 	m.dismissSplashOrSanctuary()
 	act := strings.ToLower(strings.TrimSpace(action))
-	focusInbox := func(cardID string) (tea.Model, tea.Cmd) {
-		m.closeAllOverlays()
-		if idx := slices.IndexFunc(m.inbox.Cards, func(c brain.Task) bool { return c.ID == cardID }); idx >= 0 {
-			m.inbox.Cursor = idx
-		}
-		next, switchCmd := m.switchTab(TabInbox, false)
-		nm := next.(Model)
-		switch act {
-		case "approve", "1":
-			actM, actCmd := nm.triggerInboxAction("approve")
-			return actM, batchNonNil(switchCmd, actCmd)
-		case "inspect", "2":
-			actM, actCmd := nm.triggerInboxAction("inspect")
-			return actM, batchNonNil(switchCmd, actCmd)
-		}
-		return nm, switchCmd
-	}
 	if changeID, ok := strings.CutPrefix(id, "forge-"); ok && changeID != "" {
-		m.closeAllOverlays()
-		if idx := slices.IndexFunc(m.forgeChanges, func(ch brain.ForgeChange) bool { return ch.ID == changeID }); idx >= 0 {
-			m.forgeIdx = idx
-			m.forgeScroll = 0
-		}
-		next, switchCmd := m.switchTab(TabForge, false)
-		nm := next.(Model)
-		if act == "land" {
-			actM, actCmd := nm.triggerForgeAction("land")
-			return actM, batchNonNil(switchCmd, actCmd)
-		}
-		return nm, switchCmd
-	}
-	if cardID, ok := strings.CutPrefix(id, "inbox-"); ok && cardID != "" {
-		return focusInbox(cardID)
+		_ = act
+		return m.openForgeOnChange(changeID)
 	}
 	if runID, ok := strings.CutPrefix(id, "run-"); ok && runID != "" {
-		return m.openWorkersOverlay(pick(runID == "done", "", runID))
+		return m.openForgeOnRun(pick(runID == "done", "", runID))
 	}
-	if slices.ContainsFunc(m.inbox.Cards, func(c brain.Task) bool { return c.ID == id }) {
-		return focusInbox(id)
-	}
-	if slices.ContainsFunc(m.workers.Runs, func(r brain.Run) bool { return r.ID == id }) ||
+	if slices.ContainsFunc(m.runs, func(r brain.Run) bool { return r.ID == id }) ||
 		slices.ContainsFunc(m.recentRuns(), func(r brain.Run) bool { return r.ID == id }) {
-		return m.openWorkersOverlay(id)
+		return m.openForgeOnRun(id)
 	}
 	return m, nil
 }
@@ -3078,28 +2278,4 @@ func (m *Model) cmdFetchInlineImagesForItems(items []ChatItem) tea.Cmd {
 		all = append(all, it.Attachments...)
 	}
 	return m.cmdFetchInlineImagesForArtifacts(all)
-}
-
-func (m *Model) maybePrefetchInboxImages() tea.Cmd {
-	if !m.inlineImagesEnabled || m.client == nil || len(m.inbox.Cards) == 0 {
-		return nil
-	}
-	c := m.inbox.Cards[clampSlashIdx(m.inbox.Cursor, len(m.inbox.Cards))]
-	arts := inboxCardArtifacts(c.Card, c.ProjectID)
-	if len(arts) == 0 {
-		return nil
-	}
-	w, _ := m.dims()
-	detailW := max(24, w-41)
-	if w < 96 {
-		detailW = max(20, w-2)
-	}
-	maxCols := inlineImageMaxCols(detailW)
-	var cmds []tea.Cmd
-	for _, a := range arts {
-		if cmd := m.cmdFetchInlineImage(a, maxCols); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	return batchNonNil(cmds...)
 }

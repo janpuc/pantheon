@@ -28,9 +28,11 @@ import {
 import {
   abandonForgeChange,
   artifactDownloadUrl,
+  decideForgeChange,
   ForgeChange,
   ForgeChangeStatus,
   ForgeCheckpoint,
+  ForgeGate,
   ForgeXRayEvent,
   ForgeXRayKind,
   forkForgeChange,
@@ -44,6 +46,7 @@ import {
   Project,
   resolveForgeChange,
   resumeForgeChange,
+  retryForgeChange,
   RunItem,
   RunSteer,
   RunStep,
@@ -54,7 +57,7 @@ import {
   TraceSpan,
   undoForgeChange,
 } from "../api";
-import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select } from "../ui";
+import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select, shortModelName } from "../ui";
 import {
   computeOutputTokensPerSec,
   formatElapsed,
@@ -91,11 +94,13 @@ const ACTIVE_STATUSES = new Set<ForgeChangeStatus>(["forging", "frozen", "gate",
 const STATUS_LABELS: Record<ForgeChangeStatus, string> = {
   forging: "Forging",
   frozen: "Paused 0 MB RAM",
-  gate: "Gate",
+  gate: "Needs you",
   ready: "Ready",
   landed: "Landed",
   abandoned: "Abandoned",
   conflict: "Conflict",
+  failed: "Failed",
+  declined: "Declined",
 };
 
 function StatusGlyph({ status }: { status: ForgeChangeStatus }) {
@@ -120,6 +125,13 @@ function StatusGlyph({ status }: { status: ForgeChangeStatus }) {
     return (
       <span aria-hidden="true" className="font-mono text-xs leading-none text-emerald-600 dark:text-emerald-400 shrink-0">
         ✓
+      </span>
+    );
+  }
+  if (status === "failed" || status === "declined") {
+    return (
+      <span aria-hidden="true" className="font-mono text-xs leading-none text-[var(--crimson)] shrink-0">
+        ✕
       </span>
     );
   }
@@ -978,6 +990,20 @@ export function ForgeView({
     return [{ value: "", label: "Keep current model", title: "Inherit model from parent change" }, ...grouped];
   }, [availableModels, tanks]);
 
+  // The API returns a display name for every configured model. Use it when it is there.
+  const displayNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tanks || []) {
+      if (t.logical_model && t.display_name) map.set(t.logical_model, t.display_name);
+    }
+    return map;
+  }, [tanks]);
+
+  const modelLabel = (model?: string) => {
+    if (!model) return "";
+    return displayNames.get(model) || shortModelName(model);
+  };
+
   const spaceOptions = useMemo(() => {
     const known = new Map<string, string>();
     for (const p of projects) known.set(p.id, p.name);
@@ -1054,12 +1080,56 @@ export function ForgeView({
     [filteredChanges, selectedId]
   );
 
+  // The list endpoint returns summaries only. The detail carries the diff, the files and the brief,
+  // so it is loaded when a change is opened.
+  const [detail, setDetail] = useState<ForgeChange | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  useEffect(() => {
+    const id = selectedChange?.id;
+    if (!id) {
+      setDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    void getForgeChange(id)
+      .then((full) => {
+        if (!cancelled) setDetail(full);
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChange?.id, selectedChange?.updated_at]);
+
+  const inspectedChange = useMemo(() => {
+    if (!selectedChange) return null;
+    if (!detail || detail.id !== selectedChange.id) return selectedChange;
+    return {
+      ...selectedChange,
+      files: detail.files ?? selectedChange.files,
+      diff_ast: detail.diff_ast ?? selectedChange.diff_ast,
+      diff_text: detail.diff_text ?? selectedChange.diff_text,
+      brief: detail.brief ?? selectedChange.brief,
+      gate: detail.gate ?? selectedChange.gate,
+      summary: detail.summary ?? selectedChange.summary,
+      preview_url: detail.preview_url ?? selectedChange.preview_url,
+      screenshot_artifact_id: detail.screenshot_artifact_id ?? selectedChange.screenshot_artifact_id,
+    };
+  }, [selectedChange, detail]);
+
   useEffect(() => {
     if (!selectedChange) return;
     setInspectorMode((prev) =>
       prev === "xray" || (prev === "steps" && Boolean(selectedChange.run_id))
         ? prev
-        : selectedChange.diff_ast
+        : inspectedChange?.diff_ast
           ? "ast"
           : "raw"
     );
@@ -1281,6 +1351,35 @@ export function ForgeView({
     setBusyAction("");
   };
 
+  const handleDecide = async (change: ForgeChange, choice: "approve" | "retry" | "decline") => {
+    setBusyAction(`decide:${change.id}`);
+    await runWithToast(
+      async () => {
+        await decideForgeChange(change.id, choice);
+        await onRefresh();
+        const label = choice === "approve" ? "Approved" : choice === "retry" ? "Retry started" : "Declined";
+        showToast(`${label} ${change.short_id || change.id}`);
+      },
+      "Decision failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
+  const handleRetry = async (change: ForgeChange) => {
+    setBusyAction(`retry:${change.id}`);
+    await runWithToast(
+      async () => {
+        await retryForgeChange(change.id);
+        await onRefresh();
+        showToast(`Retry started for ${change.short_id || change.id}`);
+      },
+      "Retry failed",
+      showToast
+    );
+    setBusyAction("");
+  };
+
   const handleAbandon = async (change: ForgeChange) => {
     setBusyAction(`abandon:${change.id}`);
     await runWithToast(
@@ -1373,7 +1472,7 @@ export function ForgeView({
     setBusyAction(`export-patch:${change.id}`);
     await runWithToast(
       async () => {
-        let patch = (change.diff_text || change.diff_ast || "").trim();
+        let patch = (inspectedChange?.diff_text || inspectedChange?.diff_ast || "").trim();
         if (!patch) {
           const full = await getForgeChange(change.id);
           patch = (full.diff_text || full.diff_ast || "").trim();
@@ -1397,7 +1496,7 @@ export function ForgeView({
     setBusyAction(`export-files:${change.id}`);
     await runWithToast(
       async () => {
-        let files = change.files;
+        let files = inspectedChange?.files;
         if (!files || Object.keys(files).length === 0) {
           const full = await getForgeChange(change.id);
           files = full.files;
@@ -1494,12 +1593,13 @@ export function ForgeView({
       (selectedChange.status === "forging" || activeRun?.status === "running" || activeRun?.status === "queued")
   );
   const selectedTitle = selectedChange ? sanitizeChangeTitle(selectedChange.title, selectedChange.space_id) : "";
+  const gate: ForgeGate | undefined = inspectedChange?.gate;
   const activeDiffMode: DiffMode =
-    inspectorMode === "raw" ? "raw" : inspectorMode === "ast" ? "ast" : selectedChange?.diff_ast ? "ast" : "raw";
-  const activeDiffText = selectedChange
+    inspectorMode === "raw" ? "raw" : inspectorMode === "ast" ? "ast" : inspectedChange?.diff_ast ? "ast" : "raw";
+  const activeDiffText = inspectedChange
     ? activeDiffMode === "ast"
-      ? selectedChange.diff_ast || selectedChange.diff_text || ""
-      : selectedChange.diff_text || selectedChange.diff_ast || ""
+      ? inspectedChange.diff_ast || inspectedChange.diff_text || ""
+      : inspectedChange.diff_text || inspectedChange.diff_ast || ""
     : "";
 
   const previewHref = selectedChange?.preview_url
@@ -1702,6 +1802,16 @@ export function ForgeView({
                           <span className="text-[var(--crimson)]">-{ch.deletions}</span>
                         </span>
                       </div>
+
+                      {(ch.model || (ch.step_total || 0) > 0) && (
+                        <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-muted)]">
+                          {ch.model && <span className="truncate">{modelLabel(ch.model)}</span>}
+                          {(ch.step_total || 0) > 0 && (
+                            <span className="shrink-0">step {Math.min((ch.step_done || 0) + 1, ch.step_total || 1)} of {ch.step_total}</span>
+                          )}
+                          {ch.current_step && <span className="truncate">{ch.current_step}</span>}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -1756,9 +1866,9 @@ export function ForgeView({
                     <h1 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">
                       {selectedTitle}
                     </h1>
-                    {selectedChange.summary && (
+                    {inspectedChange?.summary && (
                       <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                        {selectedChange.summary}
+                        {inspectedChange?.summary}
                       </p>
                     )}
                   </div>
@@ -2008,9 +2118,9 @@ export function ForgeView({
                     <h1 className="font-display text-base sm:text-lg font-semibold text-[var(--ink-primary)]">
                       {selectedTitle}
                     </h1>
-                    {selectedChange.summary && (
+                    {inspectedChange?.summary && (
                       <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                        {selectedChange.summary}
+                        {inspectedChange?.summary}
                       </p>
                     )}
                   </div>
@@ -2025,6 +2135,73 @@ export function ForgeView({
                     </span>
                   </div>
                 </div>
+
+                {selectedChange.status === "gate" && (
+                  <div className="border border-[var(--amber)]/40 bg-[var(--amber)]/8 p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-[var(--amber)] shrink-0" />
+                      <span className="font-mono text-[11px] uppercase tracking-wider font-semibold text-[var(--amber)]">
+                        This change needs you
+                      </span>
+                    </div>
+                    {gate?.question && (
+                      <p className="text-sm text-[var(--ink-primary)] leading-relaxed">{gate.question}</p>
+                    )}
+                    {gate?.at_stake && (
+                      <p className="text-xs text-[var(--ink-secondary)]">{gate.at_stake}</p>
+                    )}
+                    {gate?.causes && gate.causes.length > 0 && (
+                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] font-mono">
+                        {gate.causes.map((cause, ci) => (
+                          <li key={`${cause.model}-${ci}`}>
+                            {modelLabel(cause.model)} · {cause.attempts} attempt{cause.attempts === 1 ? "" : "s"}: {cause.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {gate?.options && gate.options.length > 0 && (
+                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] font-mono">
+                        {gate.options.map((opt) => (
+                          <li key={opt.key}>
+                            {opt.label}
+                            {opt.model ? ` · ${modelLabel(opt.model)}` : ""}
+                            {opt.tier ? ` · ${opt.tier}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `decide:${selectedChange.id}`}
+                        onClick={() => void handleDecide(selectedChange, "approve")}
+                      >
+                        <Check className="w-3.5 h-3.5" /> Approve
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void handleDecide(selectedChange, "retry")}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Retry
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void handleDecide(selectedChange, "decline")}
+                      >
+                        <X className="w-3.5 h-3.5" /> Decline
+                      </Button>
+                    </div>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      A change that needs you is never landed. Land is offered once it is ready.
+                    </p>
+                  </div>
+                )}
 
                 {renderExportUtilityBar(selectedChange)}
 
@@ -2076,15 +2253,15 @@ export function ForgeView({
                         </a>
                       )}
                     </div>
-                    {selectedChange.screenshot_artifact_id && (
+                    {inspectedChange?.screenshot_artifact_id && (
                       <a
-                        href={artifactDownloadUrl(selectedChange.screenshot_artifact_id)}
+                        href={artifactDownloadUrl(inspectedChange.screenshot_artifact_id)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="block border border-[var(--hairline)] bg-[var(--stone-1)] overflow-hidden"
                       >
                         <img
-                          src={artifactDownloadUrl(selectedChange.screenshot_artifact_id)}
+                          src={artifactDownloadUrl(inspectedChange.screenshot_artifact_id)}
                           alt={`Screenshot for ${selectedTitle}`}
                           className="w-full max-h-80 object-contain bg-[var(--stone-0)]"
                         />
@@ -2107,7 +2284,7 @@ export function ForgeView({
                       </Button>
                     )}
 
-                    {(selectedChange.status === "ready" || selectedChange.status === "gate") && (
+                    {selectedChange.status === "ready" && (
                       <Button
                         variant="primary"
                         size="md"
@@ -2142,6 +2319,18 @@ export function ForgeView({
                       </Button>
                     )}
 
+                    {(selectedChange.status === "failed" || selectedChange.status === "abandoned" || selectedChange.status === "declined") && (
+                      <Button
+                        variant="primary"
+                        size="md"
+                        disabled={Boolean(busyAction)}
+                        loading={busyAction === `retry:${selectedChange.id}`}
+                        onClick={() => void handleRetry(selectedChange)}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Retry
+                      </Button>
+                    )}
+
                     {selectedChange.status === "landed" && selectedChange.pre_land_op_id && (
                       <Button
                         variant="secondary"
@@ -2154,7 +2343,7 @@ export function ForgeView({
                       </Button>
                     )}
 
-                    {(selectedChange.status === "conflict" || selectedChange.status === "gate") && (
+                    {selectedChange.status === "conflict" && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <input
                           value={resolveNotes}
@@ -2163,7 +2352,7 @@ export function ForgeView({
                           className="h-9 px-2.5 text-xs border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)] w-48 sm:w-56"
                         />
                         <Button
-                          variant={selectedChange.status === "conflict" ? "primary" : "secondary"}
+                          variant="primary"
                           size="md"
                           disabled={Boolean(busyAction)}
                           loading={busyAction === `resolve:${selectedChange.id}`}
@@ -2386,7 +2575,7 @@ export function ForgeView({
                 <DiffLines content={activeDiffText} />
               ) : (
                 <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center font-mono text-xs text-[var(--ink-muted)]">
-                  No diff captured for this change
+                  {detailLoading ? "Loading the change detail" : "No diff captured for this change"}
                 </div>
               )}
             </div>

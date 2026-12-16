@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,34 +114,110 @@ func RunSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, sensors 
 				Passed:   false,
 				ExitCode: 126,
 				Output:   err.Error(),
+				Status:   "skipped",
+				Reason:   "The command was blocked by sandbox policy.",
 			})
 			allOK = false
 			continue
 		}
-		res, err := rt.Exec(ctx, h, s.Command, ExecOpts{
-			WorkDir: s.Workdir,
-			Timeout: timeout,
-		})
-		out := router.RedactSecrets(strings.TrimSpace(res.Stdout + "\n" + res.Stderr))
-		if len(out) > 2048 {
-			out = out[:1024] + "\n...[truncated]...\n" + out[len(out)-768:]
-		}
-		passed := err == nil && res.ExitCode == 0
-		if !passed {
+		opts := ExecOpts{WorkDir: s.Workdir, Timeout: timeout}
+		if ctx.Err() != nil {
+			verdicts = append(verdicts, brain.SensorVerdict{Name: s.Name, Status: "skipped", Reason: "The build stopped before this check ran."})
 			allOK = false
+			continue
 		}
-		if err != nil && out == "" {
-			out = err.Error()
+		verdict := executeSensor(ctx, rt, h, s, opts)
+		if !verdict.Passed && len(s.Command) > 2 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-race") && raceUnavailable(verdict.Output) {
+			verdict.Status, verdict.Reason = "skipped", "The race detector is unavailable in this sandbox."
+			verdicts = append(verdicts, verdict)
+			s.Name = "go-test"
+			s.Command = slices.DeleteFunc(slices.Clone(s.Command), func(arg string) bool { return arg == "-race" })
+			verdict = executeSensor(ctx, rt, h, s, opts)
+			verdict.Reason = "Ran without the race detector."
 		}
-		verdicts = append(verdicts, brain.SensorVerdict{
-			Name:       s.Name,
-			Passed:     passed,
-			ExitCode:   res.ExitCode,
-			DurationMs: res.DurationMs,
-			Output:     out,
-		})
+		allOK = allOK && verdict.Passed
+		verdicts = append(verdicts, verdict)
 	}
 	return verdicts, allOK
+}
+
+func raceUnavailable(output string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		var ev struct{ Action, ImportPath, Output string }
+		if json.Unmarshal([]byte(line), &ev) == nil {
+			if ev.Action != "build-output" || ev.ImportPath != "runtime/cgo" {
+				continue
+			}
+			line = ev.Output
+		}
+		line = strings.ToLower(strings.TrimSpace(line))
+		if strings.HasPrefix(line, "go: -race requires cgo") || strings.HasPrefix(line, "go: -race is not supported") ||
+			strings.HasPrefix(line, "go: race detector is not supported") || strings.HasPrefix(line, "cgo: c compiler ") && strings.Contains(line, "not found") {
+			return true
+		}
+	}
+	return false
+}
+
+func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, opts ExecOpts) brain.SensorVerdict {
+	start := time.Now()
+	res, err := rt.Exec(ctx, h, s.Command, opts)
+	out := router.RedactSecrets(strings.TrimSpace(res.Stdout + "\n" + res.Stderr))
+	if err != nil && out == "" {
+		out = router.RedactSecrets(err.Error())
+	}
+	v := brain.SensorVerdict{Name: s.Name, ExitCode: res.ExitCode, DurationMs: res.DurationMs, Passed: err == nil && res.ExitCode == 0, Status: "failed", StartedAt: start.UTC()}
+	if v.DurationMs == 0 {
+		v.DurationMs = time.Since(start).Milliseconds()
+	}
+	if v.Passed {
+		v.Status = "passed"
+	}
+	if len(s.Command) > 1 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-json") {
+		v.PassCount, v.TotalCount = goTestCounts(res.Stdout)
+	} else if v.Passed && slices.Equal(s.Command, []string{"go", "vet", "./..."}) {
+		// Vet is silent on success, so use the package list for the coverage count.
+		listed, err := rt.Exec(ctx, h, []string{"go", "list", "./..."}, opts)
+		if err == nil && listed.ExitCode == 0 {
+			n := len(strings.Fields(listed.Stdout))
+			v.PassCount, v.TotalCount = &n, &n
+		}
+	}
+	if len(out) > 2048 {
+		end := strings.LastIndexAny(out[:1024], " \t\r\n")
+		if end < 0 {
+			out = "→"
+		} else {
+			out = strings.TrimSpace(out[:end]) + " →"
+		}
+	}
+	v.Output = out
+	return v
+}
+
+func goTestCounts(output string) (*int, *int) {
+	passed, total, found := 0, 0, false
+	for line := range strings.SplitSeq(output, "\n") {
+		var ev struct{ Action, Package, Test string }
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Package == "" {
+			continue
+		}
+		found = true
+		if ev.Test == "" {
+			continue
+		}
+		switch ev.Action {
+		case "pass":
+			passed++
+			total++
+		case "fail", "skip":
+			total++
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	return &passed, &total
 }
 
 // LocalRuntime executes commands in an isolated temp directory (for unit tests and local dev).
@@ -149,11 +228,17 @@ type LocalRuntime struct {
 func (l *LocalRuntime) Driver() string { return "local" }
 
 func (l *LocalRuntime) Create(_ context.Context, spec SandboxSpec) (SandboxHandle, error) {
-	return SandboxHandle{
-		ID:      "local-" + spec.RunID,
-		Driver:  "local",
-		WorkDir: defaultStr(l.BaseDir, "/tmp/pantheon-local-"+spec.RunID),
-	}, nil
+	dir := l.BaseDir
+	var err error
+	if dir == "" {
+		dir, err = os.MkdirTemp("", "pantheon-local-")
+	} else {
+		err = os.MkdirAll(dir, 0o750)
+	}
+	if err != nil {
+		return SandboxHandle{}, fmt.Errorf("create local sandbox workspace: %w", err)
+	}
+	return SandboxHandle{ID: "local-" + spec.RunID, Driver: "local", WorkDir: dir}, nil
 }
 
 func (l *LocalRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, opts ExecOpts) (ExecResult, error) {

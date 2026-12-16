@@ -4,10 +4,10 @@ Interactive chat is great for exploring a problem, but real software engineering
 
 ## Restate Virtual Objects and Single-Writer Locking
 
-Every project maps to a Restate Virtual Object keyed by `project_id`. Restate guarantees single-writer execution semantics per project and journals every side effect wrapped in `restate.Run(...)`:
+Every Space maps to a Restate Virtual Object keyed by `project_id`. Restate guarantees single-writer execution semantics per Space and journals every side effect wrapped in `restate.Run(...)`:
 
 - **Deterministic replay**: if `pantheond` restarts mid-build due to a rolling upgrade or node drain, Restate replays completed step results from its durable journal and resumes directly at the active step without re-running finished LLM generations or duplicating side effects.
-- **Zero-RAM suspension**: when a workflow pauses at a Human Gate or sleeps on a Watch and Wake timer, no Go goroutine or worker pod stays running. Restate persists the promise on disk and wakes `pantheond` only when the condition triggers or you click an action in Inbox.
+- **Zero-RAM suspension**: when a workflow pauses at a decision or sleeps on a wake timer, no Go goroutine or worker pod stays running. Restate persists the promise on disk and wakes `pantheond` only when the condition triggers or when you answer in the Forge.
 
 ## Non-Root `k8s-job` Worker Lifecycle
 
@@ -19,7 +19,7 @@ When `worker.driver=k8s-job`, `RunWorkflow` dispatches an isolated Kubernetes Jo
 
 ## Multi-Language Auto-Sensors and Three-Strike Loop-Breaker
 
-Workers never declare success on unverified code. Before emitting an Inbox card, the worker inspects the repository and executes deterministic verification sensors automatically:
+Workers never declare success on unverified code. Before a change turns ready, the worker inspects the repository and executes deterministic verification sensors automatically:
 
 | Repository Markers | Automatic Sensors Run |
 | --- | --- |
@@ -34,12 +34,12 @@ Workers never declare success on unverified code. Before emitting an Inbox card,
 If any sensor fails:
 
 - **Strike 1**: feeds the exact failing command output back to the `code` role model for a targeted fix and re-runs sensors.
-- **Strike 2**: detects repeated failure on the same error class and escalates automatically to the `deep` role with maximum reasoning effort.
-- **Strike 3**: halts safely instead of burning tokens in an infinite loop, packages the partial diff and complete failure logs, and emits an Inbox card explaining what blocked completion.
+- **Strike 2**: rotates to the next configured workhorse model of another family. Whether the build may escalate to the Frontier tier is governed by `roles.escalateToFrontier` (`gate`, `never` or `auto`, see [routing-and-quotas.md](routing-and-quotas.md)).
+- **Strike 3**: halts safely instead of burning tokens in an infinite loop, packages the partial diff and complete failure logs, and turns the change into a change that needs you.
 
 ## Vertical Step Rail and Mid-Run Steer
 
-Every step executed by a worker (clone, plan, generate, sensor run, escalation, bundle) streams live into the **Step Rail** visible from the PWA header ("Now Running" bar), Projects drawer, or CLI:
+Every step executed by a worker (clone, plan, generate, sensor run, escalation, bundle) streams live into the **Step Rail**. You watch it in the Steps tab of the change in Forge, in the "Now Running" bar of the PWA, or from the CLI:
 
 ```bash
 # Inspect steps for a run
@@ -54,57 +54,70 @@ pantheon api runs cancel <run-id>
 
 Steer messages are stored durably in Postgres and injected into the worker's next iteration prompt automatically.
 
-## Approve and Ship PR (With Pre-PR Secret Scanning)
+## Decisions in the Forge
 
-When a verified build lands in Inbox and `git.tokenSecretRef` is configured, approving and shipping performs four deterministic steps:
+When a build needs a decision, the change in the Forge shows the question, the cause per model and the options with their price. You answer on the change itself:
 
-1. **Deterministic pre-PR secret scan**: scans every added line in the verified patch for common API keys, private key headers (`BEGIN ... PRIVATE KEY`), bearer tokens, and high-entropy credentials. If a leak is detected, shipping is aborted before any bytes leave the cluster.
-2. **Branch creation and push**: creates `pantheon/<project>-<short-run-id>` from the project's default branch and pushes the verified patch.
-3. **Pull request creation**: opens a GitHub pull request containing the run summary, changed files, and full sensor pass table.
-4. **State recording**: attaches `pr_url`, `pr_number`, and `ship_branch` to both the Inbox card and the project resume.
+| Key | Answer | What happens |
+| --- | --- | --- |
+| `y` | Approve | The run the option names starts |
+| `r` | Retry | The change runs again on the configured workhorse models |
+| `n` | Decline | The change stays parked and waits for later |
+
+A change that needs a decision is never offered a landing. Once it is verified it becomes `ready` and then `L` lands it on the Space main branch. The landing can be undone with `u` for 8 seconds.
+
+The legacy pull request flow of earlier releases is still served by the server as a legacy API. `POST /api/v1/inbox/{id}/ship` scans every added line of the verified patch for API keys, private key headers, bearer tokens and high-entropy credentials, creates a `pantheon/<space>-<short-run-id>` branch, pushes it and opens a GitHub pull request with the run summary and the sensor pass table. That endpoint is not part of the product surface any more. Use the Forge.
 
 ---
 
 ## Four Pantheon-Native Superpowers
 
-### 1. Watch and Wake (Zero-RAM Durable Timers and Conditions)
+### 1. Wake Conditions (Zero-RAM Durable Timers)
 
-`WatchWorkflow` uses Restate durable sleep to wake up later at zero memory overhead and trigger a follow-up prompt, worker run, or Inbox notification. Three trigger types are supported:
-
-- **`timer`**: wake after a duration (`after:4h`) or at an ISO timestamp.
-- **`quota_reset`**: wake automatically when a specific subscription pool's live `reset_at` timestamp arrives, then dispatch queued work.
-- **`github_ci` / `url_poll`**: poll a GitHub Actions workflow/PR check or HTTP endpoint until terminal status (`success` or `failure`), then trigger an automated fix or push notification.
+A Space can carry a wake condition, for example `after:24h`. The Space sits in the `parked` stage while it waits, and the server evaluates the condition with zero memory overhead:
 
 ```bash
-pantheon api watches create \
-  --project-id payments-api \
-  --trigger-type quota_reset \
-  --pool claude \
-  --action-brief "Resume the integration test refactor once the 5h window resets"
+# Park a Space with a wake condition
+pantheon api projects stage payments-api \
+  --stage parked \
+  --wake-condition "after:24h"
 
-pantheon api watches list
+# Evaluate wake conditions on the parked Spaces
+pantheon api wake check
 ```
+
+The supported conditions are:
+
+| Condition | Wakes the Space when |
+| --- | --- |
+| `after:<duration>` | The duration has passed since the Space was last touched |
+| `always` | The next evaluation |
+| `url:<url>` | The URL answers with a success status |
+| `inbox_clear` | No legacy decision card is open |
+
+A woken Space returns to the `idea` stage with its wake condition cleared. No worker pod and no goroutine stays alive while the Space waits.
 
 ### 2. Spare-Quota Backlog Harvesting
 
-Flat-rate subscription windows expire whether you use them or not. When a pool has significant unused capacity shortly before its reset window, you can harvest that spare quota against low-priority backlog tasks or parked Sparks:
+Flat-rate subscription windows expire whether you use them or not. When a pool has significant unused capacity shortly before its reset window, you can harvest that spare quota against low-priority backlog tasks or parked work:
 
 ```bash
-pantheon api models harvest --dry-run
-pantheon api models harvest
+pantheon api harvest get
+pantheon api harvest set --enabled true --min-remaining-pct 40
+pantheon api harvest run
 ```
 
-Harvesting strictly respects the `90%` safety ceiling so foreground `chat` headroom stays protected.
+Harvesting strictly respects the safety ceiling so foreground `chat` headroom stays protected.
 
 ### 3. Authenticated Live Preview Proxy (`/preview/{run_id}/`)
 
 When a worker builds web assets, static HTML reports, or frontend previews, Pantheon serves the run's built files behind your existing authentication boundary at:
 
 ```text
-https://<your-pantheon-host>/preview/<run_id>/
+https://pantheon.example.com/preview/<run_id>/
 ```
 
-Preview links appear directly on the Inbox card and Step Rail so you can inspect rendered UI changes on your phone or laptop before approving a PR, with zero public unauthenticated exposure.
+Preview links appear on the change in the Forge and on the Step Rail so you can inspect rendered UI changes on your phone or laptop before you land the change, with zero public unauthenticated exposure.
 
 ### 4. Best-of-2 Speculative Races
 
@@ -113,12 +126,12 @@ For high-stakes or ambiguous engineering tasks, dispatch two distinct models in 
 ```bash
 pantheon api runs race \
   --project-id payments-api \
-  --model-a sub/claude/claude-sonnet \
-  --model-b sub/codex/gpt-5-codex \
+  --model-a sub/claude/<model> \
+  --model-b sub/codex/<model> \
   --brief "Refactor the retry middleware to support jittered exponential backoff with cancellation tests"
 ```
 
-Both workers run concurrently in isolated Jobs with full sensor verification. Pantheon compares timings and verification verdicts, promotes the verified winner to Inbox, records the comparison on your Personal Scoreboard, and lets you inspect both diffs side by side.
+Both workers run concurrently in isolated Jobs with full sensor verification. Pantheon compares timings and verification verdicts, promotes the verified winner to a ready change in the Forge, records the comparison on your Personal Scoreboard, and lets you inspect both diffs side by side.
 
 ---
 
@@ -141,7 +154,7 @@ helm = "4.3"
 
 ## Example `RunWorkflow` Lifecycle via CLI
 
-Start a build, watch its Step Rail progress, steer it if requirements change, inspect the diff, and ship the pull request:
+Start a build, watch its Step Rail progress, steer it if requirements change, inspect the diff, and land the change:
 
 ```bash
 # 1. Start a durable background run
@@ -156,14 +169,14 @@ pantheon api runs steps <run-id>
 pantheon api runs steer <run-id> \
   --message "Return HTTP 409 Conflict with Retry-After when an idempotency key is still in flight"
 
-# 4. Pull the verified artifact bundle locally to review in your editor
-pantheon pull <artifact-id> ./review-bundle.json
+# 4. List the changes of the Space and read the one that needs you
+pantheon api forge list --space-id payments-api
 
-# 5. Optional independent cross-family audit before shipping
-pantheon api inbox audit <card-id>
+# 5. Answer the decision on the change
+pantheon api forge decide <change-id> --choice approve
 
-# 6. Push verified branch and open GitHub PR (runs secret scan automatically)
-pantheon api inbox ship <card-id>
+# 6. Land the verified change on the Space main branch
+pantheon api forge land <change-id>
 ```
 
 ## GitOps Deployment with Flux (`OCIRepository` + `HelmRelease`)
@@ -182,6 +195,6 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: 1.13.0
+    tag: 1.36.0
   url: oci://ghcr.io/janpuc/charts/pantheon
 ```

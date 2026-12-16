@@ -245,22 +245,29 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 		t.Fatalf("expected 1 applied steer, got %+v", stepsOut.Steers)
 	}
 
-	// Verify SSE channel observed RUN_STEP_STARTED and RUN_STEP_DONE.
-	sawStart, sawDone := false, false
-	for len(sseCh) > 0 {
-		ev := <-sseCh
-		if ev.Type == "RUN_STEP_STARTED" {
-			sawStart = true
-		}
-		if ev.Type == "RUN_STEP_DONE" {
-			sawDone = true
+	// Wait for Forge and the decision task to be published after the run row.
+	sawStart, sawDone, sawFinished := false, false, false
+	finishTimeout := time.After(5 * time.Second)
+	for !sawFinished {
+		select {
+		case ev := <-sseCh:
+			switch ev.Type {
+			case "RUN_STEP_STARTED":
+				sawStart = true
+			case "RUN_STEP_DONE":
+				sawDone = true
+			case "RUN_FINISHED":
+				sawFinished = ev.Data["run_id"] == runID
+			}
+		case <-finishTimeout:
+			t.Fatal("run did not publish completion")
 		}
 	}
 	if !sawStart || !sawDone {
 		t.Fatalf("expected RUN_STEP_STARTED and RUN_STEP_DONE over AG-UI SSE (start=%v done=%v)", sawStart, sawDone)
 	}
 
-	// Verify Project Resume Header auto-populated.
+	// Verify the project resume describes the live Forge change.
 	pResp, _ := http.Get(ts.URL + "/api/v1/projects/demo-v09")
 	var pDetail struct {
 		Project brain.Project `json:"project"`
@@ -268,8 +275,8 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 	}
 	_ = json.NewDecoder(pResp.Body).Decode(&pDetail)
 	_ = pResp.Body.Close()
-	if pDetail.Project.Resume == nil || pDetail.Project.Resume.CurrentState == "" || pDetail.Project.Resume.NextSuggestedAction == "" {
-		t.Fatalf("expected auto-populated 3-bullet Project Resume Header, got %+v", pDetail.Project.Resume)
+	if pDetail.Project.Resume == nil || pDetail.Project.Resume.CurrentState == "" || pDetail.Project.Resume.NextSuggestedAction != "Review the change that is ready to land in Forge." {
+		t.Fatalf("expected resume to describe the ready Forge change, got %+v", pDetail.Project.Resume)
 	}
 
 	// Verify opt-in audit was NOT run automatically, then trigger POST /api/v1/inbox/{id}/audit and confirm cross-family!

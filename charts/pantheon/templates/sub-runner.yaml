@@ -42,6 +42,12 @@ spec:
               value: /home/pantheon/.config
             - name: PANTHEON_SUB_RUNNER_ADDR
               value: ":9090"
+            - name: PANTHEON_SUB_RUNNER_MAX_TURNS
+              value: {{ .Values.subscriptionRunner.maxTurns | quote }}
+            - name: PANTHEON_SUB_RUNNER_MAX_TURNS_PER_ADAPTER
+              value: {{ .Values.subscriptionRunner.maxTurnsPerAdapter | quote }}
+            - name: PANTHEON_SUB_RUNNER_QUEUE_SIZE
+              value: {{ .Values.subscriptionRunner.queueSize | quote }}
             {{- if .Values.subscriptionRunner.tokenSecretRef.name }}
             - name: PANTHEON_SUB_RUNNER_TOKEN
               valueFrom:
