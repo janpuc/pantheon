@@ -5,8 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/code-intel/ cmd/code-intel/
 COPY cmd/pantheon-landlock/ cmd/pantheon-landlock/
-COPY internal/brain/ internal/brain/
-COPY internal/sandboxsec/ internal/sandboxsec/
+COPY internal/ internal/
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     for attempt in 1 2 3; do \
