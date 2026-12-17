@@ -28,6 +28,7 @@ export type LegacySpaceStage = "spark" | "shaping" | "shipping" | "maintaining" 
 export interface Project {
   id: string; name: string; stage: SpaceStage | LegacySpaceStage; stage_label?: string;
   default_branch: string; manifest?: { repos?: ProjectRepo[] }; resume?: ProjectResume; wake_condition?: string;
+  repo_url?: string; delivery?: "auto" | "review" | string; last_touched_at?: string; created_at?: string; updated_at?: string;
 }
 export interface VAPIDInfo { enabled: boolean; public_key: string; subject?: string; subscriptions: number; }
 export interface RunItem {
@@ -70,6 +71,86 @@ export interface StreamEventRecord {
 }
 // DispatchRef is work the Mouth started in a turn, sent at once as the dispatch event.
 export interface DispatchRef { run_id: string; change_id?: string; display_id?: string; space_id?: string; title?: string; model?: string }
+
+export interface AgentV2 {
+  id: string;
+  space_id: string;
+  parent_id?: string;
+  name: string;
+  purpose: string;
+  intent: string;
+  status: string;
+  wait_reason?: string;
+  model: string;
+  started_at: string;
+  finished_at?: string;
+  preview_url?: string;
+  screenshot_artifact_id?: string;
+  latest_step_summary?: string;
+}
+
+export interface BlockedItemV2 {
+  id: string;
+  space_id: string;
+  agent_id?: string;
+  kind: string;
+  title: string;
+  body?: string;
+  resume?: string;
+  opened_at: string;
+  closed_at?: string;
+  answer_json?: unknown;
+}
+
+export interface PreviewV2 {
+  id: string;
+  agent_id: string;
+  space_id?: string;
+  kind: string;
+  url?: string;
+  artifact_id?: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  expires_at?: string;
+}
+
+export interface V2Snapshot {
+  watermark_seq: number;
+  spaces: Project[];
+  agents: AgentV2[];
+  blocked: BlockedItemV2[];
+  previews: PreviewV2[];
+  usage: Record<string, PlanQuota>;
+}
+
+export interface OrderedEventV2 {
+  seq?: number;
+  id?: string;
+  kind: string;
+  space_id?: string;
+  agent_id?: string;
+  data?: unknown;
+  created_at?: string;
+}
+
+export interface V2Event {
+  seq: number;
+  id?: string;
+  kind: string;
+  space_id?: string;
+  agent_id?: string;
+  data: Record<string, unknown>;
+  created_at?: string;
+}
+
+export interface AgentDetailV2 {
+  agent: AgentV2;
+  events: OrderedEventV2[];
+  steps: RunStep[];
+  previews: PreviewV2[];
+  result?: RunItem | null;
+}
 export interface ProjectDetail {
   project: Project; tasks: TaskItem[];
   claims: Array<{ id: string; layer: string; statement: string; confidence: number }>;
@@ -625,4 +706,235 @@ export async function getTrace(traceId: string): Promise<{ trace_id?: string; sp
     `/api/v1/traces/${encodeURIComponent(id)}`
   );
   return { trace_id: res.trace_id, spans: res.spans || [] };
+}
+
+// V2 snapshot, commit-ordered events, Agent diving, and Blocked answer helpers.
+export function fetchSnapshotV2(): Promise<V2Snapshot> {
+  return apiFetch<V2Snapshot>("/api/v1/snapshot");
+}
+
+export async function listAgentsV2(spaceID?: string, limit?: number): Promise<AgentV2[]> {
+  const params = new URLSearchParams();
+  if (spaceID && spaceID.trim()) params.set("space_id", spaceID.trim());
+  if (limit && limit > 0) params.set("limit", String(limit));
+  const query = params.toString();
+  const res = await apiFetch<{ agents?: AgentV2[] }>(`/api/v1/agents${query ? `?${query}` : ""}`);
+  return res.agents || [];
+}
+
+export function getAgentV2(idOrName: string, spaceID?: string): Promise<AgentDetailV2> {
+  const ref = idOrName.trim();
+  const params = new URLSearchParams();
+  if (spaceID && spaceID.trim()) params.set("space_id", spaceID.trim());
+  const query = params.toString();
+  return apiFetch<AgentDetailV2>(`/api/v1/agents/${encodeURIComponent(ref)}${query ? `?${query}` : ""}`);
+}
+
+export function steerAgentV2(
+  id: string,
+  message: string,
+  immediate?: boolean
+): Promise<{ agent_id: string; steer?: RunSteer; immediate?: boolean }> {
+  return apiFetch<{ agent_id: string; steer?: RunSteer; immediate?: boolean }>(
+    `/api/v1/agents/${encodeURIComponent(id.trim())}/steer`,
+    { method: "POST", json: { message, immediate: Boolean(immediate) } }
+  );
+}
+
+export function stopAgentV2(
+  id: string,
+  reason?: string
+): Promise<{ agent_id: string; run?: RunItem | null; cancelled: boolean }> {
+  const body = reason && reason.trim() ? { reason: reason.trim() } : {};
+  return apiFetch<{ agent_id: string; run?: RunItem | null; cancelled: boolean }>(
+    `/api/v1/agents/${encodeURIComponent(id.trim())}/stop`,
+    { method: "POST", json: body }
+  );
+}
+
+export function answerBlockedV2(id: string, answer: unknown): Promise<BlockedItemV2> {
+  return apiFetch<BlockedItemV2>(`/api/v1/blocked/${encodeURIComponent(id.trim())}/answer`, {
+    method: "POST",
+    json: { answer },
+  });
+}
+
+export interface V2EventHandlers {
+  onEvent: (event: V2Event) => void;
+  onConnectedChange?: (connected: boolean) => void;
+  onError?: (err: unknown) => void;
+}
+
+interface OrderedSSEMessage {
+  id: string;
+  event: string;
+  data: string;
+}
+
+async function readOrderedSSEStream(
+  body: ReadableStream<Uint8Array>,
+  onMessage: (message: OrderedSSEMessage) => void
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let id = "";
+  let event = "";
+  let dataLines: string[] = [];
+  const dispatch = () => {
+    if (id === "" && event === "" && dataLines.length === 0) return;
+    onMessage({ id, event, data: dataLines.join("\n") });
+    id = "";
+    event = "";
+    dataLines = [];
+  };
+  const handleLine = (raw: string) => {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === "") {
+      dispatch();
+      return;
+    }
+    if (line.startsWith(":")) return;
+    if (line.startsWith("id:")) {
+      id = line.slice(3).trim();
+      return;
+    }
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+      return;
+    }
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).replace(/^ /, ""));
+    }
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newline = buffer.indexOf("\n");
+    while (newline >= 0) {
+      handleLine(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf("\n");
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer) handleLine(buffer);
+  dispatch();
+}
+
+// subscribeEventsV2 replays commit-ordered events after afterSeq and keeps the cursor on reconnect.
+export function subscribeEventsV2(afterSeq: number, handlers: V2EventHandlers): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let lastSeq = Number.isFinite(afterSeq) && afterSeq > 0 ? Math.floor(afterSeq) : 0;
+  let connected = false;
+  const setConnected = (next: boolean) => {
+    if (connected === next) return;
+    connected = next;
+    handlers.onConnectedChange?.(next);
+  };
+
+  void (async () => {
+    let delayMs = 500;
+    const maxDelayMs = 10000;
+    while (!signal.aborted) {
+      try {
+        const headers = authHeaders({ Accept: "text/event-stream" });
+        if (lastSeq > 0) headers.set("Last-Event-ID", String(lastSeq));
+        const resp = await fetch(`/api/v1/events?after=${lastSeq}`, {
+          method: "GET",
+          headers,
+          signal,
+          credentials: "same-origin",
+        });
+        if (resp.status === 401) {
+          setConnected(false);
+          emitUnauthorized();
+          return;
+        }
+        if (!resp.ok || !resp.body) {
+          throw new ApiError(`Event stream failed (HTTP ${resp.status})`, {
+            status: resp.status,
+            retryable: isTransientStatus(resp.status),
+          });
+        }
+        delayMs = 500;
+        setConnected(true);
+        await readOrderedSSEStream(resp.body, ({ id, event, data }) => {
+          const parsedSeq = Number.parseInt(id, 10);
+          const seq = Number.isFinite(parsedSeq) ? parsedSeq : 0;
+          if (seq > 0) {
+            if (seq <= lastSeq) return;
+            lastSeq = seq;
+          }
+          let payload: Record<string, unknown> = {};
+          if (data.trim()) {
+            try {
+              const parsed = JSON.parse(data) as unknown;
+              payload = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                ? parsed as Record<string, unknown>
+                : { value: parsed };
+            } catch {
+              payload = { raw: data };
+            }
+          }
+          const kind = event || (typeof payload.kind === "string" ? payload.kind : "");
+          if (!kind) return;
+          handlers.onEvent({
+            seq,
+            id,
+            kind,
+            space_id: typeof payload.space_id === "string" ? payload.space_id : undefined,
+            agent_id: typeof payload.agent_id === "string" ? payload.agent_id : typeof payload.run_id === "string" ? payload.run_id : undefined,
+            data: payload,
+            created_at: typeof payload.created_at === "string" ? payload.created_at : undefined,
+          });
+        });
+      } catch (err) {
+        if (signal.aborted) {
+          setConnected(false);
+          return;
+        }
+        handlers.onError?.(err);
+      }
+      setConnected(false);
+      if (signal.aborted) return;
+      try {
+        await sleepAbortable(delayMs, signal);
+      } catch {
+        return;
+      }
+      delayMs = Math.min(delayMs * 2, maxDelayMs);
+    }
+  })();
+
+  return () => {
+    controller.abort();
+    setConnected(false);
+  };
+}
+
+// authenticatedPreviewUrl returns a same-origin Preview URL carrying the saved token when needed.
+export function authenticatedPreviewUrl(rawURL?: string, agentID?: string): string {
+  let raw = (rawURL || "").trim();
+  if (!raw && agentID) raw = `/preview/${encodeURIComponent(agentID)}/`;
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (!raw.startsWith("/")) raw = `/${raw}`;
+  const hashAt = raw.indexOf("#");
+  let base = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+  const hash = hashAt >= 0 ? raw.slice(hashAt) : "";
+  if (base.startsWith("/preview/") && !base.endsWith("/") && !base.includes("?")) base += "/";
+  const token = getSavedToken();
+  if (!token) return base + hash;
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}token=${encodeURIComponent(token)}${hash}`;
+}
+
+export function previewDisplayUrl(rawURL?: string): string {
+  const raw = (rawURL || "").trim();
+  if (!raw) return "";
+  const withoutToken = raw.replace(/([?&])token=[^&#]*&?/i, "$1").replace(/[?&]$/, "");
+  return withoutToken;
 }
