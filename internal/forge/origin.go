@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,7 +235,45 @@ func (m *Manager) ReadHeadFiles(ctx context.Context, spaceID string) (map[string
 }
 
 func (m *Manager) readHeadFilesUnlocked(ctx context.Context, repoPath string) (map[string]string, error) {
-	return m.readFilesAt(ctx, repoPath, "refs/heads/main", nil)
+	return m.readFilesAt(ctx, repoPath, "refs/heads/main", nil, nil)
+}
+
+type TrackedFile struct {
+	Path string
+	Size int64 // Negative for entries that are not regular files.
+}
+
+// ParseTrackedFiles decodes the path and size fields of git ls-tree -r -l -z.
+func ParseTrackedFiles(out string) []TrackedFile {
+	var files []TrackedFile
+	for record := range strings.SplitSeq(out, "\x00") {
+		header, path, ok := strings.Cut(record, "\t")
+		if !ok || path == "" {
+			continue
+		}
+		size := int64(-1)
+		fields := strings.Fields(header)
+		if len(fields) == 4 && fields[1] == "blob" && fields[0] != "120000" {
+			if n, err := strconv.ParseInt(fields[3], 10, 64); err == nil {
+				size = n
+			}
+		}
+		files = append(files, TrackedFile{Path: path, Size: size})
+	}
+	return files
+}
+
+// ListCommitFiles includes tracked paths even when their bodies are unsuitable for prompts.
+func (m *Manager) ListCommitFiles(ctx context.Context, spaceID, commit string) ([]TrackedFile, error) {
+	repo, err := m.RepoPath(spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if !isCommitID(commit) {
+		return nil, errors.New("Invalid Forge base commit")
+	}
+	out, err := runGit(ctx, "", nil, "--git-dir", repo, "ls-tree", "-r", "-l", "-z", commit)
+	return ParseTrackedFiles(string(out)), err
 }
 
 // ReadCommitFiles reads a bounded snapshot of the worker base for the model prompt.
@@ -250,7 +289,24 @@ func (m *Manager) ReadCommitPaths(ctx context.Context, spaceID, commit string, p
 	return m.readCommitFiles(ctx, spaceID, commit, paths)
 }
 
+// ReadCommitPreviews reads selected source prefixes without loading the complete blobs.
+func (m *Manager) ReadCommitPreviews(ctx context.Context, spaceID, commit string, limits map[string]int64) (map[string]string, error) {
+	if len(limits) == 0 {
+		return nil, nil
+	}
+	paths := make([]string, 0, len(limits))
+	for path := range limits {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	return m.readCommitFilesWithLimits(ctx, spaceID, commit, paths, limits)
+}
+
 func (m *Manager) readCommitFiles(ctx context.Context, spaceID, commit string, paths []string) (map[string]string, error) {
+	return m.readCommitFilesWithLimits(ctx, spaceID, commit, paths, nil)
+}
+
+func (m *Manager) readCommitFilesWithLimits(ctx context.Context, spaceID, commit string, paths []string, limits map[string]int64) (map[string]string, error) {
 	repoPath, err := m.RepoPath(spaceID)
 	if err != nil {
 		return nil, err
@@ -258,7 +314,7 @@ func (m *Manager) readCommitFiles(ctx context.Context, spaceID, commit string, p
 	if !isCommitID(commit) {
 		return nil, errors.New("Invalid Forge base commit")
 	}
-	return m.readFilesAt(ctx, repoPath, commit, paths)
+	return m.readFilesAt(ctx, repoPath, commit, paths, limits)
 }
 
 func isCommitID(commit string) bool {
@@ -326,7 +382,7 @@ func copyWorkerTree(src io.Reader, dst io.Writer) error {
 	}
 }
 
-func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths []string) (map[string]string, error) {
+func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths []string, limits map[string]int64) (map[string]string, error) {
 	args := []string{"--git-dir", repoPath, "--literal-pathspecs", "ls-tree", "-r", "-l", "-z", ref, "--"}
 	args = append(args, paths...)
 	out, err := runGit(ctx, "", nil, args...)
@@ -373,10 +429,12 @@ func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths [
 			if !selected[filePath] {
 				continue
 			}
-			if size > maxSelectedBytes-selectedBytes {
-				return nil, errors.New("The Forge base files are too large to compare with the generated change")
+			if limits == nil {
+				if size > maxSelectedBytes-selectedBytes {
+					return nil, errors.New("The Forge base files are too large to compare with the generated change")
+				}
+				selectedBytes += size
 			}
-			selectedBytes += size
 		}
 		entries = append(entries, blobEntry{sha: meta[2], path: filePath, size: size})
 	}
@@ -408,7 +466,11 @@ func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths [
 
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for _, e := range entries {
-		buf, err := readBatchBlob(reader, e.sha, e.size)
+		limit := e.size
+		if limits != nil {
+			limit = max(0, min(limit, limits[e.path]))
+		}
+		buf, err := readBatchBlob(reader, e.sha, e.size, limit)
 		if err != nil {
 			cancel()
 			_ = cmd.Wait()
@@ -426,7 +488,7 @@ func (m *Manager) readFilesAt(ctx context.Context, repoPath, ref string, paths [
 	return files, nil
 }
 
-func readBatchBlob(reader *bufio.Reader, sha string, size int64) ([]byte, error) {
+func readBatchBlob(reader *bufio.Reader, sha string, size, limit int64) ([]byte, error) {
 	header, err := reader.ReadString('\n')
 	if err != nil {
 		return nil, err
@@ -434,8 +496,11 @@ func readBatchBlob(reader *bufio.Reader, sha string, size int64) ([]byte, error)
 	if header != fmt.Sprintf("%s blob %d\n", sha, size) {
 		return nil, errors.New("Unexpected Git blob header")
 	}
-	buf := make([]byte, size)
+	buf := make([]byte, limit)
 	if _, err := io.ReadFull(reader, buf); err != nil {
+		return nil, err
+	}
+	if _, err := io.CopyN(io.Discard, reader, size-limit); err != nil {
 		return nil, err
 	}
 	if delim, err := reader.ReadByte(); err != nil || delim != '\n' {

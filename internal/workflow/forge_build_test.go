@@ -105,6 +105,70 @@ func (r freshLocalRuntime) Create(_ context.Context, spec runtime.SandboxSpec) (
 	return runtime.SandboxHandle{ID: spec.RunID, WorkDir: dir, Driver: "local", LandlockActive: true}, os.MkdirAll(dir, 0o750)
 }
 
+func TestRepoBackedBuildUsesPinnedForgeBaseAndRejectsModuleChange(t *testing.T) {
+	const module = "module example.org/space\n\ngo 1.24\n"
+	const path = "src/feature.go"
+	const brief = "Add a feature to `src/feature.go`."
+	source := "package product\n// " + strings.Repeat("x", 17<<10) + "\n// end of named source\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string
+			Messages []engine.Message
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) < 2 {
+			t.Error("missing system prompt or brief")
+			return
+		}
+		system, prompt := req.Messages[0].Content, req.Messages[len(req.Messages)-1].Content
+		if strings.Contains(system, "example.com/app") || !strings.Contains(system, "example.org/space") {
+			t.Errorf("unexpected system prompt: %s", system)
+		}
+		for _, want := range []string{"Tracked files (paths only):\n", "\ngo.mod\n" + path + "\n", module, source} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("repository context omitted %q", want[:min(len(want), 80)])
+			}
+		}
+		if req.Model == "openai/primary-test" {
+			respondBundle(w, "Replaced the module.", map[string]string{"go.mod": "module example.org/wrong\n"})
+			return
+		}
+		if !strings.Contains(prompt, "go.mod changes the existing module line") {
+			t.Error("next model did not receive the protected path rejection")
+		}
+		respondBundle(w, "Added the feature.", map[string]string{path: source + "\nfunc Feature() {}\n"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, brief)
+	in.JournalVersion, in.Budget.MaxSteps = reliabilityJournalVersion, 1
+	in.RepoURL = "file:///unused-external-checkout"
+	seed := &brain.ForgeChange{ID: "seed-repo", SpaceID: in.ProjectID, Status: brain.ForgeStatusReady, Files: map[string]string{"go.mod": module, path: source}}
+	if err := m.Brain.Store.UpsertForgeChange(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Forge.LandChange(t.Context(), seed.ID); err != nil {
+		t.Fatal(err)
+	}
+	base, err := m.Forge.HeadCommit(t.Context(), in.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		if name == "clone_git_workspace" {
+			t.Fatal("an existing Forge mirror should be used instead of cloning")
+		}
+		return fn(t.Context())
+	})
+	if err != nil || v == nil || !v.Success || !slices.Equal(v.FilesCreated, []string{path}) {
+		t.Fatalf("protected bundle did not fail over to a valid change: %+v %v", v, err)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if err != nil || !slices.Equal(ch.ParentIDs, []string{base}) {
+		t.Fatalf("change is not pinned to Forge main: %+v %v", ch, err)
+	}
+}
+
 func TestNativeForgeFollowupReadsLandedMainAndDiffsAgainstIt(t *testing.T) {
 	root := t.TempDir()
 	const before = "package main\nfunc Label() string { return \"before\" }\n"

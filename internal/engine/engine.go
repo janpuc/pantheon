@@ -200,7 +200,9 @@ func BuildCLIPrompt(req TurnRequest) string {
 // AssembleMessages builds the strict prompt-cache-stable message layout.
 func AssembleMessages(req TurnRequest) []Message {
 	msgs := make([]Message, 0, len(req.History)+4)
-	msgs = append(msgs, Message{Role: "system", Content: StaticDoctrine})
+	if !req.DisableTools {
+		msgs = append(msgs, Message{Role: "system", Content: StaticDoctrine})
+	}
 	for _, sys := range []string{req.CompiledPacket, req.LocalSystemPrompt} {
 		if strings.TrimSpace(sys) != "" {
 			msgs = append(msgs, Message{Role: "system", Content: sys})

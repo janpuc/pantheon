@@ -39,6 +39,53 @@ func newTestForge(t *testing.T) (*Manager, *brain.Store) {
 	return mgr, store
 }
 
+func TestAdvanceWorkerMainBootstrapsAndPreservesLocalHistory(t *testing.T) {
+	m, _ := newTestForge(t)
+	ctx := t.Context()
+	repo, err := m.EnsureRepo(ctx, "repo-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := m.HeadCommit(ctx, "repo-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := runGit(ctx, dir, nil, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(source, "init", "--initial-branch=main")
+	for _, commit := range []string{"Upstream root", "Upstream advances"} {
+		git(source, "commit", "--allow-empty", "-m", commit)
+		git("", "--git-dir", repo, "fetch", "--", source, "refs/heads/main")
+		upstream := git("", "--git-dir", repo, "rev-parse", "FETCH_HEAD")
+		pinned, _, err := m.PinWorkerBase(ctx, "repo-space", "", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := advanceWorkerMain(ctx, repo, pinned, upstream, pinned == seed)
+		if err != nil || got != upstream {
+			t.Fatalf("could not advance the mirror: %s %v", got, err)
+		}
+	}
+	head, err := m.HeadCommit(ctx, "repo-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := advanceWorkerMain(ctx, repo, head, seed, false)
+	if err != nil || got != head {
+		t.Fatalf("divergent upstream replaced Forge main: %s %v", got, err)
+	}
+	if actual, err := m.HeadCommit(ctx, "repo-space"); err != nil || actual != head {
+		t.Fatalf("Forge main changed: %s %v", actual, err)
+	}
+}
+
 func TestReadCommitPathsAndLandUseThePinnedBase(t *testing.T) {
 	m, store := newTestForge(t)
 	ctx := t.Context()

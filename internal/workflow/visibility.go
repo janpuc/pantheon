@@ -311,6 +311,9 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 		status, text = "error", ""
 	}
 	comp := makeCompletion(text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
+	if err != nil && firstAt.IsZero() {
+		comp.TTFTMs = 0
+	}
 	sp.SetAttr("in_tok", comp.InputTokens)
 	sp.SetAttr("cached_tok", comp.CachedTokens)
 	sp.SetAttr("out_tok", comp.OutputTokens)

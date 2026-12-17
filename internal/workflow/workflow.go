@@ -27,6 +27,7 @@ import (
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
@@ -886,39 +887,77 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return verdict, nil
 	}
 
-	var repoOutline string
-	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
-	if !legacyJournal && in.RepoURL == "" && m.Forge != nil {
-		type nativeCheckout struct{ Commit, Outline, Detail string }
-		checkout, checkoutErr := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (nativeCheckout, error) {
-			commit, outline, err := m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
-			if err != nil {
-				return nativeCheckout{Detail: err.Error()}, nil
-			}
-			return nativeCheckout{Commit: commit, Outline: outline}, nil
-		})
-		if errors.Is(checkoutErr, errWallBudgetExceeded) || isRunStopError(checkoutErr) {
-			return nil, checkoutErr
+	var repo workerCheckout
+	checkoutFailure := func(detail string) (*brain.RunVerdict, error) {
+		verdict := &brain.RunVerdict{Summary: "Pantheon could not load the Space code. No files were changed.", Detail: detail}
+		if _, err := runStep("finalize_checkout_error", func(sctx context.Context) ([]byte, error) {
+			_, err := m.finalizeRun(sctx, in, stepSeq, "", "", nil, runUsage{}, verdict)
+			return nil, err
+		}); err != nil {
+			runSpan.End(err)
+			return nil, err
 		}
-		if checkoutErr != nil || checkout.Detail != "" {
-			if checkoutErr != nil {
-				checkout.Detail = checkoutErr.Error()
-			}
-			verdict := &brain.RunVerdict{Summary: "Pantheon could not load the Space code. No files were changed.", Detail: checkout.Detail}
-			if _, finErr := runStep("finalize_checkout_error", func(sctx context.Context) ([]byte, error) {
-				_, err := m.finalizeRun(sctx, in, stepSeq, "", "", nil, runUsage{}, verdict)
-				return nil, err
-			}); finErr != nil {
-				runSpan.End(finErr)
-				return nil, finErr
-			}
-			destroySandbox()
-			runSpan.End(fmt.Errorf("Space checkout failed"))
-			return verdict, nil
-		}
-		in.BaseCommit, repoOutline = checkout.Commit, checkout.Outline
+		destroySandbox()
+		runSpan.End(fmt.Errorf("Space checkout failed"))
+		return verdict, nil
 	}
-	if in.RepoURL != "" {
+	if !reliableJournal {
+		in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
+	}
+	if reliableJournal || (!legacyJournal && in.RepoURL == "" && m.Forge != nil) {
+		checkout, err := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (workerCheckout, error) {
+			checkoutIn := in
+			if reliableJournal {
+				checkoutIn.RepoURL, checkoutIn.Branch = m.resolveProjectRepo(sctx, in.ProjectID, in.RepoURL, in.Branch)
+			}
+			result, err := m.checkoutForgeMain(sctx, handle, checkoutIn)
+			if err != nil {
+				result.Detail = err.Error()
+			}
+			return result, nil
+		})
+		if errors.Is(err, errWallBudgetExceeded) || isRunStopError(err) {
+			return nil, err
+		}
+		if err != nil {
+			return checkoutFailure(err.Error())
+		}
+		repo = checkout
+		if reliableJournal {
+			in.RepoURL, in.Branch = repo.RepoURL, repo.Branch
+		}
+		if repo.Detail != "" && (!reliableJournal || !repo.Unavailable || in.RepoURL == "") {
+			return checkoutFailure(repo.Detail)
+		}
+		in.BaseCommit = repo.Commit
+	}
+	if reliableJournal && in.RepoURL != "" && repo.Unavailable {
+		cloneSeq := nextSeq()
+		cloned, err := runStepJSON(runStep, "clone_git_workspace", func(sctx context.Context) (workerCheckout, error) {
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, "Cloning repository because Forge checkout is unavailable")
+			if m.XRay != nil {
+				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+in.Branch)
+			}
+			result, err := m.cloneWorkerRepo(sctx, handle, in)
+			if err != nil {
+				result.Detail = err.Error()
+			}
+			summary := "Loaded the pinned repository clone"
+			if err != nil {
+				summary = "Failed to load the pinned repository clone"
+			}
+			m.finishVisibleStep(sctx, st, err == nil, summary, nil, "", result.Detail, 0)
+			return result, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if cloned.Detail != "" {
+			return checkoutFailure(cloned.Detail)
+		}
+		repo, in.BaseCommit = cloned, cloned.Commit
+	}
+	if !reliableJournal && in.RepoURL != "" {
 		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
 		outlineBytes, cloneErr := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
@@ -946,7 +985,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if errors.Is(cloneErr, errWallBudgetExceeded) || isRunStopError(cloneErr) {
 			return nil, cloneErr
 		}
-		repoOutline = string(outlineBytes)
+		repo.Outline = string(outlineBytes)
+		repo.Existing = true
 	}
 
 	if len(in.Attachments) > 0 {
@@ -973,7 +1013,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return nil, inputErr
 		}
 		if len(inputListBytes) > 0 {
-			repoOutline = strings.TrimSpace(repoOutline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
+			repo.Outline = strings.TrimSpace(repo.Outline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
 		}
 	}
 
@@ -1140,7 +1180,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			if repairFeedback != "" {
 				feedback = strings.TrimSpace(lastError + "\n" + repairFeedback)
 			}
-			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, feedback, steerHistory, func(ev engine.StreamEvent) {
+			b, err := m.generateProjectFilesStream(genCtx, handle, runCopy, repo, feedback, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
 			stopTracker()
@@ -1173,6 +1213,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					ee.Summary = "The model did not change any product files. No verification ran."
 				} else if errors.Is(err, errInvalidBundle) {
 					ee.Summary = "Pantheon could not read the generated file bundle. No verification ran."
+					if reliableJournal {
+						ee.Summary = redact.RedactText(err.Error()) + ". No verification ran."
+					}
 				}
 				if b == nil {
 					b = &generatedBundle{}
@@ -1285,7 +1328,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				onWrite = func(path string) { _ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, path, "write") }
 			}
 			// Restore the pinned base so the sensors see only the files of this attempt.
-			if err := m.restoreForgeBase(sctx, handle, in.ProjectID, in.BaseCommit, sandboxWritten); err != nil {
+			if err := m.restoreWorkerBase(sctx, handle, in.ProjectID, repo, sandboxWritten); err != nil {
 				m.finishVisibleStep(sctx, st, false, "Failed restoring the Space code into the sandbox", files, "", err.Error(), 0)
 				return sensorStepResult{}, err
 			}
@@ -1293,12 +1336,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				if err := m.runStopError(sctx, in.RunID); err != nil {
 					return sensorStepResult{}, err
 				}
+				if repo.Cloned {
+					m.finishVisibleStep(sctx, st, false, "Failed writing files into the pinned clone", files, "", err.Error(), 0)
+					return sensorStepResult{}, err
+				}
 				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
 					RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
 				}); cerr == nil {
 					handle = recreated
 					if in.BaseCommit != "" {
-						_, _, err = m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
+						err = m.installForgeTree(sctx, handle, in.ProjectID, in.BaseCommit)
 					} else {
 						err = nil
 					}
@@ -1311,7 +1358,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					return sensorStepResult{}, err
 				}
 			}
-			sandboxWritten = maps.Clone(lastBundle.Files)
 			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
 				m.progressVisibleStep(sctx, st, "Running go mod tidy", files, "", "")
 				sw := &stepStreamWriter{mgr: m, ctx: sctx, step: st}
@@ -1352,7 +1398,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
 			}
 			var dStat, dPatch string
-			if in.RepoURL != "" {
+			if repo.Cloned || (!reliableJournal && in.RepoURL != "") {
 				const codeOnly = ` -- . ':(exclude,glob)**/FORGE_CHANGE.md' ':(exclude,glob)**/FORGE_REVIEW.md' ':(exclude).pantheon'`
 				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N"+codeOnly)
 				stRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff --stat"+codeOnly)
@@ -1386,6 +1432,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			continue
 		}
+		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
 		if sr.OK {
 			allPassed = true
@@ -1760,35 +1807,29 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
 }
 
-func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
-	return m.generateProjectFilesStream(ctx, in, repoOutline, previousError, steers, nil)
-}
-
-func (m *Manager) generateProjectFilesStream(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
-	const sysPrompt = `You are a senior Go software engineer inside an isolated build sandbox.
-Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
-{
-  "summary": "one sentence summary of what was built",
-  "files": {
-    "go.mod": "module example.com/app\n\ngo 1.24\n...",
-    "main.go": "...",
-    "main_test.go": "..."
-  }
-}
-Important sandbox constraints:
-- The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible).
-- The worker container also bundles jj (Jujutsu), ast-grep (sg), and difftastic (difft). Prefer anonymous jj revisions and structural AST edits over fragile text patches.
-- Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
-- Return only product files that you changed. Do not write Forge review drafts or files under .pantheon.
-- Describe code changes, not verification or landing status.`
+func (m *Manager) generateProjectFilesStream(ctx context.Context, h runtime.SandboxHandle, in RunInput, repo workerCheckout, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
+	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
+Return only a single raw JSON object with the keys "summary" and "files". The summary describes the code changes in one sentence. The files object maps paths relative to the repository root to the complete new content of each file.
+Return only product files you changed. Do not write Forge review drafts or files under .pantheon. Do not describe verification or landing status.`
+	if repo.Existing {
+		sysPrompt += `
+This repository already exists. Edit only what the brief needs and use the exact paths in the repository outline. Never emit go.mod or go.sum unless the brief requires dependency changes. Preserve the existing module declaration.`
+		if repo.ModulePath != "" {
+			sysPrompt += "\nThe repository's Go module path is " + repo.ModulePath + "."
+		}
+	} else {
+		sysPrompt += `
+For example, a new empty Space can use {"summary":"Add the Go entry point","files":{"go.mod":"module example.com/app\n\ngo 1.24\n","main.go":"package main\n\nfunc main() {}\n"}}.
+The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-cached. If using SQLite, require that version in go.mod and use the driver name sqlite without CGO.`
+	}
 
 	var up strings.Builder
 	fmt.Fprintf(&up, "Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
 	if symCtx := forge.BuildSymbolContext(ctx, m.Brain.Store, in.ProjectID, in.Brief, 12); symCtx != "" {
 		fmt.Fprintf(&up, "\nIndexed Space symbols (SCIP/AST):\n%s\n", symCtx)
 	}
-	if repoOutline != "" {
-		fmt.Fprintf(&up, "\nExisting repository outline from code-intel:\n%s\n", repoOutline)
+	if repo.Outline != "" {
+		fmt.Fprintf(&up, "\nRepository context:\n%s\n", repo.Outline)
 	}
 	if len(steers) > 0 {
 		up.WriteString("\nHigh-priority live operator steering instructions (must be followed):\n")
@@ -1828,10 +1869,15 @@ Important sandbox constraints:
 		files[path] = content
 	}
 	bundle.Files = files
-	if in.BaseCommit != "" && m.Forge != nil {
-		base, err := m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundle.Files))
+	if repo.Commit != "" {
+		base, err := m.readWorkerBase(ctx, h, in.ProjectID, repo, mapKeys(bundle.Files))
 		if err != nil {
 			return &bundle, err
+		}
+		if in.JournalVersion >= reliabilityJournalVersion {
+			if err := validateProtectedPaths(in.Brief, base, bundle.Files); err != nil {
+				return &bundle, err
+			}
 		}
 		for path, generated := range bundle.Files {
 			if prior, exists := base[path]; exists && generated == prior {
@@ -1942,7 +1988,7 @@ func extractJSONObject(s string) string {
 	return s
 }
 
-func mapKeys(m map[string]string) []string { return slices.Sorted(maps.Keys(m)) }
+func mapKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
 func slugify(s string) string {
 	var b strings.Builder

@@ -364,7 +364,7 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		choice := comp.Choices[0].Message.toMessage()
 		msgs = append(msgs, choice)
 
-		if len(choice.ToolCalls) == 0 {
+		if req.DisableTools || len(choice.ToolCalls) == 0 {
 			res.Text, res.Thinking = choice.Content, thinkingBuf.String()
 			if choice.Content != "" && !streamedText {
 				emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: choice.Content})
@@ -747,8 +747,8 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		}
 		return nil
 	})
+	out.Choices = []chatChoice{{FinishReason: finishReason}}
 	if err := ctx.Err(); err != nil {
-		out.Choices = []chatChoice{{FinishReason: finishReason}}
 		return &out, emittedAny, emittedThought, ClassifyError(err, 0)
 	}
 	if timedOut {
@@ -771,6 +771,6 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 			msg.ToolCalls = append(msg.ToolCalls, *tc)
 		}
 	}
-	out.Choices = []chatChoice{{Message: msg, FinishReason: finishReason}}
+	out.Choices[0].Message = msg
 	return &out, emittedAny, emittedThought, nil
 }
