@@ -216,6 +216,22 @@ func TestTextViolations(t *testing.T) {
 	}
 }
 
+func TestBlockedProbe(t *testing.T) {
+	p, err := parseBlockedProbe([]byte(`{"count":0}`))
+	if err != nil || blockedBannerError(p) != nil {
+		t.Errorf("empty blocked probe = %+v %v", p, err)
+	}
+	p, err = parseBlockedProbe([]byte(`{"count":2}`))
+	if err != nil || blockedBannerError(p) == nil {
+		t.Errorf("rendered blocked probe = %+v %v", p, err)
+	}
+	for _, body := range []string{``, `null`, `{}`, `{"count":"x"}`, `{"count":-1}`} {
+		if _, err := parseBlockedProbe([]byte(body)); err == nil {
+			t.Errorf("%q was accepted", body)
+		}
+	}
+}
+
 func TestParseOverflow(t *testing.T) {
 	r, err := parseOverflow([]byte(`{"scrollWidth":390,"innerWidth":390}`))
 	if err != nil || r.overflows(mobileWidth) {
@@ -245,8 +261,8 @@ func TestWebRecorder(t *testing.T) {
 	if suite.Status != StatusFail || !slices.Equal(names, webCheckNames) || suite.Checks[1].Status != StatusSkipped {
 		t.Errorf("suite = %+v", suite)
 	}
-	if strings.Contains(suite.Checks[4].OutputTail, "run-token-value") {
-		t.Errorf("token leaked: %q", suite.Checks[4].OutputTail)
+	if strings.Contains(suite.Checks[5].OutputTail, "run-token-value") {
+		t.Errorf("token leaked: %q", suite.Checks[5].OutputTail)
 	}
 	if len(rec.found) != 1 || rec.found[0].Rule != "web-copy-law" || rec.found[0].Severity != SeverityMedium ||
 		strings.Contains(rec.found[0].Message, ellipsis) || !strings.Contains(rec.found[0].Hint, "web/src") {

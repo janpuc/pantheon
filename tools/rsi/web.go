@@ -49,12 +49,13 @@ const (
 var primarySurfaces = []string{"Stream"}
 
 // webCheckNames is the report order of the checks.
-var webCheckNames = []string{"load", "console", "views", "one-surface", "copy-law", "mobile"}
+var webCheckNames = []string{"load", "console", "views", "blocked", "one-surface", "copy-law", "mobile"}
 
 var webHints = map[string]string{
 	"load":        "Check the app boot and sign in path in web/src (main.tsx, App.tsx, api.ts)",
 	"console":     "Fix the errors the browser logs, start at web/src (App.tsx, api.ts)",
 	"views":       "Check the view switch and lazy views in web/src (App.tsx, components)",
+	"blocked":     "Render the Blocked banner only when blocked items exist in web/src (BlockedBanner, App)",
 	"one-surface": "Open other destinations as overlays over the Stream in web/src (App.tsx)",
 	"copy-law":    "Replace the forbidden characters in the UI strings of web/src",
 	"mobile":      "Fix the narrow layout in web/src (App.tsx, index.css, components)",
@@ -366,6 +367,33 @@ func textViolations(views []viewText) []string {
 	return found
 }
 
+type blockedProbe struct {
+	Count int `json:"count"`
+}
+
+func parseBlockedProbe(data []byte) (blockedProbe, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return blockedProbe{}, fmt.Errorf("blocked banner result: %w", err)
+	}
+	value, ok := raw["count"]
+	if !ok {
+		return blockedProbe{}, fmt.Errorf("blocked banner result has no count: %s", data)
+	}
+	var p blockedProbe
+	if err := json.Unmarshal(value, &p.Count); err != nil || p.Count < 0 {
+		return blockedProbe{}, fmt.Errorf("blocked banner result has an invalid count: %s", data)
+	}
+	return p, nil
+}
+
+func blockedBannerError(p blockedProbe) error {
+	if p.Count > 0 {
+		return fmt.Errorf("the Blocked banner is rendered with %d item(s) while no Blocked items are open", p.Count)
+	}
+	return nil
+}
+
 type overflowResult struct {
 	ScrollWidth int `json:"scrollWidth"`
 	InnerWidth  int `json:"innerWidth"`
@@ -389,13 +417,14 @@ func (r overflowResult) overflows(device int) bool { return r.ScrollWidth > min(
 // Page scripts. The navigation is every visible control of a nav or aside
 // outside of the main content and of dialogs.
 const (
-	navElements = `Array.from(document.querySelectorAll("nav button, nav a, aside button, aside a, [role=navigation] button, [role=navigation] a")).filter((el) => !el.closest("main, [role=dialog]") && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden")`
-	navScript   = navElements + `.map((el) => ({text: el.innerText || "", aria: el.getAttribute("aria-label") || "", title: el.getAttribute("title") || "", href: el.getAttribute("href") || ""}))`
-	bodyText    = `document.body ? document.body.innerText : ""`
-	viewTitle   = `(() => { const h = document.querySelector("header h1, header h2"); return h ? h.innerText.trim() : location.pathname + " " + document.title })()`
-	viewContent = `(() => { const m = document.querySelector("main"); return !!m && (m.innerText.trim() !== "" || m.querySelector("input, textarea, button") !== null) })()`
-	shellReady  = `!window.rsiStale && document.readyState === "complete" && document.body.innerText.trim() !== "" && (` + navElements + `).length > 0`
-	overflowJS  = `({scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth})`
+	navElements         = `Array.from(document.querySelectorAll("nav button, nav a, aside button, aside a, [role=navigation] button, [role=navigation] a")).filter((el) => !el.closest("main, [role=dialog]") && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden")`
+	navScript           = navElements + `.map((el) => ({text: el.innerText || "", aria: el.getAttribute("aria-label") || "", title: el.getAttribute("title") || "", href: el.getAttribute("href") || ""}))`
+	blockedBannerScript = `(() => { const el = document.querySelector("[data-blocked-banner]"); if (!el) return { count: 0 }; const items = el.querySelectorAll("[data-blocked-item]").length; return { count: Math.max(1, items) }; })()`
+	bodyText            = `document.body ? document.body.innerText : ""`
+	viewTitle           = `(() => { const h = document.querySelector("header h1, header h2"); return h ? h.innerText.trim() : location.pathname + " " + document.title })()`
+	viewContent         = `(() => { const m = document.querySelector("main"); return !!m && (m.innerText.trim() !== "" || m.querySelector("input, textarea, button") !== null) })()`
+	shellReady          = `!window.rsiStale && document.readyState === "complete" && document.body.innerText.trim() !== "" && (` + navElements + `).length > 0`
+	overflowJS          = `({scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth})`
 )
 
 // page is one attached browser tab.
@@ -819,6 +848,22 @@ func driveWeb(ctx context.Context, p page, rec *webRecorder, console *consoleLog
 		notes = append(notes, name+" rendered, screenshot "+file)
 	}
 	rec.add("views", time.Since(begin), joined(problems), strings.Join(notes, "\n"))
+
+	begin = time.Now()
+	var rawBlocked json.RawMessage
+	blockedErr := p.eval(ctx, blockedBannerScript, &rawBlocked)
+	if blockedErr == nil {
+		var probe blockedProbe
+		probe, blockedErr = parseBlockedProbe(rawBlocked)
+		if blockedErr == nil {
+			blockedErr = blockedBannerError(probe)
+		}
+	}
+	blockedNote := ""
+	if blockedErr == nil {
+		blockedNote = "no blocked items, banner absent from DOM"
+	}
+	rec.add("blocked", time.Since(begin), blockedErr, blockedNote)
 
 	begin = time.Now()
 	notes, problems = checkMobile(ctx, p, visit)
