@@ -58,15 +58,73 @@ func effectiveAdvisorConfig(cfg AdvisorConfig) AdvisorConfig {
 	return cfg
 }
 
+const (
+	advisorMinReplyTokens     = 256
+	advisorDefaultReplyTokens = 2048
+)
+
 type advisorRunState struct {
 	mu             sync.Mutex
 	calls          int
 	frontierTokens int
+	tokensReserved int
 	seen           map[string]bool
 }
 
 func newAdvisorRunState() *advisorRunState {
 	return &advisorRunState{seen: make(map[string]bool)}
+}
+
+type advisorUsageRecord struct {
+	Calls          int `json:"calls"`
+	TokensReserved int `json:"tokens_reserved"`
+	TokensSpent    int `json:"tokens_spent"`
+}
+
+func advisorUsageKey(runID string) string {
+	return "advisor_usage:" + runID
+}
+
+func estimateAdvisorPromptTokens(systemPrompt, userPrompt string) int {
+	total := len(systemPrompt) + len(userPrompt)
+	if total <= 0 {
+		return 1
+	}
+	return max(1, (total+3)/4)
+}
+
+func (m *Manager) syncAdvisorUsage(ctx context.Context, runID string, state *advisorRunState) error {
+	if m.Brain == nil || m.Brain.Store == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	raw, err := m.Brain.Store.GetMeta(ctx, advisorUsageKey(runID))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var stored advisorUsageRecord
+	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+		return nil
+	}
+	state.calls = max(state.calls, stored.Calls)
+	state.tokensReserved = max(state.tokensReserved, stored.TokensReserved)
+	state.frontierTokens = max(state.frontierTokens, stored.TokensSpent)
+	return nil
+}
+
+func (m *Manager) persistAdvisorUsage(ctx context.Context, runID string, state *advisorRunState) error {
+	if m.Brain == nil || m.Brain.Store == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	data, err := json.Marshal(advisorUsageRecord{
+		Calls: state.calls, TokensReserved: state.tokensReserved, TokensSpent: state.frontierTokens,
+	})
+	if err != nil {
+		return err
+	}
+	return m.Brain.Store.SetMeta(ctx, advisorUsageKey(runID), string(data))
 }
 
 type advisorInput struct {
@@ -169,6 +227,9 @@ func (m *Manager) adviseAgent(ctx context.Context, in RunInput, a *agentConversa
 	if state.seen == nil {
 		state.seen = make(map[string]bool)
 	}
+	if err := m.syncAdvisorUsage(ctx, in.RunID, state); err != nil {
+		return "", fmt.Errorf("load advisor budget: %w", err)
+	}
 	turnsWithoutEdit := a.turns
 	if a.lastEditTurn > 0 && a.turns >= a.lastEditTurn {
 		turnsWithoutEdit = a.turns - a.lastEditTurn
@@ -211,12 +272,13 @@ func (m *Manager) adviseAgent(ctx context.Context, in RunInput, a *agentConversa
 	if state.calls >= cfg.MaxCallsPerRun {
 		return decline(fmt.Sprintf("per-run call ceiling reached (%d of %d)", state.calls, cfg.MaxCallsPerRun))
 	}
-	if state.frontierTokens >= cfg.MaxFrontierTokensPerRun {
-		return decline(fmt.Sprintf("per-run frontier token ceiling reached (%d of %d)", state.frontierTokens, cfg.MaxFrontierTokensPerRun))
+	usedTokens := state.frontierTokens + state.tokensReserved
+	if usedTokens >= cfg.MaxFrontierTokensPerRun {
+		return decline(fmt.Sprintf("per-run frontier token ceiling reached (%d of %d)", usedTokens, cfg.MaxFrontierTokensPerRun))
 	}
 	deepModel := ""
 	if m.Router != nil {
-		dec := m.Router.ResolveRole(ctx, router.RoleDeep, in.ProjectID, "", "")
+		dec := m.Router.ResolveRoleWithContext(ctx, router.RoleDeep, in.Purpose, in.ProjectID, "", "")
 		deepModel = dec.Model
 		if input.Role != string(router.RoleDeep) && deepModel != "" {
 			pool := m.Router.PoolForModel(deepModel)
@@ -235,15 +297,43 @@ func (m *Manager) adviseAgent(ctx context.Context, in RunInput, a *agentConversa
 	if deepModel == "" {
 		return decline("no deep model is configured")
 	}
-	state.seen[normalized] = true
-	state.calls++
-	reason := "earned need: " + strings.Join(earned, ", ")
-	m.logAdvisorDecision(ctx, in, input.Kind, input.Question, "grant", reason)
 	systemPrompt := "You are the compact frontier advisor for a Pantheon worker. Answer only from the question and evidence. Be concise and actionable. Never assume the full transcript."
 	userPrompt := fmt.Sprintf("Kind: %s\nQuestion:\n%s\n\nEvidence:\n%s", input.Kind, compactAdvisorText(input.Question, 4000), compactAdvisorText(input.Evidence, 12000))
-	comp, err := m.completeForWorkflow(ctx, deepModel, string(router.RoleDeep), systemPrompt, userPrompt)
+	estimatedPromptTokens := estimateAdvisorPromptTokens(systemPrompt, userPrompt)
+	remainingBudget := cfg.MaxFrontierTokensPerRun - usedTokens
+	remainingAfterPrompt := remainingBudget - estimatedPromptTokens
+	if remainingAfterPrompt < advisorMinReplyTokens {
+		return decline(fmt.Sprintf("frontier token budget remaining %d is below minimum useful reply %d", max(remainingAfterPrompt, 0), advisorMinReplyTokens))
+	}
+	maxCompletionTokens := min(advisorDefaultReplyTokens, remainingAfterPrompt)
+	adapter := m.workflowAdapterForModel(deepModel)
+	if adapter == nil {
+		return decline("no model adapter is configured for the deep model")
+	}
+	if adapter.Name() != "api" {
+		return decline(fmt.Sprintf("advisor adapter %s cannot honor a frontier token cap", adapter.Name()))
+	}
+	reserved := estimatedPromptTokens + maxCompletionTokens
+	state.seen[normalized] = true
+	state.calls++
+	state.tokensReserved += reserved
+	if err := m.persistAdvisorUsage(ctx, in.RunID, state); err != nil {
+		state.tokensReserved -= reserved
+		state.calls--
+		delete(state.seen, normalized)
+		return "", fmt.Errorf("persist advisor budget: %w", err)
+	}
+	reason := "earned need: " + strings.Join(earned, ", ")
+	m.logAdvisorDecision(ctx, in, input.Kind, input.Question, "grant", reason)
+	comp, err := m.completeForWorkflowWithLimit(ctx, deepModel, string(router.RoleDeep), systemPrompt, userPrompt, maxCompletionTokens)
+	actualTokens := 0
 	if comp != nil {
-		state.frontierTokens += comp.InputTokens + comp.OutputTokens
+		actualTokens = comp.InputTokens + comp.OutputTokens
+	}
+	state.tokensReserved = max(0, state.tokensReserved-reserved)
+	state.frontierTokens += actualTokens
+	if persistErr := m.persistAdvisorUsage(ctx, in.RunID, state); persistErr != nil && err == nil {
+		err = fmt.Errorf("persist advisor usage: %w", persistErr)
 	}
 	if err != nil {
 		return "", err

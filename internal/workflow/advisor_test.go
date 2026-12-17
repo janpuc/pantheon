@@ -15,8 +15,9 @@ import (
 )
 
 type advisorModelRequest struct {
-	Model    string `json:"model"`
-	Messages []struct {
+	Model     string `json:"model"`
+	MaxTokens int    `json:"max_tokens"`
+	Messages  []struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"messages"`
@@ -295,5 +296,84 @@ func TestAdvisorCallCeilingAfterMaxGrants(t *testing.T) {
 	}
 	if got := len(requests()); got != 3 {
 		t.Fatalf("deep model calls = %d, want 3", got)
+	}
+}
+
+func TestAdvisorPersistsUsageAcrossConversationReconstruction(t *testing.T) {
+	srv, requests := newAdvisorTestServer(t)
+	m := buildTestManager(t, srv)
+	m.AdvisorConfig = AdvisorConfig{
+		MaxCallsPerRun:            1,
+		MaxFrontierTokensPerRun:   60000,
+		MinQuotaPct:               20,
+		TurnsWithoutEditThreshold: 6,
+		SameToolErrorThreshold:    3,
+		FailedVerifyThreshold:     2,
+	}
+	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Role: string(router.RoleCode)}
+	first := &agentConversation{turns: 2, readsOrSearches: 1, failedVerify: 2}
+	if out, err := m.adviseAgent(t.Context(), in, first, "debug", "first question", "evidence one"); err != nil || out != "Advisor reply" {
+		t.Fatalf("first ask = %q, %v", out, err)
+	}
+	reconstructed := &agentConversation{turns: 3, readsOrSearches: 1, failedVerify: 2}
+	out, err := m.adviseAgent(t.Context(), in, reconstructed, "debug", "second question after restart", "evidence two")
+	if err != nil || !strings.Contains(out, "per-run call ceiling reached") {
+		t.Fatalf("reconstructed ask = %q, %v, want call ceiling decline", out, err)
+	}
+	if got := len(requests()); got != 1 {
+		t.Fatalf("deep model calls = %d, want 1", got)
+	}
+}
+
+func TestAdvisorEnforcesPreDispatchMaxTokensCap(t *testing.T) {
+	srv, requests := newAdvisorTestServer(t)
+	m := buildTestManager(t, srv)
+	m.AdvisorConfig = AdvisorConfig{
+		MaxCallsPerRun:            3,
+		MaxFrontierTokensPerRun:   500,
+		MinQuotaPct:               20,
+		TurnsWithoutEditThreshold: 6,
+		SameToolErrorThreshold:    3,
+		FailedVerifyThreshold:     2,
+	}
+	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Role: string(router.RoleCode)}
+	a := &agentConversation{turns: 2, readsOrSearches: 1, failedVerify: 2}
+	if out, err := m.adviseAgent(t.Context(), in, a, "debug", "why does this race", "short evidence"); err != nil || out != "Advisor reply" {
+		t.Fatalf("bounded ask = %q, %v", out, err)
+	}
+	reqs := requests()
+	if len(reqs) != 1 || reqs[0].MaxTokens < advisorMinReplyTokens || reqs[0].MaxTokens > 500 {
+		t.Fatalf("advisor request max_tokens = %+v, want cap in [%d, 500]", reqs, advisorMinReplyTokens)
+	}
+	a.advisor.frontierTokens = 450
+	if err := m.persistAdvisorUsage(t.Context(), in.RunID, a.advisor); err != nil {
+		t.Fatalf("persistAdvisorUsage: %v", err)
+	}
+	out, err := m.adviseAgent(t.Context(), in, a, "debug", "another question", "short evidence")
+	if err != nil || !strings.Contains(out, "below minimum useful reply") {
+		t.Fatalf("tight budget ask = %q, %v, want minimum reply decline", out, err)
+	}
+}
+
+func TestAdvisorBackgroundRoutesThroughBackgroundPolicy(t *testing.T) {
+	srv, requests := newAdvisorTestServer(t)
+	m := buildTestManager(t, srv)
+	ctx := t.Context()
+	if err := m.Router.SeedConfiguredModels(ctx, srv.URL+"/v1", "", []router.ModelConfig{
+		{ID: "alibaba/deep-only", Tier: router.TierFrontier},
+	}); err != nil {
+		t.Fatalf("seed alibaba deep model: %v", err)
+	}
+	m.Router.SetRolesConfig(router.RolesConfig{
+		Deep: router.RoleConfig{Primary: "alibaba/deep-only"},
+	})
+	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Role: string(router.RoleCode), Purpose: "cook"}
+	a := &agentConversation{turns: 2, readsOrSearches: 1, failedVerify: 2}
+	out, err := m.adviseAgent(ctx, in, a, "debug", "background cook question", "failing test")
+	if err != nil || !strings.Contains(out, "no deep model is configured") {
+		t.Fatalf("background advisor ask = %q, %v, want blocked Alibaba deep model", out, err)
+	}
+	if got := len(requests()); got != 0 {
+		t.Fatalf("background advisor made %d calls to Alibaba, want 0", got)
 	}
 }
