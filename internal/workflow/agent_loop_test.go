@@ -453,3 +453,91 @@ func TestSelectWorkerMode(t *testing.T) {
 		})
 	}
 }
+
+// leakCommand writes a secret shaped Go string through the shell, past the
+// write_file publish check, without a literal secret in this source.
+const leakCommand = `t=Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3Ab3; printf 'package main\n\nvar sample = "gh%s_%s"\n' p $t > main.go`
+
+func TestAgentPublishRejectionBecomesRepairFeedback(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []engine.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		i := requests
+		requests++
+		mu.Unlock()
+		tool := func(name, args string) engine.ToolCall {
+			return engine.ToolCall{ID: fmt.Sprintf("call-%d-%s", i, name), Type: "function", Function: engine.ToolFunction{Name: name, Arguments: args}}
+		}
+		var calls []engine.ToolCall
+		switch i {
+		case 0:
+			calls = []engine.ToolCall{tool("run", `{"command":`+jsonQuote(leakCommand)+`}`), tool("finish", `{"summary":"Added main.go"}`)}
+		case 1:
+			last := req.Messages[len(req.Messages)-1]
+			if last.Role != "user" || !strings.Contains(last.Content, `Forge cannot publish "main.go" because line 3 contains sensitive content (rule api-token)`) {
+				t.Errorf("repair turn did not receive the publish rejection: %+v", last)
+			}
+			calls = []engine.ToolCall{tool("write_file", `{"path":"main.go","content":"package main\n"}`), tool("finish", `{"summary":"Removed the sample secret"}`)}
+		default:
+			t.Errorf("unexpected request %d", i)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": engine.Message{Role: "assistant", ToolCalls: calls}, "finish_reason": "tool_calls"}},
+			"usage":   map[string]int{"prompt_tokens": 30, "completion_tokens": 10},
+		})
+	}))
+	defer model.Close()
+	m := buildTestManager(t, model)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode = agentBudgetJournalVersion, serverconfig.WorkerModeAgent
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || verdict == nil || !verdict.Success || verdict.PublishRejection != "" {
+		t.Fatalf("publish rejection was not repaired: %+v %v", verdict, err)
+	}
+	change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if err != nil || change.Status != brain.ForgeStatusReady || change.Files["main.go"] != "package main\n" {
+		t.Fatalf("unexpected repaired change: %+v %v", change, err)
+	}
+	if requests != 2 {
+		t.Fatalf("got %d model requests, want 2", requests)
+	}
+}
+
+func TestAgentBudgetStopWithPublishRejectionKeepsGatedChange(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		message := engine.Message{Role: "assistant", ToolCalls: []engine.ToolCall{{ID: "leak", Type: "function", Function: engine.ToolFunction{
+			Name: "run", Arguments: `{"command":` + jsonQuote(leakCommand) + `}`,
+		}}}}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": message, "finish_reason": "tool_calls"}},
+			"usage":   map[string]int{"prompt_tokens": 30, "completion_tokens": 10},
+		})
+	}))
+	defer model.Close()
+	m := buildTestManager(t, model)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode = agentBudgetJournalVersion, serverconfig.WorkerModeAgent
+	in.Budget.MaxTokens = 10
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || verdict == nil || verdict.Success || verdict.BudgetHit != "output_tokens" || !strings.Contains(verdict.PublishRejection, `"main.go" because line 3`) {
+		t.Fatalf("unexpected budget verdict: %+v %v", verdict, err)
+	}
+	change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if err != nil || change.Status != brain.ForgeStatusGate || change.Gate == nil || !strings.Contains(change.StatusReason, "Forge cannot publish") ||
+		!strings.Contains(change.Files["main.go"], "[REDACTED") {
+		t.Fatalf("budget stop did not keep a gated change: %+v %v", change, err)
+	}
+}
+
+func jsonQuote(s string) string {
+	data, _ := json.Marshal(s)
+	return string(data)
+}

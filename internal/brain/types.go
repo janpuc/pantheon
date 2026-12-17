@@ -305,6 +305,8 @@ type RunVerdict struct {
 	BudgetHit       string          `json:"budget_hit,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Detail          string          `json:"detail,omitempty"`
+	// PublishRejection lists the Forge publish checks a kept agent change failed.
+	PublishRejection string `json:"publish_rejection,omitempty"`
 }
 
 type Run struct {

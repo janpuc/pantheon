@@ -193,6 +193,7 @@ func (m *Manager) recoverAgentWallChange(ctx context.Context, in RunInput, h run
 	}
 	m.finishWorkerVerification(ctx, st, ok, verdicts, paths, tail)
 	verdict.FilesCreated, verdict.Sensors = mapKeys(change.Files), verdicts
+	verdict.PublishRejection = change.PublishRejection
 	// Publish before the timed out status seals the run against further writes.
 	_, err = m.finalizeForgeChange(ctx, in, change.DiffPatch, change.Files, change.DeletedFiles, verdict, "")
 	return err

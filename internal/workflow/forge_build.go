@@ -209,6 +209,22 @@ func summarizeSensors(sensors []brain.SensorVerdict) string {
 	return fmt.Sprintf("%d of %d verification sensors passed.", passed, passed+failed)
 }
 
+// publishRejectionGate keeps an agent change that stopped on a budget while
+// Forge still rejected some of its files. The user can retry or decline it.
+func publishRejectionGate(in RunInput, ch *brain.ForgeChange, verdict *brain.RunVerdict, taskID string) *brain.ForgeGate {
+	gate := &brain.ForgeGate{
+		Question: "The build stopped on its budget and Forge cannot publish some of its files. Retry the build or decline it?",
+		Causes:   []brain.ForgeGateCause{{Model: in.Model, Attempts: 1, Reason: verdict.PublishRejection}},
+		Options:  []brain.ForgeGateOption{{Key: "retry", Label: "Retry", Model: in.Model}, {Key: "decline", Label: "Decline"}},
+		AtStake:  "Nothing has landed. The kept change has the rejected content redacted.",
+		TaskID:   taskID,
+	}
+	if ch.Additions+ch.Deletions > 0 {
+		gate.AtStake = fmt.Sprintf("Nothing has landed. The kept change adds %d lines and removes %d lines with the rejected content redacted.", ch.Additions, ch.Deletions)
+	}
+	return gate
+}
+
 func (m *Manager) buildForgeGate(ctx context.Context, in RunInput, ch *brain.ForgeChange, taskID string) (*brain.ForgeGate, error) {
 	if m.Router == nil || in.Role == string(router.RoleDeep) || m.Router.RolesConfig().EffectiveFrontierEscalation() != "gate" {
 		return nil, nil

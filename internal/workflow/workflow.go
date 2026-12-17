@@ -653,6 +653,8 @@ type generatedBundle struct {
 	DiffPatch     string              `json:"diff_patch,omitempty"`
 	BudgetStopped bool                `json:"budget_stopped,omitempty"`
 	BudgetHit     string              `json:"budget_hit,omitempty"`
+	// PublishRejection lists the Forge publish checks the agent change failed.
+	PublishRejection string `json:"publish_rejection,omitempty"`
 }
 
 type sensorStepResult struct {
@@ -1450,6 +1452,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			lastTTFTMs = lastBundle.TTFTMs
 		}
 
+		if lastBundle.PublishRejection != "" && budgetHit == "" {
+			// A publish rejection is fixable in the same checkout. Feed it back
+			// like failing sensors instead of discarding the agent's work.
+			lastVerdict, diffStat, diffPatch = nil, "", lastBundle.DiffPatch
+			lastError, lastDetail = "Forge cannot publish the change.", lastBundle.PublishRejection
+			repairFeedback = "Forge cannot publish the change. Fix these files in the same checkout:\n" + lastBundle.PublishRejection
+			if tripped, _ := breaker.Record(lastError, lastBundle.PublishRejection); tripped && iter > 1 {
+				loopBroken = true
+				break
+			}
+			continue
+		}
 		if legacyJournal && len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
 			sensors = lastBundle.Sensors
 		}
@@ -1614,6 +1628,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		verdict := brain.RunVerdict{
 			Success: allPassed, Summary: summary, ArtifactID: artID, OutputArtifacts: outputArtifacts,
 			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken, BudgetHit: budgetHit,
+			PublishRejection: lastBundle.PublishRejection,
 		}
 		if !allPassed {
 			verdict.Error, verdict.Detail = summary, lastDetail
@@ -1924,7 +1939,11 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 			break
 		}
 	}
-	if !verdict.Success && verdict.BudgetHit == "" {
+	if !verdict.Success && verdict.BudgetHit != "" && verdict.PublishRejection != "" {
+		ch.Gate = publishRejectionGate(in, ch, verdict, taskID)
+		ch.Status, ch.StatusReason = brain.ForgeStatusGate, verdict.Summary+" "+verdict.PublishRejection
+		ch.Summary = ch.Gate.Question + " " + verdict.Summary
+	} else if !verdict.Success && verdict.BudgetHit == "" {
 		ch.Gate, err = m.buildForgeGate(ctx, in, ch, taskID)
 		if err != nil {
 			return nil, err

@@ -64,7 +64,7 @@ func (m *Manager) agentMCPCredentials(runID string) (string, string, error) {
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string) agenttools.Options {
 	opts := agenttools.Options{
-		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET,
+		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
 			sensors := m.agentSensors(ctx, in.Sensors, h, base)
 			if len(sensors) == 0 {

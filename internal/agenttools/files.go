@@ -183,6 +183,9 @@ func (t *Toolset) writeFile(ctx context.Context, args writeFileArgs) (string, er
 			}
 		}
 	}
+	if err := t.checkPublish(path, args.Content); err != nil {
+		return "", err
+	}
 	if err := t.write(ctx, path, args.Content); err != nil {
 		return "", err
 	}
@@ -218,6 +221,9 @@ func (t *Toolset) editFile(ctx context.Context, args editFileArgs) (string, erro
 	if err := protectModuleLine(path, before, after); err != nil {
 		return "", err
 	}
+	if err := t.checkPublish(path, after); err != nil {
+		return "", err
+	}
 	if err := t.write(ctx, path, after); err != nil {
 		return "", err
 	}
@@ -235,6 +241,13 @@ fi
 mkdir -p -- "${1%/*}" && cat > "$1"
 `, runtime.ExecOpts{Stdin: strings.NewReader(content)})
 	return err
+}
+
+func (t *Toolset) checkPublish(path, content string) error {
+	if t.opts.CheckPublish == nil {
+		return nil
+	}
+	return t.opts.CheckPublish(path, content)
 }
 
 func protectModuleLine(path, before, after string) error {

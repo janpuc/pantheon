@@ -55,6 +55,37 @@ func RedactText(text string) string {
 	return out
 }
 
+// Redaction locates the first span RedactText would rewrite.
+type Redaction struct {
+	Line int
+	Rule string
+}
+
+// redactionRules names the RedactText patterns in the order RedactText applies them.
+var redactionRules = []struct {
+	name    string
+	pattern *regexp.Regexp
+}{
+	{"bearer-token", redactBearerRe},
+	{"api-token", redactTokenRe},
+	{"credential-assignment", redactAssignRe},
+}
+
+// FindRedaction reports the earliest span RedactText would rewrite, with its
+// 1-based line and rule name. It finds a span exactly when RedactText changes text.
+func FindRedaction(text string) (Redaction, bool) {
+	first, rule := -1, ""
+	for _, r := range redactionRules {
+		if loc := r.pattern.FindStringIndex(text); loc != nil && (first < 0 || loc[0] < first) {
+			first, rule = loc[0], r.name
+		}
+	}
+	if first < 0 {
+		return Redaction{}, false
+	}
+	return Redaction{Line: strings.Count(text[:first], "\n") + 1, Rule: rule}, true
+}
+
 // ScanLabels inspects text and returns deduplicated human-readable secret labels (used by pre-upload OCR/file scan).
 func ScanLabels(text string) []string {
 	if strings.TrimSpace(text) == "" {
