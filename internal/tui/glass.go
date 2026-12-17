@@ -53,6 +53,23 @@ type v2AnswerMsg struct {
 	err  error
 }
 
+const (
+	playKindSketch   = "sketch"
+	playKindPromote  = "promote"
+	playKindArena    = "arena"
+	playKindPick     = "pick"
+	playKindRemix    = "remix"
+	playKindOverride = "override"
+)
+
+type playResultMsg struct {
+	kind      string
+	sketch    *Sketch
+	arena     *Arena
+	blockedID string
+	err       error
+}
+
 func (m Model) v2Available() bool {
 	return m.client != nil && strings.TrimSpace(m.client.BaseURL) != ""
 }
@@ -137,6 +154,111 @@ func (m Model) cmdAnswerBlocked(id, text string) tea.Cmd {
 			return v2AnswerMsg{id: id, text: text}
 		}
 		return v2AnswerMsg{id: id, text: text, err: client.AnswerBlocked(ctx, id, text)}
+	})
+}
+
+func (m Model) cmdStartSketch(prompt string) tea.Cmd {
+	prompt = strings.TrimSpace(prompt)
+	client := m.client
+	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindSketch, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		sk, err := client.StartSketch(ctx, SketchInput{Prompt: prompt})
+		return playResultMsg{kind: playKindSketch, sketch: sk, err: err}
+	})
+}
+
+func (m Model) cmdPromoteSketch(sketchID, spaceName string) tea.Cmd {
+	sketchID, spaceName = strings.TrimSpace(sketchID), strings.TrimSpace(spaceName)
+	client := m.client
+	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		id := sketchID
+		if id == "" {
+			sketches, err := client.ListSketches(ctx)
+			if err != nil {
+				return playResultMsg{kind: playKindPromote, err: err}
+			}
+			for _, sk := range sketches {
+				if strings.EqualFold(strings.TrimSpace(sk.Status), "active") {
+					id = sk.ID
+					break
+				}
+			}
+			if id == "" && len(sketches) > 0 {
+				id = sketches[0].ID
+			}
+		}
+		if id == "" {
+			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("no Sketch to promote. Start one with /sketch <idea>.")}
+		}
+		in := PromoteSketchInput{}
+		if spaceName != "" {
+			in.Name = spaceName
+			in.SpaceID = sanitizeSpaceSlug(spaceName)
+		}
+		sk, err := client.PromoteSketch(ctx, id, in)
+		return playResultMsg{kind: playKindPromote, sketch: sk, err: err}
+	})
+}
+
+func (m Model) cmdStartArena(prompt string) tea.Cmd {
+	prompt = strings.TrimSpace(prompt)
+	spaceID := strings.TrimSpace(m.project)
+	client := m.client
+	return withTimeoutCmd(3*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindArena, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		space := spaceID
+		if space == "" {
+			space = "play"
+			_, _ = client.CreateProject(ctx, brain.Project{ID: space, Name: "Play", Stage: brain.StageBuilding, DefaultBranch: "main"})
+		}
+		arena, err := client.StartArena(ctx, ArenaInput{SpaceID: space, Prompt: prompt})
+		return playResultMsg{kind: playKindArena, arena: arena, err: err}
+	})
+}
+
+func (m Model) cmdPickArena(arenaID, winner string) tea.Cmd {
+	arenaID, winner = strings.TrimSpace(arenaID), strings.TrimSpace(winner)
+	client := m.client
+	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindPick, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{WinnerAgentID: winner})
+		return playResultMsg{kind: playKindPick, arena: arena, err: err}
+	})
+}
+
+func (m Model) cmdRemixArena(arenaID, instruction string) tea.Cmd {
+	arenaID, instruction = strings.TrimSpace(arenaID), strings.TrimSpace(instruction)
+	client := m.client
+	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindRemix, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{RemixPrompt: instruction})
+		return playResultMsg{kind: playKindRemix, arena: arena, err: err}
+	})
+}
+
+func (m Model) cmdGuardOverride(item brain.BlockedItem, reason string) tea.Cmd {
+	client := m.client
+	in := GuardOverrideInput{
+		SpaceID: item.SpaceID, AgentID: item.AgentID, BlockedID: item.ID,
+		Command: item.Command, Rule: item.Rule, Reason: strings.TrimSpace(reason),
+	}
+	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		_, err := client.GuardOverride(ctx, in)
+		return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: err}
 	})
 }
 
@@ -991,13 +1113,24 @@ func (m Model) blockedBannerLines(width int) []string {
 		resume = "Waiting for your answer"
 	}
 	hint := "/answer <text>"
+	irreversible := strings.EqualFold(strings.TrimSpace(item.Kind), "irreversible")
+	if irreversible {
+		hint = "/answer <reason>"
+	}
 	line1 := " " + m.theme.BadgeWarn.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
 	if extra := len(m.blocked) - 1; extra > 0 {
 		line1 += m.theme.MetaText.Render(fmt.Sprintf("  +%d more", extra))
 	}
+	lines := []string{clampPaneLine(line1, width)}
+	if irreversible {
+		if details := strings.TrimSpace(strings.Join(appendNonEmpty(nil, strings.TrimSpace(item.Rule), strings.TrimSpace(item.Command)), "  ")); details != "" {
+			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(clipText(singleLine(details, 200), max(10, width-4))), width))
+		}
+	}
 	resumeW := max(10, width-len(hint)-10)
 	line2 := "   " + m.theme.MetaText.Render(clipText(singleLine(resume, 200), resumeW)) + "  " + m.theme.BadgeInfo.Render(hint)
-	return []string{clampPaneLine(line1, width), clampPaneLine(line2, width)}
+	lines = append(lines, clampPaneLine(line2, width))
+	return lines
 }
 
 func (m Model) renderBlockedBanner(width int) string {
@@ -1063,10 +1196,118 @@ func (m Model) renderStreamResults(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+func (m *Model) surfaceSketch(sk *Sketch) {
+	if sk == nil {
+		return
+	}
+	m.activeSketch = sk
+	if sk.AgentID != "" {
+		status := "waiting"
+		switch strings.ToLower(strings.TrimSpace(sk.Status)) {
+		case "promoted":
+			status = "succeeded"
+		case "discarded":
+			status = "abandoned"
+		}
+		ag := V2Agent{
+			Agent: brain.Agent{
+				ID: sk.AgentID, SpaceID: sk.SpaceID, Name: firstNonEmptyString(sk.Name, sk.ID, "sketch"),
+				Purpose: "sketch", Intent: sk.Prompt, Model: sk.Model, Status: status, StartedAt: sk.CreatedAt,
+			},
+			PreviewURL: sk.PreviewURL, ScreenshotArtifactID: sk.ScreenshotArtifactID,
+			LatestStepSummary: firstNonEmptyString(sk.Summary, defaultIfEmpty(sk.Status, "ready")),
+		}
+		if ag.StartedAt.IsZero() {
+			ag.StartedAt = m.now()
+		}
+		m.upsertV2Agent(ag)
+	}
+	if strings.TrimSpace(sk.PreviewURL) != "" {
+		previewID := strings.TrimSpace(sk.PreviewID)
+		if previewID == "" {
+			for key, existing := range m.previews {
+				if existing.AgentID == sk.AgentID && strings.EqualFold(existing.URL, sk.PreviewURL) {
+					previewID = key
+					break
+				}
+			}
+		}
+		p := brain.Preview{
+			ID: firstNonEmptyString(previewID, "sketch:"+sk.ID), AgentID: sk.AgentID, SpaceID: sk.SpaceID,
+			Kind: firstNonEmptyString(sk.Kind, "static"), URL: sk.PreviewURL,
+			ArtifactID: strings.TrimPrefix(sk.ScreenshotArtifactID, "artifact://"), Status: "ready", UpdatedAt: sk.UpdatedAt,
+		}
+		if p.UpdatedAt.IsZero() {
+			p.UpdatedAt = m.now()
+		}
+		m.putV2Preview(p)
+	}
+}
+
+func (m Model) activePlayArena() *Arena {
+	if m.playArena == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(m.playArena.Status)) {
+	case "picked", "discarded":
+		return nil
+	}
+	return m.playArena
+}
+
+func (m Model) renderArenaCard(width int) string {
+	arena := m.activePlayArena()
+	if arena == nil {
+		return ""
+	}
+	header := " " + m.theme.BadgeInfo.Render("Arena") + "  " + m.theme.MetaText.Render("compare variants side by side")
+	if prompt := strings.TrimSpace(arena.Prompt); prompt != "" {
+		header += "  " + m.theme.AsstLabel.Render(clipText(singleLine(prompt, 90), max(12, width-ansi.StringWidth(ansi.Strip(header))-2)))
+	}
+	lines := []string{clampPaneLine(header, width)}
+	renderVariant := func(v ArenaVariant) {
+		name := firstNonEmptyString(v.Name, v.AgentID, "variant")
+		left := "   "
+		if label := strings.TrimSpace(v.Label); label != "" {
+			left += m.theme.AsstLabel.Render("["+label+"]") + " "
+		}
+		left += m.theme.AsstLabel.Render(clipText(name, 24))
+		if modelName := shortName(v.Model); modelName != "" {
+			left += "  " + m.theme.MetaText.Render(clipText(modelName, 18))
+		}
+		if status := strings.TrimSpace(v.Status); status != "" {
+			left += "  " + m.theme.MetaText.Render(clipText(status, 12))
+		}
+		if summary := strings.TrimSpace(v.Summary); summary != "" {
+			left += "  " + m.theme.MetaText.Render(clipText(singleLine(summary, 120), max(12, width-ansi.StringWidth(ansi.Strip(left))-2)))
+		}
+		lines = append(lines, clampPaneLine(left, width))
+		display := firstNonEmptyString(v.PreviewURL, pick(v.AgentID != "", "/preview/"+v.AgentID+"/", ""))
+		if display == "" {
+			return
+		}
+		resolved := resolvePreviewURL(m.baseURL(), display)
+		left = "      " + previewStatusBadge(m.theme, defaultIfEmpty(v.Status, "ready")) + "  "
+		avail := max(12, width-ansi.StringWidth(ansi.Strip(left))-2)
+		lines = append(lines, clampPaneLine(left+FormatOSC8Link(resolved, clipText(display, avail)), width))
+	}
+	for _, variant := range arena.Variants {
+		renderVariant(variant)
+	}
+	for _, remix := range arena.Remixes {
+		renderVariant(remix)
+	}
+	lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render("Pick with /pick <agent-name> or remix with /remix <instruction>"), width))
+	return strings.Join(lines, "\n")
+}
+
 func (m Model) renderStreamExtras(width int) string {
 	var sections []string
 	if results := m.renderStreamResults(width); results != "" {
 		sections = append(sections, results)
+	}
+	if arena := m.renderArenaCard(width); arena != "" {
+		sections = append(sections, arena)
 	}
 	if previews := m.renderStreamPreviews(width); previews != "" {
 		sections = append(sections, previews)
@@ -1616,4 +1857,107 @@ func (m Model) handleV2Answer(msg v2AnswerMsg) (tea.Model, tea.Cmd) {
 	m.refreshViewportContent()
 	m.syncProgramStatus()
 	return m, nil
+}
+
+func (m Model) handlePlayResult(msg playResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		prefix := map[string]string{
+			playKindSketch: "Sketch failed: ", playKindPromote: "Promote failed: ", playKindArena: "Arena failed: ",
+			playKindPick: "Pick failed: ", playKindRemix: "Remix failed: ", playKindOverride: "Override failed: ",
+		}[msg.kind]
+		m.setErrNotice(defaultIfEmpty(prefix, "Play failed: "), msg.err)
+		m.syncProgramStatus()
+		return m, nil
+	}
+	switch msg.kind {
+	case playKindSketch:
+		if msg.sketch == nil {
+			return m, nil
+		}
+		m.surfaceSketch(msg.sketch)
+		m.notice = "Sketch " + firstNonEmptyString(msg.sketch.Name, msg.sketch.ID)
+		m.resizeLayout()
+		m.refreshViewportContent()
+		m.syncProgramStatus()
+		return m, m.ensureAnimTick()
+	case playKindPromote:
+		if msg.sketch == nil {
+			return m, nil
+		}
+		m.surfaceSketch(msg.sketch)
+		spaceID := ""
+		if msg.sketch != nil {
+			spaceID = strings.TrimSpace(msg.sketch.PromotedSpaceID)
+		}
+		if spaceID == "" {
+			m.refreshViewportContent()
+			m.syncProgramStatus()
+			return m, nil
+		}
+		if !slices.ContainsFunc(m.spaces, func(p brain.Project) bool { return p.ID == spaceID }) {
+			proj := brain.Project{ID: spaceID, Name: spaceID, Stage: brain.StageBuilding, DefaultBranch: "main"}
+			if msg.sketch.PromotedSpace != nil {
+				proj = *msg.sketch.PromotedSpace
+			}
+			m.spaces = append(m.spaces, proj)
+		}
+		m.notice = "Promoted Sketch to " + spaceID
+		return m.mountProject(spaceID)
+	case playKindArena, playKindPick, playKindRemix:
+		m.playArena = msg.arena
+		if msg.kind == playKindArena {
+			m.notice = "Arena started"
+		} else if msg.kind == playKindRemix {
+			m.notice = "Arena remix ready"
+		} else {
+			winner := "variant"
+			if msg.arena != nil && msg.arena.WinnerAgentID != "" {
+				winner = arenaVariantName(msg.arena, msg.arena.WinnerAgentID)
+			}
+			m.notice = "Picked " + winner
+		}
+		m.resizeLayout()
+		m.refreshViewportContent()
+		m.syncProgramStatus()
+		return m, m.ensureAnimTick()
+	case playKindOverride:
+		m.removeV2Blocked(msg.blockedID)
+		m.notice = "Approved once"
+		m.resizeLayout()
+		m.refreshViewportContent()
+		m.syncProgramStatus()
+		return m, nil
+	}
+	return m, nil
+}
+
+func arenaVariantName(arena *Arena, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if arena == nil || ref == "" {
+		return ref
+	}
+	for _, v := range append(append([]ArenaVariant(nil), arena.Variants...), arena.Remixes...) {
+		if strings.EqualFold(v.AgentID, ref) || strings.EqualFold(v.Name, ref) || strings.EqualFold(v.Label, ref) {
+			if n := firstNonEmptyString(v.Name, v.AgentID); n != "" {
+				return n
+			}
+		}
+	}
+	return ref
+}
+
+func arenaVariantRef(arena *Arena, ref string) string {
+	ref = strings.TrimSpace(ref)
+	if arena == nil || ref == "" {
+		return ref
+	}
+	for _, v := range append(append([]ArenaVariant(nil), arena.Variants...), arena.Remixes...) {
+		if strings.EqualFold(v.AgentID, ref) || strings.EqualFold(v.Name, ref) || strings.EqualFold(v.Label, ref) {
+			if v.AgentID != "" {
+				return v.AgentID
+			}
+			return firstNonEmptyString(v.Name, ref)
+		}
+	}
+	return ref
 }

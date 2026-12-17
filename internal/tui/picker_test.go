@@ -159,7 +159,7 @@ func TestNarrowSlashDescriptionsClipAtWordBoundaries(t *testing.T) {
 // TestSlashMenuDockShowsTheCommands checks the inline slash panel of the composer.
 func TestSlashMenuDockShowsTheCommands(t *testing.T) {
 	m := testModel(t, 100, 30)
-	m.setComposerValue("/mo")
+	m.setComposerValue("/mod")
 	dock, _ := m.streamBottomDockLayout(100)
 	plain := stripOSCAndCSI(dock)
 	if !strings.Contains(plain, "1 of 1") || !strings.Contains(plain, "/model") {
