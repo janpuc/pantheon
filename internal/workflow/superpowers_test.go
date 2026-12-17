@@ -47,11 +47,13 @@ func TestWatchAndWakeAndSpareQuotaHarvest(t *testing.T) {
 		t.Fatalf("expected woken project in shaping stage with cleared condition, got %+v", proj)
 	}
 
-	// 2. Spare-Quota Harvest: OFF by default, skips pinned chat pool (claude), runs compaction on expiring chatgpt pool.
+	// 2. Spare-Quota Harvest: OFF by default, skips pinned chat pool (claude), alibaba, and 5h-tight chatgpt, runs compaction on expiring eligible pool.
 	resetSoon := time.Now().UTC().Add(30 * time.Minute)
 	quotas := []usage.PlanQuota{
 		{Pool: "claude", Status: usage.StatusOK, EffectiveRemainingPct: 80, EffectiveUsedPct: 20, NextResetAt: &resetSoon},
 		{Pool: "chatgpt", Status: usage.StatusOK, EffectiveRemainingPct: 75, EffectiveUsedPct: 25, NextResetAt: &resetSoon},
+		{Pool: "alibaba", Status: usage.StatusOK, EffectiveRemainingPct: 90, EffectiveUsedPct: 10, NextResetAt: &resetSoon},
+		{Pool: "opencode-go", Status: usage.StatusOK, EffectiveRemainingPct: 95, EffectiveUsedPct: 5, NextResetAt: &resetSoon},
 	}
 	actionsOff, err := mgr.RunSpareQuotaHarvest(ctx, quotas, false)
 	if err != nil || len(actionsOff) != 0 {
@@ -72,7 +74,7 @@ func TestWatchAndWakeAndSpareQuotaHarvest(t *testing.T) {
 	if err != nil || len(actionsOn) == 0 {
 		t.Fatalf("expected harvest action, got %+v err=%v", actionsOn, err)
 	}
-	if actionsOn[0].Pool != "chatgpt" {
-		t.Fatalf("expected harvest to skip pinned chat pool (claude) and use chatgpt, got %+v", actionsOn[0])
+	if actionsOn[0].Pool != "opencode-go" {
+		t.Fatalf("expected harvest to skip claude, chatgpt, and alibaba and use opencode-go, got %+v", actionsOn[0])
 	}
 }

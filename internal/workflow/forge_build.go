@@ -142,9 +142,17 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, curren
 			candidates = candidates[i+1:]
 		}
 		for _, model := range candidates {
-			if model != "" && model != current && !refused[model] && (role == string(router.RoleDeep) || !m.Router.IsFrontier(model)) {
-				return model
+			if model == "" || model == current || refused[model] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
+				continue
 			}
+			if role == string(router.RoleCode) {
+				if pool := m.Router.PoolForModel(model); pool != "" {
+					if limit := m.Router.PoolConcurrencyLimit(pool); limit > 0 && m.Router.ActiveRunsInPool(ctx, pool) >= limit {
+						continue
+					}
+				}
+			}
+			return model
 		}
 	}
 	return ""

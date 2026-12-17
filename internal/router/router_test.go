@@ -222,3 +222,48 @@ func TestNextCrossFamilyFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeRoleRespectsFlatOrderAndPoolConcurrency(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "flat.db"), filepath.Join(tmp, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+	r := New(store, "sub/agy/claude-work-a")
+	catalog := []ModelConfig{
+		{ID: "alibaba/flat-a", DisplayName: "flat-a", Tier: TierWorkhorse},
+		{ID: "minimax/flat-b", DisplayName: "flat-b", Tier: TierWorkhorse},
+		{ID: "sub/codex/sub-a", DisplayName: "sub-a", Tier: TierWorkhorse},
+		{ID: "anthropic/metered-a", DisplayName: "metered-a", Tier: TierWorkhorse},
+	}
+	if err := r.SeedConfiguredModels(ctx, "http://gw/v1", "http://sub:9090", catalog); err != nil {
+		t.Fatalf("SeedConfiguredModels: %v", err)
+	}
+	r.SetRolesConfig(RolesConfig{
+		Code: RoleConfig{
+			Primary:   "alibaba/flat-a",
+			Fallbacks: []string{"minimax/flat-b", "sub/codex/sub-a", "anthropic/metered-a"},
+		},
+		PoolConcurrency: map[string]int{"alibaba": 3, "chatgpt": 1},
+	})
+
+	// 1. Flat primary comes before included sub/* when configured first.
+	dec := r.ResolveRole(ctx, RoleCode, "demo", "", "")
+	if dec.Model != "alibaba/flat-a" {
+		t.Fatalf("expected flat primary alibaba/flat-a before sub/*, got %+v", dec)
+	}
+
+	// 2. When alibaba hits concurrency cap 3/3, router skips to minimax/flat-b with clear reason.
+	r.SetActivePoolCounter(func(_ context.Context, pool string) int {
+		if pool == "alibaba" {
+			return 3
+		}
+		return 0
+	})
+	dec = r.ResolveRole(ctx, RoleCode, "demo", "", "")
+	if dec.Model != "minimax/flat-b" || !strings.Contains(dec.Reason, "concurrency cap 3/3") {
+		t.Fatalf("expected failover to minimax/flat-b with concurrency cap reason, got %+v", dec)
+	}
+}

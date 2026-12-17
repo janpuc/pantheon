@@ -113,3 +113,39 @@ func TestProviderStatusControlsRetryAndPreservesSession(t *testing.T) {
 		})
 	}
 }
+
+func TestDataInspectionFailedSkipsRetriesImmediately(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"code":"data_inspection_failed","message":"Input data may contain inappropriate content."}}`)
+	}))
+	defer srv.Close()
+
+	ad := NewAPIAdapter(srv.URL, "", nil)
+	ad.RetryBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+	_, err := ad.Complete(context.Background(), "alibaba/test-model", "", "hello")
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 attempt with zero retries on data_inspection_failed, got %d", calls.Load())
+	}
+	ee := ClassifyError(err, 0)
+	if ee.Retryable || !ee.RefusedModel() {
+		t.Fatalf("expected non-retryable RefusedModel error, got %+v", ee)
+	}
+	mapped := ee.WithModelOutcome("alibaba/test-model", "Pantheon switched to the next model")
+	if !strings.Contains(mapped.Summary, "content filter rejected the request") {
+		t.Fatalf("expected content filter reason in summary, got %q", mapped.Summary)
+	}
+}
+
+func TestModelOmitsTemperature(t *testing.T) {
+	for _, m := range []string{"opencode-go/kimi-k3.1-pro", "opencode-go/minimax-m4", "minimax/MiniMax-M4", "anthropic/claude-sonnet-5-5"} {
+		if !modelOmitsTemperature(m) {
+			t.Errorf("expected modelOmitsTemperature(%q) == true", m)
+		}
+	}
+	if modelOmitsTemperature("alibaba/qwen4-max") {
+		t.Error("expected modelOmitsTemperature(alibaba/qwen4-max) == false")
+	}
+}

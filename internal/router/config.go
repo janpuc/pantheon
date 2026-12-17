@@ -179,9 +179,10 @@ type RolesConfig struct {
 	Fast               RoleConfig `yaml:"fast" json:"fast"`
 	Deep               RoleConfig `yaml:"deep" json:"deep"`
 	Review             RoleConfig `yaml:"review" json:"review"`
-	MicroTask          string     `yaml:"microTask" json:"microTask"`
-	MicroTaskFallback  string     `yaml:"microTaskFallback" json:"microTaskFallback"`
-	EscalateToFrontier string     `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
+	MicroTask          string         `yaml:"microTask" json:"microTask"`
+	MicroTaskFallback  string         `yaml:"microTaskFallback" json:"microTaskFallback"`
+	EscalateToFrontier string         `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
+	PoolConcurrency    map[string]int `yaml:"poolConcurrency,omitempty" json:"pool_concurrency,omitempty"`       // Optional max concurrent code runs per quota pool.
 }
 
 // EffectiveFrontierEscalation returns the normalized Frontier escalation policy ("gate", "never", or "auto").
@@ -269,5 +270,18 @@ func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
 	rc.MicroTask = strings.TrimSpace(rc.MicroTask)
 	rc.MicroTaskFallback = strings.TrimSpace(rc.MicroTaskFallback)
 	rc.EscalateToFrontier = strings.ToLower(strings.TrimSpace(rc.EscalateToFrontier))
+	if len(rc.PoolConcurrency) > 0 {
+		clean := make(map[string]int, len(rc.PoolConcurrency))
+		for k, v := range rc.PoolConcurrency {
+			if p := strings.ToLower(strings.TrimSpace(k)); p != "" && v > 0 {
+				clean[p] = v
+			}
+		}
+		if len(clean) > 0 {
+			rc.PoolConcurrency = clean
+		} else {
+			rc.PoolConcurrency = nil
+		}
+	}
 	return rc
 }

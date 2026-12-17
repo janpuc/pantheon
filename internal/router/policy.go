@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/usage"
 )
 
 // First-class Pantheon v0.9 Work Roles.
@@ -461,6 +462,19 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 				}
 				continue
 			}
+			if normRole == RoleCode {
+				if pool := r.PoolForModel(m); pool != "" {
+					if limit := r.PoolConcurrencyLimit(pool); limit > 0 {
+						if active := r.ActiveRunsInPool(ctx, pool); active >= limit {
+							if skipReason == "" {
+								skipReason = fmt.Sprintf("%s busy %d/%d", shortPoolLabel(m), active, limit)
+								skipDetail = fmt.Sprintf("%s skipped (%s concurrency cap %d/%d)", r.DisplayName(m), usage.PoolLabel(pool), active, limit)
+							}
+							continue
+						}
+					}
+				}
+			}
 			reason := "policy primary"
 			switch {
 			case normRole == RoleReview && avoidFam != "":
@@ -581,11 +595,12 @@ func bestTankFromSlice(list []brain.Tank) *brain.Tank {
 }
 
 func isIncludedModel(model string, tanks []brain.Tank) bool {
-	if strings.HasPrefix(strings.ToLower(model), "sub/") {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if hasAnyPrefix(lower, "sub/", "alibaba/", "minimax/", "opencode-go/", "local/", "ollama/") {
 		return true
 	}
 	for _, t := range tanks {
-		if t.CostTier == "included" || t.CostTier == "sub" {
+		if t.CostTier == "included" || t.CostTier == "sub" || t.CostTier == "flat" || t.CostTier == "local" {
 			return true
 		}
 	}

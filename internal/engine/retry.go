@@ -120,6 +120,8 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
 		statusCode == 0 && containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
 		return mk(ErrCodeAuthExpired, "Subscription login expired (run pantheon doctor)", false)
+	case containsAny(lower, "data_inspection_failed"):
+		return mk(ErrCodeInvalidRequest, "Content filter rejected request", false)
 	case slices.Contains([]int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusMethodNotAllowed}, statusCode):
 		return mk(ErrCodeInvalidRequest, "Request rejected by model provider", false)
 	case statusCode == http.StatusTooManyRequests ||
@@ -142,6 +144,9 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 
 // RefusedModel reports whether a provider rejected this model without a retryable status.
 func (e *EngineError) RefusedModel() bool {
+	if containsAny(strings.ToLower(e.Detail), "data_inspection_failed") {
+		return true
+	}
 	switch e.StatusCode {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
 		return true
@@ -170,6 +175,8 @@ func (e *EngineError) WithModelOutcome(model, outcome string) *EngineError {
 	}
 	reason := "provider error"
 	switch {
+	case containsAny(strings.ToLower(e.Detail), "data_inspection_failed"):
+		reason = "content filter rejected the request"
 	case containsAny(strings.ToLower(e.Detail), "missingsessionid", "missing_session_id", "missing x-opencode-session"):
 		reason = "missing session header"
 	case e.Code == ErrCodeAuthExpired:

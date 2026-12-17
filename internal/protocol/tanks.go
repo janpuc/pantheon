@@ -67,7 +67,7 @@ func (s *Server) enrichTanksWithQuotas(tanks []brain.Tank, all bool, snap map[st
 			et.Status = "unconfigured"
 		case et.RemainingPct <= 0:
 			et.Status = "empty"
-		case et.Stale || (et.CostTier == "included" || et.CostTier == "flat") && et.ProbeStatus != usage.StatusOK:
+		case et.Stale || (et.CostTier == "included" || et.CostTier == "flat") && et.ProbeStatus != "" && et.ProbeStatus != usage.StatusOK:
 			et.Status = "stale"
 		case et.RemainingPct < 15:
 			et.Status = "low"

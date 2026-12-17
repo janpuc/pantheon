@@ -32,13 +32,14 @@ type TrialWindow struct {
 
 // Router manages same-model tank pooling, explicit foreground voice, and background role selection.
 type Router struct {
-	mu              sync.RWMutex
-	store           *brain.Store
-	foregroundModel string
-	rolesConfig     RolesConfig
-	modelsCatalog   map[string]ModelConfig
-	trials          map[string]TrialWindow
-	quotaLookup     func(string) (usage.PlanQuota, bool)
+	mu                sync.RWMutex
+	store             *brain.Store
+	foregroundModel   string
+	rolesConfig       RolesConfig
+	modelsCatalog     map[string]ModelConfig
+	trials            map[string]TrialWindow
+	quotaLookup       func(string) (usage.PlanQuota, bool)
+	activePoolCounter func(context.Context, string) int
 }
 
 // New creates a Tank Router backed by the Pantheon store.
@@ -144,6 +145,56 @@ func (r *Router) SetQuotaLookup(lookup func(string) (usage.PlanQuota, bool)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.quotaLookup = lookup
+}
+
+// SetActivePoolCounter overrides how active concurrent runs per pool are counted (primarily for tests).
+func (r *Router) SetActivePoolCounter(fn func(context.Context, string) int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.activePoolCounter = fn
+}
+
+// PoolConcurrencyLimit returns the configured concurrent code-run limit for pool, or 0 if uncapped.
+func (r *Router) PoolConcurrencyLimit(pool string) int {
+	p := strings.ToLower(strings.TrimSpace(pool))
+	if p == "" {
+		return 0
+	}
+	r.mu.RLock()
+	limit := r.rolesConfig.PoolConcurrency[p]
+	r.mu.RUnlock()
+	return limit
+}
+
+// ActiveRunsInPool returns the number of currently queued or running code runs on pool.
+func (r *Router) ActiveRunsInPool(ctx context.Context, pool string) int {
+	p := strings.ToLower(strings.TrimSpace(pool))
+	if p == "" {
+		return 0
+	}
+	r.mu.RLock()
+	counter := r.activePoolCounter
+	r.mu.RUnlock()
+	if counter != nil {
+		return counter(ctx, p)
+	}
+	if r.store == nil {
+		return 0
+	}
+	runs, err := r.store.ListRuns(ctx, "", 64)
+	if err != nil {
+		return 0
+	}
+	active := 0
+	for _, run := range runs {
+		if run.Status != "running" && run.Status != "queued" {
+			continue
+		}
+		if strings.EqualFold(r.PoolForModel(run.Model), p) {
+			active++
+		}
+	}
+	return active
 }
 
 func (r *Router) limitingQuotaLabel(model string) string {

@@ -146,7 +146,14 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 	now := time.Now().UTC()
 	var eligible []HarvestAction
 	for _, q := range quotas {
+		pool := strings.ToLower(strings.TrimSpace(q.Pool))
+		if pool == "" || pool == "alibaba" || pool == "chatgpt" || pool == "claude" {
+			continue
+		}
 		if q.Status != usage.StatusOK || q.NextResetAt == nil || (chatPool != "" && strings.EqualFold(q.Pool, chatPool)) {
+			continue
+		}
+		if w, ok := usage.LimitingWindow(q.Windows); ok && strings.Contains(strings.ToLower(w.Label), "5h") {
 			continue
 		}
 		resetIn := int(q.NextResetAt.Sub(now).Minutes())

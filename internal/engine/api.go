@@ -161,7 +161,10 @@ func IsAnthropicModel(model string) bool {
 
 func modelOmitsTemperature(model string) bool {
 	lm := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5"))
+	if strings.Contains(lm, "claude") && (strings.Contains(lm, "5-5") || strings.Contains(lm, "5.5")) {
+		return true
+	}
+	return strings.Contains(lm, "kimi-k3.1-pro") || strings.Contains(lm, "minimax-m4")
 }
 
 func (a *APIAdapter) Complete(ctx context.Context, model, systemPrompt, userPrompt string) (string, error) {
