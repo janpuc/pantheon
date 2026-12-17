@@ -27,25 +27,7 @@ type v2Snapshot struct {
 // A state write that commits after the watermark is replayed by the event stream, so no event is skipped.
 func (s *Server) handleV2Snapshot() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		ctx := r.Context()
-		store := s.Brain.Store
-		watermark, err := store.CurrentEventWatermark(ctx)
-		if err != nil {
-			return nil, err
-		}
-		spaces, err := s.listProjectsWithNextAction(ctx)
-		if err != nil {
-			return nil, err
-		}
-		agents, err := store.ListAgents(ctx, "")
-		if err != nil {
-			return nil, err
-		}
-		blocked, err := store.ListOpenBlockedItems(ctx, "")
-		if err != nil {
-			return nil, err
-		}
-		previews, err := store.ListPreviews(ctx, "")
+		state, err := s.Brain.Store.ReadV2State(r.Context())
 		if err != nil {
 			return nil, err
 		}
@@ -54,11 +36,11 @@ func (s *Server) handleV2Snapshot() http.HandlerFunc {
 			quota = map[string]usage.PlanQuota{}
 		}
 		return v2Snapshot{
-			WatermarkSeq: watermark,
-			Spaces:       nonNil(spaces),
-			Agents:       nonNil(agents),
-			Blocked:      nonNil(blocked),
-			Previews:     nonNil(previews),
+			WatermarkSeq: state.WatermarkSeq,
+			Spaces:       state.Spaces,
+			Agents:       state.Agents,
+			Blocked:      state.Blocked,
+			Previews:     state.Previews,
 			Usage:        quota,
 		}, nil
 	})

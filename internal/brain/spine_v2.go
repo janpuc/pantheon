@@ -255,7 +255,7 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context, newOwner string, ttl t
 		}
 		for _, ag := range expired {
 			newEpoch := ag.LeaseEpoch + 1
-			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = ?, lease_until = ? WHERE id = ? AND lease_epoch = ?`),
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = ?, lease_until = ? WHERE id = ? AND lease_epoch = ? AND status = 'running'`),
 				newOwner, newEpoch, now.Add(ttl), ag.ID, ag.LeaseEpoch)
 			if err != nil {
 				return err
@@ -578,4 +578,62 @@ func (s *Store) ListPreviews(ctx context.Context, spaceID string) ([]Preview, er
 		out = []Preview{}
 	}
 	return out, err
+}
+
+// V2State is one consistent read of v2 spine rows with the event watermark they reflect.
+type V2State struct {
+	WatermarkSeq int64
+	Spaces       []Project
+	Agents       []Agent
+	Blocked      []BlockedItem
+	Previews     []Preview
+}
+
+// ReadV2State reads the v2 snapshot state and watermark from one database snapshot.
+func (s *Store) ReadV2State(ctx context.Context) (V2State, error) {
+	var out V2State
+	opts := &sql.TxOptions{ReadOnly: true}
+	if s.driver == DriverPostgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&out.WatermarkSeq); err != nil {
+		return out, fmt.Errorf("read event watermark: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+projectCols+` FROM projects ORDER BY last_touched_at DESC`)
+	spaces, err := scanAll(rows, err, scanProject)
+	if err != nil {
+		return out, fmt.Errorf("read spaces: %w", err)
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT `+agentCols+` FROM agents ORDER BY started_at ASC, id ASC`)
+	agents, err := scanAll(rows, err, scanAgent)
+	if err != nil {
+		return out, fmt.Errorf("read agents: %w", err)
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT `+blockedCols+` FROM blocked_items WHERE closed_at IS NULL ORDER BY opened_at ASC, id ASC`)
+	blocked, err := scanAll(rows, err, scanBlockedItem)
+	if err != nil {
+		return out, fmt.Errorf("read blocked items: %w", err)
+	}
+	rows, err = tx.QueryContext(ctx, s.rebind(`SELECT `+previewCols+` FROM previews WHERE status NOT IN ('expired', 'deleted') AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, id ASC`), time.Now().UTC())
+	previews, err := scanAll(rows, err, scanPreview)
+	if err != nil {
+		return out, fmt.Errorf("read previews: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return out, err
+	}
+	out.Spaces, out.Agents, out.Blocked, out.Previews = nonNilSlice(spaces), nonNilSlice(agents), nonNilSlice(blocked), nonNilSlice(previews)
+	return out, nil
+}
+
+func nonNilSlice[T any](in []T) []T {
+	if in == nil {
+		return []T{}
+	}
+	return in
 }
