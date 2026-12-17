@@ -132,22 +132,20 @@ func (t *Toolset) DrainMCP(ctx context.Context) error {
 // NewRunMCPHandler authenticates each request and only serves runs returned by lookup.
 func NewRunMCPHandler(lookup func(runID string) (*Toolset, bool), verify func(runID, token string) bool) http.Handler {
 	return NewRunMCPHandlerWithSessions(func(runID string) (*RunMCPSession, bool) {
+		check := func(_ context.Context, token string) error {
+			if verify == nil || !verify(runID, token) {
+				return errMCPUnauthorized
+			}
+			return nil
+		}
 		if lookup == nil {
-			return nil, false
+			return &RunMCPSession{Verify: check}, false
 		}
 		tools, active := lookup(runID)
 		if !active || tools == nil {
-			return nil, false
+			return &RunMCPSession{Verify: check}, false
 		}
-		return &RunMCPSession{
-			Tools: tools,
-			Verify: func(_ context.Context, token string) error {
-				if verify == nil || !verify(runID, token) {
-					return errMCPUnauthorized
-				}
-				return nil
-			},
-		}, true
+		return &RunMCPSession{Tools: tools, Verify: check}, true
 	})
 }
 
@@ -176,7 +174,16 @@ func NewRunMCPHandlerWithSessions(resolve func(runID string) (*RunMCPSession, bo
 		}
 		session, active := resolve(runID)
 		if !active || session == nil || session.Tools == nil {
-			http.NotFound(w, r)
+			if session != nil && session.Verify != nil {
+				authCtx, stop := context.WithTimeout(r.Context(), mcpReauthorizeTimeout)
+				err := session.Verify(authCtx, auth[1])
+				stop()
+				if err == nil {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			unauthorized(w)
 			return
 		}
 		tools := session.Tools

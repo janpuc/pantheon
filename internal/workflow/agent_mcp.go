@@ -47,13 +47,25 @@ func (m *Manager) RunMCPHandler() http.Handler {
 		if m.agentMCP == nil {
 			return nil, false
 		}
+		inactiveCheck := func(ctx context.Context, token string) error {
+			if m.Brain != nil && m.Brain.Store != nil {
+				if ag, err := m.Brain.Store.GetAgent(ctx, id); err == nil && ag != nil &&
+					agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, ag.LeaseEpoch, token) {
+					return nil
+				}
+			}
+			if agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, 0, token) || agenttools.VerifyRunToken(m.agentMCP.secret, id, token) {
+				return nil
+			}
+			return fmt.Errorf("%w: MCP token rejected", brain.ErrLeaseLost)
+		}
 		val, ok := m.agentMCP.active.Load(id)
 		if !ok {
-			return nil, false
+			return &agenttools.RunMCPSession{Verify: inactiveCheck}, false
 		}
 		session := val.(agentMCPSession)
 		if session.ctx.Err() != nil || session.tools == nil {
-			return nil, false
+			return &agenttools.RunMCPSession{Verify: inactiveCheck}, false
 		}
 		selected := session
 		return &agenttools.RunMCPSession{
