@@ -75,11 +75,12 @@ type workflowRunStarter struct {
 	wf *workflow.Manager
 }
 
-func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error) {
+func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error) {
 	return w.wf.StartRun(ctx, workflow.RunInput{
 		ProjectID: projectID,
 		Brief:     prompt,
 		RepoURL:   repoURL,
+		Budget:    budget,
 	})
 }
 
@@ -237,6 +238,8 @@ func main() {
 	agentMCPSecret := envOr("PANTHEON_SESSION_KEY", envOr("PANTHEON_AUTH_TOKEN", envOr("PANTHEON_OIDC_CLIENT_SECRET", subRunnerToken)))
 	wfManager := workflow.NewManager(workflow.Manager{
 		WorkerMode:          srvCfg.Worker.Mode,
+		WorkerBudget:        srvCfg.Worker.Budget,
+		AgentBudget:         srvCfg.Worker.AgentBudget,
 		MaxAgentInputTokens: srvCfg.Worker.MaxInputTokens,
 		AgentMCPURL:         internalMCP,
 		AgentMCPSecret:      agentMCPSecret,

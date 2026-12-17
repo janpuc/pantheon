@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -12,9 +13,77 @@ import (
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/serverconfig"
 )
 
-const agentWallRecoveryTimeout = 3 * time.Minute
+const (
+	agentWallRecoveryTimeout = 3 * time.Minute
+	defaultBundleAttempts    = 3
+)
+
+func (m *Manager) resolveRunBudget(mode serverconfig.WorkerMode, run brain.RunBudget) brain.RunBudget {
+	defaults := brain.DefaultRunBudget()
+	defaults.MaxSteps = defaultBundleAttempts
+	defaults.MaxInputTokens = m.MaxAgentInputTokens
+	budget := workerRunBudget(m.WorkerBudget)
+	if mode == serverconfig.WorkerModeAgent {
+		defaults.MaxSteps = maxAgentTurns
+		defaults.MaxWallSec = 2700
+		defaults.MaxTokens = 200000
+		budget = fillRunBudget(workerRunBudget(m.AgentBudget), budget)
+	}
+	out := fillRunBudget(fillRunBudget(run, budget), defaults)
+	if out.MaxInputTokens <= 0 {
+		out.MaxInputTokens = defaultAgentInputTokens(out.MaxTokens)
+	}
+	return out
+}
+
+func workerRunBudget(b serverconfig.WorkerBudget) brain.RunBudget {
+	return brain.RunBudget{
+		MaxSteps: b.MaxSteps, MaxWallSec: b.MaxWallSec, MaxTokens: b.MaxTokens,
+		MaxInputTokens: b.MaxInputTokens, MaxCostUSD: b.MaxCostUSD,
+	}
+}
+
+func fillRunBudget(b, fallback brain.RunBudget) brain.RunBudget {
+	for _, field := range []struct {
+		value    *int
+		fallback int
+	}{
+		{&b.MaxSteps, fallback.MaxSteps},
+		{&b.MaxWallSec, fallback.MaxWallSec},
+		{&b.MaxTokens, fallback.MaxTokens},
+		{&b.MaxInputTokens, fallback.MaxInputTokens},
+		{&b.MaxStrikes, fallback.MaxStrikes},
+	} {
+		if *field.value <= 0 {
+			*field.value = field.fallback
+		}
+	}
+	if !(b.MaxCostUSD > 0) || math.IsInf(b.MaxCostUSD, 1) {
+		b.MaxCostUSD = fallback.MaxCostUSD
+	}
+	return b
+}
+
+func selectedRunBudget(in RunInput, mode serverconfig.WorkerMode) brain.RunBudget {
+	if mode == serverconfig.WorkerModeAgent && in.AutoAgentBudget != nil {
+		return *in.AutoAgentBudget
+	}
+	return in.Budget
+}
+
+func agentTurnLimit(in RunInput) int {
+	if in.JournalVersion >= agentBudgetJournalVersion && in.Budget.MaxSteps > 0 {
+		return in.Budget.MaxSteps
+	}
+	return maxAgentTurns
+}
+
+func defaultAgentInputTokens(maxOutput int) int {
+	return 40 * min(max(maxOutput, 0), math.MaxInt/40)
+}
 
 var errWallBudgetExceeded = errors.New("Run exceeded its wall clock budget")
 

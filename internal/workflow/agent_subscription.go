@@ -64,7 +64,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer m.agentMCP.active.Delete(in.RunID)
 			req := a.request(in)
 			req.CompiledPacket, req.LocalSystemPrompt = a.Packet, ""
-			req.UserPrompt, req.MaxSteps = a.Brief, maxAgentTurns
+			req.UserPrompt, req.MaxSteps = a.Brief, agentTurnLimit(in)
 			if n := len(req.History); n > 1 && req.History[n-1].Role == "user" {
 				req.UserPrompt += "\n\n" + req.History[n-1].Content
 				req.History = req.History[:n-1]

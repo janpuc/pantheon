@@ -22,7 +22,7 @@ import (
 
 type chatTestRunStarter func(context.Context, string, string, string) (*brain.Run, error)
 
-func (f chatTestRunStarter) StartRun(ctx context.Context, space, prompt, repo string) (*brain.Run, error) {
+func (f chatTestRunStarter) StartRun(ctx context.Context, space, prompt, repo string, _ brain.RunBudget) (*brain.Run, error) {
 	return f(ctx, space, prompt, repo)
 }
 

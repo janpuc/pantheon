@@ -74,6 +74,10 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 	}
 
 	// Verify key operations, path params, and typed body schemas.
+	startOp := doc.Paths["/api/v1/runs"]["post"]
+	if startOp.OperationID != "runs.start" || startOp.RequestBody == nil || startOp.RequestBody.Content["application/json"].Schema.Properties["budget"].Type != "object" {
+		t.Fatalf("expected object budget on runs.start: %+v", startOp)
+	}
 	steerOp := doc.Paths["/api/v1/runs/{id}/steer"]["post"]
 	if steerOp.OperationID != "runs.steer" || len(steerOp.Parameters) != 1 || steerOp.Parameters[0].Name != "id" {
 		t.Fatalf("unexpected runs.steer operation: %+v", steerOp)
