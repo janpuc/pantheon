@@ -34,6 +34,20 @@ func TestParseCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("strict_defaults_on", func(t *testing.T) {
+		var stderr bytes.Buffer
+		policy, cmdArgs, err := parseCLI([]string{"--", "true"}, &stderr)
+		if err != nil {
+			t.Fatalf("parseCLI error: %v", err)
+		}
+		if !policy.Strict {
+			t.Errorf("policy.Strict = false, want true by default")
+		}
+		if !slices.Equal(cmdArgs, []string{"true"}) {
+			t.Errorf("cmdArgs = %v, want [true]", cmdArgs)
+		}
+	})
+
 	t.Run("no_defaults", func(t *testing.T) {
 		var stderr bytes.Buffer
 		policy, cmdArgs, err := parseCLI([]string{

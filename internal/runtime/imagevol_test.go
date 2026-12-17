@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -176,12 +178,33 @@ func TestPreparePodExecCommandLandlock(t *testing.T) {
 	if len(gotLL) != 7 || gotLL[0] != "sh" || gotLL[1] != "-c" || gotLL[3] != "--" || gotLL[4] != "go" {
 		t.Fatalf("unexpected landlock-wrapped command: %v", gotLL)
 	}
-	if !strings.Contains(gotLL[2], "pantheon-landlock --rw /workspace --rw /tmp --") {
-		t.Fatalf("expected pantheon-landlock invocation in wrapper script, got %q", gotLL[2])
+	if !strings.Contains(gotLL[2], "pantheon-landlock --strict --rw /workspace --rw /tmp --") {
+		t.Fatalf("expected strict pantheon-landlock invocation in wrapper script, got %q", gotLL[2])
+	}
+	if strings.Contains(gotLL[2], `else exec "$@"`) {
+		t.Fatalf("landlock wrapper must never fall back to unconfined exec: %q", gotLL[2])
 	}
 
 	gotLLDir := preparePodExecCommand(baseCmd, "/workspace/sub", true)
-	if !strings.Contains(gotLLDir[2], `cd "/workspace/sub"`) || !strings.Contains(gotLLDir[2], "pantheon-landlock") {
-		t.Fatalf("expected cd + pantheon-landlock wrapper, got %q", gotLLDir[2])
+	if !strings.Contains(gotLLDir[2], `cd "/workspace/sub"`) || !strings.Contains(gotLLDir[2], "pantheon-landlock --strict") {
+		t.Fatalf("expected cd + strict pantheon-landlock wrapper, got %q", gotLLDir[2])
+	}
+}
+
+func TestPreparePodExecCommandRefusesWhenLandlockBinaryMissing(t *testing.T) {
+	emptyPath := t.TempDir()
+	wrapped := preparePodExecCommand([]string{"echo", "should-not-run"}, "/workspace", true)
+	cmd := exec.Command("sh", wrapped[1:]...)
+	cmd.Env = []string{"PATH=" + emptyPath}
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 126 {
+		t.Fatalf("expected exit 126 when pantheon-landlock is missing, got err=%v output=%q", err, string(out))
+	}
+	if !strings.Contains(string(out), "pantheon-landlock: binary missing, refusing unconfined execution") {
+		t.Fatalf("expected refusal message, got %q", string(out))
+	}
+	if strings.Contains(string(out), "should-not-run") {
+		t.Fatalf("unconfined command executed despite missing landlock binary: %q", string(out))
 	}
 }

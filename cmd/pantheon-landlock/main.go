@@ -38,7 +38,7 @@ func parseCLI(args []string, stderr io.Writer) (sandboxsec.LandlockPolicy, []str
 	)
 	fs.Var(&roPaths, "ro", "add a read-only path (repeatable)")
 	fs.Var(&rwPaths, "rw", "add a read-write path (repeatable)")
-	fs.BoolVar(&strict, "strict", false, "exit non-zero if kernel Landlock confinement fails or is unavailable")
+	fs.BoolVar(&strict, "strict", true, "exit non-zero if kernel Landlock confinement fails or is unavailable")
 	fs.BoolVar(&noDefaults, "no-defaults", false, "do not include DefaultWorkerPolicy paths")
 
 	fs.Usage = func() {
@@ -89,6 +89,10 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "pantheon-landlock: kernel landlock unavailable (%v), running unconfined\n", err)
 	} else if !applied {
+		if policy.Strict {
+			fmt.Fprintln(os.Stderr, "pantheon-landlock: kernel landlock unavailable")
+			os.Exit(1)
+		}
 		fmt.Fprintln(os.Stderr, "pantheon-landlock: kernel landlock unavailable, running unconfined")
 	}
 
