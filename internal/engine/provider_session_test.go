@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/codemode"
 )
 
 func TestAPIProviderSessionHeaderOnEveryRequestPath(t *testing.T) {
@@ -147,5 +150,38 @@ func TestModelOmitsTemperature(t *testing.T) {
 	}
 	if modelOmitsTemperature("alibaba/qwen4-max") {
 		t.Error("expected modelOmitsTemperature(alibaba/qwen4-max) == false")
+	}
+}
+
+func TestDisableToolsOmitsCodeModeSchemas(t *testing.T) {
+	var seenTools bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		if _, ok := body["tools"]; ok {
+			seenTools = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"summary\":\"ok\",\"files\":{\"a.go\":\"package a\"}}"}}]}`)
+	}))
+	defer srv.Close()
+
+	ad := NewAPIAdapter(srv.URL, "", &codemode.Engine{})
+	res, err := ad.RunTurn(context.Background(), TurnRequest{
+		Model:        "alibaba/test-model",
+		UserPrompt:   "emit json",
+		MaxSteps:     1,
+		DisableTools: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if seenTools {
+		t.Fatal("expected tools omitted when DisableTools=true")
+	}
+	if !strings.Contains(res.Text, `"a.go"`) {
+		t.Fatalf("unexpected response text: %q", res.Text)
 	}
 }

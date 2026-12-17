@@ -273,7 +273,7 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 	}
 	ctx, sp := telemetry.StartSpan(ctx, "model.turn", attrs)
 	traceScope, _ := telemetry.FromContext(ctx)
-	turnReq := engine.TurnRequest{Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
+	turnReq := engine.TurnRequest{Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, DisableTools: true, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
 	var firstAt time.Time
 	wrapEvent := func(ev engine.StreamEvent) {
 		if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {

@@ -1026,7 +1026,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				st.WaitReason, st.WaitMs = "steer", steerWaitMs
 				m.saveAndEmitStep(sctx, "RUN_STEP_PROGRESS", st)
 			}
-			genCtx, genCancel := context.WithCancel(context.WithValue(sctx, modelAttemptKey{}, attempt))
+			// Cap each single generation attempt below Restate's 10m HTTP/2 abort so slow models fail over cleanly instead of replaying.
+			const genAttemptTimeout = 420 * time.Second
+			genCtx, genCancel := context.WithTimeout(context.WithValue(sctx, modelAttemptKey{}, attempt), genAttemptTimeout)
 			m.registerInflightRun(in.RunID, genCancel)
 			defer func() {
 				m.clearInflightRun(in.RunID)
@@ -1054,7 +1056,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := engine.ClassifyError(err, 0)
 				outcome := "Pantheon could not generate files"
-				if ee.RefusedModel() && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused) != "" {
+				if (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused) != "" {
 					outcome = "Pantheon switched to the next model"
 				}
 				ee = ee.WithModelOutcome(activeModel, outcome)
@@ -1099,7 +1101,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				ee = engine.ClassifyError(berr, 0)
 			}
 			lastError, lastDetail = ee.Summary, ee.Detail
-			if !legacyJournal && ee.RefusedModel() {
+			if !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
 				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
 					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused), nil
 				}); next != "" {

@@ -338,7 +338,7 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 	for step := 1; step <= maxSteps; step++ {
 		res.Steps = step
-		comp, streamedText, streamedThought, err := callStep(a.CodeMode != nil)
+		comp, streamedText, streamedThought, err := callStep(!req.DisableTools && a.CodeMode != nil)
 		if err != nil {
 			return res, err
 		}

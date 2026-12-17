@@ -93,6 +93,7 @@ type TurnRequest struct {
 	UserPrompt        string
 	Images            []ImageAttachment
 	MaxSteps          int
+	DisableTools      bool
 	ProjectID         string
 	RunID             string
 	MCPServerURL      string
