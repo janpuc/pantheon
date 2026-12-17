@@ -25,7 +25,30 @@ func (t *Toolset) RegisterMCPTools(server *mcp.Server) {
 	for _, d := range t.tools() {
 		server.AddTool(&mcp.Tool{Name: d.name, Description: d.description, InputSchema: d.parameters()},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				if t.opts.Session != nil {
+					execCtx, cancel := context.WithCancel(ctx)
+					unwatch := context.AfterFunc(t.opts.Session, cancel)
+					defer cancel()
+					defer unwatch()
+					if t.opts.Session.Err() != nil {
+						return nil, context.Canceled
+					}
+					ctx = execCtx
+				}
+				select {
+				case t.mcpSlot <- struct{}{}:
+					defer func() { <-t.mcpSlot }()
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if t.mcpFinished {
+					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "This agent session already called finish"}}}, nil
+				}
 				out, isError, finished := t.Dispatch(ctx, d.name, string(req.Params.Arguments))
+				t.mcpFinished = finished
 				res := &mcp.CallToolResult{
 					IsError: isError,
 					Content: []mcp.Content{&mcp.TextContent{Text: out}},
@@ -35,6 +58,17 @@ func (t *Toolset) RegisterMCPTools(server *mcp.Server) {
 				}
 				return res, nil
 			})
+	}
+}
+
+// DrainMCP waits for any active call after the session is cancelled.
+func (t *Toolset) DrainMCP(ctx context.Context) error {
+	select {
+	case t.mcpSlot <- struct{}{}:
+		<-t.mcpSlot
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

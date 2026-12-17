@@ -596,15 +596,23 @@ func (a *APIAdapter) buildChatPayload(req TurnRequest, wireModel string, msgs []
 	case "max":
 		payload["reasoning_effort"] = "high"
 	}
-	if options.MaxOutputTokens > 0 {
-		payload["max_tokens"] = options.MaxOutputTokens
+	maxOutput := options.MaxOutputTokens
+	if req.apiMaxOutputTokens > 0 && req.apiMaxOutputTokens < maxOutput {
+		maxOutput = req.apiMaxOutputTokens
+	}
+	if maxOutput > 0 {
+		payload["max_tokens"] = maxOutput
 	}
 	if stream {
 		payload["stream"] = true
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if includeTools {
-		payload["tools"] = a.codeModeToolsSchema()
+		tools := req.apiTools
+		if len(tools) == 0 {
+			tools = a.codeModeToolsSchema()
+		}
+		payload["tools"] = tools
 		payload["tool_choice"] = "auto"
 	}
 	return json.Marshal(payload)

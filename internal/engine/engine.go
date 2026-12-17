@@ -100,6 +100,9 @@ type TurnRequest struct {
 	MCPServerURL      string
 	MCPToken          string
 	WorkDir           string
+
+	apiTools           []map[string]any
+	apiMaxOutputTokens int
 }
 
 type ToolTrace struct {

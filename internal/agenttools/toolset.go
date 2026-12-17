@@ -34,12 +34,16 @@ type Options struct {
 	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
 	PantheonGET  func(ctx context.Context, path string) (string, error)
 	Limits       Limits
+	Observe      func(ctx context.Context, name, argsJSON string) func(output string, isError, finished bool)
+	Session      context.Context
 }
 
 type Toolset struct {
-	executor Executor
-	handle   runtime.SandboxHandle
-	opts     Options
+	executor    Executor
+	handle      runtime.SandboxHandle
+	opts        Options
+	mcpSlot     chan struct{}
+	mcpFinished bool
 }
 
 func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (*Toolset, error) {
@@ -59,7 +63,7 @@ func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (
 		MaxSearchResults: positiveOr(opts.Limits.MaxSearchResults, 200),
 		MaxOutputBytes:   positiveOr(opts.Limits.MaxOutputBytes, 64*1024),
 	}
-	return &Toolset{executor: executor, handle: handle, opts: opts}, nil
+	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1)}, nil
 }
 
 func positiveOr(n, fallback int) int {
@@ -196,6 +200,10 @@ func (t *Toolset) OpenAITools() []map[string]any {
 
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
+	if t.opts.Observe != nil {
+		done := t.opts.Observe(ctx, name, argsJSON)
+		defer func() { done(output, isError, finished) }()
+	}
 	for _, d := range t.tools() {
 		if d.name == name {
 			out, err := d.call(ctx, []byte(argsJSON))
