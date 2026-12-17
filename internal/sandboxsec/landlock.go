@@ -37,6 +37,8 @@ func DefaultWorkerPolicy() LandlockPolicy {
 			"/dev/random",
 			"/dev/urandom",
 			"/dev/tty",
+			"/dev/ptmx",
+			"/dev/pts",
 		},
 	}
 }

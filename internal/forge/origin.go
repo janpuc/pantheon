@@ -28,7 +28,7 @@ import (
 
 const (
 	maxHeadFileBytes = 256 * 1024
-	maxHeadFiles     = 400
+	maxHeadFiles     = 2000
 )
 
 // Manager coordinates native bare Git repositories, Forge change operations,

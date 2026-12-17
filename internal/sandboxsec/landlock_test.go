@@ -23,7 +23,7 @@ const (
 func TestDefaultWorkerPolicy(t *testing.T) {
 	p := DefaultWorkerPolicy()
 	wantRO := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/dev", "/opt"}
-	wantRW := []string{"/workspace", "/tmp", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"}
+	wantRW := []string{"/workspace", "/tmp", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/pts"}
 
 	if len(p.ReadOnlyPaths) != len(wantRO) {
 		t.Fatalf("ReadOnlyPaths len = %d, want %d (%v)", len(p.ReadOnlyPaths), len(wantRO), p.ReadOnlyPaths)
