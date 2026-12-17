@@ -88,6 +88,32 @@ func (w *workflowRunStarter) CancelRun(ctx context.Context, runID, reason string
 	return w.wf.CancelRun(ctx, runID, reason)
 }
 
+type workflowPlayAdapter struct {
+	wf *workflow.Manager
+}
+
+func (a *workflowPlayAdapter) StartSketch(ctx context.Context, in codemode.SketchInput) (any, error) {
+	return a.wf.StartSketch(ctx, workflow.SketchInput{Prompt: in.Prompt, Model: in.Model, Kind: in.Kind})
+}
+
+func (a *workflowPlayAdapter) PromoteSketch(ctx context.Context, sketchID string, in codemode.PromoteSketchInput) (any, error) {
+	return a.wf.PromoteSketch(ctx, sketchID, workflow.PromoteSketchInput{
+		SpaceID: in.SpaceID, Name: in.Name, Stage: brain.ProjectStage(in.Stage),
+	})
+}
+
+func (a *workflowPlayAdapter) StartArena(ctx context.Context, in codemode.ArenaInput) (any, error) {
+	return a.wf.StartArena(ctx, workflow.ArenaInput{
+		SpaceID: in.SpaceID, Prompt: in.Prompt, Models: in.Models, Count: in.Count,
+	})
+}
+
+func (a *workflowPlayAdapter) PickArena(ctx context.Context, arenaID string, in codemode.ArenaPickInput) (any, error) {
+	return a.wf.PickArena(ctx, arenaID, workflow.ArenaPickInput{
+		WinnerAgentID: in.WinnerAgentID, RemixPrompt: in.RemixPrompt, SourceAgentIDs: in.SourceAgentIDs,
+	})
+}
+
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "--dump-openapi" || arg == "-dump-openapi" {
@@ -266,6 +292,7 @@ func main() {
 	})
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
 	cmEngine.Forge = &forgeCodeModeAdapter{Manager: forgeMgr}
+	cmEngine.Play = &workflowPlayAdapter{wf: wfManager}
 
 	authenticator, err := auth.New(ctx, auth.Config{
 		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),

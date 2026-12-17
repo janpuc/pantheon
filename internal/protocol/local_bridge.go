@@ -285,6 +285,7 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 		"- pantheon.listProjects(), pantheon.getProject(id), pantheon.deleteProject(id)\n" +
 		"- pantheon.recall(query, scope?, limit?), pantheon.retain(statement, scope?, layer?, confidence?)\n" +
 		"- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.listDecisions()\n" +
+		"- Play surfaces: pantheon.startSketch(prompt, opts?), pantheon.promoteSketch(id, opts?), pantheon.startArena(prompt, opts?), pantheon.pickArena(id, opts?). Use startSketch for casual sketch requests and startArena for parallel model variants instead of a full Space build. Use pickArena for picks and remixes such as mixing B's layout with A's speed and promoteSketch to make a Sketch a Space.\n" +
 		"- Stop a Forge run with pantheon.cancelRun(runId, reason?). Never suggest kubectl or Restate admin calls for this.\n" +
 		"- Inspect Space Git with pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), and pantheon.gitRead(spaceId, path, ref?). These tools are read only.\n" +
 		"- Ask about an irreversible action with pantheon.emitCard({project_id?, title, summary, body?, options?}).\n" +
