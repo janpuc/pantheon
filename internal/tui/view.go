@@ -71,16 +71,34 @@ func (m *Model) toggleAllToolsExpanded() { m.toolsExpanded = !m.toolsExpanded; m
 
 func (m *Model) refreshViewportContent() {
 	w, h := m.dims()
-	if len(m.items) == 0 {
-		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
-		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
-		doc := RenderEmptyCanvasEmblemWithForge(m.theme, w, vpH, m.animFrame, m.project, m.streaming, m.keys, forgingTitle, forgeReadyN)
-		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts, m.streamLinks, m.streamDocLines = nil, nil, nil, nil, strings.Split(doc, "\n")
+	baseURL := m.baseURL()
+	if m.focusedAgentID != "" {
+		doc := m.focusedAgentDocument(w)
+		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
+		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
+		m.streamDocLines = strings.Split(doc, "\n")
 		m.viewport.SetContent(doc)
 		m.viewport.GotoTop()
 		return
 	}
-	baseURL := m.baseURL()
+	if len(m.items) == 0 {
+		vpH := pick(m.viewport.Height > 0, m.viewport.Height, max(4, h-6))
+		forgingTitle, forgeReadyN := m.forgeSanctuaryState()
+		doc := RenderEmptyCanvasEmblemWithForge(m.theme, w, vpH, m.animFrame, m.project, m.streaming, m.keys, forgingTitle, forgeReadyN)
+		if extra := m.renderStreamExtras(w); extra != "" {
+			doc = extra + "\n\n" + doc
+		}
+		m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = nil, nil, nil
+		m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
+		m.streamDocLines = strings.Split(doc, "\n")
+		m.viewport.SetContent(doc)
+		if m.autoScroll {
+			m.viewport.GotoBottom()
+		} else {
+			m.viewport.GotoTop()
+		}
+		return
+	}
 	if m.streamCache == nil {
 		m.streamCache = newStreamItemCache()
 	}
@@ -99,6 +117,9 @@ func (m *Model) refreshViewportContent() {
 		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier, ResolveDispatch: m.resolveDispatch,
 		ResolveRunCard: m.resolveRunCard, RunCardExpanded: m.expandedRunCards,
 	})
+	if extra := m.renderStreamExtras(w); extra != "" {
+		doc += "\n\n" + extra
+	}
 	m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = toolZones, turnLines, starts
 	m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
 	if strings.HasPrefix(m.hoveredTarget, "stream:link:") {

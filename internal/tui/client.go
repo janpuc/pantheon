@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1011,4 +1012,224 @@ func decodeSSEStream(r io.Reader, ch chan<- SSEChunk) (receivedContent, sawTermi
 		}
 	}
 	return receivedContent, sawTerminal, scanner.Err()
+}
+
+// V2Agent is one Agent row of the v2 projection with readable naming and Preview metadata.
+type V2Agent struct {
+	brain.Agent
+	PreviewURL           string `json:"preview_url,omitempty"`
+	ScreenshotArtifactID string `json:"screenshot_artifact_id,omitempty"`
+	LatestStepSummary    string `json:"latest_step_summary,omitempty"`
+}
+
+// V2Snapshot is the complete v2 state projection clients load before replaying events.
+type V2Snapshot struct {
+	WatermarkSeq int64                      `json:"watermark_seq"`
+	Spaces       []brain.Project            `json:"spaces"`
+	Agents       []V2Agent                  `json:"agents"`
+	Blocked      []brain.BlockedItem        `json:"blocked"`
+	Previews     []brain.Preview            `json:"previews"`
+	Usage        map[string]usage.PlanQuota `json:"usage"`
+}
+
+// V2AgentDetail is the full dive view of one Agent with events, steps, previews, and result.
+type V2AgentDetail struct {
+	Agent    V2Agent              `json:"agent"`
+	Events   []brain.OrderedEvent `json:"events"`
+	Steps    []brain.RunStep      `json:"steps"`
+	Previews []brain.Preview      `json:"previews"`
+	Result   *brain.Run           `json:"result"`
+}
+
+// V2Event is one ordered event from GET /api/v1/events.
+type V2Event struct {
+	Seq     int64           `json:"seq,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	Kind    string          `json:"kind"`
+	Event   string          `json:"event,omitempty"`
+	SpaceID string          `json:"space_id,omitempty"`
+	AgentID string          `json:"agent_id,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// Aliases keep both word orders available to callers.
+type AgentV2 = V2Agent
+type SnapshotV2 = V2Snapshot
+type AgentDetailV2 = V2AgentDetail
+
+// GetSnapshot loads the v2 state snapshot with its event watermark.
+func (c *Client) GetSnapshot(ctx context.Context) (*V2Snapshot, error) {
+	return apiDo[*V2Snapshot](c, ctx, http.MethodGet, "/api/v1/snapshot", nil)
+}
+
+// ListAgents lists active and historical Agents with readable names, previews, and latest step.
+func (c *Client) ListAgents(ctx context.Context, spaceID string, limit int) ([]V2Agent, error) {
+	q := url.Values{}
+	if s := strings.TrimSpace(spaceID); s != "" {
+		q.Set("space_id", s)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/api/v1/agents"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	agents, err := apiKey[[]V2Agent](c, ctx, http.MethodGet, path, nil, "agents")
+	return agents, err
+}
+
+// GetAgent loads one Agent's full dive view by ID or readable name.
+func (c *Client) GetAgent(ctx context.Context, idOrName, spaceID string) (*V2AgentDetail, error) {
+	ref := strings.TrimSpace(idOrName)
+	if ref == "" {
+		return nil, fmt.Errorf("agent id or name is required")
+	}
+	path := withQueryParam("/api/v1/agents/"+url.PathEscape(ref), "space_id", spaceID)
+	return apiDo[*V2AgentDetail](c, ctx, http.MethodGet, path, nil)
+}
+
+// SteerAgent queues a mid-flight steering message for an active Agent.
+func (c *Client) SteerAgent(ctx context.Context, id, message string) error {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("message is required")
+	}
+	return c.post(ctx, "/api/v1/agents/"+url.PathEscape(ref)+"/steer", map[string]any{"message": message})
+}
+
+// StopAgent stops an active Agent and cancels its run.
+func (c *Client) StopAgent(ctx context.Context, id string) error {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	return c.post(ctx, "/api/v1/agents/"+url.PathEscape(ref)+"/stop", map[string]any{})
+}
+
+// AnswerBlocked closes an open Blocked item with Jan's answer.
+func (c *Client) AnswerBlocked(ctx context.Context, id, answer string) error {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return fmt.Errorf("blocked item id is required")
+	}
+	return c.post(ctx, "/api/v1/blocked/"+url.PathEscape(ref)+"/answer", map[string]any{"answer": answer})
+}
+
+// StreamEventsV2 replays ordered v2 events after afterSeq and streams live events with Last-Event-ID resume.
+func (c *Client) StreamEventsV2(ctx context.Context, afterSeq int64) <-chan V2Event {
+	ch := make(chan V2Event, 64)
+	go func() {
+		defer close(ch)
+		lastSeq := afterSeq
+		minDelay := pick(c.RealtimeRetryMin > 0, c.RealtimeRetryMin, 250*time.Millisecond)
+		maxDelay := pick(c.RealtimeRetryMax > 0, c.RealtimeRetryMax, 5*time.Second)
+		if maxDelay < minDelay {
+			maxDelay = minDelay
+		}
+		delay := minDelay
+		httpCli := c.Stream
+		if httpCli == nil {
+			httpCli = c.HTTP
+		}
+		if httpCli == nil {
+			httpCli = http.DefaultClient
+		}
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			path := "/api/v1/events?after=" + strconv.FormatInt(lastSeq, 10)
+			req, err := c.newRequest(ctx, http.MethodGet, path, nil, "")
+			if err == nil {
+				req.Header.Set("Accept", "text/event-stream")
+				if lastSeq > 0 {
+					req.Header.Set("Last-Event-ID", strconv.FormatInt(lastSeq, 10))
+				}
+				resp, rerr := httpCli.Do(req)
+				if rerr == nil {
+					ct := strings.ToLower(resp.Header.Get("Content-Type"))
+					if resp.StatusCode < 300 && !strings.Contains(ct, "application/json") {
+						delay = minDelay
+						_ = decodeV2EventStream(ctx, resp.Body, ch, &lastSeq)
+					} else {
+						_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+					}
+					_ = resp.Body.Close()
+					if ctx.Err() != nil {
+						return
+					}
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(maxDelay, delay*2)
+		}
+	}()
+	return ch
+}
+
+func decodeV2EventStream(ctx context.Context, r io.Reader, ch chan<- V2Event, lastSeq *int64) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	id, event := "", ""
+	var data []string
+	reset := func() { id, event, data = "", "", nil }
+	dispatch := func() bool {
+		if event == "" && len(data) == 0 && id == "" {
+			return true
+		}
+		ev := V2Event{ID: id, Kind: event, Event: event}
+		raw := strings.TrimSpace(strings.Join(data, "\n"))
+		if raw == "" {
+			raw = "{}"
+		}
+		ev.Data = json.RawMessage(raw)
+		if n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64); err == nil && n >= 0 {
+			ev.Seq = n
+			if n > *lastSeq {
+				*lastSeq = n
+			}
+		}
+		populateV2Event(&ev)
+		reset()
+		if ev.Kind == "" && len(bytes.TrimSpace(ev.Data)) <= 2 {
+			return true
+		}
+		select {
+		case ch <- ev:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		switch {
+		case line == "":
+			if !dispatch() {
+				return ctx.Err()
+			}
+		case strings.HasPrefix(line, ":"):
+		case strings.HasPrefix(line, "id:"):
+			id = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			v := strings.TrimPrefix(line, "data:")
+			data = append(data, strings.TrimPrefix(v, " "))
+		}
+	}
+	if len(data) > 0 || event != "" || id != "" {
+		if !dispatch() {
+			return ctx.Err()
+		}
+	}
+	return scanner.Err()
 }

@@ -247,6 +247,20 @@ type Model struct {
 	peekUndo                                            *PeekState
 	undo                                                *undoOffer
 	caret                                               *caretTracker
+	agents                                              []V2Agent
+	previews                                            map[string]brain.Preview
+	blocked                                             []brain.BlockedItem
+	v2Watermark                                         int64
+	agentSel                                            int
+	focusedAgentID, focusedAgentName                    string
+	focusedAgent                                        *V2Agent
+	focusedAgentDetail                                  *V2AgentDetail
+	focusedEvents                                       []V2Event
+	v2Results                                           []V2Event
+	focusedTraceOpen                                    bool
+	v2EventsCh                                          <-chan V2Event
+	v2EventsCancel                                      context.CancelFunc
+	v2EventsStarted                                     bool
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -399,7 +413,7 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{textarea.Blink, tickAnimAfter(m.tickGen), m.cmdFetchStatus(), m.cmdFetchEvents(), m.cmdFetchProjects(), m.cmdFetchForgeChanges()}
 	if m.client != nil && strings.TrimSpace(m.client.BaseURL) != "" {
-		cmds = append(cmds, m.cmdStartRealtime())
+		cmds = append(cmds, m.cmdStartRealtime(), m.cmdFetchSnapshotV2())
 	}
 	if m.bootSplashActive {
 		d := time.Duration(m.uiCfg.EffectiveBootSplashMs()) * time.Millisecond
@@ -535,6 +549,27 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitRealtimePulse(msg.ch)
 	case realtimePulseMsg:
 		return m.handleRealtimePulse(msg)
+	case v2SnapshotMsg:
+		return m.handleV2Snapshot(msg)
+	case v2EventsStartedMsg:
+		if m.v2EventsCancel != nil {
+			m.v2EventsCancel()
+		}
+		m.v2EventsCh, m.v2EventsCancel, m.v2EventsStarted = msg.ch, msg.cancel, true
+		return m, waitV2Event(msg.ch)
+	case v2EventMsg:
+		return m.handleV2EventMsg(msg)
+	case v2EventsClosedMsg:
+		m.v2EventsCh = nil
+		return m, nil
+	case v2AgentsMsg:
+		return m.handleV2Agents(msg)
+	case v2AgentDetailMsg:
+		return m.handleV2AgentDetail(msg)
+	case v2SteerMsg:
+		return m.handleV2Steer(msg)
+	case v2AnswerMsg:
+		return m.handleV2Answer(msg)
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))

@@ -20,8 +20,9 @@ type streamDockHitMap struct {
 	atStart, atIdx0, atCount          int
 	attachStart, attachCount          int
 	stripStart, stripCount            int
+	agentStart, agentCount            int
 	railLine, composerLine            int
-	stripIDs                          []string
+	stripIDs, agentIDs                []string
 }
 
 // composerChip names the target of the composer on its left: the Space, a mode or a change.
@@ -29,6 +30,12 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 	switch {
 	case m.peek.Open:
 		return "? peek", m.theme.Warning
+	case m.focusedAgentID != "":
+		name := m.focusedAgentName
+		if name == "" {
+			name = m.agentDisplayNameForID(m.focusedAgentID)
+		}
+		return clipText("in "+name, 20), m.theme.Accent
 	case m.forgeComposerFocused():
 		return m.forgeComposerChip(), m.theme.Accent
 	case m.composerMode == modeQuestion:
@@ -156,7 +163,7 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	var dock []string
 	lineOffset := 0
-	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, stripStart: -1, railLine: -1, composerLine: -1}
+	hit := streamDockHitMap{slashStart: -1, atStart: -1, attachStart: -1, stripStart: -1, agentStart: -1, railLine: -1, composerLine: -1}
 	appendBlock := func(s string) {
 		dock = append(dock, s)
 		lineOffset += strings.Count(s, "\n") + 1
@@ -242,6 +249,10 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 	if rows := m.queuedRows(width); len(rows) > 0 {
 		appendBlock(strings.Join(rows, "\n"))
 	}
+	if rows, ids := m.liveAgentRows(width); len(rows) > 0 {
+		hit.agentStart, hit.agentCount, hit.agentIDs = lineOffset, len(rows), ids
+		appendBlock(strings.Join(rows, "\n"))
+	}
 
 	hit.railLine = lineOffset
 	appendBlock(m.renderRail(width))
@@ -268,7 +279,8 @@ func (m *Model) resizeLayout() {
 	l := m.layout()
 	m.composer.SetWidth(m.composerInnerWidth())
 	dock, _ := m.streamBottomDockLayout(m.width)
-	m.viewport.Width, m.viewport.Height = max(24, m.width), max(1, l.bodyH-lipgloss.Height(dock))
+	bannerH := m.streamBannerHeight(m.width)
+	m.viewport.Width, m.viewport.Height = max(24, m.width), max(1, l.bodyH-bannerH-lipgloss.Height(dock))
 }
 
 func (m Model) streamDockTargetAt(y, vpEndY int, hit streamDockHitMap) (kind string, idx int) {
@@ -284,6 +296,8 @@ func (m Model) streamDockTargetAt(y, vpEndY int, hit streamDockHitMap) (kind str
 		return "attach", rel - hit.attachStart
 	case hit.stripStart >= 0 && rel >= hit.stripStart && rel < hit.stripStart+hit.stripCount:
 		return "strip", rel - hit.stripStart
+	case hit.agentStart >= 0 && rel >= hit.agentStart && rel < hit.agentStart+hit.agentCount:
+		return "agent", rel - hit.agentStart
 	case rel == hit.railLine:
 		return "rail", -1
 	default:
@@ -331,8 +345,13 @@ func (m Model) renderBaseView(w, h int) string {
 		body = highlight(rendered, "forge", 0)
 	} else {
 		bottomDock, _ := m.streamBottomDockLayout(w)
+		banner := m.renderBlockedBanner(w)
+		bannerH := 0
+		if banner != "" {
+			bannerH = lipgloss.Height(banner)
+		}
 		vp := m.viewport
-		vp.Height = max(1, l.bodyH-lipgloss.Height(bottomDock))
+		vp.Height = max(1, l.bodyH-bannerH-lipgloss.Height(bottomDock))
 		if m.autoScroll {
 			vp.GotoBottom()
 		}
@@ -346,7 +365,11 @@ func (m Model) renderBaseView(w, h int) string {
 			copy(vpLines[len(vpLines)-len(sheet):], sheet)
 			vpView = strings.Join(vpLines, "\n")
 		}
-		body = vpView + "\n" + bottomDock
+		if banner != "" {
+			body = banner + "\n" + vpView + "\n" + bottomDock
+		} else {
+			body = vpView + "\n" + bottomDock
+		}
 	}
 	parts := []string{header, clampBody(body)}
 	if l.statusH > 0 {
@@ -659,8 +682,9 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 	if m.peek.Open {
 		return m, nil
 	}
-	if y >= topY && y < vpEndY {
-		docLine := m.viewport.YOffset + (y - topY)
+	vpTopY := topY + m.streamBannerHeight(w)
+	if y >= vpTopY && y < vpEndY {
+		docLine := m.viewport.YOffset + (y - vpTopY)
 		for _, rng := range m.streamToolLines {
 			if docLine >= rng.Start && docLine < rng.End {
 				switch rng.Kind {
@@ -717,6 +741,13 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 			return m.openForgeOnChange(hit.stripIDs[idx])
 		}
 		return m.openChangeHistory()
+	case "agent":
+		if idx >= 0 && idx < hit.agentCount {
+			m.agentSel = idx
+			m.haptics.TriggerClick()
+			m.refreshViewportContent()
+		}
+		return m, nil
 	case "rail":
 		if z, ok := m.railRightZone(w, y); ok && z.Contains(x, y) {
 			m.haptics.TriggerClick()
@@ -765,8 +796,9 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		return m.forgeHoverAt(x, y, topY, w, h)
 	}
 	vpEndY, hit := m.streamViewportEndY(topY, w, h)
-	if y >= topY && y < vpEndY {
-		docLine := m.viewport.YOffset + (y - topY)
+	vpTopY := topY + m.streamBannerHeight(w)
+	if y >= vpTopY && y < vpEndY {
+		docLine := m.viewport.YOffset + (y - vpTopY)
 		for _, rng := range m.streamToolLines {
 			if docLine == rng.Start {
 				return pick(rng.Kind == "live_tool", fmt.Sprintf("stream:live_tool:%d:%d", rng.ItemIdx, rng.ToolIdx), fmt.Sprintf("stream:%s:%d", rng.Kind, rng.ItemIdx))

@@ -195,6 +195,10 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})
 		x += 2 + len(hint)
 	}
+	if breadcrumb := m.agentFocusBreadcrumb(); breadcrumb != "" {
+		left += "  " + m.theme.MetaText.Render(clipText(breadcrumb, 28))
+		x += 2 + lipgloss.Width(clipText(breadcrumb, 28))
+	}
 
 	att := m.attention()
 	counters := func(level int) []chromeChip {
@@ -535,6 +539,8 @@ func (m Model) streamHints() []keyHint {
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
+	case m.focusedAgentID != "":
+		return []keyHint{{id: "hint:agent_trace", key: "x", label: pick(m.focusedTraceOpen, "hide trace", "trace")}, {id: "hint:out", key: "Esc", label: "out"}}
 	case m.transcriptFocus && m.focusedRunCard() != nil:
 		v := m.resolveRunCard(*m.focusedRunCard(), false, 0)
 		hints := []keyHint{{id: "hint:block_move", key: "j/k", label: "move"}, m.hintFor("block_fold", "details")}

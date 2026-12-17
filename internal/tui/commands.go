@@ -39,13 +39,21 @@ func (m Model) usageErr(usageText string) (tea.Model, tea.Cmd) {
 
 func init() {
 	slashCommandRegistry = []slashCommandDef{
-		{cmd: "/in", group: "Space", arg: "<space>", hint: "mount or create a Space", keyAction: "palette", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/in", group: "Space", arg: "<space|agent>", hint: "mount a Space or dive into an Agent", keyAction: "palette", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if rest == "" {
 				return m.openPickerScoped(pickerScopeSpaces), nil
 			}
+			if ag := m.agentByRef(rest); ag != nil {
+				return m.diveAgent(*ag)
+			}
 			return m.mountProject(rest)
 		}},
-		{cmd: "/out", group: "Space", hint: "back to the global Stream", zeroArg: true, when: func(m Model) bool { return m.project != "" }, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.mountProject("") }},
+		{cmd: "/out", group: "Space", hint: "step out to the parent Stream", zeroArg: true, when: func(m Model) bool { return m.project != "" || m.focusedAgentID != "" }, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
+			if m.focusedAgentID != "" {
+				return m.stepOutAgent()
+			}
+			return m.mountProject("")
+		}},
 		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let the Mouth and ! shell touch files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
 		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before the Mouth edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if m.bridge == nil {
@@ -90,6 +98,17 @@ func init() {
 		{cmd: "/retry", group: "Stream", hint: "undo and resend the last turn", keyAction: "retry", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(true) }},
 		{cmd: "/undo", group: "Stream", hint: "undo the last turn back into the composer", keyAction: "undo", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(false) }},
 		{cmd: "/clear", group: "Stream", hint: "clear the visible transcript, history is kept", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.clearStreamCanvas() }},
+		{cmd: "/history", group: "Stream", hint: "open past Agents and dive into one", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.openAgentHistory() }},
+		{cmd: "/answer", group: "Stream", arg: "<text>", hint: "answer the Blocked item", minArgs: 1, usage: "Usage: /answer <text>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			item := m.focusedBlockedItem()
+			if item == nil {
+				return m.usageErr("Nothing is Blocked right now.")
+			}
+			if strings.TrimSpace(rest) == "" {
+				return m.usageErr("Usage: /answer <text>")
+			}
+			return m, m.cmdAnswerBlocked(item.ID, rest)
+		}},
 
 		{cmd: "/changes", group: "Changes", hint: "open the change history, Esc closes it", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.openChangeHistory() }},
 		{cmd: "/build", group: "Changes", arg: "<brief>", hint: "start work in the mounted Space", minArgs: 1, usage: "Usage: /build <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
