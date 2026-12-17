@@ -395,8 +395,8 @@ func (s *Store) ClaimIncidentAgent(ctx context.Context, fingerprint, spaceID, wa
 	now := time.Now().UTC()
 	claimed := false
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO incidents (fingerprint, space_id, watcher_id, first_at, last_at, attempts, agent_id, state) VALUES (?, ?, ?, ?, ?, 1, ?, 'running') ON CONFLICT(fingerprint) DO NOTHING`),
-			fingerprint, spaceID, watcherID, now, now, agentID)
+		res, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO incidents (fingerprint, space_id, watcher_id, first_at, last_at, attempts, agent_id, state, last_attempt_at) VALUES (?, ?, ?, ?, ?, 1, ?, 'running', ?) ON CONFLICT(fingerprint) DO NOTHING`),
+			fingerprint, spaceID, watcherID, now, now, agentID, now)
 		if err != nil {
 			return err
 		}
@@ -406,8 +406,8 @@ func (s *Store) ClaimIncidentAgent(ctx context.Context, fingerprint, spaceID, wa
 			claimed = true
 			return nil
 		}
-		res, err = tx.ExecContext(ctx, s.rebind(`UPDATE incidents SET agent_id = ?, state = 'running', attempts = attempts + 1, last_at = ? WHERE fingerprint = ? AND state <> 'running'`),
-			agentID, now, fingerprint)
+		res, err = tx.ExecContext(ctx, s.rebind(`UPDATE incidents SET agent_id = ?, state = 'running', attempts = attempts + 1, last_at = ?, last_attempt_at = ? WHERE fingerprint = ? AND state <> 'running'`),
+			agentID, now, now, fingerprint)
 		if err != nil {
 			return err
 		}
@@ -426,8 +426,9 @@ func (s *Store) ReleaseIncidentAgent(ctx context.Context, fingerprint, agentID, 
 	if strings.TrimSpace(state) == "" {
 		state = "open"
 	}
-	return s.execErr(ctx, `UPDATE incidents SET state = ?, last_at = ? WHERE fingerprint = ? AND agent_id = ? AND state = 'running'`,
-		state, time.Now().UTC(), strings.TrimSpace(fingerprint), strings.TrimSpace(agentID))
+	now := time.Now().UTC()
+	return s.execErr(ctx, `UPDATE incidents SET state = ?, last_at = ?, last_attempt_at = ? WHERE fingerprint = ? AND agent_id = ? AND state = 'running'`,
+		state, now, now, strings.TrimSpace(fingerprint), strings.TrimSpace(agentID))
 }
 
 // ReclaimExpiredLeases transfers expired running leases to newOwner and marks incomplete external tool calls ambiguous.

@@ -140,6 +140,7 @@ type Manager struct {
 	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	LiveCheck           func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error)
+	WatcherHook         func(context.Context, brain.Watcher) (fingerprint, finding string, fired bool, err error)
 	CIPollInterval      time.Duration
 	CIWatchTimeout      time.Duration
 	Logger              *slog.Logger
@@ -148,6 +149,7 @@ type Manager struct {
 	inflight      *inflightRegistry
 	agentMCP      *agentMCPRegistry
 	previewState  *previewState
+	tendStart     func(context.Context, tendRequest) (string, error)
 }
 
 type inflightRegistry struct {
@@ -2198,25 +2200,7 @@ func (m *Manager) runSparkSpike(ctx context.Context, in SparkInput) (*brain.Task
 }
 
 func (m *Manager) checkProjectDecay(ctx context.Context) (int, error) {
-	projects, err := m.Brain.Store.ListProjects(ctx)
-	if err != nil {
-		return 0, err
-	}
-	cutoff, created := time.Now().UTC().Add(-7*24*time.Hour), 0
-	for _, p := range projects {
-		if p.Stage == brain.StageParked || p.Stage == brain.StageArchived || p.Stage == brain.StageMaintaining || !p.LastTouchedAt.Before(cutoff) {
-			continue
-		}
-		if m.Brain.Store.CreateTask(ctx, newInboxTask(p.ID, "7-Day Decay Guard: "+p.Name,
-			fmt.Sprintf("Project %s has been idle since %s.", p.Name, p.LastTouchedAt.Format(time.DateOnly)),
-			brain.TaskKindMaintenance, 30, &brain.InboxCard{
-				Summary: fmt.Sprintf("No activity for 7+ days on %s (%s).", p.Name, p.Stage),
-				Options: []brain.CardOption{{Key: "resume", Label: "Resume", Style: "primary"}, {Key: "park", Label: "Park with Wake Condition", Style: "secondary"}, {Key: "archive", Label: "Archive", Style: "danger"}},
-			})) == nil {
-			created++
-		}
-	}
-	return created, nil
+	return m.RunGentleMomentumCheck(ctx)
 }
 
 func (m *Manager) emit(eventType string, payload map[string]any) {

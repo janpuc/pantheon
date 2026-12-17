@@ -289,7 +289,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS guard_overrides (agent_id TEXT NOT NULL, command_hash TEXT NOT NULL, space_id TEXT NOT NULL DEFAULT '', blocked_id TEXT NOT NULL DEFAULT '', command TEXT NOT NULL DEFAULT '', rule TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', consumed BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, consumed_at TIMESTAMP NULL, PRIMARY KEY (agent_id, command_hash))`,
 		`CREATE TABLE IF NOT EXISTS checked_rules (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', spec_json TEXT NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS watchers (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', every_sec INTEGER NOT NULL DEFAULT 0, next_at TIMESTAMP NULL, cooldown_sec INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 2, enabled BOOLEAN NOT NULL DEFAULT TRUE)`,
-		`CREATE TABLE IF NOT EXISTS incidents (fingerprint TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', watcher_id TEXT NOT NULL DEFAULT '', first_at TIMESTAMP NOT NULL, last_at TIMESTAMP NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, agent_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open')`,
+		`CREATE TABLE IF NOT EXISTS incidents (fingerprint TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', watcher_id TEXT NOT NULL DEFAULT '', first_at TIMESTAMP NOT NULL, last_at TIMESTAMP NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, agent_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open', finding TEXT NOT NULL DEFAULT '', coalesced INTEGER NOT NULL DEFAULT 0, blocked_id TEXT NOT NULL DEFAULT '', last_attempt_at TIMESTAMP NULL)`,
 		`CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, scope TEXT NOT NULL, layer TEXT NOT NULL, statement TEXT NOT NULL, provenance_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', superseded_by TEXT NOT NULL DEFAULT '', confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8, verify_cmd TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NULL, embedding BYTEA NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_claims_scope_status ON claims(scope, status)`,
 		`CREATE TABLE IF NOT EXISTS compiled_contexts (scope TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, packet_markdown TEXT NOT NULL, token_count INTEGER NOT NULL DEFAULT 0, last_event_id TEXT NOT NULL DEFAULT '', compiled_at TIMESTAMP NOT NULL)`,
@@ -420,6 +420,16 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if err := s.addColumn(ctx, "runs", "origin_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
+	}
+	for column, definition := range map[string]string{
+		"finding":         "TEXT NOT NULL DEFAULT ''",
+		"coalesced":       "INTEGER NOT NULL DEFAULT 0",
+		"blocked_id":      "TEXT NOT NULL DEFAULT ''",
+		"last_attempt_at": "TIMESTAMP NULL",
+	} {
+		if err := s.addColumn(ctx, "incidents", column, definition); err != nil {
+			return err
+		}
 	}
 	if err := s.migrateForgeNumbers(ctx); err != nil {
 		return err

@@ -508,12 +508,30 @@ func main() {
 		}
 	})
 
-	// Periodic 7-Day Decay Guard check (every 6 hours via MomentumScheduler).
+	// Bounded self-tending watchers tick every 5 minutes.
+	runPeriodic(ctx, 5*time.Minute, 30*time.Second, 0, func(wctx context.Context) {
+		results, err := wfManager.RunDueWatchers(wctx, time.Now().UTC())
+		if err != nil {
+			logger.Warn("periodic watcher tick failed", "err", err)
+			return
+		}
+		fired := 0
+		for _, result := range results {
+			if result.Action == "fired" {
+				fired++
+			}
+		}
+		if fired > 0 {
+			logger.Info("watchers fired bounded tend agents", "count", fired)
+		}
+	})
+
+	// Gentle 14-day momentum parks idle Building Spaces quietly every 6 hours.
 	runPeriodic(ctx, 6*time.Hour, 30*time.Second, 0, func(dctx context.Context) {
-		if n, err := wfManager.TriggerDecayCheck(dctx); err != nil {
-			logger.Warn("periodic decay check failed", "err", err)
+		if n, err := wfManager.RunGentleMomentumCheck(dctx); err != nil {
+			logger.Warn("periodic gentle momentum check failed", "err", err)
 		} else if n > 0 {
-			logger.Info("periodic decay check emitted cards", "count", n)
+			logger.Info("gentle momentum quietly parked idle spaces", "count", n)
 		}
 	})
 
