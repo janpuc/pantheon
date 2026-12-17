@@ -36,9 +36,9 @@ export interface RunItem {
   verdict?: { success: boolean; summary: string; artifact_id?: string; files_created?: string[]; sensors?: SensorVerdict[] };
 }
 export interface RunStep {
-  id: string; run_id: string; project_id?: string; seq: number; step_name: string; phase: string; status: "running" | "done" | "failed";
+  id: string; run_id: string; project_id?: string; seq: number; step_name: string; phase: string; status: "running" | "done" | "failed" | "cancelled";
   role?: string; model?: string; route_reason?: string; summary?: string; thinking?: string; files_touched?: string[];
-  stdout_tail?: string; stderr_tail?: string; output_tokens?: number; tokens_per_sec?: number; elapsed_ms?: number; started_at: string;
+  detail?: string; stdout_tail?: string; stderr_tail?: string; output_tokens?: number; tokens_per_sec?: number; elapsed_ms?: number; started_at: string;
 }
 export interface RunSteer { id: string; run_id: string; message: string; immediate?: boolean; created_at: string; applied_at?: string; applied_step?: string; }
 export interface ModelPolicyView { scope: string; role: "chat" | "code" | "fast" | "deep" | "review"; primary_model: string; fallbacks: string[]; enabled: boolean; is_override: boolean; description: string; }
