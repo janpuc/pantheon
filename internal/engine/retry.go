@@ -19,6 +19,7 @@ const (
 	ErrCodeRateLimited          = "rate_limited"
 	ErrCodeUpstreamUnavailable  = "upstream_unavailable"
 	ErrCodeTimeout              = "timeout"
+	ErrCodeOutputLimit          = "output_limit"
 	ErrCodeAuthExpired          = "auth_expired"
 	ErrCodeInvalidRequest       = "invalid_request"
 	ErrCodeCancelled            = "cancelled"
@@ -187,6 +188,8 @@ func (e *EngineError) WithModelOutcome(model, outcome string) *EngineError {
 		reason = "provider rate limit"
 	case e.Code == ErrCodeTimeout:
 		reason = "response timed out"
+	case e.Code == ErrCodeOutputLimit:
+		reason = "ran out of output budget while thinking"
 	case e.Code == ErrCodeSubRunnerUnreachable:
 		reason = "model runner unavailable"
 	case e.Code == ErrCodeUpstreamUnavailable:

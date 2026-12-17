@@ -29,11 +29,17 @@ type ProviderEndpoint struct {
 	SessionHeader string
 }
 
+type APIModelOptions struct {
+	ReasoningEffort string
+	MaxOutputTokens int
+}
+
 // APIAdapter speaks OpenAI-compatible HTTP (gateway.llmUrl and/or direct providers) with native 2-tool Code Mode loop.
 type APIAdapter struct {
 	BaseURL         string
 	APIKey          string
 	Providers       map[string]ProviderEndpoint
+	ModelOptions    map[string]APIModelOptions
 	CodeMode        *codemode.Engine
 	HTTPClient      *http.Client
 	IdleReadTimeout time.Duration
@@ -181,16 +187,18 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
 	}
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
-	resp, err := a.chatCompletion(ctx, model, msgs, false)
+	resp, err := a.chatCompletion(ctx, TurnRequest{Model: model}, msgs, false)
 	if err != nil {
 		return "", CompletionUsage{}, err
 	}
-	if len(resp.Choices) == 0 {
-		return "", CompletionUsage{}, fmt.Errorf("empty completion choices from model %s", model)
-	}
-	return resp.Choices[0].Message.Content, CompletionUsage{
+	usage := CompletionUsage{
 		InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
-	}, nil
+	}
+	if len(resp.Choices) == 0 {
+		return "", usage, fmt.Errorf("empty completion choices from model %s", model)
+	}
+	choice := resp.Choices[0]
+	return choice.Message.Content, usage, choice.outputLimitError()
 }
 
 func (a *APIAdapter) postOnce(ctx context.Context, model, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
@@ -315,20 +323,24 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 	callStep := func(includeTools bool) (*chatCompletionResp, bool, bool, error) {
 		if onEvent == nil {
-			comp, err := a.chatCompletion(ctx, req.Model, msgs, includeTools)
+			comp, err := a.chatCompletion(ctx, req, msgs, includeTools)
 			return comp, false, false, err
 		}
-		return a.chatCompletionStream(ctx, req.Model, msgs, includeTools,
+		return a.chatCompletionStream(ctx, req, msgs, includeTools,
 			func(d string) { onEvent(StreamEvent{Type: "text_delta", Text: d}) },
 			func(t string) { thinkingBuf.WriteString(t); onEvent(StreamEvent{Type: "thought_delta", Text: t}) },
 			func(ph, m string) { onEvent(StreamEvent{Type: "status", Phase: ph, Message: m}) },
 		)
 	}
 	recordUsageAndThought := func(comp *chatCompletionResp, streamedThought bool) {
+		if comp == nil {
+			return
+		}
 		res.InputTokens += comp.Usage.PromptTokens
 		res.OutputTokens += comp.Usage.CompletionTokens
 		res.CachedTokens += comp.Usage.PromptTokensDetails.CachedTokens
 		if len(comp.Choices) > 0 {
+			res.FinishReason = comp.Choices[0].FinishReason
 			if thought := comp.Choices[0].Message.thinkingText(); thought != "" && !streamedThought {
 				thinkingBuf.WriteString(thought)
 				emitEvent(onEvent, StreamEvent{Type: "thought_delta", Text: thought})
@@ -339,13 +351,16 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 	for step := 1; step <= maxSteps; step++ {
 		res.Steps = step
 		comp, streamedText, streamedThought, err := callStep(!req.DisableTools && a.CodeMode != nil)
+		recordUsageAndThought(comp, streamedThought)
 		if err != nil {
 			return res, err
 		}
 		if len(comp.Choices) == 0 {
 			return res, fmt.Errorf("model %s returned zero choices", req.Model)
 		}
-		recordUsageAndThought(comp, streamedThought)
+		if err := comp.Choices[0].outputLimitError(); err != nil {
+			return res, err
+		}
 		choice := comp.Choices[0].Message.toMessage()
 		msgs = append(msgs, choice)
 
@@ -370,8 +385,15 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 		}
 	}
 
-	if comp, streamedFinal, streamedThought, err := callStep(false); err == nil && len(comp.Choices) > 0 {
-		recordUsageAndThought(comp, streamedThought)
+	comp, streamedFinal, streamedThought, err := callStep(false)
+	recordUsageAndThought(comp, streamedThought)
+	if err != nil {
+		return res, err
+	}
+	if len(comp.Choices) > 0 {
+		if err := comp.Choices[0].outputLimitError(); err != nil {
+			return res, err
+		}
 		res.Text = comp.Choices[0].Message.Content
 		if res.Text != "" && !streamedFinal {
 			emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
@@ -444,11 +466,21 @@ type chatUsage struct {
 	} `json:"prompt_tokens_details"`
 }
 
+type chatChoice struct {
+	Message      apiChoiceMessage `json:"message"`
+	FinishReason string           `json:"finish_reason"`
+}
+
+func (c chatChoice) outputLimitError() error {
+	if c.FinishReason == "length" && strings.TrimSpace(c.Message.Content) == "" {
+		return &EngineError{Code: ErrCodeOutputLimit, Summary: "Model ran out of output budget while thinking"}
+	}
+	return nil
+}
+
 type chatCompletionResp struct {
-	Choices []struct {
-		Message apiChoiceMessage `json:"message"`
-	} `json:"choices"`
-	Usage chatUsage `json:"usage"`
+	Choices []chatChoice `json:"choices"`
+	Usage   chatUsage    `json:"usage"`
 }
 
 func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
@@ -551,8 +583,22 @@ func buildOpenAIWireMessages(msgs []Message) []any {
 	return out
 }
 
-func (a *APIAdapter) buildChatPayload(wireModel string, msgs []Message, includeTools, stream bool) ([]byte, error) {
+func (a *APIAdapter) buildChatPayload(req TurnRequest, wireModel string, msgs []Message, includeTools, stream bool) ([]byte, error) {
 	payload := map[string]any{"model": wireModel, "messages": buildOpenAIWireMessages(msgs)}
+	options := a.ModelOptions[strings.ToLower(strings.TrimSpace(req.Model))]
+	effort := firstNonEmpty(options.ReasoningEffort, req.Effort)
+	if req.Role == "fast" && effort != "none" {
+		effort = "low"
+	}
+	switch effort {
+	case "low", "medium", "high":
+		payload["reasoning_effort"] = effort
+	case "max":
+		payload["reasoning_effort"] = "high"
+	}
+	if options.MaxOutputTokens > 0 {
+		payload["max_tokens"] = options.MaxOutputTokens
+	}
 	if stream {
 		payload["stream"] = true
 		payload["stream_options"] = map[string]any{"include_usage": true}
@@ -564,12 +610,13 @@ func (a *APIAdapter) buildChatPayload(wireModel string, msgs []Message, includeT
 	return json.Marshal(payload)
 }
 
-func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
+func (a *APIAdapter) chatCompletion(ctx context.Context, req TurnRequest, msgs []Message, includeTools bool) (*chatCompletionResp, error) {
+	model := req.Model
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
 		return nil, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
 	}
-	body, err := a.buildChatPayload(wireModel, msgs, includeTools, false)
+	body, err := a.buildChatPayload(req, wireModel, msgs, includeTools, false)
 	if err != nil {
 		return nil, err
 	}
@@ -589,12 +636,13 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, model string, msgs []Me
 	return &out, nil
 }
 
-func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msgs []Message, includeTools bool, onDelta, onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
+func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, msgs []Message, includeTools bool, onDelta, onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
+	model := req.Model
 	baseURL, apiKey, wireModel := a.ResolveEndpoint(model)
 	if baseURL == "" {
 		return nil, false, false, fmt.Errorf("LLM gateway or direct provider base URL is not configured for model %s", model)
 	}
-	body, err := a.buildChatPayload(wireModel, msgs, includeTools, true)
+	body, err := a.buildChatPayload(req, wireModel, msgs, includeTools, true)
 	if err != nil {
 		return nil, false, false, err
 	}
@@ -613,10 +661,14 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return nil, false, false, fmt.Errorf("decode llm response: %w", err)
 		}
+		if err := ctx.Err(); err != nil {
+			return &out, false, false, ClassifyError(err, 0)
+		}
 		return &out, false, false, nil
 	}
 
 	var textBuf, thoughtBuf strings.Builder
+	var finishReason string
 	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
 	emittedAny, emittedThought := false, false
@@ -635,7 +687,8 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		}
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
@@ -659,6 +712,9 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 			out.Usage = *chunk.Usage
 		}
 		for _, ch := range chunk.Choices {
+			if ch.FinishReason != "" {
+				finishReason = ch.FinishReason
+			}
 			if td := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning); td != "" {
 				thoughtBuf.WriteString(td)
 				if onThought != nil {
@@ -691,11 +747,15 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 		}
 		return nil
 	})
-	if timedOut {
-		return nil, emittedAny, emittedThought, fmt.Errorf("llm stream idle timeout after %s", idleTimeout)
+	if err := ctx.Err(); err != nil {
+		out.Choices = []chatChoice{{FinishReason: finishReason}}
+		return &out, emittedAny, emittedThought, ClassifyError(err, 0)
 	}
-	if scanErr != nil && ctx.Err() == nil {
-		return nil, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
+	if timedOut {
+		return &out, emittedAny, emittedThought, fmt.Errorf("llm stream idle timeout after %s", idleTimeout)
+	}
+	if scanErr != nil {
+		return &out, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
 	}
 
 	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), ReasoningContent: thoughtBuf.String()}
@@ -711,8 +771,6 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, model string, msg
 			msg.ToolCalls = append(msg.ToolCalls, *tc)
 		}
 	}
-	out.Choices = []struct {
-		Message apiChoiceMessage `json:"message"`
-	}{{Message: msg}}
+	out.Choices = []chatChoice{{Message: msg, FinishReason: finishReason}}
 	return &out, emittedAny, emittedThought, nil
 }

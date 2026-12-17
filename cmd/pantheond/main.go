@@ -182,6 +182,13 @@ func main() {
 	}
 
 	apiAdapter := engine.NewAPIAdapter(llmURL, gatewayKey, nil)
+	apiAdapter.ModelOptions = make(map[string]engine.APIModelOptions)
+	for _, model := range tankRouter.ModelsConfig() {
+		apiAdapter.ModelOptions[strings.ToLower(model.LogicalModel())] = engine.APIModelOptions{
+			ReasoningEffort: model.ReasoningEffort,
+			MaxOutputTokens: model.MaxOutputTokens,
+		}
+	}
 	if len(srvCfg.Providers) > 0 {
 		apiAdapter.Providers = make(map[string]engine.ProviderEndpoint, len(srvCfg.Providers))
 		for name, p := range srvCfg.Providers {

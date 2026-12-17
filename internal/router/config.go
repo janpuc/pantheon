@@ -38,16 +38,18 @@ func NormalizeModelTier(raw string) ModelTier {
 // ModelConfig declares one model entry in config.yaml (`models:`).
 // Adapter, costTier, and pool are automatically inferred from the logical model prefix when omitted.
 type ModelConfig struct {
-	ID            string    `yaml:"id,omitempty" json:"id,omitempty"`
-	Model         string    `yaml:"logical_model,omitempty" json:"logical_model,omitempty"`
-	Adapter       string    `yaml:"adapter,omitempty" json:"adapter,omitempty"`
-	CostTier      string    `yaml:"costTier,omitempty" json:"cost_tier,omitempty"`
-	Pool          string    `yaml:"pool,omitempty" json:"pool,omitempty"`
-	DisplayName   string    `yaml:"displayName,omitempty" json:"display_name,omitempty"`
-	ContextWindow int       `yaml:"contextWindow,omitempty" json:"context_window,omitempty"`
-	Tier          ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
-	Priority      int       `yaml:"priority,omitempty" json:"priority,omitempty"`
-	Enabled       *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	ID              string    `yaml:"id,omitempty" json:"id,omitempty"`
+	Model           string    `yaml:"logical_model,omitempty" json:"logical_model,omitempty"`
+	Adapter         string    `yaml:"adapter,omitempty" json:"adapter,omitempty"`
+	CostTier        string    `yaml:"costTier,omitempty" json:"cost_tier,omitempty"`
+	Pool            string    `yaml:"pool,omitempty" json:"pool,omitempty"`
+	DisplayName     string    `yaml:"displayName,omitempty" json:"display_name,omitempty"`
+	ContextWindow   int       `yaml:"contextWindow,omitempty" json:"context_window,omitempty"`
+	ReasoningEffort string    `yaml:"reasoningEffort,omitempty" json:"reasoning_effort,omitempty"`
+	MaxOutputTokens int       `yaml:"maxOutputTokens,omitempty" json:"max_output_tokens,omitempty"`
+	Tier            ModelTier `yaml:"tier,omitempty" json:"tier,omitempty"`
+	Priority        int       `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Enabled         *bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
 // LogicalModel returns the canonical model identifier from either id or logical_model.
@@ -147,16 +149,18 @@ func SanitizeModelsConfig(in []ModelConfig) []ModelConfig {
 			tier = TierMicro
 		}
 		out = append(out, ModelConfig{
-			ID:            id,
-			Model:         id,
-			Adapter:       adapter,
-			CostTier:      costTier,
-			Pool:          pool,
-			DisplayName:   strings.TrimSpace(raw.DisplayName),
-			ContextWindow: raw.ContextWindow,
-			Tier:          tier,
-			Priority:      raw.Priority,
-			Enabled:       raw.Enabled,
+			ID:              id,
+			Model:           id,
+			Adapter:         adapter,
+			CostTier:        costTier,
+			Pool:            pool,
+			DisplayName:     strings.TrimSpace(raw.DisplayName),
+			ContextWindow:   raw.ContextWindow,
+			ReasoningEffort: strings.ToLower(strings.TrimSpace(raw.ReasoningEffort)),
+			MaxOutputTokens: raw.MaxOutputTokens,
+			Tier:            tier,
+			Priority:        raw.Priority,
+			Enabled:         raw.Enabled,
 		})
 	}
 	if len(out) == 0 {
@@ -174,15 +178,15 @@ type RoleConfig struct {
 
 // RolesConfig holds the declarative 5-role routing table plus optional microTask and frontier escalation policy.
 type RolesConfig struct {
-	Chat               RoleConfig `yaml:"chat" json:"chat"`
-	Code               RoleConfig `yaml:"code" json:"code"`
-	Fast               RoleConfig `yaml:"fast" json:"fast"`
-	Deep               RoleConfig `yaml:"deep" json:"deep"`
-	Review             RoleConfig `yaml:"review" json:"review"`
+	Chat               RoleConfig     `yaml:"chat" json:"chat"`
+	Code               RoleConfig     `yaml:"code" json:"code"`
+	Fast               RoleConfig     `yaml:"fast" json:"fast"`
+	Deep               RoleConfig     `yaml:"deep" json:"deep"`
+	Review             RoleConfig     `yaml:"review" json:"review"`
 	MicroTask          string         `yaml:"microTask" json:"microTask"`
 	MicroTaskFallback  string         `yaml:"microTaskFallback" json:"microTaskFallback"`
 	EscalateToFrontier string         `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
-	PoolConcurrency    map[string]int `yaml:"poolConcurrency,omitempty" json:"pool_concurrency,omitempty"`       // Optional max concurrent code runs per quota pool.
+	PoolConcurrency    map[string]int `yaml:"poolConcurrency,omitempty" json:"pool_concurrency,omitempty"`      // Optional max concurrent code runs per quota pool.
 }
 
 // EffectiveFrontierEscalation returns the normalized Frontier escalation policy ("gate", "never", or "auto").

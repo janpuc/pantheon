@@ -85,6 +85,7 @@ type StreamEvent struct {
 
 type TurnRequest struct {
 	Model             string
+	Role              string
 	Effort            string
 	SystemPrompt      string
 	CompiledPacket    string
@@ -118,6 +119,7 @@ type TurnResult struct {
 	FallbackFrom   string      `json:"fallback_from,omitempty"`
 	QuotaWarning   string      `json:"quota_warning,omitempty"`
 	Text           string      `json:"text"`
+	FinishReason   string      `json:"finish_reason,omitempty"`
 	Thinking       string      `json:"thinking,omitempty"`
 	RecalledClaims []string    `json:"recalled_claims,omitempty"`
 	ToolTraces     []ToolTrace `json:"tool_traces,omitempty"`
