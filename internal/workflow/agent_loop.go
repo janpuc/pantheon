@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,7 @@ type agentConversation struct {
 	maxSameToolError  int
 	toolErrStreak     map[string]int
 	hadFailover       bool
+	spine             *runAgentSpine
 	advisor           *advisorRunState
 	nudgedToEdit      bool
 	nudgedToWrap      bool
@@ -482,8 +484,26 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 		case finished:
 			output, failed = "Tool skipped because finish already completed", true
 		default:
-			output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
-			a.recordToolOutcome(call.Function.Name, failed)
+			var durable *brain.ToolCall
+			var effect brain.ToolCallEffect
+			durableBlocked := false
+			if a != nil && a.spine != nil {
+				tc, eff, derr := a.spine.beginTool(batchCtx, call.Function.Name, call.Function.Arguments)
+				if derr != nil {
+					output, failed, durableBlocked = "Durable tool call rejected: "+derr.Error(), true, true
+				} else {
+					durable, effect = tc, eff
+				}
+			}
+			if !durableBlocked {
+				output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
+				a.recordToolOutcome(call.Function.Name, failed)
+				if durable != nil {
+					if ferr := a.spine.finishTool(batchCtx, durable, effect, output, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
+						m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", call.Function.Name, "err", ferr)
+					}
+				}
+			}
 		}
 		stopWatch()
 		finish(output, failed, done)

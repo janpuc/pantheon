@@ -238,6 +238,99 @@ func (s *Store) UpdateAgentCheckpoint(ctx context.Context, agentID string, epoch
 	return nil
 }
 
+// UpdateAgentRunInfo refreshes descriptive fields and status for a running Agent row.
+func (s *Store) UpdateAgentRunInfo(ctx context.Context, agentID, name, purpose, intent, model, status string) error {
+	res, err := s.exec(ctx, `UPDATE agents SET name = ?, purpose = ?, intent = ?, model = ?, status = ? WHERE id = ?`,
+		name, purpose, intent, model, status, agentID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// FinishAgent marks an Agent terminal only when the lease epoch still matches.
+func (s *Store) FinishAgent(ctx context.Context, agentID string, epoch int64, status, resultID string) error {
+	if status == "" {
+		status = "failed"
+	}
+	now := time.Now().UTC()
+	res, err := s.exec(ctx, `UPDATE agents SET status = ?, result_id = ?, finished_at = ?, lease_until = NULL WHERE id = ? AND lease_epoch = ?`,
+		status, resultID, now, agentID, epoch)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// ListToolCalls returns every durable tool call for an Agent ordered by seq.
+func (s *Store) ListToolCalls(ctx context.Context, agentID string) ([]ToolCall, error) {
+	rows, err := s.query(ctx, `SELECT `+toolCallCols+` FROM tool_calls WHERE agent_id = ? ORDER BY seq ASC`, agentID)
+	out, err := scanAll(rows, err, scanToolCall)
+	if out == nil {
+		out = []ToolCall{}
+	}
+	return out, err
+}
+
+// ClaimIncidentAgent atomically reserves a watcher slot for fingerprint so duplicate
+// concurrent Agents cannot start for the same slot and incident fingerprint.
+func (s *Store) ClaimIncidentAgent(ctx context.Context, fingerprint, spaceID, watcherID, agentID string) (bool, error) {
+	fingerprint, agentID = strings.TrimSpace(fingerprint), strings.TrimSpace(agentID)
+	if fingerprint == "" || agentID == "" {
+		return false, fmt.Errorf("incident fingerprint and agent id are required")
+	}
+	now := time.Now().UTC()
+	claimed := false
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO incidents (fingerprint, space_id, watcher_id, first_at, last_at, attempts, agent_id, state) VALUES (?, ?, ?, ?, ?, 1, ?, 'running') ON CONFLICT(fingerprint) DO NOTHING`),
+			fingerprint, spaceID, watcherID, now, now, agentID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			claimed = true
+			return nil
+		}
+		res, err = tx.ExecContext(ctx, s.rebind(`UPDATE incidents SET agent_id = ?, state = 'running', attempts = attempts + 1, last_at = ? WHERE fingerprint = ? AND state <> 'running'`),
+			agentID, now, fingerprint)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		claimed = n == 1
+		return nil
+	})
+	return claimed, err
+}
+
+// ReleaseIncidentAgent finishes a running incident reservation held by agentID.
+func (s *Store) ReleaseIncidentAgent(ctx context.Context, fingerprint, agentID, state string) error {
+	if strings.TrimSpace(state) == "" {
+		state = "open"
+	}
+	return s.execErr(ctx, `UPDATE incidents SET state = ?, last_at = ? WHERE fingerprint = ? AND agent_id = ? AND state = 'running'`,
+		state, time.Now().UTC(), strings.TrimSpace(fingerprint), strings.TrimSpace(agentID))
+}
+
 // ReclaimExpiredLeases transfers expired running leases to newOwner and marks incomplete external tool calls ambiguous.
 // Read and workspace tool calls stay intent so a resumed Agent may rerun them safely.
 func (s *Store) ReclaimExpiredLeases(ctx context.Context, newOwner string, ttl time.Duration) ([]Agent, []ToolCall, error) {

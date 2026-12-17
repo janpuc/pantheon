@@ -409,6 +409,34 @@ func main() {
 			logger.Warn("could not reconcile run cleanup", "err", err)
 		}
 	})
+	// Reclaim expired 60-second agent leases every 30 seconds and surface agent.stalled events.
+	runPeriodic(ctx, 30*time.Second, 15*time.Second, 0, func(rctx context.Context) {
+		reclaimed, ambiguous, err := store.ReclaimExpiredLeases(rctx, "pantheond-lease-reclaimer", 60*time.Second)
+		if err != nil {
+			logger.Warn("lease reclaimer failed", "err", err)
+			return
+		}
+		if len(reclaimed) == 0 {
+			return
+		}
+		ambiguousByAgent := make(map[string]int, len(reclaimed))
+		for _, tc := range ambiguous {
+			ambiguousByAgent[tc.AgentID]++
+		}
+		for _, ag := range reclaimed {
+			data, _ := json.Marshal(map[string]any{
+				"agent": ag, "agent_id": ag.ID, "space_id": ag.SpaceID,
+				"reclaimed_by": "pantheond-lease-reclaimer", "ambiguous_calls": ambiguousByAgent[ag.ID],
+				"reclaimed_at": time.Now().UTC(),
+			})
+			if _, err := store.AppendOrderedEvent(rctx, brain.OrderedEventInput{
+				SpaceID: ag.SpaceID, AgentID: ag.ID, Kind: brain.EventAgentStalled, Data: data,
+			}); err != nil {
+				logger.Warn("could not emit agent.stalled event", "agent_id", ag.ID, "err", err)
+			}
+		}
+		logger.Info("reclaimed expired agent leases", "count", len(reclaimed), "ambiguous_calls", len(ambiguous))
+	})
 
 	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).
 	runPeriodic(ctx, 15*time.Minute, 25*time.Second, 0, func(cctx context.Context) {

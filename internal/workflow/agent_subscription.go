@@ -2,12 +2,14 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/agenttools"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -49,11 +51,24 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer cancel()
 			opts.Session = sessionCtx
 			var finishSummary atomic.Pointer[string]
-			opts.Observe = func(_ context.Context, tool, args string) func(string, bool, bool) {
+			opts.Observe = func(obsCtx context.Context, tool, args string) func(string, bool, bool) {
+				var durable *brain.ToolCall
+				var effect brain.ToolCallEffect
+				var durableErr error
+				if a.spine != nil {
+					durable, effect, durableErr = a.spine.beginTool(obsCtx, tool, args)
+				}
 				i := int(count.Add(1))
 				_, done := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_tool_%d", name, i), tool, forAdapter(args))
 				return func(out string, failed, finished bool) {
 					out = forAdapter(out)
+					if durable != nil {
+						if ferr := a.spine.finishTool(obsCtx, durable, effect, out, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
+							m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", tool, "err", ferr)
+						}
+					} else if durableErr != nil && m.Logger != nil {
+						m.Logger.Warn("durable tool call rejected", "run_id", in.RunID, "tool", tool, "err", durableErr)
+					}
 					done(out, failed, finished)
 					if finished {
 						finishSummary.Store(&out)

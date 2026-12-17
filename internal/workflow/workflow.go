@@ -74,6 +74,7 @@ type RunInput struct {
 	Origin          *brain.RunOrigin        `json:"origin,omitempty"`
 	AutoAgentBudget *brain.RunBudget        `json:"auto_agent_budget,omitempty"`
 	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
+	Purpose         string                  `json:"purpose,omitempty"`
 	HardTask        bool                    `json:"hard_task,omitempty"`
 }
 
@@ -417,6 +418,9 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
 	}
 	in.Title = fallbackTitle(in)
+	if err := m.ensureRunAgentRecord(ctx, in, run); err != nil {
+		return nil, err
+	}
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	var parentIDs []string
 	if m.Forge != nil {
@@ -748,6 +752,32 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return step(name, guarded)
 	}
+	spine, err := m.beginRunAgent(ctx, in)
+	if err != nil {
+		runSpan.End(err)
+		return nil, err
+	}
+	if spine != nil {
+		defer func() {
+			finalStatus := "failed"
+			if runVerdict != nil && runVerdict.Success {
+				finalStatus = "succeeded"
+			}
+			if errors.Is(runErr, context.Canceled) || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+				finalStatus = "cancelled"
+			}
+			if errors.Is(runErr, errWallBudgetExceeded) || (runVerdict != nil && runVerdict.BudgetHit == "wall_clock") {
+				finalStatus = "timed_out"
+			}
+			resultID := ""
+			if runVerdict != nil {
+				resultID = runVerdict.ArtifactID
+			}
+			finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			spine.finish(finishCtx, finalStatus, resultID)
+		}()
+	}
 	if in.Origin != nil {
 		if _, err := runStep("post_run_start", func(sctx context.Context) ([]byte, error) {
 			return nil, m.recordRunStart(sctx, in)
@@ -778,6 +808,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	nextSeq := func() int { stepSeq++; return stepSeq }
 	var handle runtime.SandboxHandle
 	var agent agentConversation
+	if spine != nil {
+		agent.spine = spine
+		agent.leaseEpoch = spine.epoch
+	}
 	agentPrepared := false
 	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
 	totalIn, totalCached, totalOut := 0, 0, 0
@@ -828,7 +862,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		sandboxMaxWallSec += int64(agentWallRecoveryTimeout / time.Second)
 	}
 	sandboxSeq := nextSeq()
-	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
+	handle, err = runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, sandboxSeq, "create_sandbox", "sandbox", in.Role, in.Model, in.RouteReason, "Provisioning isolated worker sandbox")
 		if m.Runtime == nil {
 			m.finishVisibleStep(sctx, st, false, "Worker runtime is not configured", nil, "", "worker runtime is not configured", 0)
@@ -1079,6 +1113,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			agent.preparedAgent = prepared.preparedAgent
 			agent.appendUser(prepared.Brief)
+			if spine != nil && spine.resumed {
+				if notice := spine.resumptionNotice(); notice != "" {
+					agent.appendUser(notice)
+				}
+			}
 			agentPrepared = in.JournalVersion >= agentRecoveryJournalVersion
 		}
 	}

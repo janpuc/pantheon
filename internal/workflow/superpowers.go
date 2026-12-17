@@ -194,7 +194,7 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 				continue
 			}
 			trigger := launchable[launched%len(launchable)]
-			if run, rerr := m.StartRun(ctx, RunInput{ProjectID: p.ID, TaskID: t.ID, Title: "Harvest: " + t.Title, Brief: t.Brief, Role: string(router.RoleCode), Model: trigger.Model}); rerr == nil && run != nil {
+			if run, rerr := m.StartRun(ctx, RunInput{ProjectID: p.ID, TaskID: t.ID, Title: "Harvest: " + t.Title, Brief: t.Brief, Role: string(router.RoleCode), Purpose: "harvest", Model: trigger.Model}); rerr == nil && run != nil {
 				trigger.Action, trigger.ProjectID, trigger.RunID = "maintenance_run", p.ID, run.ID
 				actions = append(actions, trigger)
 				launched++
