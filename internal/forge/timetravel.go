@@ -51,6 +51,7 @@ type CheckpointSnapshot struct {
 	Title          string            `json:"title"`
 	Summary        string            `json:"summary,omitempty"`
 	Files          map[string]string `json:"files,omitempty"`
+	DeletedFiles   []string          `json:"deleted_files,omitempty"`
 	NodeName       string            `json:"node_name,omitempty"`
 	FallbackReason string            `json:"fallback_reason,omitempty"`
 	CRIUBytes      int               `json:"criu_bytes,omitempty"`
@@ -101,6 +102,7 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 		Title:          ch.Title,
 		Summary:        ch.Summary,
 		Files:          cloneFiles(ch.Files),
+		DeletedFiles:   ch.DeletedFiles,
 		NodeName:       strings.TrimSpace(in.NodeName),
 		FallbackReason: fallbackReason,
 		CRIUBytes:      len(criuData),
@@ -177,8 +179,8 @@ func (m *Manager) ResumeChange(ctx context.Context, changeID string) (*FreezeRes
 
 	if cp != nil && strings.TrimSpace(cp.StateJSON) != "" {
 		var snap CheckpointSnapshot
-		if unmarshalErr := json.Unmarshal([]byte(cp.StateJSON), &snap); unmarshalErr == nil && snap.Files != nil {
-			ch.Files = cloneFiles(snap.Files)
+		if unmarshalErr := json.Unmarshal([]byte(cp.StateJSON), &snap); unmarshalErr == nil && (snap.Files != nil || len(snap.DeletedFiles) > 0) {
+			ch.Files, ch.DeletedFiles = cloneFiles(snap.Files), snap.DeletedFiles
 		}
 	}
 
@@ -204,7 +206,7 @@ func (m *Manager) ForkChange(ctx context.Context, sourceID string, in ForkInput)
 		return nil, err
 	}
 
-	forkedFiles := cloneFiles(src.Files)
+	forkedFiles, forkedDeletes := cloneFiles(src.Files), src.DeletedFiles
 	commitID := src.CommitID
 
 	cps, err := m.Store.ListForgeCheckpoints(ctx, src.ID, 100)
@@ -217,8 +219,8 @@ func (m *Manager) ForkChange(ctx context.Context, sourceID string, in ForkInput)
 		}
 		if strings.TrimSpace(chosen.StateJSON) != "" {
 			var snap CheckpointSnapshot
-			if unmarshalErr := json.Unmarshal([]byte(chosen.StateJSON), &snap); unmarshalErr == nil && snap.Files != nil {
-				forkedFiles = cloneFiles(snap.Files)
+			if unmarshalErr := json.Unmarshal([]byte(chosen.StateJSON), &snap); unmarshalErr == nil && (snap.Files != nil || len(snap.DeletedFiles) > 0) {
+				forkedFiles, forkedDeletes = cloneFiles(snap.Files), snap.DeletedFiles
 			}
 		}
 	}
@@ -240,21 +242,27 @@ func (m *Manager) ForkChange(ctx context.Context, sourceID string, in ForkInput)
 	}
 
 	forked := &brain.ForgeChange{
-		ID:        newID,
-		SpaceID:   src.SpaceID,
-		ChangeID:  strings.ToLower(newID[:min(12, len(newID))]),
-		CommitID:  commitID,
-		ParentIDs: []string{src.ID},
-		Title:     title,
-		Summary:   strings.Join(summaryParts, " | "),
-		Status:    brain.ForgeStatusReady,
-		Files:     forkedFiles,
+		ID:           newID,
+		SpaceID:      src.SpaceID,
+		ChangeID:     strings.ToLower(newID[:min(12, len(newID))]),
+		CommitID:     commitID,
+		ParentIDs:    []string{src.ID},
+		Title:        title,
+		Summary:      strings.Join(summaryParts, " | "),
+		Status:       brain.ForgeStatusReady,
+		Files:        forkedFiles,
+		DeletedFiles: forkedDeletes,
 	}
 
-	if len(forked.Files) > 0 {
+	if len(forked.Files)+len(forked.DeletedFiles) > 0 {
 		beforeSubset := make(map[string]string, len(forked.Files))
 		if headFiles, headErr := m.ReadHeadFiles(ctx, forked.SpaceID); headErr == nil {
 			for p := range forked.Files {
+				if existing, ok := headFiles[p]; ok {
+					beforeSubset[p] = existing
+				}
+			}
+			for _, p := range forked.DeletedFiles {
 				if existing, ok := headFiles[p]; ok {
 					beforeSubset[p] = existing
 				}

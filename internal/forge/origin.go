@@ -323,6 +323,29 @@ func isCommitID(commit string) bool {
 	}) < 0
 }
 
+// WriteWorkerBasePack streams the pinned commit and its tree without repository history.
+func (m *Manager) WriteWorkerBasePack(ctx context.Context, spaceID, commit string, dst io.Writer) error {
+	repoPath, err := m.RepoPath(spaceID)
+	if err != nil {
+		return err
+	}
+	if !isCommitID(commit) {
+		return errors.New("Invalid Forge base commit")
+	}
+	objects, err := runGit(ctx, "", nil, "--git-dir", repoPath, "rev-list", "--objects", "--no-object-names", "--max-count=1", commit)
+	if err != nil {
+		return err
+	}
+	cmd := gitCommand(ctx, "", "--git-dir", repoPath, "pack-objects", "--stdout")
+	cmd.Stdin, cmd.Stdout = bytes.NewReader(objects), dst
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("Pack of the Forge base failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // WriteWorkerTree streams the pinned Git tree while excluding process files and links.
 func (m *Manager) WriteWorkerTree(ctx context.Context, spaceID, commit string, dst io.Writer) error {
 	repoPath, err := m.RepoPath(spaceID)

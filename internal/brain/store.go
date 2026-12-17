@@ -332,6 +332,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE run_steps ADD COLUMN wait_ms BIGINT NOT NULL DEFAULT 0`,
 		`ALTER TABLE runs ADD COLUMN brief TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN trace_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'bundle'`,
 		`ALTER TABLE runs ADD COLUMN status_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN status_actor TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN status_changed_at TIMESTAMP NULL`,
@@ -343,6 +344,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE forge_changes ADD COLUMN status_actor TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE forge_changes ADD COLUMN status_changed_at TIMESTAMP NULL`,
 		`ALTER TABLE forge_changes ADD COLUMN gate_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE forge_changes ADD COLUMN deleted_files_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
 	}
@@ -727,12 +729,12 @@ func (s *Store) GetCompiledContext(ctx context.Context, scope string) (*Compiled
 
 // --- Runs ---
 
-const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id`
+const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id, mode`
 
 func scanRun(r rowScanner) (Run, error) {
 	var run Run
 	var budgetJSON, verdictJSON string
-	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID); err != nil {
+	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID, &run.Mode); err != nil {
 		return run, err
 	}
 	unmarshalInto(budgetJSON, &run.Budget)
@@ -745,7 +747,7 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	now := time.Now().UTC()
 	setDefault(&r.StartedAt, now)
 	setTerminalStatusMetadata(r.Status, "run", &r.StatusReason, &r.StatusActor, &r.StatusChangedAt, now)
-	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET restate_invocation_id=excluded.restate_invocation_id,
 		role=CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
 		model=CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
@@ -754,7 +756,7 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at,
 		status_reason=excluded.status_reason, status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at
 		WHERE runs.status NOT IN ('cancelled', 'timed_out', 'failed', 'succeeded')`,
-		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID)
+		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID, defaultRunMode(r.Mode))
 	if err := affectedStatus(res, err); err != nil {
 		return err
 	}
@@ -790,8 +792,19 @@ func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
 }
 
 func (s *Store) ReserveQueuedRun(ctx context.Context, r *Run) error {
-	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID)
+	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID, defaultRunMode(r.Mode))
+}
+
+func defaultRunMode(mode string) string {
+	if mode == "" {
+		return "bundle"
+	}
+	return mode
+}
+
+func (s *Store) SetRunMode(ctx context.Context, id, mode string) error {
+	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=? WHERE id=? AND status IN ('queued', 'running')`, mode, id))
 }
 
 func (s *Store) ActivateQueuedRun(ctx context.Context, id, invocationID string) error {
@@ -1435,7 +1448,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 // --- Forge Changes & Space Symbols ---
 
-const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json`
+const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json, deleted_files_json`
 
 func scanForgeChange(r rowScanner) (ForgeChange, error) {
 	return scanForgeChangeWith(r)
@@ -1443,14 +1456,14 @@ func scanForgeChange(r rowScanner) (ForgeChange, error) {
 
 func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 	var c ForgeChange
-	var parentsJSON, status, filesJSON, gateJSON string
+	var parentsJSON, status, filesJSON, gateJSON, deletedFilesJSON string
 	if err := r.Scan(append([]any{
 		&c.ID, &c.SpaceID, &c.ChangeID, &c.CommitID, &parentsJSON, &c.RunID,
 		&c.Title, &c.Summary, &status, &c.HasConflict, &c.BehaviorChanged,
 		&c.DiffAST, &c.DiffText, &c.Additions, &c.Deletions,
 		&c.PreviewURL, &c.ScreenshotArtifactID, &c.PreLandOpID, &c.PostLandOpID,
 		&filesJSON, &c.CreatedAt, &c.UpdatedAt, &c.ShortID, &c.Brief, &c.RetryOf, &c.PrevStatus,
-		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON,
+		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON, &deletedFilesJSON,
 	}, extra...)...); err != nil {
 		return c, err
 	}
@@ -1460,6 +1473,7 @@ func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 		c.ParentIDs = []string{}
 	}
 	unmarshalInto(filesJSON, &c.Files)
+	unmarshalInto(deletedFilesJSON, &c.DeletedFiles)
 	if c.Status == ForgeStatusGate {
 		c.Gate = unmarshalPtr[ForgeGate](gateJSON)
 	}
@@ -1505,7 +1519,7 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 	if len(c.Files) > 0 {
 		filesJSON = marshalJSON(c.Files)
 	}
-	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id = ? AND status IN ('cancelled', 'timed_out'))
 		ON CONFLICT(id) DO UPDATE SET
 			space_id=excluded.space_id,
@@ -1527,6 +1541,7 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 			pre_land_op_id=excluded.pre_land_op_id,
 			post_land_op_id=excluded.post_land_op_id,
 			files_json=excluded.files_json,
+			deleted_files_json=excluded.deleted_files_json,
 			updated_at=excluded.updated_at,
 			brief=CASE WHEN excluded.brief <> '' THEN excluded.brief ELSE forge_changes.brief END,
 			prev_status=excluded.prev_status, status_reason=excluded.status_reason,
@@ -1538,6 +1553,10 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 		AND (forge_changes.status <> 'landed' OR ? = 'landed' OR ? = 'landed')
 		AND (? = '' OR forge_changes.status = ?)
 		RETURNING short_id`
+	fileCount := len(c.Files) + len(c.DeletedFiles)
+	if fileCount == 0 {
+		fileCount = forgeFileCount(c.Files, c.DiffText, c.DiffAST)
+	}
 	err := s.withForgeShortID(ctx, c.ID, func(shortID string) error {
 		err := s.queryRow(ctx, q,
 			c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
@@ -1545,7 +1564,7 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 			c.DiffAST, c.DiffText, c.Additions, c.Deletions,
 			c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
 			filesJSON, c.CreatedAt, c.UpdatedAt, shortID, c.Brief, c.RetryOf, c.PrevStatus,
-			c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), forgeFileCount(c.Files, c.DiffText, c.DiffAST),
+			c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), marshalJSON(c.DeletedFiles), fileCount,
 			c.RunID, c.Status, expected, expected, expected,
 		).Scan(&c.ShortID)
 		if errors.Is(err, sql.ErrNoRows) {
