@@ -247,7 +247,7 @@ func (l *LocalRuntime) Create(_ context.Context, spec SandboxSpec) (SandboxHandl
 }
 
 func (l *LocalRuntime) Exec(ctx context.Context, h SandboxHandle, cmd []string, opts ExecOpts) (ExecResult, error) {
-	if res, err := validateExecCmd(cmd); err != nil {
+	if res, err := validateExecCmd(ctx, cmd); err != nil {
 		return res, err
 	}
 	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
@@ -292,12 +292,13 @@ func defaultStr(v, fallback string) string {
 	return fallback
 }
 
-func validateExecCmd(cmd []string) (ExecResult, error) {
+func validateExecCmd(ctx context.Context, cmd []string) (ExecResult, error) {
 	if len(cmd) == 0 {
 		return ExecResult{}, fmt.Errorf("empty command")
 	}
-	if err := router.CheckCommand(strings.Join(cmd, " ")); err != nil {
-		return ExecResult{ExitCode: 126, Stderr: err.Error()}, err
+	joined := strings.Join(cmd, " ")
+	if violation := router.CheckCommandWithOverride(joined, router.GuardOverrideFromContext(ctx)); violation != nil {
+		return ExecResult{ExitCode: 126, Stderr: violation.Error()}, violation
 	}
 	return ExecResult{}, nil
 }

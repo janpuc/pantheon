@@ -163,6 +163,19 @@ func TestRedCIStartsOneRepairThenReverts(t *testing.T) {
 			if err != nil || strings.Join(kinds, ",") != "landed,ci_watching,ci_failed,ci_repair_started,ci_repair_failed,ci_reverted" {
 				t.Fatalf("delivery events: %+v %v", events, err)
 			}
+			ordered, err := m.Brain.Store.ListEventsAfterSeq(ctx, 0, in.ProjectID, "", 1000)
+			if err != nil {
+				t.Fatalf("ordered delivery events: %v", err)
+			}
+			seen := map[string]bool{}
+			for _, ev := range ordered {
+				seen[ev.Kind] = true
+			}
+			for _, want := range []string{brain.EventResultReady, brain.EventResultLanded, brain.EventResultPublished, brain.EventResultUndone} {
+				if !seen[want] {
+					t.Fatalf("missing ordered event %q in %+v", want, ordered)
+				}
+			}
 			runs, err := m.Brain.Store.ListRuns(ctx, in.ProjectID, 10)
 			if err != nil || len(runs) != 2 {
 				t.Fatalf("expected one repair: %+v %v", runs, err)
@@ -174,5 +187,226 @@ func TestRedCIStartsOneRepairThenReverts(t *testing.T) {
 				git("--git-dir", remote, "merge-base", "--is-ancestor", sha, "refs/heads/main")
 			}
 		})
+	}
+}
+
+func setDeliveryTestProject(t *testing.T, m *Manager, mode brain.DeliveryMode, excludes []string, live *brain.LiveCheck) *brain.Project {
+	t.Helper()
+	ctx := t.Context()
+	proj, err := m.Brain.Store.GetProject(ctx, "test-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj.Delivery = mode
+	proj.DeliveryExcludePaths = excludes
+	proj.LiveCheck = live
+	if err := m.Brain.Store.UpsertProject(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := m.Brain.Store.GetProject(ctx, "test-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return updated
+}
+
+func deliveryTestChange(t *testing.T, m *Manager, files map[string]string) *brain.ForgeChange {
+	t.Helper()
+	ch, err := m.Forge.SyncChange(t.Context(), &brain.ForgeChange{
+		SpaceID: "test-space", Title: "Delivery test change", Summary: "Test change",
+		Status: brain.ForgeStatusReady, Files: files,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch
+}
+
+func orderedEventKinds(t *testing.T, m *Manager, spaceID string) []string {
+	t.Helper()
+	events, err := m.Brain.Store.ListEventsAfterSeq(t.Context(), 0, spaceID, "", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range events {
+		if strings.HasPrefix(ev.Kind, "result.") {
+			out = append(out, ev.Kind)
+		}
+	}
+	return out
+}
+
+func TestDeliveryFourModesEmitOrderedEvents(t *testing.T) {
+	dummy := httptest.NewServer(http.NotFoundHandler())
+	defer dummy.Close()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		mode  brain.DeliveryMode
+		want  []string
+		stage func(t *testing.T, m *Manager)
+	}{
+		{name: "manual", mode: brain.DeliveryManual, want: []string{brain.EventResultReady}},
+		{name: "land", mode: brain.DeliveryLand, want: []string{brain.EventResultReady, brain.EventResultLanded}},
+		{name: "publish", mode: brain.DeliveryPublish, want: []string{brain.EventResultReady, brain.EventResultLanded, brain.EventResultPublished}},
+		{name: "deploy", mode: brain.DeliveryDeploy, want: []string{brain.EventResultReady, brain.EventResultLanded, brain.EventResultPublished, brain.EventResultDeployed}, stage: func(t *testing.T, m *Manager) {
+			repoPath, err := m.Forge.RepoPath("test-space")
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := &brain.LiveCheck{Kind: "command", Target: fmt.Sprintf("git --git-dir=%q rev-parse refs/heads/main", repoPath), TimeoutSec: 10}
+			setDeliveryTestProject(t, m, brain.DeliveryDeploy, nil, live)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := buildTestManager(t, dummy)
+			if tc.stage != nil {
+				tc.stage(t, m)
+			} else {
+				setDeliveryTestProject(t, m, tc.mode, nil, nil)
+			}
+			ch := deliveryTestChange(t, m, map[string]string{"main.go": "package main\n// " + tc.name + "\n"})
+			in := RunInput{RunID: "run-" + tc.name, ProjectID: "test-space"}
+			delivered, detail, err := m.deliverChangeWithVerdict(ctx, ch, in, &brain.RunVerdict{Success: true, Summary: "Verified " + tc.name})
+			if err != nil || detail != "" {
+				t.Fatalf("deliverChange(%s) = detail %q err %v", tc.name, detail, err)
+			}
+			kinds := orderedEventKinds(t, m, "test-space")
+			if strings.Join(kinds, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("%s ordered events = %v, want %v", tc.name, kinds, tc.want)
+			}
+			if tc.mode == brain.DeliveryManual {
+				if delivered.Status != brain.ForgeStatusReady {
+					t.Fatalf("manual delivery changed status to %s", delivered.Status)
+				}
+				return
+			}
+			if delivered.Status != brain.ForgeStatusLanded {
+				t.Fatalf("%s delivery status = %s", tc.name, delivered.Status)
+			}
+			if tc.mode == brain.DeliveryDeploy {
+				var deployed struct {
+					PublishedCommit string `json:"published_commit"`
+					Revision        string `json:"revision"`
+				}
+				events, _ := m.Brain.Store.ListEventsAfterSeq(ctx, 0, "test-space", "", 100)
+				for _, ev := range events {
+					if ev.Kind == brain.EventResultDeployed {
+						if err := json.Unmarshal(ev.Data, &deployed); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if deployed.PublishedCommit == "" || deployed.Revision != deployed.PublishedCommit {
+					t.Fatalf("deployed event not revision bound: %+v", deployed)
+				}
+			}
+		})
+	}
+}
+
+func TestDeliveryPathExclusionOpensBlockedItem(t *testing.T) {
+	dummy := httptest.NewServer(http.NotFoundHandler())
+	defer dummy.Close()
+	m := buildTestManager(t, dummy)
+	ctx := context.Background()
+	setDeliveryTestProject(t, m, brain.DeliveryPublish, []string{"migrations/**", "kubernetes/apps/kube-system/**"}, nil)
+	ch := deliveryTestChange(t, m, map[string]string{
+		"migrations/001.sql": "create table t (id int);",
+		"main.go":            "package main\n",
+	})
+	_, detail, err := m.deliverChange(ctx, ch, RunInput{RunID: "run-policy", ProjectID: "test-space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "migrations/001.sql") {
+		t.Fatalf("path exclusion detail = %q", detail)
+	}
+	items, err := m.Brain.Store.ListOpenBlockedItems(ctx, "test-space")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("blocked items = %+v, %v", items, err)
+	}
+	item := items[0]
+	if item.Kind != "delivery_policy" || !strings.Contains(item.Body, "migrations/001.sql") || !strings.Contains(item.Body, "migrations/**") || strings.TrimSpace(item.Resume) == "" {
+		t.Fatalf("unexpected delivery policy blocked item: %+v", item)
+	}
+	stored, err := m.Brain.Store.GetForgeChange(ctx, ch.ID)
+	if err != nil || stored.Status != brain.ForgeStatusReady {
+		t.Fatalf("excluded change must not land: %+v, %v", stored, err)
+	}
+	kinds := orderedEventKinds(t, m, "test-space")
+	if strings.Join(kinds, ",") != brain.EventResultReady {
+		t.Fatalf("excluded delivery events = %v", kinds)
+	}
+	for _, tc := range []struct {
+		pattern, file string
+		want          bool
+	}{
+		{"migrations/**", "migrations/001.sql", true},
+		{"migrations/**", "migrations/nested/002.sql", true},
+		{"migrations/**", "main.go", false},
+		{"kubernetes/apps/kube-system/**", "kubernetes/apps/kube-system/core.yaml", true},
+		{"kubernetes/apps/kube-system", "kubernetes/apps/kube-system/core.yaml", true},
+		{"**/*.sql", "db/migrations/001.sql", true},
+		{"**/*.sql", "db/main.go", false},
+	} {
+		if got := MatchDeliveryExclude(tc.pattern, tc.file); got != tc.want {
+			t.Fatalf("MatchDeliveryExclude(%q, %q) = %v, want %v", tc.pattern, tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestDeliveryLiveCheckRejectsStaleRevisionAndAcceptsExact(t *testing.T) {
+	dummy := httptest.NewServer(http.NotFoundHandler())
+	defer dummy.Close()
+	m := buildTestManager(t, dummy)
+	ctx := context.Background()
+	setDeliveryTestProject(t, m, brain.DeliveryDeploy, nil, &brain.LiveCheck{Kind: "command", Target: "unused", TimeoutSec: 5})
+	calls := 0
+	m.LiveCheck = func(_ context.Context, _ brain.LiveCheck, expectedCommit string) (LiveCheckResult, error) {
+		calls++
+		if calls == 1 {
+			return LiveCheckResult{Healthy: true, Revision: "1111111111111111111111111111111111111111"}, nil
+		}
+		return LiveCheckResult{Healthy: true, Revision: expectedCommit}, nil
+	}
+	first := deliveryTestChange(t, m, map[string]string{"main.go": "package main\n// stale rejection\n"})
+	_, detail, err := m.deliverChange(ctx, first, RunInput{RunID: "run-stale", ProjectID: "test-space"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "instead of published commit") {
+		t.Fatalf("stale live check detail = %q", detail)
+	}
+	kinds := orderedEventKinds(t, m, "test-space")
+	if strings.Join(kinds, ",") != strings.Join([]string{brain.EventResultReady, brain.EventResultLanded, brain.EventResultPublished}, ",") {
+		t.Fatalf("stale live check emitted deployed: %v", kinds)
+	}
+	if _, err := m.Brain.Store.GetDeliveryEvent(ctx, first.ID, "live_check_failed"); err != nil {
+		t.Fatalf("missing live_check_failed delivery event: %v", err)
+	}
+
+	second := deliveryTestChange(t, m, map[string]string{"main.go": "package main\n// exact revision\n"})
+	delivered, detail, err := m.deliverChange(ctx, second, RunInput{RunID: "run-exact", ProjectID: "test-space"})
+	if err != nil || detail != "" {
+		t.Fatalf("exact delivery = detail %q err %v", detail, err)
+	}
+	published := firstNonEmpty(delivered.PostLandOpID, delivered.CommitID)
+	events, err := m.Brain.Store.ListEventsAfterSeq(ctx, 0, "test-space", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deployed struct {
+		PublishedCommit string `json:"published_commit"`
+		Revision        string `json:"revision"`
+	}
+	for _, ev := range events {
+		if ev.Kind == brain.EventResultDeployed {
+			_ = json.Unmarshal(ev.Data, &deployed)
+		}
+	}
+	if deployed.PublishedCommit != published || deployed.Revision != published || calls != 2 {
+		t.Fatalf("exact deploy = %+v published=%s calls=%d", deployed, published, calls)
 	}
 }

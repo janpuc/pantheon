@@ -325,7 +325,7 @@ func (s *Server) Handler() http.Handler {
 		}), nil, nil},
 
 		{"projects.list", "GET /api/v1/projects", "List all projects", listEP("projects", func(r *http.Request) ([]brain.Project, error) { return s.listProjectsWithNextAction(r.Context()) }), nil, nil},
-		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Space lifecycle stage (idea, building, live, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "delivery|Verified change delivery (auto or review)", "wake_condition|Optional wake condition when parked")},
+		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Space lifecycle stage (idea, building, live, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "delivery|Verified change delivery (manual, land, publish, deploy, auto, or review)", "delivery_exclude_paths|array|Glob or prefix paths excluded from publish and deploy", "live_check|object|Revision-bound live check {kind, target, timeout_sec}", "wake_condition|Optional wake condition when parked")},
 		{"projects.get", "GET /api/v1/projects/{id}", "Get project details, runs, tasks, and context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			id := r.PathValue("id")
 			v, err := s.loadProjectDetail(r.Context(), id, true)
@@ -336,7 +336,7 @@ func (s *Server) Handler() http.Handler {
 		{"projects.compile", "POST /api/v1/projects/{id}/compile", "Compile project memory context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			return s.Workflows.CompileProjectContext(r.Context(), r.PathValue("id"))
 		}), nil, nil},
-		{"projects.delivery", "PUT /api/v1/projects/{id}/delivery", "Set verified change delivery to auto or review", s.handleUpdateProjectDelivery(), nil, ps("delivery*|auto or review")},
+		{"projects.delivery", "PUT /api/v1/projects/{id}/delivery", "Set verified change delivery mode, path exclusions, and live check", s.handleUpdateProjectDelivery(), nil, ps("delivery|manual, land, publish, deploy, auto, or review", "delivery_exclude_paths|array|Glob or prefix paths excluded from publish and deploy", "live_check|object|Revision-bound live check {kind, target, timeout_sec}")},
 		{"projects.repos", "PUT /api/v1/projects/{id}/repos", "Update linked Git repositories for a project", s.handleUpdateProjectRepos(), nil, ps("repos*|array|Array of repository objects ({name, url, default_branch, role})")},
 		{"projects.split", "POST /api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject(), nil, ps("new_project_id*|New project slug", "new_name|Display name for new project", "repo_urls|array|Repo URLs to move to the new project", "task_ids|array|Task IDs to move", "claim_ids|array|Memory claim IDs to move")},
 		{"sparks.create", "POST /api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark(), nil, ps("idea*|Idea description and constraints", "title|Optional short project title", "auto_build|boolean|Immediately dispatch a worker build run")},
@@ -353,6 +353,15 @@ func (s *Server) Handler() http.Handler {
 		{"agents.steer", "POST /api/v1/agents/{id}/steer", "Queue a mid-flight steering message for an active Agent", s.handleSteerAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("message*|Steering instruction for the Agent", "immediate|boolean|Interrupt the in-flight turn and apply steering at once")},
 		{"agents.stop", "POST /api/v1/agents/{id}/stop", "Stop an active Agent and cancel its worker run", s.handleStopAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("reason|Optional reason for stopping the Agent")},
 		{"blocked.answer", "POST /api/v1/blocked/{id}/answer", "Close an open Blocked item with Jan's answer", s.handleAnswerBlockedV2(), nil, ps("answer|string|Answer value or arbitrary JSON payload")},
+		{"sketches.create", "POST /api/v1/sketches", "Start a throwaway Sketch Agent with a living Preview and hold for reaction", s.handleStartSketch(), nil, ps("prompt*|Sketch idea or artifact request", "model|Optional explicit model override", "kind|Preview kind: static or dynamic")},
+		{"sketches.list", "GET /api/v1/sketches", "List throwaway Sketches with their Preview state", s.handleListSketches(), nil, nil},
+		{"sketches.iterate", "POST /api/v1/sketches/{id}/iterate", "Run a follow-up Sketch iteration and update its living Preview", s.handleIterateSketch(), nil, ps("message*|Follow-up change or reaction for the Sketch")},
+		{"sketches.promote", "POST /api/v1/sketches/{id}/promote", "Promote a Sketch transactionally into a real Space with an initial landed commit", s.handlePromoteSketch(), nil, ps("space_id|Optional target Space slug", "name|Optional Space display name", "stage|Optional initial Space stage")},
+		{"sketches.discard", "DELETE /api/v1/sketches/{id}", "Expire a Sketch Preview and mark the Sketch discarded", s.handleDiscardSketch(), nil, nil},
+		{"arenas.create", "POST /api/v1/arenas", "Start a 2 to 3 way creative Arena across distinct model families", s.handleStartArena(), nil, ps("space_id*|Target Space slug", "prompt*|Creative prompt for all Arena variants", "models|array|Optional explicit model IDs", "count|integer|Number of variants from 2 to 3")},
+		{"arenas.get", "GET /api/v1/arenas/{id}", "Get Arena variants, Previews, and pick or remix state", s.handleGetArena(), nil, nil},
+		{"arenas.pick", "POST /api/v1/arenas/{id}/pick", "Pick a winning Arena variant or launch a remix Agent from source variants", s.handlePickArena(), nil, ps("winner_agent_id|Winning variant Agent ID, readable name, or label", "remix_prompt|Plain-language remix instruction across source variants", "source_agent_ids|array|Optional variant Agent IDs to feed the remix Agent")},
+		{"guard.override", "POST /api/v1/guard/override", "Grant a single-use scoped override for one exact hard-denied command", s.handleGrantGuardOverride(), nil, ps("space_id|Space ID for the audit event", "agent_id|Agent ID that owns the blocked command", "blocked_id|Optional irreversible Blocked item to close", "command*|Exact blocked shell command", "rule|Hard-deny rule name", "reason*|Jan's reason for the single-use override")},
 
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
 			return s.Brain.Store.ListEvents(r.Context(), firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)

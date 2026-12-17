@@ -97,26 +97,77 @@ type ProjectResume struct {
 type DeliveryMode string
 
 const (
-	DeliveryAuto   DeliveryMode = "auto"
-	DeliveryReview DeliveryMode = "review"
+	DeliveryAuto    DeliveryMode = "auto"
+	DeliveryReview  DeliveryMode = "review"
+	DeliveryManual  DeliveryMode = "manual"
+	DeliveryLand    DeliveryMode = "land"
+	DeliveryPublish DeliveryMode = "publish"
+	DeliveryDeploy  DeliveryMode = "deploy"
 )
 
-func (d DeliveryMode) Valid() bool { return d == DeliveryAuto || d == DeliveryReview }
+// Valid reports whether d names a supported Space delivery mode or a legacy alias.
+func (d DeliveryMode) Valid() bool {
+	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(d)))) {
+	case DeliveryAuto, DeliveryReview, DeliveryManual, DeliveryLand, DeliveryPublish, DeliveryDeploy:
+		return true
+	}
+	return false
+}
+
+// Effective resolves legacy aliases into the explicit 4-step delivery modes.
+// auto resolves to publish for repo-backed Spaces and land for local-only Spaces.
+// review resolves to manual.
+func (d DeliveryMode) Effective(remoteBacked bool) DeliveryMode {
+	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(d)))) {
+	case DeliveryManual, DeliveryReview:
+		return DeliveryManual
+	case DeliveryLand:
+		return DeliveryLand
+	case DeliveryPublish:
+		return DeliveryPublish
+	case DeliveryDeploy:
+		return DeliveryDeploy
+	case DeliveryAuto, "":
+		if remoteBacked {
+			return DeliveryPublish
+		}
+		return DeliveryLand
+	}
+	return DeliveryManual
+}
+
+// LiveCheck declares the revision-bound health probe for a Space's deploy step.
+type LiveCheck struct {
+	Kind       string `json:"kind"`
+	Target     string `json:"target"`
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
+}
+
+// Valid reports whether the live check names a supported probe and target.
+func (c LiveCheck) Valid() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Kind)) {
+	case "http", "flux", "ci", "release", "command":
+		return strings.TrimSpace(c.Target) != ""
+	}
+	return false
+}
 
 type Project struct {
-	Delivery      DeliveryMode    `json:"delivery"`
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Stage         ProjectStage    `json:"stage"`
-	StageLabel    string          `json:"stage_label"`
-	RepoURL       string          `json:"repo_url,omitempty"`
-	DefaultBranch string          `json:"default_branch"`
-	Manifest      ProjectManifest `json:"manifest"`
-	Resume        *ProjectResume  `json:"resume,omitempty"`
-	WakeCondition string          `json:"wake_condition,omitempty"`
-	LastTouchedAt time.Time       `json:"last_touched_at"`
-	CreatedAt     time.Time       `json:"created_at"`
-	UpdatedAt     time.Time       `json:"updated_at"`
+	Delivery             DeliveryMode    `json:"delivery"`
+	ID                   string          `json:"id"`
+	Name                 string          `json:"name"`
+	Stage                ProjectStage    `json:"stage"`
+	StageLabel           string          `json:"stage_label"`
+	RepoURL              string          `json:"repo_url,omitempty"`
+	DefaultBranch        string          `json:"default_branch"`
+	Manifest             ProjectManifest `json:"manifest"`
+	DeliveryExcludePaths []string        `json:"delivery_exclude_paths,omitempty"`
+	LiveCheck            *LiveCheck      `json:"live_check,omitempty"`
+	Resume               *ProjectResume  `json:"resume,omitempty"`
+	WakeCondition        string          `json:"wake_condition,omitempty"`
+	LastTouchedAt        time.Time       `json:"last_touched_at"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
 // MirrorURL returns the configured primary repository for this Space.

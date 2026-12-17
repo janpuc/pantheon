@@ -22,7 +22,10 @@ func (s *Server) handleCreateProject() http.HandlerFunc {
 			return nil, errStatus(http.StatusBadRequest, "project id is required")
 		}
 		if p.Delivery != "" && !p.Delivery.Valid() {
-			return nil, errStatus(http.StatusBadRequest, "delivery must be auto or review")
+			return nil, errStatus(http.StatusBadRequest, "delivery must be manual, land, publish, deploy, auto, or review")
+		}
+		if p.LiveCheck != nil && !p.LiveCheck.Valid() {
+			return nil, errStatus(http.StatusBadRequest, "live_check kind must be http, flux, ci, release, or command with a target")
 		}
 		p.Name = firstNonEmptyStr(p.Name, p.ID)
 		if err := s.Brain.Store.UpsertProject(r.Context(), &p); err != nil {
@@ -90,11 +93,36 @@ func (s *Server) handleTransitionStage() http.HandlerFunc {
 
 func (s *Server) handleUpdateProjectDelivery() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		Delivery brain.DeliveryMode `json:"delivery"`
+		Delivery             brain.DeliveryMode `json:"delivery"`
+		DeliveryExcludePaths []string           `json:"delivery_exclude_paths"`
+		LiveCheck            *brain.LiveCheck   `json:"live_check"`
 	}) (any, error) {
-		project, err := s.Brain.Store.SetProjectDelivery(r.Context(), r.PathValue("id"), req.Delivery)
+		id := r.PathValue("id")
+		project, err := s.Brain.Store.GetProject(r.Context(), id)
 		if err != nil {
-			return nil, wrapNotFound(err, "project", r.PathValue("id"), http.StatusBadRequest)
+			return nil, wrapNotFound(err, "project", id, http.StatusBadRequest)
+		}
+		if req.Delivery != "" {
+			if !req.Delivery.Valid() {
+				return nil, errStatus(http.StatusBadRequest, "delivery must be manual, land, publish, deploy, auto, or review")
+			}
+			project.Delivery = req.Delivery
+		}
+		if req.DeliveryExcludePaths != nil {
+			project.DeliveryExcludePaths = req.DeliveryExcludePaths
+		}
+		if req.LiveCheck != nil {
+			if !req.LiveCheck.Valid() {
+				return nil, errStatus(http.StatusBadRequest, "live_check kind must be http, flux, ci, release, or command with a target")
+			}
+			project.LiveCheck = req.LiveCheck
+		}
+		if err := s.Brain.Store.UpsertProject(r.Context(), project); err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		project, err = s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, err
 		}
 		s.applyNextAction(r.Context(), project)
 		return map[string]any{"project": project}, nil

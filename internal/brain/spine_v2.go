@@ -3,13 +3,22 @@ package brain
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// CommandHash returns the SHA-256 hex digest of a trimmed, whitespace-normalized command.
+func CommandHash(cmd string) string {
+	normalized := strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
 
 // ErrLeaseLost means a lease epoch or owner no longer owns the Agent.
 var ErrLeaseLost = errors.New("agent lease lost")
@@ -111,9 +120,25 @@ type BlockedItem struct {
 	Title      string          `json:"title"`
 	Body       string          `json:"body,omitempty"`
 	Resume     string          `json:"resume,omitempty"`
+	Command    string          `json:"command,omitempty"`
+	Rule       string          `json:"rule,omitempty"`
 	OpenedAt   time.Time       `json:"opened_at"`
 	ClosedAt   *time.Time      `json:"closed_at,omitempty"`
 	AnswerJSON json.RawMessage `json:"answer_json,omitempty"`
+}
+
+// GuardOverride is a durable single-use override scoped to one Agent and exact command hash.
+type GuardOverride struct {
+	AgentID     string     `json:"agent_id"`
+	CommandHash string     `json:"command_hash"`
+	SpaceID     string     `json:"space_id,omitempty"`
+	BlockedID   string     `json:"blocked_id,omitempty"`
+	Command     string     `json:"command,omitempty"`
+	Rule        string     `json:"rule,omitempty"`
+	Reason      string     `json:"reason"`
+	Consumed    bool       `json:"consumed"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ConsumedAt  *time.Time `json:"consumed_at,omitempty"`
 }
 
 func jsonText(raw json.RawMessage, fallback string) string {
@@ -562,12 +587,12 @@ func (s *Store) CompleteToolCall(ctx context.Context, agentID string, seq, epoch
 	})
 }
 
-const blockedCols = `id, space_id, agent_id, kind, title, body, resume, opened_at, closed_at, answer_json`
+const blockedCols = `id, space_id, agent_id, kind, title, body, resume, opened_at, closed_at, answer_json, command, rule`
 
 func scanBlockedItem(r rowScanner) (BlockedItem, error) {
 	var b BlockedItem
 	var answer string
-	if err := r.Scan(&b.ID, &b.SpaceID, &b.AgentID, &b.Kind, &b.Title, &b.Body, &b.Resume, &b.OpenedAt, &b.ClosedAt, &answer); err != nil {
+	if err := r.Scan(&b.ID, &b.SpaceID, &b.AgentID, &b.Kind, &b.Title, &b.Body, &b.Resume, &b.OpenedAt, &b.ClosedAt, &answer, &b.Command, &b.Rule); err != nil {
 		return b, err
 	}
 	if strings.TrimSpace(answer) != "" {
@@ -596,8 +621,8 @@ func (s *Store) OpenBlockedItem(ctx context.Context, item *BlockedItem) error {
 	item.ClosedAt = nil
 	var ev OrderedEvent
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`),
-			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, jsonText(item.AnswerJSON, ""))
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`),
+			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, jsonText(item.AnswerJSON, ""), item.Command, item.Rule)
 		if err != nil {
 			return err
 		}
@@ -887,6 +912,215 @@ func (s *Store) ListPreviews(ctx context.Context, spaceID string) ([]Preview, er
 		out = []Preview{}
 	}
 	return out, err
+}
+
+// RecordGuardRefusal emits guard.refused and opens an irreversible Blocked item in one transaction.
+func (s *Store) RecordGuardRefusal(ctx context.Context, spaceID, agentID, cmd, rule, reason string) error {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return fmt.Errorf("command is required")
+	}
+	rule, reason = strings.TrimSpace(rule), strings.TrimSpace(reason)
+	if rule == "" {
+		rule = "hard-deny"
+	}
+	now := time.Now().UTC()
+	item := &BlockedItem{
+		ID: NewID(), SpaceID: strings.TrimSpace(spaceID), AgentID: strings.TrimSpace(agentID),
+		Kind: "irreversible", Title: "Hard-deny: " + rule,
+		Body:    fmt.Sprintf("Command: %s\nRule: %s\nReason: %s", cmd, rule, reason),
+		Resume:  "Approve a single-use override with a reason to run this exact command once.",
+		Command: cmd, Rule: rule, OpenedAt: now,
+	}
+	refusalData, err := json.Marshal(map[string]any{
+		"space_id": item.SpaceID, "agent_id": item.AgentID, "blocked_id": item.ID,
+		"command": cmd, "command_hash": CommandHash(cmd), "rule": rule, "reason": reason, "timestamp": now,
+	})
+	if err != nil {
+		return err
+	}
+	blockedData, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	var events []OrderedEvent
+	err = s.writeTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?)`),
+			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, item.Command, item.Rule); err != nil {
+			return err
+		}
+		ev, err := s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventGuardRefused, Data: refusalData})
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
+		ev, err = s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventBlockedOpened, Data: blockedData})
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		s.emitOrderedPulse(ev)
+	}
+	return nil
+}
+
+// GrantGuardOverride creates a single-use override, emits guard.overridden, and closes the Blocked item atomically.
+func (s *Store) GrantGuardOverride(ctx context.Context, spaceID, agentID, blockedID, cmd, rule, janReason string) error {
+	spaceID, agentID, blockedID = strings.TrimSpace(spaceID), strings.TrimSpace(agentID), strings.TrimSpace(blockedID)
+	cmd, rule, janReason = strings.TrimSpace(cmd), strings.TrimSpace(rule), strings.TrimSpace(janReason)
+	if agentID == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	if cmd == "" {
+		return fmt.Errorf("command is required")
+	}
+	if janReason == "" {
+		return fmt.Errorf("a reason is required for a guard override")
+	}
+	if rule == "" {
+		rule = "hard-deny"
+	}
+	now := time.Now().UTC()
+	override := GuardOverride{
+		AgentID: agentID, CommandHash: CommandHash(cmd), SpaceID: spaceID, BlockedID: blockedID,
+		Command: cmd, Rule: rule, Reason: janReason, CreatedAt: now,
+	}
+	overrideData, _ := json.Marshal(override)
+	var events []OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO guard_overrides (agent_id, command_hash, space_id, blocked_id, command, rule, reason, consumed, created_at, consumed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, FALSE, ?, NULL)
+			ON CONFLICT(agent_id, command_hash) DO UPDATE SET space_id=excluded.space_id, blocked_id=excluded.blocked_id,
+			command=excluded.command, rule=excluded.rule, reason=excluded.reason, consumed=FALSE, created_at=excluded.created_at, consumed_at=NULL`),
+			override.AgentID, override.CommandHash, override.SpaceID, override.BlockedID, override.Command, override.Rule, override.Reason, override.CreatedAt); err != nil {
+			return err
+		}
+		ev, err := s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: spaceID, AgentID: agentID, Kind: EventGuardOverridden, Data: overrideData})
+		if err != nil {
+			return err
+		}
+		events = append(events, ev)
+		if blockedID != "" {
+			item, err := scanBlockedItem(tx.QueryRowContext(ctx, s.rebind(`SELECT `+blockedCols+` FROM blocked_items WHERE id = ?`), blockedID))
+			if err != nil {
+				return err
+			}
+			if item.ClosedAt != nil {
+				return ErrBlockedAlreadyClosed
+			}
+			answer, _ := json.Marshal(map[string]any{"approve": true, "reason": janReason, "override": override})
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE blocked_items SET closed_at = ?, answer_json = ? WHERE id = ? AND closed_at IS NULL`), now, string(answer), blockedID)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return ErrBlockedAlreadyClosed
+			}
+			item.ClosedAt = ptrTime(now)
+			item.AnswerJSON = answer
+			data, err := json.Marshal(item)
+			if err != nil {
+				return err
+			}
+			ev, err := s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventBlockedClosed, Data: data})
+			if err != nil {
+				return err
+			}
+			events = append(events, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		s.emitOrderedPulse(ev)
+	}
+	return nil
+}
+
+// ConsumeGuardOverride atomically marks the exact single-use override consumed.
+func (s *Store) ConsumeGuardOverride(ctx context.Context, agentID, cmd string) (bool, error) {
+	agentID, cmd = strings.TrimSpace(agentID), strings.TrimSpace(cmd)
+	if agentID == "" || cmd == "" {
+		return false, nil
+	}
+	res, err := s.exec(ctx, `UPDATE guard_overrides SET consumed = TRUE, consumed_at = ? WHERE agent_id = ? AND command_hash = ? AND consumed = FALSE`,
+		time.Now().UTC(), agentID, CommandHash(cmd))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+// GetGuardOverride reads the current override row for an Agent and exact command.
+func (s *Store) GetGuardOverride(ctx context.Context, agentID, cmd string) (*GuardOverride, error) {
+	var o GuardOverride
+	var consumedAt sql.NullTime
+	err := s.queryRow(ctx, `SELECT agent_id, command_hash, space_id, blocked_id, command, rule, reason, consumed, created_at, consumed_at FROM guard_overrides WHERE agent_id = ? AND command_hash = ?`,
+		strings.TrimSpace(agentID), CommandHash(cmd)).Scan(&o.AgentID, &o.CommandHash, &o.SpaceID, &o.BlockedID, &o.Command, &o.Rule, &o.Reason, &o.Consumed, &o.CreatedAt, &consumedAt)
+	if err != nil {
+		return nil, err
+	}
+	if consumedAt.Valid {
+		t := consumedAt.Time
+		o.ConsumedAt = &t
+	}
+	return &o, nil
+}
+
+// ExpirePreview marks one Preview expired and emits preview.expired in one transaction.
+func (s *Store) ExpirePreview(ctx context.Context, id string) (*Preview, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, sql.ErrNoRows
+	}
+	now := time.Now().UTC()
+	var expired Preview
+	var ev OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		p, err := scanPreview(tx.QueryRowContext(ctx, s.rebind(`SELECT `+previewCols+` FROM previews WHERE id = ?`), id))
+		if err != nil {
+			return err
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Status)) {
+		case "expired", "deleted", "abandoned":
+			expired = p
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE previews SET status = 'expired', updated_at = ? WHERE id = ?`), now, p.ID); err != nil {
+			return err
+		}
+		p.Status, p.UpdatedAt = "expired", now
+		data, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		ev, err = s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: p.SpaceID, AgentID: p.AgentID, Kind: EventPreviewExpired, Data: data})
+		expired = p
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ev.ID != "" {
+		s.emitOrderedPulse(ev)
+	}
+	return &expired, nil
 }
 
 // V2State is one consistent read of v2 spine rows with the event watermark they reflect.

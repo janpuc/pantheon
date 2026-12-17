@@ -4,8 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,7 +19,108 @@ import (
 	"github.com/janpuc/pantheon/internal/redact"
 )
 
+// LiveCheckResult is one revision-aware live probe outcome.
+type LiveCheckResult struct {
+	Healthy  bool   `json:"healthy"`
+	Revision string `json:"revision,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+func deliveryModeForProject(p *brain.Project) brain.DeliveryMode {
+	if p == nil {
+		return brain.DeliveryLand
+	}
+	return p.Delivery.Effective(strings.TrimSpace(p.MirrorURL()) != "")
+}
+
+// MatchDeliveryExclude reports whether a repository path matches one exclusion pattern.
+// Prefix patterns and glob patterns including ** are supported.
+func MatchDeliveryExclude(pattern, filePath string) bool {
+	pattern = strings.TrimSpace(strings.TrimPrefix(pattern, "./"))
+	target := strings.TrimSpace(strings.TrimPrefix(filePath, "./"))
+	if pattern == "" || target == "" {
+		return false
+	}
+	pattern = strings.TrimSuffix(path.Clean(pattern), "/")
+	target = path.Clean(target)
+	if pattern == "." || target == "." || target == ".." || strings.HasPrefix(target, "../") {
+		return false
+	}
+	if !strings.ContainsAny(pattern, "*?[") {
+		return target == pattern || strings.HasPrefix(target, pattern+"/")
+	}
+	return matchExcludeSegments(strings.Split(pattern, "/"), strings.Split(target, "/"))
+}
+
+func matchExcludeSegments(pat, parts []string) bool {
+	if len(pat) == 0 {
+		return len(parts) == 0
+	}
+	if pat[0] == "**" {
+		if matchExcludeSegments(pat[1:], parts) {
+			return true
+		}
+		return len(parts) > 0 && matchExcludeSegments(pat, parts[1:])
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], parts[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchExcludeSegments(pat[1:], parts[1:])
+}
+
+func excludedDeliveryPaths(patterns, changed []string) ([]string, []string) {
+	var paths, matchedPatterns []string
+	seenPath, seenPattern := map[string]bool{}, map[string]bool{}
+	for _, file := range changed {
+		for _, pattern := range patterns {
+			if !MatchDeliveryExclude(pattern, file) {
+				continue
+			}
+			if !seenPath[file] {
+				seenPath[file] = true
+				paths = append(paths, file)
+			}
+			if !seenPattern[pattern] {
+				seenPattern[pattern] = true
+				matchedPatterns = append(matchedPatterns, pattern)
+			}
+		}
+	}
+	return paths, matchedPatterns
+}
+
+func (m *Manager) appendDeliveryOrderedEvent(ctx context.Context, ch *brain.ForgeChange, in RunInput, kind string, fields map[string]any) {
+	if m.Brain == nil || m.Brain.Store == nil || ch == nil {
+		return
+	}
+	agentID := firstNonEmpty(in.RunID, ch.RunID)
+	data := map[string]any{
+		"space_id": ch.SpaceID, "agent_id": agentID, "run_id": agentID,
+		"change_id": ch.ID, "change_number": ch.Number, "display_id": ch.QualifiedDisplayID(),
+	}
+	for k, v := range fields {
+		data[k] = v
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	if _, err := m.Brain.Store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
+		SpaceID: ch.SpaceID, AgentID: agentID, RunID: agentID, Kind: kind, Data: raw,
+	}); err != nil && m.Logger != nil {
+		m.Logger.Warn("append delivery ordered event failed", "change_id", ch.ID, "kind", kind, "err", err)
+	}
+}
+
 func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in RunInput) (*brain.ForgeChange, string, error) {
+	return m.deliverChangeWithVerdict(ctx, ch, in, nil)
+}
+
+func (m *Manager) deliverChangeWithVerdict(ctx context.Context, ch *brain.ForgeChange, in RunInput, verdict *brain.RunVerdict) (*brain.ForgeChange, string, error) {
 	saved, err := m.Brain.Store.GetDeliveryEvent(ctx, ch.ID, "landed")
 	if err == nil {
 		return ch, saved.Detail, nil
@@ -21,11 +128,59 @@ func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in R
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", err
 	}
+	if ch.Status != brain.ForgeStatusReady && !(ch.Status == brain.ForgeStatusLanded && ch.StatusActor == "pantheon") {
+		return ch, firstNonEmpty(ch.StatusReason, "The change is no longer ready to deliver."), nil
+	}
+	project, err := m.Brain.Store.GetProject(ctx, ch.SpaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, "", err
+	}
+	if project == nil {
+		project = &brain.Project{ID: ch.SpaceID}
+	}
+	mode := deliveryModeForProject(project)
+	baseCommit := firstNonEmpty(in.BaseCommit)
+	if baseCommit == "" && len(ch.ParentIDs) > 0 {
+		baseCommit = ch.ParentIDs[0]
+	}
+	candidateCommit := firstNonEmpty(ch.CommitID, ch.ID)
+	summary := firstNonEmpty(ch.Summary, ch.Title)
+	var checks []brain.SensorVerdict
+	if verdict != nil {
+		summary = firstNonEmpty(verdict.Summary, summary)
+		checks = verdict.Sensors
+	}
+	if checks == nil {
+		checks = []brain.SensorVerdict{}
+	}
+	m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultReady, map[string]any{
+		"base_commit": baseCommit, "candidate_commit": candidateCommit, "summary": summary, "checks": checks,
+	})
+	if mode == brain.DeliveryManual {
+		return ch, "", nil
+	}
 	if m.Forge == nil {
 		return ch, "Forge is not configured for delivery.", nil
 	}
-	if ch.Status != brain.ForgeStatusReady && !(ch.Status == brain.ForgeStatusLanded && ch.StatusActor == "pantheon") {
-		return ch, firstNonEmpty(ch.StatusReason, "The change is no longer ready to deliver."), nil
+	if mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy {
+		changed := append(mapKeys(ch.Files), ch.DeletedFiles...)
+		excluded, patterns := excludedDeliveryPaths(project.DeliveryExcludePaths, changed)
+		if len(excluded) > 0 {
+			reason := "Delivery blocked by path exclusions: " + strings.Join(excluded, ", ")
+			item := &brain.BlockedItem{
+				SpaceID: ch.SpaceID, AgentID: firstNonEmpty(in.RunID, ch.RunID), Kind: "delivery_policy",
+				Title:  "Delivery blocked by path exclusions",
+				Body:   fmt.Sprintf("Excluded paths: %s\nMatched patterns: %s\nChange: %s", strings.Join(excluded, ", "), strings.Join(patterns, ", "), ch.QualifiedDisplayID()),
+				Resume: "Review the excluded paths, adjust the change or policy, then resume delivery.",
+			}
+			if err := m.Brain.Store.OpenBlockedItem(ctx, item); err != nil {
+				return nil, "", err
+			}
+			if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "delivery_policy_blocked", Detail: reason}); err != nil {
+				return nil, "", err
+			}
+			return ch, reason, nil
+		}
 	}
 	res, err := m.Forge.AutoLandChange(ctx, ch.ID, in.CIRepairOf, in.BaseCommit)
 	if err != nil {
@@ -36,6 +191,10 @@ func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in R
 		return ch, reason, m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "delivery_failed", Detail: reason})
 	}
 	ch = res.Change
+	landedCommit := firstNonEmpty(ch.PostLandOpID, ch.CommitID)
+	m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultLanded, map[string]any{
+		"base_commit": baseCommit, "candidate_commit": candidateCommit, "landed_commit": landedCommit, "commit": landedCommit, "summary": summary,
+	})
 	e := brain.DeliveryEvent{ChangeID: ch.ID, Kind: "landed", CommitID: ch.PostLandOpID, Mirrored: res.Mirrored}
 	if res.MirrorError != "" {
 		e.Detail = "Delivered locally but could not push to the remote."
@@ -43,7 +202,159 @@ func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in R
 			return nil, "", err
 		}
 	}
-	return ch, e.Detail, m.Brain.Store.RecordDeliveryEvent(ctx, e)
+	if err := m.Brain.Store.RecordDeliveryEvent(ctx, e); err != nil {
+		return nil, "", err
+	}
+	if res.MirrorError != "" && (mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy) {
+		detail := "Could not publish to the remote: " + redact.RedactText(res.MirrorError)
+		if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "delivery_failed", CommitID: landedCommit, Detail: detail}); err != nil {
+			return nil, "", err
+		}
+		return ch, detail, nil
+	}
+	publishedCommit := landedCommit
+	if mode == brain.DeliveryPublish || mode == brain.DeliveryDeploy {
+		m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultPublished, map[string]any{
+			"base_commit": baseCommit, "landed_commit": landedCommit, "published_commit": publishedCommit, "commit": publishedCommit, "summary": summary,
+		})
+	}
+	if mode == brain.DeliveryDeploy {
+		if project.LiveCheck == nil || !project.LiveCheck.Valid() {
+			detail := "Deploy requires a valid live_check configuration."
+			if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "live_check_failed", CommitID: publishedCommit, Detail: detail}); err != nil {
+				return nil, "", err
+			}
+			return ch, detail, nil
+		}
+		result, lerr := m.runLiveCheck(ctx, *project.LiveCheck, publishedCommit)
+		if lerr != nil || !result.Healthy || !revisionMatchesExact(result.Revision, publishedCommit) {
+			detail := firstNonEmpty(result.Detail, "Live check did not verify the published revision.")
+			if lerr != nil {
+				detail = redact.RedactText(lerr.Error())
+			} else if result.Healthy && !revisionMatchesExact(result.Revision, publishedCommit) {
+				detail = fmt.Sprintf("Live check saw revision %q instead of published commit %s", result.Revision, publishedCommit)
+			}
+			if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "live_check_failed", CommitID: publishedCommit, Detail: detail}); err != nil {
+				return nil, "", err
+			}
+			return ch, detail, nil
+		}
+		m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultDeployed, map[string]any{
+			"base_commit": baseCommit, "landed_commit": landedCommit, "published_commit": publishedCommit,
+			"revision": result.Revision, "healthy": true, "summary": summary,
+		})
+		if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "deployed", CommitID: publishedCommit, Mirrored: res.Mirrored}); err != nil {
+			return nil, "", err
+		}
+	}
+	return ch, e.Detail, nil
+}
+
+func (m *Manager) runLiveCheck(ctx context.Context, check brain.LiveCheck, expectedCommit string) (LiveCheckResult, error) {
+	if m.LiveCheck != nil {
+		return m.LiveCheck(ctx, check, expectedCommit)
+	}
+	return defaultLiveCheck(ctx, check, expectedCommit)
+}
+
+var liveHexRevision = regexp.MustCompile(`(?i)\b[0-9a-f]{7,64}\b`)
+
+func revisionMatchesExact(revision, expected string) bool {
+	rev, exp := strings.ToLower(strings.TrimSpace(revision)), strings.ToLower(strings.TrimSpace(expected))
+	if rev == "" || exp == "" {
+		return false
+	}
+	if rev == exp {
+		return true
+	}
+	if i := strings.LastIndexAny(rev, "@:"); i >= 0 && strings.TrimSpace(rev[i+1:]) == exp {
+		return true
+	}
+	if i := strings.LastIndex(rev, "/"); i >= 0 && strings.TrimSpace(rev[i+1:]) == exp {
+		return true
+	}
+	return false
+}
+
+func extractLiveRevision(headers http.Header, body, expected string) string {
+	for _, key := range []string{"X-Pantheon-Revision", "X-Revision", "X-Commit"} {
+		if value := strings.TrimSpace(headers.Get(key)); value != "" {
+			return value
+		}
+	}
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, "{") {
+		var decoded map[string]any
+		if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+			for _, key := range []string{"revision", "commit", "published_commit", "sha"} {
+				if value, ok := decoded[key].(string); ok && strings.TrimSpace(value) != "" {
+					return strings.TrimSpace(value)
+				}
+			}
+		}
+	}
+	if expected != "" && strings.Contains(strings.ToLower(body), strings.ToLower(expected)) {
+		return expected
+	}
+	if match := liveHexRevision.FindString(body); match != "" {
+		return match
+	}
+	return ""
+}
+
+func defaultLiveCheck(ctx context.Context, check brain.LiveCheck, expectedCommit string) (LiveCheckResult, error) {
+	timeout := time.Duration(check.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	kind := strings.ToLower(strings.TrimSpace(check.Kind))
+	target := strings.TrimSpace(check.Target)
+	if kind == "http" || ((kind == "flux" || kind == "ci" || kind == "release") && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://"))) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return LiveCheckResult{}, err
+		}
+		req.Header.Set("X-Pantheon-Expected-Revision", expectedCommit)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return LiveCheckResult{}, err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		revision := extractLiveRevision(resp.Header, string(body), expectedCommit)
+		healthy := resp.StatusCode >= 200 && resp.StatusCode < 300
+		detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		return LiveCheckResult{Healthy: healthy, Revision: revision, Detail: detail}, nil
+	}
+	if target == "" {
+		return LiveCheckResult{}, fmt.Errorf("live check target is empty")
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", target)
+	out, err := cmd.CombinedOutput()
+	text := string(out)
+	revision := extractLiveRevision(nil, text, expectedCommit)
+	if lineRev := extractRevisionLine(text); lineRev != "" {
+		revision = lineRev
+	}
+	if err != nil {
+		return LiveCheckResult{Healthy: false, Revision: revision, Detail: strings.TrimSpace(text)}, nil
+	}
+	return LiveCheckResult{Healthy: true, Revision: revision, Detail: strings.TrimSpace(text)}, nil
+}
+
+func extractRevisionLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		for _, prefix := range []string{"revision=", "revision:", "commit=", "commit:", "sha="} {
+			if strings.HasPrefix(lower, prefix) {
+				return strings.TrimSpace(trimmed[len(prefix):])
+			}
+		}
+	}
+	return ""
 }
 
 type ciSleep func(time.Duration) error
@@ -307,6 +618,10 @@ func (m *Manager) revertFailedDelivery(ctx context.Context, in RunInput, origina
 				originalChange, _ := m.Brain.Store.GetForgeChange(ctx, original.ChangeID)
 				return m.recordRunOutcome(ctx, in, originalChange, "failed", "", "CI still failed and the delivery could not be reverted safely")
 			}
+			undoneHead, _ := m.Forge.HeadCommit(ctx, ch.SpaceID)
+			m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultUndone, map[string]any{
+				"reverted_commit": undoneHead, "commit": undoneHead, "related_run_id": repairID, "summary": "Reverted the published change after red CI.",
+			})
 		}
 		if id == original.ChangeID && ch.Status == brain.ForgeStatusReady && ch.StatusActor == "pantheon" {
 			if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: id, Kind: "ci_reverted", CommitID: original.CommitID, RelatedRunID: repairID}); err != nil {

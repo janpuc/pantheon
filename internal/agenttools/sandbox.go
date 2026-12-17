@@ -88,7 +88,13 @@ func (t *Toolset) run(ctx context.Context, args runArgs) (string, error) {
 	if strings.TrimSpace(args.Command) == "" {
 		return "", fmt.Errorf("command must not be empty")
 	}
-	if err := router.CheckCommand(args.Command); err != nil {
+	if t.opts.AuthorizeCommand != nil {
+		authorized, err := t.opts.AuthorizeCommand(ctx, args.Command)
+		if err != nil {
+			return "", err
+		}
+		ctx = authorized
+	} else if err := router.CheckCommand(args.Command); err != nil {
 		return "", err
 	}
 	timeout := time.Duration(min(positiveOr(args.TimeoutSec, 120), 900)) * time.Second

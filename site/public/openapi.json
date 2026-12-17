@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.39.0"
+    "version": "v1.40.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -286,6 +286,153 @@
         "summary": "Subscribe to live server-sent events",
         "tags": [
           "stream"
+        ]
+      }
+    },
+    "/api/v1/arenas": {
+      "post": {
+        "operationId": "arenas.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "count": {
+                    "description": "Number of variants from 2 to 3",
+                    "type": "integer"
+                  },
+                  "models": {
+                    "description": "Optional explicit model IDs",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "prompt": {
+                    "description": "Creative prompt for all Arena variants",
+                    "type": "string"
+                  },
+                  "space_id": {
+                    "description": "Target Space slug",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "space_id",
+                  "prompt"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Start a 2 to 3 way creative Arena across distinct model families",
+        "tags": [
+          "arenas"
+        ]
+      }
+    },
+    "/api/v1/arenas/{id}": {
+      "get": {
+        "operationId": "arenas.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get Arena variants, Previews, and pick or remix state",
+        "tags": [
+          "arenas"
+        ]
+      }
+    },
+    "/api/v1/arenas/{id}/pick": {
+      "post": {
+        "operationId": "arenas.pick",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "remix_prompt": {
+                    "description": "Plain-language remix instruction across source variants",
+                    "type": "string"
+                  },
+                  "source_agent_ids": {
+                    "description": "Optional variant Agent IDs to feed the remix Agent",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "winner_agent_id": {
+                    "description": "Winning variant Agent ID, readable name, or label",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Pick a winning Arena variant or launch a remix Agent from source variants",
+        "tags": [
+          "arenas"
         ]
       }
     },
@@ -2107,6 +2254,67 @@
         ]
       }
     },
+    "/api/v1/guard/override": {
+      "post": {
+        "operationId": "guard.override",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "agent_id": {
+                    "description": "Agent ID that owns the blocked command",
+                    "type": "string"
+                  },
+                  "blocked_id": {
+                    "description": "Optional irreversible Blocked item to close",
+                    "type": "string"
+                  },
+                  "command": {
+                    "description": "Exact blocked shell command",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Jan's reason for the single-use override",
+                    "type": "string"
+                  },
+                  "rule": {
+                    "description": "Hard-deny rule name",
+                    "type": "string"
+                  },
+                  "space_id": {
+                    "description": "Space ID for the audit event",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Grant a single-use scoped override for one exact hard-denied command",
+        "tags": [
+          "guard"
+        ]
+      }
+    },
     "/api/v1/micro/classify-cmd": {
       "post": {
         "operationId": "micro.classify_cmd",
@@ -2461,12 +2669,23 @@
                     "type": "string"
                   },
                   "delivery": {
-                    "description": "Verified change delivery (auto or review)",
+                    "description": "Verified change delivery (manual, land, publish, deploy, auto, or review)",
                     "type": "string"
+                  },
+                  "delivery_exclude_paths": {
+                    "description": "Glob or prefix paths excluded from publish and deploy",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "id": {
                     "description": "Unique project slug",
                     "type": "string"
+                  },
+                  "live_check": {
+                    "description": "Revision-bound live check {kind, target, timeout_sec}",
+                    "type": "object"
                   },
                   "name": {
                     "description": "Display name",
@@ -2626,18 +2845,26 @@
               "schema": {
                 "properties": {
                   "delivery": {
-                    "description": "auto or review",
+                    "description": "manual, land, publish, deploy, auto, or review",
                     "type": "string"
+                  },
+                  "delivery_exclude_paths": {
+                    "description": "Glob or prefix paths excluded from publish and deploy",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "live_check": {
+                    "description": "Revision-bound live check {kind, target, timeout_sec}",
+                    "type": "object"
                   }
                 },
-                "required": [
-                  "delivery"
-                ],
                 "type": "object"
               }
             }
           },
-          "required": true
+          "required": false
         },
         "responses": {
           "200": {
@@ -2651,7 +2878,7 @@
             "description": "Success"
           }
         },
-        "summary": "Set verified change delivery to auto or review",
+        "summary": "Set verified change delivery mode, path exclusions, and live check",
         "tags": [
           "projects"
         ]
@@ -3362,6 +3589,212 @@
         "summary": "Get personal model scoreboard and savings",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/api/v1/sketches": {
+      "get": {
+        "operationId": "sketches.list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List throwaway Sketches with their Preview state",
+        "tags": [
+          "sketches"
+        ]
+      },
+      "post": {
+        "operationId": "sketches.create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "kind": {
+                    "description": "Preview kind: static or dynamic",
+                    "type": "string"
+                  },
+                  "model": {
+                    "description": "Optional explicit model override",
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "description": "Sketch idea or artifact request",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Start a throwaway Sketch Agent with a living Preview and hold for reaction",
+        "tags": [
+          "sketches"
+        ]
+      }
+    },
+    "/api/v1/sketches/{id}": {
+      "delete": {
+        "operationId": "sketches.discard",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Expire a Sketch Preview and mark the Sketch discarded",
+        "tags": [
+          "sketches"
+        ]
+      }
+    },
+    "/api/v1/sketches/{id}/iterate": {
+      "post": {
+        "operationId": "sketches.iterate",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "message": {
+                    "description": "Follow-up change or reaction for the Sketch",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Run a follow-up Sketch iteration and update its living Preview",
+        "tags": [
+          "sketches"
+        ]
+      }
+    },
+    "/api/v1/sketches/{id}/promote": {
+      "post": {
+        "operationId": "sketches.promote",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "name": {
+                    "description": "Optional Space display name",
+                    "type": "string"
+                  },
+                  "space_id": {
+                    "description": "Optional target Space slug",
+                    "type": "string"
+                  },
+                  "stage": {
+                    "description": "Optional initial Space stage",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Promote a Sketch transactionally into a real Space with an initial landed commit",
+        "tags": [
+          "sketches"
         ]
       }
     },
@@ -4299,6 +4732,9 @@
       "name": "agents"
     },
     {
+      "name": "arenas"
+    },
+    {
       "name": "artifacts"
     },
     {
@@ -4318,6 +4754,9 @@
     },
     {
       "name": "forge"
+    },
+    {
+      "name": "guard"
     },
     {
       "name": "harvest"
@@ -4342,6 +4781,9 @@
     },
     {
       "name": "sandbox"
+    },
+    {
+      "name": "sketches"
     },
     {
       "name": "snapshot"

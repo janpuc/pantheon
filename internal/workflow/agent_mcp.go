@@ -129,6 +129,9 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
+		AuthorizeCommand: func(ctx context.Context, cmd string) (context.Context, error) {
+			return m.authorizeAgentCommand(ctx, in, cmd)
+		},
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
 			sensors := m.agentSensors(ctx, in.Sensors, h, base)
 			if len(sensors) == 0 {
