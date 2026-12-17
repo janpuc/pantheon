@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -73,4 +75,43 @@ func TestSpareQuotaHarvestBindsStartedRunToTriggeringPoolModel(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("harvest run %s did not finish in time", runID)
+}
+
+func TestBackgroundFailoverNeverLandsOnAlibaba(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "store.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	r := router.New(store, "")
+	if err := r.SeedConfiguredModels(ctx, "http://gw/v1", "http://sub:9090", []router.ModelConfig{
+		{ID: "opencode-go/primary", Tier: router.TierWorkhorse},
+		{ID: "opencode-go/second", Tier: router.TierWorkhorse},
+		{ID: "minimax/spare", Tier: router.TierWorkhorse},
+		{ID: "alibaba/token-plan", Tier: router.TierWorkhorse},
+	}); err != nil {
+		t.Fatalf("SeedConfiguredModels: %v", err)
+	}
+	r.SetRolesConfig(router.RolesConfig{
+		Code: router.RoleConfig{
+			Primary:   "opencode-go/primary",
+			Fallbacks: []string{"alibaba/token-plan", "minimax/spare", "opencode-go/second"},
+		},
+	})
+	m := NewManager(Manager{Brain: brain.NewEngine(store, "", ""), Router: r})
+	failed := map[string]bool{}
+	if got := m.nextConfiguredModel(ctx, "test-space", "cook", "code", "opencode-go/primary", failed, true); got != "minimax/spare" {
+		t.Fatalf("background cook failover = %q, want allowed minimax/spare and never alibaba", got)
+	}
+	if got := m.nextConfiguredModel(ctx, "test-space", "harvest", "code", "opencode-go/primary", failed, true); got != "opencode-go/second" {
+		t.Fatalf("harvest failover = %q, want triggering pool opencode-go/second", got)
+	}
+	r.SetRolesConfig(router.RolesConfig{
+		Code: router.RoleConfig{Primary: "opencode-go/primary", Fallbacks: []string{"alibaba/token-plan"}},
+	})
+	if got := m.nextConfiguredModel(ctx, "test-space", "cook", "code", "opencode-go/primary", failed, true); got != "" {
+		t.Fatalf("background failover with only Alibaba fallback = %q, want no model", got)
+	}
 }

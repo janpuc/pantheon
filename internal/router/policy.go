@@ -403,6 +403,18 @@ func (r *Router) hasQuotaLookup() bool {
 	return r.quotaLookup != nil
 }
 
+// BackgroundModelBlocked reports whether background work may not use model and why.
+func (r *Router) BackgroundModelBlocked(model string) (bool, string) {
+	if r == nil {
+		pool := usage.PoolForModel(model)
+		if !(RolesConfig{}).IsPoolBackgroundAllowed(pool) {
+			return true, shortPoolLabel(model) + " background not allowed"
+		}
+		return false, ""
+	}
+	return r.backgroundModelBlocked(model)
+}
+
 // backgroundModelBlocked reports the policy reason a model cannot run in the background.
 func (r *Router) backgroundModelBlocked(model string) (bool, string) {
 	pool := r.PoolForModel(model)
@@ -413,6 +425,13 @@ func (r *Router) backgroundModelBlocked(model string) (bool, string) {
 		q, known := r.LookupQuota(pool)
 		if !known {
 			return true, shortPoolLabel(model) + " quota unknown"
+		}
+		if q.Status != usage.StatusOK || q.Stale {
+			status := strings.TrimSpace(string(q.Status))
+			if status == "" {
+				status = "unknown"
+			}
+			return true, shortPoolLabel(model) + " quota " + status
 		}
 		remaining, _, _ := usage.EffectiveForModel(q, model, time.Now().UTC())
 		if remaining <= 0 {
@@ -490,8 +509,16 @@ func (r *Router) resolveRole(ctx context.Context, role Role, background bool, pr
 		tw, ok := r.trials[projectID]
 		r.mu.RUnlock()
 		if ok && tw.Model != "" && tw.ExpiresAt.After(time.Now().UTC()) {
-			if t, err := r.SelectTank(ctx, tw.Model); err == nil && t.RemainingPct > 10 {
-				return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: "trial override"}
+			allowed := true
+			if background {
+				if blocked, _ := r.backgroundModelBlocked(tw.Model); blocked {
+					allowed = false
+				}
+			}
+			if allowed {
+				if t, err := r.SelectTank(ctx, tw.Model); err == nil && t.RemainingPct > 10 {
+					return RouteDecision{Role: RoleCode, Model: t.LogicalModel, Effort: effort, Tank: t, Reason: "trial override"}
+				}
 			}
 		}
 	}

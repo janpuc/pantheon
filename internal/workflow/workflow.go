@@ -387,7 +387,10 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	}
 	in.Budget = m.resolveRunBudget(in.Mode, in.Budget)
 	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
-	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
+	dec := m.Router.ResolveRoleWithContext(ctx, router.Role(in.Role), in.Purpose, in.ProjectID, in.Model, "")
+	if router.IsBackgroundPurpose(in.Purpose) && strings.TrimSpace(dec.Model) == "" {
+		return nil, fmt.Errorf("no background-allowed model available for purpose %s: %s", in.Purpose, dec.Reason)
+	}
 	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
 	runEngine, tankID := m.resolveEngineForModel(ctx, dec.Role, in.ProjectID, in.Model)
 	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
@@ -1207,8 +1210,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
 			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
 				if m.Router.RolesConfig().EffectiveFrontierEscalation() != "never" {
-					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-					if dec.Model != "" && dec.Model != activeModel && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
+					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleDeep, in.Purpose, in.ProjectID, "", "")
+					if dec.Model != "" && dec.Model != activeModel && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
 						return map[string]string{
 							"role":   string(router.RoleDeep),
 							"model":  dec.Model,
@@ -1220,11 +1223,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				if pols, err := m.Router.EffectivePolicies(sctx, in.ProjectID); err == nil {
 					for _, p := range pols {
 						if p.Role == router.RoleCode {
-							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) {
+							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) && m.backgroundFailoverAllowed(in.Purpose, activeModel, p.PrimaryModel) {
 								candidates = append(candidates, p.PrimaryModel)
 							}
 							for _, fb := range p.Fallbacks {
-								if !m.Router.IsFrontier(fb) {
+								if !m.Router.IsFrontier(fb) && m.backgroundFailoverAllowed(in.Purpose, activeModel, fb) {
 									candidates = append(candidates, fb)
 								}
 							}
@@ -1238,8 +1241,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				nextModel := router.NextCrossFamilyFallback(activeModel, candidates, blocked)
 				if nextModel == "" {
-					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
-					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) {
+					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleCode, in.Purpose, in.ProjectID, "", activeModel)
+					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) {
 						nextModel = dec.Model
 					}
 				}
@@ -1325,7 +1328,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := engine.ClassifyError(err, 0)
 				outcome := "Pantheon could not generate files"
-				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false) != "" {
+				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false) != "" {
 					outcome = "Pantheon switched to the next model"
 				}
 				ee = ee.WithModelOutcome(activeModel, outcome)
@@ -1417,7 +1420,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					if failovers >= maxModelFailovers {
 						return "", nil
 					}
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, true), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, true), nil
 				})
 				if err != nil {
 					runSpan.End(err)
@@ -1434,7 +1437,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			if !reliableJournal && !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
 				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false), nil
 				}); next != "" {
 					failedModels[strings.ToLower(activeModel)], nextModel = true, next
 					agent.hadFailover = true

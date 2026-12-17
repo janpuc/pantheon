@@ -122,3 +122,43 @@ func TestBackgroundPolicyYAMLParses(t *testing.T) {
 		t.Fatalf("YAML background policy parse = %+v, %v", rc.BackgroundAllowed, err)
 	}
 }
+
+func TestBackgroundUnhealthyOrStaleQuotaFundsNoWork(t *testing.T) {
+	ctx := context.Background()
+	r := newBackgroundPolicyRouter(t, []ModelConfig{
+		{ID: "opencode-go/spare-model", Tier: TierWorkhorse},
+	}, RolesConfig{Code: RoleConfig{Primary: "opencode-go/spare-model"}})
+	unhealthy := []usage.PlanQuota{
+		{Pool: "opencode-go", Status: usage.StatusStale, EffectiveRemainingPct: 80, EffectiveUsedPct: 20},
+		{Pool: "opencode-go", Status: usage.StatusParseError, EffectiveRemainingPct: 80, EffectiveUsedPct: 20},
+		{Pool: "opencode-go", Status: usage.StatusUnconfigured, EffectiveRemainingPct: 80, EffectiveUsedPct: 20},
+		{Pool: "opencode-go", Status: usage.StatusOK, Stale: true, EffectiveRemainingPct: 80, EffectiveUsedPct: 20},
+		{Pool: "opencode-go", Status: "", EffectiveRemainingPct: 80, EffectiveUsedPct: 20},
+	}
+	for _, quota := range unhealthy {
+		q := quota
+		r.SetQuotaLookup(func(string) (usage.PlanQuota, bool) { return q, true })
+		for _, purpose := range []string{"cook", "tend", "self", "harvest"} {
+			if dec := r.ResolveRoleWithContext(ctx, RoleCode, purpose, "", "", ""); dec.Model != "" {
+				t.Fatalf("unhealthy quota %q (stale=%v) funded background %q with %q (%s)", q.Status, q.Stale, purpose, dec.Model, dec.Reason)
+			}
+		}
+	}
+}
+
+func TestBackgroundTrialCannotBypassPoolPolicy(t *testing.T) {
+	ctx := context.Background()
+	r := newBackgroundPolicyRouter(t, []ModelConfig{
+		{ID: "alibaba/token-plan-model", Tier: TierWorkhorse},
+		{ID: "opencode-go/spare-model", Tier: TierWorkhorse},
+	}, RolesConfig{
+		Code: RoleConfig{Primary: "opencode-go/spare-model", Fallbacks: []string{"alibaba/token-plan-model"}},
+	})
+	r.StartTrial("project-a", "alibaba/token-plan-model", 3)
+	if dec := r.ResolveRoleWithContext(ctx, RoleCode, "cook", "project-a", "", ""); dec.Model != "opencode-go/spare-model" {
+		t.Fatalf("background trial bypassed pool policy: %+v", dec)
+	}
+	if dec := r.ResolveRole(ctx, RoleCode, "project-a", "", ""); dec.Model != "alibaba/token-plan-model" || dec.Reason != "trial override" {
+		t.Fatalf("interactive trial override should still work: %+v", dec)
+	}
+}
