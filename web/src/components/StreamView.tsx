@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
 import { ArrowUp, ArrowUpRight, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
-import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact } from "../api";
+import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type PreviewV2, type V2Event } from "../api";
+import { agentDisplayName, eventAgentID, eventNarration, fieldString, formatAgentElapsed, isAgentActive, orderedLiveAgents, previewsForAgent, streamPreviewList } from "../agents";
 import { RunCardRow } from "./RunCardRow";
+import { LivingPreviewCard } from "./LivingPreviewCard";
 import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
-import { Button, ChevronPulse, OculusBeam, OculusBeamText } from "../ui";
+import { Button, ChevronPulse, OculusBeam, OculusBeamText, shortModelName } from "../ui";
 import { ChatMessage, computeOutputTokensPerSec, extractArtifactRefs, formatFileSize, formatRouteBadge } from "../utils";
 
 function StreamStatusPill({ sending, statusMsg, phase }: { sending: boolean; statusMsg: string; phase: string }) {
@@ -199,9 +201,13 @@ interface StreamViewProps {
   onTurnSettled: () => void;
   forgeChanges: ForgeChange[];
   activeSteps: Record<string, RunStep>;
+  agents: AgentV2[];
+  previews: PreviewV2[];
+  events: V2Event[];
+  onDiveAgent: (agent: AgentV2) => void;
+  onCommand: (text: string) => boolean;
   onOpenHistory: (changeId?: string) => void;
   onUndoChange: (changeId: string, label: string) => Promise<void>;
-  onDeliverChange: (changeId: string, label: string) => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -216,9 +222,69 @@ function DispatchRow({ d }: { d: DispatchRef }) {
   );
 }
 
+// LiveAgentRows shows active Agents above the composer. Tapping one dives into its stream.
+function LiveAgentRows({ agents, previews, onDive }: { agents: AgentV2[]; previews: PreviewV2[]; onDive: (agent: AgentV2) => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  const rows = useMemo(() => orderedLiveAgents(agents), [agents]);
+  useEffect(() => {
+    if (rows.length === 0) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [rows.length]);
+  if (rows.length === 0) return null;
+  return (
+    <div className="border border-[var(--hairline)] bg-[var(--stone-1)]/95 max-h-44 overflow-y-auto min-w-0" data-agent-rows>
+      {rows.map(({ agent, depth }) => {
+        const name = agentDisplayName(agent);
+        const model = shortModelName(agent.model);
+        const action = agent.latest_step_summary || (isAgentActive(agent.status) ? "Working" : agent.status) || "Working";
+        const elapsed = formatAgentElapsed(agent.started_at, agent.finished_at, now);
+        const previewReady = previewsForAgent(previews, agent).length > 0;
+        return (
+          <button
+            key={agent.id || agent.name}
+            type="button"
+            onClick={() => onDive(agent)}
+            className="cr-press w-full min-h-[40px] flex items-center gap-2 pr-2.5 py-1.5 text-left border-b last:border-b-0 border-[var(--hairline)] hover:bg-[var(--stone-2)]/60 cursor-pointer min-w-0"
+            style={{ paddingLeft: `${12 + Math.min(depth, 3) * 14}px` }}
+            title={`Dive into ${name}`}
+            data-agent-row={agent.id || agent.name}
+          >
+            <span className={`shrink-0 w-1.5 h-1.5 rounded-full ${isAgentActive(agent.status) ? "bg-[var(--oculus)]" : "bg-[var(--ink-muted)]"}`} />
+            <span className="shrink-0 font-mono text-xs font-medium max-w-[28%] truncate">{name}</span>
+            {model && <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)] max-w-[72px] truncate">{model}</span>}
+            <span className="flex-1 min-w-0 truncate text-xs text-[var(--ink-secondary)]">{action}</span>
+            {previewReady && (
+              <span className="shrink-0 inline-flex items-center gap-1 font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <span className="hidden sm:inline">Preview</span>
+              </span>
+            )}
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">{elapsed}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ResultEventRow({ event, agents }: { event: V2Event; agents: AgentV2[] }) {
+  const id = eventAgentID(event);
+  const agent = agents.find((item) => item.id === id || item.name.toLowerCase() === id.toLowerCase());
+  const title = agent ? agentDisplayName(agent) : "Agent";
+  const summary = fieldString(event.data, "summary", "text") || eventNarration(event).replace(/^Result\s+/, "");
+  return (
+    <div className="border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)] bg-white dark:bg-[#111319]/60 px-3 py-2 text-xs flex items-center gap-2 min-w-0">
+      <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--oculus)]">Result</span>
+      <span className="shrink-0 font-medium max-w-[40%] truncate">{title}</span>
+      <span className="flex-1 min-w-0 truncate text-[var(--ink-secondary)]">{summary}</span>
+    </div>
+  );
+}
+
 export default function StreamView({
   messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, onTurnSettled,
-  forgeChanges, activeSteps, onOpenHistory, onUndoChange, onDeliverChange, showToast,
+  forgeChanges, activeSteps, agents, previews, events, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -234,7 +300,7 @@ export default function StreamView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const composerHistory = useMemo(() => messages.filter((m) => m.role === "user" && m.text.trim()).map((m) => m.text), [messages]);
-  const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
+  const projectIds = useMemo(() => [...projects.map((p) => p.id), ...agents.map((a) => agentDisplayName(a)).filter(Boolean)], [projects, agents]);
 
   const { ghostSuffix, dismissGhost, handleChange, handleKeyDown, acceptFull, syncPrev } = useGhostAutocomplete({
     enabled: autocompleteEnabled, sending, mountedProject, forkMode, setForkMode, composer, setComposer, composerInputRef, composerHistory, projectIds,
@@ -265,6 +331,7 @@ export default function StreamView({
     if ((!text && !attachmentsToSend.length) || sending) return;
     if (promptOverride === undefined) { syncPrev(""); setComposer(""); setPendingAttachments([]); }
     dismissGhost();
+    if (!attachmentsToSend.length && text.startsWith("/") && onCommand(text)) return;
     const effectiveText = text || "Please inspect the attached file(s).";
     if (!attachmentsToSend.length && (forkMode || effectiveText.startsWith("? ") || effectiveText === "?")) {
       setForkMode(false);
@@ -340,7 +407,7 @@ export default function StreamView({
       // Run cards written during the turn were not loaded while it streamed.
       window.setTimeout(onTurnSettled, 0);
     }
-  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled]);
+  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand]);
 
   const handleUndo = useCallback(async (retryAfter = false) => {
     if (sending) return;
@@ -387,9 +454,12 @@ export default function StreamView({
     return messages.map((m) => { const prev = { model, role }; if (m.role === "assistant") { model = m.model; role = m.work_role || "chat"; } return prev; });
   }, [messages]);
 
+  const previewCards = useMemo(() => streamPreviewList(previews, agents), [previews, agents]);
+  const resultCards = useMemo(() => events.filter((event) => event.kind.startsWith("result.")).slice(-5), [events]);
+
   return (
     <div
-      className="relative max-w-3xl mx-auto h-full flex flex-col px-4 sm:px-6 pt-4"
+      className="relative max-w-3xl mx-auto h-full w-full flex flex-col px-3 sm:px-6 pt-3 min-h-0 min-w-0"
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
       onDrop={(e) => { e.preventDefault(); setDragOver(false); if (e.dataTransfer?.files?.length) void handleUploadFiles(e.dataTransfer.files); }}
@@ -404,7 +474,7 @@ export default function StreamView({
         </div>
       )}
 
-      <div className="flex-1 space-y-4 pb-6">
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0">
         {messages.length === 0 && (
           <div className="py-16 text-center space-y-2">
             <Terminal className="w-7 h-7 mx-auto text-zinc-400" />
@@ -413,54 +483,77 @@ export default function StreamView({
           </div>
         )}
         {messages.map((m, idx) => m.role === "run" && m.run ? (
-          <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} mountedProject={mountedProject} onUndo={onUndoChange} onDeliver={onDeliverChange} onOpenHistory={onOpenHistory} />
+          <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} mountedProject={mountedProject} onUndo={onUndoChange} onOpenHistory={onOpenHistory} />
         ) : (
           <div key={m.id} className="space-y-2">
             <StreamMessageRow message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === lastTurnIdx} sending={sending} onUndo={handleUndo} />
             {(m.dispatches || []).filter((d) => !cardRuns.has(d.run_id)).map((d) => <DispatchRow key={d.run_id} d={d} />)}
           </div>
         ))}
+        {resultCards.length > 0 && (
+          <section className="space-y-1.5" aria-label="Results">
+            {resultCards.map((event, index) => (
+              <ResultEventRow key={event.seq > 0 ? `result-${event.seq}` : `result-${index}`} event={event} agents={agents} />
+            ))}
+          </section>
+        )}
+        {previewCards.length > 0 && (
+          <section className="space-y-2" aria-label="Living previews" data-stream-previews>
+            {previewCards.map(({ preview, title, model }) => (
+              <LivingPreviewCard
+                key={preview.id || preview.agent_id || preview.url}
+                title={title}
+                url={preview.url}
+                agentID={preview.agent_id}
+                artifactID={preview.artifact_id}
+                status={preview.status}
+                model={model}
+              />
+            ))}
+          </section>
+        )}
         <div ref={streamEndRef} />
       </div>
 
-      <div className="sticky bottom-2 md:bottom-4 space-y-2">
+      <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-0)]/95 pt-2 pb-1 space-y-2 min-w-0">
+        <LiveAgentRows agents={agents} previews={previews} onDive={onDiveAgent} />
         {(pendingAttachments.length > 0 || uploadingFiles) && (
-          <div className="flex flex-wrap items-center gap-2 px-1">
+          <div className="flex flex-wrap items-center gap-2 px-1 min-w-0">
             {uploadingFiles && (uploadingNames.length ? uploadingNames : ["file"]).map((fname, idx) => (
-              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)]">
+              <span key={`up-${idx}-${fname}`} className="inline-flex items-center gap-1.5 text-xs font-mono px-2 py-1 bg-[var(--oculus-dim)] border border-[var(--oculus)]/30 text-[var(--oculus)] min-w-0">
                 <span>{`[#${pendingAttachments.length + idx + 1}`}</span><ChevronPulse tone="oculus" /><span className="truncate max-w-44">{`${fname}]`}</span>
               </span>
             ))}
             {pendingAttachments.map((art) => (
-              <div key={art.id} className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 bg-[var(--stone-1)] border border-[var(--hairline-strong)]">
+              <div key={art.id} className="inline-flex items-center gap-2 text-xs font-mono px-2.5 py-1 bg-[var(--stone-1)] border border-[var(--hairline-strong)] min-w-0">
                 {(art.content_type || art.mime_type || "").startsWith("image/") ? <img src={artifactDownloadUrl(art.download_url || art.id, true)} alt={art.filename} className="w-5 h-5 object-cover" /> : <FileText className="w-3.5 h-3.5 text-[var(--oculus)]" />}
                 <span className="truncate max-w-40">{art.filename}</span>
                 <span className="text-[10px] text-zinc-400">{formatFileSize(art.size_bytes)}</span>
-                <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="text-zinc-400 hover:text-red-500 cursor-pointer" title="Remove attachment"><X className="w-3 h-3" /></button>
+                <button type="button" onClick={() => setPendingAttachments((p) => p.filter((x) => x.id !== art.id))} className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-zinc-400 hover:text-red-500 cursor-pointer" title="Remove attachment"><X className="w-3 h-3" /></button>
               </div>
             ))}
           </div>
         )}
 
-        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`relative overflow-hidden bg-[var(--stone-1)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
+        <form onSubmit={(e: FormEvent) => { e.preventDefault(); void sendPrompt(); }} className={`relative overflow-hidden bg-[var(--stone-1)] border p-1.5 flex items-center gap-1.5 transition-colors duration-150 min-w-0 ${(sending && streamStatusMsg) || forkMode ? "border-amber-500/55" : sending ? "border-[var(--oculus)]/55" : "border-[var(--hairline)]"}`}>
           {(sending || uploadingFiles) && <OculusBeam variant="hairline" tone={sending && streamStatusMsg ? "amber" : "oculus"} thickness={2} className="absolute inset-x-0 top-0 z-20" />}
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) { void handleUploadFiles(e.target.files); e.target.value = ""; } }} />
-          <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files (or drag and drop / Cmd+V paste)" className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer"><Paperclip className="w-4 h-4" /></button>
-          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Toggle Question Mode (? on empty input or Alt+F)" className={`cr-press min-w-[36px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${forkMode || peekOpen ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
+          <button type="button" onClick={() => fileInputRef.current?.click()} title="Attach files or camera photo (or drag and drop, or paste)" aria-label="Attach files" className="cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)] cursor-pointer"><Paperclip className="w-4 h-4" /></button>
+          <button type="button" onClick={() => setForkMode((f) => { if (!f) composerInputRef.current?.focus(); return !f; })} title="Toggle Question Mode (? on empty input or Alt+F)" aria-label="Side-Peek question mode" className={`cr-press shrink-0 min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-xs font-mono font-semibold cursor-pointer ${forkMode || peekOpen ? "bg-amber-500/15 text-[var(--amber)] border border-amber-500/35" : "text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]"}`}>?</button>
           <div className="relative flex-1 min-w-0 flex items-center">
             {ghostSuffix && (
               <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center px-1.5 py-2 text-[16px] sm:text-sm whitespace-pre overflow-hidden select-none">
                 <span className="invisible">{composer}</span><span className="text-[var(--ink-secondary)] opacity-55 truncate">{ghostSuffix}</span>
               </div>
             )}
-            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
+            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
           </div>
-          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 h-7 px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
+          {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 min-w-[40px] min-h-[40px] px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
           <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
           {sending ? (
-            <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>
+            <Button variant="danger" onClick={() => { streamAbortRef.current?.abort(); showToast("Stopped stream"); }} title="Stop streaming" className="shrink-0 min-w-[40px] min-h-[40px] px-0"><X className="w-4 h-4" /></Button>
           ) : (
-            <Button type="submit" variant="primary" disabled={!composer.trim() && !pendingAttachments.length} className="min-w-[40px] min-h-[40px] px-0"><ArrowUp className="w-4 h-4" /></Button>
+            <Button type="submit" variant="primary" disabled={!composer.trim() && !pendingAttachments.length} className="shrink-0 min-w-[40px] min-h-[40px] px-0"><ArrowUp className="w-4 h-4" /></Button>
           )}
         </form>
         {ghostSuffix && !sending && <div className="hidden sm:flex items-center justify-end px-2 text-[11px] font-mono text-[var(--ink-secondary)] whitespace-pre">Tab word   → accept   Esc dismiss</div>}
