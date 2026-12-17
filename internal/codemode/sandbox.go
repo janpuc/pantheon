@@ -1276,7 +1276,12 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			in.Prompt = prompt
 			in.SpaceID = firstStr(in.SpaceID, req.ProjectID)
 			if in.SpaceID == "" {
-				return nil, fmt.Errorf("pantheon.startArena requires a Space id in opts.space_id or the active Space")
+				in.SpaceID = "play"
+				if hasBrain {
+					if _, err := e.Brain.Store.GetProject(ctx, "play"); err != nil {
+						_ = e.Brain.Store.UpsertProject(ctx, &brain.Project{ID: "play", Name: "Play", Stage: brain.StageBuilding, DefaultBranch: "main"})
+					}
+				}
 			}
 			return e.Play.StartArena(ctx, in)
 		}),

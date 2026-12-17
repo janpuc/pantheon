@@ -94,6 +94,14 @@ return { sketch, promoted, arena, picked, remixed };
 	if !reflect.DeepEqual(play.pickArenaInput.SourceAgentIDs, []string{"arena-a", "arena-b"}) {
 		t.Fatalf("pickArena sources = %v", play.pickArenaInput.SourceAgentIDs)
 	}
+
+	// Without a mounted Space the Arena falls back to the shared play Space.
+	if _, err := engine.ExecuteCode(ctx, ExecRequest{Code: `return pantheon.startArena("two variants");`}); err != nil {
+		t.Fatalf("ExecuteCode global startArena: %v", err)
+	}
+	if play.arenaInput.SpaceID != "play" {
+		t.Fatalf("global startArena SpaceID = %q, want play", play.arenaInput.SpaceID)
+	}
 }
 
 func TestCodeModePlayBindingsRequireConfiguredController(t *testing.T) {
