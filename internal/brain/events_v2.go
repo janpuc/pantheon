@@ -187,6 +187,9 @@ func (s *Store) AppendOrderedEventTx(ctx context.Context, tx *sql.Tx, in Ordered
 
 func (s *Store) appendOrderedEventTx(ctx context.Context, tx *sql.Tx, in OrderedEventInput) (OrderedEvent, error) {
 	kind := strings.TrimSpace(in.Kind)
+	if kind == EventAgentDelta {
+		return OrderedEvent{}, fmt.Errorf("event kind %q is live streaming only and cannot be persisted", EventAgentDelta)
+	}
 	if !IsValidEventV2Kind(kind) {
 		return OrderedEvent{}, fmt.Errorf("invalid v2 event kind: %q", in.Kind)
 	}

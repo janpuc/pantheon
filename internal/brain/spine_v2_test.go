@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -92,6 +93,29 @@ func TestOrderedEventsMonotonicNoGapsUnderConcurrency(t *testing.T) {
 	}
 	if _, err := s.AppendOrderedEvent(ctx, OrderedEventInput{Kind: "not.a.kind"}); err == nil {
 		t.Fatal("expected invalid v2 event kind rejection")
+	}
+}
+
+func TestOrderedEventsRejectLiveOnlyAgentDelta(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	const want = "live streaming only"
+	if _, err := s.AppendOrderedEvent(ctx, OrderedEventInput{SpaceID: "space-a", AgentID: "agent-a", Kind: EventAgentDelta}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("AppendOrderedEvent(agent.delta) = %v, want an explicit live-only rejection", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := s.AppendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: "space-a", AgentID: "agent-a", Kind: EventAgentDelta}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("AppendOrderedEventTx(agent.delta) = %v, want an explicit live-only rejection", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if watermark, err := s.CurrentEventWatermark(ctx); err != nil || watermark != 0 {
+		t.Fatalf("agent.delta changed the event watermark: %d, %v", watermark, err)
 	}
 }
 
