@@ -273,8 +273,8 @@ func TestBlockedItemsAndPreviewsEmitOrderedEvents(t *testing.T) {
 	if err := s.CloseBlockedItem(ctx, item.ID, json.RawMessage(`{"answer":"yes"}`)); err != nil {
 		t.Fatalf("CloseBlockedItem: %v", err)
 	}
-	if err := s.CloseBlockedItem(ctx, item.ID, nil); !errors.Is(err, ErrStateChanged) {
-		t.Fatalf("second CloseBlockedItem = %v, want ErrStateChanged", err)
+	if err := s.CloseBlockedItem(ctx, item.ID, nil); !errors.Is(err, ErrBlockedAlreadyClosed) {
+		t.Fatalf("second CloseBlockedItem = %v, want ErrBlockedAlreadyClosed", err)
 	}
 	open, err = s.ListOpenBlockedItems(ctx, "space-a")
 	if err != nil || len(open) != 0 {
@@ -407,5 +407,52 @@ func TestOrderedEventSeqNeverRegressesAfterTailDelete(t *testing.T) {
 	state, err := s.ReadV2State(ctx)
 	if err != nil || state.WatermarkSeq != 4 {
 		t.Fatalf("ReadV2State watermark = %d, %v, want 4", state.WatermarkSeq, err)
+	}
+}
+
+func TestCloseBlockedItemConcurrentEmitsSingleEvent(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	item := &BlockedItem{SpaceID: "space-a", AgentID: "agent-a", Title: "Race close"}
+	if err := s.OpenBlockedItem(ctx, item); err != nil {
+		t.Fatalf("OpenBlockedItem: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.CloseBlockedItem(ctx, item.ID, json.RawMessage(`{"answer":"yes"}`))
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	successes, alreadyClosed := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrBlockedAlreadyClosed):
+			alreadyClosed++
+		default:
+			t.Fatalf("unexpected CloseBlockedItem error: %v", err)
+		}
+	}
+	if successes != 1 || alreadyClosed != 1 {
+		t.Fatalf("concurrent closes = %d success, %d already closed, want 1 and 1", successes, alreadyClosed)
+	}
+	events, err := s.ListEventsAfterSeq(ctx, 0, "space-a", "agent-a", 0)
+	if err != nil {
+		t.Fatalf("ListEventsAfterSeq: %v", err)
+	}
+	closedEvents := 0
+	for _, ev := range events {
+		if ev.Kind == EventBlockedClosed {
+			closedEvents++
+		}
+	}
+	if closedEvents != 1 {
+		t.Fatalf("blocked.closed events = %d, want exactly 1", closedEvents)
 	}
 }

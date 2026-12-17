@@ -14,6 +14,9 @@ import (
 // ErrLeaseLost means a lease epoch or owner no longer owns the Agent.
 var ErrLeaseLost = errors.New("agent lease lost")
 
+// ErrBlockedAlreadyClosed means another caller closed the Blocked item first.
+var ErrBlockedAlreadyClosed = errors.New("blocked item is already closed")
+
 type ToolCallEffect string
 
 const (
@@ -555,11 +558,17 @@ func (s *Store) CloseBlockedItem(ctx context.Context, id string, answer json.Raw
 			return err
 		}
 		if item.ClosedAt != nil {
-			return ErrStateChanged
+			return ErrBlockedAlreadyClosed
 		}
 		answerText := jsonText(answer, "")
-		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE blocked_items SET closed_at = ?, answer_json = ? WHERE id = ? AND closed_at IS NULL`), now, answerText, id); err != nil {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE blocked_items SET closed_at = ?, answer_json = ? WHERE id = ? AND closed_at IS NULL`), now, answerText, id)
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrBlockedAlreadyClosed
 		}
 		item.ClosedAt = ptrTime(now)
 		if answerText != "" {
