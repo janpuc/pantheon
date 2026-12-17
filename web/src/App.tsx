@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, FolderKanban, History, MessageSquare, MoreHorizontal, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
-import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, createSketch, fetchSnapshotV2, ForgeChange, formatApiError, getRunSteps, getSavedToken, guardOverride, listAgentsV2, listForgeChanges, listSketches, onConnectivityChange, onUnauthorized, pickArena, Project, ProjectDetail, promoteSketch, remixArena, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, startArena, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type Arena, type BlockedItemV2, type PreviewV2, type PromoteSketchInput, type Sketch, type V2Event, type V2Snapshot } from "./api";
+import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, createRule, createSketch, createWatcher, fetchSnapshotV2, ForgeChange, formatApiError, getLatestReveal, getRunSteps, getSavedToken, guardOverride, listAgentsV2, listForgeChanges, listRules, listSketches, makeSpaceLive, onConnectivityChange, onUnauthorized, pickArena, Project, ProjectDetail, promoteSketch, remixArena, resumeSpace, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setRuleEnabled, setSavedToken, startArena, startCook, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type Arena, type BlockedItemV2, type MorningReveal, type PreviewV2, type PromoteSketchInput, type Sketch, type V2Event, type V2Snapshot, type WhereWeAreCard } from "./api";
 import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, previewFromEvent } from "./agents";
 import { foldRunCards, orderRunCards } from "./runCards";
 import { clearActiveE2EEKey } from "./auth/passkey";
@@ -79,6 +79,122 @@ function slugSpaceName(raw: string): string {
   return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/g, "");
 }
 
+function morningRevealKey(reveal: MorningReveal): string {
+  return `${reveal.space_id || ""}|${reveal.generated_at || ""}|${reveal.summary || ""}`;
+}
+
+function parseMorningReveal(raw: unknown): MorningReveal | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+  const quotaRaw = record.quota_spent && typeof record.quota_spent === "object" && !Array.isArray(record.quota_spent) ? (record.quota_spent as Record<string, unknown>) : {};
+  const poolsRaw = quotaRaw.pool_used_pct && typeof quotaRaw.pool_used_pct === "object" && !Array.isArray(quotaRaw.pool_used_pct) ? (quotaRaw.pool_used_pct as Record<string, unknown>) : null;
+  const pools = poolsRaw ? Object.fromEntries(Object.entries(poolsRaw).filter(([, value]) => typeof value === "number")) as Record<string, number> : undefined;
+  const summary = typeof record.summary === "string" ? record.summary : "";
+  const goal = typeof record.goal === "string" ? record.goal : undefined;
+  const shipped = strings(record.shipped);
+  const previews = strings(record.previews);
+  if (!summary && !goal && shipped.length === 0 && previews.length === 0) return null;
+  return {
+    space_id: typeof record.space_id === "string" ? record.space_id : undefined,
+    goal,
+    shipped,
+    previews,
+    rolled_back: strings(record.rolled_back),
+    parked_notes: strings(record.parked_notes),
+    quota_spent: {
+      input_tokens: typeof quotaRaw.input_tokens === "number" ? quotaRaw.input_tokens : 0,
+      output_tokens: typeof quotaRaw.output_tokens === "number" ? quotaRaw.output_tokens : 0,
+      tokens: typeof quotaRaw.tokens === "number" ? quotaRaw.tokens : 0,
+      cost_usd: typeof quotaRaw.cost_usd === "number" ? quotaRaw.cost_usd : 0,
+      ...(pools ? { pool_used_pct: pools } : {}),
+    },
+    myth_discovery: typeof record.myth_discovery === "string" ? record.myth_discovery : undefined,
+    summary,
+    generated_at: typeof record.generated_at === "string" ? record.generated_at : undefined,
+  };
+}
+
+function parseCookArgs(rest: string): { goal: string; until_at?: string; max_pool_used_pct: number } | null {
+  const fields = rest.trim().split(/\s+/).filter(Boolean);
+  const goalParts: string[] = [];
+  let untilAt: string | undefined;
+  let capPct = 40;
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (field === "--until" || field.startsWith("--until=")) {
+      let value = field.startsWith("--until=") ? field.slice(8) : "";
+      if (field === "--until") {
+        if (i + 1 >= fields.length) return null;
+        value = fields[++i];
+      }
+      const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+      if (!match) return null;
+      const hh = Number(match[1]);
+      const mm = Number(match[2]);
+      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+      const base = new Date();
+      const target = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hh, mm, 0, 0);
+      if (target.getTime() <= base.getTime()) target.setDate(target.getDate() + 1);
+      untilAt = target.toISOString();
+    } else if (field === "--cap" || field.startsWith("--cap=")) {
+      let value = field.startsWith("--cap=") ? field.slice(6) : "";
+      if (field === "--cap") {
+        if (i + 1 >= fields.length) return null;
+        value = fields[++i];
+      }
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100) return null;
+      capPct = parsed;
+    } else if (field.startsWith("--")) {
+      return null;
+    } else {
+      goalParts.push(field);
+    }
+  }
+  const goal = goalParts.join(" ").trim();
+  if (!goal) return null;
+  return { goal, ...(untilAt ? { until_at: untilAt } : {}), max_pool_used_pct: capPct };
+}
+
+function watchDefaultConfigKey(kind: string): string {
+  if (kind === "live") return "url";
+  if (kind === "schedule") return "prompt";
+  return "target";
+}
+
+function parseWatchArgs(rest: string): { kind: string; config: Record<string, unknown> } | null {
+  const fields = rest.trim().split(/\s+/).filter(Boolean);
+  if (fields.length === 0) return null;
+  const kind = fields[0].toLowerCase();
+  if (!["ci", "live", "schedule", "deps", "logs", "upstream"].includes(kind)) return null;
+  const cfgText = fields.slice(1).join(" ").trim();
+  const config: Record<string, unknown> = {};
+  if (cfgText) {
+    if (cfgText.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(cfgText) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        Object.assign(config, parsed);
+      } catch {
+        return null;
+      }
+    } else if (cfgText.includes("=")) {
+      for (const token of fields.slice(1)) {
+        const eq = token.indexOf("=");
+        if (eq <= 0) {
+          config[watchDefaultConfigKey(kind)] = cfgText;
+          break;
+        }
+        config[token.slice(0, eq).trim()] = token.slice(eq + 1).trim();
+      }
+    } else {
+      config[watchDefaultConfigKey(kind)] = cfgText;
+    }
+  }
+  return { kind, config };
+}
+
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
   // The Stream is the only surface. History and advanced tools open over or inside it.
@@ -100,6 +216,8 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [mountedProject, setMountedProject] = useState("");
+  const [latestReveal, setLatestReveal] = useState<MorningReveal | null>(null);
+  const [whereWeAre, setWhereWeAre] = useState<WhereWeAreCard | null>(null);
   const [autocompleteEnabled, setAutocompleteEnabled] = useState(() => localStorage.getItem("pantheon_autocomplete") !== "false");
 
   const [sseConnected, setSseConnected] = useState(false);
@@ -280,6 +398,24 @@ export default function App() {
     } catch { /* ignore if project was deleted */ }
   }, []);
 
+  const acceptReveal = useCallback((reveal: MorningReveal | null, force = false) => {
+    if (!reveal) return;
+    const key = morningRevealKey(reveal);
+    try {
+      if (!force && key && localStorage.getItem("pantheon_reveal_seen") === key) return;
+    } catch { /* ignore storage errors */ }
+    setLatestReveal(reveal);
+  }, []);
+
+  const dismissReveal = useCallback(() => {
+    setLatestReveal((prev) => {
+      if (prev) {
+        try { localStorage.setItem("pantheon_reveal_seen", morningRevealKey(prev)); } catch { /* ignore storage errors */ }
+      }
+      return null;
+    });
+  }, []);
+
   const applyV2Snapshot = useCallback((snap: V2Snapshot) => {
     const watermark = Number.isFinite(snap.watermark_seq) ? snap.watermark_seq : 0;
     if (watermark > v2WatermarkRef.current) v2WatermarkRef.current = watermark;
@@ -287,15 +423,17 @@ export default function App() {
     setBlocked(snap.blocked || []);
     setPreviews(snap.previews || []);
     setV2Usage(snap.usage || null);
+    acceptReveal(parseMorningReveal(snap.latest_reveal));
     if (snap.spaces) {
       projectsRef.current = snap.spaces;
       setProjects(snap.spaces);
       schedulePersistReplica();
     }
-  }, [schedulePersistReplica]);
+  }, [schedulePersistReplica, acceptReveal]);
 
   const applyV2Event = useCallback((event: V2Event) => {
     setV2Events((prev) => [...prev.slice(-299), event]);
+    if (event.kind === "msg.reveal") acceptReveal(parseMorningReveal(event.data));
     if (event.kind.startsWith("agent.")) setAgents((prev) => applyAgentEvent(prev, event));
     if (event.kind.startsWith("preview.")) {
       setPreviews((prev) => applyPreviewEvent(prev, event));
@@ -320,7 +458,7 @@ export default function App() {
         return next;
       });
     }
-  }, []);
+  }, [acceptReveal]);
 
   const refreshV2Snapshot = useCallback(async () => {
     try {
@@ -652,10 +790,138 @@ export default function App() {
         void handleRemixArena(rest).catch(() => {});
         return true;
       }
+      case "/cook": {
+        const space = mountedProjectRef.current;
+        if (!space) {
+          showToast("Mount a Space first with /in <space>.");
+          return true;
+        }
+        const parsed = parseCookArgs(rest);
+        if (!parsed) {
+          showToast("Usage: /cook <goal> [--until HH:MM] [--cap 40]");
+          return true;
+        }
+        void (async () => {
+          try {
+            const reveal = await startCook({ space_id: space, ...parsed });
+            acceptReveal(reveal, true);
+            showToast("Morning Reveal ready");
+            void refreshV2Snapshot();
+          } catch (err) {
+            showToast(`Cook failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/live": {
+        const space = mountedProjectRef.current;
+        if (!space) {
+          showToast("Mount a Space first with /in <space>.");
+          return true;
+        }
+        const slug = rest.trim();
+        void (async () => {
+          try {
+            const result = await makeSpaceLive(space, slug ? { slug } : {});
+            showToast(`Live at ${result.url}`);
+            void refreshV2Snapshot();
+            void refreshProjects();
+          } catch (err) {
+            showToast(`Make live failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/rule": {
+        const [titleRaw, ...patternParts] = rest.split("|");
+        const title = (titleRaw || "").trim();
+        const pattern = patternParts.join("|").trim();
+        if (!title || !pattern) {
+          showToast("Usage: /rule <title> | <regex>");
+          return true;
+        }
+        void (async () => {
+          try {
+            const rule = await createRule({ space_id: mountedProjectRef.current || "", title, kind: "regex_forbid", spec: { pattern } });
+            showToast(`Rule added: ${rule.title}`);
+          } catch (err) {
+            showToast(`Rule failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/rules": {
+        const args = rest.trim().split(/\s+/).filter(Boolean);
+        const space = mountedProjectRef.current || undefined;
+        void (async () => {
+          try {
+            if (args.length === 0) {
+              const rules = await listRules(space);
+              showToast(rules.length ? `Rules: ${rules.map((rule, index) => `${index + 1}. ${rule.title} (${rule.enabled ? "enabled" : "disabled"})`).join(", ")}` : "No rules yet.");
+              return;
+            }
+            const action = args[args.length - 1].toLowerCase();
+            if ((action !== "on" && action !== "off") || args.length < 2) {
+              showToast("Usage: /rules [number|id] [on|off]");
+              return;
+            }
+            const target = args.slice(0, -1).join(" ");
+            const rules = await listRules(space);
+            const rule = /^\d+$/.test(target) ? rules[Number(target) - 1] : rules.find((item) => item.id === target || item.title.toLowerCase() === target.toLowerCase());
+            if (!rule) {
+              showToast(`Rule not found: ${target}`);
+              return;
+            }
+            const updated = await setRuleEnabled(rule.id, action === "on");
+            showToast(action === "on" ? `Rule enabled: ${updated.title}` : `Rule disabled: ${updated.title}`);
+          } catch (err) {
+            showToast(`Rules failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/watch": {
+        const space = mountedProjectRef.current;
+        if (!space) {
+          showToast("Mount a Space first with /in <space>.");
+          return true;
+        }
+        const parsed = parseWatchArgs(rest);
+        if (!parsed) {
+          showToast("Usage: /watch <ci|live|schedule> [config]");
+          return true;
+        }
+        void (async () => {
+          try {
+            const watcher = await createWatcher({ space_id: space, kind: parsed.kind, config: parsed.config });
+            showToast(`Watcher added: ${watcher.kind}`);
+          } catch (err) {
+            showToast(`Watcher failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/reveal": {
+        void (async () => {
+          try {
+            const reveal = await getLatestReveal(mountedProjectRef.current || undefined);
+            acceptReveal(reveal, true);
+            showToast("Latest Morning Reveal");
+          } catch (err) {
+            showToast(`Reveal failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/dismiss": {
+        dismissReveal();
+        showToast("Dismissed Morning Reveal");
+        return true;
+      }
       default:
         return false;
     }
-  }, [agents, projects, focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject, blocked, arena, showToast, openAgentHistory, openChanges, diveAgent, handleAnswerBlocked, handleOverrideBlocked, handlePickArena, handleRemixArena, surfaceSketch, refreshV2Snapshot, refreshProjects]);
+  }, [agents, projects, focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject, blocked, arena, showToast, openAgentHistory, openChanges, diveAgent, handleAnswerBlocked, handleOverrideBlocked, handlePickArena, handleRemixArena, surfaceSketch, refreshV2Snapshot, refreshProjects, acceptReveal, dismissReveal]);
 
   const refreshForgeAndStatus = useCallback(async () => {
     await Promise.all([refreshForge(), refreshStatus()]);
@@ -737,6 +1003,16 @@ export default function App() {
     void syncReplicaSnapshot();
     void refreshAll();
   }, [auth?.authenticated, refreshAll, syncReplicaSnapshot]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setWhereWeAre(null);
+    if (!mountedProject || !auth?.authenticated) return () => { cancelled = true; };
+    void resumeSpace(mountedProject)
+      .then((card) => { if (!cancelled) setWhereWeAre(card); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [mountedProject, auth?.authenticated]);
 
   useEffect(() => {
     if (!auth?.authenticated) {
@@ -1157,6 +1433,10 @@ export default function App() {
               previews={previews}
               events={v2Events}
               arena={arena}
+              reveal={latestReveal}
+              onDismissReveal={dismissReveal}
+              whereWeAre={whereWeAre}
+              onDismissWhereWeAre={() => setWhereWeAre(null)}
               onPickArena={handlePickArena}
               onRemixArena={handleRemixArena}
               onDiveAgent={diveAgent}

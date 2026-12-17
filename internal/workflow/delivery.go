@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -153,6 +156,38 @@ func (m *Manager) deliverChangeWithVerdict(ctx context.Context, ch *brain.ForgeC
 	if checks == nil {
 		checks = []brain.SensorVerdict{}
 	}
+	ruleFiles := make(map[string]string, len(ch.Files)+len(ch.DeletedFiles))
+	for name, content := range ch.Files {
+		ruleFiles[name] = content
+	}
+	for _, name := range ch.DeletedFiles {
+		if _, ok := ruleFiles[name]; !ok {
+			ruleFiles[name] = ""
+		}
+	}
+	if rules, rerr := m.Brain.Store.ListCheckedRules(ctx, ch.SpaceID); rerr == nil && len(rules) > 0 {
+		results := brain.EvaluateCheckedRules(rules, ruleFiles, func(cctx context.Context, command string) (int, string, error) {
+			return runCheckedRuleCommand(cctx, command, ruleFiles)
+		})
+		var failures []string
+		for _, result := range results {
+			if result.Passed {
+				continue
+			}
+			detail := result.Detail
+			if detail == "" {
+				detail = "rule failed"
+			}
+			failures = append(failures, result.Title+": "+detail)
+		}
+		if len(failures) > 0 {
+			reason := redact.RedactText("Delivery blocked by checked rules: " + strings.Join(failures, " | "))
+			if rerr := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "checked_rule_blocked", Detail: reason}); rerr != nil {
+				return nil, "", rerr
+			}
+			return ch, reason, nil
+		}
+	}
 	m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultReady, map[string]any{
 		"base_commit": baseCommit, "candidate_commit": candidateCommit, "summary": summary, "checks": checks,
 	})
@@ -248,6 +283,53 @@ func (m *Manager) deliverChangeWithVerdict(ctx context.Context, ch *brain.ForgeC
 		}
 	}
 	return ch, e.Detail, nil
+}
+
+func runCheckedRuleCommand(ctx context.Context, command string, files map[string]string) (int, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	dir, err := os.MkdirTemp("", "pantheon-rule-")
+	if err != nil {
+		return 1, "", err
+	}
+	defer os.RemoveAll(dir)
+	if err := materializeRuleFiles(dir, files); err != nil {
+		return 1, "", err
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PANTHEON_RULE_WORKDIR="+dir)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return 1, out.String(), fmt.Errorf("command timed out")
+	}
+	if err == nil {
+		return 0, out.String(), nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), out.String(), nil
+	}
+	return 1, out.String(), err
+}
+
+func materializeRuleFiles(dir string, files map[string]string) error {
+	for name, content := range files {
+		clean := filepath.Clean(strings.TrimSpace(name))
+		if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+			continue
+		}
+		full := filepath.Join(dir, clean)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(content), 0o640); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Manager) runLiveCheck(ctx context.Context, check brain.LiveCheck, expectedCommit string) (LiveCheckResult, error) {

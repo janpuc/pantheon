@@ -345,7 +345,7 @@ func (m Model) renderBaseView(w, h int) string {
 		body = highlight(rendered, "forge", 0)
 	} else {
 		bottomDock, _ := m.streamBottomDockLayout(w)
-		banner := m.renderBlockedBanner(w)
+		banner := m.renderTopBanner(w)
 		bannerH := 0
 		if banner != "" {
 			bannerH = lipgloss.Height(banner)

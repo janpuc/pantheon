@@ -1022,14 +1022,99 @@ type V2Agent struct {
 	LatestStepSummary    string `json:"latest_step_summary,omitempty"`
 }
 
+// V2Space is one Space row enriched with its deterministic Where-We-Are resume card.
+type V2Space struct {
+	brain.Project
+	WhereWeAre *brain.WhereWeAreCard `json:"where_we_are,omitempty"`
+}
+
+// MorningRevealQuota summarizes tokens, cost, and pool usage from an overnight cook.
+type MorningRevealQuota struct {
+	InputTokens  int                `json:"input_tokens"`
+	OutputTokens int                `json:"output_tokens"`
+	Tokens       int                `json:"tokens"`
+	CostUSD      float64            `json:"cost_usd"`
+	PoolUsedPct  map[string]float64 `json:"pool_used_pct,omitempty"`
+}
+
+// MorningReveal is the calm summary card emitted after an overnight cook.
+type MorningReveal struct {
+	SpaceID       string             `json:"space_id,omitempty"`
+	Goal          string             `json:"goal,omitempty"`
+	Shipped       []string           `json:"shipped"`
+	Previews      []string           `json:"previews"`
+	RolledBack    []string           `json:"rolled_back"`
+	ParkedNotes   []string           `json:"parked_notes"`
+	QuotaSpent    MorningRevealQuota `json:"quota_spent"`
+	MythDiscovery string             `json:"myth_discovery"`
+	Summary       string             `json:"summary"`
+	GeneratedAt   time.Time          `json:"generated_at"`
+}
+
+// CookRequest configures one bounded Overnight Cook invocation.
+type CookRequest struct {
+	SpaceID        string  `json:"space_id"`
+	Goal           string  `json:"goal"`
+	UntilAt        string  `json:"until_at,omitempty"`
+	MaxPoolUsedPct float64 `json:"max_pool_used_pct,omitempty"`
+	MaxRuns        int     `json:"max_runs,omitempty"`
+}
+
+// MakeLiveRequest configures the Spark-to-Live runtime template.
+type MakeLiveRequest struct {
+	Slug          string `json:"slug,omitempty"`
+	AppsDomain    string `json:"apps_domain,omitempty"`
+	Registry      string `json:"registry,omitempty"`
+	Port          int    `json:"port,omitempty"`
+	NeedsPostgres bool   `json:"needs_postgres,omitempty"`
+	HealthPath    string `json:"health_path,omitempty"`
+	DryRun        bool   `json:"dry_run,omitempty"`
+}
+
+// MakeLiveResult reports the rendered app manifests, URL, watcher, and stage.
+type MakeLiveResult struct {
+	SpaceID    string             `json:"space_id"`
+	Slug       string             `json:"slug"`
+	URL        string             `json:"url"`
+	Image      string             `json:"image"`
+	DeployPath string             `json:"deploy_path"`
+	Manifests  map[string]string  `json:"manifests,omitempty"`
+	WatcherID  string             `json:"watcher_id,omitempty"`
+	Commit     string             `json:"commit,omitempty"`
+	Built      bool               `json:"built"`
+	Verified   bool               `json:"verified"`
+	DryRun     bool               `json:"dry_run"`
+	Stage      brain.ProjectStage `json:"stage,omitempty"`
+}
+
+// RuleRequest creates one executable checked rule.
+type RuleRequest struct {
+	SpaceID string `json:"space_id"`
+	Title   string `json:"title"`
+	Kind    string `json:"kind"`
+	Spec    any    `json:"spec"`
+}
+
+// WatcherRequest creates or updates one bounded self-tending watcher.
+type WatcherRequest struct {
+	SpaceID     string         `json:"space_id"`
+	Kind        string         `json:"kind"`
+	Config      map[string]any `json:"config,omitempty"`
+	EverySec    int            `json:"every_sec,omitempty"`
+	CooldownSec int            `json:"cooldown_sec,omitempty"`
+	MaxAttempts int            `json:"max_attempts,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+}
+
 // V2Snapshot is the complete v2 state projection clients load before replaying events.
 type V2Snapshot struct {
 	WatermarkSeq int64                      `json:"watermark_seq"`
-	Spaces       []brain.Project            `json:"spaces"`
+	Spaces       []V2Space                  `json:"spaces"`
 	Agents       []V2Agent                  `json:"agents"`
 	Blocked      []brain.BlockedItem        `json:"blocked"`
 	Previews     []brain.Preview            `json:"previews"`
 	Usage        map[string]usage.PlanQuota `json:"usage"`
+	LatestReveal *MorningReveal             `json:"latest_reveal,omitempty"`
 }
 
 // V2AgentDetail is the full dive view of one Agent with events, steps, previews, and result.
@@ -1158,6 +1243,84 @@ type AgentDetailV2 = V2AgentDetail
 // GetSnapshot loads the v2 state snapshot with its event watermark.
 func (c *Client) GetSnapshot(ctx context.Context) (*V2Snapshot, error) {
 	return apiDo[*V2Snapshot](c, ctx, http.MethodGet, "/api/v1/snapshot", nil)
+}
+
+// ResumeSpace loads the deterministic Where-We-Are resume card for a Space.
+func (c *Client) ResumeSpace(ctx context.Context, spaceID string) (*brain.WhereWeAreCard, error) {
+	id := strings.TrimSpace(spaceID)
+	if id == "" {
+		return nil, fmt.Errorf("space id is required")
+	}
+	return apiDo[*brain.WhereWeAreCard](c, ctx, http.MethodGet, "/api/v1/spaces/"+url.PathEscape(id)+"/resume", nil)
+}
+
+// StartCook runs bounded Overnight Cook iterations and returns the Morning Reveal.
+func (c *Client) StartCook(ctx context.Context, in CookRequest) (*MorningReveal, error) {
+	if strings.TrimSpace(in.SpaceID) == "" {
+		return nil, fmt.Errorf("space id is required")
+	}
+	return apiDo[*MorningReveal](c, ctx, http.MethodPost, "/api/v1/cook", in)
+}
+
+// LatestReveal loads the latest Morning Reveal from the ordered event log.
+func (c *Client) LatestReveal(ctx context.Context, spaceID string) (*MorningReveal, error) {
+	return apiDo[*MorningReveal](c, ctx, http.MethodGet, withQueryParam("/api/v1/reveal/latest", "space_id", spaceID), nil)
+}
+
+// MakeSpaceLive renders and applies the Spark-to-Live runtime template.
+func (c *Client) MakeSpaceLive(ctx context.Context, spaceID string, in MakeLiveRequest) (*MakeLiveResult, error) {
+	id := strings.TrimSpace(spaceID)
+	if id == "" {
+		return nil, fmt.Errorf("space id is required")
+	}
+	return apiDo[*MakeLiveResult](c, ctx, http.MethodPost, "/api/v1/spaces/"+url.PathEscape(id)+"/make-live", in)
+}
+
+// ListRules lists executable Brain checked rules, optionally filtered to one Space.
+func (c *Client) ListRules(ctx context.Context, spaceID string) ([]brain.CheckedRule, error) {
+	return apiKey[[]brain.CheckedRule](c, ctx, http.MethodGet, withQueryParam("/api/v1/rules", "space_id", spaceID), nil, "rules")
+}
+
+// CreateRule creates one executable Brain checked rule.
+func (c *Client) CreateRule(ctx context.Context, in RuleRequest) (*brain.CheckedRule, error) {
+	var env struct {
+		Rule brain.CheckedRule `json:"rule"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/rules", in, &env); err != nil {
+		return nil, err
+	}
+	return &env.Rule, nil
+}
+
+// SetRuleEnabled toggles one checked rule for instant undo.
+func (c *Client) SetRuleEnabled(ctx context.Context, id string, enabled bool) (*brain.CheckedRule, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("rule id is required")
+	}
+	var env struct {
+		Rule brain.CheckedRule `json:"rule"`
+	}
+	if err := c.doJSON(ctx, http.MethodPatch, "/api/v1/rules/"+url.PathEscape(ref), map[string]any{"enabled": enabled}, &env); err != nil {
+		return nil, err
+	}
+	return &env.Rule, nil
+}
+
+// ListWatchers lists bounded self-tending watchers, optionally filtered to one Space.
+func (c *Client) ListWatchers(ctx context.Context, spaceID string) ([]brain.Watcher, error) {
+	return apiKey[[]brain.Watcher](c, ctx, http.MethodGet, withQueryParam("/api/v1/watchers", "space_id", spaceID), nil, "watchers")
+}
+
+// CreateWatcher creates or updates one bounded self-tending watcher.
+func (c *Client) CreateWatcher(ctx context.Context, in WatcherRequest) (*brain.Watcher, error) {
+	var env struct {
+		Watcher brain.Watcher `json:"watcher"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/watchers", in, &env); err != nil {
+		return nil, err
+	}
+	return &env.Watcher, nil
 }
 
 // ListAgents lists active and historical Agents with readable names, previews, and latest step.

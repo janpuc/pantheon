@@ -117,6 +117,112 @@ export interface PreviewV2 {
   expires_at?: string;
 }
 
+export interface WhereWeAreCard {
+  space_id: string;
+  stage: SpaceStage | LegacySpaceStage | string;
+  last_landed?: string;
+  active_agents: string[];
+  open_blocked: number;
+  latest_preview?: string;
+  summary: string;
+  updated_at?: string;
+}
+
+export interface MorningRevealQuota {
+  input_tokens: number;
+  output_tokens: number;
+  tokens: number;
+  cost_usd: number;
+  pool_used_pct?: Record<string, number>;
+}
+
+export interface MorningReveal {
+  space_id?: string;
+  goal?: string;
+  shipped: string[];
+  previews: string[];
+  rolled_back: string[];
+  parked_notes: string[];
+  quota_spent: MorningRevealQuota;
+  myth_discovery?: string;
+  summary: string;
+  generated_at?: string;
+}
+
+export interface CookInput {
+  space_id: string;
+  goal: string;
+  until_at?: string;
+  max_pool_used_pct?: number;
+  max_runs?: number;
+}
+
+export interface MakeLiveInput {
+  slug?: string;
+  apps_domain?: string;
+  registry?: string;
+  port?: number;
+  needs_postgres?: boolean;
+  health_path?: string;
+  dry_run?: boolean;
+}
+
+export interface MakeLiveResult {
+  space_id: string;
+  slug: string;
+  url: string;
+  image: string;
+  deploy_path: string;
+  manifests?: Record<string, string>;
+  watcher_id?: string;
+  commit?: string;
+  built: boolean;
+  verified: boolean;
+  dry_run: boolean;
+  stage?: SpaceStage | LegacySpaceStage | string;
+}
+
+export interface CheckedRule {
+  id: string;
+  space_id?: string;
+  title: string;
+  kind: string;
+  spec?: unknown;
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface RuleInput {
+  space_id?: string;
+  title: string;
+  kind: string;
+  spec: Record<string, unknown>;
+}
+
+export interface Watcher {
+  id: string;
+  space_id: string;
+  kind: string;
+  config?: unknown;
+  every_sec?: number;
+  next_at?: string;
+  cooldown_sec?: number;
+  max_attempts?: number;
+  enabled: boolean;
+}
+
+export interface WatcherInput {
+  space_id: string;
+  kind: string;
+  config?: Record<string, unknown>;
+  every_sec?: number;
+  next_at?: string;
+  cooldown_sec?: number;
+  max_attempts?: number;
+  enabled?: boolean;
+}
+
 export interface V2Snapshot {
   watermark_seq: number;
   spaces: Project[];
@@ -124,6 +230,7 @@ export interface V2Snapshot {
   blocked: BlockedItemV2[];
   previews: PreviewV2[];
   usage: Record<string, PlanQuota>;
+  latest_reveal?: MorningReveal;
 }
 
 export interface Sketch {
@@ -808,6 +915,57 @@ export async function getTrace(traceId: string): Promise<{ trace_id?: string; sp
 // V2 snapshot, commit-ordered events, Agent diving, and Blocked answer helpers.
 export function fetchSnapshotV2(): Promise<V2Snapshot> {
   return apiFetch<V2Snapshot>("/api/v1/snapshot");
+}
+
+// Flow helpers for resume, Overnight Cook, Morning Reveal, Spark-to-Live, rules, and watchers.
+export function resumeSpace(spaceId: string): Promise<WhereWeAreCard> {
+  return apiFetch<WhereWeAreCard>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/resume`);
+}
+
+export function startCook(input: CookInput): Promise<MorningReveal> {
+  return apiFetch<MorningReveal>("/api/v1/cook", { method: "POST", json: input });
+}
+
+export function getLatestReveal(spaceId?: string): Promise<MorningReveal> {
+  const params = new URLSearchParams();
+  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
+  const query = params.toString();
+  return apiFetch<MorningReveal>(`/api/v1/reveal/latest${query ? `?${query}` : ""}`);
+}
+
+export function makeSpaceLive(spaceId: string, input: MakeLiveInput = {}): Promise<MakeLiveResult> {
+  return apiFetch<MakeLiveResult>(`/api/v1/spaces/${encodeURIComponent(spaceId.trim())}/make-live`, { method: "POST", json: input });
+}
+
+export async function listRules(spaceId?: string): Promise<CheckedRule[]> {
+  const params = new URLSearchParams();
+  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
+  const query = params.toString();
+  const res = await apiFetch<{ rules?: CheckedRule[] }>(`/api/v1/rules${query ? `?${query}` : ""}`);
+  return res.rules || [];
+}
+
+export async function createRule(input: RuleInput): Promise<CheckedRule> {
+  const res = await apiFetch<{ rule: CheckedRule }>("/api/v1/rules", { method: "POST", json: input });
+  return res.rule;
+}
+
+export async function setRuleEnabled(id: string, enabled: boolean): Promise<CheckedRule> {
+  const res = await apiFetch<{ rule: CheckedRule }>(`/api/v1/rules/${encodeURIComponent(id.trim())}`, { method: "PATCH", json: { enabled } });
+  return res.rule;
+}
+
+export async function listWatchers(spaceId?: string): Promise<Watcher[]> {
+  const params = new URLSearchParams();
+  if (spaceId && spaceId.trim()) params.set("space_id", spaceId.trim());
+  const query = params.toString();
+  const res = await apiFetch<{ watchers?: Watcher[] }>(`/api/v1/watchers${query ? `?${query}` : ""}`);
+  return res.watchers || [];
+}
+
+export async function createWatcher(input: WatcherInput): Promise<Watcher> {
+  const res = await apiFetch<{ watcher: Watcher }>("/api/v1/watchers", { method: "POST", json: input });
+  return res.watcher;
 }
 
 export async function listAgentsV2(spaceID?: string, limit?: number): Promise<AgentV2[]> {

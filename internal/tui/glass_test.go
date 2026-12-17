@@ -19,7 +19,7 @@ import (
 func glassSnapshot() *V2Snapshot {
 	return &V2Snapshot{
 		WatermarkSeq: 7,
-		Spaces:       []brain.Project{{ID: "demo", Name: "demo", Stage: brain.StageBuilding, DefaultBranch: "main"}},
+		Spaces:       []V2Space{{Project: brain.Project{ID: "demo", Name: "demo", Stage: brain.StageBuilding, DefaultBranch: "main"}}},
 		Agents: []V2Agent{
 			{
 				Agent: brain.Agent{
@@ -769,5 +769,317 @@ func TestGlassPlayArenaRemixPickAndFold(t *testing.T) {
 	}
 	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "compare variants side by side") || strings.Contains(plain, "/preview/ag-b/") {
 		t.Fatalf("expected the Arena card hidden after pick, got:\n%s", plain)
+	}
+}
+
+func TestGlassMorningRevealCardRenderingAndDismissal(t *testing.T) {
+	m := testModel(t, 120, 40)
+	m.project = "demo"
+	m.items = []ChatItem{{Role: "user", Text: "cook this overnight"}, {Role: "assistant", Text: "I will cook it."}}
+	reveal := MorningReveal{
+		SpaceID: "demo", Goal: "Polish onboarding",
+		Shipped: []string{"Landed onboarding polish"}, Previews: []string{"/preview/ag-cook/"},
+		RolledBack: []string{"Theme regression"}, ParkedNotes: []string{"cloud is parked"},
+		QuotaSpent:    MorningRevealQuota{Tokens: 1234, CostUSD: 0.42, PoolUsedPct: map[string]float64{"spare": 12}},
+		MythDiscovery: "A nice discovery", Summary: "Morning Reveal for demo.",
+		GeneratedAt: testClock,
+	}
+	raw, _ := json.Marshal(reveal)
+	next, _ := m.Update(v2EventMsg{ev: V2Event{Seq: 30, Kind: brain.EventMsgReveal, SpaceID: "demo", Data: raw}})
+	m = next.(Model)
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{
+		"Morning Reveal", "Polish onboarding", "1 shipped", "Landed onboarding polish",
+		"/preview/ag-cook/", "Rolled back", "Theme regression", "Parked", "cloud is parked",
+		"1234 tokens", "$0.42", "spare 12%", "Discovery", "A nice discovery", "Esc dismiss",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the Morning Reveal card, got:\n%s", want, plain)
+		}
+	}
+	assertCopyLaw(t, "Morning Reveal", m.View())
+
+	// Esc dismisses the unread card cleanly.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.reveal != nil {
+		t.Fatalf("expected Esc to dismiss the Morning Reveal, got %+v", m.reveal)
+	}
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "Morning Reveal") {
+		t.Fatalf("expected the Morning Reveal card to leave the Stream, got:\n%s", plain)
+	}
+
+	// A snapshot carrying the same dismissed reveal stays hidden.
+	next, _ = m.Update(v2SnapshotMsg{snap: &V2Snapshot{WatermarkSeq: 31, Spaces: []V2Space{}, LatestReveal: &reveal}})
+	m = next.(Model)
+	if m.reveal != nil {
+		t.Fatalf("expected a dismissed reveal not to return from snapshot, got %+v", m.reveal)
+	}
+
+	// A newer reveal event shows the card again and /dismiss hides it.
+	reveal.GeneratedAt = testClock.Add(time.Hour)
+	reveal.Summary = "Morning Reveal for demo, second pass."
+	raw, _ = json.Marshal(reveal)
+	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 32, Kind: brain.EventMsgReveal, SpaceID: "demo", Data: raw}})
+	m = next.(Model)
+	if m.reveal == nil {
+		t.Fatal("expected a new msg.reveal event to show the card")
+	}
+	m.setComposerValue("/dismiss")
+	next, cmd := m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	if m.reveal != nil {
+		t.Fatalf("expected /dismiss to hide the Morning Reveal, got %+v", m.reveal)
+	}
+}
+
+func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/spaces/demo/resume":
+			_ = json.NewEncoder(w).Encode(brain.WhereWeAreCard{
+				SpaceID: "demo", Stage: brain.StageBuilding, LastLanded: "Shipped the first landing",
+				ActiveAgents: []string{"fix-ci"}, LatestPreview: "/preview/run-fix/",
+				Summary: "Demo is building.", UpdatedAt: testClock,
+			})
+		case "/api/v1/stream/events":
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := testModel(t, 120, 36)
+	m.spaces = []brain.Project{{ID: "demo", Name: "Demo", Stage: brain.StageBuilding, DefaultBranch: "main"}}
+	m.client = NewClient(srv.URL, "tok")
+	m.setComposerValue("/in demo")
+	next, cmd := m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	if m.whereWeAre == nil {
+		t.Fatal("expected /in demo to load the Where-We-Are resume card")
+	}
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Where we are", "building", "Last landed  Shipped the first landing", "Active  fix-ci", "Next  Watch active Agents"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the Where-We-Are banner, got:\n%s", want, plain)
+		}
+	}
+	assertCopyLaw(t, "Where-We-Are", m.View())
+
+	// Typing folds the resume banner away.
+	next, _ = m.Update(runeKey('h'))
+	m = next.(Model)
+	if m.whereWeAre != nil {
+		t.Fatalf("expected typing to fold the Where-We-Are banner, got %+v", m.whereWeAre)
+	}
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "Where we are") {
+		t.Fatalf("expected the Where-We-Are banner to fold away after typing, got:\n%s", plain)
+	}
+}
+
+func TestGlassFlowCommandsCookLiveRuleRulesWatchReveal(t *testing.T) {
+	var mu sync.Mutex
+	var cookBody, liveBody, ruleBody, patchRuleBody, watcherBody map[string]any
+	rules := []brain.CheckedRule{}
+	reveal := MorningReveal{
+		SpaceID: "demo", Goal: "Polish onboarding", Shipped: []string{"Landed onboarding polish"},
+		Previews: []string{"/preview/ag-cook/"}, Summary: "Morning Reveal for demo.",
+		GeneratedAt: testClock,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/cook":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			cookBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(reveal)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/reveal/latest":
+			if r.URL.Query().Get("space_id") != "demo" {
+				http.Error(w, "bad space", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(reveal)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/spaces/demo/make-live":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			liveBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(MakeLiveResult{
+				SpaceID: "demo", Slug: "demo-app", URL: "https://demo-app.apps.pantheon.janpuc.com", Stage: brain.StageLive,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rules":
+			var body struct {
+				SpaceID string         `json:"space_id"`
+				Title   string         `json:"title"`
+				Kind    string         `json:"kind"`
+				Spec    map[string]any `json:"spec"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			ruleBody = map[string]any{"space_id": body.SpaceID, "title": body.Title, "kind": body.Kind, "spec": body.Spec}
+			rule := brain.CheckedRule{ID: "rule-1", SpaceID: body.SpaceID, Title: body.Title, Kind: body.Kind, Spec: json.RawMessage(`{"pattern":"FORBIDDEN"}`), Enabled: true}
+			rules = []brain.CheckedRule{rule}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"rule": rule})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/rules":
+			mu.Lock()
+			list := append([]brain.CheckedRule(nil), rules...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"rules": list, "count": len(list)})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/rules/rule-1":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			patchRuleBody = body
+			enabled, _ := body["enabled"].(bool)
+			if len(rules) > 0 {
+				rules[0].Enabled = enabled
+			}
+			updated := rules[0]
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"rule": updated, "enabled": enabled})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/watchers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			watcherBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"watcher": brain.Watcher{ID: "w-1", SpaceID: "demo", Kind: "ci", Enabled: true, Config: json.RawMessage(`{"target":"main"}`)}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := testModel(t, 120, 40)
+	m.project = "demo"
+	m.client = NewClient(srv.URL, "tok")
+	runSlash := func(text string) {
+		t.Helper()
+		m.setComposerValue(text)
+		next, cmd := m.handleComposerEnter()
+		m = next.(Model)
+		for _, msg := range runBatchCmds(cmd) {
+			next, follow := m.Update(msg)
+			m = next.(Model)
+			for _, nextMsg := range runBatchCmds(follow) {
+				next, _ = m.Update(nextMsg)
+				m = next.(Model)
+			}
+		}
+	}
+
+	runSlash("/cook Polish onboarding --until 07:30 --cap 35")
+	mu.Lock()
+	gotCook := map[string]any{}
+	for k, v := range cookBody {
+		gotCook[k] = v
+	}
+	mu.Unlock()
+	if gotCook["space_id"] != "demo" || gotCook["goal"] != "Polish onboarding" || gotCook["until_at"] != "2026-03-05T07:30:00Z" || gotCook["max_pool_used_pct"] != float64(35) {
+		t.Fatalf("cook body = %v", gotCook)
+	}
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Morning Reveal", "Polish onboarding", "Landed onboarding polish", "/preview/ag-cook/"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q after /cook, got:\n%s", want, plain)
+		}
+	}
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.reveal != nil {
+		t.Fatal("expected Esc to dismiss the cook Morning Reveal")
+	}
+
+	runSlash("/reveal")
+	if m.reveal == nil {
+		t.Fatal("expected /reveal to show the latest Morning Reveal card")
+	}
+	runSlash("/dismiss")
+	if m.reveal != nil {
+		t.Fatal("expected /dismiss to hide the Morning Reveal card")
+	}
+
+	runSlash("/live demo-app")
+	mu.Lock()
+	gotLive := map[string]any{}
+	for k, v := range liveBody {
+		gotLive[k] = v
+	}
+	mu.Unlock()
+	if gotLive["slug"] != "demo-app" {
+		t.Fatalf("make-live body = %v", gotLive)
+	}
+	plain = stripOSCAndCSI(m.View())
+	for _, want := range []string{"Live at https://demo-app.apps.pantheon.janpuc.com"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q after /live, got:\n%s", want, plain)
+		}
+	}
+
+	runSlash("/rule No forbidden tokens | FORBIDDEN")
+	mu.Lock()
+	gotRule := map[string]any{}
+	for k, v := range ruleBody {
+		gotRule[k] = v
+	}
+	mu.Unlock()
+	spec, _ := gotRule["spec"].(map[string]any)
+	if gotRule["space_id"] != "demo" || gotRule["title"] != "No forbidden tokens" || gotRule["kind"] != "regex_forbid" || spec["pattern"] != "FORBIDDEN" {
+		t.Fatalf("rule body = %v", gotRule)
+	}
+	plain = stripOSCAndCSI(m.View())
+	if !strings.Contains(plain, "Rule added: No forbidden tokens") {
+		t.Fatalf("expected rule confirmation, got:\n%s", plain)
+	}
+
+	runSlash("/rules")
+	plain = stripOSCAndCSI(m.View())
+	if !strings.Contains(plain, "1. [enabled] No forbidden tokens (regex_forbid)") {
+		t.Fatalf("expected /rules list to show the rule, got:\n%s", plain)
+	}
+	runSlash("/rules 1 off")
+	mu.Lock()
+	gotPatch := map[string]any{}
+	for k, v := range patchRuleBody {
+		gotPatch[k] = v
+	}
+	mu.Unlock()
+	if gotPatch["enabled"] != false {
+		t.Fatalf("rule patch body = %v", gotPatch)
+	}
+	plain = stripOSCAndCSI(m.View())
+	if !strings.Contains(plain, "1. [disabled] No forbidden tokens (regex_forbid)") {
+		t.Fatalf("expected /rules toggle to show the rule disabled, got:\n%s", plain)
+	}
+
+	runSlash("/watch ci main")
+	mu.Lock()
+	gotWatch := map[string]any{}
+	for k, v := range watcherBody {
+		gotWatch[k] = v
+	}
+	mu.Unlock()
+	cfg, _ := gotWatch["config"].(map[string]any)
+	if gotWatch["space_id"] != "demo" || gotWatch["kind"] != "ci" || cfg["target"] != "main" {
+		t.Fatalf("watcher body = %v", gotWatch)
+	}
+	plain = stripOSCAndCSI(m.View())
+	if !strings.Contains(plain, "Watcher added: ci") {
+		t.Fatalf("expected watcher confirmation, got:\n%s", plain)
 	}
 }

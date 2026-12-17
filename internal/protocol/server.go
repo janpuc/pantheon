@@ -408,6 +408,22 @@ func (s *Server) Handler() http.Handler {
 		{"forge.delivery-events", "GET /api/v1/forge/changes/{id}/delivery-events", "List delivery, CI, repair and revert events", s.handleForgeDeliveryEvents(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.xray", "GET /api/v1/forge/changes/{id}/xray", "List kernel and worker X-Ray security telemetry events for a Forge change", s.handleGetForgeXRay(), ps("space_id|Space for an unqualified change number", "limit|integer|Maximum X-Ray events to return"), nil},
 		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
+		{"spaces.resume", "GET /api/v1/spaces/{id}/resume", "Get the deterministic Where-We-Are resume card for a Space", s.handleSpaceResume(), nil, nil},
+		{"spaces.make-live", "POST /api/v1/spaces/{id}/make-live", "Render and apply the Spark-to-Live Kubernetes and Flux app template", s.handleSpaceMakeLive(), nil, ps("slug|DNS label slug matching [a-z0-9][a-z0-9-]{0,40}", "apps_domain|Wildcard apps domain, default apps.pantheon.janpuc.com", "registry|Container image registry prefix", "port|integer|Container HTTP port", "needs_postgres|boolean|Include a Postgres database spec", "health_path|Health probe path", "dry_run|boolean|Render manifests without committing or deploying")},
+
+		{"rules.list", "GET /api/v1/rules", "List executable Brain checked rules", s.handleListRules(), ps("space_id|Optional Space ID filter"), nil},
+		{"rules.create", "POST /api/v1/rules", "Create one executable Brain checked rule", s.handleCreateRule(), nil, ps("space_id|Space ID scope or empty for global", "title*|Rule title", "kind*|regex_forbid, regex_require, path_forbid, or command", "spec*|object|Executable rule spec with pattern, patterns, paths, or command")},
+		{"rules.patch", "PATCH /api/v1/rules/{id}", "Enable or disable a checked rule for instant undo", s.handlePatchRule(), nil, ps("enabled*|boolean|Whether the rule is enabled")},
+		{"rules.delete", "DELETE /api/v1/rules/{id}", "Delete a checked rule", s.handleDeleteRule(), nil, nil},
+
+		{"watchers.list", "GET /api/v1/watchers", "List bounded self-tending watchers", s.handleListWatchers(), ps("space_id|Optional Space ID filter"), nil},
+		{"watchers.create", "POST /api/v1/watchers", "Create or update a bounded self-tending watcher", s.handleCreateWatcher(), nil, ps("space_id|Space ID", "kind*|Watcher kind: ci, live, schedule, deps, logs, or upstream", "config|object|Watcher configuration such as url, target, command, or prompt", "every_sec|integer|Polling interval in seconds", "cooldown_sec|integer|Cooldown between bounded tend attempts", "max_attempts|integer|Maximum tend attempts before one Blocked item", "enabled|boolean|Whether the watcher is enabled")},
+		{"watchers.delete", "DELETE /api/v1/watchers/{id}", "Delete a watcher", s.handleDeleteWatcher(), nil, nil},
+		{"watchers.run", "POST /api/v1/watchers/{id}/run", "Evaluate one watcher immediately", s.handleRunWatcher(), nil, nil},
+		{"incidents.list", "GET /api/v1/incidents", "List coalesced watcher incidents", s.handleListIncidents(), ps("space_id|Optional Space ID filter"), nil},
+
+		{"cook.start", "POST /api/v1/cook", "Run bounded Overnight Cook iterations and emit one Morning Reveal", s.handleStartCook(), nil, ps("space_id*|Target Space slug", "goal|Overnight cook goal", "until_at|RFC3339 stop time", "max_pool_used_pct|number|Pool used percentage ceiling, default 40", "max_runs|integer|Maximum bounded iterations, default 3")},
+		{"reveal.latest", "GET /api/v1/reveal/latest", "Read the latest Morning Reveal from the ordered event log", s.handleLatestReveal(), ps("space_id|Optional Space ID filter"), nil},
 
 		{"fabric.blob-put", "PUT /api/v1/blobs", "Upload a content-addressed BLAKE3 blob with automatic deduplication", s.handlePutBlob(), nil, nil},
 		{"fabric.blob-head", "HEAD /api/v1/blobs/{hash}", "Check existence and size of a BLAKE3 blob for instant deduplication", s.handleHeadBlob, nil, nil},
@@ -465,9 +481,9 @@ func (s *Server) Handler() http.Handler {
 		{"brain.reindex", "POST /api/v1/brain/reindex", "Re-embed all active Brain claims using the configured embedding model", s.handleReindexBrain(), nil, ps("scope|Optional scope filter (global or project:<id>)")},
 		{"brain.compact", "POST /api/v1/brain/compact", "Compact older stream history into memory claims", s.handleBrainCompact(), nil, ps("project_id|Project slug", "session_id|Session ID")},
 
-		{"wake.decay", "POST /api/v1/momentum/decay-check", "Evaluate project inactivity decay rules", ep(http.StatusOK, func(r *http.Request) (any, error) {
-			n, err := s.Workflows.TriggerDecayCheck(r.Context())
-			return map[string]any{"decay_cards_created": n}, err
+		{"wake.decay", "POST /api/v1/momentum/decay-check", "Quietly park idle Building Spaces after 14 days without nagging cards", ep(http.StatusOK, func(r *http.Request) (any, error) {
+			n, err := s.Workflows.RunGentleMomentumCheck(r.Context())
+			return map[string]any{"parked_spaces": n, "decay_cards_created": 0}, err
 		}), nil, nil},
 		{"wake.check", "POST /api/v1/superpowers/wake-check", "Evaluate wake conditions on parked projects", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			woken, err := s.Workflows.EvaluateWakeConditions(r.Context(), s.CodeMode.Web)

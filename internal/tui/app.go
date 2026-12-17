@@ -263,6 +263,9 @@ type Model struct {
 	v2EventsStarted                                     bool
 	activeSketch                                        *Sketch
 	playArena                                           *Arena
+	reveal                                              *MorningReveal
+	revealDismissedKey                                  string
+	whereWeAre                                          *brain.WhereWeAreCard
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -574,6 +577,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleV2Answer(msg)
 	case playResultMsg:
 		return m.handlePlayResult(msg)
+	case flowResultMsg:
+		return m.handleFlowResult(msg)
+	case whereWeAreMsg:
+		if msg.err == nil && msg.card != nil && msg.spaceID == m.project {
+			m.whereWeAre = msg.card
+			m.resizeLayout()
+			m.refreshViewportContent()
+		}
+		return m, nil
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))
@@ -1530,12 +1542,17 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 		createCmd = m.cmdCreateSpace(projectID)
 	}
 	m.project, m.semanticTitle, m.activeTab = projectID, "", TabStream
+	m.whereWeAre = nil
 	m.composer.Focus()
 	m.syncProgramStatus()
 	m.refreshPaletteItems()
 	msgText := pick(projectID == "", "Returned to global stream.", pick(createdNew, "Created and mounted Space /in "+projectID, "Mounted Space /in "+projectID))
 	m.appendSystem(msgText)
-	return m, batchNonNil(m.cmdFetchEvents(), createCmd)
+	var whereCmd tea.Cmd
+	if projectID != "" {
+		whereCmd = m.cmdFetchWhereWeAre(projectID)
+	}
+	return m, batchNonNil(m.cmdFetchEvents(), createCmd, whereCmd)
 }
 
 var (
