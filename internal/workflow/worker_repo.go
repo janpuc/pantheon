@@ -18,6 +18,7 @@ type workerCheckout struct {
 	Commit, Outline, ModulePath   string
 	RepoURL, Branch, Detail       string
 	Existing, Cloned, Unavailable bool
+	HasNonReadme                  bool
 }
 
 func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, in RunInput) (workerCheckout, error) {
@@ -166,6 +167,12 @@ func outlineLimits(tracked []forge.TrackedFile, brief string) map[string]int64 {
 }
 
 func (m *Manager) setWorkerOutline(ctx context.Context, h runtime.SandboxHandle, repo *workerCheckout, tracked []forge.TrackedFile, files map[string]string) {
+	for _, f := range tracked {
+		if !forge.IsProcessFile(f.Path) && !isRootReadme(f.Path) {
+			repo.HasNonReadme = true
+			break
+		}
+	}
 	var outline strings.Builder
 	label := "Forge main"
 	if repo.Cloned {

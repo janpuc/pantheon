@@ -27,6 +27,9 @@ func (s *Server) handleStartRun() http.HandlerFunc {
 			return nil, errStatus(http.StatusBadRequest, "project_id and brief are required")
 		}
 		run, err := s.Workflows.StartRun(r.Context(), in)
+		if errors.Is(err, workflow.ErrInvalidWorkerMode) {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
 		if err == nil {
 			s.markStatusDirty()
 		}

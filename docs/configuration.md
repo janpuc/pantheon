@@ -66,6 +66,7 @@ restate:
     limits: { memory: 512Mi }
 
 worker:
+  mode: auto                      # auto | agent | bundle
   driver: k8s-job                 # k8s-job | agent-sandbox | local
   image: ghcr.io/janpuc/pantheon-worker:v1.36.2
   maxConcurrentRuns: 4
@@ -227,6 +228,12 @@ sync:
 ```
 
 The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and sets `PANTHEON_CONFIG=/etc/pantheon/config.yaml` automatically.
+
+### Forge Worker Mode
+
+The server config and Helm value `worker.mode` default to `auto`. Auto uses `agent` when the checkout has tracked product files beyond a root README and `bundle` otherwise. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
+
+Agent workers use `gateway.mcpRoutes` entries named `prometheus` and `victoria-logs` for optional read-only telemetry. Subscription agents use the same internal service URL as the Code Mode MCP endpoint. Their run token is derived from an existing server secret when configured and kept separate from normal API authentication.
 
 ### 4-Tier Model Routing Summary
 

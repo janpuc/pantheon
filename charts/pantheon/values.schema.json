@@ -129,6 +129,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "mode": { "type": "string", "enum": ["auto", "agent", "bundle"] },
         "driver": {
           "type": "string",
           "enum": ["k8s-job", "agent-sandbox", "local"]

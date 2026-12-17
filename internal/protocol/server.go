@@ -291,6 +291,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/mcp", s.Auth.Middleware(mcpHandler))
 	mux.Handle("/mcp/codemode", s.Auth.Middleware(mcpHandler))
 	mux.Handle("/mcp/workspace", s.Auth.Middleware(mcpserver.WorkspaceHTTPHandler(s.CodeMode, &protocolWorkspaceBackend{srv: s}, s.Version)))
+	if s.Workflows != nil {
+		mux.Handle("/mcp/run/{run_id}", s.Workflows.RunMCPHandler())
+	}
 
 	previewMux := http.NewServeMux()
 	previewMux.HandleFunc("GET /preview/{runID}/{path...}", s.handlePreviewRun)
@@ -368,7 +371,7 @@ func (s *Server) Handler() http.Handler {
 		{"runs.list", "GET /api/v1/runs", "List worker runs", listEP("runs", func(r *http.Request) ([]brain.Run, error) {
 			return s.Brain.Store.ListRuns(r.Context(), r.URL.Query().Get("project_id"), 30)
 		}), ps("project_id|Optional project ID filter", "limit|integer|Maximum runs to return"), nil},
-		{"runs.start", "POST /api/v1/runs", "Start a durable worker run", s.handleStartRun(), nil, ps("project_id*|Target project slug", "brief*|Build brief and acceptance criteria", "role|Work role (code or deep)", "model|Optional explicit model override", "request_audit|boolean|Run opt-in cross-family blocker audit after checks", "repo_url|Optional Git repository URL to clone", "branch|Optional Git branch name")},
+		{"runs.start", "POST /api/v1/runs", "Start a durable worker run", s.handleStartRun(), nil, ps("project_id*|Target project slug", "brief*|Build brief and acceptance criteria", "role|Work role (code or deep)", "model|Optional explicit model override", "request_audit|boolean|Run opt-in cross-family blocker audit after checks", "repo_url|Optional Git repository URL to clone", "branch|Optional Git branch name", "mode|Worker mode override (auto, agent or bundle)")},
 		{"runs.race", "POST /api/v1/runs/race", "Race two models in parallel worker runs", s.handleStartRace(), nil, ps("project_id*|Target project slug", "brief*|Build brief", "title|Optional race title", "model_a|First model ID", "model_b|Second model ID", "repo_url|Optional Git repository URL", "branch|Optional Git branch")},
 		{"runs.get", "GET /api/v1/runs/{id}", "Get worker run status and verdict", s.handleGetRun(), nil, nil},
 		{"runs.steps", "GET /api/v1/runs/{id}/steps", "Get live Step Rail and steering notes for a run", s.handleGetRunSteps(), nil, nil},
@@ -489,6 +492,9 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	mux.Handle("/api/v1/", s.Auth.Middleware(api))
+	if s.Workflows != nil {
+		s.Workflows.PantheonGET = agentPantheonGET(api)
+	}
 
 	// Embedded PWA SPA fallback with immutable caching on Vite hashed /assets/* bundles.
 	if s.WebFS != nil {

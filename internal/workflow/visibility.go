@@ -12,6 +12,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
@@ -416,13 +417,16 @@ func (lt *liveGenTracker) flushLocked(ctx context.Context) {
 	}
 	lt.dirty = false
 	lt.lastFlush = time.Now()
-	if think := strings.TrimSpace(lt.thinkBuf.String()); think != "" {
+	if think := redact.RedactText(strings.TrimSpace(lt.thinkBuf.String())); think != "" {
 		if len(think) > 240 {
 			think = think[len(think)-240:]
 		}
 		lt.step.Thinking = think
 	}
 	lt.step.OutputTokens = lt.approxOutTok + max(lt.thoughtTokens, lt.thinkBuf.Len()/4)
+	if strings.HasPrefix(lt.step.StepName, "agent_") && lt.textBuf.Len() > 0 {
+		lt.step.StdoutTail = shortenAgentOutput(redact.RedactText(lt.textBuf.String()))
+	}
 	if lt.waitAt.IsZero() {
 		if len(lt.filesOrder) > 0 {
 			lt.step.FilesTouched = append([]string(nil), lt.filesOrder...)
