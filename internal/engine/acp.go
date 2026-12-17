@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/procgroup"
 )
 
@@ -166,6 +168,8 @@ type acpTurnClient struct {
 	traceStart map[string]time.Time
 	doneSent   map[string]bool
 	onEvent    func(StreamEvent)
+	// forgeTools allows the run MCP Forge tools when the turn carries a run MCP server.
+	forgeTools bool
 }
 
 func (c *acpTurnClient) hasOutput() bool {
@@ -176,7 +180,7 @@ func (c *acpTurnClient) hasOutput() bool {
 
 func (c *acpTurnClient) RequestPermission(_ context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	title, _ := params.ToolCall.Title.Value()
-	if containsAny(strings.ToLower(title), "pantheon", "discover_apis", "execute_code") {
+	if containsAny(strings.ToLower(title), "pantheon", "discover_apis", "execute_code") || c.forgeTools && isForgeToolTitle(title) {
 		for _, opt := range params.Options {
 			if opt.Kind == acp.PermissionOptionKindAllowOnce || strings.Contains(strings.ToLower(string(opt.OptionId)), "allow") {
 				return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(opt.OptionId)}, nil
@@ -187,6 +191,32 @@ func (c *acpTurnClient) RequestPermission(_ context.Context, params acp.RequestP
 		}
 	}
 	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
+}
+
+// carriesRunMCP reports whether the turn's MCP server is a run's Forge tool endpoint.
+func carriesRunMCP(req TurnRequest) bool {
+	u, err := url.Parse(req.MCPServerURL)
+	return err == nil && strings.HasPrefix(u.Path, agenttools.RunMCPPathPrefix)
+}
+
+// isForgeToolTitle matches a title that is exactly a Forge tool name, optionally after a server
+// prefix such as "mcp__server__" or "server: " or before a suffix such as " (server)".
+// Builtin shell titles such as "npm run" stay denied.
+func isForgeToolTitle(title string) bool {
+	title = strings.TrimSpace(title)
+	for _, name := range agenttools.ToolNames() {
+		if title == name || strings.HasPrefix(title, name+" (") {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(title, name); ok {
+			for _, sep := range []string{"__", ": ", ":", "/", "."} {
+				if strings.HasSuffix(prefix, sep) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func cleanACPRawJSON(raw json.RawMessage) json.RawMessage {
@@ -398,7 +428,7 @@ func (a *ACPAdapter) releaseDaemon(d *acpDaemon) {
 }
 
 func (a *ACPAdapter) runTurnOnDaemon(ctx context.Context, d *acpDaemon, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, bool, error) {
-	client := &acpTurnClient{onEvent: onEvent}
+	client := &acpTurnClient{onEvent: onEvent, forgeTools: carriesRunMCP(req)}
 	d.router.SetActive(client)
 	defer d.router.SetActive(nil)
 

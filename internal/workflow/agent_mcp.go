@@ -58,7 +58,7 @@ func (m *Manager) agentMCPCredentials(runID string) (string, string, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", "", fmt.Errorf("Internal MCP service URL is not configured")
 	}
-	u.Path, u.RawPath, u.RawQuery, u.Fragment = "/mcp/run/"+runID, "", "", ""
+	u.Path, u.RawPath, u.RawQuery, u.Fragment = agenttools.RunMCPPathPrefix+runID, "", "", ""
 	return u.String(), agenttools.RunToken(m.agentMCP.secret, runID), nil
 }
 
