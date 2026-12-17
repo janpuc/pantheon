@@ -353,6 +353,9 @@ func (s *Server) Handler() http.Handler {
 		{"push.unsubscribe", "DELETE /api/v1/push/subscribe", "Remove a browser Web Push subscription", s.handlePushUnsubscribe(), ps("endpoint*|Push endpoint URL to remove"), nil},
 		{"push.test", "POST /api/v1/push/test", "Send a test push notification to registered devices", s.handlePushTest(), nil, nil},
 
+		{"snapshot.get", "GET /api/v1/snapshot", "Get v2 state snapshot with event watermark", s.handleV2Snapshot(), nil, nil},
+		{"events.stream", "GET /api/v1/events", "Replay commit-ordered events and stream live SSE updates", s.handleEventsV2(), ps("after|integer|Last committed event seq to resume after", "space_id|Optional Space ID filter", "agent_id|Optional Agent ID filter"), nil},
+
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
 			return s.Brain.Store.ListEvents(r.Context(), firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)
 		}), ps("session_id|Session ID (default 'default')", "project_id|Optional project ID filter", "limit|integer|Maximum events to return"), nil},
@@ -623,7 +626,8 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			!strings.HasPrefix(r.URL.Path, "/git/") &&
 			!strings.HasPrefix(r.URL.Path, "/api/v1/blobs") &&
 			r.URL.Path != "/api/v1/agui/stream" &&
-			r.URL.Path != "/api/v1/realtime"
+			r.URL.Path != "/api/v1/realtime" &&
+			r.URL.Path != "/api/v1/events"
 		rw := &respWriter{ResponseWriter: w, status: http.StatusOK, allowGzip: allowGzip}
 		defer rw.close()
 		next.ServeHTTP(rw, r)
@@ -634,7 +638,7 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			s.Metrics.HTTPRequests.WithLabelValues(r.Method, normalizeMetricPath(r.URL.Path), strconv.Itoa(rw.status)).Inc()
 		}
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" &&
-			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" {
+			r.URL.Path != "/api/v1/realtime" && r.URL.Path != "/api/v1/agui/stream" && r.URL.Path != "/api/v1/events" {
 			if rw.status >= 500 {
 				s.Logger.Error("http_request", "trace_id", tc.TraceID, "method", r.Method, "path", redact.RedactText(r.URL.Path), "status", rw.status, "duration_ms", dur.Milliseconds())
 			} else if rw.status >= 400 || dur >= time.Second {
