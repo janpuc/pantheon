@@ -634,9 +634,9 @@ func IsSecretPath(rawPath string) bool {
 	return false
 }
 
-// SanitizeChangeTitle bounds a heading without splitting a word.
+// SanitizeChangeTitle keeps the first sentence of a heading, bounded without splitting a word.
 func SanitizeChangeTitle(raw, fallback string) string {
-	const maxRunes = 48
+	const maxRunes = 72
 	clean := ""
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
@@ -673,13 +673,13 @@ func SanitizeChangeTitle(raw, fallback string) string {
 	size := 0
 	for _, word := range strings.Fields(clean) {
 		size += utf8.RuneCountInString(word)
-		if size+len(kept) > maxRunes || len(kept) == 8 {
+		if size+len(kept) > maxRunes {
 			break
 		}
 		kept = append(kept, word)
 	}
 	out := strings.TrimRightFunc(strings.Join(kept, " "), func(r rune) bool {
-		return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)
+		return r != ')' && r != ']' && (unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r))
 	})
 	if out != "" {
 		return out

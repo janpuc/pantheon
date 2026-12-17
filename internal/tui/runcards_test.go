@@ -193,3 +193,46 @@ func hasHint(hints []keyHint, id string) bool {
 	}
 	return false
 }
+
+// TestRunCardRendersBelowTheReplyOfItsTurn checks that a card written while the Mouth turn
+// still ran renders behind the reply, with its later states in the same card.
+func TestRunCardRendersBelowTheReplyOfItsTurn(t *testing.T) {
+	for name, reply := range map[string]string{
+		"reply with a turn ID": `{"text":"On it","turn_id":"t-1"}`,
+		"older stored reply":   `{"text":"On it"}`,
+	} {
+		events := []StreamEventPayload{
+			storedEvent(t, "user_msg", `{"text":"Add the rate limit"}`),
+			storedEvent(t, "run_card", `{"run_id":"run-1","space_id":"demo","turn_id":"t-1","state":"started"}`),
+			storedEvent(t, "assistant_msg", reply),
+			storedEvent(t, "user_msg", `{"text":"Thanks"}`),
+			storedEvent(t, "assistant_msg", `{"text":"Welcome","turn_id":"t-2"}`),
+			storedEvent(t, "run_card", `{"run_id":"run-1","space_id":"demo","turn_id":"t-1","state":"delivered"}`),
+		}
+		m := runCardModel(t, events)
+		var roles []string
+		for _, it := range m.items {
+			roles = append(roles, it.Role)
+		}
+		if got := strings.Join(roles, " "); got != "user assistant run_card user assistant" {
+			t.Fatalf("%s: unexpected order %q", name, got)
+		}
+		if state := m.items[2].RunCard.State; state != "delivered" {
+			t.Fatalf("%s: expected the later state on the one card, got %q", name, state)
+		}
+	}
+}
+
+// TestUndoKeepsTheCardBelowTheReply checks that undoing a turn drops its prompt and reply
+// although its card is the last item.
+func TestUndoKeepsTheCardBelowTheReply(t *testing.T) {
+	m := runCardModel(t, []StreamEventPayload{
+		storedEvent(t, "user_msg", `{"text":"Add the rate limit"}`),
+		storedEvent(t, "run_card", `{"run_id":"run-1","space_id":"demo","turn_id":"t-1","state":"started"}`),
+		storedEvent(t, "assistant_msg", `{"text":"On it","turn_id":"t-1"}`),
+	})
+	m.popLastTurnLocally()
+	if len(m.items) != 1 || m.items[0].RunCard == nil {
+		t.Fatalf("expected only the card to remain, got %+v", m.items)
+	}
+}

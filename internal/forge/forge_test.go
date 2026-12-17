@@ -735,11 +735,16 @@ func TestSanitizeChangeTitleAndLandClosesLegacyInbox(t *testing.T) {
 	}
 	long := "Implement a comprehensive distributed SQLite CLI application with Requirements and multi-line output"
 	trunc := SanitizeChangeTitle(long, "fallback")
-	if trunc != "Implement a comprehensive distributed SQLite CLI" {
-		t.Fatalf("must keep whole words within 48 characters: %q", trunc)
+	if trunc != "Implement a comprehensive distributed SQLite CLI application with" {
+		t.Fatalf("must keep whole words within 72 characters: %q", trunc)
 	}
 	if got := SanitizeChangeTitle("Add a new todo edit command?\tExtra requirements. Do not include those.", "fallback"); got != "Add a new todo edit command" {
 		t.Fatalf("must stop at the first sentence: %q", got)
+	}
+
+	brief := "In package strx (strx/strx.go), add an exported function:\n\n  func Count(s, sub string) int"
+	if got := SanitizeChangeTitle(brief, "fallback"); got != "In package strx (strx/strx.go), add an exported function" {
+		t.Fatalf("must keep the whole first sentence: %q", got)
 	}
 
 	ctx := context.Background()

@@ -60,10 +60,13 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := make(map[string]*brain.ForgeChange)
+	turns := make(map[string]string)
 	srv.CodeMode.Runs = chatTestRunStarter(func(ctx context.Context, space, name, _ string) (*brain.Run, error) {
 		origin := codemode.RunOriginFromContext(ctx)
 		if origin == nil || origin.SessionID != "stream-1" || origin.ProjectID != "demo" || origin.TurnID == "" {
 			t.Errorf("Mouth origin was lost across MCP: %+v", origin)
+		} else {
+			turns[name] = origin.TurnID
 		}
 		run := &brain.Run{ID: name, ProjectID: space, Model: "test/worker", Status: "running", Origin: origin}
 		if err := store.UpsertRun(ctx, run); err != nil {
@@ -119,6 +122,16 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 	events, err := store.ListEvents(t.Context(), "stream-1", "demo", 12)
 	if err != nil || len(events) != 6 || events[5].Kind != brain.EventTurnError || !strings.Contains(string(events[5].Payload), `"dispatches":[{"run_id":"build-fail"`) || !strings.Contains(string(events[5].Payload), `"survived":"Your build was sent before that`) {
 		t.Fatalf("failure not recorded: %+v %v", events, err)
+	}
+	// A run card names the turn that started its run. The stored reply of that turn carries
+	// the same turn ID, which is how the Stream places the card below its reply.
+	for at, name := range map[int]string{1: "build-one", 3: "build-two", 5: "build-fail"} {
+		var reply struct {
+			TurnID string `json:"turn_id"`
+		}
+		if err := json.Unmarshal(events[at].Payload, &reply); err != nil || reply.TurnID == "" || reply.TurnID != turns[name] {
+			t.Fatalf("reply %d does not carry the turn of %s (%q): %s %v", at, name, turns[name], events[at].Payload, err)
+		}
 	}
 }
 

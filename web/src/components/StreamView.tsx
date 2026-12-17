@@ -274,7 +274,8 @@ export default function StreamView({
 
     const replyId = `rep-${Date.now()}`;
     setMessages((prev) => {
-      const base = reuseExistingUser ? prev.filter((m, i) => !(i === prev.length - 1 && m.is_error)) : [...prev, { id: `tmp-${Date.now()}`, role: "user" as const, text: effectiveText, project_id: mountedProject, attachments: attachmentsToSend.length ? attachmentsToSend : undefined }];
+      const lastTurn = [...prev].reverse().find((m) => m.role !== "run");
+      const base = reuseExistingUser ? prev.filter((m) => !(m === lastTurn && m.is_error)) : [...prev, { id: `tmp-${Date.now()}`, role: "user" as const, text: effectiveText, project_id: mountedProject, attachments: attachmentsToSend.length ? attachmentsToSend : undefined }];
       return [...base, { id: replyId, role: "assistant" as const, text: "", model: foregroundModel, project_id: mountedProject, streaming: true, started_at: Date.now() }];
     });
 
@@ -345,7 +346,7 @@ export default function StreamView({
     if (sending) return;
     const lastUser = [...messages].reverse().find((m) => m.role === "user")?.text || "";
     if (!lastUser && !messages.length) return;
-    const trailingErr = Boolean(messages.length && messages[messages.length - 1].is_error);
+    const trailingErr = Boolean([...messages].reverse().find((m) => m.role !== "run")?.is_error);
     try { await apiFetch("/api/v1/stream/undo", { method: "POST", json: { session_id: "default", project_id: mountedProject } }); }
     catch (err) { if (!(retryAfter && trailingErr)) { console.error("undo last turn error:", err); return; } }
     if (retryAfter && trailingErr && lastUser) { dismissGhost(); showToast("Retrying last turn"); await sendPrompt(lastUser, true); return; }
@@ -376,6 +377,9 @@ export default function StreamView({
   }, [messages]);
 
   const changeFor = useCallback((changeId?: string, runId?: string) => forgeChanges.find((c) => (changeId && c.id === changeId) || (runId && c.run_id === runId)), [forgeChanges]);
+
+  // Run cards sit below their reply, so Undo and Retry follow the last message that is not a card.
+  const lastTurnIdx = messages.reduce((last, m, i) => (m.role === "run" ? last : i), -1);
 
   const prevAsstMeta = useMemo(() => {
     let model: string | undefined;
@@ -412,7 +416,7 @@ export default function StreamView({
           <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} mountedProject={mountedProject} onUndo={onUndoChange} onDeliver={onDeliverChange} onOpenHistory={onOpenHistory} />
         ) : (
           <div key={m.id} className="space-y-2">
-            <StreamMessageRow message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === messages.length - 1} sending={sending} onUndo={handleUndo} />
+            <StreamMessageRow message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === lastTurnIdx} sending={sending} onUndo={handleUndo} />
             {(m.dispatches || []).filter((d) => !cardRuns.has(d.run_id)).map((d) => <DispatchRow key={d.run_id} d={d} />)}
           </div>
         ))}

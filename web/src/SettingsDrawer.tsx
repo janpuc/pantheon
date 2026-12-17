@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Bell, ChevronDown, ChevronRight, KeyRound, Lock, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun, Trash2 } from "lucide-react";
 import { apiFetch, AuthInfo, deletePasskey, formatApiError, getSavedToken, listPasskeys, PasskeyCredential, setSavedToken, StatusResponse, VAPIDInfo } from "./api";
 import { getArtifactE2EEPreference, hasActiveE2EEKey, isPasskeySupported, registerPasskey, setArtifactE2EEPreference } from "./auth/passkey";
@@ -13,6 +13,7 @@ function urlBase64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 interface SettingsDrawerProps {
+  views: Array<{ label: string; icon: ReactNode; badge?: number; run: () => void }>;
   open: boolean; onClose: () => void; dark: boolean; onSetDark: (dark: boolean) => void;
   autocompleteEnabled: boolean; onSetAutocomplete: (enabled: boolean) => void;
   sseConnected: boolean; status: StatusResponse | null; auth: AuthInfo | null;
@@ -20,7 +21,7 @@ interface SettingsDrawerProps {
 }
 
 export default function SettingsDrawer({
-  open, onClose, dark, onSetDark, autocompleteEnabled, onSetAutocomplete, sseConnected, status, auth, onSignOut, onTokenSaved, closeOnEscape = true,
+  views, open, onClose, dark, onSetDark, autocompleteEnabled, onSetAutocomplete, sseConnected, status, auth, onSignOut, onTokenSaved, closeOnEscape = true,
 }: SettingsDrawerProps) {
   const [vapid, setVapid] = useState<VAPIDInfo | null>(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -162,6 +163,18 @@ export default function SettingsDrawer({
   return (
     <SlideDrawer open={open} onClose={onClose} closeOnEscape={closeOnEscape} title={<><Settings className="w-4 h-4 text-[var(--oculus)]" /><span>Settings</span></>}>
       <NoticeBanner message={notice} />
+
+      <section className="space-y-2.5">
+        <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Views</h4>
+        <div className="grid grid-cols-2 gap-2">
+          {views.map((v) => (
+            <Button key={v.label} variant="secondary" size="sm" onClick={v.run} className="min-h-[40px]">
+              {v.icon} {v.label}
+              {v.badge ? <span className="font-mono text-[10px] tabular-nums px-1 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">{v.badge}</span> : null}
+            </Button>
+          ))}
+        </div>
+      </section>
 
       <section className="space-y-2.5">
         <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Composer</h4>

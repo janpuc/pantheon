@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, Cpu, FolderKanban, History, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, landForgeChange, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime, undoForgeChange } from "./api";
-import { foldRunCards } from "./runCards";
+import { foldRunCards, orderRunCards } from "./runCards";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
 import { NowRunningBar } from "./NowRunningBar";
@@ -29,9 +29,13 @@ const MobileMenuDialog = lazy(() => import("./components/AppDialogs").then((m) =
 
 type PanelId = "runs" | "policy" | "settings" | "brain" | "compare" | "cmd" | "peek" | "shortcuts" | "mobileMenu" | "spark" | "spaces";
 
+// MANAGE_SPACES is the Space picker entry that opens the Spaces view. No Space ID has a colon.
+const MANAGE_SPACES = ":spaces";
+
 // mapStreamEvents turns the stored events into the conversation. The milestones of a run
-// fold into one run card at the place the run started.
-function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
+// fold into one run card below the reply of the turn that started the run.
+function mapStreamEvents(stored: StreamEventRecord[]): ChatMessage[] {
+  const events = orderRunCards(stored);
   const cards = foldRunCards(events);
   const cardAt = new Map(Array.from(cards.values()).map((c) => [c.firstEventId, c.card]));
   const out: ChatMessage[] = [];
@@ -583,6 +587,7 @@ export default function App() {
   const headerProjectOptions = useMemo(() => [
     { value: "", label: "global", title: "Global stream" },
     ...projects.map((p) => ({ value: p.id, label: `/in ${p.id}`, sublabel: p.name !== p.id ? p.name : undefined, title: `${p.id} (${p.name})` })),
+    { value: MANAGE_SPACES, label: "Manage Spaces", title: "Open the Spaces view" },
   ], [projects]);
 
   const commandActions = useMemo(() => [
@@ -607,13 +612,8 @@ export default function App() {
 
   const openHistory = (focusId?: string) => setHistory({ open: true, focusId });
 
-  // Overlays that open over the Stream. None of them replaces it.
-  const overlayTools: Array<{ id: string; label: string; icon: ReactNode; badge?: number; live?: boolean; run: () => void }> = [
-    { id: "history", label: "History", icon: <History className="w-3.5 h-3.5" />, badge: forgeWaitingCount, live: forgeForgingCount > 0, run: () => openHistory() },
-    { id: "spaces", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" />, run: () => setPanel("spaces") },
-  ];
-
-  const railTools: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
+  // Views that open over the Stream from Settings. Cmd+K lists them too.
+  const settingsViews: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
     { id: "brain", label: "Brain", icon: <Brain className="w-3.5 h-3.5" /> },
     { id: "compare", label: "Compare", icon: <Scale className="w-3.5 h-3.5" /> },
     { id: "policy", label: "Policy", icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
@@ -657,23 +657,6 @@ export default function App() {
               <span className="flex items-center gap-2.5"><MessageSquare className="w-4 h-4" />Stream</span>
             </button>
           </nav>
-          <div className="mt-4 pt-4 border-t border-[var(--hairline)] space-y-0.5">
-            {overlayTools.map((tool) => (
-              <button key={tool.id} type="button" onClick={tool.run} className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer">
-                <span className="flex items-center gap-2.5">{tool.icon}{tool.label}</span>
-                <span className="flex items-center gap-1.5">
-                  {tool.live && <ChevronPulse tone="oculus" className="text-xs" />}
-                  {tool.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{tool.badge}</span> : null}
-                </span>
-              </button>
-            ))}
-            {railTools.map((tool) => (
-              <button key={tool.id} type="button" onClick={() => setPanel(tool.id)} className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer">
-                <span className="flex items-center gap-2.5">{tool.icon}{tool.label}</span>
-                {tool.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">{tool.badge}</span> : null}
-              </button>
-            ))}
-          </div>
         </div>
         <div className="space-y-2 pt-3 border-t border-[var(--hairline)]">
           {(status?.foreground_model || status?.version) && (
@@ -695,7 +678,12 @@ export default function App() {
             <div className="flex items-center gap-2 min-w-0">
               <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
               <h2 className="font-display text-sm font-semibold">Stream</h2>
-              {<Select size="sm" value={mountedProject} onChange={setMountedProject} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />}
+              <Select size="sm" value={mountedProject} onChange={(v) => (v === MANAGE_SPACES ? setPanel("spaces") : setMountedProject(v))} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />
+              <Button variant="secondary" size="sm" onClick={() => openHistory()} className="hidden md:inline-flex" title="Change history (h)">
+                <History className="w-3.5 h-3.5" /> History
+                {forgeForgingCount > 0 && <ChevronPulse tone="oculus" className="text-xs" />}
+                {forgeWaitingCount > 0 && <span className="font-mono text-[10px] tabular-nums px-1 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{forgeWaitingCount}</span>}
+              </Button>
             </div>
             <div className="flex items-center gap-1 sm:gap-2">
               {distinctModels.length > 0 && (
@@ -708,7 +696,6 @@ export default function App() {
               )}
               <button type="button" onClick={() => setPanel("spark")} className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--oculus)] cursor-pointer" aria-label="New Spark"><Plus className="w-5 h-5" /></button>
               <button type="button" onClick={() => setPanel("mobileMenu")} className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Controls and settings"><Menu className="w-5 h-5" /></button>
-              <Button variant="secondary" size="sm" onClick={() => setPanel("compare")} className="hidden sm:inline-flex"><Scale className="w-3.5 h-3.5" /> Compare</Button>
               <Button variant="ghost" size="sm" onClick={() => void refreshAll()} className="hidden sm:inline-flex px-2" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></Button>
             </div>
           </div>
@@ -779,8 +766,7 @@ export default function App() {
             open
             onClose={closePanel}
             items={[
-              ...overlayTools.map((t) => ({ label: t.label, icon: t.icon, run: t.run })),
-              ...railTools.map((t) => ({ label: t.label, icon: t.icon, run: () => setPanel(t.id) })),
+              { label: "Spaces", icon: <FolderKanban className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spaces") },
               { label: "Settings", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
               { label: "Shortcuts", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("shortcuts") },
               { label: "Refresh", icon: <RefreshCw className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => void refreshAll() },
@@ -836,6 +822,7 @@ export default function App() {
             open
             onClose={closePanel}
             closeOnEscape={false}
+            views={settingsViews.map((v) => ({ label: v.label, icon: v.icon, badge: v.badge, run: () => setPanel(v.id) }))}
             dark={dark}
             onSetDark={setDark}
             autocompleteEnabled={autocompleteEnabled}

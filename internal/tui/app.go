@@ -813,7 +813,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case undoDoneMsg:
-		if msg.err != nil && !(msg.retry && len(m.items) > 0 && m.items[len(m.items)-1].Role == "error") {
+		if msg.err != nil && !(msg.retry && m.lastTurnItem().Role == "error") {
 			m.notice = "Undo failed: " + FormatUserErrorSummary(msg.err)
 			return m, nil
 		}
@@ -831,11 +831,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			if len(m.items) > 0 {
-				last := m.items[len(m.items)-1]
-				if rate := ComputeTurnTokPerSec(last.OutputTokens, last.InputTokens, last.CachedTokens, last.DurationMs, last.TTFTMs, last.TokensPerSec); rate > 0 {
-					m.lastTokSec, m.lastTTFTMs = rate, last.TTFTMs
-				}
+			last := m.lastTurnItem()
+			if rate := ComputeTurnTokPerSec(last.OutputTokens, last.InputTokens, last.CachedTokens, last.DurationMs, last.TTFTMs, last.TokensPerSec); rate > 0 {
+				m.lastTokSec, m.lastTTFTMs = rate, last.TTFTMs
 			}
 			m.refreshViewportContent()
 			var cmds []tea.Cmd
@@ -2004,7 +2002,26 @@ func (m Model) lastUserPrompt() string {
 	return ""
 }
 
+// lastTurnItem is the newest item of the conversation itself. Run cards sit below the
+// reply that started them and are not part of the turn.
+func (m Model) lastTurnItem() ChatItem {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i].RunCard == nil {
+			return m.items[i]
+		}
+	}
+	return ChatItem{}
+}
+
+// popLastTurnLocally drops the last prompt and its reply. Run cards stay, as they do on
+// the server.
 func (m *Model) popLastTurnLocally() {
+	var cards []ChatItem
+	for n := len(m.items); n > 0 && m.items[n-1].RunCard != nil; n = len(m.items) {
+		cards = append([]ChatItem{m.items[n-1]}, cards...)
+		m.items = m.items[:n-1]
+	}
+	defer func() { m.items = append(m.items, cards...) }()
 	for len(m.items) > 0 && (m.items[len(m.items)-1].Role == "error" || m.items[len(m.items)-1].Role == "assistant") {
 		m.items = m.items[:len(m.items)-1]
 	}
@@ -2065,6 +2082,7 @@ func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
 // keeps the builds that survived it.
 func (m Model) mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 	var out []ChatItem
+	events = orderRunCards(events)
 	cards := newRunCardFolder(events)
 	for _, ev := range events {
 		p := ev.Payload

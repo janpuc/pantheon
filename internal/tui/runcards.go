@@ -125,6 +125,47 @@ func (f *runCardFolder) add(out []ChatItem, ev StreamEventPayload) []ChatItem {
 	return out
 }
 
+// orderRunCards moves the run_card events of a turn behind the reply of that turn. A card
+// is written while the turn still runs, so it is stored before the reply it belongs to.
+// Replies stored without a turn ID answer the cards since the last prompt.
+func orderRunCards(events []StreamEventPayload) []StreamEventPayload {
+	isReply := func(kind string) bool {
+		return kind == string(brain.EventAssistantMsg) || kind == string(brain.EventTurnError)
+	}
+	replyAt := map[string]int{}
+	for i, ev := range events {
+		if isReply(ev.Kind) && ev.Payload.TurnID != "" {
+			replyAt[ev.Payload.TurnID] = i
+		}
+	}
+	after := map[int][]StreamEventPayload{}
+	moved := map[int]bool{}
+	for i, ev := range events {
+		turn := ev.Payload.TurnID
+		if ev.Kind != string(brain.EventRunCard) || turn == "" {
+			continue
+		}
+		at, ok := replyAt[turn]
+		for j := i + 1; !ok && j < len(events) && events[j].Kind != string(brain.EventUserMsg); j++ {
+			if isReply(events[j].Kind) && events[j].Payload.TurnID == "" {
+				at, ok = j, true
+			}
+		}
+		if ok && at > i {
+			after[at] = append(after[at], ev)
+			moved[i] = true
+		}
+	}
+	out := make([]StreamEventPayload, 0, len(events))
+	for i, ev := range events {
+		if !moved[i] {
+			out = append(out, ev)
+		}
+		out = append(out, after[i]...)
+	}
+	return out
+}
+
 var runCardDiffRe = regexp.MustCompile(`\+(\d+)\s*/\s*-(\d+)`)
 
 // runCardDiff turns the stored diff stat into "+117 -18".

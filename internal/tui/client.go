@@ -152,6 +152,7 @@ type StreamEventPayload struct {
 		Status      string           `json:"status"`
 		Survived    string           `json:"survived"`
 		Dispatches  []DispatchRef    `json:"dispatches"`
+		TurnID      string           `json:"turn_id"`
 	} `json:"payload"`
 	CreatedAt time.Time      `json:"created_at"`
 	RunCard   *brain.RunCard `json:"-"`

@@ -110,6 +110,29 @@ export function foldRunCards(events: StreamEventRecord[]): Map<string, { card: R
   return out;
 }
 
+// orderRunCards moves the run_card events of a turn behind the reply of that turn. A card
+// is written while the turn still runs, so it is stored before the reply it belongs to.
+// Replies stored without a turn ID answer the cards since the last prompt.
+export function orderRunCards(events: StreamEventRecord[]): StreamEventRecord[] {
+  const isReply = (e: StreamEventRecord) => e.kind === "assistant_msg" || e.kind === "turn_error";
+  const turnOf = (e: StreamEventRecord) => (e.payload as { turn_id?: string } | undefined)?.turn_id || "";
+  const replyAt = new Map<string, number>();
+  events.forEach((e, i) => { if (isReply(e) && turnOf(e)) replyAt.set(turnOf(e), i); });
+  const after = new Map<number, StreamEventRecord[]>();
+  const moved = new Set<number>();
+  events.forEach((e, i) => {
+    if (e.kind !== "run_card" || !turnOf(e)) return;
+    let at = replyAt.get(turnOf(e));
+    for (let j = i + 1; at === undefined && j < events.length && events[j].kind !== "user_msg"; j++) {
+      if (isReply(events[j]) && !turnOf(events[j])) at = j;
+    }
+    if (at === undefined || at <= i) return;
+    after.set(at, [...(after.get(at) || []), e]);
+    moved.add(i);
+  });
+  return events.flatMap((e, i) => [...(moved.has(i) ? [] : [e]), ...(after.get(i) || [])]);
+}
+
 // runCardDiff turns "4 files changed, +117/-18" into "+117 -18".
 export function runCardDiff(stat?: string): string {
   const m = /\+(\d+)\s*\/\s*-(\d+)/.exec(stat || "");
