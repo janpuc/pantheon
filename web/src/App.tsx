@@ -1,13 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, Brain, Command, Cpu, FolderKanban, GitBranch, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles } from "lucide-react";
-import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime } from "./api";
+import { Activity, Brain, Command, Cpu, FolderKanban, History, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, landForgeChange, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime, undoForgeChange } from "./api";
+import { foldRunCards } from "./runCards";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
 import { NowRunningBar } from "./NowRunningBar";
 import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
-import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, Select, shortModelName, Toast } from "./ui";
-import { ChatMessage, computeOutputTokensPerSec, runWithToast, View } from "./utils";
+import { buildGroupedModelOptions, Button, ChevronPulse, Dialog, OculusBeam, Select, shortModelName, Toast } from "./ui";
+import { ChatMessage, computeOutputTokensPerSec, runWithToast } from "./utils";
 
 const StreamView = lazy(() => import("./components/StreamView"));
 const ForgeView = lazy(() => import("./components/ForgeView"));
@@ -26,12 +27,22 @@ const CommandPalette = lazy(() => import("./components/AppDialogs").then((m) => 
 const ShortcutsDialog = lazy(() => import("./components/AppDialogs").then((m) => ({ default: m.ShortcutsDialog })));
 const MobileMenuDialog = lazy(() => import("./components/AppDialogs").then((m) => ({ default: m.MobileMenuDialog })));
 
-type PanelId = "runs" | "policy" | "settings" | "brain" | "compare" | "cmd" | "peek" | "shortcuts" | "mobileMenu" | "spark";
+type PanelId = "runs" | "policy" | "settings" | "brain" | "compare" | "cmd" | "peek" | "shortcuts" | "mobileMenu" | "spark" | "spaces";
 
+// mapStreamEvents turns the stored events into the conversation. The milestones of a run
+// fold into one run card at the place the run started.
 function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
-  return events
-    .filter((e) => e.kind === "user_msg" || e.kind === "assistant_msg")
-    .map((e) => ({
+  const cards = foldRunCards(events);
+  const cardAt = new Map(Array.from(cards.values()).map((c) => [c.firstEventId, c.card]));
+  const out: ChatMessage[] = [];
+  for (const e of events) {
+    if (e.kind === "run_card") {
+      const card = cardAt.get(e.id);
+      if (card) out.push({ id: `run-${card.runId}`, role: "run", text: "", run: card, project_id: e.project_id });
+      continue;
+    }
+    if (e.kind !== "user_msg" && e.kind !== "assistant_msg") continue;
+    out.push({
       id: e.id,
       role: e.kind === "user_msg" ? "user" : "assistant",
       text: e.payload?.text || "",
@@ -55,12 +66,16 @@ function mapStreamEvents(events: StreamEventRecord[]): ChatMessage[] {
       }),
       tool_traces: e.payload?.tool_traces,
       attachments: e.payload?.attachments,
-    }));
+      dispatches: e.payload?.dispatches,
+    });
+  }
+  return out;
 }
 
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
-  const [view, setView] = useState<View>("stream");
+  // The Stream is the only surface. The change history opens over it.
+  const [history, setHistory] = useState<{ open: boolean; focusId?: string }>({ open: false });
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState("");
@@ -426,20 +441,14 @@ export default function App() {
 
   useEffect(() => {
     const prefix = forgeWaitingCount > 0 ? `(${forgeWaitingCount}) ` : "";
-    const surfaceLabel =
-      view === "forge"
-        ? "Forge"
-        : view === "projects"
-          ? "Spaces"
-          : mountedProject || "Stream";
-    document.title = `${prefix}${surfaceLabel} - Pantheon`;
-  }, [view, mountedProject, forgeWaitingCount]);
+    document.title = `${prefix}${history.open ? "Changes" : mountedProject || "Stream"} - Pantheon`;
+  }, [history.open, mountedProject, forgeWaitingCount]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPanel((p) => (p === "cmd" ? null : "cmd")); return; }
       if ((e.metaKey || e.ctrlKey) && e.key === "/") { e.preventDefault(); setPanel((p) => (p === "shortcuts" ? null : "shortcuts")); return; }
-      if (e.altKey && !e.metaKey && !e.ctrlKey && view === "stream") {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !history.open) {
         const k = e.key.toLowerCase();
         if (e.code === "KeyF" || k === "f" || e.key === "ƒ") { e.preventDefault(); setPanel((p) => (p === "peek" ? null : "peek")); return; }
         if (e.code === "KeyZ" || k === "z" || e.key === "Ω") { e.preventDefault(); void undoRetryRef.current(false); return; }
@@ -451,6 +460,7 @@ export default function App() {
           [Boolean(artifactModal), () => setArtifactModal(null)],
           [Boolean(inspectedRun), () => setInspectedRun(null)],
           [panel !== null, () => setPanel(null)],
+          [history.open, () => setHistory({ open: false })],
           [Boolean(selectedProject), () => setSelectedProject(null)],
           [Boolean(openCardMenuId), () => setOpenCardMenuId("")],
         ];
@@ -460,23 +470,15 @@ export default function App() {
       }
       const target = e.target as HTMLElement | null;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName || "") || target?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      const now = Date.now();
-      if (e.key === "g") { gPressedRef.current = now; return; }
-      if (now - gPressedRef.current < 900) {
-        const gMap: Record<string, View> = { s: "stream", f: "forge", p: "projects" };
-        if (gMap[e.key]) { setView(gMap[e.key]); gPressedRef.current = 0; return; }
-      }
-      if (e.key === "1") setView("stream");
-      else if (e.key === "2") setView("forge");
-      else if (e.key === "3") setView("projects");
-      else if (e.key === "?") { e.preventDefault(); setPanel((p) => (view === "stream" ? "peek" : p === "shortcuts" ? null : "shortcuts")); }
-      else if (e.key === "f") { e.preventDefault(); setView("stream"); setPanel("peek"); }
+      if (e.key === "h") { e.preventDefault(); setHistory((h) => ({ open: !h.open })); return; }
+      if (e.key === "?") { e.preventDefault(); setPanel((p) => (!history.open ? "peek" : p === "shortcuts" ? null : "shortcuts")); }
+      else if (e.key === "f") { e.preventDefault(); setHistory({ open: false }); setPanel("peek"); }
       else if (e.key === "n") { e.preventDefault(); setPanel("spark"); }
-      else if (e.key === "/") { e.preventDefault(); setView("stream"); window.setTimeout(() => composerInputRef.current?.focus(), 30); }
+      else if (e.key === "/") { e.preventDefault(); setHistory({ open: false }); window.setTimeout(() => composerInputRef.current?.focus(), 30); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [view, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId]);
+  }, [history.open, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId]);
 
   const handleTokenSignIn = async (e: FormEvent) => {
     e.preventDefault();
@@ -584,9 +586,8 @@ export default function App() {
   ], [projects]);
 
   const commandActions = useMemo(() => [
-    { label: "Go to Stream (1)", group: "Navigation", run: () => setView("stream") },
-    { label: "Go to Forge (2)", group: "Navigation", run: () => setView("forge") },
-    { label: "Manage Spaces (G P)", group: "Navigation", run: () => setView("projects") },
+    { label: "Change history (h)", group: "Navigation", run: () => setHistory({ open: true }) },
+    { label: "Manage Spaces", group: "Navigation", run: () => setPanel("spaces") },
     { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setPanel("shortcuts") },
     { label: "Capture New Spark (n)", group: "Actions", run: () => setPanel("spark") },
     { label: "Compare Two Models Side by Side", group: "Actions", run: () => setPanel("compare") },
@@ -604,13 +605,12 @@ export default function App() {
   if (auth === null) return <div className="min-h-dvh flex items-center justify-center bg-[var(--stone-0)] text-[var(--ink-primary)] p-6"><OculusBeam variant="shaft" tone="oculus" label="Connecting to Pantheon" /></div>;
   if (!auth.authenticated) return <SignInScreen auth={auth} tokenInput={tokenInput} authError={authError} onTokenChange={setTokenInput} onSubmit={handleTokenSignIn} onPasskeySuccess={handlePasskeySignInSuccess} />;
 
-  const navItems: Array<{ id: View; label: string; keyHint: string; icon: ReactNode; badge?: number; live?: boolean }> = [
-    { id: "stream", label: "Stream", keyHint: "1", icon: <MessageSquare className="w-4 h-4" /> },
-    { id: "forge", label: "Forge", keyHint: "2", icon: <GitBranch className="w-4 h-4" />, badge: forgeWaitingCount, live: forgeForgingCount > 0 },
-  ];
+  const openHistory = (focusId?: string) => setHistory({ open: true, focusId });
 
-  const secondaryViews: Array<{ id: View; label: string; icon: ReactNode; badge?: number }> = [
-    { id: "projects", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" /> },
+  // Overlays that open over the Stream. None of them replaces it.
+  const overlayTools: Array<{ id: string; label: string; icon: ReactNode; badge?: number; live?: boolean; run: () => void }> = [
+    { id: "history", label: "History", icon: <History className="w-3.5 h-3.5" />, badge: forgeWaitingCount, live: forgeForgingCount > 0, run: () => openHistory() },
+    { id: "spaces", label: "Spaces", icon: <FolderKanban className="w-3.5 h-3.5" />, run: () => setPanel("spaces") },
   ];
 
   const railTools: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
@@ -623,7 +623,21 @@ export default function App() {
   const liveConnected = realtimeConnected || sseConnected;
   const closePanel = () => setPanel(null);
   const viewFallback = <OculusBeam variant="shaft" tone="oculus" label="Loading view" />;
-  const viewTitle = view === "projects" ? "Spaces" : view === "forge" ? "Forge" : "Stream";
+  const handleUndoChange = async (changeId: string, label: string) => {
+    await runWithToast(async () => {
+      const res = await undoForgeChange(changeId);
+      showToast(res.status === "ready" ? `Undid ${label}` : `Could not undo ${label}`);
+      await refreshForgeAndStatus();
+    }, "Undo failed", showToast);
+  };
+
+  const handleDeliverChange = async (changeId: string, label: string) => {
+    await runWithToast(async () => {
+      await landForgeChange(changeId);
+      showToast(`Delivered ${label}`);
+      await refreshForgeAndStatus();
+    }, "Deliver failed", showToast);
+  };
 
   return (
     <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[var(--ink-primary)]">
@@ -639,21 +653,18 @@ export default function App() {
             <Button variant="secondary" size="sm" onClick={() => setPanel("shortcuts")} title="Keyboard Shortcuts (Cmd/Ctrl+/ or ?)" className="px-2.5 font-mono">?</Button>
           </div>
           <nav className="space-y-0.5">
-            {navItems.map((item) => (
-              <button key={item.id} type="button" onClick={() => setView(item.id)} title={`${item.label} (${item.keyHint})`} className={`w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer ${view === item.id ? "border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]" : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--stone-2)]/60 hover:text-[var(--ink-primary)]"}`}>
-                <span className="flex items-center gap-2.5">{item.icon}{item.label}</span>
-                <span className="flex items-center gap-1.5">
-                  {item.live && <ChevronPulse tone="oculus" className="text-xs" />}
-                  {item.badge ? <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{item.badge}</span> : null}
-                </span>
-              </button>
-            ))}
+            <button type="button" onClick={() => setHistory({ open: false })} title="Stream" className="w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]">
+              <span className="flex items-center gap-2.5"><MessageSquare className="w-4 h-4" />Stream</span>
+            </button>
           </nav>
           <div className="mt-4 pt-4 border-t border-[var(--hairline)] space-y-0.5">
-            {secondaryViews.map((sec) => (
-              <button key={sec.id} type="button" onClick={() => setView(sec.id)} className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer ${view === sec.id ? "border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]" : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70"}`}>
-                <span className="flex items-center gap-2.5">{sec.icon}{sec.label}</span>
-                {sec.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{sec.badge}</span> : null}
+            {overlayTools.map((tool) => (
+              <button key={tool.id} type="button" onClick={tool.run} className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer">
+                <span className="flex items-center gap-2.5">{tool.icon}{tool.label}</span>
+                <span className="flex items-center gap-1.5">
+                  {tool.live && <ChevronPulse tone="oculus" className="text-xs" />}
+                  {tool.badge ? <span className="font-mono text-[10px] tabular-nums px-1.5 py-0.5 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{tool.badge}</span> : null}
+                </span>
               </button>
             ))}
             {railTools.map((tool) => (
@@ -683,8 +694,8 @@ export default function App() {
           <div className="h-12 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
-              <h2 className="font-display text-sm font-semibold">{viewTitle}</h2>
-              {(view === "stream" || view === "forge") && <Select size="sm" value={mountedProject} onChange={setMountedProject} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />}
+              <h2 className="font-display text-sm font-semibold">Stream</h2>
+              {<Select size="sm" value={mountedProject} onChange={setMountedProject} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />}
             </div>
             <div className="flex items-center gap-1 sm:gap-2">
               {distinctModels.length > 0 && (
@@ -717,56 +728,45 @@ export default function App() {
 
         <NowRunningBar runs={status?.recent_runs || []} activeSteps={liveActiveSteps} onInspect={(r) => void openStepRail(r)} onSteer={handleSteerRun} onCancel={handleCancelRun} />
 
-        <main className={view === "forge" ? "flex-1 min-h-0 overflow-hidden" : "flex-1 overflow-y-auto pb-20 md:pb-6"}>
-          {view === "stream" && (
-            <Suspense fallback={viewFallback}>
-              <StreamView messages={messages} setMessages={setMessages} mountedProject={mountedProject} projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={autocompleteEnabled} peekOpen={panel === "peek"} composerInputRef={composerInputRef} undoRetryRef={undoRetryRef} onOpenPeek={(q) => { if (q) setPeekInitialQ(q); setPanel("peek"); }} onRefresh={refreshAll} showToast={showToast} />
-            </Suspense>
-          )}
-          {view === "forge" && (
-            <Suspense fallback={viewFallback}>
-              <ForgeView
-                changes={forgeChanges}
-                projects={projects}
-                mountedProject={mountedProject}
-                runs={status?.recent_runs || []}
-                activeSteps={liveActiveSteps}
-                availableModels={distinctModels}
-                tanks={status?.tanks}
-                onRefresh={refreshForgeAndStatus}
-                onOpenStepRail={(r) => void openStepRail(r)}
-                onSteerRun={handleSteerRun}
-                onCancelRun={handleCancelRun}
-                onGoToStream={(spaceId) => {
-                  if (spaceId !== undefined) setMountedProject(spaceId);
-                  setView("stream");
-                }}
-                showToast={showToast}
-              />
-            </Suspense>
-          )}
-          {view === "projects" && (
-            <Suspense fallback={viewFallback}>
-              <ProjectsView projects={projects} changes={forgeChanges} onOpenSpark={() => setPanel("spark")} onOpenProject={(id) => void openProjectDetail(id)} />
-            </Suspense>
-          )}
+        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
+          <Suspense fallback={viewFallback}>
+            <StreamView
+              messages={messages}
+              setMessages={setMessages}
+              mountedProject={mountedProject}
+              projects={projects}
+              foregroundModel={status?.foreground_model}
+              autocompleteEnabled={autocompleteEnabled}
+              peekOpen={panel === "peek"}
+              composerInputRef={composerInputRef}
+              undoRetryRef={undoRetryRef}
+              onOpenPeek={(q) => { if (q) setPeekInitialQ(q); setPanel("peek"); }}
+              onRefresh={refreshAll}
+              onTurnSettled={() => void Promise.all([refreshEvents(mountedProjectRef.current), refreshForge()])}
+              forgeChanges={forgeChanges}
+              activeSteps={liveActiveSteps}
+              onOpenHistory={openHistory}
+              onUndoChange={handleUndoChange}
+              onDeliverChange={handleDeliverChange}
+              showToast={showToast}
+            />
+          </Suspense>
         </main>
 
         <nav className="md:hidden shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] flex justify-around cr-safe-bottom z-20">
-          {navItems.map((item) => {
-            const active = view === item.id;
-            return (
-              <button key={item.id} onClick={() => setView(item.id)} className={`cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${active ? "text-[var(--oculus)]" : "text-[var(--ink-secondary)]"}`}>
-                {active && <span className="absolute top-0 inset-x-8 h-[2px] bg-[var(--oculus)]" />}
-                <span className="relative flex items-center gap-1">
-                  {item.icon}
-                  {item.live && <ChevronPulse tone="oculus" className="text-[11px]" />}
-                  {item.badge ? <span className="absolute -top-1.5 -right-3.5 text-[9px] font-mono tabular-nums px-1 border border-[var(--amber)]/40 bg-[var(--amber)] text-[var(--stone-0)] font-semibold">{item.badge}</span> : null}
-                </span>
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          <button type="button" onClick={() => setHistory({ open: false })} className="cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-[var(--oculus)]">
+            <span className="absolute top-0 inset-x-8 h-[2px] bg-[var(--oculus)]" />
+            <MessageSquare className="w-4 h-4" />
+            <span>Stream</span>
+          </button>
+          <button type="button" onClick={() => openHistory()} className="cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+            <span className="relative flex items-center gap-1">
+              <History className="w-4 h-4" />
+              {forgeForgingCount > 0 && <ChevronPulse tone="oculus" className="text-[11px]" />}
+              {forgeWaitingCount ? <span className="absolute -top-1.5 -right-3.5 text-[9px] font-mono tabular-nums px-1 border border-[var(--amber)]/40 bg-[var(--amber)] text-[var(--stone-0)] font-semibold">{forgeWaitingCount}</span> : null}
+            </span>
+            <span>History</span>
+          </button>
         </nav>
 
         <Toast message={toast} onDismiss={() => setToast("")} />
@@ -779,7 +779,7 @@ export default function App() {
             open
             onClose={closePanel}
             items={[
-              ...secondaryViews.map((sec) => ({ label: sec.label, icon: sec.icon, run: () => setView(sec.id) })),
+              ...overlayTools.map((t) => ({ label: t.label, icon: t.icon, run: t.run })),
               ...railTools.map((t) => ({ label: t.label, icon: t.icon, run: () => setPanel(t.id) })),
               { label: "Settings", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
               { label: "Shortcuts", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("shortcuts") },
@@ -789,10 +789,46 @@ export default function App() {
         )}
         {panel === "cmd" && <CommandPalette open onClose={closePanel} actions={commandActions} />}
         {panel === "shortcuts" && <ShortcutsDialog open onClose={closePanel} />}
-        {panel === "spark" && <SparkDialog open onClose={closePanel} onCreated={async () => { setView("forge"); await refreshAll(); }} showToast={showToast} />}
+        {panel === "spark" && <SparkDialog open onClose={closePanel} onCreated={refreshAll} showToast={showToast} />}
+        {history.open && (
+          <div role="dialog" aria-modal="true" aria-label="Change history" className="fixed inset-0 z-40 flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] cr-safe-top">
+            <div className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--hairline)] bg-[var(--stone-1)] flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold flex items-center gap-2"><History className="w-4 h-4 text-[var(--oculus)]" />Changes</h3>
+              <button type="button" onClick={() => setHistory({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline font-mono text-[10px]">Esc</span><X className="w-4 h-4" /></button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-hidden">
+              <ForgeView
+                changes={forgeChanges}
+                projects={projects}
+                mountedProject={mountedProject}
+                runs={status?.recent_runs || []}
+                activeSteps={liveActiveSteps}
+                availableModels={distinctModels}
+                tanks={status?.tanks}
+                initialSelectedId={history.focusId}
+                onRefresh={refreshForgeAndStatus}
+                onOpenStepRail={(r) => void openStepRail(r)}
+                onSteerRun={handleSteerRun}
+                onCancelRun={handleCancelRun}
+                onGoToStream={(spaceId) => {
+                  if (spaceId !== undefined) setMountedProject(spaceId);
+                  setHistory({ open: false });
+                }}
+                showToast={showToast}
+              />
+            </div>
+          </div>
+        )}
+        {panel === "spaces" && (
+          <Dialog open onClose={closePanel} closeOnEscape={false} maxWidthClass="md:max-w-4xl" title={<><FolderKanban className="w-4 h-4 text-[var(--oculus)]" /><span>Spaces</span></>}>
+            <div className="overflow-y-auto">
+              <ProjectsView projects={projects} changes={forgeChanges} onOpenSpark={() => setPanel("spark")} onOpenProject={(id) => void openProjectDetail(id)} />
+            </div>
+          </Dialog>
+        )}
         {panel === "compare" && <CompareDrawer open onClose={closePanel} distinctModels={distinctModels} groupedModelOptions={groupedModelOptions} projects={projects} mountedProject={mountedProject} onRefresh={refreshAll} showToast={showToast} />}
         {panel === "brain" && <BrainDrawer open onClose={closePanel} projects={projects} mountedProject={mountedProject} showToast={showToast} />}
-        {selectedProject && <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} onOpenInStream={(id) => { setMountedProject(id); setSelectedProject(null); setView("stream"); }} onReloadProject={openProjectDetail} onRefresh={refreshAll} onDeletedProject={(pid) => { if (mountedProject === pid) setMountedProject(""); setSelectedProject(null); }} onOpenArtifact={(id) => void openArtifactInspector(id)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />}
+        {selectedProject && <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} onOpenInStream={(id) => { setMountedProject(id); setSelectedProject(null); setPanel(null); setHistory({ open: false }); }} onReloadProject={openProjectDetail} onRefresh={refreshAll} onDeletedProject={(pid) => { if (mountedProject === pid) setMountedProject(""); setSelectedProject(null); }} onOpenArtifact={(id) => void openArtifactInspector(id)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />}
         {panel === "runs" && <QuotasDrawer open onClose={closePanel} status={status} refreshingQuotas={refreshingQuotas} onRefreshQuotas={() => void handleRefreshQuotas()} onOpenStepRail={(r) => void openStepRail(r)} onOpenArtifact={(id) => void openArtifactInspector(id)} />}
         {panel === "policy" && <PolicyDrawer open onClose={closePanel} closeOnEscape={false} projects={projects} availableModels={distinctModels} tanks={status?.tanks} initialProject={mountedProject} onChanged={() => void refreshAll()} />}
         {panel === "settings" && (

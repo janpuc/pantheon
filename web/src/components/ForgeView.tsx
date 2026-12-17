@@ -57,6 +57,7 @@ import {
   TraceSpan,
   undoForgeChange,
 } from "../api";
+import { DiffLines } from "./DiffLines";
 import { buildGroupedModelOptions, Button, ChevronPulse, OculusBeam, OculusBeamText, SegmentedTabs, Select, shortModelName } from "../ui";
 import {
   computeOutputTokensPerSec,
@@ -82,6 +83,8 @@ export interface ForgeViewProps {
   onCancelRun: (runId: string) => Promise<void>;
   onGoToStream: (spaceId?: string) => void;
   showToast: (msg: string) => void;
+  // initialSelectedId opens the history on one change, for example from a run card.
+  initialSelectedId?: string;
 }
 
 type StatusFilter = "" | "active" | ForgeChangeStatus;
@@ -181,44 +184,6 @@ function CheckpointBadge({ checkpoint }: { checkpoint: ForgeCheckpoint }) {
       {shortHash && <span className="text-[var(--ink-secondary)] dark:text-sky-200/80">{shortHash}</span>}
       {sizeLabel && <span className="text-[10px] text-[var(--ink-muted)]">{sizeLabel}</span>}
     </span>
-  );
-}
-
-function DiffLines({ content }: { content: string }) {
-  const lines = useMemo(() => content.split("\n"), [content]);
-
-  return (
-    <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
-      <div className="min-w-max py-2 font-mono text-xs leading-5">
-        {lines.map((line, i) => {
-          const isAdd = line.startsWith("+") && !line.startsWith("+++");
-          const isDel = line.startsWith("-") && !line.startsWith("---");
-          const isHunk =
-            line.startsWith("@@") ||
-            line.startsWith("diff ") ||
-            line.startsWith("+++") ||
-            line.startsWith("---") ||
-            line.startsWith("===");
-
-          const rowTone = isAdd
-            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-            : isDel
-              ? "bg-[var(--crimson)]/10 text-[var(--crimson)]"
-              : isHunk
-                ? "bg-[var(--oculus-dim)] text-[var(--oculus)] font-medium"
-                : "text-[var(--ink-primary)]/85";
-
-          return (
-            <div key={i} className={`flex px-3 ${rowTone}`}>
-              <span className="w-10 pr-3 shrink-0 select-none text-right text-[10px] text-[var(--ink-muted)] tabular-nums">
-                {i + 1}
-              </span>
-              <span className="whitespace-pre">{line || " "}</span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 
@@ -952,8 +917,9 @@ export function ForgeView({
   onCancelRun,
   onGoToStream,
   showToast,
+  initialSelectedId,
 }: ForgeViewProps) {
-  const [spaceFilter, setSpaceFilter] = useState(mountedProject);
+  const [spaceFilter, setSpaceFilter] = useState(() => (initialSelectedId ? changes.find((c) => c.id === initialSelectedId)?.space_id ?? mountedProject : mountedProject));
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("");
   const [selectedId, setSelectedId] = useState("");
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -987,9 +953,12 @@ export function ForgeView({
   const [symbolQuery, setSymbolQuery] = useState("");
   const [symbols, setSymbols] = useState<SpaceSymbol[]>([]);
   const [symbolsLoading, setSymbolsLoading] = useState(false);
-  const pendingSelectIdRef = useRef("");
+  const pendingSelectIdRef = useRef(initialSelectedId || "");
+  const mountedProjectSeenRef = useRef(mountedProject);
 
   useEffect(() => {
+    if (mountedProjectSeenRef.current === mountedProject) return;
+    mountedProjectSeenRef.current = mountedProject;
     setSpaceFilter(mountedProject);
   }, [mountedProject]);
 
@@ -1699,7 +1668,7 @@ export function ForgeView({
             <div className="p-8 text-center space-y-3">
               <GitBranch className="w-7 h-7 mx-auto text-[var(--ink-muted)]" />
               <div className="space-y-1">
-                <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">Forge quiet</p>
+                <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">No changes yet</p>
                 <p className="text-xs text-[var(--ink-secondary)]">No changes in flight</p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-1">
@@ -1841,7 +1810,7 @@ export function ForgeView({
             <div className="max-w-sm w-full border border-dashed border-[var(--hairline-strong)] bg-[var(--stone-1)] p-10 text-center space-y-3">
               <GitBranch className="w-8 h-8 mx-auto text-[var(--oculus)]" />
               <div className="space-y-1">
-                <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">Forge quiet</h2>
+                <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">No changes yet</h2>
                 <p className="text-xs text-[var(--ink-secondary)]">No changes in flight</p>
               </div>
               <div className="pt-1">

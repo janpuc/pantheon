@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
-import { ArrowUp, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
-import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, formatApiError, isTransientStatus, Project, readSSEStream, sleepAbortable, ToolTrace, uploadArtifact } from "../api";
+import { ArrowUp, ArrowUpRight, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
+import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact } from "../api";
+import { RunCardRow } from "./RunCardRow";
 import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
 import { Markdown } from "../Markdown";
@@ -136,6 +137,11 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
       return { ...m, work_role: String(p.role || m.work_role || ""), model: String(p.model || m.model || ""), route_reason: String(p.route_reason || m.route_reason || ""), quota_warning: String(p.quota_warning || m.quota_warning || "") };
     case "status":
       return p.model ? { ...m, model: String(p.model) } : m;
+    case "dispatch": {
+      const d = p as unknown as DispatchRef;
+      if (!d.run_id || m.dispatches?.some((x) => x.run_id === d.run_id)) return m;
+      return { ...m, dispatches: [...(m.dispatches || []), d] };
+    }
     case "thought":
       return p.text ? { ...m, thinking: (m.thinking || "") + String(p.text) } : m;
     case "delta": {
@@ -167,6 +173,7 @@ function applyStreamEvent(m: ChatMessage, ev: string, p: Record<string, unknown>
           reportedTokPerSec: p.tokens_per_sec as number | undefined,
         }),
         tool_traces: p.tool_traces as ToolTrace[] | undefined,
+        dispatches: (p.dispatches as DispatchRef[] | undefined)?.length ? (p.dispatches as DispatchRef[]) : m.dispatches,
       };
     }
     case "error":
@@ -188,11 +195,30 @@ interface StreamViewProps {
   undoRetryRef: MutableRefObject<(retryAfter?: boolean) => Promise<void>>;
   onOpenPeek: (question?: string) => void;
   onRefresh: () => Promise<void>;
+  // onTurnSettled reloads the conversation after a turn that started work, so its run card shows.
+  onTurnSettled: () => void;
+  forgeChanges: ForgeChange[];
+  activeSteps: Record<string, RunStep>;
+  onOpenHistory: (changeId?: string) => void;
+  onUndoChange: (changeId: string, label: string) => Promise<void>;
+  onDeliverChange: (changeId: string, label: string) => Promise<void>;
   showToast: (msg: string) => void;
 }
 
+// DispatchRow shows work the Mouth just started until its run card arrives.
+function DispatchRow({ d }: { d: DispatchRef }) {
+  return (
+    <div className="flex items-center gap-2 px-4 py-2 text-xs border border-dashed border-[var(--hairline-strong)] text-[var(--ink-secondary)]">
+      <ArrowUpRight className="w-3.5 h-3.5 text-[var(--oculus)]" />
+      <span className="font-medium text-[var(--ink-primary)]">Started</span>
+      <span className="truncate">{[d.display_id, d.title].filter(Boolean).join("  ") || "work"}</span>
+    </div>
+  );
+}
+
 export default function StreamView({
-  messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, showToast,
+  messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, onTurnSettled,
+  forgeChanges, activeSteps, onOpenHistory, onUndoChange, onDeliverChange, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -308,8 +334,12 @@ export default function StreamView({
         }
       }
     } catch { patchReply((m) => ({ ...m, streaming: false })); }
-    finally { streamAbortRef.current = null; setStreamStatusMsg(""); setSending(false); }
-  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel]);
+    finally {
+      streamAbortRef.current = null; setStreamStatusMsg(""); setSending(false);
+      // Run cards written during the turn were not loaded while it streamed.
+      window.setTimeout(onTurnSettled, 0);
+    }
+  }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled]);
 
   const handleUndo = useCallback(async (retryAfter = false) => {
     if (sending) return;
@@ -338,6 +368,14 @@ export default function StreamView({
     if (!last) return "Thinking";
     return last.text.trim() ? "Writing" : last.tool_traces?.length ? "Running tools" : last.thinking?.trim() ? "Thinking" : "Recalling";
   }, [sending, messages]);
+
+  const cardRuns = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of messages) if (m.run) { ids.add(m.run.runId); m.run.forks.forEach((f) => ids.add(f.id)); }
+    return ids;
+  }, [messages]);
+
+  const changeFor = useCallback((changeId?: string, runId?: string) => forgeChanges.find((c) => (changeId && c.id === changeId) || (runId && c.run_id === runId)), [forgeChanges]);
 
   const prevAsstMeta = useMemo(() => {
     let model: string | undefined;
@@ -370,8 +408,13 @@ export default function StreamView({
             <p className="text-xs text-[var(--ink-secondary)] max-w-md mx-auto">Ask a question, drop a file, or press ? for a quick question.</p>
           </div>
         )}
-        {messages.map((m, idx) => (
-          <StreamMessageRow key={m.id} message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === messages.length - 1} sending={sending} onUndo={handleUndo} />
+        {messages.map((m, idx) => m.role === "run" && m.run ? (
+          <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} mountedProject={mountedProject} onUndo={onUndoChange} onDeliver={onDeliverChange} onOpenHistory={onOpenHistory} />
+        ) : (
+          <div key={m.id} className="space-y-2">
+            <StreamMessageRow message={m} prevAsstModel={prevAsstMeta[idx].model} prevAsstRole={prevAsstMeta[idx].role} isLast={idx === messages.length - 1} sending={sending} onUndo={handleUndo} />
+            {(m.dispatches || []).filter((d) => !cardRuns.has(d.run_id)).map((d) => <DispatchRow key={d.run_id} d={d} />)}
+          </div>
         ))}
         <div ref={streamEndRef} />
       </div>

@@ -65,8 +65,11 @@ export interface StreamEventRecord {
     text?: string; thinking?: string; role?: string; model?: string; route_reason?: string; quota_warning?: string;
     engine?: string; input_tokens?: number; cached_tokens?: number; output_tokens?: number; cost_usd?: number;
     ttft_ms?: number; duration_ms?: number; tokens_per_sec?: number; tool_traces?: ToolTrace[]; attachments?: ArtifactMeta[];
+    dispatches?: DispatchRef[];
   };
 }
+// DispatchRef is work the Mouth started in a turn, sent at once as the dispatch event.
+export interface DispatchRef { run_id: string; change_id?: string; display_id?: string; space_id?: string; title?: string; model?: string }
 export interface ProjectDetail {
   project: Project; tasks: TaskItem[];
   claims: Array<{ id: string; layer: string; statement: string; confidence: number }>;
