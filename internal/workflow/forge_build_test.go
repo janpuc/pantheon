@@ -453,6 +453,97 @@ func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
 	}
 }
 
+type repairTestRuntime struct {
+	fakeRuntime
+	verifications int
+}
+
+func (rt *repairTestRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	if slices.Equal(cmd, []string{"test", "-f", "main.go"}) {
+		rt.verifications++
+		if rt.verifications == 1 {
+			return runtime.ExecResult{ExitCode: 1, Stderr: "missing main.go marker"}, nil
+		}
+	}
+	return rt.fakeRuntime.Exec(ctx, h, cmd, opts)
+}
+
+func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
+	const (
+		first  = "openai/primary-test"
+		second = "anthropic/claude-test"
+		third  = "google/gemini-test"
+		fourth = "opencode-go/repair-test"
+	)
+	models := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string
+			Messages []engine.Message
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		models <- req.Model
+		switch req.Model {
+		case first:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":50}}\n\n")
+		case second:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case third, fourth:
+			if req.Model == fourth && !strings.Contains(req.Messages[len(req.Messages)-1].Content, "missing main.go marker") {
+				t.Error("repair did not receive sensor feedback")
+			}
+			respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+		}
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.LLM.IdleReadTimeout = 100 * time.Millisecond
+	rt := &repairTestRuntime{}
+	m.Runtime = rt
+	roles := m.Router.RolesConfig()
+	roles.Code.Fallbacks = []string{second, third, fourth}
+	m.Router.SetRolesConfig(roles)
+	in := testBuildInput(t, m, "Create a package")
+	in.JournalVersion = reliabilityJournalVersion
+	in.Budget.MaxSteps, in.Budget.MaxStrikes = 2, 1
+	type entry struct {
+		name   string
+		output []byte
+	}
+	var journal []entry
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		out, err := fn(t.Context())
+		if err == nil {
+			journal = append(journal, entry{name, out})
+		}
+		return out, err
+	})
+	if err != nil || v == nil || !v.Success || rt.verifications != 2 {
+		t.Fatalf("expected successful repair after two model failures: %+v %v, verifications=%d", v, err, rt.verifications)
+	}
+	var got []string
+	for len(models) > 0 {
+		got = append(got, <-models)
+	}
+	if !slices.Equal(got, []string{first, second, third, fourth}) {
+		t.Fatalf("failed models were not skipped: %v", got)
+	}
+	v, err = m.executeRunSteps(t.Context(), in, func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
+		if len(journal) == 0 || journal[0].name != name {
+			t.Fatalf("replay diverged at %q", name)
+		}
+		out := journal[0].output
+		journal = journal[1:]
+		return out, nil
+	})
+	if err != nil || v == nil || !v.Success || len(journal) != 0 {
+		t.Fatalf("failover journal did not replay: %+v %v", v, err)
+	}
+}
+
 func TestDurableGenerateRefusalRotatesImmediatelyAndPersistsCleanFailure(t *testing.T) {
 	var mu sync.Mutex
 	var models []string

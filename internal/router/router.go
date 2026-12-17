@@ -347,14 +347,14 @@ func PoolForModel(model string) string {
 	return pool
 }
 
-// NextCrossFamilyFallback returns the first candidate from a different provider/model family
-// than currentModel, or "" if no cross-family candidate exists.
-func NextCrossFamilyFallback(currentModel string, candidates []string) string {
+// NextCrossFamilyFallback returns the first candidate from a different provider or model family
+// than currentModel, skipping failed models by lowercase model ID.
+func NextCrossFamilyFallback(currentModel string, candidates []string, failed map[string]bool) string {
 	cur := strings.TrimSpace(currentModel)
 	curFam := providerOrModelFamily(cur)
 	for _, raw := range candidates {
 		c := strings.TrimSpace(raw)
-		if c == "" || strings.EqualFold(c, cur) {
+		if c == "" || strings.EqualFold(c, cur) || failed[strings.ToLower(c)] {
 			continue
 		}
 		if cur == "" {

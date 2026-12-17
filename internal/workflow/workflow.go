@@ -36,9 +36,11 @@ import (
 	restateserver "github.com/restatedev/sdk-go/server"
 )
 
+const reliabilityJournalVersion = 2
+
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	// JournalVersion is zero for inputs dispatched before native Forge checkout.
+	// JournalVersion selects the step sequence for an invocation across replays.
 	JournalVersion int                `json:"journal_version,omitempty"`
 	RunID          string             `json:"run_id"`
 	ProjectID      string             `json:"project_id"`
@@ -384,7 +386,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = 1
+	in.JournalVersion = reliabilityJournalVersion
 	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
 	if in.Budget.MaxSteps <= 0 {
 		in.Budget = brain.DefaultRunBudget()
@@ -832,6 +834,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	var repoOutline string
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	legacyJournal := in.JournalVersion == 0
+	reliableJournal := in.JournalVersion >= reliabilityJournalVersion
 	if !legacyJournal && in.RepoURL == "" && m.Forge != nil {
 		type nativeCheckout struct{ Commit, Outline, Detail string }
 		checkout, checkoutErr := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (nativeCheckout, error) {
@@ -931,10 +934,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		activeRole                                 = firstNonEmpty(in.Role, string(router.RoleCode))
 		activeModel, activeReason                  = in.Model, in.RouteReason
 		steerHistory                               []string
+		repairFeedback                             string
 	)
 
-	steerInterrupts, attempt := 0, 0
-	refused := make(map[string]bool)
+	const maxModelFailovers = 4
+	steerInterrupts, attempt, failovers, rotatedAt := 0, 0, 0, 0
+	failedModels := make(map[string]bool)
 	var nextModel string
 	for iter := 1; iter <= maxIter; iter++ {
 		if err := m.runStopError(ctx, in.RunID); err != nil {
@@ -944,6 +949,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		attempt++
 		if nextModel != "" {
 			activeModel, activeReason = nextModel, "Previous model refused the request"
+			if reliableJournal {
+				activeReason = "Previous model failed generation"
+			}
 		}
 		stepAttempt := attempt
 		if legacyJournal {
@@ -980,12 +988,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 
 		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
-		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
-			escMode := m.Router.RolesConfig().EffectiveFrontierEscalation()
-			if rot, _ := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
-				if escMode == "auto" {
+		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
+			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
+				if m.Router.RolesConfig().EffectiveFrontierEscalation() == "auto" {
 					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-					if dec.Model != "" && dec.Model != activeModel {
+					if dec.Model != "" && dec.Model != activeModel && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
 						return map[string]string{
 							"role":   string(router.RoleDeep),
 							"model":  dec.Model,
@@ -1009,14 +1016,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 						}
 					}
 				}
-				nextModel := router.NextCrossFamilyFallback(activeModel, candidates)
+				var blocked map[string]bool
+				if reliableJournal {
+					blocked = failedModels
+				}
+				nextModel := router.NextCrossFamilyFallback(activeModel, candidates, blocked)
 				if nextModel == "" {
 					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
 					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) {
 						nextModel = dec.Model
 					}
 				}
-				if nextModel == "" || refused[nextModel] {
+				if nextModel == "" || failedModels[strings.ToLower(nextModel)] {
 					return nil, nil
 				}
 				return map[string]string{
@@ -1024,7 +1035,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					"model":  nextModel,
 					"reason": "strike-2 cross-family workhorse retry",
 				}, nil
-			}); rot["model"] != "" {
+			})
+			if err != nil && (reliableJournal || isRunStopError(err)) {
+				runSpan.End(err)
+				return nil, err
+			}
+			rotatedAt = iter
+			if rot["model"] != "" {
 				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
 			}
 		}
@@ -1049,7 +1066,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			stopTracker := tracker.start(sctx, genCancel)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
-			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, lastError, steerHistory, func(ev engine.StreamEvent) {
+			feedback := lastError
+			if repairFeedback != "" {
+				feedback = strings.TrimSpace(lastError + "\n" + repairFeedback)
+			}
+			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, feedback, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
 			stopTracker()
@@ -1070,7 +1091,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := engine.ClassifyError(err, 0)
 				outcome := "Pantheon could not generate files"
-				if (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused) != "" {
+				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false) != "" {
 					outcome = "Pantheon switched to the next model"
 				}
 				ee = ee.WithModelOutcome(activeModel, outcome)
@@ -1119,11 +1140,31 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				ee = engine.ClassifyError(berr, 0)
 			}
 			lastError, lastDetail = ee.Summary, ee.Detail
-			if !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
+			if reliableJournal && bundle.Failure != nil && ee.Code != engine.ErrCodeCancelled {
+				failedModels[strings.ToLower(activeModel)] = true
+				next, err := runStepJSON(runStep, fmt.Sprintf("failover_model_%d", attempt), func(sctx context.Context) (string, error) {
+					if failovers >= maxModelFailovers {
+						return "", nil
+					}
+					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, true), nil
+				})
+				if err != nil {
+					runSpan.End(err)
+					return nil, err
+				}
+				if next == "" {
+					break
+				}
+				failovers++
+				nextModel = next
+				iter--
+				continue
+			}
+			if !reliableJournal && !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
 				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false), nil
 				}); next != "" {
-					refused[activeModel], nextModel = true, next
+					failedModels[strings.ToLower(activeModel)], nextModel = true, next
 					iter--
 					continue
 				}
@@ -1256,7 +1297,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				return nil, serr
 			}
 			lastError = serr.Error()
-			if tripped, _ := breaker.Record(lastError, ""); tripped {
+			if tripped, _ := breaker.Record(lastError, ""); tripped && (!reliableJournal || iter > 1) {
 				loopBroken = true
 				break
 			}
@@ -1276,8 +1317,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		if legacyJournal {
 			lastError = lastDetail
+		} else if reliableJournal {
+			repairFeedback = lastDetail
 		}
-		if tripped, _ := breaker.Record(lastError, strings.Join(mapKeys(lastBundle.Files), ",")); tripped {
+		if tripped, _ := breaker.Record(lastError, strings.Join(mapKeys(lastBundle.Files), ",")); tripped && (!reliableJournal || iter > 1) {
 			loopBroken = true
 			break
 		}

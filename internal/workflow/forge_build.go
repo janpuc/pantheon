@@ -127,7 +127,7 @@ func (m *Manager) restoreForgeBase(ctx context.Context, h runtime.SandboxHandle,
 	return nil
 }
 
-func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, refused map[string]bool) string {
+func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, failed map[string]bool, wrap bool) string {
 	if m.Router == nil {
 		return ""
 	}
@@ -141,10 +141,14 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, curren
 		}
 		candidates := append([]string{p.PrimaryModel}, p.Fallbacks...)
 		if i := slices.Index(candidates, current); i >= 0 {
-			candidates = candidates[i+1:]
+			if wrap {
+				candidates = slices.Concat(candidates[i+1:], candidates[:i])
+			} else {
+				candidates = candidates[i+1:]
+			}
 		}
 		for _, model := range candidates {
-			if model == "" || model == current || refused[model] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
+			if model == "" || strings.EqualFold(model, current) || failed[strings.ToLower(model)] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
 				continue
 			}
 			if role == string(router.RoleCode) {
