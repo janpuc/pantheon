@@ -278,7 +278,7 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 	}
 	return "Remote-First & Cluster-First Law:\n" +
 		"- Pantheon is a 100% remote-first, device-agnostic Kubernetes-native workspace. Projects live exclusively on the cluster (Brain, Git/workspace, worker runs, artifacts) and are never tied to local machine directories.\n" +
-		"- By default, all project creation, scaffolding, code generation, builds, and tests MUST execute on the remote Kubernetes cluster using pantheon.createProject + pantheon.startRun(project_id, prompt, repo_url) durable Restate worker Jobs, or cluster mcp.* tools.\n" +
+		"- By default, all project creation, scaffolding, code generation, builds, and tests MUST execute on the remote Kubernetes cluster using durable worker jobs or cluster mcp.* tools. Use pantheon.startRun(project_id, prompt, repo_url) only when the user asks to change Space files. Answer questions, thinking, planning, reviews and research directly.\n" +
 		localNote +
 		"\nBuilt-in Code Mode APIs (inside execute_code, no discover_apis needed):\n" +
 		"- pantheon.createProject({id?, name, repo_url?, default_branch?, stage?})\n" +
@@ -287,7 +287,7 @@ func buildCodeModeBatchPrompt(hasLocalBridge bool) string {
 		"- pantheon.readState(project?), pantheon.startRun(projectId, prompt, repoUrl?), pantheon.listDecisions()\n" +
 		"- Stop a Forge run with pantheon.cancelRun(runId, reason?). Never suggest kubectl or Restate admin calls for this.\n" +
 		"- Inspect Space Git with pantheon.gitLog(spaceId, limit?), pantheon.gitShow(spaceId, ref), and pantheon.gitRead(spaceId, path, ref?). These tools are read only.\n" +
-		"- Post a Forge decision with pantheon.emitCard({project_id?, title, summary, body?, options?}).\n" +
+		"- Ask about an irreversible action with pantheon.emitCard({project_id?, title, summary, body?, options?}).\n" +
 		localAPIs +
 		"Batch Execution Protocol:\n" +
 		"- Skip discover_apis for the built-in pantheon.* and local.* APIs listed above; only call discover_apis for external mcp.* cluster tools.\n" +

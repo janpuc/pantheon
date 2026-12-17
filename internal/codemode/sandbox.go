@@ -69,6 +69,36 @@ type LLMCaller interface {
 	Query(ctx context.Context, role, prompt, text string) (string, error)
 }
 
+// Reject only single, clearly informational questions. Ambiguous requests stay with the Mouth policy.
+func pureRunQuestion(brief string) bool {
+	brief = strings.ToLower(strings.TrimSpace(brief))
+	if !strings.HasSuffix(brief, "?") || strings.ContainsAny(strings.TrimSuffix(brief, "?"), "\r\n?!") || strings.Contains(brief, ". ") {
+		return false
+	}
+	for _, request := range []string{"why don't you ", "why not ", "why can't you ", " and can you ", " and could you ", " and please "} {
+		if strings.Contains(brief, request) {
+			return false
+		}
+	}
+	for _, prefix := range []string{"what is ", "what are ", "what does ", "what would ", "why ", "how does ", "how do i ", "how can i ", "how did ", "where is ", "where are ", "when did ", "which ", "should we ", "should i ", "is there ", "can you explain "} {
+		if strings.HasPrefix(brief, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+type runOriginKey struct{}
+
+func WithRunOrigin(ctx context.Context, origin *brain.RunOrigin) context.Context {
+	return context.WithValue(ctx, runOriginKey{}, origin)
+}
+
+func RunOriginFromContext(ctx context.Context) *brain.RunOrigin {
+	origin, _ := ctx.Value(runOriginKey{}).(*brain.RunOrigin)
+	return origin
+}
+
 type RunStarter interface {
 	StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error)
 }
@@ -272,6 +302,7 @@ declare const pantheon: {
   recall(query: string, scope?: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number }, scope?: string, layer?: string, confidence?: number): { id: string };
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
+  // Start a worker only when the user asks to change files in a Space. Answer questions, planning, reviews and research in the conversation.
   startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
   cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
@@ -289,6 +320,7 @@ declare const pantheon: {
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
   webSearch(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;
   proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };
+  // Use only when an irreversible action needs a human decision.
   emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };
   listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;
   readArtifact(id: string): { id: string; filename: string; content_type: string; size_bytes: number; text?: string; base64?: string; download_url: string };
@@ -1018,6 +1050,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			pid, prompt, repoURL := a.trimStr(0, req.ProjectID), a.trimStr(1, ""), a.trimStr(2, "")
 			if pid == "" || prompt == "" {
 				return nil, fmt.Errorf("pantheon.startRun requires non-empty projectId and prompt")
+			}
+			if pureRunQuestion(prompt) {
+				return nil, fmt.Errorf("This brief is a question, not a file change. Answer it directly in the conversation.")
 			}
 			var budget brain.RunBudget
 			if a.has(3) {

@@ -308,6 +308,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
 		`CREATE TABLE IF NOT EXISTS run_restate_dispatches (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, input_json TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS run_cancellation_cleanup (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, attempted_at TIMESTAMP NULL, completed_at TIMESTAMP NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_delivery_events (change_id TEXT NOT NULL REFERENCES forge_changes(id) ON DELETE CASCADE, kind TEXT NOT NULL, commit_id TEXT NOT NULL DEFAULT '', mirrored BOOLEAN NOT NULL DEFAULT FALSE, related_run_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, PRIMARY KEY(change_id, kind))`,
 		`CREATE TABLE IF NOT EXISTS forge_gate_retries (change_id TEXT PRIMARY KEY REFERENCES forge_changes(id) ON DELETE CASCADE, choice TEXT NOT NULL, input_json TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS trace_spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', op TEXT NOT NULL, service TEXT NOT NULL DEFAULT 'pantheond', status TEXT NOT NULL DEFAULT 'ok', started_at TIMESTAMP NOT NULL, duration_ms BIGINT NOT NULL DEFAULT 0, attrs_json TEXT NOT NULL DEFAULT '{}')`,
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON trace_spans(trace_id, started_at ASC)`,
@@ -362,6 +363,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "forge_changes", "file_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := s.addColumn(ctx, "projects", "delivery", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "runs", "origin_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.migrateForgeNumbers(ctx); err != nil {
 		return err
 	}
@@ -377,12 +384,12 @@ func (s *Store) migrate(ctx context.Context) error {
 
 // --- Projects ---
 
-const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at`
+const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at, delivery`
 
 func scanProject(r rowScanner) (Project, error) {
 	var p Project
 	var stage, manifestJSON, resumeJSON string
-	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt, &p.Delivery); err != nil {
 		return p, err
 	}
 	setProjectStage(&p, ProjectStage(stage))
@@ -401,16 +408,34 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	}
 	setProjectStage(p, p.Stage)
 	setDefault(&p.DefaultBranch, "main")
-	if err := s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	if p.Delivery != "" && !p.Delivery.Valid() {
+		return fmt.Errorf("delivery must be auto or review")
+	}
+	if err := s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'auto'))
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url,
 		default_branch=excluded.default_branch, manifest_json=excluded.manifest_json,
+		delivery=COALESCE(NULLIF(?, ''), projects.delivery),
 		resume_json=CASE WHEN excluded.resume_json != '' THEN excluded.resume_json ELSE projects.resume_json END,
 		wake_condition=excluded.wake_condition, last_touched_at=excluded.last_touched_at, updated_at=excluded.updated_at`,
-		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt); err != nil {
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, p.Delivery, p.Delivery); err != nil {
 		return err
 	}
 	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
 	return nil
+}
+
+func (s *Store) SetProjectDelivery(ctx context.Context, id string, delivery DeliveryMode) (*Project, error) {
+	if !delivery.Valid() {
+		return nil, fmt.Errorf("delivery must be auto or review")
+	}
+	res, err := s.exec(ctx, `UPDATE projects SET delivery=?, updated_at=? WHERE id=?`, delivery, time.Now().UTC(), id)
+	if err := affectedStatus(res, err); errors.Is(err, ErrStateChanged) {
+		return nil, sql.ErrNoRows
+	} else if err != nil {
+		return nil, err
+	}
+	s.notify(ctx, PulseProjectUpdated, id, id)
+	return s.GetProject(ctx, id)
 }
 
 func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
@@ -732,16 +757,17 @@ func (s *Store) GetCompiledContext(ctx context.Context, scope string) (*Compiled
 
 // --- Runs ---
 
-const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id, mode`
+const runCols = `id, task_id, project_id, restate_invocation_id, engine, tank_id, role, model, route_reason, worker_driver, status, steps, input_tokens, cached_tokens, output_tokens, cost_usd, budget_json, verdict_json, started_at, finished_at, brief, status_reason, status_actor, status_changed_at, trace_id, mode, origin_json`
 
 func scanRun(r rowScanner) (Run, error) {
 	var run Run
-	var budgetJSON, verdictJSON string
-	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID, &run.Mode); err != nil {
+	var budgetJSON, verdictJSON, originJSON string
+	if err := r.Scan(&run.ID, &run.TaskID, &run.ProjectID, &run.RestateInvocationID, &run.Engine, &run.TankID, &run.Role, &run.Model, &run.RouteReason, &run.WorkerDriver, &run.Status, &run.Steps, &run.InputTokens, &run.CachedTokens, &run.OutputTokens, &run.CostUSD, &budgetJSON, &verdictJSON, &run.StartedAt, &run.FinishedAt, &run.Brief, &run.StatusReason, &run.StatusActor, &run.StatusChangedAt, &run.TraceID, &run.Mode, &originJSON); err != nil {
 		return run, err
 	}
 	unmarshalInto(budgetJSON, &run.Budget)
 	run.Verdict = unmarshalPtr[RunVerdict](verdictJSON)
+	run.Origin = unmarshalPtr[RunOrigin](originJSON)
 	if run.Status == "failed" || run.Status == "timed_out" {
 		run.Error = run.StatusReason
 		if run.Verdict != nil {
@@ -757,7 +783,7 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	now := time.Now().UTC()
 	setDefault(&r.StartedAt, now)
 	setTerminalStatusMetadata(r.Status, "run", &r.StatusReason, &r.StatusActor, &r.StatusChangedAt, now)
-	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	res, err := s.exec(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET restate_invocation_id=excluded.restate_invocation_id,
 		role=CASE WHEN excluded.role != '' THEN excluded.role ELSE runs.role END,
 		model=CASE WHEN excluded.model != '' THEN excluded.model ELSE runs.model END,
@@ -766,7 +792,7 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 		output_tokens=excluded.output_tokens, cost_usd=excluded.cost_usd, verdict_json=excluded.verdict_json, finished_at=excluded.finished_at,
 		status_reason=excluded.status_reason, status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at
 		WHERE runs.status NOT IN ('cancelled', 'timed_out', 'failed', 'succeeded')`,
-		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID, defaultRunMode(r.Mode))
+		r.ID, r.TaskID, r.ProjectID, r.RestateInvocationID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, r.Status, r.Steps, r.InputTokens, r.CachedTokens, r.OutputTokens, r.CostUSD, marshalJSON(r.Budget), marshalJSON(r.Verdict), r.StartedAt, r.FinishedAt, r.Brief, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.TraceID, defaultRunMode(r.Mode), marshalJSON(r.Origin))
 	if err := affectedStatus(res, err); err != nil {
 		return err
 	}
@@ -802,8 +828,8 @@ func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
 }
 
 func (s *Store) ReserveQueuedRun(ctx context.Context, r *Run) error {
-	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID, defaultRunMode(r.Mode))
+	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id, mode, origin_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID, defaultRunMode(r.Mode), marshalJSON(r.Origin))
 }
 
 func defaultRunMode(mode string) string {
@@ -1366,7 +1392,7 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		srcResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split %s into dedicated project %s.", newName, newID), NextSuggestedAction: "Continue work on remaining tasks or open /in " + newID + ".", UpdatedAt: now})
 		newResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split from project %s (%d repo(s), %d task(s), %d claim(s)).", sourceID, len(movedRepos), len(req.TaskIDs), len(req.ClaimIDs)), NextSuggestedAction: "Mount /in " + newID + " in Stream or trigger a focused build.", UpdatedAt: now})
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'auto')`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
 			return fmt.Errorf("create split project %s: %w", newID, err)
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE projects SET repo_url=?, manifest_json=?, resume_json=?, updated_at=?, last_touched_at=? WHERE id=?`), src.RepoURL, marshalJSON(src.Manifest), srcResume, now, now, sourceID); err != nil {
