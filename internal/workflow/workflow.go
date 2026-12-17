@@ -693,7 +693,7 @@ func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority 
 	return &brain.Task{ProjectID: projectID, Title: title, Brief: brief, Kind: kind, Status: brain.TaskStatusWaitingHuman, Priority: priority, Card: card}
 }
 
-func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (_ *brain.RunVerdict, runErr error) {
+func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (runVerdict *brain.RunVerdict, runErr error) {
 	if in.TraceID != "" {
 		ctx = telemetry.WithTraceContext(ctx, telemetry.TraceContext{TraceID: in.TraceID, Flags: "01"})
 	}
@@ -723,6 +723,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		"model", in.Model,
 		"driver", m.driverName(),
 	)
+	legacyJournal := in.JournalVersion == 0
+	reliableJournal := in.JournalVersion >= reliabilityJournalVersion
+	var deadline time.Time
+	if step == nil {
+		step = func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) { return fn(ctx) }
+	}
 	runStep := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -733,7 +739,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			defer stop()
 			defer unwatch()
 			sctx = engine.WithProviderSession(telemetry.WithTraceContext(sctx, traceCtx), in.RunID)
-			if name != "destroy_sandbox" {
+			if name != "destroy_sandbox" && name != "finalize_wall_budget" {
 				if err := m.runStopError(sctx, in.RunID); err != nil {
 					return nil, err
 				}
@@ -751,13 +757,66 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			return fn(sctx)
 		}
-		if step != nil {
-			return step(name, guarded)
+		if !deadline.IsZero() && name != "destroy_sandbox" && name != "finalize_wall_budget" {
+			return m.runBudgetedStep(step, name, in.RunID, deadline, guarded)
 		}
-		return guarded(ctx)
+		return step(name, guarded)
+	}
+	if reliableJournal && in.Budget.MaxWallSec > 0 {
+		startedAt, err := runStepJSON(runStep, "run_started_at", func(sctx context.Context) (time.Time, error) {
+			run, err := m.getWorkflowRun(sctx, in.RunID)
+			if err != nil {
+				return time.Time{}, err
+			}
+			return run.StartedAt, nil
+		})
+		if err != nil {
+			runSpan.End(err)
+			return nil, err
+		}
+		deadline = startedAt.Add(time.Duration(in.Budget.MaxWallSec) * time.Second)
 	}
 	stepSeq := 0
 	nextSeq := func() int { stepSeq++; return stepSeq }
+	var handle runtime.SandboxHandle
+	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
+	totalIn, totalCached, totalOut := 0, 0, 0
+	destroyed := false
+	destroySandbox := func() {
+		if handle.ID != "" {
+			_, err := runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+			destroyed = err == nil
+		}
+	}
+	defer func() {
+		if !destroyed && handle.ID != "" && (isRunStopError(runErr) || ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID)) {
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			_ = m.Runtime.Destroy(cleanupCtx, handle)
+		}
+	}()
+	defer func() {
+		if !errors.Is(runErr, errWallBudgetExceeded) {
+			return
+		}
+		in.Role, in.Model, in.RouteReason = activeRole, activeModel, activeReason
+		usage := runUsage{InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut}
+		verdict, err := runStepJSON(runStep, "finalize_wall_budget", func(sctx context.Context) (brain.RunVerdict, error) {
+			return m.finalizeWallBudget(sctx, in, usage)
+		})
+		if err != nil {
+			runErr = err
+			runSpan.End(err)
+			return
+		}
+		destroySandbox()
+		if m.Metrics != nil {
+			m.Metrics.ObserveWorkerRun(m.driverName(), activeModel, "timed_out")
+		}
+		runSpan.SetAttr("status", "timed_out")
+		runSpan.End(errWallBudgetExceeded)
+		runVerdict, runErr = &verdict, nil
+	}()
 
 	sandboxSeq := nextSeq()
 	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
@@ -805,6 +864,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return h, nil
 	})
 	if err != nil {
+		if errors.Is(err, errWallBudgetExceeded) {
+			return nil, err
+		}
 		if isRunStopError(err) {
 			runSpan.End(err)
 			return nil, err
@@ -824,17 +886,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return verdict, nil
 	}
 
-	defer func() {
-		if isRunStopError(runErr) || ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer stop()
-			_ = m.Runtime.Destroy(cleanupCtx, handle)
-		}
-	}()
 	var repoOutline string
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
-	legacyJournal := in.JournalVersion == 0
-	reliableJournal := in.JournalVersion >= reliabilityJournalVersion
 	if !legacyJournal && in.RepoURL == "" && m.Forge != nil {
 		type nativeCheckout struct{ Commit, Outline, Detail string }
 		checkout, checkoutErr := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (nativeCheckout, error) {
@@ -844,6 +897,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			return nativeCheckout{Commit: commit, Outline: outline}, nil
 		})
+		if errors.Is(checkoutErr, errWallBudgetExceeded) || isRunStopError(checkoutErr) {
+			return nil, checkoutErr
+		}
 		if checkoutErr != nil || checkout.Detail != "" {
 			if checkoutErr != nil {
 				checkout.Detail = checkoutErr.Error()
@@ -856,7 +912,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				runSpan.End(finErr)
 				return nil, finErr
 			}
-			_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+			destroySandbox()
 			runSpan.End(fmt.Errorf("Space checkout failed"))
 			return verdict, nil
 		}
@@ -864,7 +920,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	}
 	if in.RepoURL != "" {
 		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
-		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
+		outlineBytes, cloneErr := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
 			if m.XRay != nil {
 				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+branch)
@@ -887,11 +943,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			m.finishVisibleStep(sctx, st, true, "Cloned repo, synced workspace rules, and extracted outline", nil, outRes.Stdout, outRes.Stderr, 0)
 			return []byte(strings.TrimSpace(strings.Join(parts, "\n\n"))), nil
 		})
+		if errors.Is(cloneErr, errWallBudgetExceeded) || isRunStopError(cloneErr) {
+			return nil, cloneErr
+		}
 		repoOutline = string(outlineBytes)
 	}
 
 	if len(in.Attachments) > 0 {
-		inputListBytes, _ := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
+		inputListBytes, inputErr := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
 			var lines []string
 			_, _ = m.Runtime.Exec(sctx, handle, []string{"mkdir", "-p", filepath.Join(handle.WorkDir, ".pantheon", "inputs"), filepath.Join(handle.WorkDir, ".pantheon", "outputs")}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
 			for _, rawID := range in.Attachments {
@@ -910,6 +969,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		})
+		if errors.Is(inputErr, errWallBudgetExceeded) || isRunStopError(inputErr) {
+			return nil, inputErr
+		}
 		if len(inputListBytes) > 0 {
 			repoOutline = strings.TrimSpace(repoOutline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
 		}
@@ -928,11 +990,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastVerdict                                []brain.SensorVerdict
 		sandboxWritten                             map[string]string
 		allPassed, loopBroken                      bool
-		totalIn, totalCached, totalOut             int
 		lastTokSec                                 float64
 		lastTTFTMs                                 int64
-		activeRole                                 = firstNonEmpty(in.Role, string(router.RoleCode))
-		activeModel, activeReason                  = in.Model, in.RouteReason
 		steerHistory                               []string
 		repairFeedback                             string
 	)
@@ -942,9 +1001,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	failedModels := make(map[string]bool)
 	var nextModel string
 	for iter := 1; iter <= maxIter; iter++ {
-		if err := m.runStopError(ctx, in.RunID); err != nil {
-			runSpan.End(err)
-			return nil, err
+		if !reliableJournal {
+			if err := m.runStopError(ctx, in.RunID); err != nil {
+				runSpan.End(err)
+				return nil, err
+			}
 		}
 		attempt++
 		if nextModel != "" {
@@ -976,9 +1037,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			steerHistory = append(steerHistory, messages...)
 		} else {
-			steers, _ := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]brain.RunSteer, error) {
+			steers, err := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]brain.RunSteer, error) {
 				return m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, genName)
 			})
+			if err != nil && (reliableJournal || isRunStopError(err)) {
+				return nil, err
+			}
 			for _, steer := range steers {
 				steerHistory = append(steerHistory, steer.Message)
 				if steer.AppliedAt != nil {
@@ -1056,7 +1120,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			// Cap each single generation attempt below Restate's 10m HTTP/2 abort so slow models fail over cleanly instead of replaying.
 			const genAttemptTimeout = 420 * time.Second
-			genCtx, genCancel := context.WithTimeout(context.WithValue(sctx, modelAttemptKey{}, attempt), genAttemptTimeout)
+			genParent := context.WithValue(sctx, modelAttemptKey{}, attempt)
+			if !deadline.IsZero() {
+				var cancelDeadline context.CancelFunc
+				genParent, cancelDeadline = context.WithDeadline(genParent, deadline)
+				defer cancelDeadline()
+			}
+			genCtx, genCancel := context.WithTimeout(genParent, genAttemptTimeout)
 			m.registerInflightRun(in.RunID, genCancel)
 			defer func() {
 				m.clearInflightRun(in.RunID)
@@ -1083,7 +1153,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					if legacyJournal {
 						return generatedBundle{}, errLegacySteerInterrupted
 					}
-					return generatedBundle{Interrupted: true}, nil
+					if b == nil {
+						b = &generatedBundle{}
+					}
+					b.Interrupted = true
+					return *b, nil
 				}
 				if legacyJournal {
 					m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
@@ -1100,9 +1174,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				} else if errors.Is(err, errInvalidBundle) {
 					ee.Summary = "Pantheon could not read the generated file bundle. No verification ran."
 				}
+				if b == nil {
+					b = &generatedBundle{}
+				}
+				b.Files, b.Failure = nil, ee
+				if b.OutputTokens > 0 {
+					st.OutputTokens = b.OutputTokens
+				}
 				st.FilesTouched, st.Detail = nil, ee.Detail
 				m.finishVisibleStep(sctx, st, false, ee.Summary, nil, "", "", 0)
-				return generatedBundle{Failure: ee}, nil
+				return *b, nil
 			}
 			b.Role, b.Model, b.RouteReason = activeRole, activeModel, activeReason
 			if b.OutputTokens > 0 {
@@ -1121,10 +1202,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			)
 			return *b, nil
 		})
-		if isRunStopError(berr) {
-			runSpan.End(berr)
+		if berr != nil && (reliableJournal || isRunStopError(berr)) {
 			return nil, berr
 		}
+		totalIn, totalCached, totalOut = totalIn+bundle.InputTokens, totalCached+bundle.CachedTokens, totalOut+bundle.OutputTokens
 		interrupted := bundle.Interrupted || (legacyJournal && berr != nil && strings.Contains(berr.Error(), errLegacySteerInterrupted.Error()))
 		if interrupted && steerInterrupts < 2 {
 			steerInterrupts++
@@ -1182,7 +1263,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			continue
 		}
 		lastBundle = bundle
-		totalIn, totalCached, totalOut = totalIn+lastBundle.InputTokens, totalCached+lastBundle.CachedTokens, totalOut+lastBundle.OutputTokens
 		if lastBundle.TokensPerSec > 0 {
 			lastTokSec = lastBundle.TokensPerSec
 		}
@@ -1292,6 +1372,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return sensorStepResult{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch}, nil
 		})
 		if serr != nil {
+			if errors.Is(serr, errWallBudgetExceeded) {
+				return nil, serr
+			}
 			if isRunStopError(serr) {
 				runSpan.End(serr)
 				return nil, serr
@@ -1326,9 +1409,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	if err := m.runStopError(ctx, in.RunID); err != nil {
-		runSpan.End(err)
-		return nil, err
+	if !reliableJournal {
+		if err := m.runStopError(ctx, in.RunID); err != nil {
+			runSpan.End(err)
+			return nil, err
+		}
 	}
 	finSeq := nextSeq()
 	finalVerdict, finishErr := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
@@ -1400,7 +1485,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		runSpan.End(finishErr)
 		return nil, finishErr
 	}
-	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+	destroySandbox()
 	finalStatus := "failed"
 	if finalVerdict.Success {
 		finalStatus = "succeeded"
@@ -1715,13 +1800,22 @@ Important sandbox constraints:
 		fmt.Fprintf(&up, "\nThe previous attempt failed. Use this information to address the cause:\n%s\n", previousError)
 	}
 	comp, err := m.completeForWorkflowStream(ctx, in.Model, in.Role, sysPrompt, up.String(), onEvent)
-	if err != nil {
-		return nil, err
-	}
 	var bundle generatedBundle
-	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &bundle); err != nil {
-		return nil, fmt.Errorf("%w: %w", errInvalidBundle, err)
+	if comp != nil {
+		bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	}
+	if err != nil {
+		return &bundle, err
+	}
+	var generated struct {
+		Summary string             `json:"summary"`
+		Files   map[string]string  `json:"files"`
+		Sensors []brain.SensorSpec `json:"sensors,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &generated); err != nil {
+		return &bundle, fmt.Errorf("%w: %w", errInvalidBundle, err)
+	}
+	bundle.Summary, bundle.Files, bundle.Sensors = generated.Summary, generated.Files, generated.Sensors
 	files := make(map[string]string, len(bundle.Files))
 	for p, content := range bundle.Files {
 		path, ok := forge.ProductPath(p)
@@ -1729,7 +1823,7 @@ Important sandbox constraints:
 			continue
 		}
 		if _, exists := files[path]; exists {
-			return nil, fmt.Errorf("%w: two entries target %q", errInvalidBundle, path)
+			return &bundle, fmt.Errorf("%w: two entries target %q", errInvalidBundle, path)
 		}
 		files[path] = content
 	}
@@ -1737,7 +1831,7 @@ Important sandbox constraints:
 	if in.BaseCommit != "" && m.Forge != nil {
 		base, err := m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundle.Files))
 		if err != nil {
-			return nil, err
+			return &bundle, err
 		}
 		for path, generated := range bundle.Files {
 			if prior, exists := base[path]; exists && generated == prior {
@@ -1746,9 +1840,8 @@ Important sandbox constraints:
 		}
 	}
 	if len(bundle.Files) == 0 {
-		return nil, errNoChangedFiles
+		return &bundle, errNoChangedFiles
 	}
-	bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	return &bundle, nil
 }
 

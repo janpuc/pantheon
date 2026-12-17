@@ -531,6 +531,10 @@ func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
 	if !slices.Equal(got, []string{first, second, third, fourth}) {
 		t.Fatalf("failed models were not skipped: %v", got)
 	}
+	run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	if err != nil || run.InputTokens != 10 || run.OutputTokens <= 50 {
+		t.Fatalf("failed attempt usage was not included: %+v %v", run, err)
+	}
 	v, err = m.executeRunSteps(t.Context(), in, func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
 		if len(journal) == 0 || journal[0].name != name {
 			t.Fatalf("replay diverged at %q", name)
@@ -541,6 +545,37 @@ func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
 	})
 	if err != nil || v == nil || !v.Success || len(journal) != 0 {
 		t.Fatalf("failover journal did not replay: %+v %v", v, err)
+	}
+}
+
+func TestDurableRunWallBudgetStopsGenerationAndKeepsUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":20}}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Create a package")
+	in.JournalVersion, in.Budget.MaxWallSec = reliabilityJournalVersion, 1
+	if err := m.Brain.Store.UpsertForgeChange(t.Context(), &brain.ForgeChange{ID: "chg-" + in.RunID, RunID: in.RunID, SpaceID: in.ProjectID, Status: brain.ForgeStatusForging}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	v, err := m.executeRunSteps(ctx, in, nil)
+	if err != nil || v == nil || v.Success || !strings.Contains(v.Summary, "1-second wall clock budget") {
+		t.Fatalf("expected a timed out verdict: %+v %v", v, err)
+	}
+	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil || run.Status != "timed_out" || run.InputTokens != 4 || run.OutputTokens != 20 {
+		t.Fatalf("expected timed_out and recorded usage: %+v %v", run, err)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if err != nil || ch.Status != brain.ForgeStatusFailed {
+		t.Fatalf("timed out change remained active: %+v %v", ch, err)
 	}
 }
 

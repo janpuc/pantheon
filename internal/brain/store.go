@@ -764,16 +764,28 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 
 // FinalizeRun updates an active run without recreating a deleted row.
 func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
-	res, err := s.exec(ctx, `UPDATE runs SET role=?, model=?, route_reason=?, status=?,
-		steps=(SELECT COUNT(*) FROM run_steps WHERE run_id=runs.id), input_tokens=?, cached_tokens=?, output_tokens=?,
-		cost_usd=?, verdict_json=?, finished_at=?, status_reason=?, status_actor=?, status_changed_at=?
-		WHERE id=? AND status IN ('queued', 'running')`,
-		r.Role, r.Model, r.RouteReason, r.Status, r.InputTokens, r.CachedTokens, r.OutputTokens,
-		r.CostUSD, marshalJSON(r.Verdict), r.FinishedAt, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.ID)
-	if err := affectedStatus(res, err); err != nil {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE runs SET role=?, model=?, route_reason=?, status=?,
+			steps=(SELECT COUNT(*) FROM run_steps WHERE run_id=runs.id), input_tokens=?, cached_tokens=?, output_tokens=?,
+			cost_usd=?, verdict_json=?, finished_at=?, status_reason=?, status_actor=?, status_changed_at=?
+			WHERE id=? AND status IN ('queued', 'running')`),
+			r.Role, r.Model, r.RouteReason, r.Status, r.InputTokens, r.CachedTokens, r.OutputTokens,
+			r.CostUSD, marshalJSON(r.Verdict), r.FinishedAt, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.ID)
+		if err := affectedStatus(res, err); err != nil || r.Status != "timed_out" {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE forge_changes SET status='failed', summary=?, status_reason=?,
+			status_actor='system', status_changed_at=?, updated_at=? WHERE run_id=? AND status='forging'`),
+			r.StatusReason, r.StatusReason, r.FinishedAt, r.FinishedAt, r.ID)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	s.notify(ctx, PulseRunUpdated, r.ProjectID, r.ID)
+	if r.Status == "timed_out" {
+		s.notify(ctx, PulseForgeUpdated, r.ProjectID, "chg-"+r.ID)
+	}
 	return nil
 }
 
