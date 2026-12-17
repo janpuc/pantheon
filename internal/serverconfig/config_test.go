@@ -21,6 +21,22 @@ func TestWorkerModeConfig(t *testing.T) {
 	}
 }
 
+func TestWorkerBudgetConfig(t *testing.T) {
+	cfg, err := ParseYAML([]byte(`worker:
+  budget: {maxSteps: 5, maxWallSec: 800, maxTokens: 140000, maxInputTokens: 2000000, maxCostUSD: 1.5}
+  agentBudget: {maxSteps: 45, maxWallSec: 1800, maxTokens: 190000, maxInputTokens: 4000000, maxCostUSD: 2.5}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (WorkerBudget{MaxSteps: 5, MaxWallSec: 800, MaxTokens: 140000, MaxInputTokens: 2000000, MaxCostUSD: 1.5}); cfg.Worker.Budget != want {
+		t.Fatalf("worker.budget = %+v, want %+v", cfg.Worker.Budget, want)
+	}
+	if want := (WorkerBudget{MaxSteps: 45, MaxWallSec: 1800, MaxTokens: 190000, MaxInputTokens: 4000000, MaxCostUSD: 2.5}); cfg.Worker.AgentBudget != want {
+		t.Fatalf("worker.agentBudget = %+v, want %+v", cfg.Worker.AgentBudget, want)
+	}
+}
+
 func TestWorkerMaxInputTokensConfig(t *testing.T) {
 	cfg, err := ParseYAML([]byte("worker: {maxInputTokens: 1234}"))
 	if err != nil || cfg.Worker.MaxInputTokens != 1234 {

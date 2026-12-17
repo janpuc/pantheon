@@ -233,7 +233,27 @@ The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and s
 
 The server config and Helm value `worker.mode` default to `auto`. Auto uses `agent` when the checkout has tracked product files beyond a root README and `bundle` otherwise. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
 
-In agent mode, `budget.max_tokens` on `POST /api/v1/runs` caps output tokens. `budget.max_input_tokens` caps uncached input tokens and defaults to 40 times the output cap. Cached input does not count toward either cap. Set `worker.maxInputTokens` in server config or Helm values, or set `PANTHEON_WORKER_MAX_INPUT_TOKENS`, to change the server default.
+### Worker Budgets
+
+Server config and Helm values accept the same keys under `worker.budget` and `worker.agentBudget`. Configure only the fields you want to change. In agent mode, `worker.agentBudget` overrides `worker.budget` field by field. Missing or zero values inherit the next default.
+
+| Config key | Run API key | Bundle default | Agent default |
+| --- | --- | --- | --- |
+| `maxSteps` | `max_steps` | 3 build attempts | 60 model turns |
+| `maxWallSec` | `max_wall_sec` | 600 seconds | 2700 seconds |
+| `maxTokens` | `max_tokens` | 120000 | 200000 output tokens |
+| `maxInputTokens` | `max_input_tokens` | 40 times `maxTokens` | 40 times `maxTokens` in uncached input |
+| `maxCostUSD` | `max_cost_usd` | 2 USD | 2 USD |
+
+The cost budget and bundle token budgets are reported but not enforced. Cached input does not count toward the agent token caps. The legacy `worker.maxInputTokens` and `PANTHEON_WORKER_MAX_INPUT_TOKENS` remain fallbacks when neither budget map nor the run sets an input cap.
+
+Override any field with the optional `budget` object on `POST /api/v1/runs` or the optional fourth argument to Code Mode `pantheon.startRun`. For example:
+
+```bash
+pantheon api runs start --project-id demo --brief "Update the docs" --mode agent --budget '{"max_wall_sec":1800}'
+```
+
+The run API returns the effective `budget`. In auto mode it returns the provisional bundle budget until the checkout determines the mode, then reports the selected budget. The selected wall clock limit is measured from the original run start.
 
 Agent workers use `gateway.mcpRoutes` entries named `prometheus` and `victoria-logs` for optional read-only telemetry. Subscription agents use the same internal service URL as the Code Mode MCP endpoint. Their run token is derived from an existing server secret when configured and kept separate from normal API authentication.
 

@@ -53,8 +53,18 @@ func (m WorkerMode) Valid() bool {
 }
 
 type WorkerConfig struct {
-	Mode           WorkerMode `yaml:"mode" json:"mode"`
-	MaxInputTokens int        `yaml:"maxInputTokens,omitempty" json:"maxInputTokens,omitempty"`
+	Mode           WorkerMode   `yaml:"mode" json:"mode"`
+	Budget         WorkerBudget `yaml:"budget,omitempty" json:"budget,omitempty"`
+	AgentBudget    WorkerBudget `yaml:"agentBudget,omitempty" json:"agentBudget,omitempty"`
+	MaxInputTokens int          `yaml:"maxInputTokens,omitempty" json:"maxInputTokens,omitempty"`
+}
+
+type WorkerBudget struct {
+	MaxSteps       int     `yaml:"maxSteps,omitempty" json:"maxSteps,omitempty"`
+	MaxWallSec     int     `yaml:"maxWallSec,omitempty" json:"maxWallSec,omitempty"`
+	MaxTokens      int     `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+	MaxInputTokens int     `yaml:"maxInputTokens,omitempty" json:"maxInputTokens,omitempty"`
+	MaxCostUSD     float64 `yaml:"maxCostUSD,omitempty" json:"maxCostUSD,omitempty"`
 }
 
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
