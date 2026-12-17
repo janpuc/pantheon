@@ -5,9 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -45,16 +43,53 @@ func newAgentMCPRegistry(serverSecret string) *agentMCPRegistry {
 }
 
 func (m *Manager) RunMCPHandler() http.Handler {
-	return agenttools.NewRunMCPHandler(func(id string) (*agenttools.Toolset, bool) {
+	return agenttools.NewRunMCPHandlerWithSessions(func(id string) (*agenttools.RunMCPSession, bool) {
+		if m.agentMCP == nil {
+			return nil, false
+		}
 		val, ok := m.agentMCP.active.Load(id)
 		if !ok {
 			return nil, false
 		}
 		session := val.(agentMCPSession)
-		return session.tools, session.ctx.Err() == nil
-	}, func(id, token string) bool {
-		return m.verifyAgentMCPToken(context.Background(), id, token)
+		if session.ctx.Err() != nil || session.tools == nil {
+			return nil, false
+		}
+		selected := session
+		return &agenttools.RunMCPSession{
+			Tools: selected.tools,
+			Verify: func(ctx context.Context, token string) error {
+				if !m.verifyAgentMCPSessionToken(ctx, id, selected, token) {
+					return fmt.Errorf("%w: MCP token or lease epoch rejected", brain.ErrLeaseLost)
+				}
+				return nil
+			},
+		}, true
 	})
+}
+
+func (m *Manager) verifyAgentMCPSessionToken(ctx context.Context, id string, selected agentMCPSession, token string) bool {
+	if m.agentMCP == nil || selected.ctx.Err() != nil || selected.tools == nil {
+		return false
+	}
+	val, ok := m.agentMCP.active.Load(id)
+	if !ok {
+		return false
+	}
+	current, ok := val.(agentMCPSession)
+	if !ok || current.epoch != selected.epoch || current.tools != selected.tools || current.ctx.Err() != nil {
+		return false
+	}
+	if !agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, selected.epoch, token) {
+		return false
+	}
+	if m.Brain != nil && m.Brain.Store != nil {
+		ag, err := m.Brain.Store.GetAgent(ctx, id)
+		if err != nil || ag == nil || ag.LeaseEpoch != selected.epoch {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyAgentMCPToken binds every MCP request to the active session epoch and, when a
@@ -63,30 +98,11 @@ func (m *Manager) verifyAgentMCPToken(ctx context.Context, id, token string) boo
 	if m.agentMCP == nil {
 		return false
 	}
-	activeEpoch, hasActive := int64(0), false
-	if val, ok := m.agentMCP.active.Load(id); ok {
-		session := val.(agentMCPSession)
-		activeEpoch, hasActive = session.epoch, true
+	val, ok := m.agentMCP.active.Load(id)
+	if !ok {
+		return false
 	}
-	dbEpoch, hasAgent := int64(0), false
-	if m.Brain != nil && m.Brain.Store != nil {
-		ag, err := m.Brain.Store.GetAgent(ctx, id)
-		if err == nil && ag != nil {
-			dbEpoch, hasAgent = ag.LeaseEpoch, true
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false
-		}
-	}
-	switch {
-	case hasActive && hasAgent:
-		return activeEpoch == dbEpoch && agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, activeEpoch, token)
-	case hasActive:
-		return agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, activeEpoch, token)
-	case hasAgent:
-		return agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, dbEpoch, token)
-	default:
-		return agenttools.VerifyRunToken(m.agentMCP.secret, id, token) || agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, 0, token)
-	}
+	return m.verifyAgentMCPSessionToken(ctx, id, val.(agentMCPSession), token)
 }
 
 func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string, error) {

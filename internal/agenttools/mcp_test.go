@@ -58,8 +58,12 @@ func TestNewRunMCPHandler(t *testing.T) {
 	}
 	const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	for _, token := range []string{"", "bad-token", RunToken(secret, "other-run")} {
-		if rec := request("test-run", token, list); rec.Code != http.StatusUnauthorized || lookups != 0 {
-			t.Fatalf("unauthorized request reached lookup or received HTTP %d: %s", rec.Code, rec.Body.String())
+		before := lookups
+		if rec := request("test-run", token, list); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthorized request received HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		if token == "" && lookups != before {
+			t.Fatalf("request without a bearer token reached lookup")
 		}
 	}
 	if rec := request("inactive", RunToken(secret, "inactive"), list); rec.Code != http.StatusNotFound {
@@ -125,5 +129,39 @@ func TestNewRunMCPHandler(t *testing.T) {
 	call(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"finish","arguments":{"summary":"done"}}}`, &finish)
 	if !finish.StructuredContent.Finished || len(finish.Content) != 1 || finish.Content[0].Text != "done" {
 		t.Fatalf("invalid finish result: %+v", finish)
+	}
+}
+
+func TestRunMCPHandlerRevalidatesBeforeToolDispatch(t *testing.T) {
+	executed := false
+	tools, _ := localToolset(t, Options{
+		ExecCode: func(context.Context, string) (string, error) {
+			executed = true
+			return "ran", nil
+		},
+	})
+	secret := []byte("test-secret")
+	verifyCalls := 0
+	h := NewRunMCPHandler(func(id string) (*Toolset, bool) {
+		return tools, id == "test-run"
+	}, func(id, token string) bool {
+		verifyCalls++
+		return verifyCalls == 1 && VerifyRunToken(secret, id, token)
+	})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code","arguments":{"script":"return 1"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp/run/test-run", strings.NewReader(body))
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+RunToken(secret, "test-run"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if executed {
+		t.Fatal("tool executed after the pre-dispatch epoch revalidation failed")
+	}
+	if verifyCalls < 2 {
+		t.Fatalf("verify calls = %d, want outer auth and pre-dispatch revalidation", verifyCalls)
+	}
+	if rec.Code == http.StatusOK && !strings.Contains(strings.ToLower(rec.Body.String()), "unauthorized") && !strings.Contains(strings.ToLower(rec.Body.String()), "lease") {
+		t.Fatalf("rejected call returned unexpected response HTTP %d: %s", rec.Code, rec.Body.String())
 	}
 }

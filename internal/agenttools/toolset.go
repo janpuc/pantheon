@@ -39,7 +39,7 @@ type Options struct {
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
 	Limits       Limits
-	Observe      func(ctx context.Context, name, argsJSON string) func(output string, isError, finished bool)
+	Observe      func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
 	Session      context.Context
 }
 
@@ -244,8 +244,13 @@ func (t *Toolset) OpenAITools() []map[string]any {
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
 	if t.opts.Observe != nil {
-		done := t.opts.Observe(ctx, name, argsJSON)
-		defer func() { done(output, isError, finished) }()
+		done, err := t.opts.Observe(ctx, name, argsJSON)
+		if err != nil {
+			return redact.RedactText("Durable tool call rejected: " + err.Error()), true, false
+		}
+		if done != nil {
+			defer func() { done(output, isError, finished) }()
+		}
 	}
 	for _, d := range t.tools() {
 		if d.name == name {

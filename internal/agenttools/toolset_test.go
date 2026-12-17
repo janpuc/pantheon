@@ -326,3 +326,20 @@ func TestCollectChangeKeepsWorkAndReportsPublishRejections(t *testing.T) {
 		t.Fatalf("unexpected rejections: %q", change.Rejected)
 	}
 }
+
+func TestDispatchAbortsWhenObserveRejects(t *testing.T) {
+	ran := false
+	tools, _ := localToolset(t, Options{
+		ExecCode: func(context.Context, string) (string, error) {
+			ran = true
+			return "ran", nil
+		},
+		Observe: func(context.Context, string, string) (func(string, bool, bool), error) {
+			return nil, brain.ErrLeaseLost
+		},
+	})
+	out, failed, finished := tools.Dispatch(t.Context(), "code", `{"script":"return 1"}`)
+	if !failed || finished || ran || !strings.Contains(out, brain.ErrLeaseLost.Error()) {
+		t.Fatalf("rejected Observe ran tool: output=%q failed=%v finished=%v ran=%v", out, failed, finished, ran)
+	}
+}

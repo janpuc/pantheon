@@ -5,15 +5,43 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // RunMCPPathPrefix starts the URL path of a run's Forge tool MCP endpoint.
 const RunMCPPathPrefix = "/mcp/run/"
+
+// mcpReauthorizeTimeout bounds the lease revalidation query that runs before a tool executes.
+const mcpReauthorizeTimeout = 3 * time.Second
+
+var errMCPUnauthorized = errors.New("unauthorized")
+
+type mcpSlotHeldKey struct{}
+type mcpReauthorizeKey struct{}
+
+// RunMCPSession binds a selected MCP toolset to its own authentication check.
+type RunMCPSession struct {
+	Tools  *Toolset
+	Verify func(ctx context.Context, token string) error
+}
+
+func (t *Toolset) acquireMCPSlot(ctx context.Context) (func(), error) {
+	if held, _ := ctx.Value(mcpSlotHeldKey{}).(*Toolset); held == t {
+		return func() {}, nil
+	}
+	select {
+	case t.mcpSlot <- struct{}{}:
+		return func() { <-t.mcpSlot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 func RunToken(secret []byte, runID string) string {
 	mac := hmac.New(sha256.New, secret)
@@ -44,6 +72,7 @@ func VerifyRunEpochToken(secret []byte, runID string, epoch int64, token string)
 
 func (t *Toolset) RegisterMCPTools(server *mcp.Server) {
 	for _, d := range t.tools() {
+		d := d
 		server.AddTool(&mcp.Tool{Name: d.name, Description: d.description, InputSchema: d.parameters()},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				if t.opts.Session != nil {
@@ -56,14 +85,21 @@ func (t *Toolset) RegisterMCPTools(server *mcp.Server) {
 					}
 					ctx = execCtx
 				}
-				select {
-				case t.mcpSlot <- struct{}{}:
-					defer func() { <-t.mcpSlot }()
-				case <-ctx.Done():
-					return nil, ctx.Err()
+				release, err := t.acquireMCPSlot(ctx)
+				if err != nil {
+					return nil, err
 				}
+				defer release()
 				if err := ctx.Err(); err != nil {
 					return nil, err
+				}
+				if reauthorize, ok := ctx.Value(mcpReauthorizeKey{}).(func(context.Context) error); ok && reauthorize != nil {
+					authCtx, stop := context.WithTimeout(ctx, mcpReauthorizeTimeout)
+					err := reauthorize(authCtx)
+					stop()
+					if err != nil {
+						return nil, err
+					}
 				}
 				if t.mcpFinished {
 					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "This agent session already called finish"}}}, nil
@@ -95,6 +131,33 @@ func (t *Toolset) DrainMCP(ctx context.Context) error {
 
 // NewRunMCPHandler authenticates each request and only serves runs returned by lookup.
 func NewRunMCPHandler(lookup func(runID string) (*Toolset, bool), verify func(runID, token string) bool) http.Handler {
+	return NewRunMCPHandlerWithSessions(func(runID string) (*RunMCPSession, bool) {
+		if lookup == nil {
+			return nil, false
+		}
+		tools, active := lookup(runID)
+		if !active || tools == nil {
+			return nil, false
+		}
+		return &RunMCPSession{
+			Tools: tools,
+			Verify: func(_ context.Context, token string) error {
+				if verify == nil || !verify(runID, token) {
+					return errMCPUnauthorized
+				}
+				return nil
+			},
+		}, true
+	})
+}
+
+// NewRunMCPHandlerWithSessions serializes each request on the selected session's
+// mcpSlot before authentication, then re-verifies the session before tool dispatch.
+func NewRunMCPHandlerWithSessions(resolve func(runID string) (*RunMCPSession, bool)) http.Handler {
+	unauthorized := func(w http.ResponseWriter) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runID, ok := strings.CutPrefix(r.URL.Path, RunMCPPathPrefix)
 		if !ok || runID == "" || runID == "." || runID == ".." || strings.ContainsAny(runID, "/\\") {
@@ -103,23 +166,59 @@ func NewRunMCPHandler(lookup func(runID string) (*Toolset, bool), verify func(ru
 		}
 		headers := r.Header.Values("Authorization")
 		auth := strings.Fields(r.Header.Get("Authorization"))
-		if len(headers) != 1 || len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || verify == nil || !verify(runID, auth[1]) {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		if len(headers) != 1 || len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") || auth[1] == "" {
+			unauthorized(w)
 			return
 		}
-		if lookup == nil {
+		if resolve == nil {
 			http.NotFound(w, r)
 			return
 		}
-		tools, active := lookup(runID)
-		if !active || tools == nil {
+		session, active := resolve(runID)
+		if !active || session == nil || session.Tools == nil {
 			http.NotFound(w, r)
 			return
 		}
+		tools := session.Tools
+		ctx := r.Context()
+		if tools.opts.Session != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			unwatch := context.AfterFunc(tools.opts.Session, cancel)
+			defer cancel()
+			defer unwatch()
+			if tools.opts.Session.Err() != nil {
+				unauthorized(w)
+				return
+			}
+		}
+		release, err := tools.acquireMCPSlot(ctx)
+		if err != nil {
+			if tools.opts.Session != nil && tools.opts.Session.Err() != nil {
+				unauthorized(w)
+			}
+			return
+		}
+		defer release()
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		authCtx, stop := context.WithTimeout(ctx, mcpReauthorizeTimeout)
+		err = session.Verify(authCtx, auth[1])
+		stop()
+		if err != nil {
+			unauthorized(w)
+			return
+		}
+		token := auth[1]
+		reauthorize := func(vctx context.Context) error {
+			return session.Verify(vctx, token)
+		}
+		ctx = context.WithValue(ctx, mcpSlotHeldKey{}, tools)
+		ctx = context.WithValue(ctx, mcpReauthorizeKey{}, reauthorize)
 		server := mcp.NewServer(&mcp.Implementation{Name: "pantheon-agenttools", Version: "dev"}, nil)
 		tools.RegisterMCPTools(server)
 		mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
-			&mcp.StreamableHTTPOptions{Stateless: true}).ServeHTTP(w, r)
+			&mcp.StreamableHTTPOptions{Stateless: true}).ServeHTTP(w, r.WithContext(ctx))
 	})
 }

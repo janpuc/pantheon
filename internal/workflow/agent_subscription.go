@@ -51,12 +51,15 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer cancel()
 			opts.Session = sessionCtx
 			var finishSummary atomic.Pointer[string]
-			opts.Observe = func(obsCtx context.Context, tool, args string) func(string, bool, bool) {
+			opts.Observe = func(obsCtx context.Context, tool, args string) (func(string, bool, bool), error) {
 				var durable *brain.ToolCall
 				var effect brain.ToolCallEffect
-				var durableErr error
 				if a.spine != nil {
-					durable, effect, durableErr = a.spine.beginTool(obsCtx, tool, args)
+					var beginErr error
+					durable, effect, beginErr = a.spine.beginTool(obsCtx, tool, args)
+					if beginErr != nil {
+						return nil, beginErr
+					}
 				}
 				i := int(count.Add(1))
 				_, done := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_tool_%d", name, i), tool, forAdapter(args))
@@ -66,14 +69,12 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 						if ferr := a.spine.finishTool(obsCtx, durable, effect, out, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
 							m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", tool, "err", ferr)
 						}
-					} else if durableErr != nil && m.Logger != nil {
-						m.Logger.Warn("durable tool call rejected", "run_id", in.RunID, "tool", tool, "err", durableErr)
 					}
 					done(out, failed, finished)
 					if finished {
 						finishSummary.Store(&out)
 					}
-				}
+				}, nil
 			}
 			tools, err := agenttools.NewToolset(m.Runtime, h, opts)
 			if err != nil {
