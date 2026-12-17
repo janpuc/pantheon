@@ -294,7 +294,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	previewMux := http.NewServeMux()
-	previewMux.HandleFunc("GET /preview/{runID}/{path...}", s.handlePreviewRun)
+	previewMux.HandleFunc("/preview/{runID}/{path...}", s.handlePreviewRun)
 	mux.Handle("/preview/", s.Auth.Middleware(previewMux))
 	if fm := s.forge(); fm != nil {
 		mux.Handle("/git/", s.Auth.Middleware(fm.SmartHTTPHandler()))
