@@ -39,9 +39,15 @@ func (m *Manager) recordRunOutcome(ctx context.Context, in RunInput, ch *brain.F
 	case "reverted":
 		card.Text = fmt.Sprintf("Reverted %s %s because CI still failed.", card.SpaceID, card.DisplayID)
 	default:
-		reason, _, _ = strings.Cut(strings.TrimSpace(reason), "\n")
-		card.Reason = firstNonEmpty(redact.RedactText(reason), "The build could not finish.")
-		card.Text = "Could not deliver the change: " + strings.TrimRight(card.Reason, ".") + "."
+		reason = strings.Join(strings.Fields(redact.RedactText(reason)), " ")
+		end := len(reason)
+		for _, stop := range []string{". ", "! ", "? "} {
+			if i := strings.Index(reason, stop); i >= 0 {
+				end = min(end, i)
+			}
+		}
+		card.Reason = firstNonEmpty(strings.TrimRight(reason[:end], ".!?"), "The build could not finish")
+		card.Text = "Could not deliver the change: " + card.Reason + "."
 	}
 	return m.Brain.Store.AppendRunCard(ctx, in.Origin, state, card)
 }

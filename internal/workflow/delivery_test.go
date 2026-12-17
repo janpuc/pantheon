@@ -125,7 +125,24 @@ func TestRedCIStartsOneRepairThenReverts(t *testing.T) {
 			if v, err := m.executeRunSteps(ctx, in, nil); err != nil || !v.Success {
 				t.Fatalf("original run: %+v %v", v, err)
 			}
-			m.followDeliveryCIInline(ctx, in)
+			journal := make(map[string][]byte)
+			step := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+				if result, ok := journal[name]; ok {
+					return result, nil
+				}
+				result, err := fn(ctx)
+				if err == nil {
+					journal[name] = result
+				}
+				return result, err
+			}
+			sleep := func(delay time.Duration) error { time.Sleep(delay); return ctx.Err() }
+			if err := m.followDeliveryCI(in, step, sleep); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.followDeliveryCI(in, step, sleep); err != nil {
+				t.Fatalf("journal replay: %v", err)
+			}
 			m.followDeliveryCIInline(ctx, in)
 			wantChecks := 2
 			if failRepairBuild {
