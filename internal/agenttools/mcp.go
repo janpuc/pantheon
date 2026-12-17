@@ -11,6 +11,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// RunMCPPathPrefix starts the URL path of a run's Forge tool MCP endpoint.
+const RunMCPPathPrefix = "/mcp/run/"
+
 func RunToken(secret []byte, runID string) string {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(runID))
@@ -75,7 +78,7 @@ func (t *Toolset) DrainMCP(ctx context.Context) error {
 // NewRunMCPHandler authenticates each request and only serves runs returned by lookup.
 func NewRunMCPHandler(lookup func(runID string) (*Toolset, bool), verify func(runID, token string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		runID, ok := strings.CutPrefix(r.URL.Path, "/mcp/run/")
+		runID, ok := strings.CutPrefix(r.URL.Path, RunMCPPathPrefix)
 		if !ok || runID == "" || runID == "." || runID == ".." || strings.ContainsAny(runID, "/\\") {
 			http.NotFound(w, r)
 			return

@@ -45,9 +45,13 @@ func (s *Server) handleListForgeChanges() http.HandlerFunc {
 	})
 }
 
+func forgeRequestReference(r *http.Request, param string) string {
+	return brain.QualifyForgeReference(r.PathValue(param), r.URL.Query().Get("space_id"))
+}
+
 func (s *Server) handleGetForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		ch, err := s.Brain.Store.GetForgeChange(r.Context(), id)
 		return ch, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
 	})
@@ -73,7 +77,7 @@ func (s *Server) handleSyncForgeChange() http.HandlerFunc {
 func (s *Server) handleLandForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		start := time.Now()
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		ctx, sp := telemetry.StartSpan(r.Context(), "forge.land", map[string]any{"change_id": id})
 		res, err := s.forge().LandChange(ctx, id)
 		dur := time.Since(start)
@@ -109,7 +113,7 @@ func (s *Server) handleLandForgeChange() http.HandlerFunc {
 func (s *Server) handleUndoForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		start := time.Now()
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		ctx, sp := telemetry.StartSpan(r.Context(), "forge.undo", map[string]any{"change_id": id})
 		ch, err := s.forge().UndoChange(ctx, id)
 		if err != nil {
@@ -131,7 +135,7 @@ func (s *Server) handleUndoForgeChange() http.HandlerFunc {
 func (s *Server) handleAbandonForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		start := time.Now()
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		ctx, sp := telemetry.StartSpan(r.Context(), "forge.abandon", map[string]any{"change_id": id})
 		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
 		if err == nil && ch.RunID != "" {
@@ -166,7 +170,7 @@ func (s *Server) handleAbandonForgeChange() http.HandlerFunc {
 func (s *Server) handleResolveForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		start := time.Now()
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		req := decodeOptionalJSON[struct {
 			Notes string `json:"notes"`
 		}](r)
@@ -201,7 +205,7 @@ func (s *Server) handleSearchSpaceSymbols() http.HandlerFunc {
 
 func (s *Server) handleGetForgeXRay() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		ctx, id := r.Context(), strings.TrimSpace(r.PathValue("id"))
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
 		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
 		if err != nil {
 			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
@@ -217,7 +221,7 @@ func (s *Server) handleGetForgeXRay() http.HandlerFunc {
 
 func (s *Server) handleFreezeForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		req := decodeOptionalJSON[struct {
 			StepNum int `json:"step_num"`
 		}](r)
@@ -237,7 +241,7 @@ func (s *Server) handleFreezeForgeChange() http.HandlerFunc {
 
 func (s *Server) handleResumeForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		res, err := s.forge().ResumeChange(r.Context(), id)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -254,7 +258,7 @@ func (s *Server) handleResumeForgeChange() http.HandlerFunc {
 
 func (s *Server) handleListForgeCheckpoints() http.HandlerFunc {
 	return listEP("checkpoints", func(r *http.Request) ([]brain.ForgeCheckpoint, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		if id == "" {
 			return nil, errStatus(http.StatusBadRequest, "change id is required")
 		}
@@ -268,7 +272,7 @@ func (s *Server) handleListForgeCheckpoints() http.HandlerFunc {
 
 func (s *Server) handleForkForgeChange() http.HandlerFunc {
 	return jsonEP(http.StatusCreated, func(r *http.Request, in forge.ForkInput) (any, error) {
-		id := strings.TrimSpace(r.PathValue("id"))
+		id := forgeRequestReference(r, "id")
 		forked, err := s.forge().ForkChange(r.Context(), id, in)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

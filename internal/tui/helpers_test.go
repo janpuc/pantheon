@@ -198,9 +198,11 @@ func runeKey(r rune) tea.KeyMsg {
 // testForgeChanges returns one change in every Forge state.
 func testForgeChanges() []brain.ForgeChange {
 	now := testClock
+	var number int64
 	mk := func(id string, status brain.ForgeChangeStatus, title string) brain.ForgeChange {
+		number++
 		return brain.ForgeChange{
-			ID: id, SpaceID: "demo", ChangeID: id, ShortID: id[len(id)-3:], Title: title,
+			ID: id, SpaceID: "demo", ChangeID: id, Number: number, DisplayID: brain.ForgeDisplayID(number), Title: title,
 			Status: status, RunID: "run-" + id, CreatedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute),
 		}
 	}

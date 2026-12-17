@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,4 +234,19 @@ func TestDispatchOptionalToolsAndFinish(t *testing.T) {
 	callTool(t, tools, "pantheon_api", map[string]any{"path": "https://example.com"}, true, "local Pantheon API path")
 	callTool(t, tools, "pantheon_api", map[string]any{"path": "/api/v1/status"}, false, "/api/v1/status")
 	callTool(t, tools, "finish", map[string]any{"summary": "done"}, false, "done")
+}
+
+func TestToolNamesCoverEveryTool(t *testing.T) {
+	tools, _ := localToolset(t, Options{
+		QueryMetrics: func(context.Context, string) (string, error) { return "", nil },
+		QueryLogs:    func(context.Context, string, int) (string, error) { return "", nil },
+		PantheonGET:  func(context.Context, string) (string, error) { return "", nil },
+	})
+	var got []string
+	for _, d := range tools.tools() {
+		got = append(got, d.name)
+	}
+	if !slices.Equal(got, ToolNames()) {
+		t.Fatalf("ToolNames() = %v, want %v", ToolNames(), got)
+	}
 }

@@ -268,19 +268,79 @@ func TestAgentToolStepStoresRedactedArgumentsAndOutput(t *testing.T) {
 	}
 }
 
-func TestResolveRunBudgetUsesRunOverrideAndScalesDefault(t *testing.T) {
+func TestResolveRunBudget(t *testing.T) {
 	m := &Manager{}
-	in := brain.RunBudget{MaxTokens: 10}
-	if got := m.resolveRunBudget(in); got.MaxTokens != 10 || got.MaxInputTokens != 400 {
-		t.Fatalf("uncached budget did not scale with the output limit: %+v", got)
+	want := brain.RunBudget{MaxSteps: 60, MaxWallSec: 2700, MaxTokens: 200000, MaxInputTokens: 8000000, MaxCostUSD: 2, MaxStrikes: 3}
+	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, brain.RunBudget{}); got != want {
+		t.Fatalf("agent budget = %+v, want %+v", got, want)
+	}
+	m.WorkerBudget = serverconfig.WorkerBudget{MaxWallSec: 800, MaxCostUSD: 1.5}
+	m.AgentBudget = serverconfig.WorkerBudget{MaxWallSec: 1800, MaxTokens: 180000}
+	in := brain.RunBudget{MaxSteps: 42, MaxTokens: 10}
+	want = brain.RunBudget{MaxSteps: 42, MaxWallSec: 1800, MaxTokens: 10, MaxInputTokens: 400, MaxCostUSD: 1.5, MaxStrikes: 3}
+	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, in); got != want {
+		t.Fatalf("agent override = %+v, want %+v", got, want)
 	}
 	m.MaxAgentInputTokens = 500
-	if got := m.resolveRunBudget(in); got.MaxInputTokens != 500 {
-		t.Fatalf("server budget did not override the scaled default: %+v", got)
+	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, in); got.MaxInputTokens != 500 {
+		t.Fatalf("legacy input default did not override the scaled default: %+v", got)
 	}
-	in.MaxInputTokens = 600
-	if got := m.resolveRunBudget(in); got.MaxInputTokens != 600 {
-		t.Fatalf("run budget did not override the server: %+v", got)
+	m.AgentBudget.MaxInputTokens = 600
+	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, in); got.MaxInputTokens != 600 {
+		t.Fatalf("agent budget did not override the legacy default: %+v", got)
+	}
+	in.MaxInputTokens = 700
+	if got := m.resolveRunBudget(serverconfig.WorkerModeAgent, in); got.MaxInputTokens != 700 {
+		t.Fatalf("run budget did not override the agent budget: %+v", got)
+	}
+	if got := m.resolveRunBudget(serverconfig.WorkerModeBundle, in); got.MaxWallSec != 800 {
+		t.Fatalf("bundle budget inherited the agent wall clock limit: %+v", got)
+	}
+}
+
+func TestAgentProgressNudgesReplay(t *testing.T) {
+	const noEdit = "You have explored for 12 turns without editing. Write a first complete draft now and iterate with tests."
+	const wrapUp = "Wrap up. Write what is missing, run the relevant tests, and call finish."
+	wrapAt := time.Now().Add(time.Hour)
+	journal := map[string][]byte{}
+	check := func(step stepRunner) agentConversation {
+		t.Helper()
+		var a agentConversation
+		for a.turns = 0; a.turns <= 15; a.turns++ {
+			if err := a.nudgeProgress(step, 60, wrapAt, 1, a.turns+1); err != nil {
+				t.Fatal(err)
+			}
+			var want []engine.Message
+			if a.turns >= 12 {
+				want = append(want, engine.Message{Role: "user", Content: noEdit})
+			}
+			if a.turns >= 13 {
+				want = append(want, engine.Message{Role: "user", Content: wrapUp})
+			}
+			if !reflect.DeepEqual(a.history, want) {
+				t.Fatalf("after %d turns got messages %+v, want %+v", a.turns, a.history, want)
+			}
+		}
+		return a
+	}
+	live := check(func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
+		now := wrapAt.Add(-time.Second)
+		if name == "agent_clock_1_14" {
+			now = wrapAt
+		}
+		data, err := json.Marshal(now)
+		journal[name] = data
+		return data, err
+	})
+	replay := check(func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
+		data, ok := journal[name]
+		if !ok {
+			t.Fatalf("missing journal entry %s", name)
+		}
+		return data, nil
+	})
+	if !reflect.DeepEqual(live, replay) {
+		t.Fatalf("replayed progress differs: %+v vs %+v", replay, live)
 	}
 }
 

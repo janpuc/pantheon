@@ -19,7 +19,7 @@ pantheon api runs steer --help
 # Invoke operations with positional path args and typed flags
 pantheon api status
 pantheon api runs steer <id> --message "Keep it minimal"
-pantheon api forge decide <change-id> --choice approve
+pantheon api forge decide 'pantheon#12' --choice approve
 pantheon api harvest set --enabled true --min-remaining-pct 40
 
 # Preview exact HTTP method, URL, and JSON body without executing
@@ -27,8 +27,22 @@ pantheon api forge land --dry-run
 
 # Raw path fallback and jq piping (compact JSON automatically when piped)
 pantheon api GET /status | jq '{version, active_runs}'
-pantheon api POST /forge/changes/<id>/decide -F choice=approve
+pantheon api POST /forge/changes/pantheon%2312/decide -F choice=approve
 ```
+
+## Forge Change References
+
+Each Space numbers its Forge changes starting at `#1`. Global views qualify the number with the Space, such as `pantheon #12`. A change response includes `number` (for example `12`) and `display_id` (for example `"#12"`). The `short_id` field is deprecated and retained in API JSON for compatibility. Formatted CLI output hides it. Use `--raw` for the original API response.
+
+Every Forge change endpoint accepts `space#number`, or `#number` or `number` with the `space_id` query parameter. Full internal IDs (`chg-<ulid>`) still work. Encode `#` as `%23` in HTTP URLs. The CLI handles that encoding for you.
+
+```bash
+pantheon api forge get 'pantheon#12'
+pantheon api forge get '#12' --space-id pantheon
+pantheon api forge get 12 --space-id pantheon
+```
+
+In the TUI, `/steer #12 <note>` and `/cancel 12` use the mounted Space. Use `/steer pantheon#12 <note>` or `/cancel pantheon#12` from the global Stream.
 
 ## Interactive Browser Docs (`/api/docs`)
 

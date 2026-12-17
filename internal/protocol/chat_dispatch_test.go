@@ -22,7 +22,7 @@ import (
 
 type chatTestRunStarter func(context.Context, string, string, string) (*brain.Run, error)
 
-func (f chatTestRunStarter) StartRun(ctx context.Context, space, prompt, repo string) (*brain.Run, error) {
+func (f chatTestRunStarter) StartRun(ctx context.Context, space, prompt, repo string, _ brain.RunBudget) (*brain.Run, error) {
 	return f(ctx, space, prompt, repo)
 }
 
@@ -97,11 +97,11 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 		w := forgeRequest(h, http.MethodPost, "/api/v1/stream/chat", body)
 		sse := w.Body.String()
 		ch := changes[tc.name]
-		if ch == nil || !strings.Contains(sse, "event: dispatch\ndata: {\"run_id\":\""+tc.name+"\"") || !strings.Contains(sse, `"change_id":"`+ch.ID+`","short_id":"`+ch.ShortID+`","space_id":"demo","title":"`+ch.Title+`","model":"test/worker"`) || strings.Count(sse, `"run_id":"`+tc.name+`"`) != 2 {
+		if ch == nil || !strings.Contains(sse, "event: dispatch\ndata: {\"run_id\":\""+tc.name+"\"") || !strings.Contains(sse, `"change_id":"`+ch.ID+`","short_id":"`+ch.ShortID+`"`) || !strings.Contains(sse, fmt.Sprintf(`"number":%d,"display_id":"%s","space_id":"demo","title":%q,"model":"test/worker"`, ch.Number, ch.DisplayID, ch.Title)) || strings.Count(sse, `"run_id":"`+tc.name+`"`) != 2 {
 			t.Fatalf("bad dispatch in %s: %s", tc.name, sse)
 		}
 		if tc.name == "build-fail" {
-			if !strings.Contains(sse, "event: error") || !strings.Contains(sse, "Your build was sent before that and is running in the Forge as "+ch.ShortID+".") || strings.Contains(sse, "event: done") {
+			if !strings.Contains(sse, "event: error") || !strings.Contains(sse, "Your build was sent before that and is running in the Forge as "+ch.QualifiedDisplayID()+".") || strings.Contains(sse, "event: done") {
 				t.Fatalf("bad survival report: %s", sse)
 			}
 		} else if !strings.Contains(sse, "event: done") || strings.Contains(sse, `"warm_reused":true`) != tc.warm {

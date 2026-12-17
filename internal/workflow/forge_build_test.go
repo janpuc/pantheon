@@ -223,7 +223,7 @@ func TestNativeForgeFollowupReadsLandedMainAndDiffsAgainstIt(t *testing.T) {
 			t.Fatalf("process file %q reached the sandbox: %v", name, err)
 		}
 	}
-	if _, err := m.Forge.LandChange(t.Context(), ch.ShortID); err != nil {
+	if _, err := m.Forge.LandChange(t.Context(), ch.SpaceID+ch.DisplayID); err != nil {
 		t.Fatal(err)
 	}
 	files, err := m.Forge.ReadHeadFiles(t.Context(), second.ProjectID)
@@ -232,7 +232,7 @@ func TestNativeForgeFollowupReadsLandedMainAndDiffsAgainstIt(t *testing.T) {
 	}
 	repo, _ := m.Forge.RepoPath(second.ProjectID)
 	commitMsg, err := exec.CommandContext(t.Context(), "git", "--git-dir", repo, "log", "-1", "--format=%s%n%b", "main").Output()
-	if err != nil || strings.TrimSpace(string(commitMsg)) != ch.Title+"\n"+ch.Summary {
+	if err != nil || strings.TrimSpace(string(commitMsg)) != ch.Title+"\n"+ch.Summary+"\n\nForge-Change: "+ch.QualifiedDisplayID() {
 		t.Fatalf("untruthful commit message: %q %v", commitMsg, err)
 	}
 	events, err := m.Brain.Store.ListXRayEvents(t.Context(), ch.ID, second.RunID, 99)

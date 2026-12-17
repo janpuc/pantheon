@@ -30,7 +30,7 @@ func (s *Server) handleDecideForgeChange() http.HandlerFunc {
 		if in.Choice != "approve" && in.Choice != "retry" && in.Choice != "decline" {
 			return nil, errStatus(http.StatusBadRequest, "Choose approve, retry or decline.")
 		}
-		ctx, id := r.Context(), r.PathValue("id")
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
 		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
 		if err != nil {
 			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
@@ -148,7 +148,7 @@ func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, sup
 
 func (s *Server) handleRetryForgeChange() http.HandlerFunc {
 	return ep(http.StatusAccepted, func(r *http.Request) (any, error) {
-		ctx, id := r.Context(), r.PathValue("id")
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
 		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
 		if err != nil {
 			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
@@ -178,7 +178,7 @@ func (s *Server) handleRetryForgeChange() http.HandlerFunc {
 
 func (s *Server) handleRestoreForgeChange() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		ctx, id := r.Context(), r.PathValue("id")
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
 		ch, err := s.Brain.Store.RestoreForgeChange(ctx, id)
 		if errors.Is(err, brain.ErrStateChanged) {
 			return nil, errStatus(http.StatusConflict, "This change cannot be restored. Retry the build instead.")

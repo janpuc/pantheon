@@ -103,7 +103,8 @@ export interface ForgeChange {
   id: string;
   space_id: string;
   change_id: string;
-  short_id?: string;
+  number: number;
+  display_id: string;
   commit_id?: string;
   parent_ids?: string[];
   run_id?: string;

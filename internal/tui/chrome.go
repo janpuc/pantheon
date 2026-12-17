@@ -718,9 +718,9 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		for _, ch := range live[:min(len(live), 3)] {
 			if ch.Status == brain.ForgeStatusForging {
 				done, total := m.forgeStepProgress(ch)
-				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+forgeShortID(ch))+m.theme.MetaText.Render(pick(total > 0, fmt.Sprintf(" %d of %d", min(total, done+1), total), "")+" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
+				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(pick(total > 0, fmt.Sprintf(" %d of %d", min(total, done+1), total), "")+" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
 			} else {
-				parts = append(parts, m.theme.AmberPill.Render("◆ "+forgeShortID(ch))+m.theme.MetaText.Render(" needs you"))
+				parts = append(parts, m.theme.AmberPill.Render("◆ "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" needs you"))
 			}
 		}
 		line := " " + spreadLine(strings.Join(parts, "   "), m.hoverable("stream:strip:0", m.theme.MetaText, "⇧Tab Forge"), inner, 2)
@@ -743,9 +743,10 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 			mid = "needs you  " + m.forgeGateAsk(ch)
 			tail = "⇧Tab decide"
 		}
+		label := m.forgeChangeLabel(ch)
 		titleW := max(12, min(36, inner/3))
-		midW := max(0, inner-6-titleW-lipgloss.Width(tail)-6)
-		line := fmt.Sprintf(" %s %s  %s  %s", glyph, pick(hov, m.theme.HoverBold, m.theme.KeyCap).Render(forgeShortID(ch)),
+		midW := max(0, inner-6-titleW-lipgloss.Width(tail)-lipgloss.Width(label)-3)
+		line := fmt.Sprintf(" %s %s  %s  %s", glyph, pick(hov, m.theme.HoverBold, m.theme.KeyCap).Render(label),
 			pick(hov, m.theme.HoverBold, m.theme.TextStyle).Render(fmt.Sprintf("%-*s", titleW, clipText(title, titleW))),
 			m.theme.MetaText.Render(clipText(mid, midW)))
 		rows = append(rows, clampPaneLine(spreadLine(line, m.theme.MetaText.Render(tail)+" ", width, 2), width))

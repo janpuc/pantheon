@@ -430,7 +430,7 @@ func TestStackedForgeReservesCounterAndDescribesFoldState(t *testing.T) {
 	var changes []brain.ForgeChange
 	for i := range 3 {
 		changes = append(changes, brain.ForgeChange{ID: fmt.Sprintf("change-%02d", i), Status: brain.ForgeStatusLanded,
-			SpaceID: fmt.Sprintf("sample-space-%d", i), Title: strings.Repeat("sample title words ", 8)})
+			SpaceID: fmt.Sprintf("sample-space-%d", i), Number: 1, Title: strings.Repeat("sample title words ", 8)})
 	}
 	m := forgeModel(t, changes)
 	m.width, m.height, m.forgeSel = 80, 24, changes[0].ID

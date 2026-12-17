@@ -27,7 +27,7 @@ var previewFallbackMIME = map[string]string{
 // handlePreviewRun serves sandboxed static previews for both Forge Changes (/preview/<change-id>/...)
 // and worker runs (/preview/<run-id>/...) with zero external ingress lock-in.
 func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
-	targetID := strings.TrimSpace(r.PathValue("runID"))
+	targetID := forgeRequestReference(r, "runID")
 	cleanFile := path.Clean(firstNonEmptyStr(strings.TrimPrefix(r.PathValue("path"), "/"), "index.html"))
 	if targetID == "" || cleanFile == "." || strings.HasPrefix(cleanFile, "..") || strings.HasPrefix(cleanFile, "/") {
 		writeDomainError(w, http.StatusBadRequest, fmt.Errorf("invalid preview path"))
@@ -35,15 +35,16 @@ func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var files map[string]string
-	runID := targetID
+	runID, display := targetID, targetID
 
 	if ch, err := s.Brain.Store.GetForgeChange(r.Context(), targetID); err == nil && ch != nil {
+		display = ch.QualifiedDisplayID()
 		if ch.Status == brain.ForgeStatusLanded || ch.Status == brain.ForgeStatusAbandoned {
-			writeDomainError(w, http.StatusGone, fmt.Errorf("preview expired after change %s was %s", ch.ID, ch.Status))
+			writeDomainError(w, http.StatusGone, fmt.Errorf("preview expired after change %s was %s", display, ch.Status))
 			return
 		}
 		if !ch.UpdatedAt.IsZero() && time.Since(ch.UpdatedAt) > forgePreviewTTL {
-			writeDomainError(w, http.StatusGone, fmt.Errorf("preview expired for change %s", ch.ID))
+			writeDomainError(w, http.StatusGone, fmt.Errorf("preview expired for change %s", display))
 			return
 		}
 		if len(ch.Files) > 0 {
@@ -56,7 +57,7 @@ func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
 	if len(files) == 0 {
 		run, err := s.Brain.Store.GetRun(r.Context(), runID)
 		if err != nil || run == nil || run.Verdict == nil || run.Verdict.ArtifactID == "" {
-			writeDomainError(w, http.StatusNotFound, fmt.Errorf("preview artifact not found for %s", targetID))
+			writeDomainError(w, http.StatusNotFound, fmt.Errorf("preview artifact not found for %s", display))
 			return
 		}
 		_, raw, err := s.Brain.Store.ReadArtifact(r.Context(), run.Verdict.ArtifactID, 0, 0)
@@ -64,7 +65,7 @@ func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
 			Files map[string]string `json:"files"`
 		}
 		if err != nil || json.Unmarshal(raw, &bundle) != nil || len(bundle.Files) == 0 {
-			writeDomainError(w, http.StatusNotFound, fmt.Errorf("%s has no previewable bundle files", targetID))
+			writeDomainError(w, http.StatusNotFound, fmt.Errorf("%s has no previewable bundle files", display))
 			return
 		}
 		files = bundle.Files
@@ -81,7 +82,7 @@ func (s *Server) handlePreviewRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !ok {
-		writeDomainError(w, http.StatusNotFound, fmt.Errorf("file %s not found in %s preview", cleanFile, targetID))
+		writeDomainError(w, http.StatusNotFound, fmt.Errorf("file %s not found in %s preview", cleanFile, display))
 		return
 	}
 

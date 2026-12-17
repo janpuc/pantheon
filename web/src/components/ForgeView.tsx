@@ -103,6 +103,12 @@ const STATUS_LABELS: Record<ForgeChangeStatus, string> = {
   declined: "Declined",
 };
 
+function changeLabel(change: ForgeChange, space: string): string {
+  const id = change.display_id || (change.number > 0 ? `#${change.number}` : "");
+  if (!id) return change.id;
+  return change.space_id === space ? id : `${change.space_id} ${id}`;
+}
+
 function StatusGlyph({ status }: { status: ForgeChangeStatus }) {
   if (status === "forging") {
     return <ChevronPulse tone="oculus" className="text-xs" />;
@@ -1312,10 +1318,11 @@ export function ForgeView({
         const res = await landForgeChange(change.id);
         await onRefresh();
         const countLabel = `${res.symbols_indexed} ${res.symbols_indexed === 1 ? "symbol" : "symbols"} indexed`;
+        const landed = `Landed ${changeLabel(change, spaceFilter)} on main`;
         if (res.mirror_error) {
-          showToast(`Landed to main (${countLabel}, mirror warning: ${res.mirror_error})`);
+          showToast(`${landed} (${countLabel}, mirror warning: ${res.mirror_error})`);
         } else {
-          showToast(`Landed to main (${countLabel})`);
+          showToast(`${landed} (${countLabel})`);
         }
       },
       "Land failed",
@@ -1330,7 +1337,7 @@ export function ForgeView({
       async () => {
         await undoForgeChange(change.id);
         await onRefresh();
-        showToast("Land rolled back atomically");
+        showToast(`Rolled back ${changeLabel(change, spaceFilter)}`);
       },
       "Undo land failed",
       showToast
@@ -1345,7 +1352,7 @@ export function ForgeView({
         await resolveForgeChange(change.id, resolveNotes);
         setResolveNotes("");
         await onRefresh();
-        showToast("Change resolved");
+        showToast(`Resolved ${changeLabel(change, spaceFilter)}`);
       },
       "Resolve failed",
       showToast
@@ -1360,7 +1367,7 @@ export function ForgeView({
         await decideForgeChange(change.id, choice);
         await onRefresh();
         const label = choice === "approve" ? "Approved" : choice === "retry" ? "Retry started" : "Declined";
-        showToast(`${label} ${change.short_id || change.id}`);
+        showToast(`${label} ${changeLabel(change, spaceFilter)}`);
       },
       "Decision failed",
       showToast
@@ -1374,7 +1381,7 @@ export function ForgeView({
       async () => {
         await retryForgeChange(change.id);
         await onRefresh();
-        showToast(`Retry started for ${change.short_id || change.id}`);
+        showToast(`Retry started for ${changeLabel(change, spaceFilter)}`);
       },
       "Retry failed",
       showToast
@@ -1389,7 +1396,7 @@ export function ForgeView({
         await abandonForgeChange(change.id);
         setConfirmAbandonId("");
         await onRefresh();
-        showToast("Change abandoned");
+        showToast(`Abandoned ${changeLabel(change, spaceFilter)}`);
       },
       "Abandon failed",
       showToast
@@ -1419,7 +1426,7 @@ export function ForgeView({
           setCheckpoints((prev) => [res.checkpoint, ...prev.filter((cp) => cp.id !== res.checkpoint.id)]);
         }
         await onRefresh();
-        showToast("Change frozen at 0 MB RAM");
+        showToast(`Froze ${changeLabel(change, spaceFilter)} at 0 MB RAM`);
       },
       "Freeze failed",
       showToast
@@ -1436,7 +1443,7 @@ export function ForgeView({
           setCheckpoints((prev) => [res.checkpoint, ...prev.filter((cp) => cp.id !== res.checkpoint.id)]);
         }
         await onRefresh();
-        showToast("Change resumed from checkpoint");
+        showToast(`Resumed ${changeLabel(change, spaceFilter)} from checkpoint`);
       },
       "Resume failed",
       showToast
@@ -1573,7 +1580,7 @@ export function ForgeView({
         await onRefresh();
         setSelectedId(forked.id);
         setMobileInspectorOpen(true);
-        showToast("Forked change created");
+        showToast(`Created ${changeLabel(forked, spaceFilter)}`);
       },
       "Fork failed",
       showToast
@@ -1774,7 +1781,7 @@ export function ForgeView({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <StatusGlyph status={ch.status} />
                           <span className="px-1.5 py-0.5 text-[10px] font-mono border border-[var(--oculus)]/30 bg-[var(--oculus-dim)] text-[var(--oculus)] truncate max-w-[110px]">
-                            {ch.space_id}
+                            {changeLabel(ch, spaceFilter)}
                           </span>
                           <span
                             className={`px-1.5 py-0.5 text-[10px] font-mono border ${
@@ -1860,7 +1867,7 @@ export function ForgeView({
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
-                        {selectedChange.space_id}
+                        {changeLabel(selectedChange, spaceFilter)}
                       </span>
                       <StatusBadge status={selectedChange.status} />
                       {latestCheckpoint && <CheckpointBadge checkpoint={latestCheckpoint} />}
@@ -2098,7 +2105,7 @@ export function ForgeView({
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
-                        {selectedChange.space_id}
+                        {changeLabel(selectedChange, spaceFilter)}
                       </span>
                       {selectedChange.commit_id && (
                         <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">

@@ -154,7 +154,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	for _, want := range []string{
 		"'fast' | 'code' | 'deep' | 'chat'",
 		"recall(query: string, scope?: string, limit?: number)",
-		"startRun(projectId: string, prompt: string, repoUrl?: string)",
+		"startRun(projectId: string, prompt: string, repoUrl?: string, budget?:",
 		"getRun(runId: string)",
 		"listDecisions()",
 		"cancelRun(runId: string, reason?: string)",
@@ -173,10 +173,10 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 			const keys = Object.keys(mcp);
 			const recalled = pantheon.recall("PostgreSQL", "project:demo", 5);
 			const decisions = pantheon.listDecisions();
-			const run = pantheon.startRun("demo", "Verify migrations");
+			const run = pantheon.startRun("demo", "Verify migrations", undefined, {max_wall_sec: 900});
 			const fetched = pantheon.getRun(run.id);
 			const q = llm.query("classify", "ok");
-			return { keys, recalledLen: recalled.length, decisionCount: decisions.length, runStatus: fetched.run.status, q };
+			return { keys, recalledLen: recalled.length, decisionCount: decisions.length, runStatus: fetched.run.status, maxWallSec: fetched.run.budget.max_wall_sec, q };
 		`,
 	})
 	if err != nil {
@@ -192,7 +192,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	if !strings.Contains(joined, "call") || !strings.Contains(joined, "flux") || !strings.Contains(joined, "prometheus") {
 		t.Fatalf("expected Object.keys(mcp) to include call, flux, prometheus, got %v", gotKeys)
 	}
-	if int(m["recalledLen"].(float64)) != 1 || int(m["decisionCount"].(float64)) != 1 || m["runStatus"] != "queued" {
+	if int(m["recalledLen"].(float64)) != 1 || int(m["decisionCount"].(float64)) != 1 || m["runStatus"] != "queued" || m["maxWallSec"] != float64(900) {
 		t.Fatalf("unexpected pantheon helper results: %+v", m)
 	}
 	if !strings.HasPrefix(m["q"].(string), "[fast]") {

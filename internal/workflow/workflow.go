@@ -43,6 +43,7 @@ const (
 	reliabilityJournalVersion   = 2
 	agentJournalVersion         = 3
 	agentRecoveryJournalVersion = 4
+	agentBudgetJournalVersion   = 5
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -50,25 +51,26 @@ var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
 	// JournalVersion selects the step sequence for an invocation across replays.
-	JournalVersion int                     `json:"journal_version,omitempty"`
-	RunID          string                  `json:"run_id"`
-	ProjectID      string                  `json:"project_id"`
-	TaskID         string                  `json:"task_id,omitempty"`
-	Title          string                  `json:"title,omitempty"`
-	Brief          string                  `json:"brief"`
-	Role           string                  `json:"role,omitempty"`
-	Model          string                  `json:"model,omitempty"`
-	RouteReason    string                  `json:"route_reason,omitempty"`
-	RequestAudit   bool                    `json:"request_audit,omitempty"`
-	RepoURL        string                  `json:"repo_url,omitempty"`
-	Branch         string                  `json:"branch,omitempty"`
-	BaseCommit     string                  `json:"base_commit,omitempty"`
-	RetryOf        string                  `json:"retry_of,omitempty"`
-	TraceID        string                  `json:"trace_id,omitempty"`
-	Attachments    []string                `json:"attachments,omitempty"`
-	Sensors        []brain.SensorSpec      `json:"sensors,omitempty"`
-	Budget         brain.RunBudget         `json:"budget,omitempty"`
-	Mode           serverconfig.WorkerMode `json:"mode,omitempty"`
+	JournalVersion  int                     `json:"journal_version,omitempty"`
+	RunID           string                  `json:"run_id"`
+	ProjectID       string                  `json:"project_id"`
+	TaskID          string                  `json:"task_id,omitempty"`
+	Title           string                  `json:"title,omitempty"`
+	Brief           string                  `json:"brief"`
+	Role            string                  `json:"role,omitempty"`
+	Model           string                  `json:"model,omitempty"`
+	RouteReason     string                  `json:"route_reason,omitempty"`
+	RequestAudit    bool                    `json:"request_audit,omitempty"`
+	RepoURL         string                  `json:"repo_url,omitempty"`
+	Branch          string                  `json:"branch,omitempty"`
+	BaseCommit      string                  `json:"base_commit,omitempty"`
+	RetryOf         string                  `json:"retry_of,omitempty"`
+	TraceID         string                  `json:"trace_id,omitempty"`
+	Attachments     []string                `json:"attachments,omitempty"`
+	Sensors         []brain.SensorSpec      `json:"sensors,omitempty"`
+	Budget          brain.RunBudget         `json:"budget,omitempty"`
+	AutoAgentBudget *brain.RunBudget        `json:"auto_agent_budget,omitempty"`
+	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -137,6 +139,8 @@ type Manager struct {
 	UseLandlock         bool
 	PublicURL           string
 	WorkerMode          serverconfig.WorkerMode
+	WorkerBudget        serverconfig.WorkerBudget
+	AgentBudget         serverconfig.WorkerBudget
 	MaxAgentInputTokens int
 	AgentMCPURL         string
 	AgentMCPSecret      string
@@ -405,7 +409,8 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = agentRecoveryJournalVersion
+	in.JournalVersion = agentBudgetJournalVersion
+	in.AutoAgentBudget = nil
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
 		if in.Mode == "" {
@@ -416,7 +421,11 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		return nil, ErrInvalidWorkerMode
 	}
 	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
-	in.Budget = m.resolveRunBudget(in.Budget)
+	if in.Mode == serverconfig.WorkerModeAuto {
+		agentBudget := m.resolveRunBudget(serverconfig.WorkerModeAgent, in.Budget)
+		in.AutoAgentBudget = &agentBudget
+	}
+	in.Budget = m.resolveRunBudget(in.Mode, in.Budget)
 	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
 	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
 	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
@@ -755,7 +764,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	)
 	legacyJournal := in.JournalVersion == 0
 	reliableJournal := in.JournalVersion >= reliabilityJournalVersion
-	var deadline time.Time
+	var startedAt, deadline time.Time
 	if step == nil {
 		step = func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) { return fn(ctx) }
 	}
@@ -792,8 +801,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return step(name, guarded)
 	}
-	if reliableJournal && in.Budget.MaxWallSec > 0 {
-		startedAt, err := runStepJSON(runStep, "run_started_at", func(sctx context.Context) (time.Time, error) {
+	sandboxMaxWallSec := int64(in.Budget.MaxWallSec)
+	if in.AutoAgentBudget != nil {
+		sandboxMaxWallSec = max(sandboxMaxWallSec, int64(in.AutoAgentBudget.MaxWallSec))
+	}
+	if reliableJournal && sandboxMaxWallSec > 0 {
+		start, err := runStepJSON(runStep, "run_started_at", func(sctx context.Context) (time.Time, error) {
 			run, err := m.getWorkflowRun(sctx, in.RunID)
 			if err != nil {
 				return time.Time{}, err
@@ -804,7 +817,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			runSpan.End(err)
 			return nil, err
 		}
-		deadline = startedAt.Add(time.Duration(in.Budget.MaxWallSec) * time.Second)
+		startedAt = start
+		deadline = startedAt.Add(time.Duration(sandboxMaxWallSec) * time.Second)
 	}
 	stepSeq := 0
 	nextSeq := func() int { stepSeq++; return stepSeq }
@@ -850,7 +864,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		runVerdict, runErr = &verdict, nil
 	}()
 
-	sandboxMaxWallSec := int64(in.Budget.MaxWallSec)
 	if in.JournalVersion >= agentRecoveryJournalVersion && in.Mode != serverconfig.WorkerModeBundle && sandboxMaxWallSec > 0 {
 		// Keep the job alive past the generation deadline so verification can run on a stopped checkout.
 		sandboxMaxWallSec += int64(agentWallRecoveryTimeout / time.Second)
@@ -1059,7 +1072,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	if in.JournalVersion >= agentJournalVersion {
 		mode, err := runStepJSON(runStep, "select_worker_mode", func(sctx context.Context) (serverconfig.WorkerMode, error) {
 			mode := selectWorkerMode(in.Mode, repo)
-			if err := m.Brain.Store.SetRunMode(sctx, in.RunID, string(mode)); err != nil {
+			var err error
+			if in.JournalVersion >= agentBudgetJournalVersion {
+				err = m.Brain.Store.SetRunModeAndBudget(sctx, in.RunID, string(mode), selectedRunBudget(in, mode))
+			} else {
+				err = m.Brain.Store.SetRunMode(sctx, in.RunID, string(mode))
+			}
+			if err != nil {
 				if stopErr := m.runStopError(sctx, in.RunID); stopErr != nil {
 					return "", stopErr
 				}
@@ -1071,6 +1090,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return nil, err
 		}
 		in.Mode, useAgent = mode, mode == serverconfig.WorkerModeAgent
+		if in.JournalVersion >= agentBudgetJournalVersion {
+			in.Budget = selectedRunBudget(in, mode)
+			if !startedAt.IsZero() {
+				deadline = startedAt.Add(time.Duration(in.Budget.MaxWallSec) * time.Second)
+			}
+		}
 		if useAgent {
 			type preparation struct {
 				preparedAgent
@@ -1101,8 +1126,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 
 	sensors := in.Sensors
 	maxIter := in.Budget.MaxSteps
-	if maxIter <= 0 || maxIter > 4 {
-		maxIter = 3
+	if in.JournalVersion >= agentBudgetJournalVersion {
+		if useAgent {
+			maxIter = defaultBundleAttempts
+		}
+	} else if maxIter <= 0 || maxIter > 4 {
+		maxIter = defaultBundleAttempts
 	}
 	breaker := runtime.NewLoopBreaker(in.Budget.MaxStrikes)
 
@@ -1333,9 +1362,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			repairFeedback = ""
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
+			var wrapAt time.Time
+			if !deadline.IsZero() {
+				wrapAt = deadline.Add(-deadline.Sub(startedAt) / 4)
+			}
 			bundle, berr = m.runAgentAttempt(runStep, nextSeq, runCopy, handle, &agent, attempt, engine.CompletionUsage{
 				InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut,
-			})
+			}, wrapAt)
 		} else {
 			codeSeq = nextSeq()
 			bundle, berr = runStepJSON(runStep, genName, generateBundle)
@@ -1816,7 +1849,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	}
 	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
-	m.notifyAsync(title, verdict.Summary)
+	m.notifyAsync(ch.QualifiedDisplayID()+": "+title, verdict.Summary)
 	return cardTask.ID, nil
 }
 

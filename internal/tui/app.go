@@ -642,11 +642,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					continue
 				}
 				if prevSt, seen := m.knownForgeWaitingIDs[ch.ID]; !seen || prevSt != ch.Status {
-					space, title := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge"), forgeDisplayTitle(ch)
+					label, title := ch.QualifiedDisplayID(), forgeDisplayTitle(ch)
 					if ch.Status == brain.ForgeStatusReady {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s is ready to land: %s", space, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s is ready to land: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
 					} else {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s needs you: %s", space, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s needs you: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
 					}
 				}
 			}

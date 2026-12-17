@@ -254,15 +254,15 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 	notifyBuf.Reset()
 	updated, _ = m.Update(forgeChangesMsg{rows: []ForgeRow{
 		{ForgeChange: brain.ForgeChange{ID: "c1", SpaceID: "demo", Title: "Initial change", Status: brain.ForgeStatusReady}},
-		{ForgeChange: brain.ForgeChange{ID: "c2", SpaceID: "payments", Title: "Ship payments v2", Status: brain.ForgeStatusReady}},
-		{ForgeChange: brain.ForgeChange{ID: "c3", SpaceID: "billing", Title: "Approve Stripe migration", Status: brain.ForgeStatusGate}},
+		{ForgeChange: brain.ForgeChange{ID: "c2", SpaceID: "payments", Number: 12, Title: "Ship payments v2", Status: brain.ForgeStatusReady}},
+		{ForgeChange: brain.ForgeChange{ID: "c3", SpaceID: "billing", Number: 12, Title: "Approve Stripe migration", Status: brain.ForgeStatusGate}},
 	}})
 	m = updated.(Model)
 	out99 := notifyBuf.String()
-	if !strings.Contains(out99, "i=pantheon-forge-c2") || !strings.Contains(out99, "payments is ready to land: Ship payments v2") {
+	if !strings.Contains(out99, "i=pantheon-forge-c2") || !strings.Contains(out99, "payments #12 is ready to land: Ship payments v2") {
 		t.Fatalf("expected explicit ready OSC 99 notification, got %q", out99)
 	}
-	if !strings.Contains(out99, "i=pantheon-forge-c3") || !strings.Contains(out99, "billing needs you: Approve Stripe migration") {
+	if !strings.Contains(out99, "i=pantheon-forge-c3") || !strings.Contains(out99, "billing #12 needs you: Approve Stripe migration") {
 		t.Fatalf("expected explicit gate OSC 99 notification, got %q", out99)
 	}
 

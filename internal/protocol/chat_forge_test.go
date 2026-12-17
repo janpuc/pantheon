@@ -32,7 +32,7 @@ func TestChatPacketDescribesMountedSpaceForge(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("chat failed: %s", w.Body)
 	}
-	for _, want := range []string{"<space_forge_state>", "main HEAD " + landed.Change.CommitID + ` "` + ready.Title + `"`, ready.ShortID + ` "` + ready.Title + `" landed`, running.ShortID + ` "` + running.Title + `" forging`} {
+	for _, want := range []string{"<space_forge_state>", "main HEAD " + landed.Change.CommitID + ` "` + ready.Title + `"`, ready.DisplayID + ` "` + ready.Title + `" landed`, running.DisplayID + ` "` + running.Title + `" forging`} {
 		if !strings.Contains(adapter.lastReq.CompiledPacket, want) {
 			t.Errorf("packet missing %q: %s", want, adapter.lastReq.CompiledPacket)
 		}

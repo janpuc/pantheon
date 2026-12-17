@@ -70,7 +70,7 @@ type LLMCaller interface {
 }
 
 type RunStarter interface {
-	StartRun(ctx context.Context, projectID, prompt, repoURL string) (*brain.Run, error)
+	StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error)
 }
 
 type RunCanceller interface {
@@ -272,16 +272,18 @@ declare const pantheon: {
   recall(query: string, scope?: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   retain(statementOrClaim: string | { scope?: string; layer?: string; statement: string; confidence?: number }, scope?: string, layer?: string, confidence?: number): { id: string };
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
-  startRun(projectId: string, prompt: string, repoUrl?: string): { id: string; project_id: string; status: string; model?: string };
+  startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
   cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
   gitLog(spaceId: string, limit?: number): string;
   gitShow(spaceId: string, ref: string): string;
   gitRead(spaceId: string, path: string, ref?: string): string;
-  listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
-  landChange(changeId: string): { change: any; symbols_indexed: number; mirrored: boolean };
-  undoChange(changeId: string): any;
+  listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; number: number; display_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
+  /** Accepts a full ID, space#number, or #number in the current Space. */
+  landChange(changeRef: string): { change: any; symbols_indexed: number; mirrored: boolean };
+  /** Accepts a full ID, space#number, or #number in the current Space. */
+  undoChange(changeRef: string): any;
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
   readSkill(name: string): { name: string; content: string } | null;
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
@@ -1017,8 +1019,14 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if pid == "" || prompt == "" {
 				return nil, fmt.Errorf("pantheon.startRun requires non-empty projectId and prompt")
 			}
+			var budget brain.RunBudget
+			if a.has(3) {
+				if err := json.Unmarshal([]byte(a.str(3, "")), &budget); err != nil {
+					return nil, fmt.Errorf("invalid run budget: %w", err)
+				}
+			}
 			if e.Runs != nil {
-				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL)
+				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL, budget)
 				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
 					observeRunDispatch(ctx, run)
 				}
@@ -1027,7 +1035,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
 			}
-			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", StartedAt: time.Now().UTC()}
+			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: budget, StartedAt: time.Now().UTC()}
 			return run, e.Brain.Store.UpsertRun(ctx, run)
 		}),
 		"cancelRun": bindHostMethod(1, false, func(a hostArgs) (any, error) {
@@ -1102,7 +1110,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.landChange requires non-empty changeId")
 			}
-			return e.Forge.LandChange(ctx, id)
+			return e.Forge.LandChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"undoChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			if e.Forge == nil {
@@ -1112,7 +1120,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.undoChange requires non-empty changeId")
 			}
-			return e.Forge.UndoChange(ctx, id)
+			return e.Forge.UndoChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"searchSymbols": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
@@ -1224,6 +1232,7 @@ globalThis.console = {
   warn: (...a) => __pantheon_log("[warn]", ...a), error: (...a) => __pantheon_log("[error]", ...a)
 };
 %s
+pantheon.startRun = (projectId, prompt, repoUrl, budget) => __bridge_pantheon("startRun", projectId, prompt, repoUrl, JSON.stringify(budget));
 const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", s, t, a || {})) : undefined });
 const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", s, t, a || {}) };
 for (const s of %s) { if (s && !(s in __mcpTarget)) __mcpTarget[s] = __makeMCP(s); }

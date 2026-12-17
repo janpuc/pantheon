@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/router"
 )
 
@@ -25,7 +26,7 @@ func (s *Server) mouthForgeContext(ctx context.Context, spaceID string) string {
 		for _, ch := range changes {
 			title := truncateUTF8Bytes(router.RedactSecrets(ch.Title), 96)
 			age := max(0, time.Since(ch.UpdatedAt)).Round(time.Second)
-			fmt.Fprintf(&state, "%s %q %s %s ago\n", ch.ShortID, title, ch.Status, age)
+			fmt.Fprintf(&state, "%s %q %s %s ago\n", brain.ForgeDisplayID(ch.Number), title, ch.Status, age)
 		}
 	}
 	if state.Len() == 0 {

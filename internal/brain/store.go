@@ -362,6 +362,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "forge_changes", "file_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := s.migrateForgeNumbers(ctx); err != nil {
+		return err
+	}
 	if err := s.BackfillForgeShortIDs(ctx); err != nil {
 		return err
 	}
@@ -812,6 +815,10 @@ func defaultRunMode(mode string) string {
 
 func (s *Store) SetRunMode(ctx context.Context, id, mode string) error {
 	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=? WHERE id=? AND status IN ('queued', 'running')`, mode, id))
+}
+
+func (s *Store) SetRunModeAndBudget(ctx context.Context, id, mode string, budget RunBudget) error {
+	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=?, budget_json=? WHERE id=? AND status IN ('queued', 'running')`, mode, marshalJSON(budget), id))
 }
 
 func (s *Store) ActivateQueuedRun(ctx context.Context, id, invocationID string) error {
@@ -1463,7 +1470,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 // --- Forge Changes & Space Symbols ---
 
-const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json, deleted_files_json`
+const forgeChangeCols = `id, space_id, change_id, commit_id, parent_ids_json, run_id, title, summary, status, has_conflict, behavior_changed, diff_ast, diff_text, additions, deletions, preview_url, screenshot_artifact_id, pre_land_op_id, post_land_op_id, files_json, created_at, updated_at, short_id, brief, retry_of, prev_status, status_reason, status_actor, status_changed_at, gate_json, deleted_files_json, number`
 
 func scanForgeChange(r rowScanner) (ForgeChange, error) {
 	return scanForgeChangeWith(r)
@@ -1472,16 +1479,18 @@ func scanForgeChange(r rowScanner) (ForgeChange, error) {
 func scanForgeChangeWith(r rowScanner, extra ...any) (ForgeChange, error) {
 	var c ForgeChange
 	var parentsJSON, status, filesJSON, gateJSON, deletedFilesJSON string
+	var number sql.NullInt64
 	if err := r.Scan(append([]any{
 		&c.ID, &c.SpaceID, &c.ChangeID, &c.CommitID, &parentsJSON, &c.RunID,
 		&c.Title, &c.Summary, &status, &c.HasConflict, &c.BehaviorChanged,
 		&c.DiffAST, &c.DiffText, &c.Additions, &c.Deletions,
 		&c.PreviewURL, &c.ScreenshotArtifactID, &c.PreLandOpID, &c.PostLandOpID,
 		&filesJSON, &c.CreatedAt, &c.UpdatedAt, &c.ShortID, &c.Brief, &c.RetryOf, &c.PrevStatus,
-		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON, &deletedFilesJSON,
+		&c.StatusReason, &c.StatusActor, &c.StatusChangedAt, &gateJSON, &deletedFilesJSON, &number,
 	}, extra...)...); err != nil {
 		return c, err
 	}
+	c.Number, c.DisplayID = number.Int64, ForgeDisplayID(number.Int64)
 	c.Status = ForgeChangeStatus(status)
 	unmarshalInto(parentsJSON, &c.ParentIDs)
 	if c.ParentIDs == nil {
@@ -1534,10 +1543,10 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 	if len(c.Files) > 0 {
 		filesJSON = marshalJSON(c.Files)
 	}
-	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+	const q = `INSERT INTO forge_changes (` + forgeChangeCols + `, file_count) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		COALESCE((SELECT number FROM forge_changes WHERE id=?), ?), ?
 		WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id = ? AND status IN ('cancelled', 'timed_out'))
 		ON CONFLICT(id) DO UPDATE SET
-			space_id=excluded.space_id,
 			change_id=excluded.change_id,
 			commit_id=excluded.commit_id,
 			parent_ids_json=excluded.parent_ids_json,
@@ -1563,38 +1572,55 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 			status_actor=excluded.status_actor, status_changed_at=excluded.status_changed_at,
 			gate_json=CASE WHEN excluded.gate_json <> 'null' THEN excluded.gate_json ELSE forge_changes.gate_json END,
 			short_id=CASE WHEN forge_changes.short_id = '' THEN excluded.short_id ELSE forge_changes.short_id END,
+			number=COALESCE(forge_changes.number, excluded.number),
 			file_count=CASE WHEN excluded.file_count > 0 THEN excluded.file_count ELSE forge_changes.file_count END
-		WHERE forge_changes.status NOT IN ('abandoned', 'failed', 'declined')
+		WHERE forge_changes.space_id = excluded.space_id
+		AND forge_changes.status NOT IN ('abandoned', 'failed', 'declined')
 		AND (forge_changes.status <> 'landed' OR ? = 'landed' OR ? = 'landed')
 		AND (? = '' OR forge_changes.status = ?)
-		RETURNING short_id`
+		RETURNING short_id, number`
 	fileCount := len(c.Files) + len(c.DeletedFiles)
 	if fileCount == 0 {
 		fileCount = forgeFileCount(c.Files, c.DiffText, c.DiffAST)
 	}
+	var number int64
+	var savedShortID string
 	err := s.withForgeShortID(ctx, c.ID, func(shortID string) error {
-		err := s.queryRow(ctx, q,
-			c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
-			c.Title, c.Summary, string(c.Status), c.HasConflict, c.BehaviorChanged,
-			c.DiffAST, c.DiffText, c.Additions, c.Deletions,
-			c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
-			filesJSON, c.CreatedAt, c.UpdatedAt, shortID, c.Brief, c.RetryOf, c.PrevStatus,
-			c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), marshalJSON(c.DeletedFiles), fileCount,
-			c.RunID, c.Status, expected, expected, expected,
-		).Scan(&c.ShortID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrStateChanged
-		}
-		return err
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			last, err := s.lockForgeNumber(ctx, tx, c.SpaceID)
+			if err != nil {
+				return err
+			}
+			err = tx.QueryRowContext(ctx, s.rebind(q),
+				c.ID, c.SpaceID, c.ChangeID, c.CommitID, marshalJSON(c.ParentIDs), c.RunID,
+				c.Title, c.Summary, string(c.Status), c.HasConflict, c.BehaviorChanged,
+				c.DiffAST, c.DiffText, c.Additions, c.Deletions,
+				c.PreviewURL, c.ScreenshotArtifactID, c.PreLandOpID, c.PostLandOpID,
+				filesJSON, c.CreatedAt, c.UpdatedAt, shortID, c.Brief, c.RetryOf, c.PrevStatus,
+				c.StatusReason, c.StatusActor, c.StatusChangedAt, marshalJSON(c.Gate), marshalJSON(c.DeletedFiles),
+				c.ID, last+1, fileCount, c.RunID, c.Status, expected, expected, expected,
+			).Scan(&savedShortID, &number)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrStateChanged
+			}
+			if err == nil && number > last {
+				_, err = tx.ExecContext(ctx, s.rebind(`UPDATE forge_change_numbers SET last_number=? WHERE space_id=?`), number, c.SpaceID)
+			}
+			return err
+		})
 	})
 	if err != nil {
 		return err
 	}
+	c.ShortID, c.Number, c.DisplayID = savedShortID, number, ForgeDisplayID(number)
 	s.notify(ctx, PulseForgeUpdated, c.SpaceID, c.ID)
 	return nil
 }
 
 func (s *Store) GetForgeChange(ctx context.Context, id string) (*ForgeChange, error) {
+	if space, number, ok := ParseForgeNumber(id, ""); ok && space != "" {
+		return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE space_id=? AND number=?`, space, number), scanForgeChange)
+	}
 	if space, shortID, ok := strings.Cut(id, ":"); ok {
 		return scanOne(s.queryRow(ctx, `SELECT `+forgeChangeCols+` FROM forge_changes WHERE space_id=? AND short_id=? AND short_id<>''`, space, shortID), scanForgeChange)
 	}
@@ -1616,6 +1642,9 @@ func (s *Store) ListForgeChanges(ctx context.Context, spaceID string, status For
 
 func (s *Store) DeleteForgeChange(ctx context.Context, id string) error {
 	ch, _ := s.GetForgeChange(ctx, id)
+	if ch != nil {
+		id = ch.ID
+	}
 	res, err := s.exec(ctx, `DELETE FROM forge_changes WHERE id = ?`, id)
 	if err != nil {
 		return err

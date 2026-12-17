@@ -12,6 +12,17 @@
         "key": { "type": "string" }
       }
     },
+    "workerBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxSteps": { "type": "integer", "minimum": 0 },
+        "maxWallSec": { "type": "integer", "minimum": 0 },
+        "maxTokens": { "type": "integer", "minimum": 0 },
+        "maxInputTokens": { "type": "integer", "minimum": 0 },
+        "maxCostUSD": { "type": "number", "minimum": 0 }
+      }
+    },
     "roleSpec": {
       "type": "object",
       "additionalProperties": false,
@@ -130,6 +141,8 @@
       "additionalProperties": false,
       "properties": {
         "mode": { "type": "string", "enum": ["auto", "agent", "bundle"] },
+        "budget": { "$ref": "#/definitions/workerBudget" },
+        "agentBudget": { "$ref": "#/definitions/workerBudget" },
         "maxInputTokens": { "type": "integer", "minimum": 0 },
         "driver": {
           "type": "string",
