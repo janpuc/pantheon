@@ -329,7 +329,11 @@
         "review": { "$ref": "#/definitions/roleSpec" },
         "microTask": { "type": "string" },
         "microTaskFallback": { "type": "string" },
-        "escalateToFrontier": { "type": "string", "enum": ["gate", "never", "auto"] }
+        "escalateToFrontier": { "type": "string", "enum": ["gate", "never", "auto"] },
+        "poolConcurrency": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
       }
     },
     "brain": {
