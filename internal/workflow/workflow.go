@@ -77,6 +77,7 @@ type RunInput struct {
 	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
 	Purpose         string                  `json:"purpose,omitempty"`
 	HardTask        bool                    `json:"hard_task,omitempty"`
+	ParentID        string                  `json:"parent_id,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).

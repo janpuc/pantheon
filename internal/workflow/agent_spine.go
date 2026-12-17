@@ -71,6 +71,9 @@ func (m *Manager) ensureRunAgentRecord(ctx context.Context, in RunInput, run *br
 	model := firstNonEmpty(in.Model, run.Model)
 	if ag, err := store.GetAgent(ctx, in.RunID); err == nil {
 		name := firstNonEmpty(strings.TrimSpace(ag.Name), DeriveAgentName(intent, nil))
+		if strings.TrimSpace(in.ParentID) != "" && strings.TrimSpace(ag.ParentID) == "" {
+			_ = store.UpdateAgentParent(ctx, ag.ID, in.ParentID)
+		}
 		return store.UpdateAgentRunInfo(ctx, ag.ID, name, firstNonEmpty(ag.Purpose, purpose), firstNonEmpty(ag.Intent, intent), firstNonEmpty(model, ag.Model), ag.Status)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -87,7 +90,7 @@ func (m *Manager) ensureRunAgentRecord(ctx context.Context, in RunInput, run *br
 	}
 	budget, _ := json.Marshal(in.Budget)
 	ag := &brain.Agent{
-		ID: in.RunID, SpaceID: in.ProjectID, Name: DeriveAgentName(intent, names),
+		ID: in.RunID, SpaceID: in.ProjectID, ParentID: strings.TrimSpace(in.ParentID), Name: DeriveAgentName(intent, names),
 		Purpose: purpose, Intent: intent, Status: "queued", Model: model, BudgetJSON: budget,
 	}
 	return store.CreateAgent(ctx, ag)

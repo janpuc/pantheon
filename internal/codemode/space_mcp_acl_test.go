@@ -1,0 +1,104 @@
+package codemode
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/janpuc/pantheon/internal/brain"
+)
+
+type aclMCP struct {
+	tools []MCPToolMeta
+	calls []string
+}
+
+func (a *aclMCP) Servers() []string                    { return []string{"flux", "kubectl", "prometheus"} }
+func (a *aclMCP) RefreshCatalog(context.Context) error { return nil }
+func (a *aclMCP) ListTools(_ context.Context, namespaces []string) ([]MCPToolMeta, error) {
+	if len(namespaces) == 0 {
+		return a.tools, nil
+	}
+	var out []MCPToolMeta
+	for _, tool := range a.tools {
+		for _, ns := range namespaces {
+			if tool.Server == ns {
+				out = append(out, tool)
+			}
+		}
+	}
+	return out, nil
+}
+func (a *aclMCP) CallTool(_ context.Context, server, tool string, args map[string]any) (any, error) {
+	a.calls = append(a.calls, server+"."+tool)
+	return map[string]any{"server": server, "tool": tool, "args": args}, nil
+}
+func TestSpaceMCPRouteACLInDiscoverAndExecute(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "acl.db"), filepath.Join(dir, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, &brain.Project{
+		ID: "space-a", Name: "Space A", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"flux"}, MCPRoutesConfigured: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertProject(ctx, &brain.Project{
+		ID: "kubernetes", Name: "Space B", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"kubectl"}, MCPRoutesConfigured: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mcp := &aclMCP{tools: []MCPToolMeta{
+		{Server: "flux", Name: "list_kustomizations", Description: "List Flux kustomizations"},
+		{Server: "kubectl", Name: "get_pods", Description: "List Kubernetes pods"},
+		{Server: "prometheus", Name: "query", Description: "Query Prometheus"},
+	}}
+	engine := NewEngine(brain.NewEngine(store, "", ""), mcp, nil)
+
+	ctxA := WithRunOrigin(ctx, &brain.RunOrigin{ProjectID: "space-a"})
+	declsA, err := engine.DiscoverAPIs(ctxA, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(declsA, "list_kustomizations") {
+		t.Fatalf("Space A discovery missing allowed flux route:\n%s", declsA)
+	}
+	if strings.Contains(declsA, "get_pods") || strings.Contains(declsA, "query_instant") {
+		t.Fatalf("Space A discovery leaked disallowed MCP routes:\n%s", declsA)
+	}
+
+	ctxB := WithRunOrigin(ctx, &brain.RunOrigin{ProjectID: "kubernetes"})
+	declsB, err := engine.DiscoverAPIs(ctxB, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(declsB, "get_pods") {
+		t.Fatalf("Space B discovery missing allowed kubernetes route:\n%s", declsB)
+	}
+	if strings.Contains(declsB, "list_kustomizations") {
+		t.Fatalf("Space B discovery leaked disallowed flux route:\n%s", declsB)
+	}
+
+	_, err = engine.ExecuteCode(ctx, ExecRequest{ProjectID: "space-a", Code: `return mcp.kubectl.get_pods({})`})
+	if err == nil || !strings.Contains(err.Error(), "MCP route kubectl is not allowed in Space space-a") {
+		t.Fatalf("Space A mcp.kubectl call error = %v", err)
+	}
+	res, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "kubernetes", Code: `return mcp.kubectl.get_pods({namespace: "default"})`})
+	if err != nil {
+		t.Fatalf("Space B mcp.kubectl call failed: %v", err)
+	}
+	result, ok := res.Result.(map[string]any)
+	if !ok || result["server"] != "kubectl" {
+		t.Fatalf("unexpected Space B call result: %#v", res.Result)
+	}
+	if len(mcp.calls) != 1 || mcp.calls[0] != "kubectl.get_pods" {
+		t.Fatalf("unexpected MCP calls: %v", mcp.calls)
+	}
+
+}

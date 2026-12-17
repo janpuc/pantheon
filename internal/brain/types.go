@@ -78,13 +78,63 @@ type ProjectRepo struct {
 }
 
 type ProjectManifest struct {
-	Repos         []ProjectRepo `json:"repos,omitempty"`
-	Sensors       []SensorSpec  `json:"sensors,omitempty"`
-	AllowedMCP    []string      `json:"allowed_mcp,omitempty"`
-	DefaultEngine string        `json:"default_engine,omitempty"`
-	DefaultModel  string        `json:"default_model,omitempty"`
-	WorkerImage   string        `json:"worker_image,omitempty"`
-	Toolchains    []string      `json:"toolchains,omitempty"`
+	Repos               []ProjectRepo `json:"repos,omitempty"`
+	Sensors             []SensorSpec  `json:"sensors,omitempty"`
+	AllowedMCP          []string      `json:"allowed_mcp,omitempty"`
+	AllowedMCPRoutes    []string      `json:"allowed_mcp_routes,omitempty"`
+	MCPRoutesConfigured bool          `json:"mcp_routes_configured,omitempty"`
+	DefaultEngine       string        `json:"default_engine,omitempty"`
+	DefaultModel        string        `json:"default_model,omitempty"`
+	WorkerImage         string        `json:"worker_image,omitempty"`
+	Toolchains          []string      `json:"toolchains,omitempty"`
+}
+
+// NormalizeMCPRouteName canonicalizes an MCP route or server name for allowlist checks.
+func NormalizeMCPRouteName(route string) string {
+	r := strings.ToLower(strings.TrimSpace(route))
+	r = strings.TrimPrefix(r, "/mcp/")
+	r = strings.TrimPrefix(r, "/")
+	r = strings.ReplaceAll(r, "_", "-")
+	return r
+}
+
+// AllowsMCPRoute reports whether route is permitted in this Space. Spaces without an
+// explicit MCP route configuration allow every connected route. Configured Spaces allow
+// only listed routes, so an empty list denies all external MCP routes.
+func (m ProjectManifest) AllowsMCPRoute(route string) bool {
+	if !m.MCPRoutesConfigured {
+		return true
+	}
+	target := NormalizeMCPRouteName(route)
+	if target == "" {
+		return false
+	}
+	for _, allowed := range m.AllowedMCPRoutes {
+		if NormalizeMCPRouteName(allowed) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanMCPRoutes trims, deduplicates and sorts configured MCP route names while keeping aliases
+// normalized so route checks stay deterministic across API writes.
+func CleanMCPRoutes(routes []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(routes))
+	for _, route := range routes {
+		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(route), "/mcp/"), "/"))
+		if trimmed == "" {
+			continue
+		}
+		key := NormalizeMCPRouteName(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
+	}
+	return out
 }
 
 type ProjectResume struct {

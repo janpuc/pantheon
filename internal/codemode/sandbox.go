@@ -3,8 +3,10 @@ package codemode
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -95,8 +97,70 @@ func WithRunOrigin(ctx context.Context, origin *brain.RunOrigin) context.Context
 }
 
 func RunOriginFromContext(ctx context.Context) *brain.RunOrigin {
-	origin, _ := ctx.Value(runOriginKey{}).(*brain.RunOrigin)
+	origin, ok := ctx.Value(runOriginKey{}).(*brain.RunOrigin)
+	if !ok || origin == nil {
+		return nil
+	}
 	return origin
+}
+
+type spaceIDKey struct{}
+
+// WithSpaceID binds a Code Mode context to one Space for MCP route ACL checks.
+func WithSpaceID(ctx context.Context, spaceID string) context.Context {
+	return context.WithValue(ctx, spaceIDKey{}, strings.TrimSpace(spaceID))
+}
+
+// SpaceIDFromContext resolves the active Space from WithSpaceID or a RunOrigin.
+func SpaceIDFromContext(ctx context.Context) string {
+	if id, ok := ctx.Value(spaceIDKey{}).(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	if origin := RunOriginFromContext(ctx); origin != nil {
+		return strings.TrimSpace(origin.ProjectID)
+	}
+	return ""
+}
+
+func (e *Engine) manifestForSpace(ctx context.Context, spaceID string) (brain.ProjectManifest, bool, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" || e.Brain == nil || e.Brain.Store == nil {
+		return brain.ProjectManifest{}, false, nil
+	}
+	project, err := e.Brain.Store.GetProject(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return brain.ProjectManifest{}, false, nil
+	}
+	if err != nil {
+		return brain.ProjectManifest{}, false, err
+	}
+	return project.Manifest, project.Manifest.MCPRoutesConfigured, nil
+}
+
+func (e *Engine) mcpRouteAllowed(ctx context.Context, spaceID, route string) (bool, error) {
+	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
+	if err != nil || !configured {
+		return err == nil, err
+	}
+	return manifest.AllowsMCPRoute(route), nil
+}
+
+func (e *Engine) allowedMCPServers(ctx context.Context, spaceID string) []string {
+	if e.MCP == nil {
+		return nil
+	}
+	servers := e.MCP.Servers()
+	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
+	if err != nil || !configured {
+		return servers
+	}
+	out := make([]string, 0, len(servers))
+	for _, server := range servers {
+		if manifest.AllowsMCPRoute(server) {
+			out = append(out, server)
+		}
+	}
+	return out
 }
 
 type RunStarter interface {
@@ -421,11 +485,23 @@ const localAPIDecls = `declare const local: {
 // DiscoverAPIs searches connected MCP tool catalogs and approved recipes and renders compact TypeScript declarations.
 func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []string) (string, error) {
 	var tools []MCPToolMeta
+	spaceID := SpaceIDFromContext(ctx)
 	if e.MCP != nil {
 		var err error
 		if tools, err = e.MCP.ListTools(ctx, namespaces); err != nil {
 			return "", err
 		}
+	}
+	if manifest, configured, err := e.manifestForSpace(ctx, spaceID); err != nil {
+		return "", err
+	} else if configured {
+		allowed := make([]MCPToolMeta, 0, len(tools))
+		for _, tool := range tools {
+			if manifest.AllowsMCPRoute(tool.Server) {
+				allowed = append(allowed, tool)
+			}
+		}
+		tools = allowed
 	}
 	type scoredTool struct {
 		tool  MCPToolMeta
@@ -498,7 +574,7 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	} else {
 		b.WriteString("// No matching MCP tools found. Available servers: ")
 		if e.MCP != nil {
-			b.WriteString(strings.Join(e.MCP.Servers(), ", "))
+			b.WriteString(strings.Join(e.allowedMCPServers(ctx, spaceID), ", "))
 		}
 		b.WriteByte('\n')
 	}
@@ -1468,25 +1544,35 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		})
 	}
 
+	effectiveSpaceID := strings.TrimSpace(req.ProjectID)
+	if effectiveSpaceID == "" {
+		effectiveSpaceID = SpaceIDFromContext(ctx)
+	}
 	_ = registerNamespace(jsCtx, "mcp_host", hasBrain, map[string]hostMethod{
 		"call": {minArgs: 2, redact: true, fn: func(a hostArgs) (any, error) {
 			if e.MCP == nil {
 				return nil, fmt.Errorf("mcp client not configured")
 			}
+			server := a.str(0, "")
+			allowed, err := e.mcpRouteAllowed(ctx, effectiveSpaceID, server)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, fmt.Errorf("MCP route %s is not allowed in Space %s", server, effectiveSpaceID)
+			}
 			var callArgs map[string]any
 			if err := a.jsonInto(2, &callArgs); err != nil {
 				return nil, fmt.Errorf("decode mcp args: %w", err)
 			}
-			return e.MCP.CallTool(ctx, a.str(0, ""), a.str(1, ""), callArgs)
+			return e.MCP.CallTool(ctx, server, a.str(1, ""), callArgs)
 		}},
 	})
 
 	mcpServersJSON := "[]"
-	if e.MCP != nil {
-		if srvs := e.MCP.Servers(); len(srvs) > 0 {
-			if b, err := json.Marshal(srvs); err == nil {
-				mcpServersJSON = string(b)
-			}
+	if srvs := e.allowedMCPServers(ctx, effectiveSpaceID); len(srvs) > 0 {
+		if b, err := json.Marshal(srvs); err == nil {
+			mcpServersJSON = string(b)
 		}
 	}
 	var recipeSetup strings.Builder

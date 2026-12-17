@@ -127,6 +127,12 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 }
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
+	manifest, mcpConfigured := brain.ProjectManifest{}, false
+	if m.Brain != nil && m.Brain.Store != nil && strings.TrimSpace(in.ProjectID) != "" {
+		if project, err := m.Brain.Store.GetProject(context.Background(), in.ProjectID); err == nil && project != nil {
+			manifest, mcpConfigured = project.Manifest, project.Manifest.MCPRoutesConfigured
+		}
+	}
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
 		AuthorizeCommand: func(ctx context.Context, cmd string) (context.Context, error) {
@@ -138,6 +144,9 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 				return skippedWorkerSensors(), true
 			}
 			return runtime.RunSensors(ctx, m.Runtime, h, sensors)
+		},
+		ForkAgent: func(ctx context.Context, spaceID, intent, model string) (string, error) {
+			return m.forkAgent(ctx, in, spaceID, intent, model)
 		},
 	}
 	if m.CodeMode != nil {
@@ -161,12 +170,15 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
-		if slices.Contains(servers, "prometheus") {
+		routeAllowed := func(route string) bool {
+			return !mcpConfigured || manifest.AllowsMCPRoute(route)
+		}
+		if slices.Contains(servers, "prometheus") && routeAllowed("prometheus") {
 			opts.QueryMetrics = func(ctx context.Context, query string) (string, error) {
 				return m.agentTelemetryQuery(ctx, "prometheus", []string{"execute_query", "query"}, []string{"query", "promql"}, query, 0)
 			}
 		}
-		if slices.Contains(servers, "victoria-logs") {
+		if slices.Contains(servers, "victoria-logs") && routeAllowed("victoria-logs") {
 			opts.QueryLogs = func(ctx context.Context, query string, limit int) (string, error) {
 				return m.agentTelemetryQuery(ctx, "victoria-logs", []string{"query_logs", "query"}, []string{"query", "logsql"}, query, limit)
 			}

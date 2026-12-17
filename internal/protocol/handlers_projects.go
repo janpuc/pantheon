@@ -143,6 +143,129 @@ func (s *Server) handleUpdateProjectRepos() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleUpdateProjectMCPRoutes() http.HandlerFunc {
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		AllowedMCPRoutes    *[]string `json:"allowed_mcp_routes"`
+		Routes              *[]string `json:"routes"`
+		MCPRoutesConfigured *bool     `json:"mcp_routes_configured"`
+	}) (any, error) {
+		id := r.PathValue("id")
+		project, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "project", id, http.StatusBadRequest)
+		}
+		var routes []string
+		switch {
+		case req.AllowedMCPRoutes != nil:
+			routes = *req.AllowedMCPRoutes
+		case req.Routes != nil:
+			routes = *req.Routes
+		case req.MCPRoutesConfigured != nil && !*req.MCPRoutesConfigured:
+			project.Manifest.MCPRoutesConfigured = false
+			project.Manifest.AllowedMCPRoutes = nil
+			if err := s.Brain.Store.UpsertProject(r.Context(), project); err != nil {
+				return nil, wrapErr(http.StatusBadRequest, err)
+			}
+			return s.projectMCPRoutesResponse(r.Context(), id, project)
+		default:
+			return nil, errStatus(http.StatusBadRequest, "allowed_mcp_routes is required")
+		}
+		project.Manifest.AllowedMCPRoutes = brain.CleanMCPRoutes(routes)
+		project.Manifest.MCPRoutesConfigured = true
+		if req.MCPRoutesConfigured != nil {
+			project.Manifest.MCPRoutesConfigured = *req.MCPRoutesConfigured
+		}
+		if err := s.Brain.Store.UpsertProject(r.Context(), project); err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		return s.projectMCPRoutesResponse(r.Context(), id, project)
+	})
+}
+
+func (s *Server) projectMCPRoutesResponse(ctx context.Context, id string, project *brain.Project) (any, error) {
+	saved, err := s.Brain.Store.GetProject(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil {
+		saved = project
+	}
+	s.Broker.Publish("STATE_DELTA", map[string]any{
+		"entity": "project", "project_id": saved.ID,
+		"allowed_mcp_routes": saved.Manifest.AllowedMCPRoutes, "mcp_routes_configured": saved.Manifest.MCPRoutesConfigured,
+	})
+	s.applyNextAction(ctx, saved)
+	return map[string]any{
+		"project": saved, "allowed_mcp_routes": nonNilStrings(saved.Manifest.AllowedMCPRoutes),
+		"mcp_routes_configured": saved.Manifest.MCPRoutesConfigured,
+	}, nil
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func (s *Server) handlePatchProject() http.HandlerFunc {
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		Name                *string   `json:"name"`
+		RepoURL             *string   `json:"repo_url"`
+		DefaultBranch       *string   `json:"default_branch"`
+		Stage               *string   `json:"stage"`
+		AllowedMCPRoutes    *[]string `json:"allowed_mcp_routes"`
+		Routes              *[]string `json:"routes"`
+		MCPRoutesConfigured *bool     `json:"mcp_routes_configured"`
+	}) (any, error) {
+		id := r.PathValue("id")
+		project, err := s.Brain.Store.GetProject(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "project", id, http.StatusBadRequest)
+		}
+		if req.Name != nil {
+			if name := strings.TrimSpace(*req.Name); name != "" {
+				project.Name = name
+			}
+		}
+		if req.RepoURL != nil {
+			project.RepoURL = strings.TrimSpace(*req.RepoURL)
+		}
+		if req.DefaultBranch != nil {
+			if branch := strings.TrimSpace(*req.DefaultBranch); branch != "" {
+				project.DefaultBranch = branch
+			}
+		}
+		if req.Stage != nil {
+			if !brain.ValidStage(brain.ProjectStage(*req.Stage)) {
+				return nil, errStatus(http.StatusBadRequest, "stage must be idea, building, live, or parked")
+			}
+			project.Stage = brain.ProjectStage(*req.Stage)
+		}
+		routesSet := false
+		if req.AllowedMCPRoutes != nil {
+			project.Manifest.AllowedMCPRoutes = brain.CleanMCPRoutes(*req.AllowedMCPRoutes)
+			routesSet = true
+		} else if req.Routes != nil {
+			project.Manifest.AllowedMCPRoutes = brain.CleanMCPRoutes(*req.Routes)
+			routesSet = true
+		}
+		if routesSet {
+			project.Manifest.MCPRoutesConfigured = true
+		}
+		if req.MCPRoutesConfigured != nil {
+			project.Manifest.MCPRoutesConfigured = *req.MCPRoutesConfigured
+			if !*req.MCPRoutesConfigured && !routesSet {
+				project.Manifest.AllowedMCPRoutes = nil
+			}
+		}
+		if err := s.Brain.Store.UpsertProject(r.Context(), project); err != nil {
+			return nil, wrapErr(http.StatusBadRequest, err)
+		}
+		return s.projectMCPRoutesResponse(r.Context(), id, project)
+	})
+}
+
 func (s *Server) handleSplitProject() http.HandlerFunc {
 	return jsonEP(http.StatusCreated, func(r *http.Request, req brain.SplitProjectRequest) (any, error) {
 		sourceID := r.PathValue("id")

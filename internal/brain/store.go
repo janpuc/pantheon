@@ -496,6 +496,9 @@ func normalizeProject(p *Project, now time.Time) error {
 		}
 	}
 	p.DeliveryExcludePaths = cleaned
+	if p.Manifest.AllowedMCPRoutes != nil {
+		p.Manifest.AllowedMCPRoutes = CleanMCPRoutes(p.Manifest.AllowedMCPRoutes)
+	}
 	return nil
 }
 
@@ -1502,6 +1505,20 @@ func (s *Store) DeletePushSubscription(ctx context.Context, endpoint string) err
 func repoNameFromURL(u string) string {
 	parts := strings.Split(strings.TrimSuffix(strings.TrimRight(u, "/"), ".git"), "/")
 	return parts[len(parts)-1]
+}
+
+// UpdateProjectMCPRoutes sets the Space MCP route allowlist and records that it is configured.
+func (s *Store) UpdateProjectMCPRoutes(ctx context.Context, projectID string, routes []string) (*Project, error) {
+	p, err := s.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	p.Manifest.AllowedMCPRoutes = CleanMCPRoutes(routes)
+	p.Manifest.MCPRoutesConfigured = true
+	if err := s.UpsertProject(ctx, p); err != nil {
+		return nil, err
+	}
+	return s.GetProject(ctx, projectID)
 }
 
 func (s *Store) UpdateProjectRepos(ctx context.Context, projectID string, repos []ProjectRepo) (*Project, error) {
