@@ -151,6 +151,32 @@ type PlayController interface {
 	PickArena(ctx context.Context, arenaID string, in ArenaPickInput) (any, error)
 }
 
+// CookInput starts one bounded Overnight Cook from Code Mode.
+type CookInput struct {
+	SpaceID        string    `json:"space_id"`
+	Goal           string    `json:"goal"`
+	UntilAt        time.Time `json:"until_at,omitempty"`
+	MaxPoolUsedPct float64   `json:"max_pool_used_pct,omitempty"`
+	MaxRuns        int       `json:"max_runs,omitempty"`
+}
+
+// MakeLiveInput renders the Spark-to-Live template from Code Mode.
+type MakeLiveInput struct {
+	SpaceID       string `json:"space_id"`
+	Slug          string `json:"slug,omitempty"`
+	AppsDomain    string `json:"apps_domain,omitempty"`
+	Registry      string `json:"registry,omitempty"`
+	Port          int    `json:"port,omitempty"`
+	NeedsPostgres bool   `json:"needs_postgres,omitempty"`
+	HealthPath    string `json:"health_path,omitempty"`
+	DryRun        bool   `json:"dry_run,omitempty"`
+}
+
+type FlowController interface {
+	StartOvernightCook(ctx context.Context, in CookInput) (any, error)
+	MakeSpaceLive(ctx context.Context, in MakeLiveInput) (any, error)
+}
+
 type ExecRequest struct {
 	Code      string `json:"code"`
 	TimeoutMs int    `json:"timeout_ms,omitempty"`
@@ -174,6 +200,7 @@ type Engine struct {
 	Runs  RunStarter
 	Forge ForgeController
 	Play  PlayController
+	Flow  FlowController
 	Web   *WebClient
 
 	poolMu       sync.Mutex
@@ -362,6 +389,13 @@ declare const pantheon: {
   promoteSketch(id: string, opts?: { space_id?: string; name?: string; stage?: string }): any;
   startArena(prompt: string, opts?: { space_id?: string; models?: string[]; count?: number }): any;
   pickArena(id: string, opts?: { winner_agent_id?: string; remix_prompt?: string; source_agent_ids?: string[] }): any;
+  // Flow helpers for Overnight Cook, Spark-to-Live, checked rules, watchers, and resume.
+  startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
+  makeSpaceLive(spaceId: string, opts?: { slug?: string; apps_domain?: string; registry?: string; port?: number; needs_postgres?: boolean; health_path?: string; dry_run?: boolean }): any;
+  addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
+  listWatchers(spaceId?: string): Array<any>;
+  addWatcher(spaceId: string, kind: 'ci' | 'live' | 'schedule' | 'deps' | 'logs' | 'upstream', opts?: { config?: any; every_sec?: number; next_at?: string; cooldown_sec?: number; max_attempts?: number; enabled?: boolean }): { watcher: any };
+  whereWeAre(spaceId: string): any;
   // Use only when an irreversible action needs a human decision.
   emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };
   listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;
@@ -1298,6 +1332,100 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				return nil, fmt.Errorf("decode pickArena options: %w", err)
 			}
 			return e.Play.PickArena(ctx, id, in)
+		}),
+		"startCook": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			if e.Flow == nil {
+				return nil, fmt.Errorf("workflow flow controller not configured")
+			}
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			goal := a.trimStr(1, "")
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.startCook requires non-empty spaceId and goal")
+			}
+			in := CookInput{SpaceID: spaceID, Goal: goal}
+			if err := a.jsonInto(2, &in); err != nil {
+				return nil, fmt.Errorf("decode startCook options: %w", err)
+			}
+			in.SpaceID, in.Goal = spaceID, goal
+			return e.Flow.StartOvernightCook(ctx, in)
+		}),
+		"makeSpaceLive": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Flow == nil {
+				return nil, fmt.Errorf("workflow flow controller not configured")
+			}
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.makeSpaceLive requires a non-empty spaceId")
+			}
+			in := MakeLiveInput{SpaceID: spaceID}
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("decode makeSpaceLive options: %w", err)
+			}
+			in.SpaceID = spaceID
+			return e.Flow.MakeSpaceLive(ctx, in)
+		}),
+		"addCheckedRule": bindHostMethod(4, true, func(a hostArgs) (any, error) {
+			spaceID := a.trimStr(0, req.ProjectID)
+			title := a.trimStr(1, "")
+			kind := a.trimStr(2, "")
+			if title == "" || kind == "" {
+				return nil, fmt.Errorf("pantheon.addCheckedRule requires title and kind")
+			}
+			spec := json.RawMessage(`{}`)
+			if a.has(3) {
+				raw, err := a[3].JSONStringify()
+				if err != nil {
+					return nil, fmt.Errorf("decode addCheckedRule spec: %w", err)
+				}
+				spec = json.RawMessage(raw)
+			}
+			rule := &brain.CheckedRule{SpaceID: spaceID, Title: router.RedactSecrets(title), Kind: kind, Spec: spec}
+			if err := e.Brain.Store.CreateCheckedRule(ctx, rule); err != nil {
+				return nil, err
+			}
+			return map[string]any{"rule": rule}, nil
+		}),
+		"listWatchers": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			return e.Brain.Store.ListWatchers(ctx, a.trimStr(0, ""))
+		}},
+		"addWatcher": bindHostMethod(2, true, func(a hostArgs) (any, error) {
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			kind := strings.ToLower(a.trimStr(1, ""))
+			if spaceID == "" || kind == "" {
+				return nil, fmt.Errorf("pantheon.addWatcher requires spaceId and kind")
+			}
+			var opts struct {
+				ID          string          `json:"id"`
+				Config      json.RawMessage `json:"config"`
+				EverySec    int             `json:"every_sec"`
+				NextAt      *time.Time      `json:"next_at"`
+				CooldownSec int             `json:"cooldown_sec"`
+				MaxAttempts int             `json:"max_attempts"`
+				Enabled     *bool           `json:"enabled"`
+			}
+			if err := a.jsonInto(2, &opts); err != nil {
+				return nil, fmt.Errorf("decode addWatcher options: %w", err)
+			}
+			enabled := true
+			if opts.Enabled != nil {
+				enabled = *opts.Enabled
+			}
+			watcher := &brain.Watcher{
+				ID: opts.ID, SpaceID: spaceID, Kind: kind, Config: opts.Config,
+				EverySec: opts.EverySec, NextAt: opts.NextAt, CooldownSec: opts.CooldownSec,
+				MaxAttempts: opts.MaxAttempts, Enabled: enabled,
+			}
+			if err := e.Brain.Store.UpsertWatcher(ctx, watcher); err != nil {
+				return nil, err
+			}
+			return map[string]any{"watcher": watcher}, nil
+		}),
+		"whereWeAre": bindHostMethod(1, true, func(a hostArgs) (any, error) {
+			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)
+			if spaceID == "" {
+				return nil, fmt.Errorf("pantheon.whereWeAre requires a non-empty spaceId")
+			}
+			return e.Brain.SynthesizeWhereWeAre(ctx, spaceID)
 		}),
 	})
 

@@ -114,6 +114,23 @@ func (a *workflowPlayAdapter) PickArena(ctx context.Context, arenaID string, in 
 	})
 }
 
+type workflowFlowAdapter struct {
+	wf *workflow.Manager
+}
+
+func (a *workflowFlowAdapter) StartOvernightCook(ctx context.Context, in codemode.CookInput) (any, error) {
+	return a.wf.StartOvernightCook(ctx, workflow.CookInput{
+		SpaceID: in.SpaceID, Goal: in.Goal, UntilAt: in.UntilAt, MaxPoolUsedPct: in.MaxPoolUsedPct, MaxRuns: in.MaxRuns,
+	})
+}
+
+func (a *workflowFlowAdapter) MakeSpaceLive(ctx context.Context, in codemode.MakeLiveInput) (any, error) {
+	return a.wf.MakeSpaceLive(ctx, workflow.MakeLiveInput{
+		SpaceID: in.SpaceID, Slug: in.Slug, AppsDomain: in.AppsDomain, Registry: in.Registry,
+		Port: in.Port, NeedsPostgres: in.NeedsPostgres, HealthPath: in.HealthPath, DryRun: in.DryRun,
+	})
+}
+
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "--dump-openapi" || arg == "-dump-openapi" {
@@ -293,6 +310,7 @@ func main() {
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
 	cmEngine.Forge = &forgeCodeModeAdapter{Manager: forgeMgr}
 	cmEngine.Play = &workflowPlayAdapter{wf: wfManager}
+	cmEngine.Flow = &workflowFlowAdapter{wf: wfManager}
 
 	authenticator, err := auth.New(ctx, auth.Config{
 		Mode:         os.Getenv("PANTHEON_AUTH_MODE"),
