@@ -223,6 +223,7 @@ func TestAgentTokenBudgetVerifiesPartialChange(t *testing.T) {
 			m := buildTestManager(t, model)
 			m.Runtime = &freshLocalRuntime{root: t.TempDir()}
 			in := testBuildInput(t, m, "Create main.go")
+			m.LLM.ModelOptions = map[string]engine.APIModelOptions{in.Model: {MaxOutputTokens: 32}}
 			in.JournalVersion, in.Mode = agentRecoveryJournalVersion, serverconfig.WorkerModeAgent
 			in.Budget.MaxTokens, in.Budget.MaxInputTokens = 10, 30
 			verdict, err := m.executeRunSteps(t.Context(), in, nil)

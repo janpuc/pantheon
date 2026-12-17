@@ -597,7 +597,7 @@ func (a *APIAdapter) buildChatPayload(req TurnRequest, wireModel string, msgs []
 		payload["reasoning_effort"] = "high"
 	}
 	maxOutput := options.MaxOutputTokens
-	if req.apiMaxOutputTokens > 0 && (maxOutput <= 0 || req.apiMaxOutputTokens < maxOutput) {
+	if req.apiMaxOutputTokens > 0 && req.apiMaxOutputTokens < maxOutput {
 		maxOutput = req.apiMaxOutputTokens
 	}
 	if maxOutput > 0 {
