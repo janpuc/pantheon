@@ -38,7 +38,7 @@ func TestAgentSandboxDriverClaimLifecycle(t *testing.T) {
 			Name:      "sb-warm-42",
 			Namespace: "ai",
 		},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		Status: readyPodStatus(),
 	}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatalf("create fake pod: %v", err)
@@ -162,7 +162,7 @@ func TestAgentSandboxDriverPodResolutionViaSandboxSelector(t *testing.T) {
 			Namespace: "ai",
 			Labels:    map[string]string{"agents.x-k8s.io/sandbox-uid": "uid-999"},
 		},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		Status: readyPodStatus(),
 	}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatalf("create pod: %v", err)
@@ -217,7 +217,7 @@ func TestAgentSandboxDriverPodResolutionViaLabelFallback(t *testing.T) {
 			Namespace: "ai",
 			Labels:    map[string]string{"agents.x-k8s.io/sandbox-name": "sb-lbl-1"},
 		},
-		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		Status: readyPodStatus(),
 	}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatalf("create pod: %v", err)
@@ -284,7 +284,7 @@ func TestAgentSandboxDriverFallbackToK8sJobOnMissingCRD(t *testing.T) {
 							Namespace: jobNS,
 							Labels:    map[string]string{"pantheon.io/job": jobName},
 						},
-						Status: corev1.PodStatus{Phase: corev1.PodRunning},
+						Status: readyPodStatus(),
 					}, metav1.CreateOptions{})
 				}()
 				return false, nil, nil
@@ -342,4 +342,8 @@ func TestAgentSandboxDriverFallbackToK8sJobOnMissingCRD(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readyPodStatus() corev1.PodStatus {
+	return corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 }

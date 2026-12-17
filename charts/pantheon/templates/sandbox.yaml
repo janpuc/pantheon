@@ -27,7 +27,15 @@ spec:
       containers:
         - name: worker
           image: {{ .Values.worker.image | quote }}
-          command: ["sh", "-c", "sleep infinity"]
+          command:
+            - sh
+            - -c
+            - mkdir -p /tmp/gomodcache /tmp/gocache && cp -r /opt/gomodcache/. /tmp/gomodcache/ && cp -r /opt/gocache/. /tmp/gocache/ && touch /tmp/.pantheon-warm && exec sleep infinity
+          readinessProbe:
+            exec:
+              command: ["test", "-f", "/tmp/.pantheon-warm"]
+            periodSeconds: 2
+            failureThreshold: 1
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -41,7 +49,9 @@ spec:
             - name: GOPATH
               value: /tmp/gopath
             - name: GOMODCACHE
-              value: /opt/gomodcache
+              value: /tmp/gomodcache
+            - name: GOFLAGS
+              value: -modcacherw
             - name: CGO_ENABLED
               value: "0"
             {{- if .Values.buildkit.enabled }}

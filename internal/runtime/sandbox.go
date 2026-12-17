@@ -248,7 +248,7 @@ func (d *AgentSandboxDriver) waitForClaimReady(ctx context.Context, ns, claimNam
 					if pod.Status.Phase == corev1.PodFailed {
 						return "", "", fmt.Errorf("claimed sandbox pod %s failed: %s", pod.Name, pod.Status.Message)
 					}
-					if ready || pod.Status.Phase == corev1.PodRunning {
+					if ready || pod.Status.Phase == corev1.PodRunning && podReady(pod) {
 						return sandboxName, pod.Name, nil
 					}
 				}

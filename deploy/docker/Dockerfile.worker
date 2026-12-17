@@ -17,6 +17,45 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         sleep 3; \
     done
 
+# Pre-warm the Go module and build caches with this repository at /workspace,
+# the path of the sandbox checkout, because build cache keys include the package
+# directory. Sandboxes copy both caches into writable /tmp before they report ready.
+FROM golang:1.27.5-alpine3.25 AS go-cache-warm
+ENV GOMODCACHE=/tmp/gomodcache \
+    GOCACHE=/tmp/gocache \
+    GOFLAGS=-modcacherw \
+    CGO_ENABLED=0 \
+    GODEBUG=http2client=0
+WORKDIR /workspace
+COPY go.mod go.sum ./
+RUN for attempt in 1 2 3; do \
+        go mod download && break; \
+        [ "$attempt" -eq 3 ] && exit 1; \
+        echo "go mod download attempt ${attempt} failed, retrying" >&2; \
+        sleep 3; \
+    done
+RUN mkdir -p /tmp/warmup && \
+    cd /tmp/warmup && \
+    printf 'module warmup\n\ngo 1.24\n\nrequire modernc.org/sqlite v1.64.0\n' > go.mod && \
+    printf 'package main\nimport _ "modernc.org/sqlite"\nfunc main(){}\n' > main.go && \
+    for attempt in 1 2 3; do \
+        go mod tidy && break; \
+        [ "$attempt" -eq 3 ] && exit 1; \
+        echo "go mod tidy attempt ${attempt} failed, retrying" >&2; \
+        sleep 3; \
+    done && \
+    go build ./... && \
+    rm -rf /tmp/warmup
+COPY build/ build/
+COPY charts/ charts/
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY web/embed.go web/embed.go
+COPY web/dist/ web/dist/
+RUN go build ./... && \
+    go vet ./... && \
+    { go test -count=1 -run '^$' ./... >/dev/null || echo "test compile warmup failed, continuing" >&2; }
+
 FROM golang:1.27.5-alpine3.25
 
 RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont && \
@@ -29,28 +68,17 @@ COPY --from=intel-builder /out/pantheon-landlock /usr/local/bin/pantheon-landloc
 COPY --from=intel-builder /out/gopls /usr/local/bin/gopls
 COPY --from=moby/buildkit:v0.35.2-rootless /usr/bin/buildctl /usr/local/bin/buildctl
 
-# Pre-warm pure-Go SQLite module cache at /opt/gomodcache so non-root
-# readOnlyRootFilesystem worker pods run Go + SQLite builds quickly.
-RUN --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /opt/gomodcache /tmp/warmup /workspace && \
-    cd /tmp/warmup && \
-    printf 'module warmup\n\ngo 1.24\n\nrequire modernc.org/sqlite v1.64.0\n' > go.mod && \
-    printf 'package main\nimport _ "modernc.org/sqlite"\nfunc main(){}\n' > main.go && \
-    for attempt in 1 2 3; do \
-        GODEBUG=http2client=0 GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go mod tidy && break; \
-        [ "$attempt" -eq 3 ] && exit 1; \
-        echo "go mod tidy attempt ${attempt} failed, retrying" >&2; \
-        sleep 3; \
-    done && \
-    GOMODCACHE=/opt/gomodcache CGO_ENABLED=0 go build ./... && \
-    rm -rf /tmp/warmup && \
-    chmod -R a+rX /opt/gomodcache && \
+COPY --from=go-cache-warm --chown=1000:1000 /tmp/gomodcache /opt/gomodcache
+COPY --from=go-cache-warm --chown=1000:1000 /tmp/gocache /opt/gocache
+
+RUN mkdir -p /workspace && \
     chown -R 1000:1000 /workspace
 
 ENV HOME=/tmp \
     GOCACHE=/tmp/gocache \
     GOPATH=/tmp/gopath \
-    GOMODCACHE=/opt/gomodcache \
+    GOMODCACHE=/tmp/gomodcache \
+    GOFLAGS=-modcacherw \
     NPM_CONFIG_CACHE=/tmp/.npm \
     CHROME_BIN=/usr/bin/chromium-browser \
     PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser \
