@@ -296,7 +296,7 @@ func TestMouseClicksRemappableKeybindingsAndShortcutsOverlay(t *testing.T) {
 		}
 		next, _ = m.handleMouseMsg(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 		m = next.(Model)
-		if m.activeTab != TabForge {
+		if m.activeTab != TabChanges {
 			t.Fatalf("expected the click on tab:forge to switch to the Forge, got %v", m.activeTab)
 		}
 	}

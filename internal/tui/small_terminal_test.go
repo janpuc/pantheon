@@ -10,7 +10,7 @@ import (
 func TestForgeKeepsItsHintRowOnASmallTerminal(t *testing.T) {
 	for _, size := range [][2]int{{40, 10}, {50, 15}, {60, 18}} {
 		m := testModel(t, size[0], size[1])
-		m.activeTab = TabForge
+		m.activeTab = TabChanges
 		m.forgeChanges = testForgeChanges()
 		m.forgeLoadedOnce = true
 		m.forgeSel = m.forgeChanges[0].ID

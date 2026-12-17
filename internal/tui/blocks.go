@@ -12,7 +12,7 @@ func (m Model) focusableItems() []int {
 	var out []int
 	for i, it := range m.items {
 		switch it.Role {
-		case "assistant", "user", "local_cmd", "error", "compare":
+		case "assistant", "user", "local_cmd", "error", "compare", "run_card":
 			out = append(out, i)
 		}
 	}
@@ -64,6 +64,12 @@ func (m Model) blockCopyText(idx int) string {
 		return strings.TrimSpace(it.Command)
 	case "error":
 		return strings.TrimSpace(strings.Join(appendNonEmpty(nil, it.Text, it.ErrDetail), "\n"))
+	case "run_card":
+		if it.RunCard == nil {
+			return ""
+		}
+		v := m.resolveRunCard(*it.RunCard, false, 0)
+		return strings.TrimSpace(v.Title + "\n" + defaultIfEmpty(v.Now, runCardEndLine(v)))
 	default:
 		return strings.TrimSpace(it.Text)
 	}
@@ -107,7 +113,8 @@ func (m Model) handleTranscriptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.autoScroll = m.viewport.AtBottom()
 		return m, nil
 	default:
-		switch m.keys.ActionFor(key, config.SurfaceTranscript) {
+		action := m.keys.ActionFor(key, config.SurfaceTranscript)
+		switch action {
 		case "block_copy":
 			text := m.blockCopyText(m.blockIdx)
 			if code := m.focusedCodeBlock(); code != "" {
@@ -119,13 +126,30 @@ func (m Model) handleTranscriptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.haptics.PreviewPattern("light")
 			return m, batchNonNil(CopyTextDual(m.statusReporter, text), m.setNotice(formatCopiedNotice(text), noticeTTL))
 		case "block_fold":
+			if card := m.focusedRunCard(); card != nil {
+				cmd := m.toggleRunCard(card.RunID)
+				m.scrollBlockIntoView()
+				return m, cmd
+			}
 			m.toggleItemExpanded(m.blockIdx)
 			toggleMapBool(&m.expandedThinking, m.blockIdx, m.isItemThinkingExpanded(m.blockIdx))
 		case "block_open":
+			if card := m.focusedRunCard(); card != nil {
+				return m.openForgeOnChange(defaultIfEmpty(card.ChangeID, card.RunID))
+			}
 			if ref := m.dispatchRefOfItem(m.blockIdx); ref != "" {
 				return m.openForgeOnChange(ref)
 			}
-			return m, m.setNotice("This block has no Forge change", noticeTTL)
+			return m, m.setNotice("This block has no change", noticeTTL)
+		case "block_undo", "block_deliver":
+			if card := m.focusedRunCard(); card != nil {
+				return m.runCardAction(card.RunID, strings.TrimPrefix(action, "block_"))
+			}
+			if len(msg.Runes) > 0 && !msg.Alt {
+				m.setTranscriptFocus(false)
+				return m.handleStreamKey(msg)
+			}
+			return m, nil
 		case "block_back":
 			m.setTranscriptFocus(false)
 			return m, nil
@@ -173,6 +197,14 @@ func extractFencedBlocks(md string) []string {
 		}
 	}
 	return out
+}
+
+// focusedRunCard is the run card under the block cursor, if any.
+func (m Model) focusedRunCard() *RunCardView {
+	if !m.transcriptFocus || m.blockIdx < 0 || m.blockIdx >= len(m.items) {
+		return nil
+	}
+	return m.items[m.blockIdx].RunCard
 }
 
 // dispatchRefOfItem returns the Forge change a transcript item sent to the Forge, if any.

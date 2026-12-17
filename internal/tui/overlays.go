@@ -180,7 +180,7 @@ func (m Model) buildPaletteItems() []PaletteItem {
 		items = append(items, PaletteItem{Section: "Actions", Label: "Back to the global Stream", Detail: "/out", Kind: "leave_project"})
 	}
 	items = append(items,
-		act(pick(m.activeTab == TabStream, "Go to Forge", "Go to Stream"), "next_tab", "switch_surface"),
+		PaletteItem{Section: "Actions", Label: pick(m.activeTab == TabStream, "Change history", "Back to the Stream"), Detail: pick(m.activeTab == TabStream, "/changes", "Esc"), Kind: "change_history"},
 		act("Quotas", "usage", "usage"),
 		act("Keys and settings", "help", "shortcuts"),
 		act("Side-Peek, a quick question", "side_peek", "fork"),
@@ -515,8 +515,12 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	}
 	chosen := filtered[m.palette.Cursor]
 	switch chosen.Kind {
-	case "switch_surface":
-		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
+	case "change_history":
+		if m.activeTab == TabChanges {
+			m.closeChangeHistory()
+			return m, nil
+		}
+		return m.openChangeHistory()
 	case "clear_canvas":
 		return m.clearStreamCanvas()
 	case "shortcuts":
@@ -809,7 +813,7 @@ type shortcutRow struct {
 
 // screenActions lists the actions that act right now on the current surface and selection.
 func (m Model) screenActions() []string {
-	if m.activeTab == TabForge {
+	if m.activeTab == TabChanges {
 		acts, nav := m.forgeHints()
 		var out []string
 		for _, h := range append(acts, nav...) {
@@ -840,10 +844,10 @@ func (m Model) shortcutRows() []shortcutRow {
 		}
 	}
 	order := []string{config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceForge, config.SurfaceOverlay}
-	if m.activeTab == TabForge {
+	if m.activeTab == TabChanges {
 		order = []string{config.SurfaceForge, config.SurfaceGlobal, config.SurfaceStream, config.SurfaceTranscript, config.SurfacePeek, config.SurfaceOverlay}
 	}
-	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side-Peek", config.SurfaceForge: "Forge", config.SurfaceOverlay: "Overlays"}
+	names := map[string]string{config.SurfaceGlobal: "Everywhere", config.SurfaceStream: "Stream", config.SurfaceTranscript: "Stream blocks", config.SurfacePeek: "Side-Peek", config.SurfaceForge: "Change history", config.SurfaceOverlay: "Overlays"}
 	for _, surface := range order {
 		header := false
 		for _, spec := range all {

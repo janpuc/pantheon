@@ -31,7 +31,7 @@ type ViewTab int
 
 const (
 	TabStream ViewTab = iota
-	TabForge
+	TabChanges
 )
 
 const (
@@ -235,6 +235,8 @@ type Model struct {
 	forgeFilterText                                     string
 	forgeDetail                                         map[string]*brain.ForgeChange
 	forgeLastMoveAt                                     time.Time
+	expandedRunCards                                    map[string]bool
+	runCardCI                                           map[string][]brain.DeliveryEvent
 	queued                                              []string
 	transcriptFocus, keysRemapping                      bool
 	blockIdx, cockpitTab, keysCursor, keysTab           int
@@ -492,7 +494,7 @@ func (m Model) needsViewportTickRebuild() bool {
 	if m.bootSplashActive || m.sanctuaryActive || m.activeTab != TabStream {
 		return false
 	}
-	if m.emptyCanvasVisible() || m.localCmdRunning {
+	if m.emptyCanvasVisible() || m.localCmdRunning || m.hasLiveRunCard() {
 		return true
 	}
 	cur := m.activeStreamingAssistantItem()
@@ -550,7 +552,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.bootSplashActive || m.sanctuaryActive || m.streaming || m.localCmdRunning || m.peek.Streaming ||
 			m.bgFetching > 0 || m.refreshingQ || m.uploadingFiles > 0 || len(m.uploadingNames) > 0 || m.hasActiveRuns() ||
 			m.hasForgingChanges() || m.forgeActionPending != "" || m.forgeXRayLoading || m.forgeTraceLoading ||
-			m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) {
+			m.emptyCanvasVisible() || (m.activeTab == TabChanges && len(m.forgeChanges) == 0) {
 			m.tickActive = true
 			m.animFrame = (m.animFrame + 1) % 100000
 			if m.needsViewportTickRebuild() {
@@ -627,7 +629,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forgeChangesMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
-			if m.activeTab == TabForge {
+			if m.activeTab == TabChanges {
 				return m, m.setNotice("The Forge did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 			}
 			return m, nil
@@ -665,10 +667,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeLayout()
 		m.syncProgramStatus()
 		var cmds []tea.Cmd
-		if m.activeTab == TabForge {
+		if m.activeTab == TabChanges {
 			cmds = append(cmds, m.maybePrefetchForgeDetails())
 		}
-		if m.hasForgingChanges() || m.emptyCanvasVisible() || (m.activeTab == TabForge && len(m.forgeChanges) == 0) {
+		if m.hasForgingChanges() || m.emptyCanvasVisible() || (m.activeTab == TabChanges && len(m.forgeChanges) == 0) {
 			cmds = append(cmds, m.ensureAnimTick())
 		}
 		return m, batchNonNil(cmds...)
@@ -678,6 +680,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.forgeDetail = make(map[string]*brain.ForgeChange)
 			}
 			m.forgeDetail[msg.id] = msg.change
+			m.refreshRunCards()
+		}
+	case deliveryEventsMsg:
+		if msg.err == nil {
+			if m.runCardCI == nil {
+				m.runCardCI = make(map[string][]brain.DeliveryEvent)
+			}
+			m.runCardCI[msg.changeID] = msg.events
+			m.refreshRunCards()
 		}
 	case forgeActionDoneMsg:
 		return m.handleForgeActionDone(msg)
@@ -691,6 +702,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case forgeRunStepsMsg:
 		if msg.err == nil {
 			m.forgeRunStepsID, m.forgeRunSteps, m.forgeRunSteers, m.forgeStepPlan, m.forgeRun = msg.runID, msg.steps, msg.steers, msg.plan, msg.run
+			m.refreshRunCards()
 		}
 	case forgeXRayMsg:
 		if m.forgeXRayChangeID == msg.changeID {
@@ -1359,7 +1371,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			}
 			errItem := ChatItem{Role: "error", Text: summary, ErrCode: code, ErrDetail: detail, ErrRetryable: retryable, Survived: ch.Survived, Dispatches: ch.Dispatches}
 			if len(ch.Dispatches) > 0 {
-				errItem.Advice = displayKey(m.keys.First("next_tab")) + " watch the build"
+				errItem.Advice = runCardAdvice
 			}
 			m.items = append(m.items, errItem)
 			m.lastOutcome, m.lastOutcomeMsg = ProgramStateError, FirstLine(summary)
@@ -1438,7 +1450,7 @@ func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
 			return m, m.ensureAnimTick()
 		}
 		return m, nil
-	case TabForge:
+	case TabChanges:
 		cmd := m.cmdFetchForgeChanges()
 		if tracked {
 			cmd = m.trackBgFetch(cmd)
@@ -1450,6 +1462,20 @@ func (m Model) switchTab(tab ViewTab, tracked bool) (tea.Model, tea.Cmd) {
 		return m, batchNonNil(cmd, m.maybePrefetchForgeDetails(), extra)
 	}
 	return m, nil
+}
+
+// openChangeHistory shows the change history over the Stream. Esc closes it again.
+func (m Model) openChangeHistory() (tea.Model, tea.Cmd) { return m.switchTab(TabChanges, true) }
+
+// closeChangeHistory returns to the Stream, the only surface.
+func (m *Model) closeChangeHistory() {
+	if m.inlineImagesEnabled && m.statusReporter != nil {
+		m.statusReporter.ClearKittyImages()
+	}
+	m.activeTab = TabStream
+	m.composer.Focus()
+	m.syncProgramStatus()
+	m.refreshViewportContent()
 }
 
 func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
@@ -1665,7 +1691,7 @@ func (m Model) terminalTitleContext() string {
 	}
 	topic := ""
 	switch {
-	case m.activeTab == TabForge:
+	case m.activeTab == TabChanges:
 		topic = "Forge"
 	case m.activeTab == TabStream:
 		topic = defaultIfEmpty(m.semanticTitle, m.project)
@@ -2039,9 +2065,12 @@ func (m Model) triggerUndoOrRetry(retry bool) (tea.Model, tea.Cmd) {
 // keeps the builds that survived it.
 func (m Model) mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 	var out []ChatItem
+	cards := newRunCardFolder(events)
 	for _, ev := range events {
 		p := ev.Payload
 		switch ev.Kind {
+		case string(brain.EventRunCard):
+			out = cards.add(out, ev)
 		case "local_cmd":
 			out = append(out, ChatItem{ID: ev.ID, Role: "local_cmd", Command: p.Command, Cwd: p.Cwd, ExitCode: p.ExitCode, DurationMs: p.DurationMs, Text: p.Output, Truncated: p.Truncated, ProjectID: ev.ProjectID, CreatedAt: ev.CreatedAt})
 		case "user_msg", "assistant_msg":
@@ -2062,7 +2091,7 @@ func (m Model) mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 				ErrRetryable: p.Retryable, Survived: p.Survived, Dispatches: p.Dispatches, CreatedAt: ev.CreatedAt,
 			}
 			if len(p.Dispatches) > 0 {
-				item.Advice = displayKey(m.keys.First("next_tab")) + " watch the build"
+				item.Advice = runCardAdvice
 			}
 			out = append(out, item)
 		}
@@ -2137,7 +2166,7 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 	switch strings.ToLower(strings.TrimSpace(msg.pulse.Kind)) {
 	case brain.PulseForgeUpdated:
 		cmds = append(cmds, m.cmdFetchForgeChanges(), m.cmdFetchStatus())
-		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil {
+		if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil {
 			activeTab := m.effectiveForgeTab(*sel)
 			if (sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps) && sel.RunID != "" {
 				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))
@@ -2154,7 +2183,7 @@ func (m Model) handleRealtimePulse(msg realtimePulseMsg) (tea.Model, tea.Cmd) {
 		}
 	case "run_updated", "run_step":
 		cmds = append(cmds, m.cmdFetchWorkerRuns(), m.cmdFetchStatus(), m.cmdFetchForgeChanges())
-		if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil && sel.RunID != "" {
+		if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil && sel.RunID != "" {
 			activeTab := m.effectiveForgeTab(*sel)
 			if sel.Status == brain.ForgeStatusForging || activeTab == forgeTabSteps {
 				cmds = append(cmds, m.cmdFetchForgeRunSteps(sel.RunID))

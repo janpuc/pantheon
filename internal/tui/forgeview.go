@@ -399,7 +399,7 @@ func (m Model) effectiveForgeTab(ch brain.ForgeChange) forgeInspectorTab {
 
 func (m Model) forgeInlinePromptActive() bool { return m.forgePrompt.kind != "" }
 func (m Model) forgeComposerFocused() bool {
-	return m.activeTab == TabForge && (m.forgePrompt.kind == "ask" || m.forgePrompt.kind == "steer" || m.forgePrompt.kind == "steer_now")
+	return m.activeTab == TabChanges && (m.forgePrompt.kind == "ask" || m.forgePrompt.kind == "steer" || m.forgePrompt.kind == "steer_now")
 }
 func (m *Model) blurForgeComposer()     { m.forgePrompt = forgePrompt{} }
 func (m *Model) clearForgeInlineModes() { m.forgePrompt = forgePrompt{} }
@@ -502,6 +502,9 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 	} else if w, _ := m.dims(); w >= 100 || sel == nil {
 		open := pick(mode == 0, "inspect", pick(mode == 1, "zoom", "open"))
 		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
+	}
+	if !m.forgeZoomed {
+		nav = append(nav, keyHint{id: "hint:close", key: "Esc", label: "close"})
 	}
 	nav = append(nav, m.hintFor("help", ""))
 	return actions, nav
@@ -608,7 +611,7 @@ func (m *Model) maybePrefetchForgeDetails() tea.Cmd {
 	return batchNonNil(cmds...)
 }
 
-// openForgeOnChange switches to the Forge with one change selected.
+// openForgeOnChange opens the change history with one change selected.
 func (m Model) openForgeOnChange(id string) (tea.Model, tea.Cmd) {
 	m.closeAllOverlays()
 	if ch := m.forgeChangeByID(id); ch != nil {
@@ -621,7 +624,7 @@ func (m Model) openForgeOnChange(id string) (tea.Model, tea.Cmd) {
 	} else if id != "" {
 		m.forgePendingSelectID = id
 	}
-	return m.switchTab(TabForge, false)
+	return m.switchTab(TabChanges, false)
 }
 
 // resolveDispatch fills a dispatch row of the transcript from the live Forge state.
@@ -646,9 +649,7 @@ func (m Model) resolveDispatch(d DispatchRef) DispatchRef {
 	case brain.ForgeStatusGate, brain.ForgeStatusConflict:
 		d.Detail = m.forgeGateAsk(*ch)
 	case brain.ForgeStatusForging:
-		if done, total := m.forgeStepProgress(*ch); total > 0 {
-			d.Detail = fmt.Sprintf("step %d of %d", min(total, done+1), total)
-		}
+		d.Detail = m.runCardNow(RunCardView{RunID: ch.RunID}, ch)
 	}
 	return d
 }

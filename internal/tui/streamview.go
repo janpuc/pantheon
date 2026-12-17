@@ -326,7 +326,7 @@ func (m Model) renderBaseView(w, h int) string {
 		return s
 	}
 	var body string
-	if m.activeTab == TabForge && !m.peek.Open {
+	if m.activeTab == TabChanges && !m.peek.Open {
 		rendered, _ := RenderForgeView(m.theme, &m, w, l.bodyH)
 		body = highlight(rendered, "forge", 0)
 	} else {
@@ -572,7 +572,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.activeTab == TabForge && !m.peek.Open {
+	if m.activeTab == TabChanges && !m.peek.Open {
 		return m.handleForgeClick(msg.X, msg.Y, l.bodyTop, w, h)
 	}
 	return m.handleStreamClick(msg.X, msg.Y, l.bodyTop)
@@ -583,9 +583,10 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 func (m Model) activateChrome(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "tab:stream":
-		return m.switchTab(TabStream, false)
-	case "tab:forge":
-		return m.switchTab(TabForge, false)
+		if m.activeTab == TabChanges {
+			m.closeChangeHistory()
+		}
+		return m, nil
 	case "space":
 		return m.openPickerScoped(pickerScopeSpaces), nil
 	case "count:running":
@@ -622,6 +623,8 @@ func (m Model) runHintAction(action string) (tea.Model, tea.Cmd) {
 	case "block_back":
 		m.setTranscriptFocus(false)
 		return m, nil
+	case "changes":
+		return m.openChangeHistory()
 	}
 	key := m.keys.First(action)
 	if key == "" {
@@ -670,6 +673,12 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 				case "dispatch":
 					m.haptics.TriggerClick()
 					return m.openForgeOnChange(rng.Ref)
+				case "run_card":
+					m.haptics.TriggerClick()
+					return m, m.toggleRunCard(rng.Ref)
+				case "run_card_undo", "run_card_deliver":
+					m.haptics.TriggerClick()
+					return m.runCardAction(rng.Ref, strings.TrimPrefix(rng.Kind, "run_card_"))
 				case "code":
 					m.haptics.TriggerClick()
 					return m, batchNonNil(CopyTextDual(m.statusReporter, rng.Ref), m.setNotice(formatCopiedNotice(rng.Ref), noticeTTL))
@@ -707,7 +716,7 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 		if idx >= 0 && idx < len(hit.stripIDs) {
 			return m.openForgeOnChange(hit.stripIDs[idx])
 		}
-		return m.switchTab(TabForge, false)
+		return m.openChangeHistory()
 	case "rail":
 		if z, ok := m.railRightZone(w, y); ok && z.Contains(x, y) {
 			m.haptics.TriggerClick()
@@ -752,7 +761,7 @@ func (m Model) hoverTargetAt(x, y, w, h int) string {
 		return ""
 	}
 	topY := l.bodyTop
-	if m.activeTab == TabForge {
+	if m.activeTab == TabChanges {
 		return m.forgeHoverAt(x, y, topY, w, h)
 	}
 	vpEndY, hit := m.streamViewportEndY(topY, w, h)

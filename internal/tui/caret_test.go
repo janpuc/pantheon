@@ -97,7 +97,7 @@ func TestTrackedCaretSitsAtTheStartOfAnEmptyDraft(t *testing.T) {
 // TestTrackedCaretFollowsTheForgePrompt checks the inline prompt of the Forge.
 func TestTrackedCaretFollowsTheForgePrompt(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeChanges = testForgeChanges()
 	m.forgeLoadedOnce = true
 	m.forgeSel = m.forgeChanges[0].ID

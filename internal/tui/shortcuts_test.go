@@ -123,12 +123,12 @@ func TestShortcutSectionHeadersLineUpWithTheirRows(t *testing.T) {
 		}
 		return -1
 	}
-	header, row := find("Everywhere"), find("⇧Tab")
+	header, row := find("Everywhere"), find("Open the Picker")
 	if header < 0 || row < 0 {
 		t.Fatalf("expected the Everywhere section in the overlay, got:\n%s", stripOSCAndCSI(frame))
 	}
 	headerCol := strings.Index(lines[header], "Everywhere")
-	rowCol := strings.Index(lines[row], "⇧Tab")
+	rowCol := strings.Index(lines[row], "Ctrl+P")
 	if headerCol != rowCol {
 		t.Fatalf("expected the header at column %d like its rows, got %d", rowCol, headerCol)
 	}

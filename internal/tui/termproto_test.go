@@ -266,17 +266,17 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 		t.Fatalf("expected explicit gate OSC 99 notification, got %q", out99)
 	}
 
-	// Incoming OSC 99 activation for Forge focuses the corresponding change and switches to TabForge.
+	// Incoming OSC 99 activation for Forge focuses the corresponding change and switches to TabChanges.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-forge-c2;")})
 	m = updated.(Model)
-	if m.activeTab != TabForge || m.forgeSel != "c2" {
+	if m.activeTab != TabChanges || m.forgeSel != "c2" {
 		t.Fatalf("expected OSC 99 activation to focus Forge change c2, got tab=%v sel=%q", m.activeTab, m.forgeSel)
 	}
 
 	// Incoming OSC 99 activation for a run opens the Forge on that run.
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]99;i=pantheon-run-r42;Inspect")})
 	m = updated.(Model)
-	if m.activeTab != TabForge {
+	if m.activeTab != TabChanges {
 		t.Fatalf("expected OSC 99 run activation to open the Forge, got tab=%v", m.activeTab)
 	}
 

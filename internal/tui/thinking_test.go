@@ -349,8 +349,8 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	header, zones := m.headerLayout(110)
 	topLine := stripOSCAndCSI(header)
-	if !strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "needs you") {
-		t.Fatalf("expected the Forge counters on the header, got %q", topLine)
+	if strings.Contains(topLine, "Forge") || !strings.Contains(topLine, "needs you") {
+		t.Fatalf("expected the change counters on the header and no Forge tab, got %q", topLine)
 	}
 	var counterZone HitZone
 	for _, z := range zones {
@@ -363,7 +363,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	updated, _ = m.Update(tea.MouseMsg{X: counterZone.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if m.activeTab != TabForge {
+	if m.activeTab != TabChanges {
 		t.Fatalf("expected clicking the needs-you counter to open the Forge, got tab %v", m.activeTab)
 	}
 

@@ -217,7 +217,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	// Verify dynamic tab titles with waiting inbox card (N=1) and zero waiting (N=0).
 	buf.Reset()
 	m.project = ""
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.syncProgramStatus()
 	if !strings.Contains(buf.String(), "\x1b]0;Φ (1) Pantheon › Forge\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ (1) Pantheon › Inbox, got %q", buf.String())
@@ -245,7 +245,7 @@ func TestStatusReporterTransitionsAndExitReset(t *testing.T) {
 	}
 	buf.Reset()
 	m.project = ""
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.syncProgramStatus()
 	if !strings.Contains(buf.String(), "\x1b]0;Φ Pantheon › Forge\x1b\\") {
 		t.Fatalf("expected OSC 0 title for Φ Pantheon › Inbox, got %q", buf.String())

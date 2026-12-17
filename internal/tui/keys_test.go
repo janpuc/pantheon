@@ -149,23 +149,30 @@ func m0(t *testing.T) Model {
 	return testModel(t, 80, 24)
 }
 
-// TestAlt2AndShiftTabReachForge checks both ways into the Forge.
-func TestAlt2AndShiftTabReachForge(t *testing.T) {
+// TestChangeHistoryOpensOnDemandAndEscCloses checks that the Stream is the only surface:
+// the old surface keys do nothing, /changes opens the history and Esc closes it.
+func TestChangeHistoryOpensOnDemandAndEscCloses(t *testing.T) {
 	for _, k := range []string{"alt+2", "shift+tab"} {
 		m := testModel(t, 120, 36)
 		next, _ := m.handleKeyMsgCore(keyMsg(k))
-		m = next.(Model)
-		if m.activeTab != TabForge {
-			t.Fatalf("%s: expected the Forge, got tab %d", k, m.activeTab)
+		if next.(Model).activeTab != TabStream {
+			t.Fatalf("%s: expected to stay in the Stream", k)
 		}
 	}
 	m := testModel(t, 120, 36)
-	next, _ := m.handleKeyMsgCore(keyMsg("alt+2"))
+	m.composer.SetValue("/changes")
+	next, _ := m.handleComposerEnter()
 	m = next.(Model)
-	next, _ = m.handleKeyMsgCore(keyMsg("alt+1"))
+	if m.activeTab != TabChanges {
+		t.Fatalf("/changes: expected the change history, got tab %d", m.activeTab)
+	}
+	if header := stripOSCAndCSI(viewLines(m)[0]); !strings.Contains(header, "Changes") || !strings.Contains(header, "Esc close") {
+		t.Fatalf("expected the header to name the change history and how to close it, got %q", header)
+	}
+	next, _ = m.handleKeyMsgCore(keyMsg("esc"))
 	m = next.(Model)
 	if m.activeTab != TabStream {
-		t.Fatalf("alt+1: expected the Stream, got tab %d", m.activeTab)
+		t.Fatalf("esc: expected the Stream, got tab %d", m.activeTab)
 	}
 }
 

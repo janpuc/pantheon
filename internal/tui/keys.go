@@ -105,13 +105,13 @@ func (m Model) drainQueue() (tea.Model, tea.Cmd) {
 // closeInnermostLayer closes exactly one layer, innermost first, and reports whether it did.
 func (m *Model) closeInnermostLayer() bool {
 	switch {
-	case m.activeTab == TabForge && m.forgeInlinePromptActive():
+	case m.activeTab == TabChanges && m.forgeInlinePromptActive():
 		m.clearForgeInlineModes()
-	case m.activeTab == TabForge && m.forgeComposerFocused():
+	case m.activeTab == TabChanges && m.forgeComposerFocused():
 		m.blurForgeComposer()
-	case m.activeTab == TabForge && m.forgeFilterText != "":
+	case m.activeTab == TabChanges && m.forgeFilterText != "":
 		m.forgeFilterText = ""
-	case m.activeTab == TabForge && m.forgeZoomed:
+	case m.activeTab == TabChanges && m.forgeZoomed:
 		m.forgeZoomed = false
 	case m.activeTab == TabStream && m.slashMenuOpen():
 		m.slashDismissed = m.composer.Value()
@@ -130,6 +130,8 @@ func (m *Model) closeInnermostLayer() bool {
 		m.abortUpload("", "Upload cancelled", nil)
 	case m.activeTab == TabStream && m.composer.Value() == "" && len(m.pendingAttachments) > 0:
 		m.removePendingAttachment(len(m.pendingAttachments) - 1)
+	case m.activeTab == TabChanges:
+		m.closeChangeHistory()
 	default:
 		return false
 	}
@@ -171,7 +173,7 @@ func (m Model) togglePeek() (tea.Model, tea.Cmd) {
 	}
 	m.peek.Open, m.peek.Input = true, ""
 	m.peek.ChangeID = ""
-	if sel := m.selectedForgeChange(); m.activeTab == TabForge && sel != nil {
+	if sel := m.selectedForgeChange(); m.activeTab == TabChanges && sel != nil {
 		m.peek.ChangeID = sel.ID
 	}
 	return m, nil
@@ -266,15 +268,7 @@ func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "esc" {
 		return m.handleEscape()
 	}
-	switch global {
-	case "view_stream":
-		return m.switchTab(TabStream, false)
-	case "view_forge":
-		return m.switchTab(TabForge, true)
-	case "next_tab":
-		return m.switchTab(pick(m.activeTab == TabStream, TabForge, TabStream), false)
-	}
-	if m.activeTab == TabForge {
+	if m.activeTab == TabChanges {
 		return m.handleForgeKey(msg)
 	}
 	return m.handleStreamKey(msg)

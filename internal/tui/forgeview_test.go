@@ -56,7 +56,7 @@ func (fs *forgeServer) sawPath(method, path string) bool {
 func forgeModel(t *testing.T, changes []brain.ForgeChange) Model {
 	t.Helper()
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeChanges = changes
 	m.forgeLoadedOnce = true
 	return m
@@ -99,7 +99,7 @@ func TestForgeRowsAreGroupedByNeed(t *testing.T) {
 // TestForgeDotShowsTheFoldedChanges checks that the fold opens with one key.
 func TestForgeDotShowsTheFoldedChanges(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeChanges = testForgeChanges()
 	m.forgeSel = "ch-failed"
 	next, _ := m.handleKeyMsgCore(keyMsg("."))
@@ -478,7 +478,7 @@ func TestForgeApplyRowsKeepsTheSelection(t *testing.T) {
 // TestForgeKeysReachTheSurface checks that the Forge handles its own keys.
 func TestForgeKeysReachTheSurface(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeChanges = testForgeChanges()
 	m.forgeSel = "ch-gate"
 	next, _ := m.handleKeyMsgCore(runeKey('j'))
@@ -537,7 +537,7 @@ func TestForgeFreezeResumeAndFork(t *testing.T) {
 // TestForgeChangeGraphShowsEveryChangeAndTheInspectorTabs checks the graph of the Forge.
 func TestForgeChangeGraphShowsEveryChangeAndTheInspectorTabs(t *testing.T) {
 	m := testModel(t, 120, 34)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeLoadedOnce = true
 
 	empty := ansi.Strip(m.View())
@@ -573,7 +573,7 @@ func TestForgeChangeGraphShowsEveryChangeAndTheInspectorTabs(t *testing.T) {
 // TestForgeViewNeverOverflowsItsPane checks that the Forge stays inside the terminal.
 func TestForgeViewNeverOverflowsItsPane(t *testing.T) {
 	m := testModel(t, 96, 30)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	m.forgeChanges = testForgeChanges()
 	m.applyForgeRows(testForgeRows())
 	m.forgeSel = "ch-gate"
@@ -632,7 +632,7 @@ func TestForgeEmptyViewKeepsAnimating(t *testing.T) {
 	m := NewModel(nil, "")
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
 	m = updated.(Model)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	_, tickCmd := m.Update(tickMsg{gen: m.tickGen, at: time.Now()})
 	if tickCmd == nil {
 		t.Fatal("expected the empty Forge view to keep the animation tick alive")

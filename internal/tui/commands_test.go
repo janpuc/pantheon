@@ -14,13 +14,13 @@ var removedSlashCommands = []string{
 	"/intelligence", "/haptics", "/detach", "/download", "/unpin",
 }
 
-// TestSlashMenuHasExactlyEighteenCommands checks the size and the names of the menu.
-func TestSlashMenuHasExactlyEighteenCommands(t *testing.T) {
+// TestSlashMenuHasExactlyNineteenCommands checks the size and the names of the menu.
+func TestSlashMenuHasExactlyNineteenCommands(t *testing.T) {
 	want := []string{
 		"/in", "/out", "/local", "/revert",
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear",
-		"/build", "/steer", "/cancel",
+		"/changes", "/build", "/steer", "/cancel",
 		"/quotas", "/keys", "/quit",
 	}
 	if len(slashCommandRegistry) != len(want) {
@@ -43,11 +43,11 @@ func TestSlashMenuGroupsTheCommands(t *testing.T) {
 		groups[def.group] = append(groups[def.group], def.cmd)
 	}
 	want := map[string][]string{
-		"Space":  {"/in", "/out", "/local", "/revert"},
-		"Model":  {"/model", "/deep", "/compare"},
-		"Stream": {"/attach", "/copy", "/retry", "/undo", "/clear"},
-		"Forge":  {"/build", "/steer", "/cancel"},
-		"App":    {"/quotas", "/keys", "/quit"},
+		"Space":   {"/in", "/out", "/local", "/revert"},
+		"Model":   {"/model", "/deep", "/compare"},
+		"Stream":  {"/attach", "/copy", "/retry", "/undo", "/clear"},
+		"Changes": {"/changes", "/build", "/steer", "/cancel"},
+		"App":     {"/quotas", "/keys", "/quit"},
 	}
 	for group, cmds := range want {
 		if got := groups[group]; !slices.Equal(got, cmds) {
@@ -68,7 +68,7 @@ func TestSlashMenuOrderFollowsTheGroupOrder(t *testing.T) {
 		"/in", "/local",
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear",
-		"/build",
+		"/changes", "/build",
 		"/quotas", "/keys", "/quit",
 	}
 	if !slices.Equal(got, want) {

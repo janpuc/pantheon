@@ -28,7 +28,7 @@ type slashCommandDef struct {
 }
 
 // slashGroups is the display order of the grouped slash menu.
-var slashGroups = []string{"Space", "Model", "Stream", "Forge", "App"}
+var slashGroups = []string{"Space", "Model", "Stream", "Changes", "App"}
 
 var slashCommandRegistry []slashCommandDef
 
@@ -91,7 +91,8 @@ func init() {
 		{cmd: "/undo", group: "Stream", hint: "undo the last turn back into the composer", keyAction: "undo", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.triggerUndoOrRetry(false) }},
 		{cmd: "/clear", group: "Stream", hint: "clear the visible transcript, history is kept", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.clearStreamCanvas() }},
 
-		{cmd: "/build", group: "Forge", arg: "<brief>", hint: "send a build to the Forge in the mounted Space", minArgs: 1, usage: "Usage: /build <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/changes", group: "Changes", hint: "open the change history, Esc closes it", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.openChangeHistory() }},
+		{cmd: "/build", group: "Changes", arg: "<brief>", hint: "start work in the mounted Space", minArgs: 1, usage: "Usage: /build <brief>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if m.project == "" {
 				return m.usageErr("Mount a Space first with /in <space>, then /build <brief>.")
 			}
@@ -100,10 +101,10 @@ func init() {
 				if _, err := apiDo[*brain.Run](m.client, ctx, http.MethodPost, "/api/v1/runs", map[string]any{"project_id": space, "brief": rest}); err != nil {
 					return "", err
 				}
-				return "Sent to Forge in " + space, nil
+				return "Started work in " + space, nil
 			}), m.scheduleWorkerPoll())
 		}},
-		{cmd: "/steer", group: "Forge", arg: "<note>", hint: "steer the running change at its next step", when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/steer", group: "Changes", arg: "<note>", hint: "steer the running change at its next step", when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			runID, steerMsg := m.resolveRunArg(rest)
 			if runID == "" || steerMsg == "" {
 				return m.usageErr("Usage: /steer <note>. With several running changes: /steer <change> <note>.")
@@ -115,10 +116,10 @@ func init() {
 				return "Steer queued for the next step", nil
 			})
 		}},
-		{cmd: "/cancel", group: "Forge", arg: "[change]", hint: "cancel the running change", zeroArg: true, when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/cancel", group: "Changes", arg: "[change]", hint: "cancel the running change", zeroArg: true, when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			runID, arg := m.resolveRunArg(strings.TrimSpace(rest + " cancel"))
 			if runID == "" || arg != "cancel" {
-				return m.usageErr("Choose a running change with /cancel <change>, or Shift+X on the change in Forge.")
+				return m.usageErr("Choose a running change with /cancel <change>, or Shift+X on the change in /changes.")
 			}
 			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
 				return "Cancelled the running change", m.client.post(ctx, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", map[string]any{"reason": "Cancelled by you from Stream"})

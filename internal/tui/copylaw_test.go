@@ -50,7 +50,7 @@ func TestForgeCopyLaw(t *testing.T) {
 			ch.Gate = testGateChange().Gate
 		}
 		m := testModel(t, 120, 36)
-		m.activeTab = TabForge
+		m.activeTab = TabChanges
 		m.forgeChanges = []brain.ForgeChange{ch}
 		m.forgeLoadedOnce = true
 		m.forgeSel = ch.ID
