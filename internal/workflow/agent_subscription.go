@@ -15,6 +15,9 @@ import (
 
 const agentSubscriptionTimeout = 15 * time.Minute
 
+// subscriptionAgentToolNote keeps CLI agents off their builtin tools, which only see an empty local cwd.
+const subscriptionAgentToolNote = "Your own working directory is not the repository. The repository lives in a remote sandbox. Do all work through the Forge tools on the pantheon-codemode MCP server, such as list_files, read_file, search, write_file, edit_file, run, run_sensors and finish. Builtin shell and file tools cannot see or change the repository."
+
 type journalAgentSession struct {
 	journalAgentTurn
 	ToolCount int `json:"tool_count,omitempty"`
@@ -64,7 +67,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer m.agentMCP.active.Delete(in.RunID)
 			req := a.request(in)
 			req.CompiledPacket, req.LocalSystemPrompt = a.Packet, ""
-			req.UserPrompt, req.MaxSteps = a.Brief, agentTurnLimit(in)
+			req.UserPrompt, req.MaxSteps = subscriptionAgentToolNote+"\n\n"+a.Brief, agentTurnLimit(in)
 			if n := len(req.History); n > 1 && req.History[n-1].Role == "user" {
 				req.UserPrompt += "\n\n" + req.History[n-1].Content
 				req.History = req.History[:n-1]
