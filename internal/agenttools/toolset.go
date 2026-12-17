@@ -11,6 +11,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/redact"
+	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
 
@@ -36,6 +37,8 @@ type Options struct {
 	ExecCode       func(ctx context.Context, script string) (string, error)
 	AskAdvisor     func(ctx context.Context, kind, question, evidence string) (string, error)
 	PublishPreview func(ctx context.Context, req PreviewRequest) (PreviewResult, error)
+	// AuthorizeCommand runs the hard-deny guard before a shell tool executes.
+	AuthorizeCommand func(ctx context.Context, cmd string) (context.Context, error)
 	// CheckPublish runs the Forge publish checks on the full new content of
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
@@ -90,6 +93,11 @@ export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=*"
 export GIT_CONFIG_COUNT=$((n + 1))
 exec "$@"
 `, "agenttools-git-config"}, cmd...)
+	if router.GuardApprovalHash(ctx) != "" {
+		ctx = router.WithGuardOverride(ctx, &router.GuardOverride{
+			Reason: "single-use durable override consumed", CommandHash: router.CommandHash(strings.Join(cmd, " ")),
+		})
+	}
 	return t.executor.Exec(ctx, t.handle, cmd, opts)
 }
 

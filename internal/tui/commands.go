@@ -28,7 +28,7 @@ type slashCommandDef struct {
 }
 
 // slashGroups is the display order of the grouped slash menu.
-var slashGroups = []string{"Space", "Model", "Stream", "Changes", "App"}
+var slashGroups = []string{"Space", "Model", "Stream", "Play", "Changes", "App"}
 
 var slashCommandRegistry []slashCommandDef
 
@@ -107,7 +107,38 @@ func init() {
 			if strings.TrimSpace(rest) == "" {
 				return m.usageErr("Usage: /answer <text>")
 			}
+			if strings.EqualFold(strings.TrimSpace(item.Kind), "irreversible") {
+				return m, m.cmdGuardOverride(*item, rest)
+			}
 			return m, m.cmdAnswerBlocked(item.ID, rest)
+		}},
+
+		{cmd: "/sketch", group: "Play", arg: "<idea>", hint: "start a throwaway Sketch with a live Preview", minArgs: 1, usage: "Usage: /sketch <idea>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			return m, m.cmdStartSketch(rest)
+		}},
+		{cmd: "/promote", group: "Play", arg: "[space-name]", hint: "promote the latest Sketch into a real Space", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			id := ""
+			if m.activeSketch != nil {
+				id = m.activeSketch.ID
+			}
+			return m, m.cmdPromoteSketch(id, rest)
+		}},
+		{cmd: "/arena", group: "Play", arg: "<idea>", hint: "try 2 or 3 parallel creative variants", minArgs: 1, usage: "Usage: /arena <idea>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			return m, m.cmdStartArena(rest)
+		}},
+		{cmd: "/pick", group: "Play", arg: "<agent-name>", hint: "pick the winning Arena variant", minArgs: 1, usage: "Usage: /pick <agent-name>", when: func(m Model) bool { return m.activePlayArena() != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			arena := m.activePlayArena()
+			if arena == nil {
+				return m.usageErr("Start an Arena with /arena <idea> first.")
+			}
+			return m, m.cmdPickArena(arena.ID, arenaVariantRef(arena, rest))
+		}},
+		{cmd: "/remix", group: "Play", arg: "<instruction>", hint: "remix Arena variants in plain language", minArgs: 1, usage: "Usage: /remix <instruction>", when: func(m Model) bool { return m.activePlayArena() != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			arena := m.activePlayArena()
+			if arena == nil {
+				return m.usageErr("Start an Arena with /arena <idea> first.")
+			}
+			return m, m.cmdRemixArena(arena.ID, rest)
 		}},
 
 		{cmd: "/changes", group: "Changes", hint: "open the change history, Esc closes it", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.openChangeHistory() }},

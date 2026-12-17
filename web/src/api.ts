@@ -97,6 +97,8 @@ export interface BlockedItemV2 {
   title: string;
   body?: string;
   resume?: string;
+  command?: string;
+  rule?: string;
   opened_at: string;
   closed_at?: string;
   answer_json?: unknown;
@@ -122,6 +124,101 @@ export interface V2Snapshot {
   blocked: BlockedItemV2[];
   previews: PreviewV2[];
   usage: Record<string, PlanQuota>;
+}
+
+export interface Sketch {
+  id: string;
+  agent_id: string;
+  name: string;
+  space_id?: string;
+  prompt?: string;
+  model?: string;
+  kind?: string;
+  status: string;
+  summary?: string;
+  files?: Record<string, string>;
+  preview_id?: string;
+  preview_url?: string;
+  screenshot_artifact_id?: string;
+  promoted_space_id?: string;
+  promoted_commit?: string;
+  promoted_change_id?: string;
+  promoted_space?: Project;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SketchInput {
+  prompt: string;
+  model?: string;
+  kind?: "static" | "dynamic";
+}
+
+export interface PromoteSketchInput {
+  space_id?: string;
+  name?: string;
+  stage?: SpaceStage;
+}
+
+export interface ArenaVariant {
+  agent_id: string;
+  label?: string;
+  name?: string;
+  model?: string;
+  family?: string;
+  status?: string;
+  summary?: string;
+  preview_id?: string;
+  preview_url?: string;
+  screenshot_artifact_id?: string;
+  forge_change_id?: string;
+  commit?: string;
+}
+
+export interface Arena {
+  id: string;
+  space_id?: string;
+  prompt?: string;
+  status?: string;
+  variants: ArenaVariant[];
+  winner_agent_id?: string;
+  winner_model?: string;
+  remix_agent_id?: string;
+  remix_preview_url?: string;
+  remixes?: ArenaVariant[];
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ArenaInput {
+  space_id: string;
+  prompt: string;
+  models?: string[];
+  count?: number;
+}
+
+export interface ArenaPickInput {
+  winner_agent_id?: string;
+  remix_prompt?: string;
+  source_agent_ids?: string[];
+}
+
+export interface GuardOverrideInput {
+  space_id?: string;
+  agent_id: string;
+  blocked_id?: string;
+  command: string;
+  rule?: string;
+  reason: string;
+}
+
+export interface GuardOverrideResult {
+  granted: boolean;
+  command_hash?: string;
+  agent_id?: string;
+  space_id?: string;
+  blocked_id?: string;
+  reason?: string;
 }
 
 export interface OrderedEventV2 {
@@ -757,6 +854,54 @@ export function answerBlockedV2(id: string, answer: unknown): Promise<BlockedIte
     method: "POST",
     json: { answer },
   });
+}
+
+// Play surfaces: throwaway Sketches, N-way Creative Arenas, and single-use guard overrides.
+export function createSketch(input: SketchInput): Promise<Sketch> {
+  return apiFetch<Sketch>("/api/v1/sketches", { method: "POST", json: input });
+}
+
+export async function listSketches(): Promise<Sketch[]> {
+  const res = await apiFetch<{ sketches?: Sketch[] }>("/api/v1/sketches");
+  return res.sketches || [];
+}
+
+export function iterateSketch(id: string, message: string): Promise<Sketch> {
+  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}/iterate`, {
+    method: "POST",
+    json: { message },
+  });
+}
+
+export function promoteSketch(id: string, input: PromoteSketchInput = {}): Promise<Sketch> {
+  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}/promote`, {
+    method: "POST",
+    json: input,
+  });
+}
+
+export function discardSketch(id: string): Promise<Sketch> {
+  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}`, { method: "DELETE" });
+}
+
+export function startArena(input: ArenaInput): Promise<Arena> {
+  return apiFetch<Arena>("/api/v1/arenas", { method: "POST", json: input });
+}
+
+export function getArena(id: string): Promise<Arena> {
+  return apiFetch<Arena>(`/api/v1/arenas/${encodeURIComponent(id.trim())}`);
+}
+
+export function pickArena(id: string, input: ArenaPickInput): Promise<Arena> {
+  return apiFetch<Arena>(`/api/v1/arenas/${encodeURIComponent(id.trim())}/pick`, { method: "POST", json: input });
+}
+
+export function remixArena(id: string, remixPrompt: string, sourceAgentIDs?: string[]): Promise<Arena> {
+  return pickArena(id, { remix_prompt: remixPrompt, source_agent_ids: sourceAgentIDs });
+}
+
+export function guardOverride(input: GuardOverrideInput): Promise<GuardOverrideResult> {
+  return apiFetch<GuardOverrideResult>("/api/v1/guard/override", { method: "POST", json: input });
 }
 
 export interface V2EventHandlers {

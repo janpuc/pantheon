@@ -139,6 +139,7 @@ type Manager struct {
 	AdvisorConfig       AdvisorConfig
 	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
+	LiveCheck           func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error)
 	CIPollInterval      time.Duration
 	CIWatchTimeout      time.Duration
 	Logger              *slog.Logger
@@ -1870,33 +1871,32 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 			reason = "Verification failed for " + strings.Join(failed, ", ")
 		}
 	}
+	effectiveDelivery := project.Delivery.Effective(strings.TrimSpace(project.MirrorURL()) != "")
 	if verdict.Success {
 		state, reason = "ready", ""
 		next = "Review and land the change in Forge."
-		if project.Delivery == brain.DeliveryAuto || in.CIRepairOf != "" {
-			if in.RequestAudit && ch.Status == brain.ForgeStatusReady {
-				_, _, _ = m.auditBuild(ctx, &brain.Task{ProjectID: in.ProjectID, Title: ch.Title, Card: &brain.InboxCard{
-					RunID: in.RunID, Model: in.Model, Summary: verdict.Summary, ArtifactID: verdict.ArtifactID, DiffSummary: diffStat, Body: ch.DiffText,
-				}})
-			}
-			ch, reason, err = m.deliverChange(ctx, ch, in)
-			if err != nil {
-				return "", err
-			}
-			if reason != "" {
-				state = "failed"
-				next = "Inspect the draft to see why it could not be delivered."
-			} else if ch.Status == brain.ForgeStatusLanded {
-				state = "delivered"
-				next = "View or undo the delivered change in history."
-			}
+		if in.RequestAudit && ch.Status == brain.ForgeStatusReady {
+			_, _, _ = m.auditBuild(ctx, &brain.Task{ProjectID: in.ProjectID, Title: ch.Title, Card: &brain.InboxCard{
+				RunID: in.RunID, Model: in.Model, Summary: verdict.Summary, ArtifactID: verdict.ArtifactID, DiffSummary: diffStat, Body: ch.DiffText,
+			}})
+		}
+		ch, reason, err = m.deliverChangeWithVerdict(ctx, ch, in, verdict)
+		if err != nil {
+			return "", err
+		}
+		if reason != "" {
+			state = "failed"
+			next = "Inspect the draft to see why it could not be delivered."
+		} else if ch.Status == brain.ForgeStatusLanded {
+			state = "delivered"
+			next = "View or undo the delivered change in history."
 		}
 	}
 	diffSummary := diffStat
 	if diffSummary == "" && (len(ch.Files)+len(ch.DeletedFiles) > 0 || ch.Additions+ch.Deletions > 0) {
 		diffSummary = ch.DiffStat()
 	}
-	if project.Delivery == brain.DeliveryReview && in.CIRepairOf == "" && ch.Status == brain.ForgeStatusReady {
+	if effectiveDelivery == brain.DeliveryManual && in.CIRepairOf == "" && ch.Status == brain.ForgeStatusReady {
 		cardTask := newInboxTask(in.ProjectID, firstNonEmpty(in.Title, "Change ready for Forge: "+in.ProjectID), verdict.Summary, brain.TaskKindHumanGate, 15, &brain.InboxCard{
 			Summary: verdict.Summary, FilesCreated: verdict.FilesCreated, RunID: in.RunID,
 			ArtifactID: verdict.ArtifactID, Artifacts: verdict.OutputArtifacts, DiffSummary: diffSummary,

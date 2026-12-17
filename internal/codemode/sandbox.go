@@ -115,6 +115,42 @@ type ForgeController interface {
 	GitRead(ctx context.Context, spaceID, path, ref string) (string, error)
 }
 
+// SketchInput starts one throwaway Sketch run without a Space or repo requirement.
+type SketchInput struct {
+	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+}
+
+// PromoteSketchInput promotes a Sketch into a real Space.
+type PromoteSketchInput struct {
+	SpaceID string `json:"space_id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Stage   string `json:"stage,omitempty"`
+}
+
+// ArenaInput configures an N-way creative Arena across distinct model families.
+type ArenaInput struct {
+	SpaceID string   `json:"space_id,omitempty"`
+	Prompt  string   `json:"prompt"`
+	Models  []string `json:"models,omitempty"`
+	Count   int      `json:"count,omitempty"`
+}
+
+// ArenaPickInput records a winning Arena variant or requests a remix across source variants.
+type ArenaPickInput struct {
+	WinnerAgentID  string   `json:"winner_agent_id,omitempty"`
+	RemixPrompt    string   `json:"remix_prompt,omitempty"`
+	SourceAgentIDs []string `json:"source_agent_ids,omitempty"`
+}
+
+type PlayController interface {
+	StartSketch(ctx context.Context, in SketchInput) (any, error)
+	PromoteSketch(ctx context.Context, sketchID string, in PromoteSketchInput) (any, error)
+	StartArena(ctx context.Context, in ArenaInput) (any, error)
+	PickArena(ctx context.Context, arenaID string, in ArenaPickInput) (any, error)
+}
+
 type ExecRequest struct {
 	Code      string `json:"code"`
 	TimeoutMs int    `json:"timeout_ms,omitempty"`
@@ -137,6 +173,7 @@ type Engine struct {
 	LLM   LLMCaller
 	Runs  RunStarter
 	Forge ForgeController
+	Play  PlayController
 	Web   *WebClient
 
 	poolMu       sync.Mutex
@@ -320,6 +357,11 @@ declare const pantheon: {
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
   webSearch(query: string, limit?: number): Array<{ title: string; url: string; snippet?: string }>;
   proposeClaim(claim: { scope?: string; layer?: string; statement: string; confidence?: number }): { id: string };
+  // Play helpers for throwaway Sketches and N-way Creative Arenas instead of a full Space build.
+  startSketch(prompt: string, opts?: { model?: string; kind?: 'static' | 'dynamic' }): any;
+  promoteSketch(id: string, opts?: { space_id?: string; name?: string; stage?: string }): any;
+  startArena(prompt: string, opts?: { space_id?: string; models?: string[]; count?: number }): any;
+  pickArena(id: string, opts?: { winner_agent_id?: string; remix_prompt?: string; source_agent_ids?: string[] }): any;
   // Use only when an irreversible action needs a human decision.
   emitCard(card: { project_id?: string; title: string; summary: string; body?: string; options?: Array<{ key: string; label: string }> }): { id: string };
   listArtifacts(projectId?: string): Array<{ id: string; filename: string; content_type: string; size_bytes: number; download_url: string }>;
@@ -1190,6 +1232,73 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		}),
 		"webFetch":  webFetchFn,
 		"webSearch": webSearchFn,
+		"startSketch": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Play == nil {
+				return nil, fmt.Errorf("workflow play controller not configured")
+			}
+			prompt := a.trimStr(0, "")
+			if prompt == "" {
+				return nil, fmt.Errorf("pantheon.startSketch requires a non-empty prompt")
+			}
+			in := SketchInput{Prompt: prompt}
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("decode startSketch options: %w", err)
+			}
+			in.Prompt = prompt
+			return e.Play.StartSketch(ctx, in)
+		}),
+		"promoteSketch": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Play == nil {
+				return nil, fmt.Errorf("workflow play controller not configured")
+			}
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.promoteSketch requires a non-empty sketch id")
+			}
+			var in PromoteSketchInput
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("decode promoteSketch options: %w", err)
+			}
+			return e.Play.PromoteSketch(ctx, id, in)
+		}),
+		"startArena": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Play == nil {
+				return nil, fmt.Errorf("workflow play controller not configured")
+			}
+			prompt := a.trimStr(0, "")
+			if prompt == "" {
+				return nil, fmt.Errorf("pantheon.startArena requires a non-empty prompt")
+			}
+			in := ArenaInput{Prompt: prompt}
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("decode startArena options: %w", err)
+			}
+			in.Prompt = prompt
+			in.SpaceID = firstStr(in.SpaceID, req.ProjectID)
+			if in.SpaceID == "" {
+				in.SpaceID = "play"
+				if hasBrain {
+					if _, err := e.Brain.Store.GetProject(ctx, "play"); err != nil {
+						_ = e.Brain.Store.UpsertProject(ctx, &brain.Project{ID: "play", Name: "Play", Stage: brain.StageBuilding, DefaultBranch: "main"})
+					}
+				}
+			}
+			return e.Play.StartArena(ctx, in)
+		}),
+		"pickArena": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			if e.Play == nil {
+				return nil, fmt.Errorf("workflow play controller not configured")
+			}
+			id := a.trimStr(0, "")
+			if id == "" {
+				return nil, fmt.Errorf("pantheon.pickArena requires a non-empty arena id")
+			}
+			var in ArenaPickInput
+			if err := a.jsonInto(1, &in); err != nil {
+				return nil, fmt.Errorf("decode pickArena options: %w", err)
+			}
+			return e.Play.PickArena(ctx, id, in)
+		}),
 	})
 
 	// Mouth-only local.* tools (STRICTLY bound only when an active LocalBridge is attached to ctx).

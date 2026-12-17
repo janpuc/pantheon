@@ -1041,6 +1041,104 @@ type V2AgentDetail struct {
 	Result   *brain.Run           `json:"result"`
 }
 
+// Sketch is one throwaway Play artifact with a living Preview and optional Space promotion.
+type Sketch struct {
+	ID                   string         `json:"id"`
+	AgentID              string         `json:"agent_id"`
+	Name                 string         `json:"name"`
+	SpaceID              string         `json:"space_id,omitempty"`
+	Prompt               string         `json:"prompt,omitempty"`
+	Model                string         `json:"model,omitempty"`
+	Kind                 string         `json:"kind,omitempty"`
+	Status               string         `json:"status,omitempty"`
+	Summary              string         `json:"summary,omitempty"`
+	PreviewID            string         `json:"preview_id,omitempty"`
+	PreviewURL           string         `json:"preview_url,omitempty"`
+	ScreenshotArtifactID string         `json:"screenshot_artifact_id,omitempty"`
+	PromotedSpaceID      string         `json:"promoted_space_id,omitempty"`
+	PromotedCommit       string         `json:"promoted_commit,omitempty"`
+	PromotedChangeID     string         `json:"promoted_change_id,omitempty"`
+	PromotedSpace        *brain.Project `json:"promoted_space,omitempty"`
+	CreatedAt            time.Time      `json:"created_at,omitempty"`
+	UpdatedAt            time.Time      `json:"updated_at,omitempty"`
+}
+
+type SketchInput struct {
+	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+}
+
+type PromoteSketchInput struct {
+	SpaceID string `json:"space_id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Stage   string `json:"stage,omitempty"`
+}
+
+// ArenaVariant is one parallel child Agent in a Creative Arena.
+type ArenaVariant struct {
+	AgentID              string `json:"agent_id"`
+	Label                string `json:"label,omitempty"`
+	Name                 string `json:"name,omitempty"`
+	Model                string `json:"model,omitempty"`
+	Family               string `json:"family,omitempty"`
+	Status               string `json:"status,omitempty"`
+	Summary              string `json:"summary,omitempty"`
+	PreviewID            string `json:"preview_id,omitempty"`
+	PreviewURL           string `json:"preview_url,omitempty"`
+	ScreenshotArtifactID string `json:"screenshot_artifact_id,omitempty"`
+	ForgeChangeID        string `json:"forge_change_id,omitempty"`
+	Commit               string `json:"commit,omitempty"`
+}
+
+// Arena is one open creative comparison waiting for a pick or remix.
+type Arena struct {
+	ID              string         `json:"id"`
+	SpaceID         string         `json:"space_id,omitempty"`
+	Prompt          string         `json:"prompt,omitempty"`
+	Status          string         `json:"status,omitempty"`
+	Variants        []ArenaVariant `json:"variants,omitempty"`
+	WinnerAgentID   string         `json:"winner_agent_id,omitempty"`
+	WinnerModel     string         `json:"winner_model,omitempty"`
+	RemixAgentID    string         `json:"remix_agent_id,omitempty"`
+	RemixPreviewURL string         `json:"remix_preview_url,omitempty"`
+	Remixes         []ArenaVariant `json:"remixes,omitempty"`
+	CreatedAt       time.Time      `json:"created_at,omitempty"`
+	UpdatedAt       time.Time      `json:"updated_at,omitempty"`
+}
+
+type ArenaInput struct {
+	SpaceID string   `json:"space_id"`
+	Prompt  string   `json:"prompt"`
+	Models  []string `json:"models,omitempty"`
+	Count   int      `json:"count,omitempty"`
+}
+
+type ArenaPickInput struct {
+	WinnerAgentID  string   `json:"winner_agent_id,omitempty"`
+	RemixPrompt    string   `json:"remix_prompt,omitempty"`
+	SourceAgentIDs []string `json:"source_agent_ids,omitempty"`
+}
+
+// GuardOverrideInput grants one single-use override for an exact hard-denied command.
+type GuardOverrideInput struct {
+	SpaceID   string `json:"space_id,omitempty"`
+	AgentID   string `json:"agent_id"`
+	BlockedID string `json:"blocked_id,omitempty"`
+	Command   string `json:"command"`
+	Rule      string `json:"rule,omitempty"`
+	Reason    string `json:"reason"`
+}
+
+type GuardOverrideResult struct {
+	Granted     bool   `json:"granted"`
+	CommandHash string `json:"command_hash,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
+	SpaceID     string `json:"space_id,omitempty"`
+	BlockedID   string `json:"blocked_id,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
 // V2Event is one ordered event from GET /api/v1/events.
 type V2Event struct {
 	Seq     int64           `json:"seq,omitempty"`
@@ -1117,6 +1215,71 @@ func (c *Client) AnswerBlocked(ctx context.Context, id, answer string) error {
 		return fmt.Errorf("blocked item id is required")
 	}
 	return c.post(ctx, "/api/v1/blocked/"+url.PathEscape(ref)+"/answer", map[string]any{"answer": answer})
+}
+
+// StartSketch launches one throwaway Sketch with no Space ceremony.
+func (c *Client) StartSketch(ctx context.Context, in SketchInput) (*Sketch, error) {
+	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches", in)
+}
+
+// ListSketches returns persisted Sketches ordered newest first.
+func (c *Client) ListSketches(ctx context.Context) ([]Sketch, error) {
+	return apiKey[[]Sketch](c, ctx, http.MethodGet, "/api/v1/sketches", nil, "sketches")
+}
+
+// IterateSketch runs a follow-up Sketch generation and refreshes its living Preview.
+func (c *Client) IterateSketch(ctx context.Context, id, message string) (*Sketch, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("sketch id is required")
+	}
+	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches/"+url.PathEscape(ref)+"/iterate", map[string]any{"message": message})
+}
+
+// PromoteSketch transactionally promotes a Sketch into a real Space.
+func (c *Client) PromoteSketch(ctx context.Context, id string, in PromoteSketchInput) (*Sketch, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("sketch id is required")
+	}
+	return apiDo[*Sketch](c, ctx, http.MethodPost, "/api/v1/sketches/"+url.PathEscape(ref)+"/promote", in)
+}
+
+// DiscardSketch expires a Sketch Preview and marks the Sketch discarded.
+func (c *Client) DiscardSketch(ctx context.Context, id string) (*Sketch, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("sketch id is required")
+	}
+	return apiDo[*Sketch](c, ctx, http.MethodDelete, "/api/v1/sketches/"+url.PathEscape(ref), nil)
+}
+
+// StartArena launches two or three parallel variants across distinct model families.
+func (c *Client) StartArena(ctx context.Context, in ArenaInput) (*Arena, error) {
+	return apiDo[*Arena](c, ctx, http.MethodPost, "/api/v1/arenas", in)
+}
+
+// GetArena loads one persisted Arena with its variants and Previews.
+func (c *Client) GetArena(ctx context.Context, id string) (*Arena, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("arena id is required")
+	}
+	return apiDo[*Arena](c, ctx, http.MethodGet, "/api/v1/arenas/"+url.PathEscape(ref), nil)
+}
+
+// PickArena records a winning variant or launches a remix Agent.
+func (c *Client) PickArena(ctx context.Context, id string, in ArenaPickInput) (*Arena, error) {
+	ref := strings.TrimSpace(id)
+	if ref == "" {
+		return nil, fmt.Errorf("arena id is required")
+	}
+	return apiDo[*Arena](c, ctx, http.MethodPost, "/api/v1/arenas/"+url.PathEscape(ref)+"/pick", in)
+}
+
+// GuardOverride grants a single-use override for one exact hard-denied command.
+func (c *Client) GuardOverride(ctx context.Context, in GuardOverrideInput) (*GuardOverrideResult, error) {
+	return apiDo[*GuardOverrideResult](c, ctx, http.MethodPost, "/api/v1/guard/override", in)
 }
 
 // StreamEventsV2 replays ordered v2 events after afterSeq and streams live events with Last-Event-ID resume.

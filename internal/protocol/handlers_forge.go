@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -136,6 +137,16 @@ func (s *Server) handleUndoForgeChange() http.HandlerFunc {
 		}
 		sp.SetAttr("space_id", ch.SpaceID)
 		sp.End(nil)
+		if proj, perr := s.Brain.Store.GetProject(ctx, ch.SpaceID); perr == nil && proj != nil && strings.TrimSpace(proj.MirrorURL()) != "" {
+			head, _ := s.forge().HeadCommit(ctx, ch.SpaceID)
+			data, _ := json.Marshal(map[string]any{
+				"space_id": ch.SpaceID, "change_id": ch.ID, "run_id": ch.RunID, "agent_id": ch.RunID,
+				"commit": head, "reverted_commit": head, "summary": "Undid the published change with a forward revert commit.",
+			})
+			if _, eerr := s.Brain.Store.AppendOrderedEvent(ctx, brain.OrderedEventInput{SpaceID: ch.SpaceID, AgentID: ch.RunID, RunID: ch.RunID, Kind: brain.EventResultUndone, Data: data}); eerr != nil && s.Logger != nil {
+				s.Logger.Warn("append undo event failed", "change_id", ch.ID, "err", eerr)
+			}
+		}
 		s.Logger.Info("forge_action", "trace_id", telemetry.TraceIDFromContext(ctx), "action", "undo", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "duration_ms", time.Since(start).Milliseconds())
 		s.publishForgeChange(map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "undo"})
 		s.refreshForgeMetrics(ctx)

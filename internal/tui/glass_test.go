@@ -526,3 +526,248 @@ func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 		assertCopyLaw(t, fmt.Sprintf("glass trace %dx%d", size[0], size[1]), fm.View())
 	}
 }
+
+func TestGlassPlaySketchPromoteAndIrreversibleOverride(t *testing.T) {
+	var mu sync.Mutex
+	var sketchBody, promoteBody, overrideBody map[string]any
+	var eventsHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sketches":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			sketchBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(Sketch{
+				ID: "sk-1", AgentID: "ag-sk", Name: "sketch-retro-clock", SpaceID: "sketch-sk-1",
+				Prompt: "retro clock", Model: "test/model", Kind: "static", Status: "active",
+				Summary: "A retro clock", PreviewID: "p-sk", PreviewURL: "/preview/ag-sk/",
+				CreatedAt: testClock, UpdatedAt: testClock,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sketches/sk-1/promote":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			promoteBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(Sketch{
+				ID: "sk-1", AgentID: "ag-sk", Name: "sketch-retro-clock", Status: "promoted",
+				PreviewURL: "/preview/ag-sk/", PromotedSpaceID: "clock",
+				PromotedSpace: &brain.Project{ID: "clock", Name: "Clock", Stage: brain.StageBuilding, DefaultBranch: "main"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/guard/override":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			overrideBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"granted": true, "blocked_id": "b-ir", "reason": body["reason"]})
+		case r.URL.Path == "/api/v1/stream/events":
+			eventsHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := testModel(t, 120, 36)
+	m.project = "demo"
+	m.client = NewClient(srv.URL, "tok")
+	m.items = []ChatItem{{Role: "user", Text: "sketch a retro clock"}}
+	m.refreshViewportContent()
+
+	m.setComposerValue("/sketch retro clock")
+	next, cmd := m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	mu.Lock()
+	if sketchBody["prompt"] != "retro clock" {
+		t.Fatalf("sketch body = %v", sketchBody)
+	}
+	mu.Unlock()
+	if m.activeSketch == nil || m.activeSketch.ID != "sk-1" {
+		t.Fatalf("expected active sketch sk-1, got %+v", m.activeSketch)
+	}
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"sketch-retro-clock", "/preview/ag-sk/", "A retro clock"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the Stream after /sketch, got:\n%s", want, plain)
+		}
+	}
+
+	m.setComposerValue("/promote clock")
+	next, cmd = m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, follow := m.Update(msg)
+		m = next.(Model)
+		for _, nextMsg := range runBatchCmds(follow) {
+			next, _ = m.Update(nextMsg)
+			m = next.(Model)
+		}
+	}
+	mu.Lock()
+	if promoteBody["space_id"] != "clock" || promoteBody["name"] != "clock" {
+		t.Fatalf("promote body = %v", promoteBody)
+	}
+	mu.Unlock()
+	if m.project != "clock" {
+		t.Fatalf("expected /promote to step into the new Space, project=%q", m.project)
+	}
+	if m.activeSketch == nil || m.activeSketch.Status != "promoted" {
+		t.Fatalf("expected promoted active sketch, got %+v", m.activeSketch)
+	}
+	if eventsHits.Load() == 0 {
+		t.Fatal("expected /promote to refresh the new Space events")
+	}
+
+	// An irreversible Blocked item answers through the single-use guard override.
+	m.blocked = []brain.BlockedItem{{
+		ID: "b-ir", SpaceID: "clock", AgentID: "ag-sk", Kind: "irreversible",
+		Title: "Hard-deny: kubectl-delete-persistent", Resume: "Approve a single-use override with a reason",
+		Command: "kubectl delete pvc data-0", Rule: "kubectl-delete-persistent", OpenedAt: testClock,
+	}}
+	m.refreshViewportContent()
+	plain = stripOSCAndCSI(m.View())
+	for _, want := range []string{"kubectl-delete-persistent", "kubectl delete pvc data-0", "/answer <reason>"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the irreversible Blocked banner, got:\n%s", want, plain)
+		}
+	}
+	m.setComposerValue("/answer Jan approved one-off cleanup")
+	next, cmd = m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	mu.Lock()
+	if overrideBody["space_id"] != "clock" || overrideBody["agent_id"] != "ag-sk" || overrideBody["blocked_id"] != "b-ir" ||
+		overrideBody["command"] != "kubectl delete pvc data-0" || overrideBody["rule"] != "kubectl-delete-persistent" ||
+		overrideBody["reason"] != "Jan approved one-off cleanup" {
+		t.Fatalf("override body = %v", overrideBody)
+	}
+	mu.Unlock()
+	if len(m.blocked) != 0 {
+		t.Fatalf("expected the irreversible Blocked item to clear after override, got %+v", m.blocked)
+	}
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "◆ Blocked") {
+		t.Fatalf("expected no Blocked banner after override, got:\n%s", plain)
+	}
+}
+
+func TestGlassPlayArenaRemixPickAndFold(t *testing.T) {
+	var mu sync.Mutex
+	var arenaBody, pickBody, remixBody map[string]any
+	variants := []ArenaVariant{
+		{AgentID: "ag-a", Label: "A", Name: "arena-a", Model: "vendor/model-a", Status: "ready", Summary: "Bold layout", PreviewURL: "/preview/ag-a/"},
+		{AgentID: "ag-b", Label: "B", Name: "arena-b", Model: "vendor/model-b", Status: "ready", Summary: "Smooth motion", PreviewURL: "/preview/ag-b/"},
+		{AgentID: "ag-c", Label: "C", Name: "arena-c", Model: "vendor/model-c", Status: "ready", Summary: "Tiny footprint", PreviewURL: "/preview/ag-c/"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/arenas":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			arenaBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(Arena{ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "open", Variants: variants})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/arenas/ar-1/pick":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if _, ok := body["remix_prompt"]; ok {
+				remixBody = body
+			} else {
+				pickBody = body
+			}
+			mu.Unlock()
+			if prompt, _ := body["remix_prompt"].(string); prompt != "" {
+				remix := ArenaVariant{AgentID: "ag-remix", Label: "R", Name: "arena-remix", Model: "vendor/model-b", Status: "ready", Summary: prompt, PreviewURL: "/preview/ag-remix/"}
+				_ = json.NewEncoder(w).Encode(Arena{
+					ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "remixed",
+					Variants: variants, Remixes: []ArenaVariant{remix}, RemixAgentID: remix.AgentID, RemixPreviewURL: remix.PreviewURL,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(Arena{
+				ID: "ar-1", SpaceID: "demo", Prompt: "three landing pages", Status: "picked",
+				Variants: variants, WinnerAgentID: "ag-a", WinnerModel: "vendor/model-a",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := testModel(t, 140, 44)
+	m.project = "demo"
+	m.client = NewClient(srv.URL, "tok")
+	m.items = []ChatItem{{Role: "user", Text: "try 3 variants of a landing page"}}
+	m.refreshViewportContent()
+
+	m.setComposerValue("/arena three landing pages")
+	next, cmd := m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	mu.Lock()
+	if arenaBody["space_id"] != "demo" || arenaBody["prompt"] != "three landing pages" {
+		t.Fatalf("arena body = %v", arenaBody)
+	}
+	mu.Unlock()
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"Arena", "arena-a", "arena-b", "arena-c", "model-a", "model-b", "model-c", "/preview/ag-a/", "/preview/ag-b/", "/preview/ag-c/"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the inline Arena card, got:\n%s", want, plain)
+		}
+	}
+
+	m.setComposerValue("/remix take B's motion with A's speed")
+	next, cmd = m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	mu.Lock()
+	if remixBody["remix_prompt"] != "take B's motion with A's speed" {
+		t.Fatalf("remix body = %v", remixBody)
+	}
+	mu.Unlock()
+	plain = stripOSCAndCSI(m.View())
+	for _, want := range []string{"arena-remix", "/preview/ag-remix/", "take B's motion with A's speed"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected %q in the remixed Arena card, got:\n%s", want, plain)
+		}
+	}
+
+	m.setComposerValue("/pick arena-a")
+	next, cmd = m.handleComposerEnter()
+	m = next.(Model)
+	for _, msg := range runBatchCmds(cmd) {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	mu.Lock()
+	if pickBody["winner_agent_id"] != "ag-a" {
+		t.Fatalf("pick body = %v", pickBody)
+	}
+	mu.Unlock()
+	if m.activePlayArena() != nil {
+		t.Fatalf("expected the picked Arena card to fold away, got %+v", m.playArena)
+	}
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "compare variants side by side") || strings.Contains(plain, "/preview/ag-b/") {
+		t.Fatalf("expected the Arena card hidden after pick, got:\n%s", plain)
+	}
+}

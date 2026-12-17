@@ -286,6 +286,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_previews_space ON previews(space_id)`,
 		`CREATE TABLE IF NOT EXISTS blocked_items (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'question', title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', resume TEXT NOT NULL DEFAULT '', opened_at TIMESTAMP NOT NULL, closed_at TIMESTAMP NULL, answer_json TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS idx_blocked_items_space_open ON blocked_items(space_id, closed_at)`,
+		`CREATE TABLE IF NOT EXISTS guard_overrides (agent_id TEXT NOT NULL, command_hash TEXT NOT NULL, space_id TEXT NOT NULL DEFAULT '', blocked_id TEXT NOT NULL DEFAULT '', command TEXT NOT NULL DEFAULT '', rule TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', consumed BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, consumed_at TIMESTAMP NULL, PRIMARY KEY (agent_id, command_hash))`,
 		`CREATE TABLE IF NOT EXISTS checked_rules (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', spec_json TEXT NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS watchers (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', every_sec INTEGER NOT NULL DEFAULT 0, next_at TIMESTAMP NULL, cooldown_sec INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 2, enabled BOOLEAN NOT NULL DEFAULT TRUE)`,
 		`CREATE TABLE IF NOT EXISTS incidents (fingerprint TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', watcher_id TEXT NOT NULL DEFAULT '', first_at TIMESTAMP NOT NULL, last_at TIMESTAMP NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, agent_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open')`,
@@ -403,6 +404,20 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "projects", "delivery", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
 		return err
 	}
+	if err := s.addColumn(ctx, "projects", "delivery_exclude_paths_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "projects", "live_check_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	for column, definition := range map[string]string{
+		"command": "TEXT NOT NULL DEFAULT ''",
+		"rule":    "TEXT NOT NULL DEFAULT ''",
+	} {
+		if err := s.addColumn(ctx, "blocked_items", column, definition); err != nil {
+			return err
+		}
+	}
 	if err := s.addColumn(ctx, "runs", "origin_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -421,22 +436,26 @@ func (s *Store) migrate(ctx context.Context) error {
 
 // --- Projects ---
 
-const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at, delivery`
+const projectCols = `id, name, stage, repo_url, default_branch, manifest_json, resume_json, wake_condition, last_touched_at, created_at, updated_at, delivery, delivery_exclude_paths_json, live_check_json`
 
 func scanProject(r rowScanner) (Project, error) {
 	var p Project
-	var stage, manifestJSON, resumeJSON string
-	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt, &p.Delivery); err != nil {
+	var stage, manifestJSON, resumeJSON, excludeJSON, liveCheckJSON string
+	if err := r.Scan(&p.ID, &p.Name, &stage, &p.RepoURL, &p.DefaultBranch, &manifestJSON, &resumeJSON, &p.WakeCondition, &p.LastTouchedAt, &p.CreatedAt, &p.UpdatedAt, &p.Delivery, &excludeJSON, &liveCheckJSON); err != nil {
 		return p, err
 	}
 	setProjectStage(&p, ProjectStage(stage))
 	p.Resume = unmarshalPtr[ProjectResume](resumeJSON)
+	p.LiveCheck = unmarshalPtr[LiveCheck](liveCheckJSON)
+	unmarshalInto(excludeJSON, &p.DeliveryExcludePaths)
+	if p.DeliveryExcludePaths == nil {
+		p.DeliveryExcludePaths = []string{}
+	}
 	unmarshalInto(manifestJSON, &p.Manifest)
 	return p, nil
 }
 
-func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
-	now := time.Now().UTC()
+func normalizeProject(p *Project, now time.Time) error {
 	setDefault(&p.CreatedAt, now)
 	setDefault(&p.UpdatedAt, now)
 	setDefault(&p.LastTouchedAt, now)
@@ -446,24 +465,104 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	setProjectStage(p, p.Stage)
 	setDefault(&p.DefaultBranch, "main")
 	if p.Delivery != "" && !p.Delivery.Valid() {
-		return fmt.Errorf("delivery must be auto or review")
+		return fmt.Errorf("delivery must be auto, manual, land, publish, deploy, or review")
 	}
-	if err := s.execErr(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'auto'))
+	if p.LiveCheck != nil {
+		kind := strings.ToLower(strings.TrimSpace(p.LiveCheck.Kind))
+		p.LiveCheck.Kind = kind
+		if kind != "" || strings.TrimSpace(p.LiveCheck.Target) != "" {
+			if !p.LiveCheck.Valid() {
+				return fmt.Errorf("live_check kind must be http, flux, ci, release, or command with a target")
+			}
+		}
+		if p.LiveCheck.TimeoutSec <= 0 {
+			p.LiveCheck.TimeoutSec = 60
+		}
+	}
+	cleaned := make([]string, 0, len(p.DeliveryExcludePaths))
+	for _, pattern := range p.DeliveryExcludePaths {
+		if trimmed := strings.TrimSpace(pattern); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	p.DeliveryExcludePaths = cleaned
+	return nil
+}
+
+func upsertProjectTx(ctx context.Context, tx *sql.Tx, s *Store, p *Project) error {
+	liveCheckJSON := ""
+	if p.LiveCheck != nil {
+		liveCheckJSON = marshalJSON(p.LiveCheck)
+	}
+	_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'auto'), ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, stage=excluded.stage, repo_url=excluded.repo_url,
 		default_branch=excluded.default_branch, manifest_json=excluded.manifest_json,
 		delivery=COALESCE(NULLIF(?, ''), projects.delivery),
+		delivery_exclude_paths_json=CASE WHEN excluded.delivery_exclude_paths_json != '[]' THEN excluded.delivery_exclude_paths_json ELSE projects.delivery_exclude_paths_json END,
+		live_check_json=CASE WHEN excluded.live_check_json != '' THEN excluded.live_check_json ELSE projects.live_check_json END,
 		resume_json=CASE WHEN excluded.resume_json != '' THEN excluded.resume_json ELSE projects.resume_json END,
-		wake_condition=excluded.wake_condition, last_touched_at=excluded.last_touched_at, updated_at=excluded.updated_at`,
-		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, p.Delivery, p.Delivery); err != nil {
+		wake_condition=excluded.wake_condition, last_touched_at=excluded.last_touched_at, updated_at=excluded.updated_at`),
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition, p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, p.Delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON, p.Delivery)
+	return err
+}
+
+func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
+	now := time.Now().UTC()
+	if err := normalizeProject(p, now); err != nil {
+		return err
+	}
+	if err := s.writeTx(ctx, func(tx *sql.Tx) error { return upsertProjectTx(ctx, tx, s, p) }); err != nil {
 		return err
 	}
 	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
 	return nil
 }
 
+// UpsertProjectWithOrderedEvents writes a Space and its ordered events in one transaction.
+func (s *Store) UpsertProjectWithOrderedEvents(ctx context.Context, p *Project, events []OrderedEventInput) ([]OrderedEvent, error) {
+	now := time.Now().UTC()
+	if err := normalizeProject(p, now); err != nil {
+		return nil, err
+	}
+	var appended []OrderedEvent
+	if err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		if err := upsertProjectTx(ctx, tx, s, p); err != nil {
+			return err
+		}
+		for _, in := range events {
+			if strings.TrimSpace(in.SpaceID) == "" {
+				in.SpaceID = p.ID
+			}
+			if len(in.Data) == 0 {
+				switch in.Kind {
+				case EventSpaceCreated:
+					in.Data, _ = json.Marshal(p)
+				case EventSpaceStage:
+					in.Data, _ = json.Marshal(map[string]any{
+						"space_id": p.ID, "stage": p.Stage, "stage_label": p.StageLabel, "project": p,
+					})
+				}
+			}
+			ev, err := s.appendOrderedEventTx(ctx, tx, in)
+			if err != nil {
+				return err
+			}
+			appended = append(appended, ev)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, ev := range appended {
+		s.emitOrderedPulse(ev)
+	}
+	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
+	return appended, nil
+}
+
 func (s *Store) SetProjectDelivery(ctx context.Context, id string, delivery DeliveryMode) (*Project, error) {
 	if !delivery.Valid() {
-		return nil, fmt.Errorf("delivery must be auto or review")
+		return nil, fmt.Errorf("delivery must be auto, manual, land, publish, deploy, or review")
 	}
 	res, err := s.exec(ctx, `UPDATE projects SET delivery=?, updated_at=? WHERE id=?`, delivery, time.Now().UTC(), id)
 	if err := affectedStatus(res, err); errors.Is(err, ErrStateChanged) {
@@ -472,6 +571,23 @@ func (s *Store) SetProjectDelivery(ctx context.Context, id string, delivery Deli
 		return nil, err
 	}
 	s.notify(ctx, PulseProjectUpdated, id, id)
+	return s.GetProject(ctx, id)
+}
+
+// UpdateProjectDeliveryPolicy updates the delivery mode, path exclusions, and live check together.
+func (s *Store) UpdateProjectDeliveryPolicy(ctx context.Context, id string, delivery DeliveryMode, excludePaths []string, liveCheck *LiveCheck) (*Project, error) {
+	p, err := s.GetProject(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if delivery != "" {
+		p.Delivery = delivery
+	}
+	p.DeliveryExcludePaths = append([]string(nil), excludePaths...)
+	p.LiveCheck = liveCheck
+	if err := s.UpsertProject(ctx, p); err != nil {
+		return nil, err
+	}
 	return s.GetProject(ctx, id)
 }
 
@@ -1331,6 +1447,24 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 	return s.execErr(ctx, `INSERT INTO pantheon_meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, key, value, time.Now().UTC())
 }
 
+// ListMetaPrefix returns every metadata entry whose key starts with prefix in key order.
+func (s *Store) ListMetaPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	rows, err := s.query(ctx, `SELECT key, value FROM pantheon_meta WHERE key LIKE ? ORDER BY key ASC`, prefix+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) UpsertPushSubscription(ctx context.Context, sub *PushSubscriptionRecord) error {
 	if sub == nil || strings.TrimSpace(sub.Endpoint) == "" || strings.TrimSpace(sub.P256DH) == "" || strings.TrimSpace(sub.Auth) == "" {
 		return fmt.Errorf("endpoint, p256dh, and auth are required")
@@ -1429,7 +1563,7 @@ func (s *Store) SplitProject(ctx context.Context, sourceID string, req SplitProj
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		srcResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split %s into dedicated project %s.", newName, newID), NextSuggestedAction: "Continue work on remaining tasks or open /in " + newID + ".", UpdatedAt: now})
 		newResume := marshalJSON(ProjectResume{CurrentState: fmt.Sprintf("Split from project %s (%d repo(s), %d task(s), %d claim(s)).", sourceID, len(movedRepos), len(req.TaskIDs), len(req.ClaimIDs)), NextSuggestedAction: "Mount /in " + newID + " in Stream or trigger a focused build.", UpdatedAt: now})
-		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'auto')`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'auto', '[]', '')`), newID, newName, string(src.Stage), newRepoURL, newBranch, marshalJSON(newManifest), newResume, now, now, now); err != nil {
 			return fmt.Errorf("create split project %s: %w", newID, err)
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE projects SET repo_url=?, manifest_json=?, resume_json=?, updated_at=?, last_touched_at=? WHERE id=?`), src.RepoURL, marshalJSON(src.Manifest), srcResume, now, now, sourceID); err != nil {

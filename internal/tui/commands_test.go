@@ -14,12 +14,13 @@ var removedSlashCommands = []string{
 	"/intelligence", "/haptics", "/detach", "/download", "/unpin",
 }
 
-// TestSlashMenuHasExactlyTwentyOneCommands checks the size and the names of the menu.
-func TestSlashMenuHasExactlyTwentyOneCommands(t *testing.T) {
+// TestSlashMenuHasExactlyTwentySixCommands checks the size and the names of the menu.
+func TestSlashMenuHasExactlyTwentySixCommands(t *testing.T) {
 	want := []string{
 		"/in", "/out", "/local", "/revert",
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
+		"/sketch", "/promote", "/arena", "/pick", "/remix",
 		"/changes", "/build", "/steer", "/cancel",
 		"/quotas", "/keys", "/quit",
 	}
@@ -46,6 +47,7 @@ func TestSlashMenuGroupsTheCommands(t *testing.T) {
 		"Space":   {"/in", "/out", "/local", "/revert"},
 		"Model":   {"/model", "/deep", "/compare"},
 		"Stream":  {"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer"},
+		"Play":    {"/sketch", "/promote", "/arena", "/pick", "/remix"},
 		"Changes": {"/changes", "/build", "/steer", "/cancel"},
 		"App":     {"/quotas", "/keys", "/quit"},
 	}
@@ -68,6 +70,7 @@ func TestSlashMenuOrderFollowsTheGroupOrder(t *testing.T) {
 		"/in", "/local",
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
+		"/sketch", "/promote", "/arena",
 		"/changes", "/build",
 		"/quotas", "/keys", "/quit",
 	}
@@ -81,7 +84,7 @@ func TestSlashMenuOrderFollowsTheGroupOrder(t *testing.T) {
 func TestSlashMenuHidesTheConditionalCommands(t *testing.T) {
 	m := testModel(t, 120, 36)
 	always := m.matchingSlashCommands("/")
-	for _, cmd := range []string{"/out", "/revert", "/steer", "/cancel"} {
+	for _, cmd := range []string{"/out", "/revert", "/pick", "/remix", "/steer", "/cancel"} {
 		if slices.ContainsFunc(always, func(sc SlashCommand) bool { return sc.Cmd == cmd }) {
 			t.Fatalf("expected %s to stay out of the menu while it does not apply", cmd)
 		}
@@ -92,6 +95,15 @@ func TestSlashMenuHidesTheConditionalCommands(t *testing.T) {
 	sp.project = "demo"
 	if !slices.ContainsFunc(sp.matchingSlashCommands("/"), func(sc SlashCommand) bool { return sc.Cmd == "/out" }) {
 		t.Fatal("expected /out in the menu inside a Space")
+	}
+
+	// /pick and /remix apply while an Arena is active.
+	ar := testModel(t, 120, 36)
+	ar.playArena = &Arena{ID: "ar-1", Status: "open"}
+	for _, cmd := range []string{"/pick", "/remix"} {
+		if !slices.ContainsFunc(ar.matchingSlashCommands("/"), func(sc SlashCommand) bool { return sc.Cmd == cmd }) {
+			t.Fatalf("expected %s in the menu while an Arena is open", cmd)
+		}
 	}
 
 	// /steer and /cancel apply while a change runs.

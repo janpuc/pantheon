@@ -360,7 +360,7 @@ func execInPod(
 	opts ExecOpts,
 	useLandlock bool,
 ) (ExecResult, error) {
-	if res, err := validateExecCmd(cmd); err != nil {
+	if res, err := validateExecCmd(ctx, cmd); err != nil {
 		return res, err
 	}
 	if podName == "" {

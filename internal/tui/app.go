@@ -261,6 +261,8 @@ type Model struct {
 	v2EventsCh                                          <-chan V2Event
 	v2EventsCancel                                      context.CancelFunc
 	v2EventsStarted                                     bool
+	activeSketch                                        *Sketch
+	playArena                                           *Arena
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -570,6 +572,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleV2Steer(msg)
 	case v2AnswerMsg:
 		return m.handleV2Answer(msg)
+	case playResultMsg:
+		return m.handlePlayResult(msg)
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))
