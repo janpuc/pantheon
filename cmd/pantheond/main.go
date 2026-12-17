@@ -25,7 +25,6 @@ import (
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
@@ -222,7 +221,6 @@ func main() {
 		webPush = notify.NewWebPushNotifier(vapidKeys, protocol.StorePushAdapter{Store: store})
 	}
 	notifier := notify.NewMultiNotifier(pushover, webPush)
-	shipper := gitship.NewShipperWithConfig(os.Getenv("PANTHEON_GITHUB_TOKEN"), srvCfg.Git.Provider, srvCfg.Git.Host, srvCfg.Git.APIBase)
 
 	broker := protocol.NewBroker()
 	forgeMgr := forge.NewManager(store, envOr("PANTHEON_REPOS_DIR", filepath.Join(filepath.Dir(artifactDir), "repos")), os.Getenv("PANTHEON_GITHUB_TOKEN"), logger)
@@ -257,7 +255,6 @@ func main() {
 		WorkerImage:         workerImage,
 		Publish:             broker.Publish,
 		Notifier:            notifier,
-		Shipper:             shipper,
 		Forge:               forgeMgr,
 		XRay:                xrayRec,
 		GlobalImageVolumes:  imageVolumes,
@@ -319,22 +316,9 @@ func main() {
 	})
 
 	blobsDir := envOr("PANTHEON_BLOBS_DIR", filepath.Join(filepath.Dir(artifactDir), "blobs"))
-	blobStore, bErr := fabric.NewBlobStore(blobsDir, fabric.IrohConfig{
-		Endpoint: envTrim("PANTHEON_IROH_ENDPOINT"),
-		NodeID:   envTrim("PANTHEON_IROH_NODE_ID"),
-	})
+	blobStore, bErr := fabric.NewBlobStore(blobsDir, fabric.IrohConfig{})
 	if bErr != nil {
 		logger.Warn("failed to initialize BLAKE3 blob store", "dir", blobsDir, "err", bErr)
-	}
-	http3Addr := envTrim("PANTHEON_HTTP3_ADDR")
-	http3AltSvc := ""
-	if http3Addr != "" {
-		http3AltSvc = envOr("PANTHEON_HTTP3_ALTSVC_PORT", "443")
-	}
-	tsnetCfg := fabric.TSNetConfig{
-		Hostname: envTrim("PANTHEON_TSNET_HOSTNAME"),
-		AuthKey:  envTrim("PANTHEON_TSNET_AUTHKEY"),
-		StateDir: envOr("PANTHEON_TSNET_STATE_DIR", filepath.Join(filepath.Dir(artifactDir), "tsnet")),
 	}
 
 	srv := &protocol.Server{
@@ -358,10 +342,7 @@ func main() {
 		SubRunnerURL:    subRunnerURL,
 		SubRunnerToken:  subRunnerToken,
 		BuildKitHost:    buildKitHost,
-		HTTP3AltSvcPort: http3AltSvc,
-		TSNetConfig:     tsnetCfg,
 		DefaultTimezone: srvCfg.DefaultTimezone,
-		ZeroURL:         envTrim("PANTHEON_ZERO_URL"),
 		Namespace:       podNamespace,
 		Version:         version,
 		Logger:          logger,
@@ -467,22 +448,6 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	var h3Srv *fabric.HTTP3Server
-	if http3Addr != "" {
-		var h3Err error
-		h3Srv, h3Err = fabric.StartHTTP3(fabric.HTTP3Config{
-			Addr:       http3Addr,
-			CertFile:   envTrim("PANTHEON_HTTP3_CERT"),
-			KeyFile:    envTrim("PANTHEON_HTTP3_KEY"),
-			AltSvcPort: http3AltSvc,
-		}, httpHandler)
-		if h3Err != nil {
-			logger.Error("failed to start HTTP/3 listener", "addr", http3Addr, "err", h3Err)
-		} else {
-			logger.Info("HTTP/3 (QUIC) listener active", "addr", h3Srv.Addr())
-		}
-	}
-
 	var sshSrv *sshserver.Server
 	if sshAddr := envTrim("PANTHEON_SSH_ADDR"); sshAddr != "" {
 		_, httpPort, err := net.SplitHostPort(listenAddr)
@@ -525,9 +490,6 @@ func main() {
 		defer cancel()
 		if sshSrv != nil {
 			_ = sshSrv.Shutdown(shCtx)
-		}
-		if h3Srv != nil {
-			_ = h3Srv.Close()
 		}
 		_ = httpSrv.Shutdown(shCtx)
 	}()

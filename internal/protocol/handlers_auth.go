@@ -155,7 +155,6 @@ func (s *Server) handleSyncSnapshot(w http.ResponseWriter, r *http.Request) {
 
 	snap := map[string]any{
 		"version":       s.Version,
-		"zero_url":      s.ZeroURL,
 		"spaces":        nonNil(spaces),
 		"forge_changes": nonNil(changes),
 		"events":        nonNil(events),

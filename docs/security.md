@@ -81,7 +81,7 @@ containers:
 
 ## Deterministic Secret Scanning
 
-Before `pantheond` pushes any worker-generated branch to a remote forge, `internal/gitship/` runs a deterministic scanner over every added diff line, blocking patterns including:
+Before worker-generated files are promoted or published, Pantheon runs the deterministic scanner in `internal/redact/` over file contents, blocking patterns including:
 
 - PEM private key headers (`BEGIN RSA PRIVATE KEY`, `BEGIN OPENSSH PRIVATE KEY`, `BEGIN EC PRIVATE KEY`)
 - Cloud provider keys (AWS access keys, GCP service account JSON keys)

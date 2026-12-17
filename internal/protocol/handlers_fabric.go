@@ -20,10 +20,7 @@ func (s *Server) blobs() *fabric.BlobStore {
 			if dir == "" {
 				dir = filepath.Join(os.TempDir(), "pantheon-blobs")
 			}
-			bs, err := fabric.NewBlobStore(dir, fabric.IrohConfig{
-				Endpoint: strings.TrimSpace(os.Getenv("PANTHEON_IROH_ENDPOINT")),
-				NodeID:   strings.TrimSpace(os.Getenv("PANTHEON_IROH_NODE_ID")),
-			})
+			bs, err := fabric.NewBlobStore(dir, fabric.IrohConfig{})
 			if err == nil {
 				s.Blobs = bs
 			}

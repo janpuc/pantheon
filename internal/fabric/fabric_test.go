@@ -3,28 +3,17 @@ package fabric
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/quic-go/quic-go/http3"
 	"github.com/zeebo/blake3"
 )
 
@@ -228,123 +217,4 @@ func TestProbeIrohAndTicketEndpoint(t *testing.T) {
 	if !tcpStatus.Enabled || !tcpStatus.Reachable {
 		t.Fatalf("expected reachable TCP Iroh status, got %+v", tcpStatus)
 	}
-}
-
-func TestAltSvcMiddlewareAndTSNetStub(t *testing.T) {
-	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	// With port configured.
-	rec := httptest.NewRecorder()
-	AltSvcMiddleware("443", base).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if got := rec.Header().Get("Alt-Svc"); got != `h3=":443"; ma=86400` {
-		t.Fatalf("Alt-Svc = %q, want %q", got, `h3=":443"; ma=86400`)
-	}
-
-	// With empty port: no header added.
-	recEmpty := httptest.NewRecorder()
-	AltSvcMiddleware("", base).ServeHTTP(recEmpty, httptest.NewRequest(http.MethodGet, "/", nil))
-	if got := recEmpty.Header().Get("Alt-Svc"); got != "" {
-		t.Fatalf("expected empty Alt-Svc when port empty, got %q", got)
-	}
-
-	// TSNet default (!tsnet) stub behavior.
-	nodeDisabled, err := StartTSNet(context.Background(), TSNetConfig{})
-	if err != nil {
-		t.Fatalf("StartTSNet empty: %v", err)
-	}
-	defer nodeDisabled.Close()
-	if st := nodeDisabled.Status(); st.Enabled || st.Compiled {
-		t.Fatalf("expected disabled uncompiled TSNet status, got %+v", st)
-	}
-
-	nodeStub, err := StartTSNet(context.Background(), TSNetConfig{Hostname: "pantheon-dev"})
-	if err != nil {
-		t.Fatalf("StartTSNet hostname: %v", err)
-	}
-	defer nodeStub.Close()
-	st := nodeStub.Status()
-	if st.Compiled || st.Hostname != "pantheon-dev" || !strings.Contains(st.Note, "-tags tsnet") {
-		t.Fatalf("unexpected TSNet stub status: %+v", st)
-	}
-}
-
-func TestStartHTTP3RoundTrip(t *testing.T) {
-	certFile, keyFile := generateSelfSignedCert(t)
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Fabric", "h3")
-		_, _ = io.WriteString(w, "ok-quic")
-	})
-
-	srv, err := StartHTTP3(HTTP3Config{
-		Addr:     "127.0.0.1:0",
-		CertFile: certFile,
-		KeyFile:  keyFile,
-	}, handler)
-	if err != nil {
-		t.Fatalf("StartHTTP3: %v", err)
-	}
-	defer func() {
-		if err := srv.Close(); err != nil {
-			t.Errorf("HTTP3Server.Close: %v", err)
-		}
-	}()
-
-	tr := &http3.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
-	defer tr.Close()
-
-	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	resp, err := client.Get("https://" + srv.Addr() + "/ping")
-	if err != nil {
-		t.Fatalf("HTTP/3 GET failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read HTTP/3 body: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK || string(body) != "ok-quic" || resp.ProtoMajor != 3 {
-		t.Fatalf("unexpected HTTP/3 response: status=%d proto=%s body=%q", resp.StatusCode, resp.Proto, string(body))
-	}
-}
-
-func generateSelfSignedCert(t *testing.T) (string, string) {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "127.0.0.1"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		t.Fatalf("CreateCertificate: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		t.Fatalf("MarshalECPrivateKey: %v", err)
-	}
-
-	dir := t.TempDir()
-	certFile := filepath.Join(dir, "cert.pem")
-	keyFile := filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write cert: %v", err)
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
-	return certFile, keyFile
 }

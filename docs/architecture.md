@@ -23,7 +23,7 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
 |  - Terminal TUI & OpenAPI CLI (DEC 2026 / OSC 9;4 / OSC 99)       |
 |  - Zero-Install Wish SSH TUI & Native Git Origin (port 2222)      |
 +---------------------------------+---------------------------------+
-                                  | HTTPS / HTTP/3 QUIC / tsnet
+                                  | HTTPS / SSH
                                   v
 +-------------------------------------------------------------------+
 | pantheond Control Plane (single static Go binary)                 |
@@ -42,7 +42,7 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
 | Gateway    |   | runner (optional) |   | (non-root + Landlock LSM)|
 |            |   | - pi / claude /   |   | - ImageVolume toolchains |
 | - API LLMs |   |   codex / agy     |   | - jj + ast-grep + difft  |
-| - Local    |   | - 1Gi auth PVC    |   | - CRIU Freeze / Fork     |
+| - Local    |   | - 1Gi auth PVC    |   | - Workspace Freeze / Fork |
 |   micro    |   | - quota probes    |   | - optional BuildKit cache|
 | - MCP      |   +-------------------+   +--------------------------+
 +------------+
@@ -108,7 +108,7 @@ Core tables maintained by `pantheond`:
 - `stream_messages`: ordered conversation history per scope (`global` or project ID) supporting deterministic Undo.
 - `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts` or content-addressed `/data/blobs`).
 - `passkey_credentials`: registered WebAuthn `ES256` and `RS256` Passkey credentials with `prf_supported` flags for client-side E2EE key derivation.
-- `forge_changes`, `forge_xray_events`, `space_symbols`: living `jj` Change Graph nodes, CRIU and workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
+- `forge_changes`, `forge_xray_events`, `space_symbols`: living `jj` Change Graph nodes, workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
 - `role_policies`, `usage_ledger`, `scoreboard_events`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
 - `push_subscriptions`, `kv_meta`: Web Push endpoints and auto-generated VAPID keys.
 
@@ -117,7 +117,7 @@ Core tables maintained by `pantheond`:
 Pantheon exposes two SSE channels for real-time updates without polling:
 
 1. **Per-turn Stream SSE (`POST /api/v1/stream/chat`)**: emits `start`, `delta` (incremental text chunks), `tool_start`, `tool_end` (duration, output preview, sub-call counts), and `done` (`ttft_ms`, `duration_ms`, `tokens_per_sec`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd`, `saved_usd`, `work_role`, `model`, `route_reason`).
-2. **Global Workspace SSE (`GET /api/v1/events`)**: broadcasts live state transitions to all connected PWA tabs and TUI sessions, including `forge_updated`, `run_started`, `run_step`, `run_completed`, `project_updated`, and `quotas_updated`. The legacy decision card pulse is still published as `inbox_updated`. Clients reconnect automatically with exponential backoff and reconcile state via `GET /api/v1/status`.
+2. **Commit-Ordered Events (`GET /api/v1/snapshot` and `GET /api/v1/events`)**: the v2 spine persists one monotonic event log and streams it over SSE with resume by `after` or `Last-Event-ID`. The realtime pulse stream (`GET /api/v1/realtime`) still broadcasts lightweight state-change wakeups for existing clients. Clients reconcile state via `GET /api/v1/status`.
 
 ---
 
@@ -198,15 +198,12 @@ Pantheon decouples worker startup latency, language toolchains, container builds
 Pantheon stores immutable payloads once and streams them reliably across intermittent mobile, laptop, and cluster links:
 
 1. **BLAKE3 Content-Addressed Blobs (`/api/v1/blobs`):** `pantheond` exposes `PUT`, `GET`, and `HEAD` endpoints keyed by hex BLAKE3 digest under `PANTHEON_BLOBS_DIR` (default `/data/blobs`). Artifacts, worker bundles, preview screenshots, and frozen workspace checkpoints deduplicate automatically and verify integrity on read.
-2. **Optional `Iroh` P2P Replication:** when `fabric.iroh.enabled=true` (`PANTHEON_IROH_ENDPOINT` and optional `PANTHEON_IROH_NODE_ID`), `pantheond` bridges BLAKE3 blobs to a local or cluster `Iroh` node for resumable peer-to-peer transfers without bottlenecking central ingress.
-3. **Optional HTTP/3 QUIC Listener:** enabling `fabric.http3.enabled=true` (`PANTHEON_HTTP3_ADDR`, `PANTHEON_HTTP3_CERT`, `PANTHEON_HTTP3_KEY`, `PANTHEON_HTTP3_ALTSVC_PORT`) serves HTTP/3 over UDP alongside HTTP/1.1 and HTTP/2 and advertises `Alt-Svc` headers for fast connection migration on mobile networks.
-4. **Optional Embedded Tailscale `tsnet` Mesh:** enabling `fabric.tsnet.enabled=true` (`PANTHEON_TSNET_HOSTNAME`, `PANTHEON_TSNET_AUTHKEY`, `PANTHEON_TSNET_STATE_DIR`) joins `pantheond` directly to a private tailnet with automatic TLS and zero public port exposure.
 
 ## Time-Travel Workspaces (`Freeze`, `Resume`, and `Fork Here`)
 
 Every Forge change supports deterministic workspace suspension and branching without wasting cluster memory:
 
-1. **Freeze (`POST /api/v1/forge/changes/{id}/freeze`):** captures a `CRIU` process checkpoint (when supported by the runtime) together with the current `jj` operation ID and workspace snapshot into the BLAKE3 blob store, then terminates the active worker pod so idle state holds `0 B` of compute RAM. Trigger with `z` in the TUI or the **Freeze** button in the PWA Forge inspector.
+1. **Freeze (`POST /api/v1/forge/changes/{id}/freeze`):** captures the current `jj` operation ID and workspace snapshot into the BLAKE3 blob store, then terminates the active worker pod so idle state holds `0 B` of compute RAM. Trigger with `z` in the TUI or the **Freeze** button in the PWA Forge inspector.
 2. **Resume (`POST /api/v1/forge/changes/{id}/resume`):** claims a fresh `SandboxWarmPool` pod, hydrates the BLAKE3 checkpoint and `jj` operation state, and continues work seamlessly from the exact stopped point.
 3. **Fork Here (`POST /api/v1/forge/changes/{id}/fork`):** creates a parallel sibling node (`◇`) in the Forge Change Graph from any active, frozen, or historical change so you can explore an alternative fix or race two models without touching the original branch. Trigger with `f` in the TUI or **Fork Here** in the PWA.
 
@@ -222,5 +219,5 @@ Pantheon automatically inspects installed PostgreSQL extensions on startup and u
 
 The embedded React PWA is built to open instantly on flights, trains, and high-latency cellular links:
 
-- **IndexedDB Snapshot + `ETag` Sync:** on boot, the PWA renders immediately from local IndexedDB (`0ms` cold start) while issuing a conditional `GET /api/v1/sync/snapshot` request with `If-None-Match` (`ETag`). Live deltas stream over `/api/v1/realtime` (`LISTEN / NOTIFY`), and deployments running a Rocicorp Zero cache can attach it via `sync.zeroUrl` (`PANTHEON_ZERO_URL`). Offline writes queue locally and reconcile automatically when connectivity returns.
+- **IndexedDB Snapshot + `ETag` Sync:** on boot, the PWA renders immediately from local IndexedDB (`0ms` cold start) while issuing a conditional `GET /api/v1/sync/snapshot` request with `If-None-Match` (`ETag`). Live deltas stream over `/api/v1/realtime` (`LISTEN / NOTIFY`). Offline writes queue locally and reconcile automatically when connectivity returns.
 - **WebAuthn `PRF` Passkeys + Client-Side E2EE:** operators can register hardware-backed Passkeys (Touch ID, Face ID, YubiKey) stored in `passkey_credentials`. When the authenticator supports the WebAuthn `PRF` extension, the browser derives a deterministic 256-bit key locally on device for optional client-side end-to-end encryption of sensitive notes and offline IndexedDB payloads without ever transmitting the key to `pantheond`.

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Rule defines one canonical secret-detection regex rule shared across router, gitship, and localai.
+// Rule defines one canonical secret-detection regex rule shared across router and localai.
 type Rule struct {
 	ID      string
 	Label   string

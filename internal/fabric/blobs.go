@@ -1,6 +1,5 @@
-// Package fabric implements Pantheon's Zero-Drop Fabric: BLAKE3 content-addressed
-// blob storage, Iroh P2P sidecar bridge, HTTP/3 QUIC transport, and optional
-// build-tagged embedded Tailscale (tsnet) networking.
+// Package fabric implements Pantheon's content-addressed BLAKE3 blob storage
+// with an optional Iroh P2P sidecar bridge.
 package fabric
 
 import (

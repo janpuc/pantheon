@@ -123,10 +123,6 @@ func TestCycle4RESTDomain404ErrorsAndNonNullProjectSlices(t *testing.T) {
 		{"cancel missing run", http.MethodPost, "/api/v1/runs/missing-r/cancel", `{"reason":"stop"}`, `run "missing-r" not found`},
 		{"steer missing run", http.MethodPost, "/api/v1/runs/missing-r/steer", `{"message":"focus on tests"}`, `run "missing-r" not found`},
 		{"steps missing run", http.MethodGet, "/api/v1/runs/missing-r/steps", "", `run "missing-r" not found`},
-		{"decide missing inbox", http.MethodPost, "/api/v1/inbox/missing-i/decide", `{"choice":"approve"}`, `inbox card "missing-i" not found`},
-		{"decide ship missing inbox", http.MethodPost, "/api/v1/inbox/missing-i/decide", `{"choice":"approve","ship_pr":true}`, `inbox card "missing-i" not found`},
-		{"audit missing inbox", http.MethodPost, "/api/v1/inbox/missing-i/audit", `{}`, `inbox card "missing-i" not found`},
-		{"ship missing inbox", http.MethodPost, "/api/v1/inbox/missing-i/ship", `{}`, `inbox card "missing-i" not found`},
 		{"get missing artifact", http.MethodGet, "/api/v1/artifacts/missing-a", "", `artifact "missing-a" not found`},
 		{"download missing artifact", http.MethodGet, "/api/v1/artifacts/missing-a/download", "", `artifact "missing-a" not found`},
 	}

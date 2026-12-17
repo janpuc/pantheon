@@ -24,7 +24,6 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
@@ -93,22 +92,6 @@ type StageInput struct {
 	WakeCondition string             `json:"wake_condition,omitempty"`
 }
 
-// HumanGateInput creates a durable human decision gate waiting at 0 MB RAM.
-type HumanGateInput struct {
-	TaskID    string             `json:"task_id"`
-	ProjectID string             `json:"project_id"`
-	Title     string             `json:"title"`
-	Summary   string             `json:"summary"`
-	Body      string             `json:"body,omitempty"`
-	Options   []brain.CardOption `json:"options"`
-}
-
-// HumanDecision resolves a waiting HumanGateWorkflow.
-type HumanDecision struct {
-	Choice string `json:"choice"`
-	Notes  string `json:"notes,omitempty"`
-}
-
 // SparkInput kicks off the Spark-to-Prototype pipeline.
 type SparkInput struct {
 	ProjectID string `json:"project_id"`
@@ -134,7 +117,6 @@ type Manager struct {
 	WorkerImage         string
 	Publish             EventPublisher
 	Notifier            notify.Notifier
-	Shipper             *gitship.Shipper
 	Forge               *forge.Manager
 	XRay                *sandboxsec.XRayRecorder
 	Metrics             *telemetry.Metrics
@@ -264,7 +246,7 @@ func (m *Manager) recordModelTelemetry(ctx context.Context, role, model string, 
 	})
 }
 
-// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, HumanGateWorkflow, and MomentumScheduler bound.
+// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, and MomentumScheduler bound.
 func (m *Manager) BuildRestateServer() *restateserver.Restate {
 	projectObj := restate.NewObject("ProjectObject").
 		Handler("TransitionStage", restate.NewObjectHandler(func(ctx restate.ObjectContext, in StageInput) (*brain.Project, error) {
@@ -312,42 +294,6 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Get[RunStatus](ctx, "status")
 		}))
 
-	gateWf := restate.NewWorkflow("HumanGateWorkflow").
-		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in HumanGateInput) (HumanDecision, error) {
-			gateID := restate.Key(ctx)
-			in.TaskID = firstNonEmpty(in.TaskID, gateID)
-			if _, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				return restate.Void{}, m.Brain.Store.CreateTask(rctx, &brain.Task{
-					ID: in.TaskID, ProjectID: in.ProjectID, Title: in.Title, Brief: in.Summary,
-					Kind: brain.TaskKindHumanGate, Status: brain.TaskStatusWaitingHuman, Priority: 10, RestateAwakeableID: gateID,
-					Card: &brain.InboxCard{Summary: in.Summary, Body: in.Body, Options: in.Options},
-				})
-			}); err != nil {
-				return HumanDecision{}, err
-			}
-			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "project_id": in.ProjectID})
-			m.notifyAsync("Pantheon Gate: "+in.Title, in.Summary)
-			decision, err := restate.Promise[HumanDecision](ctx, "decision").Result()
-			if err != nil {
-				return HumanDecision{}, err
-			}
-			_, _ = restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				if t, gerr := m.Brain.Store.GetTask(rctx, in.TaskID); gerr == nil {
-					t.Status = brain.TaskStatusDone
-					if t.Card != nil {
-						t.Card.ChosenOption, t.Card.DecisionNotes = decision.Choice, decision.Notes
-					}
-					_ = m.Brain.Store.UpdateTask(rctx, t)
-				}
-				return restate.Void{}, nil
-			})
-			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "resolved": true, "choice": decision.Choice})
-			return decision, nil
-		})).
-		Handler("Resolve", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, dec HumanDecision) (restate.Void, error) {
-			return restate.Void{}, restate.Promise[HumanDecision](ctx, "decision").Resolve(dec)
-		}))
-
 	momentum := restate.NewService("MomentumScheduler").
 		Handler("ProcessSpark", restate.NewServiceHandler(func(ctx restate.Context, in SparkInput) (*brain.Task, error) {
 			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) { return m.runSparkSpike(rctx, in) })
@@ -356,7 +302,7 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) { return m.checkProjectDecay(rctx) })
 		}))
 
-	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(gateWf).Bind(momentum)
+	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(momentum)
 }
 
 // CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
@@ -601,28 +547,6 @@ func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
 		},
 		func() (int, error) { return m.checkProjectDecay(ctx) },
 	)
-}
-
-// ResolveHumanGate resolves a waiting decision card (via Restate Promise if bound, plus direct DB update).
-func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes string) (*brain.Task, error) {
-	task, err := m.Brain.Store.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	if m.ingressClient != nil && task.RestateAwakeableID != "" {
-		_, _ = ingress.Workflow[HumanDecision, restate.Void](m.ingressClient, "HumanGateWorkflow", task.RestateAwakeableID, "Resolve").Request(ctx, HumanDecision{Choice: choice, Notes: notes})
-	}
-	task.Status = brain.TaskStatusDone
-	if task.Card != nil {
-		task.Card.ChosenOption, task.Card.DecisionNotes = choice, notes
-	}
-	if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
-		return nil, err
-	}
-	payload, _ := json.Marshal(map[string]any{"task_id": task.ID, "choice": choice, "notes": notes})
-	_ = m.Brain.Store.AppendEvent(ctx, &brain.Event{SessionID: "default", ProjectID: task.ProjectID, Kind: brain.EventCardDecision, Payload: payload})
-	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "choice": choice, "resolved": true})
-	return task, nil
 }
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {

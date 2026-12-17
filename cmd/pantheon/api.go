@@ -792,7 +792,7 @@ Examples:
   pantheon api
   pantheon api status
   pantheon api projects create --id demo --name "Demo App"
-  pantheon api inbox decide <id> --choice approve --ship-pr
+  pantheon api runs steer <id> --message "focus on tests"
   pantheon api POST /sparks -f idea="Build a CLI" -F auto_build=true
 `)
 }

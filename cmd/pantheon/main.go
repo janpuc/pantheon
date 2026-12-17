@@ -109,22 +109,7 @@ type statusResp struct {
 		LatencyMs int64  `json:"latency_ms"`
 		Error     string `json:"error"`
 	} `json:"buildkit"`
-	BrainEngines []string `json:"brain_engines"`
-	Fabric       struct {
-		HTTP3Enabled bool `json:"http3_enabled"`
-		Iroh         struct {
-			Enabled   bool   `json:"enabled"`
-			Endpoint  string `json:"endpoint"`
-			NodeID    string `json:"node_id"`
-			Reachable bool   `json:"reachable"`
-			LatencyMs int64  `json:"latency_ms"`
-		} `json:"iroh"`
-		TSNet struct {
-			Enabled  bool   `json:"enabled"`
-			Compiled bool   `json:"compiled"`
-			Hostname string `json:"hostname"`
-		} `json:"tsnet"`
-	} `json:"fabric"`
+	BrainEngines       []string          `json:"brain_engines"`
 	ForegroundModel    string            `json:"foreground_model"`
 	StatusLine         string            `json:"status_line"`
 	MCPServers         []string          `json:"mcp_servers"`

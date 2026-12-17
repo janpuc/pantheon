@@ -197,9 +197,7 @@ type Server struct {
 	Logger                                                               *slog.Logger
 	LocalBridges                                                         *LocalBridgeRegistry
 	PublicURL, InternalMCP, InternalMCPTok, SubRunnerURL, SubRunnerToken string
-	BuildKitHost, HTTP3AltSvcPort, ZeroURL                               string
-	TSNetConfig                                                          fabric.TSNetConfig
-	Namespace, Version                                                   string
+	BuildKitHost, Namespace, Version                                     string
 
 	status                 statusCache
 	statusSectionOverrides statusSectionFns
@@ -343,11 +341,6 @@ func (s *Server) Handler() http.Handler {
 		{"projects.split", "POST /api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject(), nil, ps("new_project_id*|New project slug", "new_name|Display name for new project", "repo_urls|array|Repo URLs to move to the new project", "task_ids|array|Task IDs to move", "claim_ids|array|Memory claim IDs to move")},
 		{"sparks.create", "POST /api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark(), nil, ps("idea*|Idea description and constraints", "title|Optional short project title", "auto_build|boolean|Immediately dispatch a worker build run")},
 
-		{"inbox.list", "GET /api/v1/inbox", "List open Inbox decision cards", s.handleListInbox, nil, nil},
-		{"inbox.decide", "POST /api/v1/inbox/{id}/decide", "Resolve a decision card using a compatible choice key", s.handleDecideInbox, nil, ps("choice*|Decision choice (approve, iterate, park, retry)", "notes|Optional feedback or retry instructions", "ship_pr|boolean|Also request external review on approval", "repo_url|Optional repository URL override", "base_branch|Target base branch", "branch_name|Change branch name", "draft|boolean|Request review as a draft")},
-		{"inbox.audit", "POST /api/v1/inbox/{id}/audit", "Run opt-in cross-family blocker audit on a card", s.handleAuditInbox(), nil, nil},
-		{"inbox.ship", "POST /api/v1/inbox/{id}/ship", "Scan a verified change for secrets and request external review", s.handleShipInbox, nil, ps("repo_url|Override external repository URL", "base_branch|Base branch (default main)", "branch_name|Change branch name", "title|Change title", "draft|boolean|Request review as a draft")},
-
 		{"push.key", "GET /api/v1/push/vapid-public-key", "Get Web Push public key and subscription count", s.handleGetVAPIDPublicKey, nil, nil},
 		{"push.subscribe", "POST /api/v1/push/subscribe", "Register a browser Web Push subscription", s.handlePushSubscribe(), nil, ps("endpoint*|Push endpoint URL")},
 		{"push.unsubscribe", "DELETE /api/v1/push/subscribe", "Remove a browser Web Push subscription", s.handlePushUnsubscribe(), ps("endpoint*|Push endpoint URL to remove"), nil},
@@ -394,7 +387,7 @@ func (s *Server) Handler() http.Handler {
 		{"forge.decide", "POST /api/v1/forge/changes/{id}/decide", "Approve, retry or decline a Forge decision", s.handleDecideForgeChange(), ps("space_id|Space for an unqualified change number"), ps("choice|Forge decision")},
 		{"forge.retry", "POST /api/v1/forge/changes/{id}/retry", "Start a new run for a failed or abandoned change", s.handleRetryForgeChange(), ps("space_id|Space for an unqualified change number"), ps("model|Optional configured model")},
 		{"forge.restore", "POST /api/v1/forge/changes/{id}/restore", "Restore an abandoned change when no live run was cancelled", s.handleRestoreForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
-		{"forge.freeze", "POST /api/v1/forge/changes/{id}/freeze", "Freeze a Forge change into a BLAKE3 checkpoint (CRIU or workspace) at 0 MB RAM", s.handleFreezeForgeChange(), ps("space_id|Space for an unqualified change number"), ps("step_num|integer|Optional step number for checkpoint metadata")},
+		{"forge.freeze", "POST /api/v1/forge/changes/{id}/freeze", "Freeze a Forge change into a BLAKE3 workspace checkpoint", s.handleFreezeForgeChange(), ps("space_id|Space for an unqualified change number"), ps("step_num|integer|Optional step number for checkpoint metadata")},
 		{"forge.resume", "POST /api/v1/forge/changes/{id}/resume", "Resume a frozen Forge change from its latest checkpoint", s.handleResumeForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.checkpoints", "GET /api/v1/forge/changes/{id}/checkpoints", "List saved freeze-time checkpoints for a Forge change", s.handleListForgeCheckpoints(), ps("space_id|Space for an unqualified change number", "limit|integer|Maximum checkpoints to return"), nil},
 		{"forge.fork", "POST /api/v1/forge/changes/{id}/fork", "Fork a new sibling diamond change from any historical step or model", s.handleForkForgeChange(), ps("space_id|Space for an unqualified change number"), ps("step_num|integer|Step number to fork from", "model|Optional model override for the forked change", "title|Optional title for the forked change", "prompt_note|Optional steering note for the fork")},
@@ -524,7 +517,7 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write([]byte("pantheond is running"))
 		})
 	}
-	return fabric.AltSvcMiddleware(s.HTTP3AltSvcPort, s.wrapMiddleware(mux))
+	return s.wrapMiddleware(mux)
 }
 
 var gzipWriterPool = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression); return w }}
@@ -847,7 +840,7 @@ func (s *Server) handleACPWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func normalizeMetricPath(p string) string {
-	for _, pref := range []string{"/api/v1/projects/", "/api/v1/runs/", "/api/v1/inbox/", "/api/v1/artifacts/"} {
+	for _, pref := range []string{"/api/v1/projects/", "/api/v1/runs/", "/api/v1/artifacts/"} {
 		if strings.HasPrefix(p, pref) {
 			return pref + ":id"
 		}

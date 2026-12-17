@@ -13,7 +13,6 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/usage"
@@ -37,7 +36,7 @@ func TestStatusSnapshotDoesNotWaitForSlowProbes(t *testing.T) {
 	srv, h := newTestForgeServer(t, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var started = make(chan struct{}, 3)
+	var started = make(chan struct{}, 2)
 	slow := func(ctx context.Context) {
 		started <- struct{}{}
 		select {
@@ -50,16 +49,12 @@ func TestStatusSnapshotDoesNotWaitForSlowProbes(t *testing.T) {
 			slow(ctx)
 			return runtime.BuildKitStatus{Enabled: true, Reachable: true}
 		},
-		iroh: func(ctx context.Context) fabric.IrohStatus {
-			slow(ctx)
-			return fabric.IrohStatus{Enabled: true}
-		},
 		runner: func(ctx context.Context) engine.SubRunnerStatus {
 			slow(ctx)
 			return engine.SubRunnerStatus{Enabled: true, Reachable: true}
 		},
 	})
-	for range 3 {
+	for range 2 {
 		select {
 		case <-started:
 		case <-time.After(time.Second):
@@ -86,7 +81,7 @@ func TestStatusSnapshotDoesNotWaitForSlowProbes(t *testing.T) {
 	if warm == nil || !strings.Contains(string(warm["subscription_runner"]), `"reachable":true`) || len(warm["generated_at"]) == 0 || len(warm["stale_ms"]) == 0 {
 		t.Fatalf("snapshot did not warm: %+v", warm)
 	}
-	t.Logf("first response %s with all three probes still pending", cold)
+	t.Logf("first response %s with both probes still pending", cold)
 }
 
 func TestStatusAttentionAndQuotaPulseUsesLiveForgeChanges(t *testing.T) {
