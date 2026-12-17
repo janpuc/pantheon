@@ -66,7 +66,7 @@ restate:
 worker:
   mode: auto
   driver: k8s-job # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v1.36.6
+  image: ghcr.io/janpuc/pantheon-worker:v1.37.0
   toolCachePvc: ""
   toolCache:
     enabled: false
