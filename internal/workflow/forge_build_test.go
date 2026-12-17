@@ -40,7 +40,7 @@ func buildTestManagerAt(t *testing.T, srv *httptest.Server, dir string) *Manager
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.UpsertProject(t.Context(), &brain.Project{ID: "test-space"}); err != nil {
+	if err := store.UpsertProject(t.Context(), &brain.Project{ID: "test-space", Delivery: brain.DeliveryReview}); err != nil {
 		t.Fatal(err)
 	}
 	r := router.New(store, "openai/primary-test")
@@ -48,7 +48,7 @@ func buildTestManagerAt(t *testing.T, srv *httptest.Server, dir string) *Manager
 		Code:               router.RoleConfig{Primary: "openai/primary-test", Fallbacks: []string{"openai/fallback-test"}},
 		Fast:               router.RoleConfig{Primary: "opencode-go/title-test"},
 		Deep:               router.RoleConfig{Primary: "openai/frontier-test"},
-		EscalateToFrontier: "gate",
+		EscalateToFrontier: "never",
 	})
 	if err := r.SeedConfiguredModels(t.Context(), srv.URL, "", []router.ModelConfig{
 		{ID: "openai/primary-test", Tier: router.TierWorkhorse},
@@ -293,30 +293,26 @@ func TestNativeVerificationDoesNotReuseFilesFromAFailedAttempt(t *testing.T) {
 
 func TestNativeBuildPromptOmitsSecretFilesAndRedactsBodies(t *testing.T) {
 	root := t.TempDir()
-	const envBody = "DATABASE_PASSWORD=super-secret-database-value\n"
-	const pat = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+	const envBody = "DATABASE_" + "PASSWORD=" + "super-secret-database-value\n"
+	const pat = "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123"
 	var prompt string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if strings.Contains(string(body), "Read the Space code") {
 			prompt = string(body)
-			respondBundle(w, "Changed the label.", map[string]string{"main.go": "package main\n\nfunc Label() string { return \"next\" }\n"})
-			return
 		}
-		respondBundle(w, "Added the initial files.", map[string]string{
-			".env":    envBody,
-			"main.go": "package main\n\nconst token = \"" + pat + "\"\n",
-		})
+		respondBundle(w, "Changed the label.", map[string]string{"main.go": "package main\n\nfunc Label() string { return \"next\" }\n"})
 	}))
 	defer srv.Close()
 	m := buildTestManager(t, srv)
 	m.Runtime = &freshLocalRuntime{root: root}
-	first := testBuildInput(t, m, "Write the initial files")
-	first.Sensors = []brain.SensorSpec{{Name: "main exists", Command: []string{"test", "-f", "main.go"}}}
-	if v, err := m.executeRunSteps(t.Context(), first, nil); err != nil || !v.Success {
-		t.Fatalf("initial build: %+v %v", v, err)
+	seed, err := m.Forge.SyncChange(t.Context(), &brain.ForgeChange{SpaceID: "test-space", Status: brain.ForgeStatusReady, Title: "Seed existing files", Files: map[string]string{
+		".env": envBody, "main.go": "package main\n\nconst token = \"" + pat + "\"\n",
+	}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := m.Forge.LandChange(t.Context(), "chg-"+first.RunID); err != nil {
+	if _, err := m.Forge.LandChange(t.Context(), seed.ID); err != nil {
 		t.Fatal(err)
 	}
 	second := testBuildInput(t, m, "Read the Space code")
@@ -710,11 +706,11 @@ func TestNoProductChangesLeadVerdictAndDoNotCreateVerifyStep(t *testing.T) {
 		}
 	}
 	ch, _ := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
-	if ch.Gate == nil || len(ch.Gate.Causes) == 0 || len(ch.Gate.Options) != 3 || ch.Gate.TaskID == "" {
-		t.Fatalf("missing gate data: %+v", ch)
+	if ch.Status != brain.ForgeStatusFailed || ch.StatusReason == "" || ch.Gate != nil {
+		t.Fatalf("expected an ungated failed draft: %+v", ch)
 	}
-	if closed, err := m.Brain.Store.ReconcileForgeTasks(t.Context(), nil); closed != 0 || err != nil {
-		t.Fatalf("live gate was closed: %d %v", closed, err)
+	if tasks, err := m.Brain.Store.ListInboxTasks(t.Context(), false); err != nil || len(tasks) != 0 {
+		t.Fatalf("failure opened a decision card: %+v %v", tasks, err)
 	}
 }
 

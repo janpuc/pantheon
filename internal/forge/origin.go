@@ -40,8 +40,10 @@ type Manager struct {
 	GitToken string
 	Logger   *slog.Logger
 
-	repoMu sync.Mutex
-	locks  map[string]*sync.Mutex
+	// MirrorEndpoint substitutes a local Git remote in tests.
+	MirrorEndpoint func(context.Context, string) (string, error)
+	repoMu         sync.Mutex
+	locks          map[string]*sync.Mutex
 }
 
 // NewManager creates a Forge Manager rooted at reposDir.

@@ -233,6 +233,14 @@ The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and s
 
 The server config and Helm value `worker.mode` default to `auto`. Auto uses `agent` when the checkout has tracked product files beyond a root README and `bundle` otherwise. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
 
+### Space Delivery
+
+`delivery` is a per-Space setting in the Space API, not a Helm value. New and existing Spaces default to `auto`. An explicit `review` keeps verified changes ready until you choose Land.
+
+Set it with `PUT /api/v1/projects/{id}/delivery` and a JSON body such as `{"delivery":"review"}`. The create or update endpoint also accepts `delivery`. An omitted value preserves the existing setting on update. Project detail returns the setting as `project.delivery`.
+
+A mirrored Space pushes main without force. Configure `PANTHEON_GITHUB_TOKEN` with repository contents write permission, checks read permission and Actions read permission for job log tails on GitHub. Auto delivery watches check runs for up to 20 minutes per pushed commit. It tries one repair on red CI and reverts a delivery if the repair fails or also has red CI. Restate preserves the watch and repair dispatch across restarts. Without Restate, an in-flight watch or direct repair is not resumed after a restart. Recorded Git commits and delivery events remain.
+
 ### Worker Budgets
 
 Server config and Helm values accept the same keys under `worker.budget` and `worker.agentBudget`. Configure only the fields you want to change. In agent mode, `worker.agentBudget` overrides `worker.budget` field by field. Missing or zero values inherit the next default.
@@ -343,9 +351,6 @@ usage = "alt+u,ctrl+g"
 help = "f1,ctrl+/"
 fork_mode = "alt+/"
 toggle_tools = "ctrl+o"
-view_stream = "alt+1"
-view_forge = "alt+2"
-next_tab = "shift+tab"
 scroll_top = "ctrl+home"
 scroll_bottom = "ctrl+end"
 undo = "alt+z"
@@ -471,7 +476,7 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_SUB_RUNNER_URL` | Internal URL for `pantheon-sub-runner` service |
 | `PANTHEON_SUB_RUNNER_TOKEN` | Shared bearer token for `pantheon-sub-runner` |
 | `PANTHEON_SUB_MODELS` | Comma-separated `sub/<provider>/<model>` IDs routed to `pantheon-sub-runner` |
-| `PANTHEON_GITHUB_TOKEN` | Scoped forge token for optional remote mirroring |
+| `PANTHEON_GITHUB_TOKEN` | Scoped GitHub token for mirroring, check runs and Actions job logs |
 | `PANTHEON_PUBLIC_URL` | Public HTTPS URL included in push notifications and links |
 | `PANTHEON_VAPID_SUBJECT` | Web Push VAPID subject (`https://example.com` or `mailto:ops@example.com`) |
 | `PANTHEON_VAPID_PUBLIC_KEY` | Optional explicit VAPID public key (auto-generated in DB if unset) |
@@ -521,7 +526,7 @@ roles:
     primary: sub/claude/frontier-model
   microTask: local/micro-model
   microTaskFallback: openai/fast-model
-  escalateToFrontier: gate
+  escalateToFrontier: auto # Legacy gate also escalates without asking
 
 brain:
   embedUrl: https://api.openai.com/v1

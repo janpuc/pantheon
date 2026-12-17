@@ -21,6 +21,9 @@ func (s *Server) handleCreateProject() http.HandlerFunc {
 		if strings.TrimSpace(p.ID) == "" {
 			return nil, errStatus(http.StatusBadRequest, "project id is required")
 		}
+		if p.Delivery != "" && !p.Delivery.Valid() {
+			return nil, errStatus(http.StatusBadRequest, "delivery must be auto or review")
+		}
 		p.Name = firstNonEmptyStr(p.Name, p.ID)
 		if err := s.Brain.Store.UpsertProject(r.Context(), &p); err != nil {
 			return nil, err
@@ -29,8 +32,12 @@ func (s *Server) handleCreateProject() http.HandlerFunc {
 			_, _ = fm.EnsureRepo(r.Context(), p.ID)
 		}
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": p.ID})
-		s.applyNextAction(r.Context(), &p)
-		return p, nil
+		saved, err := s.Brain.Store.GetProject(r.Context(), p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.applyNextAction(r.Context(), saved)
+		return saved, nil
 	})
 }
 
@@ -78,6 +85,19 @@ func (s *Server) handleTransitionStage() http.HandlerFunc {
 		s.Broker.Publish("STATE_DELTA", map[string]any{"entity": "project", "project_id": id, "stage": proj.Stage})
 		s.applyNextAction(r.Context(), proj)
 		return proj, nil
+	})
+}
+
+func (s *Server) handleUpdateProjectDelivery() http.HandlerFunc {
+	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
+		Delivery brain.DeliveryMode `json:"delivery"`
+	}) (any, error) {
+		project, err := s.Brain.Store.SetProjectDelivery(r.Context(), r.PathValue("id"), req.Delivery)
+		if err != nil {
+			return nil, wrapNotFound(err, "project", r.PathValue("id"), http.StatusBadRequest)
+		}
+		s.applyNextAction(r.Context(), project)
+		return map[string]any{"project": project}, nil
 	})
 }
 

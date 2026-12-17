@@ -50,10 +50,10 @@ const (
 	altLeave  = "\x1b[?1049l"
 	syncBegin = "\x1b[?2026h"
 
-	keyHelp       = "\x1bOP" // F1
-	keySwitchView = "\x1b[Z" // Shift+Tab
-	keyEscape     = "\x1b"
-	keyQuit       = "\x04" // Ctrl+D
+	keyHelp   = "\x1bOP" // F1
+	keyPicker = "\x10"   // Ctrl+P
+	keyEscape = "\x1b"
+	keyQuit   = "\x04" // Ctrl+D
 )
 
 var (
@@ -484,7 +484,8 @@ func (s *ptySession) resize() error {
 
 func (s *ptySession) keys() error {
 	var problems []string
-	for _, k := range []struct{ name, seq string }{{"view switch (Shift+Tab)", keySwitchView}, {"help (F1)", keyHelp}} {
+	// The Stream is the only surface, so the keys open and close overlays over it.
+	for _, k := range []struct{ name, seq string }{{"picker (Ctrl+P)", keyPicker}, {"close (Esc)", keyEscape}, {"help (F1)", keyHelp}} {
 		s.settle()
 		mark := s.mark()
 		err := s.send(k.seq)

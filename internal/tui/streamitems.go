@@ -32,6 +32,10 @@ type StreamRenderOptions struct {
 	ModelName                                         func(string) string
 	IsFrontier                                        func(string) bool
 	ResolveDispatch                                   func(DispatchRef) DispatchRef
+	ResolveRunCard                                    func(card RunCardView, expanded bool, width int) RunCardView
+	RunCardExpanded                                   map[string]bool
+	// cardRuns lists the runs that have a card, so their dispatch rows are not drawn twice.
+	cardRuns map[string]bool
 }
 
 // DispatchRef is a build the Mouth sent to the Forge during a turn.
@@ -130,6 +134,17 @@ func renderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 	if len(items) == 0 {
 		return RenderEmptyCanvasEmblemWithForge(theme, docW, 24, 0, opts.Project, false, opts.Keys, "", 0), nil, nil, nil
 	}
+	for _, it := range items {
+		if it.RunCard != nil {
+			if opts.cardRuns == nil {
+				opts.cardRuns = map[string]bool{}
+			}
+			opts.cardRuns[it.RunCard.RunID] = true
+			for _, f := range it.RunCard.Forks {
+				opts.cardRuns[f.ID] = true
+			}
+		}
+	}
 	blocks, lineCursor := make([]string, 0, len(items)), 0
 	var toolZones []LineRange
 	var turnLines []int
@@ -161,7 +176,7 @@ func renderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 		var entry streamCacheEntry
 		var ok bool
 		var cKey uint64
-		cacheable := opts.Cache != nil && !it.Streaming && len(itemDispatches(it)) == 0
+		cacheable := opts.Cache != nil && !it.Streaming && len(itemDispatches(it)) == 0 && it.RunCard == nil
 		if cacheable {
 			flags := uint32(hoverMask) | uint32(b2i(itemExp))<<8 | uint32(b2i(memExp))<<9 | uint32(b2i(thinkExp))<<10 | uint32(b2i(focused))<<11 | uint32(b2i(opts.Compact))<<12 | uint32(b2i(opts.showReplyMeta()))<<13
 			cKey = itemCacheKey(it, docW, theme.Light, flags, opts)
@@ -258,6 +273,17 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 			return makeCacheEntry(markFocus(theme, indentBlock(hdr+"\n"+lipgloss.JoinHorizontal(lipgloss.Top, renderCompareColumn(theme, "A", it.Compare.A, colW), "  ", renderCompareColumn(theme, "B", it.Compare.B, colW)), "   "), focused), nil, false)
 		}
 		return makeCacheEntry(markFocus(theme, indentBlock(strings.Join([]string{hdr, renderCompareColumn(theme, "A", it.Compare.A, contentW-2), renderCompareColumn(theme, "B", it.Compare.B, contentW-2)}, "\n"), "   "), focused), nil, false)
+	case "run_card":
+		if it.RunCard == nil {
+			return streamCacheEntry{}
+		}
+		v, expanded := *it.RunCard, opts.RunCardExpanded[it.RunCard.RunID]
+		if opts.ResolveRunCard != nil {
+			v = opts.ResolveRunCard(v, expanded, docW)
+		}
+		hovered := strings.HasPrefix(opts.HoveredTarget, "stream:run_card") && strings.HasSuffix(opts.HoveredTarget, fmt.Sprintf(":%d", idx))
+		blk, zones := renderRunCard(theme, v, docW, expanded, focused, hovered, opts)
+		return makeCacheEntry(blk, zones, false)
 	case "error":
 		it.Survived = dispatchSurvived(it, opts)
 		blk, toggleOffset := renderErrorBlock(theme, it, docW, itemExp, hoverMask&(1<<4) != 0, opts.Keys)
@@ -495,6 +521,9 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	}
 
 	for _, d := range itemDispatches(it) {
+		if d.RunID != "" && opts.cardRuns[d.RunID] {
+			continue
+		}
 		if opts.ResolveDispatch != nil {
 			d = opts.ResolveDispatch(d)
 		}
@@ -535,24 +564,23 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 
 func (opts StreamRenderOptions) showReplyMeta() bool { return !opts.Compact || opts.Height >= 14 }
 
-// renderDispatchRow renders a build sent to the Forge as an object in the transcript, and
-// later how it settled, so a failed reply never orphans the build.
+// renderDispatchRow renders work the Mouth started as an object in the transcript until
+// its run card arrives, so a failed reply never orphans the work.
 func renderDispatchRow(theme Theme, d DispatchRef, docW int, hovered bool, modelName func(string) string, opts StreamRenderOptions) string {
-	open := displayKey(opts.Keys.First("next_tab"))
 	var glyph, head, tail string
 	switch d.Status {
 	case "ready":
-		glyph, head, tail = theme.BadgeOK.Render("◇"), "Ready", open+" review"
+		glyph, head = theme.BadgeOK.Render("◇"), "Ready"
 	case "gate", "conflict":
-		glyph, head, tail = theme.AmberPill.Render("◆"), "Needs you", open+" decide"
+		glyph, head, tail = theme.AmberPill.Render("◆"), "Needs you", "/changes"
 	case "landed":
-		glyph, head, tail = theme.BadgeOK.Render("○"), "Landed", open+" open"
+		glyph, head = theme.BadgeOK.Render("✓"), "Delivered"
 	case "abandoned":
-		glyph, head, tail = theme.BadgeErr.Render("⊘"), "Abandoned", open+" open"
+		glyph, head = theme.BadgeErr.Render("⊘"), "Abandoned"
 	default:
-		glyph, head, tail = theme.BadgeInfo.Render("↗"), "Sent to Forge", open+" open"
+		glyph, head = theme.BadgeInfo.Render("↗"), "Started"
 	}
-	title := defaultIfEmpty(d.Title, "build")
+	title := defaultIfEmpty(d.Title, "work")
 	mid := strings.Join(appendNonEmpty(nil, dispatchDisplayID(d, opts.Project), title), "  ")
 	extra := strings.Join(appendNonEmpty(nil, pick(d.Model != "", modelName(d.Model), ""), d.Detail), "  ")
 	titleW := max(10, docW-3-2-len(head)-2-ansi.StringWidth(tail)-3-min(ansi.StringWidth(extra), max(0, docW/4))-2)

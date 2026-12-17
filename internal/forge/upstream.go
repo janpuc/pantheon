@@ -67,14 +67,9 @@ func isSeedCommit(ctx context.Context, repo, spaceID, commit string) (bool, erro
 }
 
 func fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (string, error) {
-	u, err := url.Parse(upstream)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("The Forge mirror requires a public HTTPS repository URL without credentials")
-	}
-	host := u.Hostname()
-	ips, err := codemode.ResolvePublicIPs(ctx, host)
+	u, pin, err := pinnedHTTPSRemote(ctx, upstream)
 	if err != nil {
-		return "", errors.New("The Forge mirror could not resolve a public upstream")
+		return "", err
 	}
 	if branch == "" {
 		branch = "main"
@@ -83,9 +78,28 @@ func fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (st
 	if _, err := runGit(ctx, "", nil, "check-ref-format", ref); err != nil {
 		return "", errors.New("Invalid upstream branch")
 	}
+	_, err = runGit(ctx, "", nil, "--git-dir", repo, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false",
+		"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--", u.String(), ref)
+	if err != nil {
+		return "", errors.New("The Forge mirror could not fetch the configured upstream branch")
+	}
+	out, err := runGit(ctx, "", nil, "--git-dir", repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	return strings.TrimSpace(string(out)), err
+}
+
+func pinnedHTTPSRemote(ctx context.Context, upstream string) (*url.URL, string, error) {
+	u, err := url.Parse(upstream)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, "", errors.New("The Forge mirror requires a public HTTPS repository URL without credentials")
+	}
+	host := u.Hostname()
+	ips, err := codemode.ResolvePublicIPs(ctx, host)
+	if err != nil {
+		return nil, "", errors.New("The Forge mirror could not resolve a public upstream")
+	}
 	cfg, err := runGit(ctx, "", nil, "help", "--config")
 	if err != nil || !strings.Contains(string(cfg), "http.curloptResolve") {
-		return "", errors.New("The installed Git cannot pin the upstream address")
+		return nil, "", errors.New("The installed Git cannot pin the upstream address")
 	}
 	port := u.Port()
 	if port == "" {
@@ -99,14 +113,7 @@ func fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (st
 		}
 		addresses = append(addresses, addr)
 	}
-	pin := fmt.Sprintf("http.curloptResolve=%s:%s:%s", host, port, strings.Join(addresses, ","))
-	_, err = runGit(ctx, "", nil, "--git-dir", repo, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false",
-		"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--", u.String(), ref)
-	if err != nil {
-		return "", errors.New("The Forge mirror could not fetch the configured upstream branch")
-	}
-	out, err := runGit(ctx, "", nil, "--git-dir", repo, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-	return strings.TrimSpace(string(out)), err
+	return u, fmt.Sprintf("http.curloptResolve=%s:%s:%s", host, port, strings.Join(addresses, ",")), nil
 }
 
 func advanceWorkerMain(ctx context.Context, repo, head, fetched string, seed bool) (string, bool, error) {

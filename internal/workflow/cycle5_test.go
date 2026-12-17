@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -57,7 +56,7 @@ func TestCycle5RunBestOf2RaceValidationFailureAndEngines(t *testing.T) {
 	}
 
 	// 3. When both arms fail (Runtime nil -> sandbox step fails on both arms), WinnerModel and WinnerRunID
-	// remain empty, both arm engines are dynamically resolved, and an honest "Race failed (0/2 passed)" card is emitted.
+	// remain empty, both engines are resolved, and the failed builds do not ask for a decision.
 	if err := store.UpsertProject(ctx, &brain.Project{ID: "race-proj", Name: "Race Proj"}); err != nil {
 		t.Fatalf("upsert project: %v", err)
 	}
@@ -80,20 +79,7 @@ func TestCycle5RunBestOf2RaceValidationFailureAndEngines(t *testing.T) {
 	if out.RunB == nil || out.RunB.Engine != "claude-cli" {
 		t.Fatalf("expected RunB engine 'claude-cli', got %+v", out.RunB)
 	}
-	if out.CardID == "" {
-		t.Fatalf("expected honest failure Inbox card ID")
-	}
-	cardTask, err := store.GetTask(ctx, out.CardID)
-	if err != nil || cardTask == nil || cardTask.Card == nil {
-		t.Fatalf("load race card %q: %v", out.CardID, err)
-	}
-	if cardTask.Title != "Race failed (0/2 passed)" {
-		t.Fatalf("expected title 'Race failed (0/2 passed)', got %q", cardTask.Title)
-	}
-	if !strings.Contains(cardTask.Card.Summary, "Both models failed verification") {
-		t.Fatalf("expected failure summary, got %q", cardTask.Card.Summary)
-	}
-	if len(cardTask.Card.Options) != 2 || cardTask.Card.Options[0].Key != "retry" || cardTask.Card.Options[1].Key != "park" {
-		t.Fatalf("expected retry/park options on failed race card, got %+v", cardTask.Card.Options)
+	if out.CardID != "" || out.RunA.Status != "failed" || out.RunB.Status != "failed" {
+		t.Fatalf("expected two failed runs and no decision card: %+v", out)
 	}
 }

@@ -43,7 +43,7 @@ func TestKeyTableReadlineSafeDefaults(t *testing.T) {
 	}
 	want := map[string]string{
 		"ctrl+p": "palette", "alt+u": "usage", "ctrl+g": "usage", "f1": "help", "ctrl+/": "help", "ctrl+_": "help",
-		"alt+/": "side_peek", "shift+tab": "next_tab", "alt+1": "view_stream", "alt+2": "view_forge",
+		"alt+/": "side_peek",
 	}
 	for key, action := range want {
 		if got := kb.ActionFor(key, SurfaceGlobal); got != action {
@@ -52,17 +52,10 @@ func TestKeyTableReadlineSafeDefaults(t *testing.T) {
 	}
 	// Every Alt chord of the global and Stream surfaces has a path that does not need Option as Meta.
 	nonOption := map[string][]string{
-		"usage": {"ctrl+g"}, "help": {"f1"}, "view_stream": {"shift+tab"}, "view_forge": {"shift+tab"},
-		"send_now": {"ctrl+enter"}, "focus_blocks": {"tab"},
+		"usage": {"ctrl+g"}, "help": {"f1"}, "send_now": {"ctrl+enter"}, "focus_blocks": {"tab"},
 	}
 	for action, keys := range nonOption {
 		for _, key := range keys {
-			if action == "view_stream" || action == "view_forge" {
-				if !kb.Is(key, "next_tab") {
-					t.Fatalf("surface switch needs %s", key)
-				}
-				continue
-			}
 			if !kb.Is(key, action) {
 				t.Fatalf("%s needs the non Option key %s", action, key)
 			}
@@ -70,12 +63,11 @@ func TestKeyTableReadlineSafeDefaults(t *testing.T) {
 	}
 }
 
-// altChordExceptions are the two documented exceptions to the rule that every Alt chord
+// altChordExceptions is the documented exception to the rule that every Alt chord
 // carries a second key that does not need the Option key of a Mac keyboard: the
-// Side-Peek also opens from an empty composer with ?, and the surfaces also switch with
-// Shift+Tab.
+// Side-Peek also opens from an empty composer with ?.
 var altChordExceptions = map[string]bool{
-	"side_peek": true, "view_stream": true, "view_forge": true,
+	"side_peek": true,
 }
 
 // TestKeyTableGivesEveryAltChordANonAltPath checks that no action can only be reached

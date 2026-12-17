@@ -55,9 +55,6 @@ type keyFieldDesc struct {
 // Fixed rows are shown but can not be remapped. Guarded rows move main or end work
 // and therefore sit on a capital letter with an undo offer instead of a confirm prompt.
 var keyDescriptors = []keyFieldDesc{
-	{SurfaceGlobal, "Surfaces", "next_tab", "", "switch", "Switch Stream and Forge", "shift+tab", false, false},
-	{SurfaceGlobal, "Surfaces", "view_stream", "", "Stream", "Go to Stream", "alt+1", false, false},
-	{SurfaceGlobal, "Surfaces", "view_forge", "", "Forge", "Go to Forge", "alt+2", false, false},
 	{SurfaceGlobal, "Overlays", "palette", "picker", "Picker", "Open the Picker", "ctrl+p", false, false},
 	{SurfaceGlobal, "Overlays", "models", "", "models", "Pick the model for the Mouth", "ctrl+l", false, false},
 	{SurfaceGlobal, "Overlays", "usage", "quotas", "Quotas", "Open the Quotas cockpit", "alt+u,ctrl+g", false, false},
@@ -89,7 +86,9 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceTranscript, "Blocks", "block_move", "", "move", "Move between blocks", "j,k,up,down", true, false},
 	{SurfaceTranscript, "Blocks", "block_copy", "", "copy", "Copy the focused block", "y", false, false},
 	{SurfaceTranscript, "Blocks", "block_fold", "", "fold", "Fold the focused block", "enter", false, false},
-	{SurfaceTranscript, "Blocks", "block_open", "", "open", "Open the Forge change", "o", false, false},
+	{SurfaceTranscript, "Blocks", "block_open", "", "history", "Open the change in the history", "o", false, false},
+	{SurfaceTranscript, "Blocks", "block_undo", "", "undo", "Undo the delivered change", "u", false, false},
+	{SurfaceTranscript, "Blocks", "block_deliver", "", "Deliver", "Deliver the ready change", "D", false, true},
 	{SurfaceTranscript, "Blocks", "block_back", "", "back", "Return to the composer", "esc,tab,i", true, false},
 
 	{SurfacePeek, "Side-Peek", "peek_promote", "", "promote", "Promote into Stream", "alt+p,f2", false, false},
@@ -142,13 +141,13 @@ var keyDescriptors = []keyFieldDesc{
 // choice, so the new default applies.
 var legacyKeyDefaults = map[string][]string{
 	"palette": {"ctrl+k"}, "usage": {"ctrl+u"}, "help": {"ctrl+/"}, "side_peek": {"alt+f"},
-	"scroll_top": {"home"}, "scroll_bottom": {"end"}, "next_tab": {"shift+tab"}, "view_forge": {"alt+2"},
+	"scroll_top": {"home"}, "scroll_bottom": {"end"},
 }
 
 // removedKeyActions are actions of deleted surfaces. They load without an error and are dropped.
 var removedKeyActions = map[string]bool{
 	"view_inbox": true, "view_projects": true, "approve": true, "iterate": true, "park": true,
-	"audit": true, "cancel_run": true, "prev_tab": true,
+	"audit": true, "cancel_run": true, "prev_tab": true, "next_tab": true, "view_stream": true, "view_forge": true,
 }
 
 func findKeyDesc(action string) (keyFieldDesc, bool) {

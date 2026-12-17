@@ -327,7 +327,7 @@ func (s *Server) Handler() http.Handler {
 		}), nil, nil},
 
 		{"projects.list", "GET /api/v1/projects", "List all projects", listEP("projects", func(r *http.Request) ([]brain.Project, error) { return s.listProjectsWithNextAction(r.Context()) }), nil, nil},
-		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Space lifecycle stage (idea, building, live, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "wake_condition|Optional wake condition when parked")},
+		{"projects.create", "POST /api/v1/projects", "Create or update a project", s.handleCreateProject(), nil, ps("id*|Unique project slug", "name|Display name", "stage|Space lifecycle stage (idea, building, live, parked)", "repo_url|Primary Git repository URL", "default_branch|Default Git branch", "delivery|Verified change delivery (auto or review)", "wake_condition|Optional wake condition when parked")},
 		{"projects.get", "GET /api/v1/projects/{id}", "Get project details, runs, tasks, and context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			id := r.PathValue("id")
 			v, err := s.loadProjectDetail(r.Context(), id, true)
@@ -338,6 +338,7 @@ func (s *Server) Handler() http.Handler {
 		{"projects.compile", "POST /api/v1/projects/{id}/compile", "Compile project memory context", ep(http.StatusOK, func(r *http.Request) (any, error) {
 			return s.Workflows.CompileProjectContext(r.Context(), r.PathValue("id"))
 		}), nil, nil},
+		{"projects.delivery", "PUT /api/v1/projects/{id}/delivery", "Set verified change delivery to auto or review", s.handleUpdateProjectDelivery(), nil, ps("delivery*|auto or review")},
 		{"projects.repos", "PUT /api/v1/projects/{id}/repos", "Update linked Git repositories for a project", s.handleUpdateProjectRepos(), nil, ps("repos*|array|Array of repository objects ({name, url, default_branch, role})")},
 		{"projects.split", "POST /api/v1/projects/{id}/split", "Split a project into two projects transactionally", s.handleSplitProject(), nil, ps("new_project_id*|New project slug", "new_name|Display name for new project", "repo_urls|array|Repo URLs to move to the new project", "task_ids|array|Task IDs to move", "claim_ids|array|Memory claim IDs to move")},
 		{"sparks.create", "POST /api/v1/sparks", "Capture a spark and optionally start a build", s.handleCreateSpark(), nil, ps("idea*|Idea description and constraints", "title|Optional short project title", "auto_build|boolean|Immediately dispatch a worker build run")},
@@ -384,7 +385,7 @@ func (s *Server) Handler() http.Handler {
 		{"forge.get", "GET /api/v1/forge/changes/{id}", "Get details, structural diff, and preview metadata for a Forge change", s.handleGetForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.sync", "POST /api/v1/forge/changes", "Create or synchronize a living Forge change node", s.handleSyncForgeChange(), nil, ps("space_id*|Target Space slug", "title*|Short change title", "summary|Change summary", "status|Change status (forging, gate, ready, conflict)", "parent_ids|array|Parent change or commit IDs", "files|object|Map of relative file paths to contents", "preview_url|Optional live preview URL", "screenshot_artifact_id|Optional screenshot artifact ID")},
 		{"forge.land", "POST /api/v1/forge/changes/{id}/land", "Land a Forge change directly onto the Space main branch and refresh SCIP symbols", s.handleLandForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
-		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Atomically undo a landed Forge change back to pre_land_op_id", s.handleUndoForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
+		{"forge.undo", "POST /api/v1/forge/changes/{id}/undo", "Undo a landing with a revert commit for a mirrored Space or reset local-only main", s.handleUndoForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.abandon", "POST /api/v1/forge/changes/{id}/abandon", "Mark a Forge change as abandoned", s.handleAbandonForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.resolve", "POST /api/v1/forge/changes/{id}/resolve", "Resolve a conflicted change", s.handleResolveForgeChange(), ps("space_id|Space for an unqualified change number"), ps("notes|Optional resolution notes")},
 		{"forge.decide", "POST /api/v1/forge/changes/{id}/decide", "Approve, retry or decline a Forge decision", s.handleDecideForgeChange(), ps("space_id|Space for an unqualified change number"), ps("choice|Forge decision")},
@@ -394,6 +395,7 @@ func (s *Server) Handler() http.Handler {
 		{"forge.resume", "POST /api/v1/forge/changes/{id}/resume", "Resume a frozen Forge change from its latest checkpoint", s.handleResumeForgeChange(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.checkpoints", "GET /api/v1/forge/changes/{id}/checkpoints", "List saved freeze-time checkpoints for a Forge change", s.handleListForgeCheckpoints(), ps("space_id|Space for an unqualified change number", "limit|integer|Maximum checkpoints to return"), nil},
 		{"forge.fork", "POST /api/v1/forge/changes/{id}/fork", "Fork a new sibling diamond change from any historical step or model", s.handleForkForgeChange(), ps("space_id|Space for an unqualified change number"), ps("step_num|integer|Step number to fork from", "model|Optional model override for the forked change", "title|Optional title for the forked change", "prompt_note|Optional steering note for the fork")},
+		{"forge.delivery-events", "GET /api/v1/forge/changes/{id}/delivery-events", "List delivery, CI, repair and revert events", s.handleForgeDeliveryEvents(), ps("space_id|Space for an unqualified change number"), nil},
 		{"forge.xray", "GET /api/v1/forge/changes/{id}/xray", "List kernel and worker X-Ray security telemetry events for a Forge change", s.handleGetForgeXRay(), ps("space_id|Space for an unqualified change number", "limit|integer|Maximum X-Ray events to return"), nil},
 		{"spaces.symbols", "GET /api/v1/spaces/{id}/symbols", "Search indexed SCIP and AST symbols and callers for a Space", s.handleSearchSpaceSymbols(), ps("q|Symbol, file, or signature search query", "limit|integer|Maximum symbols to return"), nil},
 

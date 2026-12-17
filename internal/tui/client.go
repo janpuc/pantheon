@@ -153,7 +153,27 @@ type StreamEventPayload struct {
 		Survived    string           `json:"survived"`
 		Dispatches  []DispatchRef    `json:"dispatches"`
 	} `json:"payload"`
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt time.Time      `json:"created_at"`
+	RunCard   *brain.RunCard `json:"-"`
+}
+
+// UnmarshalJSON also decodes the payload of a run_card event into RunCard.
+func (e *StreamEventPayload) UnmarshalJSON(data []byte) error {
+	type plain StreamEventPayload
+	if err := json.Unmarshal(data, (*plain)(e)); err != nil {
+		return err
+	}
+	if e.Kind != string(brain.EventRunCard) {
+		return nil
+	}
+	var raw struct {
+		Payload brain.RunCard `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	e.RunCard = &raw.Payload
+	return nil
 }
 
 type ArtifactBundle struct {

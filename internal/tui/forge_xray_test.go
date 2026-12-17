@@ -45,7 +45,7 @@ func TestForgeXRayLoadsLiveEnvelopeAndOffersRetry(t *testing.T) {
 
 func TestForgeXRayRendersTheExitAndTheLengthOfACall(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	ch := testForgeChanges()[0]
 	m.forgeXRayChangeID = ch.ID
 	m.forgeXRayEvents = []brain.ForgeXRayEvent{
@@ -64,7 +64,7 @@ func TestForgeXRayRendersTheExitAndTheLengthOfACall(t *testing.T) {
 // TestForgeXRayMarksAFailedCall checks that a call that failed shows in the error style.
 func TestForgeXRayMarksAFailedCall(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.activeTab = TabForge
+	m.activeTab = TabChanges
 	ch := testForgeChanges()[0]
 	m.forgeXRayChangeID = ch.ID
 	m.forgeXRayEvents = []brain.ForgeXRayEvent{

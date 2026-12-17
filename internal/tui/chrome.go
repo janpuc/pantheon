@@ -183,17 +183,17 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 	x := 1
 	left := " " + m.theme.LuminousBold.Render(BrandGlyph)
 	x += lipgloss.Width(BrandGlyph)
-	for _, tb := range []struct {
-		id, label string
-		tab       ViewTab
-	}{{"tab:stream", "Stream", TabStream}, {"tab:forge", "Forge", TabForge}} {
-		st := pick(m.activeTab == tb.tab, m.theme.ActiveTabStyle, m.theme.MetaText)
-		if m.hoveredTarget == tb.id {
-			st = pick(m.activeTab == tb.tab, m.theme.HoverUnderline, m.theme.HoverBold)
-		}
-		left += "  " + st.Render(tb.label)
-		zones = append(zones, HitZone{tb.id, x + 2, 0, x + 2 + len(tb.label), 1})
-		x += 2 + len(tb.label)
+	// The Stream is the only surface. The change history opens over it and names itself.
+	title := pick(m.activeTab == TabChanges, "Changes", "Stream")
+	st := pick(m.hoveredTarget == "tab:stream", m.theme.HoverUnderline, m.theme.ActiveTabStyle)
+	left += "  " + st.Render(title)
+	zones = append(zones, HitZone{"tab:stream", x + 2, 0, x + 2 + len(title), 1})
+	x += 2 + len(title)
+	if m.activeTab == TabChanges {
+		hint := "Esc close"
+		left += "  " + m.hoverable("hint:close", m.theme.MetaText, hint)
+		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})
+		x += 2 + len(hint)
 	}
 
 	att := m.attention()
@@ -535,6 +535,16 @@ func (m Model) streamHints() []keyHint {
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
+	case m.transcriptFocus && m.focusedRunCard() != nil:
+		v := m.resolveRunCard(*m.focusedRunCard(), false, 0)
+		hints := []keyHint{{id: "hint:block_move", key: "j/k", label: "move"}, m.hintFor("block_fold", "details")}
+		if v.CanUndo {
+			hints = append(hints, m.hintFor("block_undo", ""))
+		}
+		if v.CanDeliver {
+			hints = append(hints, m.hintFor("block_deliver", ""))
+		}
+		return append(hints, m.hintFor("block_open", ""), keyHint{id: "hint:block_back", key: "Esc", label: "back"})
 	case m.transcriptFocus:
 		return []keyHint{{id: "hint:block_move", key: "j/k", label: "move"}, m.hintFor("block_copy", ""), m.hintFor("block_fold", ""), {id: "hint:block_back", key: "Esc", label: "back"}}
 	case m.streaming:
@@ -544,7 +554,7 @@ func (m Model) streamHints() []keyHint {
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
 	default:
-		hints := []keyHint{m.hintFor("next_tab", "Forge"), m.hintFor("palette", "")}
+		hints := []keyHint{{id: "hint:changes", key: "/changes", label: "history"}, m.hintFor("palette", "")}
 		help := m.hintFor("help", "")
 		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {
 			withQuit := append(slices.Clone(hints), m.hintFor("quit", ""), help)
@@ -640,7 +650,7 @@ func (m Model) noticeText() (string, lipgloss.Style) {
 		return m.exitHint, m.theme.BadgeWarn
 	}
 	n := strings.TrimSpace(m.notice)
-	if n == "" && m.activeTab == TabForge && strings.TrimSpace(m.forgeActionPending) != "" {
+	if n == "" && m.activeTab == TabChanges && strings.TrimSpace(m.forgeActionPending) != "" {
 		return m.pulse() + " " + strings.TrimSpace(m.forgeActionPending), m.theme.BadgeInfo
 	}
 	low := strings.ToLower(n)
@@ -660,7 +670,7 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 	var left string
 	var zones []HitZone
 	leftW := 0
-	if m.activeTab == TabForge && !m.peek.Open {
+	if m.activeTab == TabChanges && !m.peek.Open {
 		var actions []keyHint
 		actions, hints = m.forgeHints()
 		reserve := 12
@@ -674,7 +684,7 @@ func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
 	if notice, st := m.noticeText(); notice != "" {
 		txt := clipText(notice, max(8, inner*3/5))
 		left, leftW, zones = st.Render(txt), lipgloss.Width(txt), nil
-	} else if m.activeTab != TabForge || m.peek.Open {
+	} else if m.activeTab != TabChanges || m.peek.Open {
 		maxHints := pick(width < 80, 2, len(hints))
 		hints = hints[max(0, len(hints)-maxHints):]
 		hw := 0
@@ -704,7 +714,8 @@ func (m Model) renderStatusRow(width int) string {
 func (m Model) runStripRows(width int) (rows []string, ids []string) {
 	var live []brain.ForgeChange
 	for _, ch := range m.forgeChanges {
-		if ch.Status == brain.ForgeStatusForging || ch.Status == brain.ForgeStatusGate || ch.Status == brain.ForgeStatusConflict {
+		// Work started from this conversation already shows as a card in the Stream.
+		if (ch.Status == brain.ForgeStatusForging || ch.Status == brain.ForgeStatusGate || ch.Status == brain.ForgeStatusConflict) && !m.hasRunCard(ch.RunID) {
 			live = append(live, ch)
 		}
 	}
@@ -717,13 +728,12 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		var parts []string
 		for _, ch := range live[:min(len(live), 3)] {
 			if ch.Status == brain.ForgeStatusForging {
-				done, total := m.forgeStepProgress(ch)
-				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(pick(total > 0, fmt.Sprintf(" %d of %d", min(total, done+1), total), "")+" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
+				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
 			} else {
 				parts = append(parts, m.theme.AmberPill.Render("◆ "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" needs you"))
 			}
 		}
-		line := " " + spreadLine(strings.Join(parts, "   "), m.hoverable("stream:strip:0", m.theme.MetaText, "⇧Tab Forge"), inner, 2)
+		line := " " + spreadLine(strings.Join(parts, "   "), m.hoverable("stream:strip:0", m.theme.MetaText, "/changes"), inner, 2)
 		return []string{clampPaneLine(line, width)}, []string{live[0].ID}
 	}
 	maxRows := pick(h < 30, 2, 3)
@@ -734,14 +744,12 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		var glyph, mid, tail string
 		if ch.Status == brain.ForgeStatusForging {
 			glyph = m.theme.CyanPill.Render(m.pulse())
-			done, total := m.forgeStepProgress(ch)
-			step := pick(total > 0, fmt.Sprintf("step %d of %d", min(total, done+1), total), "")
-			mid = strings.Join(appendNonEmpty(nil, step, m.forgeCurrentStepLabel(ch)), "  ")
+			mid = m.runCardNow(RunCardView{RunID: ch.RunID}, &ch)
 			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), formatLiveTimer(m.now().Sub(ch.CreatedAt))), "  ")
 		} else {
 			glyph = m.theme.AmberPill.Render("◆")
 			mid = "needs you  " + m.forgeGateAsk(ch)
-			tail = "⇧Tab decide"
+			tail = "/changes"
 		}
 		label := m.forgeChangeLabel(ch)
 		titleW := max(12, min(36, inner/3))
@@ -816,7 +824,7 @@ func (m Model) trackCaret() {
 	row := h - 1 - l.statusH
 	col := base
 	switch {
-	case m.activeTab == TabForge && !m.peek.Open:
+	case m.activeTab == TabChanges && !m.peek.Open:
 		if m.forgePrompt.kind == "" {
 			m.caret.visible.Store(false)
 			return

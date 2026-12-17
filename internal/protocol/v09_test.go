@@ -173,7 +173,7 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 
 	// 5. Start a real run with a queued steer, wait for completion, verify Step Rail + Steer + Resume + Opt-in Audit!
 	runID := brain.NewID()
-	_ = store.UpsertProject(ctx, &brain.Project{ID: "demo-v09", Name: "Demo V09", Stage: brain.StageBuilding})
+	_ = store.UpsertProject(ctx, &brain.Project{ID: "demo-v09", Name: "Demo V09", Stage: brain.StageBuilding, Delivery: brain.DeliveryReview})
 	// Pre-create run row so we can queue a steer right before execution (simulating live mid-run steer before iteration).
 	_ = store.UpsertRun(ctx, &brain.Run{ID: runID, ProjectID: "demo-v09", Status: "queued", Model: "gemini/gemini-4-neon"})
 	steerBody, _ := json.Marshal(map[string]any{"message": "Always include a README comment"})

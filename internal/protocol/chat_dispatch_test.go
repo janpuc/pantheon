@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
@@ -60,7 +61,11 @@ func TestChatDispatchStableBindingWarmReuseAndSurvival(t *testing.T) {
 	}
 	changes := make(map[string]*brain.ForgeChange)
 	srv.CodeMode.Runs = chatTestRunStarter(func(ctx context.Context, space, name, _ string) (*brain.Run, error) {
-		run := &brain.Run{ID: name, ProjectID: space, Model: "test/worker", Status: "running"}
+		origin := codemode.RunOriginFromContext(ctx)
+		if origin == nil || origin.SessionID != "stream-1" || origin.ProjectID != "demo" || origin.TurnID == "" {
+			t.Errorf("Mouth origin was lost across MCP: %+v", origin)
+		}
+		run := &brain.Run{ID: name, ProjectID: space, Model: "test/worker", Status: "running", Origin: origin}
 		if err := store.UpsertRun(ctx, run); err != nil {
 			return nil, err
 		}

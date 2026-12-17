@@ -254,16 +254,16 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 	// 2. Consistent Title Case in the header without ⇧Tab clutter.
 	header, zonesStream := m.headerLayout(120)
 	plainTop := ansi.Strip(header)
-	for _, want := range []string{"Φ", "Stream", "Forge"} {
+	for _, want := range []string{"Φ", "Stream"} {
 		if !strings.Contains(plainTop, want) {
 			t.Fatalf("the header is missing the element %q, got %q", want, plainTop)
 		}
 	}
-	if strings.Contains(plainTop, "⇧Tab") {
-		t.Fatalf("the header must omit ⇧Tab, got %q", plainTop)
+	if strings.Contains(plainTop, "⇧Tab") || strings.Contains(plainTop, "Forge") {
+		t.Fatalf("the header must omit ⇧Tab and the Forge, got %q", plainTop)
 	}
 
-	// 3. Fixed horizontal X coordinates across both primary tabs (zero button layout shift).
+	// 3. The title keeps its X coordinate when the change history opens over the Stream.
 	xOf := func(zones []HitZone, id string) int {
 		for _, z := range zones {
 			if z.ID == id {
@@ -272,25 +272,19 @@ func TestTopBarFixedXTitleCaseTransparentAndShiftTab(t *testing.T) {
 		}
 		return -1
 	}
-	streamX := [2]int{xOf(zonesStream, "tab:stream"), xOf(zonesStream, "tab:forge")}
-	m.activeTab = TabForge
-	_, zonesForge := m.headerLayout(120)
-	forgeX := [2]int{xOf(zonesForge, "tab:stream"), xOf(zonesForge, "tab:forge")}
-	if streamX != forgeX {
-		t.Fatalf("tab X coordinates shifted on tab switch: stream=%v forge=%v", streamX, forgeX)
+	streamX := xOf(zonesStream, "tab:stream")
+	m.activeTab = TabChanges
+	_, zonesHistory := m.headerLayout(120)
+	if historyX := xOf(zonesHistory, "tab:stream"); streamX < 0 || streamX != historyX {
+		t.Fatalf("the title X coordinate shifted: stream=%d history=%d", streamX, historyX)
 	}
 
-	// 4. Shift+Tab toggles cleanly between Stream and Forge from anywhere.
+	// 4. Shift+Tab no longer switches surfaces, the Stream is the only one.
 	m.activeTab = TabStream
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	m = updated.(Model)
-	if m.activeTab != TabForge {
-		t.Fatalf("1st Shift+Tab expected TabForge, got %v", m.activeTab)
-	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	m = updated.(Model)
 	if m.activeTab != TabStream {
-		t.Fatalf("2nd Shift+Tab expected TabStream, got %v", m.activeTab)
+		t.Fatalf("Shift+Tab expected to stay in the Stream, got %v", m.activeTab)
 	}
 }
 

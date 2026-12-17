@@ -57,6 +57,17 @@ func (s *Server) handleGetForgeChange() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleForgeDeliveryEvents() http.HandlerFunc {
+	return listEP("events", func(r *http.Request) ([]brain.DeliveryEvent, error) {
+		id := forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.GetForgeChange(r.Context(), id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		return s.Brain.Store.ListDeliveryEvents(r.Context(), ch.ID)
+	})
+}
+
 func (s *Server) handleSyncForgeChange() http.HandlerFunc {
 	return jsonEP(http.StatusCreated, func(r *http.Request, ch brain.ForgeChange) (any, error) {
 		if strings.TrimSpace(ch.SpaceID) == "" {

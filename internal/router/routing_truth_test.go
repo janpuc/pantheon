@@ -8,7 +8,7 @@ import (
 func TestDeepPolicyDescriptionMatchesFrontierEscalationMode(t *testing.T) {
 	r, _ := newTestRouter(t)
 	for mode, want := range map[string]string{
-		"gate":  "asks for approval",
+		"gate":  "automatically starting with the second build attempt",
 		"never": "never escalates",
 		"auto":  "automatically starting with the second build attempt",
 	} {

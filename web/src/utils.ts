@@ -1,6 +1,5 @@
-import { ArtifactBundle, ArtifactMeta, ClaimItem, formatApiError, Project, SpaceStage, ToolTrace } from "./api";
-
-export type View = "stream" | "forge" | "projects";
+import { ArtifactBundle, ArtifactMeta, ClaimItem, DispatchRef, formatApiError, Project, SpaceStage, ToolTrace } from "./api";
+import type { RunCard } from "./runCards";
 
 // canonicalSpaceStage maps a stage to one of the four stages of a Space. The server writes the
 // new values. The older values are read as their new equivalent.
@@ -32,8 +31,10 @@ export function spaceStageLabel(project: Project): string {
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "run";
   text: string;
+  run?: RunCard;
+  dispatches?: DispatchRef[];
   thinking?: string;
   think_duration_ms?: number;
   work_role?: string;

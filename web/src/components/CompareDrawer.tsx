@@ -164,11 +164,11 @@ export default function CompareDrawer({
               <div className="font-semibold text-[var(--oculus)]">Winner: {raceOutcome.winner_model || "completed"}</div>
               <div className="font-mono text-[var(--ink-secondary)] space-y-1">
                 <div>Timings: {formatHumanDuration(raceOutcome.duration_ms_a || 0)} vs {formatHumanDuration(raceOutcome.duration_ms_b || 0)}</div>
-                {raceOutcome.card_id && <div>Result promoted to the Forge.</div>}
+                {raceOutcome.card_id && <div>Result promoted to the change history.</div>}
               </div>
             </div>
           ) : (
-            <p className="text-xs text-[var(--ink-secondary)] text-center py-8">Runs two isolated worker builds in parallel and promotes the first verified result to the Forge.</p>
+            <p className="text-xs text-[var(--ink-secondary)] text-center py-8">Runs two isolated worker builds in parallel and promotes the first verified result to the change history.</p>
           )
         ) : result ? (
           <div className="space-y-4">

@@ -38,6 +38,7 @@ type ChatItem struct {
 	Attachments                                                     []brain.Artifact
 	Compare                                                         *CompareResult
 	Dispatches                                                      []DispatchRef
+	RunCard                                                         *RunCardView
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.

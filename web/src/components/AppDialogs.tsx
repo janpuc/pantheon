@@ -98,8 +98,8 @@ export function CommandPalette({
 }
 
 const SHORTCUT_SECTIONS: Array<{ category: string; items: Array<[string, string[][]]> }> = [
-  { category: "Navigation", items: [["Switch to Stream", [["1"], ["G", "S"]]], ["Switch to Forge", [["2"], ["G", "F"]]], ["Manage Spaces", [["3"], ["G", "P"]]]] },
-  { category: "Global", items: [["Command and model picker", [["Cmd", "K"], ["Ctrl", "K"]]], ["Toggle keyboard shortcuts", [["Cmd", "/"], ["Ctrl", "/"]]], ["Shortcuts on Forge and Spaces", [["?"]]], ["Capture new Spark", [["N"]]], ["Close active panel", [["Esc"]]]] },
+  { category: "Navigation", items: [["Open or close the change history", [["H"]]], ["Focus the composer", [["/"]]]] },
+  { category: "Global", items: [["Command and model picker", [["Cmd", "K"], ["Ctrl", "K"]]], ["Toggle keyboard shortcuts", [["Cmd", "/"], ["Ctrl", "/"]]], ["Quick question", [["?"]]], ["Capture new Spark", [["N"]]], ["Close active panel", [["Esc"]]]] },
   { category: "Stream", items: [["Focus Stream composer", [["/"]]], ["Accept next suggested word", [["Tab"]]], ["Accept full inline suggestion", [["→"]]], ["Dismiss inline suggestion", [["Esc"]]], ["Undo last turn into composer", [["Alt", "Z"]]], ["Undo and retry last turn", [["Alt", "R"]]], ["Open Side-Peek quick question", [["?"], ["Alt", "/"]]]] },
 ];
 

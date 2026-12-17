@@ -258,7 +258,7 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 		}
 		_ = m.Brain.Store.UpsertRun(ctx, runRec)
 		verdict, _ := m.executeRunSteps(ctx, RunInput{
-			RunID: runID, ProjectID: in.ProjectID, TraceID: runRec.TraceID, Title: fmt.Sprintf("Race %s (%s): %s", label, model, in.Title),
+			RunID: runID, ProjectID: in.ProjectID, RaceArm: true, JournalVersion: reliabilityJournalVersion, TraceID: runRec.TraceID, Title: fmt.Sprintf("Race %s (%s): %s", label, model, in.Title),
 			Brief: in.Brief, Role: string(router.RoleCode), Model: model, RouteReason: runRec.RouteReason,
 			RepoURL: in.RepoURL, Branch: in.Branch, Sensors: in.Sensors, Budget: brain.DefaultRunBudget(),
 		}, nil)
@@ -287,34 +287,18 @@ func (m *Manager) RunBestOf2Race(ctx context.Context, in RaceInput) (*RaceOutcom
 		_ = m.Brain.Store.RecordCompareWin(ctx, string(router.RoleCode), out.WinnerModel)
 	}
 
-	raceCard := &brain.Task{ProjectID: in.ProjectID, Brief: in.Brief, Kind: brain.TaskKindChallenger, Status: brain.TaskStatusWaitingHuman, Priority: 14, Card: &brain.InboxCard{Role: string(router.RoleCode)}}
-	if out.WinnerModel == "" {
-		raceCard.Title = "Race failed (0/2 passed)"
-		raceCard.Card.Summary = fmt.Sprintf("Both models failed verification (%s %s vs %s %s)", modelA, formatDurationShort(resA.durMs), modelB, formatDurationShort(resB.durMs))
-		raceCard.Card.RunID = resA.run.ID
-		raceCard.Card.Options = []brain.CardOption{{Key: "retry", Label: "Retry", Style: "primary"}, {Key: "park", Label: "Park", Style: "secondary"}}
-	} else {
-		winArt := ""
-		if out.WinnerRunID == resA.run.ID && resA.verdict != nil {
-			winArt = resA.verdict.ArtifactID
-		} else if resB.verdict != nil {
-			winArt = resB.verdict.ArtifactID
+	if out.WinnerRunID != "" {
+		winner := resA
+		if out.WinnerRunID == resB.run.ID {
+			winner = resB
 		}
-		raceCard.Title = "Winner: " + out.WinnerModel
-		raceCard.Card.Summary = fmt.Sprintf("Winner: %s (%s vs %s)", out.WinnerModel, formatDurationShort(resA.durMs), formatDurationShort(resB.durMs))
-		raceCard.Card.RunID, raceCard.Card.ArtifactID, raceCard.Card.Model = out.WinnerRunID, winArt, out.WinnerModel
-		raceCard.Card.Options = []brain.CardOption{{Key: "approve", Label: "Approve Winner", Style: "primary"}, {Key: "park", Label: "Park", Style: "secondary"}}
+		win := RunInput{RunID: winner.run.ID, ProjectID: in.ProjectID, Title: in.Title, Role: winner.run.Role, Model: winner.run.Model}
+		cardID, err := m.finalizeRun(ctx, win, winner.run.Steps, "", "", nil, nil, runUsage{}, winner.verdict)
+		if err != nil {
+			return out, err
+		}
+		out.CardID = cardID
+		go m.followDeliveryCIInline(context.WithoutCancel(ctx), win)
 	}
-	if m.Brain.Store.CreateTask(ctx, raceCard) == nil {
-		out.CardID = raceCard.ID
-	}
-	m.emit("INBOX_UPDATED", map[string]any{"task_id": raceCard.ID, "project_id": in.ProjectID, "race": true})
 	return out, nil
-}
-
-func formatDurationShort(ms int64) string {
-	if ms < 1000 {
-		return fmt.Sprintf("%dms", ms)
-	}
-	return fmt.Sprintf("%.1fs", float64(ms)/1000.0)
 }

@@ -101,7 +101,7 @@ func TestNoRenderedLineIsWiderThanTheTerminal(t *testing.T) {
 
 		for _, status := range states {
 			fm := m
-			fm.activeTab = TabForge
+			fm.activeTab = TabChanges
 			fm.forgeChanges = testForgeChanges()
 			fm.applyForgeRows(testForgeRows())
 			for i := range fm.forgeChanges {
@@ -177,12 +177,15 @@ func TestHeaderKeepsTheMountedSpaceOnTheRight(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.project = "demo"
 	header := ansi.Strip(viewLines(m)[0])
-	forge := strings.Index(header, "Forge")
+	stream := strings.Index(header, "Stream")
 	space := strings.Index(header, "demo")
-	if forge < 0 || space < 0 {
-		t.Fatalf("expected both the Forge tab and the mounted Space on the header, got %q", header)
+	if stream < 0 || space < 0 {
+		t.Fatalf("expected both the Stream title and the mounted Space on the header, got %q", header)
 	}
-	if space < forge {
+	if strings.Contains(header, "Forge") {
+		t.Fatalf("expected no Forge destination on the header, got %q", header)
+	}
+	if space < stream {
 		t.Fatalf("expected the mounted Space on the right of the header, got %q", header)
 	}
 }

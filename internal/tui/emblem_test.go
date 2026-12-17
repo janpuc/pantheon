@@ -126,10 +126,8 @@ func TestHeaderPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 	if strings.Contains(plainTop, "◎") {
 		t.Fatalf("legacy ◎ glyph must be replaced by Φ in the header, got %q", plainTop)
 	}
-	for _, tab := range []string{"Stream", "Forge"} {
-		if !strings.Contains(plainTop, tab) {
-			t.Fatalf("expected the header to carry the %s tab, got %q", tab, plainTop)
-		}
+	if !strings.Contains(plainTop, "Stream") || strings.Contains(plainTop, "Forge") {
+		t.Fatalf("expected the header to name only the Stream, got %q", plainTop)
 	}
 	if strings.Contains(plainTop, "⇧Tab") {
 		t.Fatalf("the header must not render the ⇧Tab hint, got %q", plainTop)
@@ -140,16 +138,18 @@ func TestHeaderPhiBrandMarkAndEmptyCanvasTickHygiene(t *testing.T) {
 			tabZones++
 		}
 	}
-	if tabZones != 2 {
-		t.Fatalf("expected exactly 2 tab hitzones in the header, got %d", len(zones))
+	if tabZones != 1 {
+		t.Fatalf("expected exactly 1 tab hitzone in the header, got %d", tabZones)
 	}
-	// Clicking tab:forge using its exact computed X1 hitbox must switch to Forge.
+	// With the change history open, a click on the title closes it back to the Stream.
+	m.activeTab = TabChanges
+	_, zones = m.headerLayout(120)
 	for _, z := range zones {
-		if z.ID == "tab:forge" {
+		if z.ID == "tab:stream" {
 			updated, _ := m.Update(tea.MouseMsg{X: z.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 			m = updated.(Model)
-			if m.activeTab != TabForge {
-				t.Fatalf("clicking tab:forge zone %+v failed to switch to TabForge", z)
+			if m.activeTab != TabStream {
+				t.Fatalf("clicking tab:stream zone %+v did not close the change history", z)
 			}
 			break
 		}

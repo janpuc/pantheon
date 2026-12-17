@@ -30,17 +30,17 @@
 - **Pantheon is hands that outlast the night.** Restate journals every workflow and every pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
 - **Pantheon is one voice, nothing hidden.** Live Step Rails, token speeds, routing reasons, inline ghost text, and mid-run steering keep every foreground turn and background worker open to inspection.
 - **Pantheon is yours, on your metal.** One Apache-2.0 Go control plane (`pantheond`), zero telemetry, and verifiable SLSA v1 build provenance running on your own cluster.
-- **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready PWA (`Stream`, `Forge`), and one OpenAPI 3.1 CLI united under a single roof.
+- **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready Stream workspace, and one OpenAPI 3.1 CLI united under a single roof.
 
 ## Architecture
 
 Every piece of Pantheon plays one clear physical role inside your cluster. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
 - **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every workflow step in Restate, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
-- **The Mouth (`Stream`, `Forge`, TUI, Mobile PWA):** Gives you one calm voice across phone, browser, and terminal. Surfaces live step rails, ephemeral side-peeks (`?`), inline completions, and RFC 8291 Web Push alerts only when a decision waits on you.
+- **The Mouth (Stream):** One conversation across phone, browser and terminal. Mount a Space with `/in`, ask a question or request a file change. Stream reports the work and its result. Forge history is available on demand.
 - **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and lands verified changes on the Space main branch.
 
-Live loop: `Mouth (Stream, Forge, TUI) -> Brain (Policy, Memory, Restate) -> Hands (Code Mode, k8s-job workers) -> Forge (Decide, Land, Undo)`.
+Live loop: `Ask in Stream -> Answer directly or build in a worker -> Deliver to the Space -> Report in Stream`.
 
 ```mermaid
 flowchart TB
@@ -73,7 +73,7 @@ flowchart TB
 ## Capabilities
 
 - **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
-- **Decide and Land in the Forge:** A change that needs you shows the question, the cause per model and the options with their price. Answer it on the change with `y` approve, `r` retry or `n` decline, then land a ready change with `L`. Undo is offered for 8 seconds.
+- **Deliver and Undo:** Verified changes land by default. A Space can opt into manual review. Failed verification leaves a draft with the reason. Undo from history uses a new revert commit when the Space mirrors a remote.
 - **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
 - **Wake Conditions:** Park any Space with a wake condition (`after:24h`, `always`, `url:<url>`, or `inbox_clear`). Pantheon evaluates the conditions automatically and wakes the Space back to `idea`.
 - **Opt-In Spare-Quota Harvesting:** Disabled by default. When enabled, Pantheon checks expiring quota windows near reset (never touching pinned `chat` headroom) to run low-priority memory compaction and maintenance tasks.
@@ -82,7 +82,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes an interactive terminal TUI with two surfaces, Stream and Forge (full mouse clicks on the surface names, the counters, the change graph and the tabs, collapsible Stream tool blocks, remappable `[keybindings]`, the `F1` or `Ctrl+/` Shortcuts and Settings overlay, the `Ctrl+P` Picker, OSC 7501 Program Status Protocol, terminal progress bars, and OSC 8 artifact links):
+The single static `pantheon` binary includes an interactive Stream workspace with Forge change history, remappable `[keybindings]`, shortcuts and settings (`F1`), a Picker (`Ctrl+P`), OSC 7501 status, and OSC 8 artifact links:
 
 ### With `mise`
 
@@ -153,9 +153,6 @@ usage = "alt+u,ctrl+g"
 help = "f1,ctrl+/"
 fork_mode = "alt+/"
 toggle_tools = "ctrl+o"
-view_stream = "alt+1"
-view_forge = "alt+2"
-next_tab = "shift+tab"
 scroll_top = "ctrl+home"
 scroll_bottom = "ctrl+end"
 undo = "alt+z"

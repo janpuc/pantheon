@@ -94,7 +94,17 @@ type ProjectResume struct {
 	UpdatedAt            time.Time `json:"updated_at"`
 }
 
+type DeliveryMode string
+
+const (
+	DeliveryAuto   DeliveryMode = "auto"
+	DeliveryReview DeliveryMode = "review"
+)
+
+func (d DeliveryMode) Valid() bool { return d == DeliveryAuto || d == DeliveryReview }
+
 type Project struct {
+	Delivery      DeliveryMode    `json:"delivery"`
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
 	Stage         ProjectStage    `json:"stage"`
@@ -107,6 +117,14 @@ type Project struct {
 	LastTouchedAt time.Time       `json:"last_touched_at"`
 	CreatedAt     time.Time       `json:"created_at"`
 	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+// MirrorURL returns the configured primary repository for this Space.
+func (p Project) MirrorURL() string {
+	if p.RepoURL != "" || len(p.Manifest.Repos) == 0 {
+		return p.RepoURL
+	}
+	return p.Manifest.Repos[0].URL
 }
 
 type TaskKind string
@@ -309,7 +327,14 @@ type RunVerdict struct {
 	PublishRejection string `json:"publish_rejection,omitempty"`
 }
 
+type RunOrigin struct {
+	SessionID string `json:"session_id"`
+	ProjectID string `json:"project_id,omitempty"`
+	TurnID    string `json:"turn_id,omitempty"`
+}
+
 type Run struct {
+	Origin              *RunOrigin  `json:"origin,omitempty"`
 	ID                  string      `json:"id"`
 	TaskID              string      `json:"task_id,omitempty"`
 	ProjectID           string      `json:"project_id"`

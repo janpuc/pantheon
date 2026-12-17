@@ -167,6 +167,17 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		}
 	}
 
+	_, err = cm.ExecuteCode(ctx, ExecRequest{
+		ProjectID: "demo",
+		Code:      `return pantheon.startRun("demo", "How does the migration work?")`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "Answer it directly in the conversation") {
+		t.Fatalf("question was not refused by startRun: %v", err)
+	}
+	if runs, err := store.ListRuns(ctx, "demo", 10); err != nil || len(runs) != 0 {
+		t.Fatalf("question started a worker: %+v %v", runs, err)
+	}
+
 	res, err := cm.ExecuteCode(ctx, ExecRequest{
 		ProjectID: "demo",
 		Code: `

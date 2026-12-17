@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -28,6 +29,15 @@ type LandResult struct {
 // native bare repository, refreshes Space symbols, and performs a best-effort
 // mirror push if the Space configures an HTTPS RepoURL.
 func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult, error) {
+	return m.landChange(ctx, changeID, "user", "", "")
+}
+
+// AutoLandChange uses the same publication checks and branch transition as manual landing.
+func (m *Manager) AutoLandChange(ctx context.Context, changeID, repairOf, repairBase string) (*LandResult, error) {
+	return m.landChange(ctx, changeID, "pantheon", repairOf, repairBase)
+}
+
+func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, repairBase string) (*LandResult, error) {
 	if m.Store == nil {
 		return nil, errors.New("forge store is not configured")
 	}
@@ -35,25 +45,33 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 	if err != nil {
 		return nil, err
 	}
-	if err := validateLand(ch); err != nil {
-		return nil, err
-	}
-
 	repoPath, err := m.RepoPath(ch.SpaceID)
 	if err != nil {
 		return nil, err
 	}
 
 	unlock := m.lockSpace(ch.SpaceID)
+	defer unlock()
 	var symbolsIndexed int
 	landErr := func() error {
-		defer unlock()
 		ch, err = m.Store.GetForgeChange(ctx, ch.ID)
 		if err != nil {
 			return err
 		}
+		if actor == "pantheon" && ch.Status == brain.ForgeStatusLanded && ch.StatusActor == actor {
+			return nil
+		}
 		if err := validateLand(ch); err != nil {
 			return err
+		}
+		if repairOf != "" {
+			original, err := m.Store.GetForgeChange(ctx, repairOf)
+			if err != nil {
+				return err
+			}
+			if original.SpaceID != ch.SpaceID || original.Status != brain.ForgeStatusLanded || original.PostLandOpID != repairBase {
+				return fmt.Errorf("The original delivery is no longer landed: %w", brain.ErrStateChanged)
+			}
 		}
 
 		if _, err := m.ensureRepoUnlocked(ctx, ch.SpaceID, repoPath); err != nil {
@@ -73,8 +91,11 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 		ch.PreLandOpID = preOpID
 		ch.PostLandOpID = postOpID
 		now := time.Now().UTC()
-		ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusLanded, "user", &now
+		ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusLanded, actor, &now
 		ch.StatusReason = "Landed by you."
+		if actor == "pantheon" {
+			ch.StatusReason = "Delivered by Pantheon."
+		}
 		ch.HasConflict = false
 
 		if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusReady, preOpID, postOpID); err != nil {
@@ -106,9 +127,9 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 
 	// Best-effort bidirectional remote mirror push (never fails the local Land).
 	if proj, err := m.Store.GetProject(ctx, ch.SpaceID); err == nil && proj != nil {
-		rawURL := strings.TrimSpace(proj.RepoURL)
+		rawURL := strings.TrimSpace(proj.MirrorURL())
 		if strings.HasPrefix(rawURL, "https://") {
-			if err := m.mirrorPushMain(ctx, repoPath, rawURL); err != nil {
+			if err := m.mirrorPushMain(ctx, repoPath, rawURL, ch.PostLandOpID); err != nil {
 				res.MirrorError = redactToken(err.Error(), m.GitToken)
 				m.Logger.Warn("forge mirror push failed", "space", ch.SpaceID, "err", res.MirrorError)
 			} else {
@@ -117,7 +138,34 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 		}
 	}
 
+	if actor == "user" {
+		m.postManualChangeCard(ctx, ch, "delivered", ch.PostLandOpID, res.MirrorError)
+	}
 	return res, nil
+}
+
+func (m *Manager) postManualChangeCard(ctx context.Context, ch *brain.ForgeChange, state, commit, mirrorError string) {
+	if ch.RunID == "" {
+		return
+	}
+	run, err := m.Store.GetRun(ctx, ch.RunID)
+	if err != nil || run.Origin == nil {
+		return
+	}
+	card := brain.RunCard{RunID: run.ID, SpaceID: ch.SpaceID, State: state}
+	card.SetChange(ch)
+	if state == "delivered" {
+		card.Text, card.DiffStat = "Delivered "+ch.QualifiedDisplayID()+".", ch.DiffStat()
+		if mirrorError != "" {
+			card.State, card.Reason = "failed", "Delivered locally but could not push to the remote."
+			card.Text = card.Reason
+		}
+	} else {
+		card.Text = "Undid " + ch.QualifiedDisplayID() + "."
+	}
+	if err := m.Store.AppendRunCard(ctx, run.Origin, state+"-"+commit, card); err != nil {
+		m.Logger.Warn("could not post change to conversation", "change_id", ch.ID, "err", err)
+	}
 }
 
 func validateLand(ch *brain.ForgeChange) error {
@@ -280,19 +328,29 @@ func landFilePath(root, rel string) (string, error) {
 	return dst, nil
 }
 
-func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL string) error {
-	pushURL := rawURL
-	if m.GitToken != "" {
-		parsed, err := url.Parse(rawURL)
+func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL, commit string) error {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	args := []string{"--git-dir", repoPath}
+	remote := ""
+	if m.MirrorEndpoint != nil {
+		var err error
+		remote, err = m.MirrorEndpoint(ctx, rawURL)
 		if err != nil {
-			return fmt.Errorf("parse mirror repo url: %w", err)
+			return err
 		}
-		if parsed.User == nil {
-			parsed.User = url.UserPassword("x-access-token", m.GitToken)
+	} else {
+		u, pin, err := pinnedHTTPSRemote(ctx, rawURL)
+		if err != nil {
+			return err
 		}
-		pushURL = parsed.String()
+		if m.GitToken != "" && strings.EqualFold(u.Host, "github.com") {
+			u.User = url.UserPassword("x-access-token", m.GitToken)
+		}
+		remote = u.String()
+		args = append(args, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")
 	}
-	_, err := runGit(ctx, "", nil, "--git-dir", repoPath, "push", pushURL, "refs/heads/main:refs/heads/main")
+	_, err := runGit(ctx, "", nil, append(args, "push", "--", remote, commit+":refs/heads/main")...)
 	return err
 }
 
@@ -308,9 +366,16 @@ func redactToken(msg, token string) string {
 	return msg
 }
 
-// UndoChange atomically rolls refs/heads/main back to the change's PreLandOpID,
-// restores the change status to ready, and refreshes indexed Space symbols.
+// UndoChange resets local-only main or pushes a new revert for a mirrored Space.
 func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.ForgeChange, error) {
+	return m.undoChange(ctx, changeID, "user", "Landing undone by you.")
+}
+
+func (m *Manager) UndoFailedDelivery(ctx context.Context, changeID string) (*brain.ForgeChange, error) {
+	return m.undoChange(ctx, changeID, "pantheon", "Delivery reverted after CI failed.")
+}
+
+func (m *Manager) undoChange(ctx context.Context, changeID, actor, reason string) (*brain.ForgeChange, error) {
 	if m.Store == nil {
 		return nil, errors.New("forge store is not configured")
 	}
@@ -333,16 +398,51 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 	unlock := m.lockSpace(ch.SpaceID)
 	defer unlock()
 
-	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", ch.PreLandOpID, ch.PostLandOpID); err != nil {
-		return nil, fmt.Errorf("reset main to %s: %w", ch.PreLandOpID, err)
+	ch, err = m.Store.GetForgeChange(ctx, changeID)
+	if err != nil {
+		return nil, err
+	}
+	if ch.Status != brain.ForgeStatusLanded {
+		return nil, fmt.Errorf("change %s is no longer landed: %w", ch.QualifiedDisplayID(), brain.ErrStateChanged)
+	}
+	project, err := m.Store.GetProject(ctx, ch.SpaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	remote := ""
+	if project != nil {
+		remote = strings.TrimSpace(project.MirrorURL())
+	}
+	before, after := ch.PostLandOpID, ch.PreLandOpID
+	if remote != "" {
+		before, err = m.headCommitUnlocked(ctx, repoPath)
+		if err != nil {
+			return nil, err
+		}
+		after, err = revertChange(ctx, repoPath, before, ch)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.mirrorPushMain(ctx, repoPath, remote, after); err != nil {
+			// A lost response can mean the remote already has the revert.
+			// Leave local main forward and reuse the revert on retry.
+			return nil, fmt.Errorf("push revert: %s", redactToken(err.Error(), m.GitToken))
+		}
+	} else if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "update-ref", "refs/heads/main", after, before); err != nil {
+		return nil, fmt.Errorf("reset main to %s: %w", after, err)
 	}
 
 	now := time.Now().UTC()
-	ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusReady, "user", &now
-	ch.StatusReason = "Landing undone by you."
-	postLand := ch.PostLandOpID
+	ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusReady, actor, &now
+	ch.StatusReason = reason
 	ch.PostLandOpID = ""
-	if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusLanded, postLand, ch.PreLandOpID); err != nil {
+	if remote != "" {
+		// Once public, the revert must not be compensated by resetting main.
+		err = m.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusLanded)
+	} else {
+		err = m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusLanded, before, after)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("persist undone change: %w", err)
 	}
 
@@ -352,7 +452,50 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 			m.Logger.Warn("replace space symbols after undo failed", "space", ch.SpaceID, "err", err)
 		}
 	}
+	if actor == "user" {
+		m.postManualChangeCard(ctx, ch, "undone", before, "")
+	}
 	return ch, nil
+}
+
+// revertChange reverses the complete landed range, including fast-forwards
+// that contained more than one commit. A conflicting later edit stops the undo.
+func revertChange(ctx context.Context, repoPath, head string, ch *brain.ForgeChange) (string, error) {
+	if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", ch.PostLandOpID, head); err != nil {
+		return "", fmt.Errorf("landed commit is not on main: %w", err)
+	}
+	marker := "Revert Forge landing " + ch.PostLandOpID
+	if out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%s", head); err == nil && strings.TrimSpace(string(out)) == marker {
+		return head, nil
+	}
+	dir, err := os.MkdirTemp("", "pantheon-revert-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := runGit(ctx, "", nil, "clone", "--branch", "main", "--single-branch", repoPath, dir); err != nil {
+		return "", err
+	}
+	patch, err := runGit(ctx, "", nil, "--git-dir", repoPath, "diff", "--binary", ch.PostLandOpID, ch.PreLandOpID, "--")
+	if err != nil {
+		return "", err
+	}
+	if len(patch) != 0 {
+		if _, err := runGit(ctx, dir, bytes.NewReader(patch), "apply", "--3way", "--index", "-"); err != nil {
+			return "", fmt.Errorf("apply revert: %w", err)
+		}
+	}
+	if _, err := runGit(ctx, dir, nil, "commit", "--allow-empty", "-m", marker, "-m", "This reverts "+ch.QualifiedDisplayID()+"."); err != nil {
+		return "", err
+	}
+	commit, err := runGit(ctx, dir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if _, err := runGit(ctx, dir, nil, "push", "origin", "HEAD:refs/heads/main"); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(commit)), nil
 }
 
 // persistMainTransition compensates a failed write only when it can confirm the database state.

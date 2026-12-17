@@ -61,17 +61,18 @@ If you also want Pushover delivery alongside Web Push, enable `notifications.pus
 
 The mobile layout is built around thumb-reachable controls and progressive disclosure so small screens stay calm and fast.
 
-### Bottom Navigation Bar (2 Primary Tabs)
+### One Pane
 
-- **Stream**: your active chat thread with live SSE streaming, expandable Action Rail, file upload and camera attachment button, `?` Side-Peek button, and composer.
-- **Forge**: the changes of your Spaces. A counter on the tab shows how many changes need you. The Forge has the Diff, Steps and X-Ray tabs of every change, and it is where you answer a decision.
+- **Stream** is the only surface: your conversation with live streaming, the Action Rail, file and camera attachments, the `?` Side-Peek button and the composer. Switch Spaces with the picker in the header.
+- **Run cards**: work you ask for shows up in the conversation as a card. It says what happens now in plain words, lists every agent that joined, and ends with `Delivered #13, +117 -18, verified` or one sentence on why it could not finish. Tap a card to unfold the checks, the diff and the steps. A delivered card has an **Undo** button for as long as the change can be undone. In a Space set to review delivery a ready card has **Deliver** instead.
+- **History** opens the change history over the Stream. A counter shows how many changes wait. Fork, freeze, export, restore and abandon live there. Close it with the `×` button or `Esc`.
 
-The Spaces list, the Brain, Compare, Quotas, Settings and Shortcuts live in the menu sheet (`≡`), so the bottom bar stays on the two surfaces.
+The Spaces list, the Brain, Compare, Quotas, Settings and Shortcuts live in the menu sheet (`≡`). They open over the Stream too.
 
 ### Top Bar Quick Actions
 
 - **Model chip**: tap to switch foreground models quickly via the Command Picker.
-- **`+` button**: capture an idea and optionally start a build in the Forge.
+- **`+` button**: capture an idea and optionally start a build.
 - **Menu (`≡`)**: opens the tools sheet (Spaces, Brain, Compare, Policy, Quotas, Settings, Shortcuts).
 
 ### Settings Drawer
@@ -96,7 +97,7 @@ Mobile keyboards lack `Tab` and `Right Arrow` keys. Whenever a ghost-text sugges
 
 ### Reviewing a Decision and Live Previews on Mobile
 
-When a background build completes overnight, tapping the iOS push notification opens Pantheon directly on the change that needs you in the Forge:
+When a background build completes overnight, tapping the iOS push notification opens Pantheon directly on the change that needs you in the change history:
 
 1. Read the question of the decision and the cause of every failed attempt.
 2. Check the deterministic sensor pass badges (`go test`, `npm build`, `helm lint`) on the change.
@@ -104,7 +105,7 @@ When a background build completes overnight, tapping the iOS push notification o
 4. If the worker produced a frontend or HTML preview, tap **Preview** to open the authenticated `/preview/{run_id}/` view right on your phone.
 5. Answer the decision on the change itself: **Approve**, **Retry** or **Decline**. Land is offered once the change is ready, never while it waits for your decision.
 
-Times in the Forge and in the notifications are shown in the time zone of your device.
+Times in the change history and in the notifications are shown in the time zone of your device.
 
 ---
 
@@ -114,9 +115,9 @@ Pantheon sends high-signal push notifications strictly for actionable events and
 
 | Event | Notification Title | Click Action |
 | --- | --- | --- |
-| Build ready for review | `Ready for review: <space>` | Opens the Forge focused on the change |
+| Build ready for review | `Ready for review: <space>` | Opens the change history focused on the change |
 | Build blocked by a decision | `Needs you: <space>` | Opens the change that needs you |
-| Wake condition fired | `Watch triggered: <space>` | Opens the woken Space in the Forge |
+| Wake condition fired | `Watch triggered: <space>` | Opens the woken Space in the change history |
 | Best-of-2 race finished | `Race complete: <space>` | Opens the winning verified change |
 | Manual test push | `Pantheon Web Push active` | Confirms end-to-end delivery |
 
@@ -136,6 +137,6 @@ pantheon api notifications test
 
 Mobile networks drop frequently while commuting or switching between Wi-Fi and mobile data:
 
-- **Automatic SSE reconnect**: when the app returns to the foreground on iOS, it immediately reconnects `GET /api/v1/events` and reconciles Forge changes, running Step Rails, and Stream history via `GET /api/v1/status`.
+- **Automatic SSE reconnect**: when the app returns to the foreground on iOS, it immediately reconnects `GET /api/v1/events` and reconciles changes, running Step Rails, and Stream history via `GET /api/v1/status`.
 - **Safe retries on form submits**: bearer tokens and OIDC cookies persist across app restarts, and active worker runs continue uninterrupted on your cluster even if your phone goes completely offline.
 - **No accidental zooming**: composer inputs and drawer fields use `16px` font sizing on mobile viewports so Safari never auto-zooms when focusing an input.

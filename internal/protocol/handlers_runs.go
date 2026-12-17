@@ -26,6 +26,7 @@ func (s *Server) handleStartRun() http.HandlerFunc {
 		if strings.TrimSpace(in.ProjectID) == "" || strings.TrimSpace(in.Brief) == "" {
 			return nil, errStatus(http.StatusBadRequest, "project_id and brief are required")
 		}
+		in.Origin, in.RaceArm, in.CIRepairOf = nil, false, ""
 		run, err := s.Workflows.StartRun(r.Context(), in)
 		if errors.Is(err, workflow.ErrInvalidWorkerMode) {
 			return nil, wrapErr(http.StatusBadRequest, err)

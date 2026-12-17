@@ -192,7 +192,7 @@ export default function SettingsDrawer({
             <span className="font-medium text-[var(--ink-primary)]">{pushSubscribed ? "Subscribed on this device" : "Human Gate alerts"}</span>
             {vapid && vapid.subscriptions > 0 && <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{vapid.subscriptions} device{vapid.subscriptions === 1 ? "" : "s"}</span>}
           </div>
-          <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">Receive native alerts only when a verified build or a decision in the Forge is waiting for you.</p>
+          <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">Receive native alerts only when a verified build or a decision is waiting for you.</p>
           <div className="flex items-center gap-2">
             <Button variant={pushSubscribed ? "secondary" : "primary"} size="sm" loading={pushBusy} onClick={handleTogglePush}>{pushSubscribed ? "Disable Push" : "Enable Push"}</Button>
             {vapid && vapid.subscriptions > 0 && <Button variant="secondary" size="sm" disabled={pushBusy} onClick={handleTestPush}>Test Push</Button>}

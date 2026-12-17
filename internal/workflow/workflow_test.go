@@ -59,7 +59,7 @@ func (f *fakeRuntime) StreamExec(_ context.Context, _ runtime.SandboxHandle, _ [
 }
 func (f *fakeRuntime) Destroy(_ context.Context, _ runtime.SandboxHandle) error { return nil }
 
-func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
+func TestSequentialStepNumberingAndAutomaticFrontierEscalation(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(tmp, "pantheon.db"), filepath.Join(tmp, "artifacts"))
@@ -155,32 +155,15 @@ func TestSequentialStepNumberingAndNoSilentFrontierEscalation(t *testing.T) {
 		}
 	}
 
-	// 2. Verify cross-family workhorse rotation and ZERO automatic config tier:frontier calls!
 	mu.Lock()
 	models := append([]string(nil), calledModels...)
 	mu.Unlock()
-	if len(models) < 2 {
-		t.Fatalf("expected 2 model attempts, got %v", models)
+	if !reflect.DeepEqual(models, []string{"openai/custom-worker-y", "anthropic/custom-frontier-x"}) {
+		t.Fatalf("expected automatic Frontier escalation in gate mode, got %v", models)
 	}
-	if models[0] != "openai/custom-worker-y" || models[1] != "anthropic/custom-worker-z" {
-		t.Fatalf("expected cross-family workhorse rotation [custom-worker-y -> custom-worker-z], got %v", models)
-	}
-	for _, m := range models {
-		if rt.IsFrontier(m) {
-			t.Fatalf("silent auto-escalation to configured frontier model %q is forbidden", m)
-		}
-	}
-
-	// 3. Verify Forge change paused at gate asking for explicit Frontier escalation.
 	ch, err := store.GetForgeChangeByRun(ctx, runID)
-	if err != nil || ch == nil {
-		t.Fatalf("expected forge change for run, err=%v", err)
-	}
-	if ch.Status != brain.ForgeStatusGate {
-		t.Fatalf("expected ForgeStatusGate, got %q", ch.Status)
-	}
-	if !strings.Contains(ch.Summary, "Frontier tier") || !strings.Contains(ch.Summary, "anthropic/custom-frontier-x") {
-		t.Fatalf("expected gate summary referencing configured frontier model, got %q", ch.Summary)
+	if err != nil || ch.Status != brain.ForgeStatusFailed || ch.Gate != nil || ch.StatusReason == "" {
+		t.Fatalf("expected a failed draft with no gate: %+v %v", ch, err)
 	}
 }
 

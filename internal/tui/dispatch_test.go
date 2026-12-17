@@ -38,8 +38,8 @@ func TestDispatchEventShowsTheBuildWhileTheTurnRuns(t *testing.T) {
 	if !strings.Contains(plain, "Add the guard") || !strings.Contains(plain, "demo #12") {
 		t.Fatalf("expected the dispatch row with the build, got:\n%s", plain)
 	}
-	if !strings.Contains(plain, "Sent to Forge") {
-		t.Fatalf("expected the dispatch row to say it went to the Forge, got:\n%s", plain)
+	if !strings.Contains(plain, "Started") || strings.Contains(plain, "Forge") {
+		t.Fatalf("expected the dispatch row to say the work started, got:\n%s", plain)
 	}
 }
 
@@ -70,12 +70,12 @@ func TestErrorEventCarriesWhatSurvived(t *testing.T) {
 	if len(errItem.Dispatches) != 1 {
 		t.Fatalf("expected the build on the error item, got %+v", errItem.Dispatches)
 	}
-	if errItem.Advice != "⇧Tab watch the build" {
+	if errItem.Advice != runCardAdvice {
 		t.Fatalf("expected the advice to point at the build, got %q", errItem.Advice)
 	}
 	doc, _, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 120, Now: testClock, Keys: m.keys})
 	plain := stripOSCAndCSI(doc)
-	for _, want := range []string{"the provider fell over", "Your build was sent before that", "watch the build"} {
+	for _, want := range []string{"the provider fell over", "Your build was sent before that", "its card below"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected the error block to carry %q, got:\n%s", want, plain)
 		}
@@ -165,7 +165,7 @@ func TestStoredTurnsKeepTheirBuildsAndFailures(t *testing.T) {
 	if items[1].Role != "error" || items[1].Survived == "" || len(items[1].Dispatches) != 1 {
 		t.Fatalf("expected the stored failure to keep what survived, got %+v", items[1])
 	}
-	if items[1].Advice != "⇧Tab watch the build" {
+	if items[1].Advice != runCardAdvice {
 		t.Fatalf("expected the stored failure to point at the build, got %q", items[1].Advice)
 	}
 }

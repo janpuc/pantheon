@@ -373,7 +373,9 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 
 	key := mouthBindingKey(req)
 	bindingKey := s.claimMouthKey(key)
-	dispatches := &mouthDispatches{id: turnID, emit: emit}
+	dispatches := &mouthDispatches{id: turnID, emit: emit, origin: &brain.RunOrigin{
+		SessionID: req.SessionID, ProjectID: req.ProjectID, TurnID: turnID,
+	}}
 	s.bindMouthTurn(bindingKey, dispatches)
 	defer s.releaseMouthKey(key)
 	defer s.mouthTurns.CompareAndDelete(bindingKey, dispatches)
@@ -675,7 +677,7 @@ func (s *Server) finalizeMouthTurn(
 }
 
 func extractChatEvent(ev brain.Event) (role, text string, ok bool) {
-	if ev.Kind != brain.EventUserMsg && ev.Kind != brain.EventAssistantMsg {
+	if ev.Kind != brain.EventUserMsg && ev.Kind != brain.EventAssistantMsg && ev.Kind != brain.EventRunCard {
 		return "", "", false
 	}
 	var p struct{ Text, Status string }
@@ -683,7 +685,7 @@ func extractChatEvent(ev brain.Event) (role, text string, ok bool) {
 		return "", "", false
 	}
 	role = "user"
-	if ev.Kind == brain.EventAssistantMsg {
+	if ev.Kind != brain.EventUserMsg {
 		role = "assistant"
 		const limit = 8 << 10
 		const notice = "\n[Earlier assistant message truncated.]"

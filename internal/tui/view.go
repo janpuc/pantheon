@@ -97,6 +97,7 @@ func (m *Model) refreshViewportContent() {
 		Project: m.project, Pulse: m.pulse(), BaseURL: baseURL, PinnedDir: m.pinnedDir, HoveredTarget: m.hoveredTarget,
 		DefaultModel: m.foregroundModel(), Now: m.now(), Keys: m.keys, Cache: m.streamCache, KittyCache: m.kittyCache,
 		InlineImagesEnabled: m.inlineImagesEnabled, ModelName: m.displayModelName, IsFrontier: isFrontier, ResolveDispatch: m.resolveDispatch,
+		ResolveRunCard: m.resolveRunCard, RunCardExpanded: m.expandedRunCards,
 	})
 	m.streamToolLines, m.streamTurnLines, m.streamTurnStarts = toolZones, turnLines, starts
 	m.streamLinks = ExtractRenderedLinks(doc, baseURL, m.pinnedDir)
@@ -279,7 +280,7 @@ func (m Model) handleWheelScroll(msg tea.MouseMsg, dir, w, h int) (tea.Model, te
 			return m, nil
 		}
 		return m, m.scrollViewportWheel(msg, dir)
-	case m.activeTab == TabForge && len(m.forgeChanges) > 0:
+	case m.activeTab == TabChanges && len(m.forgeChanges) > 0:
 		layout := m.layout()
 		if msg.Y >= layout.bodyTop && msg.Y < layout.bodyTop+layout.bodyH {
 			_, meta := RenderForgeView(m.theme, &m, w, layout.bodyH)
