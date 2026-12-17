@@ -40,6 +40,7 @@ type agentConversation struct {
 	history           []engine.Message
 	turns, steerCount int
 	lastEditTurn      int
+	leaseEpoch        int64
 	nudgedToEdit      bool
 	nudgedToWrap      bool
 }

@@ -40,7 +40,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
-			endpoint, token, err := m.agentMCPCredentials(in.RunID)
+			endpoint, token, err := m.agentMCPCredentials(in.RunID, a.leaseEpoch)
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
@@ -64,7 +64,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
-			if _, loaded := m.agentMCP.active.LoadOrStore(in.RunID, agentMCPSession{ctx: sessionCtx, tools: tools}); loaded {
+			if _, loaded := m.agentMCP.active.LoadOrStore(in.RunID, agentMCPSession{ctx: sessionCtx, tools: tools, epoch: a.leaseEpoch}); loaded {
 				return engine.APIToolTurn{}, fmt.Errorf("A subscription agent session is already active")
 			}
 			defer m.agentMCP.active.Delete(in.RunID)

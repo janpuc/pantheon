@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,6 +23,23 @@ func RunToken(secret []byte, runID string) string {
 
 func VerifyRunToken(secret []byte, runID, token string) bool {
 	return len(secret) != 0 && runID != "" && hmac.Equal([]byte(RunToken(secret, runID)), []byte(token))
+}
+
+// RunEpochToken binds a run's MCP bearer token to a lease epoch so stale workers lose
+// tool access as soon as another owner fences the lease.
+func RunEpochToken(secret []byte, runID string, epoch int64) string {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(runID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(strconv.FormatInt(epoch, 10)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func VerifyRunEpochToken(secret []byte, runID string, epoch int64, token string) bool {
+	if len(secret) == 0 || runID == "" || token == "" {
+		return false
+	}
+	return hmac.Equal([]byte(RunEpochToken(secret, runID, epoch)), []byte(token))
 }
 
 func (t *Toolset) RegisterMCPTools(server *mcp.Server) {

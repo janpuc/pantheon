@@ -5,7 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -27,6 +29,7 @@ type agentMCPRegistry struct {
 type agentMCPSession struct {
 	ctx   context.Context
 	tools *agenttools.Toolset
+	epoch int64
 }
 
 func newAgentMCPRegistry(serverSecret string) *agentMCPRegistry {
@@ -49,17 +52,49 @@ func (m *Manager) RunMCPHandler() http.Handler {
 		session := val.(agentMCPSession)
 		return session.tools, session.ctx.Err() == nil
 	}, func(id, token string) bool {
-		return agenttools.VerifyRunToken(m.agentMCP.secret, id, token)
+		return m.verifyAgentMCPToken(context.Background(), id, token)
 	})
 }
 
-func (m *Manager) agentMCPCredentials(runID string) (string, string, error) {
+// verifyAgentMCPToken binds every MCP request to the active session epoch and, when a
+// durable Agent row exists, to its current lease_epoch so reclaimed workers get 401.
+func (m *Manager) verifyAgentMCPToken(ctx context.Context, id, token string) bool {
+	if m.agentMCP == nil {
+		return false
+	}
+	activeEpoch, hasActive := int64(0), false
+	if val, ok := m.agentMCP.active.Load(id); ok {
+		session := val.(agentMCPSession)
+		activeEpoch, hasActive = session.epoch, true
+	}
+	dbEpoch, hasAgent := int64(0), false
+	if m.Brain != nil && m.Brain.Store != nil {
+		ag, err := m.Brain.Store.GetAgent(ctx, id)
+		if err == nil && ag != nil {
+			dbEpoch, hasAgent = ag.LeaseEpoch, true
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false
+		}
+	}
+	switch {
+	case hasActive && hasAgent:
+		return activeEpoch == dbEpoch && agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, activeEpoch, token)
+	case hasActive:
+		return agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, activeEpoch, token)
+	case hasAgent:
+		return agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, dbEpoch, token)
+	default:
+		return agenttools.VerifyRunToken(m.agentMCP.secret, id, token) || agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, 0, token)
+	}
+}
+
+func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string, error) {
 	u, err := url.Parse(m.AgentMCPURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", "", fmt.Errorf("Internal MCP service URL is not configured")
 	}
 	u.Path, u.RawPath, u.RawQuery, u.Fragment = agenttools.RunMCPPathPrefix+runID, "", "", ""
-	return u.String(), agenttools.RunToken(m.agentMCP.secret, runID), nil
+	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string) agenttools.Options {

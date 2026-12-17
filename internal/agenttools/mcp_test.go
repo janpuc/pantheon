@@ -20,6 +20,19 @@ func TestRunToken(t *testing.T) {
 	}
 }
 
+func TestRunEpochTokenBindsEpoch(t *testing.T) {
+	secret := []byte("Jefe")
+	runID := "run-epoch-test"
+	token := RunEpochToken(secret, runID, 1)
+	if !VerifyRunEpochToken(secret, runID, 1, token) ||
+		VerifyRunEpochToken(secret, runID, 2, token) ||
+		VerifyRunEpochToken(secret, "other-run", 1, token) ||
+		VerifyRunEpochToken(nil, runID, 1, RunEpochToken(nil, runID, 1)) ||
+		VerifyRunEpochToken(secret, runID, 1, "") {
+		t.Fatal("epoch token should be an HMAC bound to run ID, epoch, and a nonempty secret")
+	}
+}
+
 func TestNewRunMCPHandler(t *testing.T) {
 	tools, _ := localToolset(t, Options{
 		QueryLogs: func(context.Context, string, int) (string, error) { return "query result", nil },
