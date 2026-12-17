@@ -2,9 +2,9 @@
 
 The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive Stream workspace and an OpenAPI 3.1 operation-driven command-line client.
 
-Mount a Space with `/in <space>`. Ask questions and request file changes without leaving Stream. Verified changes ship by default. Review mode is an explicit Space setting.
+Mount a Space with `/in <space>`. Ask questions and request file changes without leaving the Stream. Verified changes ship by default. Review mode is an explicit Space setting.
 
-Open Forge when you want change history, a diff, verification details or Undo. The current terminal shortcuts below still open that view directly.
+The Stream is the only surface. Work you ask for shows up in the conversation as a run card that you can expand for the diff, the checks and the steps, and undo with `u`. `/changes` opens the full change history over the Stream when you want it, and `Esc` closes it.
 
 ## Installation Channels
 
@@ -136,19 +136,23 @@ Running `pantheon` (or `pantheon in <space>`) opens the full-screen terminal wor
 
 The workspace uses three pieces of chrome, and every piece is generated from the same tables the handlers use.
 
-- **Header row**: the brand glyph, the two surface names `Stream` and `Forge`, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. Zero counters are not drawn.
+- **Header row**: the brand glyph and `Stream`, or `Changes  Esc close` while the change history is open, then the live counters on the right (`» N running`, `◆ N needs you`, `◇ N ready`) and the mounted Space with its branch. A click on the Space opens the Space picker. Zero counters are not drawn.
 - **Rail**: one full width rule above the composer. It carries the live activity on the left (`Streaming`, `Running command`, `Uploading files`, `? peek`, `! shell on this machine`), one animated beam and one timer while something runs, and the live annotation on the right (lines below, queued messages, or the low pool warning).
 - **Status row**: one line at the bottom. On the left it shows the Mouth model, the pool it draws on with what is left and when it resets, and the context share of the last turn. On the right it shows the keys that act right now, so the row changes with the focused surface and the running state.
 
-### Switching Surfaces
+### One Pane
 
-| Key | Action |
-| --- | --- |
-| `Shift+Tab` | Switch between Stream and Forge |
-| `Alt+1` | Go to Stream |
-| `Alt+2` | Go to Forge |
+There are no surfaces to switch. Switch Spaces with `/in <space>` or the Space picker on the header. `/changes`, the `Change history` action of the Picker (`Ctrl+P`) or `o` on a run card open the change history over the Stream. `Esc` closes it.
 
-The Picker (`Ctrl+P`) lists Spaces, models for the Mouth and actions. It has no rows for removed surfaces.
+### Run Cards
+
+A run the Mouth starts for you renders in place in the conversation as one card.
+
+- The first row is the title of the change, with its number on the right.
+- The second row says what happens now in plain words, such as `Writing the change` or `Checking the change`, with a timer. When the run ends it says `Delivered #13, +117 -18, verified` or `Could not finish:` and one sentence.
+- Each agent that joined the run, such as a parallel attempt or a CI repair, has an indented row with its model and whether it is working, done or failed.
+
+Cards are folded. Focus the transcript blocks with `Tab`, move to a card and press `Enter` to unfold the checks, the diff and the steps inline. A delivered card offers `u` to undo it for as long as the change can be undone. In a Space in review mode a ready card offers `D` to deliver it. A click on a card folds or unfolds it, and a click on its action runs it.
 
 ---
 
@@ -160,9 +164,6 @@ One key table drives the handlers, the hint rows and the Shortcuts overlay, so h
 
 | Keys | Action | What it does |
 | --- | --- | --- |
-| `Shift+Tab` | `next_tab` | Switch Stream and Forge |
-| `Alt+1` | `view_stream` | Go to Stream |
-| `Alt+2` | `view_forge` | Go to Forge |
 | `Ctrl+P` | `palette` | Open the Picker |
 | `Ctrl+L` | `models` | Pick the model for the Mouth |
 | `Alt+U` or `Ctrl+G` | `usage` | Open the Quotas cockpit |
@@ -209,7 +210,9 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | `j`, `k`, `Up`, `Down` | `block_move` | Move between blocks |
 | `y` | `block_copy` | Copy the focused block |
 | `Enter` | `block_fold` | Fold the focused block |
-| `o` | `block_open` | Open the Forge change |
+| `o` | `block_open` | Open the change in the history |
+| `u` | `block_undo` | Undo the delivered change |
+| `D` | `block_deliver` | Deliver the ready change |
 | `Esc`, `Tab`, `i` | `block_back` | Return to the composer |
 
 ### Side-Peek
@@ -220,7 +223,9 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 | `Alt+S` or `F3` | `peek_save` | Save to the Brain |
 | `Esc` | `peek_discard` | Discard the Side-Peek |
 
-### Forge
+### Change History
+
+These keys act only while the change history is open. `Esc` closes it once nothing inside it is open.
 
 | Keys | Action | What it does |
 | --- | --- | --- |
@@ -270,8 +275,8 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 
 ### Notes on the Keys
 
-- A key keeps one intent per surface. A capital guards the action that moves `main` or ends work: `L` lands, `A` abandons, `X` cancels.
-- Nothing asks for a confirmation. Landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
+- A key keeps one intent per surface. A capital guards the action that moves `main` or ends work: `D` delivers a ready card, `L` lands, `A` abandons, `X` cancels.
+- Nothing asks for a confirmation. Delivered work offers `u` on its card. In the change history, landing and abandoning offer `u` to undo for 8 seconds, and cancelling offers `r` to retry the change.
 - `Esc` closes the innermost layer first and only then interrupts the running turn.
 - `Enter` while a turn runs queues the message. `Alt+Enter` or `Ctrl+Enter` interrupts the turn and sends now.
 - On macOS the Option key sends Alt. The actions that list a second key work without holding Option: the Quotas cockpit (`Ctrl+G`), send now (`Ctrl+Enter`), the word jumps (`Ctrl+Left` and `Ctrl+Right`) and the transcript blocks (`Tab`).
@@ -280,7 +285,7 @@ The composer is a text field, so readline wins every conflict inside it. `Ctrl+K
 
 ## Slash Commands
 
-The slash menu is grouped. It lists 18 commands in five groups: Space, Model, Stream, Forge and App.
+The slash menu is grouped. It lists 19 commands in five groups: Space, Model, Stream, Changes and App.
 
 | Group | Command | What it does |
 | --- | --- | --- |
@@ -296,9 +301,10 @@ The slash menu is grouped. It lists 18 commands in five groups: Space, Model, St
 | Stream | `/retry` | Undo and resend the last turn |
 | Stream | `/undo` | Undo the last turn back into the composer |
 | Stream | `/clear` | Clear the visible transcript, history is kept |
-| Forge | `/build <brief>` | Send a build to the Forge in the mounted Space |
-| Forge | `/steer <note>` | Steer the running change at its next step |
-| Forge | `/cancel [id]` | Cancel the running change |
+| Changes | `/changes` | Open the change history over the Stream. `Esc` closes it |
+| Changes | `/build <brief>` | Start work in the mounted Space |
+| Changes | `/steer <note>` | Steer the running change at its next step |
+| Changes | `/cancel [id]` | Cancel the running change |
 | App | `/quotas` | Open the Quotas cockpit. Also `/usage` |
 | App | `/keys` | Keyboard shortcuts and settings. Also `/help`, `/shortcuts`, `/settings` |
 | App | `/quit` | Leave Pantheon. Also `/exit` |
@@ -307,9 +313,9 @@ The slash menu is grouped. It lists 18 commands in five groups: Space, Model, St
 
 ---
 
-## The Forge
+## The Change History
 
-Every change is a node in a graph of one Space. A change is in one of these states:
+`/changes` opens the history of every change over the Stream. It is where the advanced actions live: fork, freeze, export, restore and abandon. Every change is a node in a graph of one Space. A change is in one of these states:
 
 | State | Badge | What it means |
 | --- | --- | --- |
@@ -325,7 +331,7 @@ The graph is ordered by what it asks of you. Changes that need you come first, t
 
 ### Actions by State
 
-The last row of the Forge shows the keys that act on the selected change.
+The last row of the change history shows the keys that act on the selected change.
 
 | State | Keys |
 | --- | --- |
@@ -383,7 +389,7 @@ A change must be ready before it can land. Verified builds normally land automat
 
 ### Side-Peek
 
-Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In Stream it is scoped to the mounted Space, in Forge it is scoped to the selected change.
+Side-Peek is a quick question that never pollutes the Stream. Open it with `Alt+/` or by typing `?` as the first character of an empty composer. In the Stream it is scoped to the mounted Space, in the change history it is scoped to the selected change.
 
 - `Alt+P` promotes the exchange into the Stream.
 - `Alt+S` saves the answer to the Brain.
@@ -459,8 +465,8 @@ Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-
 - **Synchronized output**: every frame is wrapped in the synchronized output markers. Terminals that do not know the mode ignore them, so no allow list is needed.
 - **OSC 9;4 native tab and taskbar progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active runs, resetting cleanly on completion, cancel, and exit.
 - **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts for background work while the terminal is not focused. Use Inspect to open change history. Decision actions are for explicit or legacy decisions.
-- **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Forge changes on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, surface switches, and exit.
-- **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, Forge changes, and multi-device Stream events arrive in milliseconds without background polling.
+- **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and the change history on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, when the change history opens or closes, and on exit.
+- **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, change history updates, and multi-device Stream events arrive in milliseconds without background polling.
 - **Zero-install embedded SSH TUI and Git origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), clients connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).
 - **Zero-drop BLAKE3 blobs and optional QUIC**: artifacts, screenshots, and frozen checkpoints verify immutably via BLAKE3 digests (`/api/v1/blobs`) and work over HTTP/3 QUIC.
 - **OSC 52 clipboard (`/copy` and `Alt+Y`)**: copies the latest assistant reply directly to your local clipboard even across SSH or tmux sessions.

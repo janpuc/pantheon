@@ -4,7 +4,7 @@ Pantheon runs as a single static Go binary (`pantheond`) with an embedded 0ms of
 
 ## Option 1: Local Two-Minute SQLite Quickstart
 
-Use local mode to evaluate the two-surface **Stream** and **The Forge** workflow, built-in `/git/<space>.git` origins, QuickJS-WASM Code Mode, and the CLI without setting up a cluster or GitHub account.
+Use local mode to evaluate the one pane **Stream** workflow, built-in `/git/<space>.git` origins, QuickJS-WASM Code Mode, and the CLI without setting up a cluster or GitHub account.
 
 ### 1. Install the CLI
 
@@ -269,7 +269,7 @@ Confirm all health checks report `OK`, including `db=postgres` and `restate=true
 
 ## Your First Five Minutes in Pantheon
 
-Once `pantheon doctor` is green, walk through the two-surface **Stream** and **The Forge** workflow from your terminal, SSH session, or browser PWA.
+Once `pantheon doctor` is green, walk through the one pane **Stream** workflow from your terminal, SSH session, or browser PWA.
 
 ### 1. Connect from CLI, Zero-Install SSH, or Offline-First PWA
 
@@ -304,7 +304,7 @@ Mount the Space directly in the terminal workspace:
 pantheon in payments-api
 ```
 
-### 3. Dispatch a Change into The Forge
+### 3. Ask for a Change
 
 Capture a Spark and dispatch an isolated worker build immediately:
 
@@ -313,15 +313,16 @@ pantheon spark --project payments-api --title "Add rate-limit middleware" --buil
   "Add a token-bucket HTTP middleware with in-memory fallback when REDIS_URL is unset and race tests."
 ```
 
-### 4. Inspect, Time-Travel, and Land in The Forge
+### 4. Watch, Inspect and Undo in the Stream
 
-Press `Shift+Tab` in the TUI (or open **The Forge** tab in the PWA) to view the living `jj` Change Graph:
+The build shows up in the conversation as a run card. It says what happens now in plain words, shows every agent that joins, and ends with `Delivered #13, +117 -18, verified` or one sentence on why it could not finish.
 
-- **Inspect AST Diff and Live X-Ray:** press `v` to toggle `difftastic` syntax-aware AST diffs vs raw diffs, and press `3` for the X-Ray tab with live `Landlock` LSM and Tetragon kernel telemetry (`EXEC`, `WRITE`, and blocked secret paths).
-- **Freeze and Fork Here Time-Travel:** press `z` (or click **Freeze**) to checkpoint the change into the BLAKE3 blob store (`CRIU` + `jj` op) and drop worker compute to `0 B` RAM. Press `f` (or click **Fork Here**) on any active or frozen node to branch a parallel experiment.
-- **1-Click Land to `main` and Atomic `jj undo`:** press `L` (or click **Land**) to commit the verified change straight onto `main` and refresh the SCIP symbol index. Need to revert? Press `u` (or click **Undo**) for instant atomic `jj undo` rollback.
+- **Details:** press `Tab` and `Enter` on the card in the TUI, or click it in the PWA, to unfold the checks, the diff and the steps inline.
+- **Undo:** a delivered card offers `u` in the TUI and an Undo button in the PWA. Undo pushes a revert, never a force push.
+- **Review Spaces:** in a Space set to review delivery, a ready card offers Deliver instead.
+- **Change history:** `/changes` in the TUI or the History entry of the PWA menu opens the full change graph over the Stream. Fork, freeze, export, restore and abandon live there. `Esc` closes it.
 
-If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on Land. The legacy pull request endpoint of earlier releases is still served by the server as `pantheon api inbox ship <card-id>`.
+If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on delivery. The legacy pull request endpoint of earlier releases is still served by the server as `pantheon api inbox ship <card-id>`.
 
 ## Docker Compose (Non-Kubernetes)
 
