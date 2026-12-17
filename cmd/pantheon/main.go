@@ -109,22 +109,7 @@ type statusResp struct {
 		LatencyMs int64  `json:"latency_ms"`
 		Error     string `json:"error"`
 	} `json:"buildkit"`
-	BrainEngines []string `json:"brain_engines"`
-	Fabric       struct {
-		HTTP3Enabled bool `json:"http3_enabled"`
-		Iroh         struct {
-			Enabled   bool   `json:"enabled"`
-			Endpoint  string `json:"endpoint"`
-			NodeID    string `json:"node_id"`
-			Reachable bool   `json:"reachable"`
-			LatencyMs int64  `json:"latency_ms"`
-		} `json:"iroh"`
-		TSNet struct {
-			Enabled  bool   `json:"enabled"`
-			Compiled bool   `json:"compiled"`
-			Hostname string `json:"hostname"`
-		} `json:"tsnet"`
-	} `json:"fabric"`
+	BrainEngines       []string          `json:"brain_engines"`
 	ForegroundModel    string            `json:"foreground_model"`
 	StatusLine         string            `json:"status_line"`
 	MCPServers         []string          `json:"mcp_servers"`
@@ -329,7 +314,7 @@ func runPush(cfg config.Config, args []string) {
 	project := fs.String("project", "", "Optional project ID to associate with the uploaded artifact")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
-		fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [more-files...]"))
+		fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [extra-files]"))
 	}
 	tc := tui.NewClient(cfg.ServerURL, cfg.Token)
 	for _, fpath := range fs.Args() {
@@ -366,7 +351,7 @@ func printHelp() {
 	fmt.Printf("Φ Pantheon CLI (%s)\n\n", resolvedVersion())
 	fmt.Print(`Usage:
   pantheon                          Open interactive TUI
-  pantheon in <project> [-p "..."]  Open a project in TUI (or run one prompt)
+  pantheon in <project> [-p "<prompt>"]  Open a project in TUI (or run one prompt)
   pantheon spark [--build] "<idea>" Capture a spark
   pantheon push [--project p] <f>   Upload a local file
   pantheon pull <id> [dest]         Download an artifact

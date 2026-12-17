@@ -21,7 +21,7 @@ import (
 	"github.com/janpuc/pantheon/internal/workflow"
 )
 
-func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
+func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 	ctx := context.Background()
 	store, err := brain.OpenStore(ctx, brain.DriverSQLite, ":memory:", t.TempDir())
 	if err != nil {
@@ -171,7 +171,7 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 	}
 	_ = vResp.Body.Close()
 
-	// 5. Start a real run with a queued steer, wait for completion, verify Step Rail + Steer + Resume + Opt-in Audit!
+	// 5. Start a real run with a queued steer, wait for completion, verify Step Rail + Steer + Resume!
 	runID := brain.NewID()
 	_ = store.UpsertProject(ctx, &brain.Project{ID: "demo-v09", Name: "Demo V09", Stage: brain.StageBuilding, Delivery: brain.DeliveryReview})
 	// Pre-create run row so we can queue a steer right before execution (simulating live mid-run steer before iteration).
@@ -284,35 +284,14 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 		t.Fatalf("expected resume to describe the ready Forge change, got %+v", pDetail.Project.Resume)
 	}
 
-	// Verify opt-in audit was NOT run automatically, then trigger POST /api/v1/inbox/{id}/audit and confirm cross-family!
-	if len(pDetail.Tasks) == 0 {
-		t.Fatalf("expected inbox card from run")
-	}
-	cardTask := pDetail.Tasks[0]
-	if cardTask.Card.Audit != nil {
-		t.Fatalf("audit must NOT run automatically when --review is off")
-	}
-	aResp, err := http.Post(ts.URL+"/api/v1/inbox/"+cardTask.ID+"/audit", "application/json", strings.NewReader(`{}`))
-	if err != nil || aResp.StatusCode != 200 {
-		t.Fatalf("POST inbox audit failed: %v", err)
-	}
-	var auditOut struct {
-		Audit brain.AuditReport `json:"audit"`
-	}
-	_ = json.NewDecoder(aResp.Body).Decode(&auditOut)
-	_ = aResp.Body.Close()
-	if !auditOut.Audit.Clean || auditOut.Audit.Model == finalRun.Model {
-		t.Fatalf("expected clean cross-family audit (code=%s, audit=%s): %+v", finalRun.Model, auditOut.Audit.Model, auditOut.Audit)
-	}
-
-	// Verify Scoreboard has chat (with 1 compare win), code, and review rows!
+	// Verify Scoreboard has chat (with 1 compare win) and code rows.
 	sbResp, _ := http.Get(ts.URL + "/api/v1/scoreboard")
 	var sbOut struct {
 		Rows []brain.ScoreboardRow `json:"rows"`
 	}
 	_ = json.NewDecoder(sbResp.Body).Decode(&sbOut)
 	_ = sbResp.Body.Close()
-	if len(sbOut.Rows) < 3 {
-		t.Fatalf("expected >=3 scoreboard rows (chat, code, review), got %+v", sbOut.Rows)
+	if len(sbOut.Rows) < 2 {
+		t.Fatalf("expected >=2 scoreboard rows (chat, code), got %+v", sbOut.Rows)
 	}
 }

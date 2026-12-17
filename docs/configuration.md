@@ -207,24 +207,6 @@ telemetry:
 
 fabric:
   blobsDir: "/data/blobs"         # BLAKE3 content-addressed blob storage
-  iroh:
-    enabled: false                # Optional Iroh P2P blob replication
-    endpoint: ""
-    nodeId: ""
-  http3:
-    enabled: false                # Optional HTTP/3 QUIC listener + Alt-Svc
-    addr: ":8443"
-    certFile: ""
-    keyFile: ""
-    altSvcPort: "443"
-  tsnet:
-    enabled: false                # Optional embedded Tailscale tsnet mesh
-    hostname: ""
-    authKeySecretRef: { name: "", key: authkey }
-    stateDir: "/data/tsnet"
-
-sync:
-  zeroUrl: ""                     # Optional Rocicorp Zero offline-first sync cache URL
 ```
 
 The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and sets `PANTHEON_CONFIG=/etc/pantheon/config.yaml` automatically.
@@ -416,16 +398,6 @@ On Apple Silicon macOS (`darwin/arm64`), the `pantheon` TUI links `AppKit` in-pr
 | `PANTHEON_DB_DSN` | SQLite file path or PostgreSQL connection URI |
 | `PANTHEON_ARTIFACT_DIR` | Persistent directory for uploaded files and worker bundles (default `/data/artifacts`) |
 | `PANTHEON_BLOBS_DIR` | BLAKE3 content-addressed blob directory for `/api/v1/blobs` and Freeze checkpoints (default `/data/blobs`) |
-| `PANTHEON_IROH_ENDPOINT` | Optional `Iroh` node HTTP endpoint for P2P BLAKE3 blob sync |
-| `PANTHEON_IROH_NODE_ID` | Optional `Iroh` node ID advertised for P2P transfers |
-| `PANTHEON_HTTP3_ADDR` | Optional HTTP/3 QUIC UDP listen address (default `:8443` when enabled) |
-| `PANTHEON_HTTP3_CERT` | TLS certificate file path for HTTP/3 QUIC |
-| `PANTHEON_HTTP3_KEY` | TLS private key file path for HTTP/3 QUIC |
-| `PANTHEON_HTTP3_ALTSVC_PORT` | Port advertised in `Alt-Svc` HTTP/3 upgrade header (default `443`) |
-| `PANTHEON_TSNET_HOSTNAME` | Optional embedded Tailscale `tsnet` node hostname |
-| `PANTHEON_TSNET_AUTHKEY` | Tailscale auth key for embedded `tsnet` enrollment (inject via Kubernetes Secret) |
-| `PANTHEON_TSNET_STATE_DIR` | Persistent directory for `tsnet` node state (default `/data/tsnet`) |
-| `PANTHEON_ZERO_URL` | Optional Rocicorp Zero sync cache URL for offline-first PWA sync |
 | `PANTHEON_SSH_ADDR` | Optional embedded Wish SSH listen address (for example `:2222`) for SSH TUI and Git |
 | `PANTHEON_SSH_HOST_KEY_PATH` | Ed25519 host key path for the embedded Wish SSH server (default `/data/ssh_host_ed25519_key`) |
 | `PANTHEON_SSH_AUTHORIZED_KEYS` | Inline OpenSSH public keys authorized for Wish SSH TUI and Git access |

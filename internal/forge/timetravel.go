@@ -12,19 +12,12 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/fabric"
-	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/zeebo/blake3"
-	"k8s.io/client-go/rest"
 )
 
-// FreezeInput configures a Freeze-Time checkpoint capture for a Forge Change.
+// FreezeInput configures a Freeze-Time workspace checkpoint capture for a Forge Change.
 type FreezeInput struct {
-	StepNum       int          `json:"step_num"`
-	NodeName      string       `json:"node_name,omitempty"`
-	Namespace     string       `json:"namespace,omitempty"`
-	PodName       string       `json:"pod_name,omitempty"`
-	ContainerName string       `json:"container_name,omitempty"`
-	RestConfig    *rest.Config `json:"-"`
+	StepNum int `json:"step_num"`
 }
 
 // FreezeResult bundles the updated ForgeChange and the created or restored ForgeCheckpoint.
@@ -43,22 +36,18 @@ type ForkInput struct {
 
 // CheckpointSnapshot is the durable JSON workspace state captured inside ForgeCheckpoint.StateJSON.
 type CheckpointSnapshot struct {
-	SpaceID        string            `json:"space_id"`
-	ChangeID       string            `json:"change_id"`
-	CommitID       string            `json:"commit_id,omitempty"`
-	JJOpID         string            `json:"jj_op_id,omitempty"`
-	StepNum        int               `json:"step_num"`
-	Title          string            `json:"title"`
-	Summary        string            `json:"summary,omitempty"`
-	Files          map[string]string `json:"files,omitempty"`
-	DeletedFiles   []string          `json:"deleted_files,omitempty"`
-	NodeName       string            `json:"node_name,omitempty"`
-	FallbackReason string            `json:"fallback_reason,omitempty"`
-	CRIUBytes      int               `json:"criu_bytes,omitempty"`
+	SpaceID      string            `json:"space_id"`
+	ChangeID     string            `json:"change_id"`
+	CommitID     string            `json:"commit_id,omitempty"`
+	JJOpID       string            `json:"jj_op_id,omitempty"`
+	StepNum      int               `json:"step_num"`
+	Title        string            `json:"title"`
+	Summary      string            `json:"summary,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
+	DeletedFiles []string          `json:"deleted_files,omitempty"`
 }
 
-// FreezeChange captures a durable Freeze-Time checkpoint (attempting kubelet CRIU if pod details
-// are supplied, and always recording a durable workspace JSON snapshot), stores the content-addressed
+// FreezeChange captures a durable Freeze-Time workspace JSON snapshot, stores the content-addressed
 // BLAKE3 payload in blobs when non-nil, records the ForgeCheckpoint, and marks the change frozen.
 func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabric.BlobStore, in FreezeInput) (*FreezeResult, error) {
 	if m.Store == nil {
@@ -80,32 +69,16 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 	}
 	jjOpID := firstNonEmptyStr(ch.PostLandOpID, ch.PreLandOpID, commitID)
 
-	kind := "workspace"
-	var criuData []byte
-	var fallbackReason string
-	if strings.TrimSpace(in.NodeName) != "" || strings.TrimSpace(in.PodName) != "" || in.RestConfig != nil {
-		criuRes, _ := runtime.TryKubeletCRIUCheckpoint(ctx, in.RestConfig, in.NodeName, in.Namespace, in.PodName, in.ContainerName)
-		if criuRes.Kind == "criu" && len(criuRes.Data) > 0 {
-			kind = "criu"
-			criuData = criuRes.Data
-		} else {
-			fallbackReason = criuRes.FallbackReason
-		}
-	}
-
 	snap := CheckpointSnapshot{
-		SpaceID:        ch.SpaceID,
-		ChangeID:       ch.ChangeID,
-		CommitID:       commitID,
-		JJOpID:         jjOpID,
-		StepNum:        in.StepNum,
-		Title:          ch.Title,
-		Summary:        ch.Summary,
-		Files:          cloneFiles(ch.Files),
-		DeletedFiles:   ch.DeletedFiles,
-		NodeName:       strings.TrimSpace(in.NodeName),
-		FallbackReason: fallbackReason,
-		CRIUBytes:      len(criuData),
+		SpaceID:      ch.SpaceID,
+		ChangeID:     ch.ChangeID,
+		CommitID:     commitID,
+		JJOpID:       jjOpID,
+		StepNum:      in.StepNum,
+		Title:        ch.Title,
+		Summary:      ch.Summary,
+		Files:        cloneFiles(ch.Files),
+		DeletedFiles: ch.DeletedFiles,
 	}
 	stateBytes, err := json.Marshal(snap)
 	if err != nil {
@@ -113,9 +86,6 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 	}
 
 	blobPayload := stateBytes
-	if kind == "criu" && len(criuData) > 0 {
-		blobPayload = criuData
-	}
 
 	var blake3Hash string
 	var sizeBytes int64
@@ -136,7 +106,7 @@ func (m *Manager) FreezeChange(ctx context.Context, changeID string, blobs *fabr
 		ChangeID:   ch.ID,
 		RunID:      ch.RunID,
 		StepNum:    in.StepNum,
-		Kind:       kind,
+		Kind:       "workspace",
 		Blake3Hash: blake3Hash,
 		JJOpID:     jjOpID,
 		CommitID:   commitID,

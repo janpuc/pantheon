@@ -93,7 +93,7 @@ Pantheon Doctor (v1.36.2)
 
 ## Option 2: Production Kubernetes Deployment with Helm OCI
 
-For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL (with `pgvector`), Restate, and an OpenAI-compatible gateway.
+For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL, Restate, and an OpenAI-compatible gateway.
 
 ### Prerequisites
 
@@ -161,15 +161,6 @@ ssh:
 
 fabric:
   blobsDir: "/data/blobs"
-  iroh:
-    enabled: false
-  http3:
-    enabled: false
-  tsnet:
-    enabled: false
-
-sync:
-  zeroUrl: ""
 
 auth:
   mode: token
@@ -322,7 +313,7 @@ The build shows up in the conversation as a run card. It says what happens now i
 - **Review Spaces:** in a Space set to review delivery, a ready card offers Deliver instead.
 - **Change history:** `/changes` in the TUI or the History entry of the PWA menu opens the full change graph over the Stream. Fork, freeze, export, restore and abandon live there. `Esc` closes it.
 
-If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on delivery. The legacy pull request endpoint of earlier releases is still served by the server as `pantheon api inbox ship <card-id>`.
+If you also attached an external `repo_url` and forge token, Pantheon mirrors `main` automatically on delivery.
 
 ## Docker Compose (Non-Kubernetes)
 

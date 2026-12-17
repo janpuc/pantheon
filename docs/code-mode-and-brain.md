@@ -91,7 +91,7 @@ Pantheon's Brain stores durable engineering memory across two scopes (`global` a
 
 When `POST /api/v1/brain/recall` (or automatic prompt assembly) queries the Brain, Pantheon executes a hybrid retrieval pipeline:
 
-1. **Full-text lexical retrieval**: PostgreSQL `tsvector` with GIN indexing (or SQLite FTS5 in local mode) catches exact identifiers, error strings, flags, and filenames.
+1. **Lexical retrieval**: in-process BM25 and trigram similarity catch exact identifiers, error strings, flags, and filenames, with PostgreSQL `tsvector` + GIN boosts when available.
 2. **Semantic vector retrieval**: when `brain.embedUrl` and `brain.embedModel` are configured (for example `bge-embedding-m3`), Pantheon embeds the query and ranks claims by vector similarity alongside lexical hits using Reciprocal Rank Fusion (RRF).
 3. **Cross-encoder reranking**: when `brain.rerankUrl` and `brain.rerankModel` are configured (for example `bge-reranker-v2-m3`), the top candidate claims are scored jointly against the query to surface the highest-precision memories.
 

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/gitship"
 )
 
 // DomainErrorPayload is the canonical structured error envelope returned across all REST handlers and SSE streams.
@@ -49,9 +48,6 @@ func resolveErrStatus(statusCode, preferred, fallback int) int {
 func classifyDomainError(statusCode int, err error) (int, DomainErrorPayload) {
 	if err == nil {
 		return resolveErrStatus(statusCode, 0, http.StatusInternalServerError), DomainErrorPayload{Error: "Request failed", Code: "internal_error"}
-	}
-	if fe, ok := errors.AsType[*gitship.ForgeError](err); ok {
-		return resolveErrStatus(statusCode, fe.StatusCode, http.StatusBadGateway), DomainErrorPayload{Error: fe.Summary, Code: fe.Code, Detail: fe.Detail, Retryable: fe.Retryable}
 	}
 	if ee, ok := errors.AsType[*engine.EngineError](err); ok {
 		code := statusCode

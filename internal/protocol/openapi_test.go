@@ -86,9 +86,13 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 		t.Fatalf("expected string message property on runs.steer")
 	}
 
-	shipOp := doc.Paths["/api/v1/inbox/{id}/ship"]["post"]
-	if shipOp.OperationID != "inbox.ship" || shipOp.RequestBody == nil || shipOp.RequestBody.Content["application/json"].Schema.Properties["draft"].Type != "boolean" {
-		t.Fatalf("expected boolean draft property on inbox.ship: %+v", shipOp)
+	snapshotOp := doc.Paths["/api/v1/snapshot"]["get"]
+	if snapshotOp.OperationID != "snapshot.get" {
+		t.Fatalf("expected snapshot.get operation: %+v", snapshotOp)
+	}
+	eventsOp := doc.Paths["/api/v1/events"]["get"]
+	if eventsOp.OperationID != "events.stream" {
+		t.Fatalf("expected events.stream operation: %+v", eventsOp)
 	}
 
 	harvestOp := doc.Paths["/api/v1/superpowers/harvest"]["put"]

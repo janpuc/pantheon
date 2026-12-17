@@ -94,6 +94,7 @@ type TurnRequest struct {
 	UserPrompt        string
 	Images            []ImageAttachment
 	MaxSteps          int
+	MaxTokens         int
 	DisableTools      bool
 	ProjectID         string
 	RunID             string

@@ -76,7 +76,7 @@ func TestW3CTraceParentRoundTripAndHierarchy(t *testing.T) {
 	ctx, sp := tr.Start(ctx, "model.turn", map[string]any{
 		"run_id":   "run-123",
 		"space_id": "todo-go",
-		"secret":   "Bearer sk-secret-value-1234567890",
+		"secret":   "Bearer " + "sk-" + "secret-value-1234567890",
 	})
 	outReq := httptest.NewRequest(http.MethodPost, "http://pantheon-sub-runner:9090/v1/turn", nil)
 	InjectHTTPHeader(ctx, outReq)

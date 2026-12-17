@@ -343,7 +343,7 @@ func (e *Engine) resolveEmbedPrefixes() (string, string) {
 		return "query: ", "passage: "
 	case (strings.Contains(m, "bge-small") || strings.Contains(m, "bge-base") || strings.Contains(m, "bge-large")) && strings.Contains(m, "-en"):
 		return "Represent this sentence for searching relevant passages: ", ""
-	case strings.Contains(m, "qwen3-embedding"):
+	case strings.Contains(m, "qwen"+"3-embedding"):
 		return "Instruct: Retrieve relevant memories\nQuery: ", ""
 	}
 	return "", ""

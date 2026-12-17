@@ -74,7 +74,7 @@ When a build needs a decision, the change in the Forge shows the question, the c
 
 A change that needs a decision is never offered a landing. Once it is verified it becomes `ready` and then `L` lands it on the Space main branch. The landing can be undone with `u` for 8 seconds.
 
-The legacy pull request flow of earlier releases is still served by the server as a legacy API. `POST /api/v1/inbox/{id}/ship` scans every added line of the verified patch for API keys, private key headers, bearer tokens and high-entropy credentials, creates a `pantheon/<space>-<short-run-id>` branch, pushes it and opens a GitHub pull request with the run summary and the sensor pass table. That endpoint is not part of the product surface any more. Use the Forge.
+
 
 ---
 

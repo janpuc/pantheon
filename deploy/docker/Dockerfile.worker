@@ -58,7 +58,7 @@ RUN go build ./... && \
 
 FROM golang:1.27.5-alpine3.25
 
-RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont && \
+RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont tini && \
     curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh && \
     addgroup -g 1000 pantheon && \
     adduser -D -u 1000 -G pantheon pantheon

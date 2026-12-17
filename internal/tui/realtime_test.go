@@ -78,7 +78,7 @@ func TestClientStreamRealtimeSSEAndReconnect(t *testing.T) {
 }
 
 func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
-	var runsHits, stepsHits, statusHits, inboxHits, projectsHits, eventsHits atomic.Int32
+	var runsHits, stepsHits, statusHits, projectsHits, eventsHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -91,9 +91,6 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 		case "/api/v1/status":
 			statusHits.Add(1)
 			_ = json.NewEncoder(w).Encode(&StatusPayload{ActiveRuns: 1})
-		case "/api/v1/inbox":
-			inboxHits.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]any{"cards": []brain.Task{{ID: "t1", ProjectID: "demo", Title: "Ready"}}})
 		case "/api/v1/projects":
 			projectsHits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"projects": []brain.Project{{ID: "demo", Name: "demo"}}})

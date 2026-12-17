@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/gitship"
 )
 
 func TestClassifyAndWriteDomainError(t *testing.T) {
@@ -69,25 +68,4 @@ func TestClassifyAndWriteDomainError(t *testing.T) {
 		}
 	})
 
-	t.Run("ForgeError preserves structured status and message", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		fe := &gitship.ForgeError{
-			StatusCode: http.StatusConflict,
-			Code:       "branch_exists",
-			Summary:    "Branch already exists on remote repository",
-			Detail:     "HTTP 409: Reference already exists",
-			Retryable:  false,
-		}
-		writeDomainError(rec, http.StatusInternalServerError, fe)
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("expected 409, got %d", rec.Code)
-		}
-		var payload DomainErrorPayload
-		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
-		}
-		if payload.Code != "branch_exists" || payload.Error != fe.Summary || payload.Retryable {
-			t.Fatalf("unexpected ForgeError payload: %+v", payload)
-		}
-	})
 }

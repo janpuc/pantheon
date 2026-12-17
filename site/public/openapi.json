@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.36.2"
+    "version": "v1.38.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -993,6 +993,56 @@
         ]
       }
     },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "events.stream",
+        "parameters": [
+          {
+            "description": "Last committed event seq to resume after",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional Space ID filter",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Agent ID filter",
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Replay commit-ordered events and stream live SSE updates",
+        "tags": [
+          "events"
+        ]
+      }
+    },
     "/api/v1/forge/changes": {
       "get": {
         "operationId": "forge.list",
@@ -1118,10 +1168,19 @@
         "operationId": "forge.get",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1150,10 +1209,19 @@
         "operationId": "forge.abandon",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1182,10 +1250,19 @@
         "operationId": "forge.checkpoints",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1223,10 +1300,19 @@
         "operationId": "forge.decide",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1266,15 +1352,65 @@
         ]
       }
     },
+    "/api/v1/forge/changes/{id}/delivery-events": {
+      "get": {
+        "operationId": "forge.delivery-events",
+        "parameters": [
+          {
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List delivery, CI, repair and revert events",
+        "tags": [
+          "forge"
+        ]
+      }
+    },
     "/api/v1/forge/changes/{id}/fork": {
       "post": {
         "operationId": "forge.fork",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1331,10 +1467,19 @@
         "operationId": "forge.freeze",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1368,7 +1513,7 @@
             "description": "Success"
           }
         },
-        "summary": "Freeze a Forge change into a BLAKE3 checkpoint (CRIU or workspace) at 0 MB RAM",
+        "summary": "Freeze a Forge change into a BLAKE3 workspace checkpoint",
         "tags": [
           "forge"
         ]
@@ -1379,10 +1524,19 @@
         "operationId": "forge.land",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1411,10 +1565,19 @@
         "operationId": "forge.resolve",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1459,10 +1622,19 @@
         "operationId": "forge.restore",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1491,10 +1663,19 @@
         "operationId": "forge.resume",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1523,10 +1704,19 @@
         "operationId": "forge.retry",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1571,10 +1761,19 @@
         "operationId": "forge.undo",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1592,7 +1791,7 @@
             "description": "Success"
           }
         },
-        "summary": "Atomically undo a landed Forge change back to pre_land_op_id",
+        "summary": "Undo a landing with a revert commit for a mirrored Space or reset local-only main",
         "tags": [
           "forge"
         ]
@@ -1603,10 +1802,19 @@
         "operationId": "forge.xray",
         "parameters": [
           {
-            "description": "Path parameter id",
+            "description": "Forge change reference: full ID, \u003cspace\u003e#\u003cnumber\u003e, or a number with space_id",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space for an unqualified change number",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1636,198 +1844,6 @@
         "summary": "List kernel and worker X-Ray security telemetry events for a Forge change",
         "tags": [
           "forge"
-        ]
-      }
-    },
-    "/api/v1/inbox": {
-      "get": {
-        "operationId": "inbox.list",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "List open Inbox decision cards",
-        "tags": [
-          "inbox"
-        ]
-      }
-    },
-    "/api/v1/inbox/{id}/audit": {
-      "post": {
-        "operationId": "inbox.audit",
-        "parameters": [
-          {
-            "description": "Path parameter id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Run opt-in cross-family blocker audit on a card",
-        "tags": [
-          "inbox"
-        ]
-      }
-    },
-    "/api/v1/inbox/{id}/decide": {
-      "post": {
-        "operationId": "inbox.decide",
-        "parameters": [
-          {
-            "description": "Path parameter id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "base_branch": {
-                    "description": "Target base branch",
-                    "type": "string"
-                  },
-                  "branch_name": {
-                    "description": "Change branch name",
-                    "type": "string"
-                  },
-                  "choice": {
-                    "description": "Decision choice (approve, iterate, park, retry)",
-                    "type": "string"
-                  },
-                  "draft": {
-                    "description": "Request review as a draft",
-                    "type": "boolean"
-                  },
-                  "notes": {
-                    "description": "Optional feedback or retry instructions",
-                    "type": "string"
-                  },
-                  "repo_url": {
-                    "description": "Optional repository URL override",
-                    "type": "string"
-                  },
-                  "ship_pr": {
-                    "description": "Also request external review on approval",
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "choice"
-                ],
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Resolve a decision card using a compatible choice key",
-        "tags": [
-          "inbox"
-        ]
-      }
-    },
-    "/api/v1/inbox/{id}/ship": {
-      "post": {
-        "operationId": "inbox.ship",
-        "parameters": [
-          {
-            "description": "Path parameter id",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "base_branch": {
-                    "description": "Base branch (default main)",
-                    "type": "string"
-                  },
-                  "branch_name": {
-                    "description": "Change branch name",
-                    "type": "string"
-                  },
-                  "draft": {
-                    "description": "Request review as a draft",
-                    "type": "boolean"
-                  },
-                  "repo_url": {
-                    "description": "Override external repository URL",
-                    "type": "string"
-                  },
-                  "title": {
-                    "description": "Change title",
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Scan a verified change for secrets and request external review",
-        "tags": [
-          "inbox"
         ]
       }
     },
@@ -2184,6 +2200,10 @@
                     "description": "Default Git branch",
                     "type": "string"
                   },
+                  "delivery": {
+                    "description": "Verified change delivery (auto or review)",
+                    "type": "string"
+                  },
                   "id": {
                     "description": "Unique project slug",
                     "type": "string"
@@ -2321,6 +2341,57 @@
           }
         },
         "summary": "Compile project memory context",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/delivery": {
+      "put": {
+        "operationId": "projects.delivery",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "delivery": {
+                    "description": "auto or review",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "delivery"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Set verified change delivery to auto or review",
         "tags": [
           "projects"
         ]
@@ -2699,6 +2770,14 @@
                     "description": "Build brief and acceptance criteria",
                     "type": "string"
                   },
+                  "budget": {
+                    "description": "Per-run overrides: max_steps, max_wall_sec, max_tokens, max_input_tokens, max_cost_usd",
+                    "type": "object"
+                  },
+                  "mode": {
+                    "description": "Worker mode override (auto, agent or bundle)",
+                    "type": "string"
+                  },
                   "model": {
                     "description": "Optional explicit model override",
                     "type": "string"
@@ -3023,6 +3102,27 @@
         "summary": "Get personal model scoreboard and savings",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/api/v1/snapshot": {
+      "get": {
+        "operationId": "snapshot.get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get v2 state snapshot with event watermark",
+        "tags": [
+          "snapshot"
         ]
       }
     },
@@ -3945,6 +4045,9 @@
       "name": "brain"
     },
     {
+      "name": "events"
+    },
+    {
       "name": "fabric"
     },
     {
@@ -3952,9 +4055,6 @@
     },
     {
       "name": "harvest"
-    },
-    {
-      "name": "inbox"
     },
     {
       "name": "micro"
@@ -3976,6 +4076,9 @@
     },
     {
       "name": "sandbox"
+    },
+    {
+      "name": "snapshot"
     },
     {
       "name": "spaces"

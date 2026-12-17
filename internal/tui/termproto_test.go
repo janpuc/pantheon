@@ -305,7 +305,7 @@ func TestNewSSHModelPureRemoteFirst(t *testing.T) {
 	renderer := lipgloss.NewRenderer(&out)
 	enabled := true
 	opts := RunOptions{
-		BaseURL:        "http://pantheond.internal:8080",
+		BaseURL:        "http://pantheond.example:8080",
 		Token:          "ssh-tok",
 		InitialProject: "alpha",
 		PinnedDir:      "/should/be/ignored",

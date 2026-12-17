@@ -348,6 +348,10 @@
         "poolConcurrency": {
           "type": "object",
           "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
+        "backgroundAllowed": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
         }
       }
     },
@@ -451,44 +455,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "blobsDir": { "type": "string" },
-        "iroh": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "endpoint": { "type": "string" },
-            "nodeId": { "type": "string" }
-          }
-        },
-        "http3": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "addr": { "type": "string" },
-            "certFile": { "type": "string" },
-            "keyFile": { "type": "string" },
-            "altSvcPort": { "type": "string" }
-          }
-        },
-        "tsnet": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": { "type": "boolean" },
-            "hostname": { "type": "string" },
-            "authKeySecretRef": { "$ref": "#/definitions/secretKeyRef" },
-            "stateDir": { "type": "string" }
-          }
-        }
-      }
-    },
-    "sync": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "zeroUrl": { "type": "string" }
+        "blobsDir": { "type": "string" }
       }
     },
     "extraEnv": {

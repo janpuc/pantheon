@@ -76,7 +76,23 @@ func (m *Manager) restoreWorkerBase(ctx context.Context, h runtime.SandboxHandle
 	return nil
 }
 
-func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, failed map[string]bool, wrap bool) string {
+func (m *Manager) backgroundFailoverAllowed(purpose, currentModel, candidate string) bool {
+	if m.Router == nil || !router.IsBackgroundPurpose(purpose) {
+		return true
+	}
+	if blocked, _ := m.Router.BackgroundModelBlocked(candidate); blocked {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(purpose), "harvest") {
+		currentPool := m.Router.PoolForModel(currentModel)
+		if currentPool != "" && !strings.EqualFold(m.Router.PoolForModel(candidate), currentPool) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, purpose, role, current string, failed map[string]bool, wrap bool) string {
 	if m.Router == nil {
 		return ""
 	}
@@ -98,6 +114,9 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, curren
 		}
 		for _, model := range candidates {
 			if model == "" || strings.EqualFold(model, current) || failed[strings.ToLower(model)] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
+				continue
+			}
+			if !m.backgroundFailoverAllowed(purpose, current, model) {
 				continue
 			}
 			if role == string(router.RoleCode) {
@@ -150,7 +169,7 @@ func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
 	if m.Router == nil {
 		return fallback
 	}
-	dec := m.Router.ResolveRole(ctx, router.RoleFast, in.ProjectID, "", "")
+	dec := m.Router.ResolveRoleWithContext(ctx, router.RoleFast, in.Purpose, in.ProjectID, "", "")
 	if dec.Model == "" || dec.Tank == nil {
 		return fallback
 	}

@@ -147,6 +147,17 @@ func (r *Router) SetQuotaLookup(lookup func(string) (usage.PlanQuota, bool)) {
 	r.quotaLookup = lookup
 }
 
+// LookupQuota returns the cached quota reading for pool when a quota probe source is attached.
+func (r *Router) LookupQuota(pool string) (usage.PlanQuota, bool) {
+	r.mu.RLock()
+	lookup := r.quotaLookup
+	r.mu.RUnlock()
+	if lookup == nil {
+		return usage.PlanQuota{}, false
+	}
+	return lookup(strings.ToLower(strings.TrimSpace(pool)))
+}
+
 // SetActivePoolCounter overrides how active concurrent runs per pool are counted (primarily for tests).
 func (r *Router) SetActivePoolCounter(fn func(context.Context, string) int) {
 	r.mu.Lock()

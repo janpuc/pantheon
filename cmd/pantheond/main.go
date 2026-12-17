@@ -25,7 +25,6 @@ import (
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/protocol"
 	"github.com/janpuc/pantheon/internal/router"
@@ -222,7 +221,6 @@ func main() {
 		webPush = notify.NewWebPushNotifier(vapidKeys, protocol.StorePushAdapter{Store: store})
 	}
 	notifier := notify.NewMultiNotifier(pushover, webPush)
-	shipper := gitship.NewShipperWithConfig(os.Getenv("PANTHEON_GITHUB_TOKEN"), srvCfg.Git.Provider, srvCfg.Git.Host, srvCfg.Git.APIBase)
 
 	broker := protocol.NewBroker()
 	forgeMgr := forge.NewManager(store, envOr("PANTHEON_REPOS_DIR", filepath.Join(filepath.Dir(artifactDir), "repos")), os.Getenv("PANTHEON_GITHUB_TOKEN"), logger)
@@ -249,6 +247,7 @@ func main() {
 		Router:              tankRouter,
 		LLM:                 apiAdapter,
 		Engines:             engines,
+		CodeMode:            cmEngine,
 		Runtime:             workerRT,
 		RestateIngress:      os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
 		RestateAdmin:        restateAdmin,
@@ -257,7 +256,6 @@ func main() {
 		WorkerImage:         workerImage,
 		Publish:             broker.Publish,
 		Notifier:            notifier,
-		Shipper:             shipper,
 		Forge:               forgeMgr,
 		XRay:                xrayRec,
 		GlobalImageVolumes:  imageVolumes,
@@ -319,22 +317,9 @@ func main() {
 	})
 
 	blobsDir := envOr("PANTHEON_BLOBS_DIR", filepath.Join(filepath.Dir(artifactDir), "blobs"))
-	blobStore, bErr := fabric.NewBlobStore(blobsDir, fabric.IrohConfig{
-		Endpoint: envTrim("PANTHEON_IROH_ENDPOINT"),
-		NodeID:   envTrim("PANTHEON_IROH_NODE_ID"),
-	})
+	blobStore, bErr := fabric.NewBlobStore(blobsDir, fabric.IrohConfig{})
 	if bErr != nil {
 		logger.Warn("failed to initialize BLAKE3 blob store", "dir", blobsDir, "err", bErr)
-	}
-	http3Addr := envTrim("PANTHEON_HTTP3_ADDR")
-	http3AltSvc := ""
-	if http3Addr != "" {
-		http3AltSvc = envOr("PANTHEON_HTTP3_ALTSVC_PORT", "443")
-	}
-	tsnetCfg := fabric.TSNetConfig{
-		Hostname: envTrim("PANTHEON_TSNET_HOSTNAME"),
-		AuthKey:  envTrim("PANTHEON_TSNET_AUTHKEY"),
-		StateDir: envOr("PANTHEON_TSNET_STATE_DIR", filepath.Join(filepath.Dir(artifactDir), "tsnet")),
 	}
 
 	srv := &protocol.Server{
@@ -358,10 +343,7 @@ func main() {
 		SubRunnerURL:    subRunnerURL,
 		SubRunnerToken:  subRunnerToken,
 		BuildKitHost:    buildKitHost,
-		HTTP3AltSvcPort: http3AltSvc,
-		TSNetConfig:     tsnetCfg,
 		DefaultTimezone: srvCfg.DefaultTimezone,
-		ZeroURL:         envTrim("PANTHEON_ZERO_URL"),
 		Namespace:       podNamespace,
 		Version:         version,
 		Logger:          logger,
@@ -427,6 +409,34 @@ func main() {
 			logger.Warn("could not reconcile run cleanup", "err", err)
 		}
 	})
+	// Reclaim expired 60-second agent leases every 30 seconds and surface agent.stalled events.
+	runPeriodic(ctx, 30*time.Second, 15*time.Second, 0, func(rctx context.Context) {
+		reclaimed, ambiguous, err := store.ReclaimExpiredLeases(rctx, "pantheond-lease-reclaimer", 60*time.Second)
+		if err != nil {
+			logger.Warn("lease reclaimer failed", "err", err)
+			return
+		}
+		if len(reclaimed) == 0 {
+			return
+		}
+		ambiguousByAgent := make(map[string]int, len(reclaimed))
+		for _, tc := range ambiguous {
+			ambiguousByAgent[tc.AgentID]++
+		}
+		for _, ag := range reclaimed {
+			data, _ := json.Marshal(map[string]any{
+				"agent": ag, "agent_id": ag.ID, "space_id": ag.SpaceID,
+				"reclaimed_by": "pantheond-lease-reclaimer", "ambiguous_calls": ambiguousByAgent[ag.ID],
+				"reclaimed_at": time.Now().UTC(),
+			})
+			if _, err := store.AppendOrderedEvent(rctx, brain.OrderedEventInput{
+				SpaceID: ag.SpaceID, AgentID: ag.ID, Kind: brain.EventAgentStalled, Data: data,
+			}); err != nil {
+				logger.Warn("could not emit agent.stalled event", "agent_id", ag.ID, "err", err)
+			}
+		}
+		logger.Info("reclaimed expired agent leases", "count", len(reclaimed), "ambiguous_calls", len(ambiguous))
+	})
 
 	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).
 	runPeriodic(ctx, 15*time.Minute, 25*time.Second, 0, func(cctx context.Context) {
@@ -465,22 +475,6 @@ func main() {
 		Addr:              listenAddr,
 		Handler:           httpHandler,
 		ReadHeaderTimeout: 15 * time.Second,
-	}
-
-	var h3Srv *fabric.HTTP3Server
-	if http3Addr != "" {
-		var h3Err error
-		h3Srv, h3Err = fabric.StartHTTP3(fabric.HTTP3Config{
-			Addr:       http3Addr,
-			CertFile:   envTrim("PANTHEON_HTTP3_CERT"),
-			KeyFile:    envTrim("PANTHEON_HTTP3_KEY"),
-			AltSvcPort: http3AltSvc,
-		}, httpHandler)
-		if h3Err != nil {
-			logger.Error("failed to start HTTP/3 listener", "addr", http3Addr, "err", h3Err)
-		} else {
-			logger.Info("HTTP/3 (QUIC) listener active", "addr", h3Srv.Addr())
-		}
 	}
 
 	var sshSrv *sshserver.Server
@@ -525,9 +519,6 @@ func main() {
 		defer cancel()
 		if sshSrv != nil {
 			_ = sshSrv.Shutdown(shCtx)
-		}
-		if h3Srv != nil {
-			_ = h3Srv.Close()
 		}
 		_ = httpSrv.Shutdown(shCtx)
 	}()

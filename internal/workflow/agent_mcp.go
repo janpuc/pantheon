@@ -15,6 +15,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
@@ -27,6 +28,7 @@ type agentMCPRegistry struct {
 type agentMCPSession struct {
 	ctx   context.Context
 	tools *agenttools.Toolset
+	epoch int64
 }
 
 func newAgentMCPRegistry(serverSecret string) *agentMCPRegistry {
@@ -41,28 +43,90 @@ func newAgentMCPRegistry(serverSecret string) *agentMCPRegistry {
 }
 
 func (m *Manager) RunMCPHandler() http.Handler {
-	return agenttools.NewRunMCPHandler(func(id string) (*agenttools.Toolset, bool) {
-		val, ok := m.agentMCP.active.Load(id)
-		if !ok {
+	return agenttools.NewRunMCPHandlerWithSessions(func(id string) (*agenttools.RunMCPSession, bool) {
+		if m.agentMCP == nil {
 			return nil, false
 		}
+		inactiveCheck := func(ctx context.Context, token string) error {
+			if m.Brain != nil && m.Brain.Store != nil {
+				if ag, err := m.Brain.Store.GetAgent(ctx, id); err == nil && ag != nil &&
+					agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, ag.LeaseEpoch, token) {
+					return nil
+				}
+			}
+			if agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, 0, token) || agenttools.VerifyRunToken(m.agentMCP.secret, id, token) {
+				return nil
+			}
+			return fmt.Errorf("%w: MCP token rejected", brain.ErrLeaseLost)
+		}
+		val, ok := m.agentMCP.active.Load(id)
+		if !ok {
+			return &agenttools.RunMCPSession{Verify: inactiveCheck}, false
+		}
 		session := val.(agentMCPSession)
-		return session.tools, session.ctx.Err() == nil
-	}, func(id, token string) bool {
-		return agenttools.VerifyRunToken(m.agentMCP.secret, id, token)
+		if session.ctx.Err() != nil || session.tools == nil {
+			return &agenttools.RunMCPSession{Verify: inactiveCheck}, false
+		}
+		selected := session
+		return &agenttools.RunMCPSession{
+			Tools: selected.tools,
+			Verify: func(ctx context.Context, token string) error {
+				if !m.verifyAgentMCPSessionToken(ctx, id, selected, token) {
+					return fmt.Errorf("%w: MCP token or lease epoch rejected", brain.ErrLeaseLost)
+				}
+				return nil
+			},
+		}, true
 	})
 }
 
-func (m *Manager) agentMCPCredentials(runID string) (string, string, error) {
+func (m *Manager) verifyAgentMCPSessionToken(ctx context.Context, id string, selected agentMCPSession, token string) bool {
+	if m.agentMCP == nil || selected.ctx.Err() != nil || selected.tools == nil {
+		return false
+	}
+	val, ok := m.agentMCP.active.Load(id)
+	if !ok {
+		return false
+	}
+	current, ok := val.(agentMCPSession)
+	if !ok || current.epoch != selected.epoch || current.tools != selected.tools || current.ctx.Err() != nil {
+		return false
+	}
+	if !agenttools.VerifyRunEpochToken(m.agentMCP.secret, id, selected.epoch, token) {
+		return false
+	}
+	if m.Brain != nil && m.Brain.Store != nil {
+		ag, err := m.Brain.Store.GetAgent(ctx, id)
+		if err != nil || ag == nil || ag.LeaseEpoch != selected.epoch {
+			return false
+		}
+	}
+	return true
+}
+
+// verifyAgentMCPToken binds every MCP request to the active session epoch and, when a
+// durable Agent row exists, to its current lease_epoch so reclaimed workers get 401.
+func (m *Manager) verifyAgentMCPToken(ctx context.Context, id, token string) bool {
+	if m.agentMCP == nil {
+		return false
+	}
+	val, ok := m.agentMCP.active.Load(id)
+	if !ok {
+		return false
+	}
+	return m.verifyAgentMCPSessionToken(ctx, id, val.(agentMCPSession), token)
+}
+
+func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string, error) {
 	u, err := url.Parse(m.AgentMCPURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", "", fmt.Errorf("Internal MCP service URL is not configured")
 	}
 	u.Path, u.RawPath, u.RawQuery, u.Fragment = agenttools.RunMCPPathPrefix+runID, "", "", ""
-	return u.String(), agenttools.RunToken(m.agentMCP.secret, runID), nil
+	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
-func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string) agenttools.Options {
+func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
@@ -72,6 +136,22 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			}
 			return runtime.RunSensors(ctx, m.Runtime, h, sensors)
 		},
+	}
+	if m.CodeMode != nil {
+		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
+			if err != nil {
+				return "", err
+			}
+			payload, err := json.Marshal(res)
+			if err != nil {
+				return "", err
+			}
+			return codemode.LimitModelToolResult(string(payload)), nil
+		}
+	}
+	opts.AskAdvisor = func(ctx context.Context, kind, question, evidence string) (string, error) {
+		return m.adviseAgent(ctx, in, a, kind, question, evidence)
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()

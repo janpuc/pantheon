@@ -3,20 +3,16 @@ package forge
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/fabric"
-	"k8s.io/client-go/rest"
 )
 
-func TestFreezeResumeAndCRIUCheckpoint(t *testing.T) {
+func TestFreezeResumeWorkspaceCheckpoint(t *testing.T) {
 	ctx := context.Background()
 	mgr, store := newTestForge(t)
 	blobs, err := fabric.NewBlobStore(filepath.Join(t.TempDir(), "blobs"), fabric.IrohConfig{})
@@ -86,35 +82,6 @@ func TestFreezeResumeAndCRIUCheckpoint(t *testing.T) {
 		t.Fatalf("expected ResumeChange to restore checkpoint files, got %q", got)
 	}
 
-	// CRIU freeze against mock kubelet proxy.
-	criuTar := []byte("mock-criu-tar-stream-bytes")
-	kubeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(criuTar)
-	}))
-	defer kubeSrv.Close()
-
-	criuRes, err := mgr.FreezeChange(ctx, ch.ID, blobs, FreezeInput{
-		StepNum:       4,
-		NodeName:      "k8s-node-a",
-		Namespace:     "pantheon",
-		PodName:       "worker-123",
-		ContainerName: "worker",
-		RestConfig:    &rest.Config{Host: kubeSrv.URL},
-	})
-	if err != nil {
-		t.Fatalf("FreezeChange CRIU: %v", err)
-	}
-	if criuRes.Checkpoint.Kind != "criu" || criuRes.Checkpoint.SizeBytes != int64(len(criuTar)) {
-		t.Fatalf("unexpected CRIU checkpoint: %+v", criuRes.Checkpoint)
-	}
-	var snap CheckpointSnapshot
-	if err := json.Unmarshal([]byte(criuRes.Checkpoint.StateJSON), &snap); err != nil {
-		t.Fatalf("unmarshal StateJSON: %v", err)
-	}
-	if snap.CRIUBytes != len(criuTar) || snap.Files["retry.go"] == "" {
-		t.Fatalf("unexpected snapshot: %+v", snap)
-	}
 }
 
 func TestForkChangeTimeTravelAndAllStatuses(t *testing.T) {

@@ -221,7 +221,7 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 							Name:            "worker",
 							Image:           img,
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"sh", "-c", startupScript},
+							Command:         []string{"/sbin/tini", "--", "sh", "-c", startupScript},
 							WorkingDir:      "/workspace",
 							Env:             envVars,
 							ReadinessProbe:  sandboxWarmProbe(),
@@ -315,18 +315,20 @@ func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
 	return err
 }
 
-// preparePodExecCommand applies optional workDir changes and Landlock wrapping safely via sh positional args.
+// preparePodExecCommand applies optional workDir changes and strict Landlock wrapping safely via sh positional args.
+// Landlock fails closed. A missing pantheon-landlock binary refuses execution with exit 126.
 func preparePodExecCommand(cmd []string, workDir string, useLandlock bool) []string {
 	hasCustomWorkDir := workDir != "" && workDir != "/workspace"
 	if !useLandlock && !hasCustomWorkDir {
 		return cmd
 	}
+	const landlockGuard = `if command -v pantheon-landlock >/dev/null 2>&1; then exec pantheon-landlock --strict --rw /workspace --rw /tmp -- "$@"; else echo "pantheon-landlock: binary missing, refusing unconfined execution" >&2; exit 126; fi`
 	var script string
 	switch {
 	case useLandlock && hasCustomWorkDir:
-		script = fmt.Sprintf(`cd %q && if command -v pantheon-landlock >/dev/null 2>&1; then exec pantheon-landlock --rw /workspace --rw /tmp -- "$@"; else exec "$@"; fi`, workDir)
+		script = fmt.Sprintf(`cd %q && %s`, workDir, landlockGuard)
 	case useLandlock:
-		script = `if command -v pantheon-landlock >/dev/null 2>&1; then exec pantheon-landlock --rw /workspace --rw /tmp -- "$@"; else exec "$@"; fi`
+		script = landlockGuard
 	default:
 		script = fmt.Sprintf(`cd %q && exec "$@"`, workDir)
 	}

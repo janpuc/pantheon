@@ -33,11 +33,13 @@ type Options struct {
 	QueryMetrics func(ctx context.Context, promql string) (string, error)
 	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
 	PantheonGET  func(ctx context.Context, path string) (string, error)
+	ExecCode     func(ctx context.Context, script string) (string, error)
+	AskAdvisor   func(ctx context.Context, kind, question, evidence string) (string, error)
 	// CheckPublish runs the Forge publish checks on the full new content of
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
 	Limits       Limits
-	Observe      func(ctx context.Context, name, argsJSON string) func(output string, isError, finished bool)
+	Observe      func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
 	Session      context.Context
 }
 
@@ -149,7 +151,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "finish"}
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "ask_advisor", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -193,6 +195,16 @@ func (t *Toolset) tools() []tool {
 		tools = append(tools, newTool("pantheon_api", "Read from the Pantheon API using GET.", t.pantheonAPI,
 			argument{"path", "string", "Local API path with optional query string.", true}))
 	}
+	if t.opts.ExecCode != nil {
+		tools = append(tools, newTool("code", "Run a QuickJS-WASM Code Mode script with pantheon, mcp, web, llm and artifacts namespaces for parallel batching, MCP discovery, web access and artifact transforms.", t.code,
+			argument{"script", "string", "JavaScript or TypeScript body to execute.", true}))
+	}
+	if t.opts.AskAdvisor != nil {
+		tools = append(tools, newTool("ask_advisor", "Request compact frontier advice when stuck or reviewing. The deterministic arbiter may decline with a reason.", t.askAdvisor,
+			argument{"kind", "string", "Advice kind: plan, debug or review.", true},
+			argument{"question", "string", "Compact question for the frontier advisor.", true},
+			argument{"evidence", "string", "Concise evidence such as errors, failing checks or diffs.", true}))
+	}
 	return append(tools, newTool("finish", "Signal that work is complete and summarize the result.",
 		func(_ context.Context, args struct {
 			Summary string `json:"summary"`
@@ -200,6 +212,23 @@ func (t *Toolset) tools() []tool {
 			return args.Summary, nil
 		},
 		argument{"summary", "string", "Summary of changes and verification.", true}))
+}
+
+func (t *Toolset) code(ctx context.Context, args struct {
+	Script string `json:"script"`
+}) (string, error) {
+	if strings.TrimSpace(args.Script) == "" {
+		return "", fmt.Errorf("script is required")
+	}
+	return t.opts.ExecCode(ctx, args.Script)
+}
+
+func (t *Toolset) askAdvisor(ctx context.Context, args struct {
+	Kind     string `json:"kind"`
+	Question string `json:"question"`
+	Evidence string `json:"evidence"`
+}) (string, error) {
+	return t.opts.AskAdvisor(ctx, args.Kind, args.Question, args.Evidence)
 }
 
 func (t *Toolset) OpenAITools() []map[string]any {
@@ -215,8 +244,13 @@ func (t *Toolset) OpenAITools() []map[string]any {
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
 	if t.opts.Observe != nil {
-		done := t.opts.Observe(ctx, name, argsJSON)
-		defer func() { done(output, isError, finished) }()
+		done, err := t.opts.Observe(ctx, name, argsJSON)
+		if err != nil {
+			return redact.RedactText("Durable tool call rejected: " + err.Error()), true, false
+		}
+		if done != nil {
+			defer func() { done(output, isError, finished) }()
+		}
 	}
 	for _, d := range t.tools() {
 		if d.name == name {

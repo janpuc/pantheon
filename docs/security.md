@@ -81,7 +81,7 @@ containers:
 
 ## Deterministic Secret Scanning
 
-Before `pantheond` pushes any worker-generated branch to a remote forge, `internal/gitship/` runs a deterministic scanner over every added diff line, blocking patterns including:
+Before worker-generated files are promoted or published, Pantheon runs the deterministic scanner in `internal/redact/` over file contents, blocking patterns including:
 
 - PEM private key headers (`BEGIN RSA PRIVATE KEY`, `BEGIN OPENSSH PRIVATE KEY`, `BEGIN EC PRIVATE KEY`)
 - Cloud provider keys (AWS access keys, GCP service account JSON keys)
@@ -118,7 +118,7 @@ Pantheon's persistent state lives in three places:
 2. **`pantheon-data` PVC (`/data`)**: uploaded artifacts, verified worker bundles, and global `/data/skills`. Snapshot periodically (for example with Kopiur or VolSync running as `uid=1000`).
 3. **`pantheon-sub-runner` PVC (`/home/pantheon`)**: optional subscription CLI OAuth credentials. Back up with PVC snapshots or re-run `pantheon-login.sh` on recovery.
 
-The Restate PVC holds active workflow journals and in-flight Human Gate awakeables. Snapshot it alongside PostgreSQL or drain active runs before restoring.
+The Restate PVC holds active workflow journals. Snapshot it alongside PostgreSQL or drain active runs before restoring.
 
 ---
 

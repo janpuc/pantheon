@@ -260,7 +260,7 @@ func indexOpenAPIOperations(doc *openAPIDoc) []resolvedOp {
 			if len(op.PathParams) > 1 {
 				order := make(map[string]int)
 				for idx, match := range openAPIPathParamRe.FindAllStringSubmatch(p, -1) {
-					order[strings.TrimSuffix(match[1], "...")] = idx
+					order[match[1]] = idx
 				}
 				sort.Slice(op.PathParams, func(i, j int) bool { return order[op.PathParams[i].Name] < order[op.PathParams[j].Name] })
 			}
@@ -331,7 +331,7 @@ func executeOpenAPI(client *apiClient, inv apiInvocation, stdin io.Reader, stdou
 		}
 	}
 	if len(resOps) == 0 {
-		return fmt.Errorf("unknown resource %q (run 'pantheon api' to list operations, or pass a path like '/api/v1/...')", resource)
+		return fmt.Errorf("unknown resource %q (run 'pantheon api' to list operations, or pass an API path like '/api/v1/forge/changes')", resource)
 	}
 	if len(inv.Positional) == 1 {
 		if len(resOps) == 1 && resOps[0].Method == http.MethodGet && len(resOps[0].PathParams) == 0 {
@@ -792,7 +792,7 @@ Examples:
   pantheon api
   pantheon api status
   pantheon api projects create --id demo --name "Demo App"
-  pantheon api inbox decide <id> --choice approve --ship-pr
+  pantheon api runs steer <id> --message "focus on tests"
   pantheon api POST /sparks -f idea="Build a CLI" -F auto_build=true
 `)
 }

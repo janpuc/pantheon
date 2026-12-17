@@ -211,6 +211,9 @@ roles:
   microTaskFallback: ""
   # Frontier escalation mode on repeated workhorse failures: "gate" (default) | "never" | "auto"
   escalateToFrontier: gate
+  # Optional per-pool background policy. Unset pools default to alibaba false,
+  # metered false, other included and flat subscription pools true.
+  backgroundAllowed: {}
 
 brain:
   embedUrl: ""
@@ -270,26 +273,6 @@ telemetry:
 
 fabric:
   blobsDir: "/data/blobs"
-  iroh:
-    enabled: false
-    endpoint: ""
-    nodeId: ""
-  http3:
-    enabled: false
-    addr: ":8443"
-    certFile: ""
-    keyFile: ""
-    altSvcPort: "443"
-  tsnet:
-    enabled: false
-    hostname: ""
-    authKeySecretRef:
-      name: ""
-      key: authkey
-    stateDir: "/data/tsnet"
-
-sync:
-  zeroUrl: ""
 
 extraEnv: []
 

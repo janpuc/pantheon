@@ -2,12 +2,14 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/agenttools"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -40,7 +42,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
-			endpoint, token, err := m.agentMCPCredentials(in.RunID)
+			endpoint, token, err := m.agentMCPCredentials(in.RunID, a.leaseEpoch)
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
@@ -49,22 +51,36 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer cancel()
 			opts.Session = sessionCtx
 			var finishSummary atomic.Pointer[string]
-			opts.Observe = func(_ context.Context, tool, args string) func(string, bool, bool) {
+			opts.Observe = func(obsCtx context.Context, tool, args string) (func(string, bool, bool), error) {
+				var durable *brain.ToolCall
+				var effect brain.ToolCallEffect
+				if a.spine != nil {
+					var beginErr error
+					durable, effect, beginErr = a.spine.beginTool(obsCtx, tool, args)
+					if beginErr != nil {
+						return nil, beginErr
+					}
+				}
 				i := int(count.Add(1))
 				_, done := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_tool_%d", name, i), tool, forAdapter(args))
 				return func(out string, failed, finished bool) {
 					out = forAdapter(out)
+					if durable != nil {
+						if ferr := a.spine.finishTool(obsCtx, durable, effect, out, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
+							m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", tool, "err", ferr)
+						}
+					}
 					done(out, failed, finished)
 					if finished {
 						finishSummary.Store(&out)
 					}
-				}
+				}, nil
 			}
 			tools, err := agenttools.NewToolset(m.Runtime, h, opts)
 			if err != nil {
 				return engine.APIToolTurn{}, err
 			}
-			if _, loaded := m.agentMCP.active.LoadOrStore(in.RunID, agentMCPSession{ctx: sessionCtx, tools: tools}); loaded {
+			if _, loaded := m.agentMCP.active.LoadOrStore(in.RunID, agentMCPSession{ctx: sessionCtx, tools: tools, epoch: a.leaseEpoch}); loaded {
 				return engine.APIToolTurn{}, fmt.Errorf("A subscription agent session is already active")
 			}
 			defer m.agentMCP.active.Delete(in.RunID)

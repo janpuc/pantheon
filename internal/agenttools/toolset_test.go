@@ -241,6 +241,10 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		QueryMetrics: func(context.Context, string) (string, error) { return "", nil },
 		QueryLogs:    func(context.Context, string, int) (string, error) { return "", nil },
 		PantheonGET:  func(context.Context, string) (string, error) { return "", nil },
+		ExecCode:     func(_ context.Context, script string) (string, error) { return "ran " + script, nil },
+		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
+			return kind + " " + question + " " + evidence, nil
+		},
 	})
 	var got []string
 	for _, d := range tools.tools() {
@@ -248,6 +252,21 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 	}
 	if !slices.Equal(got, ToolNames()) {
 		t.Fatalf("ToolNames() = %v, want %v", ToolNames(), got)
+	}
+}
+
+func TestDispatchCodeAndAskAdvisor(t *testing.T) {
+	tools, _ := localToolset(t, Options{
+		ExecCode: func(_ context.Context, script string) (string, error) { return "script:" + script, nil },
+		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
+			return kind + ":" + question + ":" + evidence, nil
+		},
+	})
+	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "script:return 1")
+	callTool(t, tools, "code", map[string]any{"script": "  "}, true, "script is required")
+	callTool(t, tools, "ask_advisor", map[string]any{"kind": "debug", "question": "why", "evidence": "stack"}, false, "debug:why:stack")
+	if out, failed, _ := tools.Dispatch(t.Context(), "ask_advisor", `{"kind":"debug"}`); !failed || !strings.Contains(out, "missing argument") {
+		t.Fatalf("ask_advisor accepted missing arguments: %q %v", out, failed)
 	}
 }
 
@@ -305,5 +324,22 @@ func TestCollectChangeKeepsWorkAndReportsPublishRejections(t *testing.T) {
 	if _, ok := change.Files["tool.sh"]; ok || len(change.Rejected) != 2 ||
 		!strings.Contains(change.Rejected[0], `"fixture.go" because line 3`) || !strings.Contains(change.Rejected[1], `mode change at "tool.sh"`) {
 		t.Fatalf("unexpected rejections: %q", change.Rejected)
+	}
+}
+
+func TestDispatchAbortsWhenObserveRejects(t *testing.T) {
+	ran := false
+	tools, _ := localToolset(t, Options{
+		ExecCode: func(context.Context, string) (string, error) {
+			ran = true
+			return "ran", nil
+		},
+		Observe: func(context.Context, string, string) (func(string, bool, bool), error) {
+			return nil, brain.ErrLeaseLost
+		},
+	})
+	out, failed, finished := tools.Dispatch(t.Context(), "code", `{"script":"return 1"}`)
+	if !failed || finished || ran || !strings.Contains(out, brain.ErrLeaseLost.Error()) {
+		t.Fatalf("rejected Observe ran tool: output=%q failed=%v finished=%v ran=%v", out, failed, finished, ran)
 	}
 }

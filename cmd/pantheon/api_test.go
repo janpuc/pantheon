@@ -55,29 +55,6 @@ const testOpenAPISpec = `{
         ]
       }
     },
-    "/api/v1/inbox/{id}/ship": {
-      "post": {
-        "operationId": "inbox.ship",
-        "tags": ["inbox"],
-        "summary": "Scan for secrets and open a GitHub pull request",
-        "parameters": [
-          {"name": "id", "in": "path", "required": true, "description": "Inbox task ID", "schema": {"type": "string"}}
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "draft": {"type": "boolean", "description": "Open pull request as draft"},
-                  "base_branch": {"type": "string", "description": "Base branch"}
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/superpowers/harvest": {
       "put": {
         "operationId": "harvest.set",
@@ -104,7 +81,7 @@ const testOpenAPISpec = `{
 func TestNormalizeAPIPath(t *testing.T) {
 	cases := map[string]string{
 		"status":         "/api/v1/status",
-		"/inbox":         "/api/v1/inbox",
+		"/snapshot":      "/api/v1/snapshot",
 		"/api/v1/policy": "/api/v1/policy",
 		"/healthz":       "/healthz",
 		"/readyz":        "/readyz",
@@ -195,7 +172,7 @@ func TestOpenAPIOperationDrivenCLI(t *testing.T) {
 	if err := executeOpenAPI(client, inv, strings.NewReader(""), &out, true, cacheDir); err != nil {
 		t.Fatalf("list ops: %v", err)
 	}
-	if !strings.Contains(out.String(), "runs steer") || !strings.Contains(out.String(), "inbox ship") || !strings.Contains(out.String(), "harvest set") {
+	if !strings.Contains(out.String(), "runs steer") || !strings.Contains(out.String(), "harvest set") {
 		t.Fatalf("expected grouped operations in catalog, got:\n%s", out.String())
 	}
 	if specHits != 1 {
@@ -238,17 +215,17 @@ func TestOpenAPIOperationDrivenCLI(t *testing.T) {
 		t.Fatalf("expected OpenAPI help for runs steer, got:\n%s", out.String())
 	}
 
-	// 5. Positional {id} binding + typed string/boolean/number coercion.
-	inv, _ = parseAPIInvocation([]string{"inbox", "ship", "task-42", "--base-branch", "main", "--draft"})
+	// 5. Positional {id} binding and required string body binding.
+	inv, _ = parseAPIInvocation([]string{"runs", "steer", "task-42", "--message", "focus on tests"})
 	out.Reset()
 	if err := executeOpenAPI(client, inv, strings.NewReader(""), &out, true, cacheDir); err != nil {
-		t.Fatalf("inbox ship: %v", err)
+		t.Fatalf("runs steer: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/v1/inbox/task-42/ship" {
-		t.Fatalf("unexpected ship request: %s %s", gotMethod, gotPath)
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/runs/task-42/steer" {
+		t.Fatalf("unexpected steer request: %s %s", gotMethod, gotPath)
 	}
-	if gotBody["draft"] != true || gotBody["base_branch"] != "main" {
-		t.Fatalf("expected typed boolean draft=true and base_branch=main, got %#v", gotBody)
+	if gotBody["message"] != "focus on tests" {
+		t.Fatalf("expected typed message body, got %#v", gotBody)
 	}
 	if !strings.Contains(out.String(), "\n  \"ok\": true") {
 		t.Fatalf("expected pretty JSON on TTY, got %q", out.String())
@@ -279,7 +256,7 @@ func TestOpenAPIOperationDrivenCLI(t *testing.T) {
 
 	// 8. --dry-run prints HTTP method, URL, and JSON body without executing.
 	gotPath = ""
-	inv, _ = parseAPIInvocation([]string{"inbox", "ship", "--draft", "--dry-run"})
+	inv, _ = parseAPIInvocation([]string{"runs", "steer", "r1", "--message", "focus", "--dry-run"})
 	out.Reset()
 	if err := executeOpenAPI(client, inv, strings.NewReader(""), &out, true, cacheDir); err != nil {
 		t.Fatalf("dry-run: %v", err)
@@ -287,17 +264,17 @@ func TestOpenAPIOperationDrivenCLI(t *testing.T) {
 	if gotPath != "" {
 		t.Fatalf("dry-run must not send HTTP request, got %s", gotPath)
 	}
-	if !strings.Contains(out.String(), "POST "+srv.URL+"/api/v1/inbox/{id}/ship") || !strings.Contains(out.String(), `"draft": true`) {
+	if !strings.Contains(out.String(), "POST "+srv.URL+"/api/v1/runs/r1/steer") || !strings.Contains(out.String(), `"message": "focus"`) {
 		t.Fatalf("unexpected dry-run output:\n%s", out.String())
 	}
 
-	// 9. Raw path fallback ('pantheon api POST /inbox/t1/ship -F draft=true').
-	inv, _ = parseAPIInvocation([]string{"POST", "/inbox/t1/ship", "-F", "draft=true"})
+	// 9. Raw path fallback ('pantheon api POST /runs/r1/steer -F message=focus').
+	inv, _ = parseAPIInvocation([]string{"POST", "/runs/r1/steer", "-F", "message=focus"})
 	out.Reset()
 	if err := executeOpenAPI(client, inv, strings.NewReader(""), &out, false, cacheDir); err != nil {
 		t.Fatalf("raw path fallback: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/v1/inbox/t1/ship" || gotBody["draft"] != true {
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/runs/r1/steer" || gotBody["message"] != "focus" {
 		t.Fatalf("unexpected raw fallback request: %s %s %#v", gotMethod, gotPath, gotBody)
 	}
 

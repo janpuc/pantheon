@@ -10,7 +10,6 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/usage"
@@ -101,13 +100,11 @@ type statusCache struct {
 
 type statusProbes struct {
 	buildkit func(context.Context) runtime.BuildKitStatus
-	iroh     func(context.Context) fabric.IrohStatus
 	runner   func(context.Context) engine.SubRunnerStatus
 }
 
 type statusProbeResults struct {
 	buildkit atomic.Pointer[runtime.BuildKitStatus]
-	iroh     atomic.Pointer[fabric.IrohStatus]
 	runner   atomic.Pointer[engine.SubRunnerStatus]
 }
 
@@ -115,12 +112,6 @@ type statusProbeResults struct {
 func (s *Server) StartStatusRefresh(ctx context.Context) {
 	s.startStatusRefresh(ctx, statusProbes{
 		buildkit: func(ctx context.Context) runtime.BuildKitStatus { return runtime.ProbeBuildKit(ctx, s.BuildKitHost) },
-		iroh: func(ctx context.Context) fabric.IrohStatus {
-			if blobs := s.blobs(); blobs != nil {
-				return blobs.ProbeIroh(ctx)
-			}
-			return fabric.IrohStatus{}
-		},
 		runner: func(ctx context.Context) engine.SubRunnerStatus {
 			return engine.FetchSubRunnerStatus(ctx, s.SubRunnerURL, s.SubRunnerToken)
 		},
@@ -134,7 +125,6 @@ func (s *Server) startStatusRefresh(ctx context.Context, probes statusProbes) {
 		s.status.probes.Store(results)
 		s.status.latest.Store(s.baseStatusSnapshot(results))
 		go runStatusProbe(ctx, 30*time.Second, probes.buildkit, &results.buildkit, wake)
-		go runStatusProbe(ctx, 30*time.Second, probes.iroh, &results.iroh, wake)
 		go runStatusProbe(ctx, time.Minute, probes.runner, &results.runner, wake)
 		go s.refreshMouthContexts(ctx)
 		hub := s.Realtime()
@@ -247,15 +237,14 @@ func (s *Server) baseStatusSnapshot(probes *statusProbeResults) *statusSnapshot 
 	if s.CodeMode != nil && s.CodeMode.MCP != nil {
 		mcpServers = s.CodeMode.MCP.Servers()
 	}
-	br, ir, sr := probes.buildkit.Load(), probes.iroh.Load(), probes.runner.Load()
+	br, sr := probes.buildkit.Load(), probes.runner.Load()
 	return &statusSnapshot{generated: time.Now().UTC(), payload: map[string]any{
 		"version": s.Version, "namespace": firstNonEmptyStr(s.Namespace, "pantheon"), "database_driver": driver,
 		"restate_enabled": s.Workflows != nil && s.Workflows.RestateEnabled(), "worker_driver": workerDriver,
 		"buildkit": probeValue(br, runtime.BuildKitStatus{Enabled: s.BuildKitHost != ""}), "brain_engines": searchEngines,
-		"fabric":   fabric.FabricStatus{HTTP3Enabled: s.HTTP3AltSvcPort != "", TSNet: fabric.TSNetStatusFor(s.TSNetConfig), Iroh: probeValue(ir, fabric.IrohStatus{})},
-		"zero_url": s.ZeroURL, "mcp_servers": mcpServers, "foreground_model": fg, "display_name": display,
+		"mcp_servers": mcpServers, "foreground_model": fg, "display_name": display,
 		"project_count": 0, "inbox_open_count": 0, "active_runs": 0, "counters": brain.AttentionCounters{},
-		"warming": br == nil || ir == nil || sr == nil, "low_pool_warning": nil,
+		"warming": br == nil || sr == nil, "low_pool_warning": nil,
 		"quotas": []usage.PlanQuota{}, "tanks": []EnrichedTank{}, "usage": []EnrichedTankUsage{}, "policies": []router.PolicyView{},
 		"status_line": "", "active_run_steps": map[string]brain.RunStep{}, "recent_runs": []brain.Run{},
 		"subscription_runner": probeValue(sr, engine.SubRunnerStatus{Enabled: s.SubRunnerURL != ""}),

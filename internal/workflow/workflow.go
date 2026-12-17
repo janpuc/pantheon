@@ -24,7 +24,6 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
@@ -75,6 +74,8 @@ type RunInput struct {
 	Origin          *brain.RunOrigin        `json:"origin,omitempty"`
 	AutoAgentBudget *brain.RunBudget        `json:"auto_agent_budget,omitempty"`
 	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
+	Purpose         string                  `json:"purpose,omitempty"`
+	HardTask        bool                    `json:"hard_task,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -91,22 +92,6 @@ type RunStatus struct {
 type StageInput struct {
 	Stage         brain.ProjectStage `json:"stage"`
 	WakeCondition string             `json:"wake_condition,omitempty"`
-}
-
-// HumanGateInput creates a durable human decision gate waiting at 0 MB RAM.
-type HumanGateInput struct {
-	TaskID    string             `json:"task_id"`
-	ProjectID string             `json:"project_id"`
-	Title     string             `json:"title"`
-	Summary   string             `json:"summary"`
-	Body      string             `json:"body,omitempty"`
-	Options   []brain.CardOption `json:"options"`
-}
-
-// HumanDecision resolves a waiting HumanGateWorkflow.
-type HumanDecision struct {
-	Choice string `json:"choice"`
-	Notes  string `json:"notes,omitempty"`
 }
 
 // SparkInput kicks off the Spark-to-Prototype pipeline.
@@ -126,6 +111,7 @@ type Manager struct {
 	Router              *router.Router
 	LLM                 *engine.APIAdapter
 	Engines             *engine.Registry
+	CodeMode            *codemode.Engine
 	Runtime             runtime.WorkerRuntime
 	RestateIngress      string
 	RestateAdmin        string
@@ -134,7 +120,6 @@ type Manager struct {
 	WorkerImage         string
 	Publish             EventPublisher
 	Notifier            notify.Notifier
-	Shipper             *gitship.Shipper
 	Forge               *forge.Manager
 	XRay                *sandboxsec.XRayRecorder
 	Metrics             *telemetry.Metrics
@@ -149,6 +134,7 @@ type Manager struct {
 	AgentMCPURL         string
 	AgentMCPSecret      string
 	AgentTelemetry      codemode.MCPClient
+	AdvisorConfig       AdvisorConfig
 	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	CIPollInterval      time.Duration
@@ -264,7 +250,7 @@ func (m *Manager) recordModelTelemetry(ctx context.Context, role, model string, 
 	})
 }
 
-// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, HumanGateWorkflow, and MomentumScheduler bound.
+// BuildRestateServer creates the Restate HTTP/2 server with ProjectObject, RunWorkflow, and MomentumScheduler bound.
 func (m *Manager) BuildRestateServer() *restateserver.Restate {
 	projectObj := restate.NewObject("ProjectObject").
 		Handler("TransitionStage", restate.NewObjectHandler(func(ctx restate.ObjectContext, in StageInput) (*brain.Project, error) {
@@ -312,42 +298,6 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Get[RunStatus](ctx, "status")
 		}))
 
-	gateWf := restate.NewWorkflow("HumanGateWorkflow").
-		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in HumanGateInput) (HumanDecision, error) {
-			gateID := restate.Key(ctx)
-			in.TaskID = firstNonEmpty(in.TaskID, gateID)
-			if _, err := restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				return restate.Void{}, m.Brain.Store.CreateTask(rctx, &brain.Task{
-					ID: in.TaskID, ProjectID: in.ProjectID, Title: in.Title, Brief: in.Summary,
-					Kind: brain.TaskKindHumanGate, Status: brain.TaskStatusWaitingHuman, Priority: 10, RestateAwakeableID: gateID,
-					Card: &brain.InboxCard{Summary: in.Summary, Body: in.Body, Options: in.Options},
-				})
-			}); err != nil {
-				return HumanDecision{}, err
-			}
-			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "project_id": in.ProjectID})
-			m.notifyAsync("Pantheon Gate: "+in.Title, in.Summary)
-			decision, err := restate.Promise[HumanDecision](ctx, "decision").Result()
-			if err != nil {
-				return HumanDecision{}, err
-			}
-			_, _ = restate.Run(ctx, func(rctx restate.RunContext) (restate.Void, error) {
-				if t, gerr := m.Brain.Store.GetTask(rctx, in.TaskID); gerr == nil {
-					t.Status = brain.TaskStatusDone
-					if t.Card != nil {
-						t.Card.ChosenOption, t.Card.DecisionNotes = decision.Choice, decision.Notes
-					}
-					_ = m.Brain.Store.UpdateTask(rctx, t)
-				}
-				return restate.Void{}, nil
-			})
-			m.emit("INBOX_UPDATED", map[string]any{"task_id": in.TaskID, "resolved": true, "choice": decision.Choice})
-			return decision, nil
-		})).
-		Handler("Resolve", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, dec HumanDecision) (restate.Void, error) {
-			return restate.Void{}, restate.Promise[HumanDecision](ctx, "decision").Resolve(dec)
-		}))
-
 	momentum := restate.NewService("MomentumScheduler").
 		Handler("ProcessSpark", restate.NewServiceHandler(func(ctx restate.Context, in SparkInput) (*brain.Task, error) {
 			return restate.Run(ctx, func(rctx restate.RunContext) (*brain.Task, error) { return m.runSparkSpike(rctx, in) })
@@ -356,7 +306,7 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Run(ctx, func(rctx restate.RunContext) (int, error) { return m.checkProjectDecay(rctx) })
 		}))
 
-	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(gateWf).Bind(momentum)
+	return restateserver.NewRestate().Bind(projectObj).Bind(runWf).Bind(momentum)
 }
 
 // CancelInvocation requests cancellation of an active Restate invocation via the Admin API.
@@ -437,7 +387,10 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	}
 	in.Budget = m.resolveRunBudget(in.Mode, in.Budget)
 	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
-	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
+	dec := m.Router.ResolveRoleWithContext(ctx, router.Role(in.Role), in.Purpose, in.ProjectID, in.Model, "")
+	if router.IsBackgroundPurpose(in.Purpose) && strings.TrimSpace(dec.Model) == "" {
+		return nil, fmt.Errorf("no background-allowed model available for purpose %s: %s", in.Purpose, dec.Reason)
+	}
 	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
 	runEngine, tankID := m.resolveEngineForModel(ctx, dec.Role, in.ProjectID, in.Model)
 	if _, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err != nil {
@@ -468,6 +421,9 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		_, _ = m.Forge.EnsureRepo(ctx, in.ProjectID)
 	}
 	in.Title = fallbackTitle(in)
+	if err := m.ensureRunAgentRecord(ctx, in, run); err != nil {
+		return nil, err
+	}
 	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
 	var parentIDs []string
 	if m.Forge != nil {
@@ -601,28 +557,6 @@ func (m *Manager) TriggerDecayCheck(ctx context.Context) (int, error) {
 		},
 		func() (int, error) { return m.checkProjectDecay(ctx) },
 	)
-}
-
-// ResolveHumanGate resolves a waiting decision card (via Restate Promise if bound, plus direct DB update).
-func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes string) (*brain.Task, error) {
-	task, err := m.Brain.Store.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	if m.ingressClient != nil && task.RestateAwakeableID != "" {
-		_, _ = ingress.Workflow[HumanDecision, restate.Void](m.ingressClient, "HumanGateWorkflow", task.RestateAwakeableID, "Resolve").Request(ctx, HumanDecision{Choice: choice, Notes: notes})
-	}
-	task.Status = brain.TaskStatusDone
-	if task.Card != nil {
-		task.Card.ChosenOption, task.Card.DecisionNotes = choice, notes
-	}
-	if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
-		return nil, err
-	}
-	payload, _ := json.Marshal(map[string]any{"task_id": task.ID, "choice": choice, "notes": notes})
-	_ = m.Brain.Store.AppendEvent(ctx, &brain.Event{SessionID: "default", ProjectID: task.ProjectID, Kind: brain.EventCardDecision, Payload: payload})
-	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "choice": choice, "resolved": true})
-	return task, nil
 }
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
@@ -821,6 +755,33 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return step(name, guarded)
 	}
+	spine, err := m.beginRunAgent(ctx, cancel, in)
+	if err != nil {
+		runSpan.End(err)
+		return nil, err
+	}
+	if spine != nil {
+		defer func() {
+			spine.stopRenew()
+			finalStatus := "failed"
+			if runVerdict != nil && runVerdict.Success {
+				finalStatus = "succeeded"
+			}
+			finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if errors.Is(runErr, context.Canceled) || m.runStopped(finishCtx, in.RunID) {
+				finalStatus = "cancelled"
+			}
+			if errors.Is(runErr, errWallBudgetExceeded) || (runVerdict != nil && runVerdict.BudgetHit == "wall_clock") {
+				finalStatus = "timed_out"
+			}
+			resultID := ""
+			if runVerdict != nil {
+				resultID = runVerdict.ArtifactID
+			}
+			spine.finish(finishCtx, finalStatus, resultID)
+		}()
+	}
 	if in.Origin != nil {
 		if _, err := runStep("post_run_start", func(sctx context.Context) ([]byte, error) {
 			return nil, m.recordRunStart(sctx, in)
@@ -851,6 +812,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	nextSeq := func() int { stepSeq++; return stepSeq }
 	var handle runtime.SandboxHandle
 	var agent agentConversation
+	if spine != nil {
+		agent.spine = spine
+		agent.leaseEpoch = spine.epoch
+	}
 	agentPrepared := false
 	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
 	totalIn, totalCached, totalOut := 0, 0, 0
@@ -901,7 +866,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		sandboxMaxWallSec += int64(agentWallRecoveryTimeout / time.Second)
 	}
 	sandboxSeq := nextSeq()
-	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
+	handle, err = runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, sandboxSeq, "create_sandbox", "sandbox", in.Role, in.Model, in.RouteReason, "Provisioning isolated worker sandbox")
 		if m.Runtime == nil {
 			m.finishVisibleStep(sctx, st, false, "Worker runtime is not configured", nil, "", "worker runtime is not configured", 0)
@@ -1152,6 +1117,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			agent.preparedAgent = prepared.preparedAgent
 			agent.appendUser(prepared.Brief)
+			if spine != nil && spine.resumed {
+				if notice := spine.resumptionNotice(); notice != "" {
+					agent.appendUser(notice)
+				}
+			}
 			agentPrepared = in.JournalVersion >= agentRecoveryJournalVersion
 		}
 	}
@@ -1240,8 +1210,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
 			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
 				if m.Router.RolesConfig().EffectiveFrontierEscalation() != "never" {
-					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-					if dec.Model != "" && dec.Model != activeModel && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
+					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleDeep, in.Purpose, in.ProjectID, "", "")
+					if dec.Model != "" && dec.Model != activeModel && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
 						return map[string]string{
 							"role":   string(router.RoleDeep),
 							"model":  dec.Model,
@@ -1253,11 +1223,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				if pols, err := m.Router.EffectivePolicies(sctx, in.ProjectID); err == nil {
 					for _, p := range pols {
 						if p.Role == router.RoleCode {
-							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) {
+							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) && m.backgroundFailoverAllowed(in.Purpose, activeModel, p.PrimaryModel) {
 								candidates = append(candidates, p.PrimaryModel)
 							}
 							for _, fb := range p.Fallbacks {
-								if !m.Router.IsFrontier(fb) {
+								if !m.Router.IsFrontier(fb) && m.backgroundFailoverAllowed(in.Purpose, activeModel, fb) {
 									candidates = append(candidates, fb)
 								}
 							}
@@ -1271,8 +1241,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				nextModel := router.NextCrossFamilyFallback(activeModel, candidates, blocked)
 				if nextModel == "" {
-					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
-					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) {
+					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleCode, in.Purpose, in.ProjectID, "", activeModel)
+					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) {
 						nextModel = dec.Model
 					}
 				}
@@ -1292,6 +1262,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			rotatedAt = iter
 			if rot["model"] != "" {
 				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
+				agent.hadFailover = true
 			}
 		}
 
@@ -1357,7 +1328,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := engine.ClassifyError(err, 0)
 				outcome := "Pantheon could not generate files"
-				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false) != "" {
+				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false) != "" {
 					outcome = "Pantheon switched to the next model"
 				}
 				ee = ee.WithModelOutcome(activeModel, outcome)
@@ -1449,7 +1420,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					if failovers >= maxModelFailovers {
 						return "", nil
 					}
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, true), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, true), nil
 				})
 				if err != nil {
 					runSpan.End(err)
@@ -1460,14 +1431,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				failovers++
 				nextModel = next
+				agent.hadFailover = true
 				iter--
 				continue
 			}
 			if !reliableJournal && !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
 				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false), nil
 				}); next != "" {
 					failedModels[strings.ToLower(activeModel)], nextModel = true, next
+					agent.hadFailover = true
 					iter--
 					continue
 				}
@@ -1618,6 +1591,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			allPassed = true
 			break
 		}
+		agent.failedVerify++
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		if legacyJournal {
 			lastError = lastDetail

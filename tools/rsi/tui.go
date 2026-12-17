@@ -242,7 +242,6 @@ func (e tuiEnv) serverVars(listen, restate string) []string {
 		"PANTHEON_ARTIFACT_DIR="+at("artifacts"),
 		"PANTHEON_REPOS_DIR="+at("repos"),
 		"PANTHEON_BLOBS_DIR="+at("blobs"),
-		"PANTHEON_TSNET_STATE_DIR="+at("tsnet"),
 		"PANTHEON_SSH_HOST_KEY_PATH="+at("ssh_host_key"),
 		"PANTHEON_WORKER_DRIVER=local",
 		"PANTHEON_INTERNAL_MCP_URL=http://"+listen+"/mcp",

@@ -272,10 +272,31 @@ func makeCompletion(text string, inTok, cachedTok, outTok int, start, firstAt ti
 }
 
 func (m *Manager) completeForWorkflow(ctx context.Context, model, role, sysPrompt, userPrompt string) (*workflowCompletion, error) {
-	return m.completeForWorkflowStream(ctx, model, role, sysPrompt, userPrompt, nil)
+	return m.completeForWorkflowWithLimit(ctx, model, role, sysPrompt, userPrompt, 0)
+}
+
+func (m *Manager) completeForWorkflowWithLimit(ctx context.Context, model, role, sysPrompt, userPrompt string, maxTokens int) (*workflowCompletion, error) {
+	return m.completeForWorkflowStreamLimit(ctx, model, role, sysPrompt, userPrompt, maxTokens, nil)
 }
 
 func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sysPrompt, userPrompt string, onEvent func(engine.StreamEvent)) (*workflowCompletion, error) {
+	return m.completeForWorkflowStreamLimit(ctx, model, role, sysPrompt, userPrompt, 0, onEvent)
+}
+
+func (m *Manager) workflowAdapterForModel(model string) engine.EngineAdapter {
+	if strings.HasPrefix(strings.ToLower(model), "sub/") && m.Engines != nil {
+		subAdapter, _, _ := engine.ResolveSubModel(model)
+		if adapter, err := m.Engines.Get(subAdapter); err == nil {
+			return adapter
+		}
+	}
+	if m.LLM != nil {
+		return m.LLM
+	}
+	return nil
+}
+
+func (m *Manager) completeForWorkflowStreamLimit(ctx context.Context, model, role, sysPrompt, userPrompt string, maxTokens int, onEvent func(engine.StreamEvent)) (*workflowCompletion, error) {
 	start := time.Now()
 	attrs := map[string]any{"role": role, "model": model}
 	if attempt, ok := ctx.Value(modelAttemptKey{}).(int); ok {
@@ -283,7 +304,7 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 	}
 	ctx, sp := telemetry.StartSpan(ctx, "model.turn", attrs)
 	traceScope, _ := telemetry.FromContext(ctx)
-	turnReq := engine.TurnRequest{Model: model, Role: role, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, DisableTools: true, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
+	turnReq := engine.TurnRequest{Model: model, Role: role, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, MaxTokens: maxTokens, DisableTools: true, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
 	var firstAt time.Time
 	wrapEvent := func(ev engine.StreamEvent) {
 		if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {
@@ -294,14 +315,7 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 		}
 	}
 
-	var adapter engine.EngineAdapter
-	if strings.HasPrefix(strings.ToLower(model), "sub/") && m.Engines != nil {
-		subAdapter, _, _ := engine.ResolveSubModel(model)
-		adapter, _ = m.Engines.Get(subAdapter)
-	}
-	if adapter == nil && m.LLM != nil {
-		adapter = m.LLM
-	}
+	adapter := m.workflowAdapterForModel(model)
 	if adapter == nil {
 		err := fmt.Errorf("LLM adapter not configured")
 		sp.End(err)
