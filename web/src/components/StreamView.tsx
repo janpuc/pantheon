@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
 import { ArrowUp, ArrowUpRight, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
-import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type Arena, type PreviewV2, type V2Event } from "../api";
+import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type Arena, type MorningReveal, type PreviewV2, type V2Event, type WhereWeAreCard } from "../api";
 import { agentDisplayName, eventAgentID, eventNarration, fieldString, formatAgentElapsed, isAgentActive, orderedLiveAgents, previewsForAgent, streamPreviewList } from "../agents";
 import { ArenaCard } from "./ArenaCard";
+import { MorningRevealCard } from "./MorningRevealCard";
 import { RunCardRow } from "./RunCardRow";
 import { LivingPreviewCard } from "./LivingPreviewCard";
 import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
@@ -206,6 +207,10 @@ interface StreamViewProps {
   previews: PreviewV2[];
   events: V2Event[];
   arena?: Arena | null;
+  reveal?: MorningReveal | null;
+  onDismissReveal: () => void;
+  whereWeAre?: WhereWeAreCard | null;
+  onDismissWhereWeAre: () => void;
   onPickArena: (agentID: string) => Promise<void>;
   onRemixArena: (instruction: string) => Promise<void>;
   onDiveAgent: (agent: AgentV2) => void;
@@ -286,9 +291,44 @@ function ResultEventRow({ event, agents }: { event: V2Event; agents: AgentV2[] }
   );
 }
 
+function WhereWeAreStrip({ card, onDismiss }: { card: WhereWeAreCard; onDismiss: () => void }) {
+  const stage = (card.stage || "idea").trim();
+  const lastLanded = (card.last_landed || "").trim() || "none yet";
+  const activeAgents = (card.active_agents || []).filter(Boolean);
+  const active = activeAgents.length ? activeAgents.join(", ") : "none";
+  let next = "Type to continue";
+  if ((card.open_blocked || 0) > 0) next = `Answer ${card.open_blocked} Blocked`;
+  else if (activeAgents.length > 0) next = "Watch active Agents";
+  else if ((card.latest_preview || "").trim()) next = "Open latest Preview";
+  return (
+    <section data-where-we-are aria-label="Where we are" className="border border-[var(--hairline)] bg-[var(--stone-1)]/80 px-3 py-2 text-xs flex items-start justify-between gap-2 min-w-0">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-[var(--oculus)]">Where we are</span>
+          <span className="shrink-0 font-medium">{stage}</span>
+          <span className="truncate text-[var(--ink-secondary)]">Last landed  {lastLanded}</span>
+        </div>
+        <div className="flex items-center gap-2 min-w-0 text-[11px] text-[var(--ink-secondary)]">
+          <span className="truncate">Active  {active}</span>
+          <span className="shrink-0 text-[var(--oculus)]">Next  {next}</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss Where-We-Are"
+        title="Dismiss Where-We-Are"
+        className="cr-press shrink-0 min-w-[40px] min-h-[40px] -my-2 -mr-2 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </section>
+  );
+}
+
 export default function StreamView({
   messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, onTurnSettled,
-  forgeChanges, activeSteps, agents, previews, events, arena, onPickArena, onRemixArena, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
+  forgeChanges, activeSteps, agents, previews, events, arena, reveal, onDismissReveal, whereWeAre, onDismissWhereWeAre, onPickArena, onRemixArena, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -298,6 +338,12 @@ export default function StreamView({
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [uploadingNames, setUploadingNames] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [whereHidden, setWhereHidden] = useState(false);
+
+  useEffect(() => {
+    setWhereHidden(false);
+  }, [mountedProject, whereWeAre?.space_id]);
+  const showWhereWeAre = Boolean(whereWeAre) && !whereHidden && composer.trim() === "";
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
@@ -491,6 +537,13 @@ export default function StreamView({
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0">
+        {reveal ? <MorningRevealCard reveal={reveal} onDismiss={onDismissReveal} /> : null}
+        {showWhereWeAre && whereWeAre ? (
+          <WhereWeAreStrip
+            card={whereWeAre}
+            onDismiss={() => { setWhereHidden(true); onDismissWhereWeAre(); }}
+          />
+        ) : null}
         {messages.length === 0 && (
           <div className="py-16 text-center space-y-2">
             <Terminal className="w-7 h-7 mx-auto text-zinc-400" />
@@ -563,7 +616,7 @@ export default function StreamView({
                 <span className="invisible">{composer}</span><span className="text-[var(--ink-secondary)] opacity-55 truncate">{ghostSuffix}</span>
               </div>
             )}
-            <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
+            <input ref={composerInputRef} value={composer} onChange={(e) => { const next = e.target.value; if (next.trim() && whereWeAre && !whereHidden) setWhereHidden(true); handleChange(next); }} onKeyDown={handleKeyDown} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message /in ${mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />
           </div>
           {ghostSuffix && !sending && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={acceptFull} title="Accept suggestion (Right Arrow or Shift+Tab, Tab for next word)" aria-label="Accept suggestion" className="cr-press shrink-0 min-w-[40px] min-h-[40px] px-2 inline-flex items-center justify-center border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] cursor-pointer">→</button>}
           <StreamStatusPill sending={sending} statusMsg={streamStatusMsg} phase={activePhase} />
