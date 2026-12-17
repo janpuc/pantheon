@@ -35,7 +35,7 @@ spec:
             - mkdir -p /tmp/gomodcache /tmp/gocache && cp -r /opt/gomodcache/. /tmp/gomodcache/ && cp -r /opt/gocache/. /tmp/gocache/ && touch /tmp/.pantheon-warm && exec sleep infinity
           readinessProbe:
             exec:
-              command: ["test", "-f", "/tmp/.pantheon-warm"]
+              command: ["pantheon-landlock", "--strict", "--rw", "/workspace", "--rw", "/tmp", "--", "test", "-f", "/tmp/.pantheon-warm"]
             periodSeconds: 2
             failureThreshold: 1
           securityContext:
