@@ -31,7 +31,7 @@ notifications:
     subject: https://pantheon.example.com
 ```
 
-On first boot, `pantheond` checks `PANTHEON_VAPID_PUBLIC_KEY` and `PANTHEON_VAPID_PRIVATE_KEY`. If unset, it automatically generates a P-256 VAPID keypair and stores it durably in the database (`kv_meta` table) so keys survive pod restarts and upgrades without invalidating subscribed phones.
+On first boot, `pantheond` checks `PANTHEON_VAPID_PUBLIC_KEY` and `PANTHEON_VAPID_PRIVATE_KEY`. If unset, it automatically generates a P-256 VAPID keypair and stores it durably in the database (`pantheon_meta` table) so keys survive pod restarts and upgrades without invalidating subscribed phones.
 
 Verify Web Push status from your terminal:
 

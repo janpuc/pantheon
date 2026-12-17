@@ -4,7 +4,7 @@ Pantheon is designed as a lean, single-binary control plane (`pantheond`) paired
 
 ## Brain, Mouth, and Hands
 
-- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with RRF hybrid search (`pgvector` HNSW or `pgvectorscale` DiskANN plus `ParadeDB` BM25, `pg_trgm`, or full-text recall), journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
+- **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with RRF hybrid search (in-process BM25, trigram similarity, optional embeddings, and PostgreSQL `tsvector` or `pg_trgm` boosts when available), journals every workflow step in Restate, and routes each role to the right model under one declarative policy.
 - **The Mouth (`Stream`, `The Forge`, TUI, Embedded SSH, Mobile PWA):** Gives you two calm surfaces across phone, browser, and terminal. Delivers 0ms offline-first IndexedDB PWA sync, PostgreSQL `LISTEN / NOTIFY` realtime pulses, modern terminal protocols (`DEC 2026`, `OSC 9;4`, `OSC 99`, Kitty Graphics), and WebAuthn `PRF` Passkeys.
 - **The Hands (`SandboxWarmPool`, `k8s-job` workers, Code Mode, Landlock):** Claims pre-warmed sandboxes in roughly 0.3 to 0.9 seconds with modular Kubernetes `ImageVolume` toolchains and Linux `Landlock` LSM confinement, executes QuickJS-WASM Code Mode, runs sensors automatically, breaks stuck loops, and lands verified changes directly in The Forge.
 
@@ -31,7 +31,7 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
 |  - PostgreSQL LISTEN / NOTIFY Realtime Bus (/api/v1/realtime)     |
 |  - 4-Tier Model Router + Quota-Aware Policy + Personal Scoreboard |
 |  - Universal 2-Tool Code Mode (64 MiB wazero QuickJS-WASM)        |
-|  - RRF Hybrid Brain (pgvector / vectorscale + BM25 / pg_trgm)     |
+|  - RRF Hybrid Brain (BM25 + trigram + optional embeddings)        |
 |  - Restate Workflow Service (:9080) for RunWorkflow & Watch       |
 +----+--------------------+---------------------+-------------------+
      |                    |                     |
@@ -49,11 +49,11 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
      |
      v
 +-----------------------------+     +-------------------------------+
-| PostgreSQL 16+ (pgvector)   |     | Restate Server (1.8.1)        |
+| PostgreSQL 16+              |     | Restate Server (1.8.1)        |
 | - projects, runs, steps     |     | - Step journaling & replay    |
 | - forge_changes, xray       |     | - Virtual Object single-writer|
 | - claims (RRF vector+BM25)  |     | - Durable timers (Watch/Wake) |
-| - passkeys, blobs, sync     |     | - Human Gate awakeables       |
+| - passkeys, blobs, sync     |     | - Durable wait states         |
 +-----------------------------+     +-------------------------------+
 ```
 
@@ -94,8 +94,8 @@ Pantheon runs an idempotent schema migration on startup and supports two databas
 | Capability | SQLite (`driver: sqlite`) | PostgreSQL (`driver: postgres`) |
 | --- | --- | --- |
 | Target environment | Local laptop, single-node dev | Production Kubernetes cluster |
-| Full-text search | SQLite FTS5 (`claims_fts`) | `ParadeDB` BM25, `pg_trgm`, or native `tsvector` + GIN |
-| Semantic vector recall | Cosine similarity over stored vectors | `pgvector` HNSW or `pgvectorscale` DiskANN + RRF + rerank |
+| Lexical search | In-process BM25 + trigram similarity (`sqlite-trigram`) | In-process BM25 + trigram, boosted by `ParadeDB` BM25, `pg_trgm`, or native `tsvector` + GIN |
+| Semantic vector recall | Cosine similarity over stored embeddings + RRF | Cosine similarity over stored embeddings + RRF + rerank |
 | Concurrency | Single-writer WAL mode | Multi-connection `pgxpool` |
 | Backups | Single file copy | CloudNativePG WAL + Kopiur snapshots |
 
@@ -105,12 +105,12 @@ Core tables maintained by `pantheond`:
 - `claims`: durable Brain memories scoped to `global` or `project:<id>` with layer (`decision`, `constraint`, `world_fact`, `experience`), `embedding` (`bytea` / vector), `tsvector`, and provenance references.
 - `runs`, `run_steps`, `run_steers`: durable run state, model and route reason, token and cost totals, per-step Step Rail telemetry, and mid-run steer log.
 - `tasks`: legacy decision cards of the older Inbox API, with sensor outputs, audit verdicts, artifact references, and shipped pull request URLs. The product surface is `forge_changes`.
-- `stream_messages`: ordered conversation history per scope (`global` or project ID) supporting deterministic Undo.
+- `events`: append-only conversation and commit-ordered event log per Space or session scope supporting deterministic replay and Undo.
 - `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts` or content-addressed `/data/blobs`).
 - `passkey_credentials`: registered WebAuthn `ES256` and `RS256` Passkey credentials with `prf_supported` flags for client-side E2EE key derivation.
 - `forge_changes`, `forge_xray_events`, `space_symbols`: living `jj` Change Graph nodes, workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
-- `role_policies`, `usage_ledger`, `scoreboard_events`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
-- `push_subscriptions`, `kv_meta`: Web Push endpoints and auto-generated VAPID keys.
+- `model_policies`, `tank_usage`, `scoreboard_stats`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
+- `push_subscriptions`, `pantheon_meta`: Web Push endpoints and auto-generated VAPID keys.
 
 ## AG-UI SSE Event Model
 
@@ -211,9 +211,9 @@ Every Forge change supports deterministic workspace suspension and branching wit
 
 Pantheon automatically inspects installed PostgreSQL extensions on startup and upgrades memory recall transparently with zero manual schema toggles:
 
-- **Dense vector search:** uses `pgvector` HNSW indexes by default and automatically enables `pgvectorscale` DiskANN (`diskann`) indexing when the extension is present for low-latency million-scale recall.
-- **Sparse lexical search:** auto-detects `ParadeDB` (`pg_search`) BM25 scoring first, blends `pg_trgm` trigram similarity for typo and identifier tolerance, and falls back cleanly to PostgreSQL native `tsvector` GIN indexes (or SQLite FTS5 in single-node mode).
-- **Reciprocal Rank Fusion (RRF):** merges dense and sparse candidate lists into one calibrated ranking before optional cross-encoder reranking (`brain.rerankUrl`), keeping project decisions, constraints, and code lessons accurate even when queries mix exact symbol names and natural language.
+- **Semantic retrieval:** when `brain.embedUrl` and `brain.embedModel` are configured, stored claim embeddings are compared by cosine similarity alongside lexical candidates. No prebuilt vector index extension is required.
+- **Sparse lexical retrieval:** scores candidates with in-process BM25 and trigram similarity for typo and identifier tolerance, then adds PostgreSQL `ParadeDB` (`pg_search`) BM25, `pg_trgm`, or native `tsvector` + GIN boosts when those extensions are available.
+- **Reciprocal Rank Fusion (RRF):** merges lexical and semantic candidate lists into one calibrated ranking before optional cross-encoder reranking (`brain.rerankUrl`), keeping project decisions, constraints, and code lessons accurate even when queries mix exact symbol names and natural language.
 
 ## 0ms Offline-First PWA Sync and WebAuthn `PRF` Passkeys
 

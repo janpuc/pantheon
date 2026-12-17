@@ -93,7 +93,7 @@ Pantheon Doctor (v1.36.2)
 
 ## Option 2: Production Kubernetes Deployment with Helm OCI
 
-For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL (with `pgvector`), Restate, and an OpenAI-compatible gateway.
+For overnight builds, durable human review gates, hybrid vector memory, and isolated worker sandboxes, deploy Pantheon onto Kubernetes with PostgreSQL, Restate, and an OpenAI-compatible gateway.
 
 ### Prerequisites
 

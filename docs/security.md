@@ -118,7 +118,7 @@ Pantheon's persistent state lives in three places:
 2. **`pantheon-data` PVC (`/data`)**: uploaded artifacts, verified worker bundles, and global `/data/skills`. Snapshot periodically (for example with Kopiur or VolSync running as `uid=1000`).
 3. **`pantheon-sub-runner` PVC (`/home/pantheon`)**: optional subscription CLI OAuth credentials. Back up with PVC snapshots or re-run `pantheon-login.sh` on recovery.
 
-The Restate PVC holds active workflow journals and in-flight Human Gate awakeables. Snapshot it alongside PostgreSQL or drain active runs before restoring.
+The Restate PVC holds active workflow journals. Snapshot it alongside PostgreSQL or drain active runs before restoring.
 
 ---
 
