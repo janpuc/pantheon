@@ -57,7 +57,7 @@ type suiteDef struct {
 func suiteRegistry() []suiteDef {
 	return []suiteDef{
 		{"core", runCore},
-		{"tui", stubSuite("tui", "lands in Change 2")},
+		{"tui", runTUI},
 		{"web", stubSuite("web", "lands in Change 3")},
 	}
 }

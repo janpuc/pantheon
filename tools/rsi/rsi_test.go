@@ -222,7 +222,7 @@ func TestOutInsideRepoIsRefused(t *testing.T) {
 
 func TestStubSuitesAndUsage(t *testing.T) {
 	repo := fakeRepo(t)
-	for suite, reason := range map[string]string{"tui": "lands in Change 2", "web": "lands in Change 3"} {
+	for suite, reason := range map[string]string{"web": "lands in Change 3"} {
 		out := filepath.Join(t.TempDir(), "out")
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), []string{"--suite=" + suite, "--repo=" + repo, "--out=" + out}, &stdout, &stderr); code != exitOK {
