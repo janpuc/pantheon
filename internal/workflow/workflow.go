@@ -151,7 +151,7 @@ type Manager struct {
 	previewState  *previewState
 	tendStart     func(context.Context, tendRequest) (string, error)
 	cookStep      func(context.Context, cookIterationRequest) (cookIterationOutcome, error)
-	cookMu        sync.Mutex
+	cookMu        *sync.Mutex
 }
 
 type inflightRegistry struct {
@@ -178,6 +178,9 @@ func NewManager(m Manager) *Manager {
 	}
 	m.agentMCP = newAgentMCPRegistry(m.AgentMCPSecret)
 	m.AgentMCPSecret = ""
+	if m.cookMu == nil {
+		m.cookMu = &sync.Mutex{}
+	}
 	return &m
 }
 

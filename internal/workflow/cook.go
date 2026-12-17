@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
@@ -216,6 +217,9 @@ func (m *Manager) knownCookQuota(pool string) (usage.PlanQuota, error) {
 }
 
 func (m *Manager) runCookIteration(ctx context.Context, req cookIterationRequest, maxPoolPct float64, stoppedAtCeiling *bool) (cookIterationOutcome, error) {
+	if m.cookMu == nil {
+		m.cookMu = &sync.Mutex{}
+	}
 	m.cookMu.Lock()
 	defer m.cookMu.Unlock()
 	q, err := m.knownCookQuota(req.Pool)

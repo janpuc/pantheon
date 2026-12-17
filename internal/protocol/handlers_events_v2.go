@@ -28,14 +28,21 @@ type agentV2 struct {
 	LatestStepSummary    string `json:"latest_step_summary,omitempty"`
 }
 
+// spaceV2 enriches a Space with its deterministic Where-We-Are resume card.
+type spaceV2 struct {
+	brain.Project
+	WhereWeAre *brain.WhereWeAreCard `json:"where_we_are,omitempty"`
+}
+
 // v2Snapshot is the complete state projection clients load before replaying events after watermark_seq.
 type v2Snapshot struct {
 	WatermarkSeq int64                      `json:"watermark_seq"`
-	Spaces       []brain.Project            `json:"spaces"`
+	Spaces       []spaceV2                  `json:"spaces"`
 	Agents       []agentV2                  `json:"agents"`
 	Blocked      []brain.BlockedItem        `json:"blocked"`
 	Previews     []brain.Preview            `json:"previews"`
 	Usage        map[string]usage.PlanQuota `json:"usage"`
+	LatestReveal *workflow.MorningReveal    `json:"latest_reveal,omitempty"`
 }
 
 func normalizedPreview(p brain.Preview) brain.Preview {
@@ -143,13 +150,25 @@ func (s *Server) handleV2Snapshot() http.HandlerFunc {
 		for i, ag := range state.Agents {
 			agents[i] = s.enrichAgentV2(r.Context(), ag, active)
 		}
+		spaces := make([]spaceV2, len(state.Spaces))
+		for i, sp := range state.Spaces {
+			spaces[i] = spaceV2{Project: sp}
+			if card, cerr := s.Brain.SynthesizeWhereWeAre(r.Context(), sp.ID); cerr == nil {
+				spaces[i].WhereWeAre = card
+			}
+		}
+		var latestReveal *workflow.MorningReveal
+		if reveal, rerr := s.latestMorningReveal(r.Context(), ""); rerr == nil {
+			latestReveal = reveal
+		}
 		return v2Snapshot{
 			WatermarkSeq: state.WatermarkSeq,
-			Spaces:       state.Spaces,
+			Spaces:       spaces,
 			Agents:       agents,
 			Blocked:      state.Blocked,
 			Previews:     previews,
 			Usage:        quota,
+			LatestReveal: latestReveal,
 		}, nil
 	})
 }
