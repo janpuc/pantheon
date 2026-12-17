@@ -79,7 +79,7 @@ func (a *agentConversation) appendUser(text string) {
 
 func (a *agentConversation) appendFeedback(feedback, verification string, steers []string) {
 	if verification != "" {
-		a.appendUser("Verification sensors failed. Fix the issues in the same checkout and verify again:\n" + redact.RedactText(verification))
+		a.appendUser("Verification failed. Fix the issues in the same checkout and verify again:\n" + redact.RedactText(verification))
 	} else if feedback != "" {
 		a.appendUser("The previous attempt did not finish. Continue in the same checkout.\n" + redact.RedactText(feedback))
 	}
@@ -317,6 +317,7 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 	}
 	bundle.Summary = redact.RedactText(summary)
 	bundle.Files, bundle.DeletedFiles, bundle.DiffPatch = change.Files, change.DeletedFiles, change.DiffPatch
+	bundle.PublishRejection = change.PublishRejection
 	if bundle.BudgetHit == "" {
 		bundle.Failure = change.Failure
 	} else if change.Failure != nil {
@@ -329,13 +330,15 @@ func collectAgentChange(ctx context.Context, in RunInput, tools *agenttools.Tool
 	changes, err := tools.CollectChange(ctx, func(path string) bool { return !forge.IsProcessFile(path) })
 	if err == nil {
 		for _, path := range append(mapKeys(changes.Files), changes.DeletedFiles...) {
-			if clean, ok := forge.ProductPath(path); !ok || clean != path || forge.IsSecretPath(path) {
-				err = fmt.Errorf("Forge cannot publish the path %q", path)
-				break
+			if perr := agentPublishPathError(path); perr != nil {
+				changes.Rejected = append(changes.Rejected, perr.Error())
+				delete(changes.Files, path)
+				changes.DeletedFiles = slices.DeleteFunc(changes.DeletedFiles, func(p string) bool { return p == path })
 			}
 		}
+		slices.Sort(changes.Rejected)
 	}
-	if err == nil && len(changes.Files)+len(changes.DeletedFiles) == 0 {
+	if err == nil && len(changes.Files)+len(changes.DeletedFiles)+len(changes.Rejected) == 0 {
 		err = errNoChangedFiles
 	}
 	if err != nil {
@@ -343,11 +346,31 @@ func collectAgentChange(ctx context.Context, in RunInput, tools *agenttools.Tool
 		failure.Summary = redact.RedactText(err.Error()) + ". No verification ran."
 		return generatedBundle{Failure: failure}
 	}
-	bundle := generatedBundle{Files: changes.Files, DeletedFiles: changes.DeletedFiles}
+	bundle := generatedBundle{Files: changes.Files, DeletedFiles: changes.DeletedFiles, PublishRejection: redact.RedactText(strings.Join(changes.Rejected, "\n"))}
 	if in.JournalVersion >= agentRecoveryJournalVersion {
 		bundle.DiffPatch = tools.ChangePatch(ctx, bundle.changedPaths())
 	}
 	return bundle
+}
+
+// agentPublishPathError rejects product paths Forge cannot publish.
+func agentPublishPathError(path string) error {
+	if clean, ok := forge.ProductPath(path); !ok || clean != path || forge.IsSecretPath(path) {
+		return fmt.Errorf("Forge cannot publish the path %q", path)
+	}
+	return nil
+}
+
+// agentPublishCheck runs the Forge publish checks of collectAgentChange on
+// one file write, so write_file and edit_file report a rejection at once.
+func agentPublishCheck(path, content string) error {
+	if forge.IsProcessFile(path) {
+		return nil
+	}
+	if err := agentPublishPathError(path); err != nil {
+		return err
+	}
+	return agenttools.PublishContentError(path, content)
 }
 
 func (b generatedBundle) changedPaths() []string {

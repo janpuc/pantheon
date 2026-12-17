@@ -68,8 +68,8 @@ func (k *K8sJobRuntime) Create(ctx context.Context, spec SandboxSpec) (SandboxHa
 		return SandboxHandle{}, fmt.Errorf("create worker job %s: %w", jobName, err)
 	}
 
-	// Wait up to 90s for the Job's pod to enter Running.
-	podName, err := k.waitForJobPod(ctx, ns, jobName, 90*time.Second)
+	// Wait for the image pull and the Go cache seeding that gates readiness.
+	podName, err := k.waitForJobPod(ctx, ns, jobName, 3*time.Minute)
 	if err != nil {
 		_ = k.Destroy(context.Background(), SandboxHandle{Namespace: ns, JobName: jobName})
 		return SandboxHandle{}, err
@@ -98,11 +98,13 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		deadline = 900
 	}
 
+	// Seed the writable Go caches from the image before the readiness probe
+	// passes, so the first command already sees warm module and build caches.
 	cacheBase := "/tmp"
-	startupScript := fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache /tmp/mise && cp -rn /opt/gomodcache/. /tmp/gomodcache/ 2>/dev/null || true; sleep %d", deadline)
+	startupScript := fmt.Sprintf("mkdir -p /tmp/gomodcache /tmp/gocache /tmp/mise && cp -r /opt/gomodcache/. /tmp/gomodcache/ && cp -r /opt/gocache/. /tmp/gocache/ && touch %s && exec sleep %d", sandboxWarmMarker, deadline)
 	if k.ToolCachePVC != "" {
 		cacheBase = "/opt/tool-cache"
-		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.seeded ] && mkdir /opt/tool-cache/.seed-lock 2>/dev/null; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ 2>/dev/null || true; touch /opt/tool-cache/.seeded; rmdir /opt/tool-cache/.seed-lock 2>/dev/null || true; fi; sleep %d", deadline)
+		startupScript = fmt.Sprintf("mkdir -p /opt/tool-cache/gomodcache /opt/tool-cache/gocache /opt/tool-cache/mise && if [ ! -f /opt/tool-cache/.pantheon-seeded ] && mkdir /opt/tool-cache/.seed-lock 2>/dev/null; then cp -rn /opt/gomodcache/. /opt/tool-cache/gomodcache/ && cp -rn /opt/gocache/. /opt/tool-cache/gocache/ && touch /opt/tool-cache/.pantheon-seeded; rmdir /opt/tool-cache/.seed-lock 2>/dev/null || true; fi; touch %s && exec sleep %d", sandboxWarmMarker, deadline)
 	}
 
 	tcSpecs := spec.ImageVolumes
@@ -116,6 +118,7 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 		{Name: "GOCACHE", Value: cacheBase + "/gocache"},
 		{Name: "GOPATH", Value: "/tmp/gopath"},
 		{Name: "GOMODCACHE", Value: cacheBase + "/gomodcache"},
+		{Name: "GOFLAGS", Value: "-modcacherw"},
 		{Name: "MISE_DATA_DIR", Value: cacheBase + "/mise"},
 		{Name: "MISE_CACHE_DIR", Value: cacheBase + "/mise/cache"},
 		{Name: "TMPDIR", Value: "/tmp"},
@@ -159,7 +162,8 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 	}
 	vols := []corev1.Volume{
 		emptyDirVolume("workspace", "1Gi"),
-		emptyDirVolume("tmp", "1Gi"),
+		// The seeded Go module and build caches need about 2 GiB before any work.
+		emptyDirVolume("tmp", "6Gi"),
 	}
 	vms = append(vms, imgMounts...)
 	vols = append(vols, imgVols...)
@@ -220,6 +224,7 @@ func (k *K8sJobRuntime) buildWorkerJob(ns, jobName string, spec SandboxSpec) *ba
 							Command:         []string{"sh", "-c", startupScript},
 							WorkingDir:      "/workspace",
 							Env:             envVars,
+							ReadinessProbe:  sandboxWarmProbe(),
 							SecurityContext: &corev1.SecurityContext{
 								AllowPrivilegeEscalation: ptr(false),
 								ReadOnlyRootFilesystem:   ptr(true),
@@ -258,7 +263,9 @@ func (k *K8sJobRuntime) waitForJobPod(ctx context.Context, ns, jobName string, t
 			pod := pods.Items[0]
 			switch pod.Status.Phase {
 			case corev1.PodRunning:
-				return pod.Name, nil
+				if podReady(&pod) {
+					return pod.Name, nil
+				}
 			case corev1.PodFailed:
 				return "", fmt.Errorf("worker pod %s failed to start: %s", pod.Name, pod.Status.Message)
 			}
@@ -404,6 +411,27 @@ func sanitizeK8sName(s string) string {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// sandboxWarmMarker is created by the worker startup command after the Go
+// caches are seeded. The readiness probe keeps the pod unready until then.
+const sandboxWarmMarker = "/tmp/.pantheon-warm"
+
+func sandboxWarmProbe() *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"test", "-f", sandboxWarmMarker}}},
+		PeriodSeconds:    2,
+		FailureThreshold: 1,
+	}
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			return cond.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
 
 func emptyDirVolume(name, sizeLimit string) corev1.Volume {
 	return corev1.Volume{

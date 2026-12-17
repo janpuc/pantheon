@@ -250,3 +250,60 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		t.Fatalf("ToolNames() = %v, want %v", ToolNames(), got)
 	}
 }
+
+// sampleToken builds a secret shaped value at runtime so this source has none.
+func sampleToken() string { return "gh" + "p_" + strings.Repeat("Ab3", 10) }
+
+func TestDispatchWriteAndEditRejectUnpublishableContent(t *testing.T) {
+	tools, dir := localToolset(t, Options{CheckPublish: PublishContentError})
+	secret := "package demo\n\nvar sample = \"" + sampleToken() + "\"\n"
+	out := callTool(t, tools, "write_file", map[string]any{"path": "hygiene.go", "content": secret}, true, `Forge cannot publish "hygiene.go" because line 3 contains sensitive content (rule api-token)`)
+	if !strings.Contains(out, "build it at runtime") || strings.Contains(out, sampleToken()) {
+		t.Fatalf("rejection is not actionable or leaks the value: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hygiene.go")); !os.IsNotExist(err) {
+		t.Fatalf("rejected write reached the sandbox: %v", err)
+	}
+	callTool(t, tools, "write_file", map[string]any{"path": "hygiene.go", "content": "package demo\n\nvar sample = \"\"\n"}, false, "Wrote")
+	callTool(t, tools, "edit_file", map[string]any{"path": "hygiene.go", "old_text": `sample = ""`, "new_text": `sample = "` + sampleToken() + `"`}, true, "line 3 contains sensitive content")
+	if data, _ := os.ReadFile(filepath.Join(dir, "hygiene.go")); strings.Contains(string(data), sampleToken()) {
+		t.Fatal("rejected edit reached the sandbox")
+	}
+}
+
+func TestCollectChangeKeepsWorkAndReportsPublishRejections(t *testing.T) {
+	tools, dir := localToolset(t, Options{})
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s (%v)", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init")
+	callTool(t, tools, "write_file", map[string]any{"path": "keep.txt", "content": "base\n"}, false, "Wrote")
+	git("add", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Base")
+	tools.opts.BaseCommit = git("rev-parse", "HEAD")
+	callTool(t, tools, "write_file", map[string]any{"path": "keep.txt", "content": "changed\n"}, false, "Wrote")
+	if err := os.WriteFile(filepath.Join(dir, "fixture.go"), []byte("package demo\n\nvar sample = \""+sampleToken()+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tool.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	change, err := tools.CollectChange(t.Context(), func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change.Files["keep.txt"] != "changed\n" || strings.Contains(change.Files["fixture.go"], sampleToken()) || !strings.Contains(change.Files["fixture.go"], "[REDACTED") {
+		t.Fatalf("change did not keep the work with redacted content: %+v", change.Files)
+	}
+	if _, ok := change.Files["tool.sh"]; ok || len(change.Rejected) != 2 ||
+		!strings.Contains(change.Rejected[0], `"fixture.go" because line 3`) || !strings.Contains(change.Rejected[1], `mode change at "tool.sh"`) {
+		t.Fatalf("unexpected rejections: %q", change.Rejected)
+	}
+}

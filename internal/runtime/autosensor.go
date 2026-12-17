@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,4 +130,122 @@ func hasPrefixFile(files map[string]string, prefix string) bool {
 		}
 	}
 	return false
+}
+
+// Scoped Go sensors run on a 2 GiB sandbox. Two parallel compile and link
+// jobs keep peak memory of a large module such as Pantheon under that limit.
+const (
+	scopedGoTimeout     = 300
+	scopedGoParallelism = "2"
+)
+
+// goFmtScript fails when gofmt would reformat any of its file arguments.
+const goFmtScript = `out=$(gofmt -l -- "$@") || exit 1
+if [ -n "$out" ]; then
+	printf 'gofmt would reformat:\n%s\n' "$out"
+	exit 1
+fi`
+
+// ScopeGoSensors narrows the repository wide Go sensors of an existing checkout
+// to the change. changed lists the paths that differ from the base commit,
+// including deletions. workspace lists the current .go and go.mod paths.
+// go-fmt checks the changed Go files, go-vet still covers ./... because
+// importers of a changed package can break, and go-test runs only the packages
+// of changed Go files. go-test falls back to ./... when go.mod or go.sum
+// changed or when no package can be derived.
+func ScopeGoSensors(sensors []brain.SensorSpec, changed, workspace []string) []brain.SensorSpec {
+	vetAt := slices.IndexFunc(sensors, func(s brain.SensorSpec) bool { return s.Name == "go-vet" })
+	if vetAt < 0 {
+		return sensors
+	}
+	workDir := sensors[vetAt].Workdir
+	present := make(map[string]bool, len(workspace))
+	goDirs := make(map[string]bool)
+	var moduleDirs []string
+	for _, p := range workspace {
+		present[p] = true
+		switch dir := path.Dir(p); {
+		case path.Base(p) == "go.mod" && dir != ".":
+			moduleDirs = append(moduleDirs, dir)
+		case strings.HasSuffix(p, ".go"):
+			goDirs[dir] = true
+		}
+	}
+	var fmtFiles []string
+	pkgSet := make(map[string]bool)
+	wholeModule := false
+	for _, p := range changed {
+		if p == "go.mod" || p == "go.sum" {
+			wholeModule = true
+			continue
+		}
+		if !strings.HasSuffix(p, ".go") {
+			continue
+		}
+		if present[p] {
+			fmtFiles = append(fmtFiles, p)
+		}
+		dir := path.Dir(p)
+		if !buildablePackageDir(dir) || slices.ContainsFunc(moduleDirs, func(m string) bool { return dir == m || strings.HasPrefix(dir, m+"/") }) {
+			wholeModule = true
+			continue
+		}
+		// A package whose last Go file was deleted has nothing left to test.
+		// go-vet on ./... still reports its broken importers.
+		if goDirs[dir] {
+			pkgSet[dir] = true
+		}
+	}
+	pkgs := []string{"./..."}
+	if !wholeModule && len(pkgSet) > 0 {
+		pkgs = pkgs[:0]
+		for dir := range pkgSet {
+			if dir == "." {
+				pkgs = append(pkgs, ".")
+			} else {
+				pkgs = append(pkgs, "./"+dir)
+			}
+		}
+		slices.Sort(pkgs)
+	}
+	slices.Sort(fmtFiles)
+
+	var goSensors []brain.SensorSpec
+	if len(fmtFiles) > 0 {
+		goSensors = append(goSensors, brain.SensorSpec{
+			Name:    "go-fmt",
+			Command: append([]string{"sh", "-c", goFmtScript, "go-fmt"}, fmtFiles...),
+			Workdir: workDir,
+			Timeout: 60,
+		})
+	}
+	goSensors = append(goSensors,
+		brain.SensorSpec{Name: "go-vet", Command: []string{"go", "vet", "-p", scopedGoParallelism, "./..."}, Workdir: workDir, Timeout: scopedGoTimeout},
+		brain.SensorSpec{Name: "go-test-race", Command: append([]string{"go", "test", "-race", "-json", "-p", scopedGoParallelism}, pkgs...), Workdir: workDir, Timeout: scopedGoTimeout},
+	)
+	out := make([]brain.SensorSpec, 0, len(sensors)+1)
+	for i, s := range sensors {
+		switch {
+		case i == vetAt:
+			out = append(out, goSensors...)
+		case s.Name == "go-test-race":
+		default:
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// buildablePackageDir reports whether ./... matches a package in dir. The go
+// command skips testdata and directories that start with a dot or underscore.
+func buildablePackageDir(dir string) bool {
+	if dir == "." {
+		return true
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
+			return false
+		}
+	}
+	return true
 }

@@ -257,6 +257,14 @@ The run API returns the effective `budget`. In auto mode it returns the provisio
 
 Agent workers use `gateway.mcpRoutes` entries named `prometheus` and `victoria-logs` for optional read-only telemetry. Subscription agents use the same internal service URL as the Code Mode MCP endpoint. Their run token is derived from an existing server secret when configured and kept separate from normal API authentication.
 
+### Worker Go Caches and Verification
+
+The worker image ships a Go module cache and build cache pre-warmed with the Pantheon repository at `/workspace`. Sandbox pods copy them to writable `/tmp/gomodcache` and `/tmp/gocache` before the readiness probe passes, so a warm pool pod is claimed only after seeding. `GOFLAGS=-modcacherw` keeps the module cache writable, so any repository can download its own dependencies. The k8s job runtime seeds the same caches, or seeds the tool cache PVC once when `worker.toolCachePvc` or `worker.toolCache.enabled` is set.
+
+In agent mode on an existing Space, the automatic Go sensors are scoped to the change. `go-fmt` runs `gofmt -l` on the changed Go files. `go-vet` runs on `./...` because importers of a changed package can break. `go-test-race` runs only the packages of the changed Go files and falls back to `./...` when `go.mod` or `go.sum` changed or no package can be derived. Both commands use `-p 2` to stay within the sandbox memory limit and time out after 300 seconds. The agent's `run_sensors` tool and the final verification use the same list. Bundle mode and empty Spaces keep the repository wide sensors.
+
+`write_file` and `edit_file` reject content Forge cannot publish, such as secret shaped strings, and name the rule and the line. When the collected change still fails a publish check, the agent gets the rejection as repair feedback. A budget stop with a rejection keeps the change as a decision with the rejected content redacted.
+
 ### 4-Tier Model Routing Summary
 
 - **Tier 0 Frontier (`deep`):** strictly request-only (invoked via explicit `/deep` or user request, never auto-selected by background workflows).

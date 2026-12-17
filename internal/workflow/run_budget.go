@@ -182,7 +182,7 @@ func (m *Manager) recoverAgentWallChange(ctx context.Context, in RunInput, h run
 	paths := change.changedPaths()
 	verifyCtx, stop := context.WithTimeout(ctx, agentWallRecoveryTimeout-45*time.Second)
 	defer stop()
-	sensors := m.agentSensors(verifyCtx, in.Sensors, h)
+	sensors := m.agentSensors(verifyCtx, in.Sensors, h, base)
 	const stepName = "agent_wall_verify"
 	st := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq+1, stepName, "verify", in.Role, in.Model, in.RouteReason,
 		fmt.Sprintf("Verifying %d changed files after the wall clock stop", len(paths)))
@@ -193,6 +193,7 @@ func (m *Manager) recoverAgentWallChange(ctx context.Context, in RunInput, h run
 	}
 	m.finishWorkerVerification(ctx, st, ok, verdicts, paths, tail)
 	verdict.FilesCreated, verdict.Sensors = mapKeys(change.Files), verdicts
+	verdict.PublishRejection = change.PublishRejection
 	// Publish before the timed out status seals the run against further writes.
 	_, err = m.finalizeForgeChange(ctx, in, change.DiffPatch, change.Files, change.DeletedFiles, verdict, "")
 	return err

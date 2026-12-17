@@ -33,6 +33,9 @@ type Options struct {
 	QueryMetrics func(ctx context.Context, promql string) (string, error)
 	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
 	PantheonGET  func(ctx context.Context, path string) (string, error)
+	// CheckPublish runs the Forge publish checks on the full new content of
+	// write_file and edit_file, so the model sees a rejection at once.
+	CheckPublish func(path, content string) error
 	Limits       Limits
 	Observe      func(ctx context.Context, name, argsJSON string) func(output string, isError, finished bool)
 	Session      context.Context
