@@ -339,3 +339,73 @@ func TestSpineTablesExist(t *testing.T) {
 		t.Fatalf("events v2 columns = %d, %v, want 3", cols, err)
 	}
 }
+
+func TestOrderedEventLargePayloadNotifyWakeupIsCompact(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	large := `{"blob":"` + strings.Repeat("x", 16<<10) + `"}`
+	ev, err := s.AppendOrderedEvent(ctx, OrderedEventInput{
+		SpaceID: "space-a", AgentID: "agent-a", Kind: EventMsgAgent, Data: json.RawMessage(large),
+	})
+	if err != nil {
+		t.Fatalf("AppendOrderedEvent with 16 KiB payload: %v", err)
+	}
+	if ev.Seq != 1 || len(ev.Data) < 16<<10 {
+		t.Fatalf("large ordered event = seq %d data bytes %d", ev.Seq, len(ev.Data))
+	}
+	wakeup, err := orderedEventWakeupPayload(ev)
+	if err != nil {
+		t.Fatalf("orderedEventWakeupPayload: %v", err)
+	}
+	if len(wakeup) >= 256 {
+		t.Fatalf("notify wakeup payload is %d bytes, want under 256", len(wakeup))
+	}
+	var shape map[string]json.RawMessage
+	if err := json.Unmarshal(wakeup, &shape); err != nil {
+		t.Fatalf("decode wakeup payload: %v", err)
+	}
+	if len(shape) != 2 || shape["seq"] == nil || shape["kind"] == nil {
+		t.Fatalf("wakeup payload must contain only seq and kind: %s", wakeup)
+	}
+}
+
+func TestOrderedEventSeqNeverRegressesAfterTailDelete(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	for i, space := range []string{"space-a", "space-a", "space-tail"} {
+		ev, err := s.AppendOrderedEvent(ctx, OrderedEventInput{
+			SpaceID: space, Kind: EventSpaceUpdated, Data: json.RawMessage(`{"n":` + strconv.Itoa(i+1) + `}`),
+		})
+		if err != nil {
+			t.Fatalf("append event %d: %v", i+1, err)
+		}
+		if ev.Seq != int64(i+1) {
+			t.Fatalf("event %d seq = %d, want %d", i+1, ev.Seq, i+1)
+		}
+	}
+	if err := s.UpsertProject(ctx, &Project{ID: "space-tail", Name: "Tail"}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	if err := s.DeleteProject(ctx, "space-tail"); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if watermark, err := s.CurrentEventWatermark(ctx); err != nil || watermark != 3 {
+		t.Fatalf("watermark after tail delete = %d, %v, want durable 3", watermark, err)
+	}
+	next, err := s.AppendOrderedEvent(ctx, OrderedEventInput{
+		SpaceID: "space-a", Kind: EventSpaceUpdated, Data: json.RawMessage(`{"n":4}`),
+	})
+	if err != nil {
+		t.Fatalf("append after tail delete: %v", err)
+	}
+	if next.Seq != 4 {
+		t.Fatalf("new event seq after tail delete = %d, want 4", next.Seq)
+	}
+	if watermark, err := s.CurrentEventWatermark(ctx); err != nil || watermark != 4 {
+		t.Fatalf("watermark after new event = %d, %v, want 4", watermark, err)
+	}
+	state, err := s.ReadV2State(ctx)
+	if err != nil || state.WatermarkSeq != 4 {
+		t.Fatalf("ReadV2State watermark = %d, %v, want 4", state.WatermarkSeq, err)
+	}
+}

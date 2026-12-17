@@ -248,3 +248,25 @@ func jsonNumber(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestV2EventsLastEventIDOverridesStaleAfterQuery(t *testing.T) {
+	_, store, handler := newEventsV2TestServer(t)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	ctx := context.Background()
+	for i := 1; i <= 5; i++ {
+		if _, err := store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
+			SpaceID: "space-a", Kind: brain.EventSpaceUpdated, Data: json.RawMessage(`{"n":` + jsonNumber(i) + `}`),
+		}); err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+	}
+	cancel, events, errs := openV2EventStream(t, ts.URL, "?after=1", "3")
+	defer cancel()
+	for _, want := range []string{"4", "5"} {
+		got := readSSEEvent(t, events, errs)
+		if got.ID != want || got.Event != brain.EventSpaceUpdated {
+			t.Fatalf("resumed event = %+v, want seq %s strictly after Last-Event-ID 3", got, want)
+		}
+	}
+}

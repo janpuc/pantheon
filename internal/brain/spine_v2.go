@@ -694,7 +694,7 @@ func (s *Store) ReadV2State(ctx context.Context) (V2State, error) {
 		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&out.WatermarkSeq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM event_seq_counter WHERE id = 1), 0)`).Scan(&out.WatermarkSeq); err != nil {
 		return out, fmt.Errorf("read event watermark: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+projectCols+` FROM projects ORDER BY last_touched_at DESC`)

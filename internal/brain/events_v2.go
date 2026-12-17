@@ -134,6 +134,17 @@ func normalizeOrderedEventData(raw json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(compact.Bytes()), nil
 }
 
+// orderedEventWakeup is the compact fixed-shape pg_notify payload. Listeners read
+// the full event from the events table, so the wakeup carries only seq and kind.
+type orderedEventWakeup struct {
+	Seq  int64  `json:"seq"`
+	Kind string `json:"kind"`
+}
+
+func orderedEventWakeupPayload(ev OrderedEvent) ([]byte, error) {
+	return json.Marshal(orderedEventWakeup{Seq: ev.Seq, Kind: ev.Kind})
+}
+
 func orderedEventPulse(ev OrderedEvent) PulseEvent {
 	data, _ := json.Marshal(ev)
 	return PulseEvent{
@@ -203,8 +214,12 @@ func (s *Store) appendOrderedEventTx(ctx context.Context, tx *sql.Tx, in Ordered
 		}
 	}
 	var seq int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM events`).Scan(&seq); err != nil {
-		return OrderedEvent{}, fmt.Errorf("next event seq: %w", err)
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM event_seq_counter WHERE id = 1`).Scan(&seq); err != nil {
+		return OrderedEvent{}, fmt.Errorf("read event seq counter: %w", err)
+	}
+	seq++
+	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE event_seq_counter SET value = ? WHERE id = 1`), seq); err != nil {
+		return OrderedEvent{}, fmt.Errorf("advance event seq counter: %w", err)
 	}
 	now := time.Now().UTC()
 	id := NewID()
@@ -215,7 +230,7 @@ func (s *Store) appendOrderedEventTx(ctx context.Context, tx *sql.Tx, in Ordered
 	}
 	ev := OrderedEvent{Seq: seq, ID: id, SpaceID: in.SpaceID, AgentID: in.AgentID, Kind: kind, Data: data, CreatedAt: now}
 	if s.driver == DriverPostgres {
-		payload, err := json.Marshal(orderedEventPulse(ev))
+		payload, err := orderedEventWakeupPayload(ev)
 		if err != nil {
 			return OrderedEvent{}, err
 		}
@@ -251,9 +266,9 @@ func (s *Store) ListEventsAfterSeq(ctx context.Context, afterSeq int64, spaceID,
 	return out, err
 }
 
-// CurrentEventWatermark returns the highest commit-ordered event seq, or 0 when none exist.
+// CurrentEventWatermark returns the durable high-water event seq counter, or 0 when no events were assigned.
 func (s *Store) CurrentEventWatermark(ctx context.Context) (int64, error) {
 	var seq int64
-	err := s.queryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&seq)
+	err := s.queryRow(ctx, `SELECT COALESCE((SELECT value FROM event_seq_counter WHERE id = 1), 0)`).Scan(&seq)
 	return seq, err
 }

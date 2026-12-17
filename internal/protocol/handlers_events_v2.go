@@ -124,9 +124,9 @@ func (s *Server) handleEventsV2() http.HandlerFunc {
 }
 
 func resolveEventsAfterCursor(r *http.Request) (int64, error) {
-	raw := strings.TrimSpace(r.URL.Query().Get("after"))
+	raw := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if raw == "" {
-		raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+		raw = strings.TrimSpace(r.URL.Query().Get("after"))
 	}
 	if raw == "" {
 		return 0, nil

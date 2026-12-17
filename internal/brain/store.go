@@ -274,6 +274,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status)`,
 		`CREATE TABLE IF NOT EXISTS task_edges (task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, PRIMARY KEY (task_id, depends_on_task_id))`,
 		`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_event_id TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, payload_json TEXT NOT NULL, compiled BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS event_seq_counter (id INTEGER PRIMARY KEY, value BIGINT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_session_created ON events(session_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_project_compiled ON events(project_id, compiled)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_project_created ON events(project_id, created_at DESC)`,
@@ -363,6 +364,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE events ADD COLUMN data TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO event_seq_counter (id, value) VALUES (1, (SELECT COALESCE(MAX(seq), 0) FROM events)) ON CONFLICT(id) DO UPDATE SET value = CASE WHEN excluded.value > event_seq_counter.value THEN excluded.value ELSE event_seq_counter.value END`); err != nil {
+		return fmt.Errorf("init event seq counter: %w", err)
 	}
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_events_seq ON events(seq) WHERE seq IS NOT NULL`,
