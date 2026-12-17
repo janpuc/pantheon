@@ -13,6 +13,14 @@ data:
     worker:
       mode: {{ .Values.worker.mode | quote }}
       maxInputTokens: {{ .Values.worker.maxInputTokens }}
+      {{- with .Values.worker.budget }}
+      budget:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.agentBudget }}
+      agentBudget:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     roles:
       {{- toYaml .Values.roles | nindent 6 }}
     brain:

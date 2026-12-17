@@ -187,6 +187,7 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 		"run_id":     runID,
 		"project_id": "demo-v09",
 		"brief":      "Build a tiny demo",
+		"budget":     map[string]any{"max_steps": 2, "max_wall_sec": 120},
 		"sensors": []brain.SensorSpec{
 			{Name: "true-check", Command: []string{"true"}, Timeout: 10},
 		},
@@ -211,6 +212,10 @@ func TestV09PolicyScoreboardStepsSteerAuditAndResume(t *testing.T) {
 	}
 	if finalRun.Status != "succeeded" {
 		t.Fatalf("expected run to succeed, got %q (verdict=%+v)", finalRun.Status, finalRun.Verdict)
+	}
+
+	if want := (brain.RunBudget{MaxSteps: 2, MaxWallSec: 120, MaxTokens: 120000, MaxInputTokens: 4800000, MaxCostUSD: 2, MaxStrikes: 3}); finalRun.Budget != want {
+		t.Fatalf("GET run budget = %+v, want %+v", finalRun.Budget, want)
 	}
 
 	// Verify steer was injected into LLM prompt!

@@ -144,6 +144,11 @@ func (d tool) parameters() map[string]any {
 	return params
 }
 
+// ToolNames lists every tool a Toolset can expose, including the optional ones.
+func ToolNames() []string {
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "finish"}
+}
+
 func (t *Toolset) tools() []tool {
 	tools := []tool{
 		newTool("list_files", "List tracked and non-ignored untracked paths in sorted order.", t.listFiles,

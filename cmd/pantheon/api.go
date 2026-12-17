@@ -701,6 +701,12 @@ func coerceFlagValue(tok opFlagToken, typ string) (any, error) {
 			return nil, fmt.Errorf("expected number, got %q", tok.Value)
 		}
 		return f, nil
+	case "object":
+		var obj map[string]any
+		if !tok.HasVal || json.Unmarshal([]byte(v), &obj) != nil || obj == nil {
+			return nil, fmt.Errorf("expected JSON object, got %q", tok.Value)
+		}
+		return obj, nil
 	case "array":
 		if !tok.HasVal {
 			return []string{}, nil

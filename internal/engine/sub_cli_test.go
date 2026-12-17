@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/agenttools"
 )
 
 func TestResolveSubModel(t *testing.T) {
@@ -166,5 +168,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":33000,"cached_input_token
 	}
 	if len(res.ToolTraces) != 1 || !strings.Contains(res.ToolTraces[0].Name, "execute_code") {
 		t.Fatalf("unexpected codex traces: %+v", res.ToolTraces)
+	}
+}
+
+func TestCodexMCPConfigApprovesForgeTools(t *testing.T) {
+	cfg := codexMCPConfig(TurnRequest{MCPServerURL: "http://pantheon:8080/mcp/run/01RUN", MCPToken: "tok"})
+	for _, tool := range append([]string{"discover_apis", "execute_code"}, agenttools.ToolNames()...) {
+		if want := "[mcp_servers.pantheon-codemode.tools." + tool + "]\napproval_mode = \"approve\"\n"; !strings.Contains(cfg, want) {
+			t.Errorf("config does not approve %s:\n%s", tool, cfg)
+		}
 	}
 }

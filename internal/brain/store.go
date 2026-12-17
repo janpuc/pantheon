@@ -817,6 +817,10 @@ func (s *Store) SetRunMode(ctx context.Context, id, mode string) error {
 	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=? WHERE id=? AND status IN ('queued', 'running')`, mode, id))
 }
 
+func (s *Store) SetRunModeAndBudget(ctx context.Context, id, mode string, budget RunBudget) error {
+	return affectedStatus(s.exec(ctx, `UPDATE runs SET mode=?, budget_json=? WHERE id=? AND status IN ('queued', 'running')`, mode, marshalJSON(budget), id))
+}
+
 func (s *Store) ActivateQueuedRun(ctx context.Context, id, invocationID string) error {
 	return affectedStatus(s.exec(ctx, `UPDATE runs SET status='running', restate_invocation_id=? WHERE id=? AND status='queued'`, invocationID, id))
 }

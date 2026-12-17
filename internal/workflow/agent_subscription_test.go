@@ -72,6 +72,9 @@ func testAgentSubscriptionMCP(t *testing.T, wantHit, finish string, cached, outp
 		if endpoint != mcp.URL+"/mcp/run/"+in.RunID || token == "" || req.WorkDir != "" {
 			return nil, fmt.Errorf("subscription request did not bind the sandbox through MCP")
 		}
+		if !strings.HasPrefix(req.UserPrompt, subscriptionAgentToolNote) {
+			return nil, fmt.Errorf("subscription prompt does not point the model at the Forge tools: %q", req.UserPrompt)
+		}
 		for _, tool := range []struct{ body, want string }{
 			{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_file","arguments":{"path":"main.go","content":"package main\n"}}}`, "Wrote main.go"},
 			{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"finish","arguments":{"summary":"Created the package"}}}`, "Created the package"},

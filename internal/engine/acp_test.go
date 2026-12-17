@@ -152,3 +152,37 @@ func TestACPProtocolWithPantheonCodeModeMCP(t *testing.T) {
 		t.Fatalf("expected MCP QuickJS result 42 in ACP output, got %q (traces=%s)", got, raw)
 	}
 }
+
+func TestACPRequestPermissionAllowsForgeToolsOnRunMCP(t *testing.T) {
+	ctx := context.Background()
+	opts := []acp.PermissionOption{{OptionId: "allow_once", Name: "Allow once", Kind: acp.PermissionOptionKindAllowOnce}}
+	allowed := func(c *acpTurnClient, title string) bool {
+		t.Helper()
+		resp, err := c.RequestPermission(ctx, acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{ToolCallId: "tc", Title: acp.PatchSet(title)}, Options: opts})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Outcome.Selected != nil
+	}
+	if !carriesRunMCP(TurnRequest{MCPServerURL: "http://pantheon:8080/mcp/run/01RUN"}) || carriesRunMCP(TurnRequest{MCPServerURL: "http://pantheon:8080/mcp"}) {
+		t.Fatal("carriesRunMCP did not detect the run MCP path")
+	}
+	run := &acpTurnClient{forgeTools: true}
+	chat := &acpTurnClient{}
+	for _, title := range []string{"read_file", "edit_file", "run", "mcp__forge__write_file", "forge: run_sensors", "git_diff (forge MCP Server)", "finish"} {
+		if !allowed(run, title) {
+			t.Errorf("run MCP turn denied %q", title)
+		}
+		if allowed(chat, title) {
+			t.Errorf("turn without run MCP allowed %q", title)
+		}
+	}
+	for _, title := range []string{"npm run", "Run shell command", "run_shell_command", "host-terminal: rm", "rerun"} {
+		if allowed(run, title) {
+			t.Errorf("run MCP turn allowed %q", title)
+		}
+	}
+	if !allowed(chat, "pantheon-codemode: execute_code") {
+		t.Error("Code Mode tool was denied")
+	}
+}

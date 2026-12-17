@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/janpuc/pantheon/internal/agenttools"
 )
 
 // CodexCLIAdapter drives the official OpenAI Codex CLI (`codex exec --json`) in read-only sandbox mode
@@ -29,6 +31,20 @@ func NewCodexCLIAdapter(binary, baseHome string, extraArgs ...string) *CodexCLIA
 
 func (c *CodexCLIAdapter) Name() string { return "codex-cli" }
 
+// codexMCPConfig approves the Code Mode tools and every Forge tool on the Pantheon MCP server.
+// Builtin shell and file tools stay behind the read-only sandbox.
+func codexMCPConfig(req TurnRequest) string {
+	var toml strings.Builder
+	fmt.Fprintf(&toml, "[mcp_servers.pantheon-codemode]\nurl = %q\n", req.MCPServerURL)
+	if req.MCPToken != "" {
+		toml.WriteString("bearer_token_env_var = \"PANTHEON_MCP_TOKEN\"\n")
+	}
+	for _, tool := range append([]string{"discover_apis", "execute_code"}, agenttools.ToolNames()...) {
+		fmt.Fprintf(&toml, "\n[mcp_servers.pantheon-codemode.tools.%s]\napproval_mode = \"approve\"\n", tool)
+	}
+	return toml.String()
+}
+
 func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(StreamEvent)) (*TurnResult, error) {
 	promptText := BuildCLIPrompt(req)
 	parentDir := firstNonEmpty(c.BaseHome, os.TempDir())
@@ -47,13 +63,7 @@ func (c *CodexCLIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent 
 		}
 	}
 	if req.MCPServerURL != "" {
-		var toml strings.Builder
-		fmt.Fprintf(&toml, "[mcp_servers.pantheon-codemode]\nurl = %q\n", req.MCPServerURL)
-		if req.MCPToken != "" {
-			toml.WriteString("bearer_token_env_var = \"PANTHEON_MCP_TOKEN\"\n")
-		}
-		toml.WriteString("\n[mcp_servers.pantheon-codemode.tools.discover_apis]\napproval_mode = \"approve\"\n\n[mcp_servers.pantheon-codemode.tools.execute_code]\napproval_mode = \"approve\"\n")
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(toml.String()), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(codexMCPConfig(req)), 0o600); err != nil {
 			return nil, fmt.Errorf("write codex config.toml: %w", err)
 		}
 	}
