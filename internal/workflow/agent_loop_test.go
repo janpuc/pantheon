@@ -227,19 +227,76 @@ func TestAgentTokenBudgetVerifiesPartialChange(t *testing.T) {
 			in.JournalVersion, in.Mode = agentRecoveryJournalVersion, serverconfig.WorkerModeAgent
 			in.Budget.MaxTokens, in.Budget.MaxInputTokens = 10, 30
 			verdict, err := m.executeRunSteps(t.Context(), in, nil)
-			if err != nil || verdict == nil || verdict.BudgetHit != tc.hit || verdict.Success != (tc.hit == "") ||
+			if err != nil || verdict == nil || verdict.BudgetHit != tc.hit || !verdict.Success ||
 				len(verdict.Sensors) != 1 || !verdict.Sensors[0].Passed {
 				t.Fatalf("unexpected budget or sensor verdict: %+v %v", verdict, err)
 			}
 			run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
 			if err != nil || run.InputTokens != 2000 || run.CachedTokens != 990+tc.cached || run.OutputTokens != 4+tc.output ||
-				(tc.hit != "" && (run.Status != "failed" || run.Error != verdict.Summary || run.Error == "")) {
-				t.Fatalf("unexpected usage or failed run error: %+v %v", run, err)
+				run.Status != "succeeded" || run.Error != "" {
+				t.Fatalf("unexpected usage or run status: %+v %v", run, err)
 			}
 			change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
 			if err != nil || change.Files["main.go"] != "package main\n" || !strings.Contains(change.DiffText, "+package main") ||
-				(tc.hit != "" && (change.Status != brain.ForgeStatusFailed || change.StatusReason != run.Error)) {
-				t.Fatalf("missing saved diff or stop reason: %+v %v", change, err)
+				change.Status != brain.ForgeStatusReady || change.Summary != verdict.Summary ||
+				(tc.hit != "" && !strings.HasPrefix(change.Summary, "Stopped at the ")) {
+				t.Fatalf("missing saved diff or stop note: %+v %v", change, err)
+			}
+		})
+	}
+}
+
+func TestAgentTurnLimitOutcomeFollowsVerification(t *testing.T) {
+	const stopped = "Pantheon reached the agent's 1-turn limit."
+	for _, tc := range []struct {
+		name, check, summary, run string
+		change                    brain.ForgeChangeStatus
+		success                   bool
+	}{
+		{"passing sensors", "test -f main.go", "Stopped at the 1-turn limit. Verification passed.", "succeeded", brain.ForgeStatusReady, true},
+		{"failing sensors", "echo broken check && exit 1", stopped, "failed", brain.ForgeStatusGate, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				message := engine.Message{Role: "assistant", ToolCalls: []engine.ToolCall{{ID: "write", Type: "function", Function: engine.ToolFunction{
+					Name: "write_file", Arguments: `{"path":"main.go","content":"package main\n"}`,
+				}}}}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": message, "finish_reason": "tool_calls"}},
+					"usage":   map[string]int{"prompt_tokens": 30, "completion_tokens": 10},
+				})
+			}))
+			defer model.Close()
+			m := buildTestManager(t, model)
+			m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+			in := testBuildInput(t, m, "Create main.go")
+			in.JournalVersion, in.Mode, in.Budget.MaxSteps = agentBudgetJournalVersion, serverconfig.WorkerModeAgent, 1
+			in.Sensors = []brain.SensorSpec{{Name: "check", Command: []string{"sh", "-c", tc.check}}}
+			verdict, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || verdict == nil || verdict.Success != tc.success || verdict.BudgetHit != "turns" || verdict.Summary != tc.summary {
+				t.Fatalf("unexpected verdict: %+v %v", verdict, err)
+			}
+			if !tc.success && (verdict.Error != stopped || !strings.Contains(verdict.Detail, "broken check")) {
+				t.Fatalf("lost the stop reason or sensor failure: %+v", verdict)
+			}
+			run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+			if err != nil || run.Status != tc.run {
+				t.Fatalf("unexpected run: %+v %v", run, err)
+			}
+			change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+			if err != nil || change.Status != tc.change || change.Files["main.go"] != "package main\n" ||
+				!strings.Contains(change.Summary, tc.summary) || (change.Gate != nil) == tc.success {
+				t.Fatalf("unexpected change: %+v %v", change, err)
+			}
+			card, err := m.Brain.Store.GetTask(t.Context(), "review-"+in.RunID)
+			if err != nil || card.Status != brain.TaskStatusWaitingHuman || card.Card.Summary != tc.summary {
+				t.Fatalf("missing decision card: %+v %v", card, err)
+			}
+			steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+			if err != nil || !slices.ContainsFunc(steps, func(st brain.RunStep) bool {
+				return st.Phase == "finish" && st.Summary == tc.summary && (st.Status == "failed") != tc.success
+			}) {
+				t.Fatalf("step rail does not match the outcome: %+v %v", steps, err)
 			}
 		})
 	}

@@ -1558,18 +1558,25 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
-		if budgetHit != "" {
-			break
-		}
-		if sr.OK {
-			allPassed = true
-			break
-		}
 		var errParts []string
 		for _, v := range sr.Verdicts {
 			if !v.Passed {
 				errParts = append(errParts, fmt.Sprintf("%s (exit %d): %s", v.Name, v.ExitCode, v.Output))
 			}
+		}
+		if budgetHit != "" {
+			// No repair turn is left. A stopped change succeeds only when a
+			// sensor really passed, none failed and Forge can publish every file.
+			allPassed = sr.OK && lastBundle.PublishRejection == "" &&
+				slices.ContainsFunc(sr.Verdicts, func(v brain.SensorVerdict) bool { return v.Passed && v.Status != "skipped" })
+			if len(errParts) > 0 {
+				lastDetail = strings.Join(errParts, "\n")
+			}
+			break
+		}
+		if sr.OK {
+			allPassed = true
+			break
 		}
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		if legacyJournal {
@@ -1622,6 +1629,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			artID = art.ID
 		}
 		summary := verifiedBuildSummary(lastBundle.Summary, len(lastBundle.Files)+len(lastBundle.DeletedFiles), lastVerdict)
+		if budgetHit != "" {
+			summary = budgetStopSummary(budgetHit, agentTurnLimit(in)) + " Verification passed."
+		}
 		if !allPassed {
 			summary = firstNonEmpty(lastError, "Pantheon could not finish this build.")
 		}
@@ -1943,6 +1953,11 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 		ch.Gate = publishRejectionGate(in, ch, verdict, taskID)
 		ch.Status, ch.StatusReason = brain.ForgeStatusGate, verdict.Summary+" "+verdict.PublishRejection
 		ch.Summary = ch.Gate.Question + " " + verdict.Summary
+	} else if !verdict.Success && verdict.BudgetHit != "" && verdict.BudgetHit != "wall_clock" && len(bundleFiles)+len(deletedFiles) > 0 {
+		// The wall clock path seals a timed out run and opens no decision card.
+		ch.Gate = budgetStopGate(in, ch, verdict, taskID)
+		ch.Status = brain.ForgeStatusGate
+		ch.Summary = ch.Gate.Question + " " + verdict.Summary
 	} else if !verdict.Success && verdict.BudgetHit == "" {
 		ch.Gate, err = m.buildForgeGate(ctx, in, ch, taskID)
 		if err != nil {
@@ -1977,7 +1992,8 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	}
 	summaryClean := strings.TrimRight(strings.TrimSpace(verdict.Summary), ".")
 	stmt := fmt.Sprintf("%s verified via %s%s.", projLabel, checkDesc, fileDesc)
-	if summaryClean != "" && !strings.HasPrefix(summaryClean, "Verified worker build for ") {
+	// A stop note describes the run, not the work, so it stays out of the claim.
+	if summaryClean != "" && verdict.BudgetHit == "" && !strings.HasPrefix(summaryClean, "Verified worker build for ") {
 		if len(summaryClean) > 180 {
 			summaryClean = strings.TrimSpace(summaryClean[:180])
 		}

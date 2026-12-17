@@ -225,6 +225,31 @@ func publishRejectionGate(in RunInput, ch *brain.ForgeChange, verdict *brain.Run
 	return gate
 }
 
+// budgetStopSummary names the limit that ended an agent attempt.
+func budgetStopSummary(hit string, turnLimit int) string {
+	switch hit {
+	case "turns":
+		return fmt.Sprintf("Stopped at the %d-turn limit.", turnLimit)
+	case "output_tokens":
+		return "Stopped at the output token budget."
+	case "input_tokens":
+		return "Stopped at the uncached input token budget."
+	}
+	return "Stopped at the run budget."
+}
+
+// budgetStopGate keeps a stopped change that did not pass verification, so the
+// user can inspect it and then retry, decline or abandon it.
+func budgetStopGate(in RunInput, ch *brain.ForgeChange, verdict *brain.RunVerdict, taskID string) *brain.ForgeGate {
+	return &brain.ForgeGate{
+		Question: "The build stopped at a limit and verification did not pass. Retry the build or decline it?",
+		Causes:   []brain.ForgeGateCause{{Model: in.Model, Attempts: 1, Reason: summarizeSensors(verdict.Sensors)}},
+		Options:  []brain.ForgeGateOption{{Key: "retry", Label: "Retry", Model: in.Model}, {Key: "decline", Label: "Decline"}},
+		AtStake:  fmt.Sprintf("Nothing has landed. The kept change adds %d lines and removes %d lines.", ch.Additions, ch.Deletions),
+		TaskID:   taskID,
+	}
+}
+
 func (m *Manager) buildForgeGate(ctx context.Context, in RunInput, ch *brain.ForgeChange, taskID string) (*brain.ForgeGate, error) {
 	if m.Router == nil || in.Role == string(router.RoleDeep) || m.Router.RolesConfig().EffectiveFrontierEscalation() != "gate" {
 		return nil, nil

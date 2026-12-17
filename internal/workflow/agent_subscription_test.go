@@ -50,13 +50,13 @@ func testAgentSubscriptionMCP(t *testing.T, wantHit, finish string, cached, outp
 	in := testBuildInput(t, m, "Create main.go")
 	in.JournalVersion, in.Mode, in.Model = agentRecoveryJournalVersion, serverconfig.WorkerModeAgent, "sub/pi-rpc/test-model"
 	in.Budget.MaxTokens, in.Budget.MaxInputTokens = 10, 10
-	var endpoint, token string
+	var endpoint, cred string
 	call := func(ctx context.Context, body string) (int, string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 		if err != nil {
 			return 0, "", err
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+cred)
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := mcp.Client().Do(req)
@@ -68,8 +68,9 @@ func testAgentSubscriptionMCP(t *testing.T, wantHit, finish string, cached, outp
 		return resp.StatusCode, string(data), err
 	}
 	m.Engines = engine.NewRegistry(agentSessionAdapter(func(ctx context.Context, req engine.TurnRequest) (*engine.TurnResult, error) {
-		endpoint, token = req.MCPServerURL, req.MCPToken
-		if endpoint != mcp.URL+"/mcp/run/"+in.RunID || token == "" || req.WorkDir != "" {
+		endpoint = req.MCPServerURL
+		cred = req.MCPToken
+		if endpoint != mcp.URL+"/mcp/run/"+in.RunID || cred == "" || req.WorkDir != "" {
 			return nil, fmt.Errorf("subscription request did not bind the sandbox through MCP")
 		}
 		if !strings.HasPrefix(req.UserPrompt, subscriptionAgentToolNote) {
@@ -87,12 +88,12 @@ func testAgentSubscriptionMCP(t *testing.T, wantHit, finish string, cached, outp
 		return &engine.TurnResult{InputTokens: 1000, CachedTokens: cached, OutputTokens: output, FinishReason: finish}, nil
 	}))
 	verdict, err := m.executeRunSteps(t.Context(), in, nil)
-	if err != nil || verdict == nil || verdict.Success != (wantHit == "") || verdict.BudgetHit != wantHit ||
+	if err != nil || verdict == nil || !verdict.Success || verdict.BudgetHit != wantHit ||
 		len(verdict.Sensors) != 1 || !verdict.Sensors[0].Passed {
 		t.Fatalf("subscription agent did not verify: %+v %v", verdict, err)
 	}
 	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
-	if err != nil || ch.Files["main.go"] != "package main\n" || (wantHit != "" && ch.Status != brain.ForgeStatusFailed) {
+	if err != nil || ch.Files["main.go"] != "package main\n" || ch.Status != brain.ForgeStatusReady {
 		t.Fatalf("MCP edit was not captured: %+v %v", ch, err)
 	}
 	code, _, err := call(t.Context(), `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
