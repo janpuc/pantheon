@@ -146,9 +146,7 @@ type Manager struct {
 	ingressClient *ingress.Client
 	inflight      *inflightRegistry
 	agentMCP      *agentMCPRegistry
-	blobsOnce     sync.Once
-	blobsErr      error
-	previewHolds  sync.Map
+	previewState  *previewState
 }
 
 type inflightRegistry struct {
@@ -826,7 +824,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	totalIn, totalCached, totalOut := 0, 0, 0
 	destroyed := false
 	previewHandle := func(h runtime.SandboxHandle) runtime.SandboxHandle {
-		if _, ok := m.previewHolds.Load(in.RunID); ok {
+		if m.previewHeld(in.RunID) {
 			h.HoldForPreview = true
 		}
 		return h

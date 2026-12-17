@@ -812,7 +812,7 @@ type PreviewHandleDestroyer func(ctx context.Context, sandboxJSON json.RawMessag
 
 // ExpireStalePreviews marks active Previews whose expires_at passed as expired,
 // emits preview.expired in the same transaction, and destroys their held sandbox handles.
-func (s *Store) ExpireStalePreviews(ctx context.Context, destroy PreviewHandleDestroyer) ([]Preview, error) {
+func (s *Store) ExpireStalePreviews(ctx context.Context, destroyers ...PreviewHandleDestroyer) ([]Preview, error) {
 	now := time.Now().UTC()
 	var expired []Preview
 	var events []OrderedEvent
@@ -853,6 +853,10 @@ func (s *Store) ExpireStalePreviews(ctx context.Context, destroy PreviewHandleDe
 	}
 	for _, ev := range events {
 		s.emitOrderedPulse(ev)
+	}
+	var destroy PreviewHandleDestroyer
+	if len(destroyers) > 0 {
+		destroy = destroyers[0]
 	}
 	if destroy == nil {
 		return expired, nil

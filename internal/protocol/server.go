@@ -348,6 +348,11 @@ func (s *Server) Handler() http.Handler {
 
 		{"snapshot.get", "GET /api/v1/snapshot", "Get v2 state snapshot with event watermark", s.handleV2Snapshot(), nil, nil},
 		{"events.stream", "GET /api/v1/events", "Replay commit-ordered events and stream live SSE updates", s.handleEventsV2(), ps("after|integer|Last committed event seq to resume after", "space_id|Optional Space ID filter", "agent_id|Optional Agent ID filter"), nil},
+		{"agents.list", "GET /api/v1/agents", "List active and historical Agents with readable names, previews, and latest step summary", s.handleListAgentsV2(), ps("space_id|Optional Space ID filter", "status|Optional Agent status filter", "limit|integer|Maximum Agents to return"), nil},
+		{"agents.get", "GET /api/v1/agents/{id}", "Get one Agent with events, steps, previews, and result by ID or readable name", s.handleGetAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), nil},
+		{"agents.steer", "POST /api/v1/agents/{id}/steer", "Queue a mid-flight steering message for an active Agent", s.handleSteerAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("message*|Steering instruction for the Agent", "immediate|boolean|Interrupt the in-flight turn and apply steering at once")},
+		{"agents.stop", "POST /api/v1/agents/{id}/stop", "Stop an active Agent and cancel its worker run", s.handleStopAgentV2(), ps("space_id|Optional Space ID scope for readable name lookup"), ps("reason|Optional reason for stopping the Agent")},
+		{"blocked.answer", "POST /api/v1/blocked/{id}/answer", "Close an open Blocked item with Jan's answer", s.handleAnswerBlockedV2(), nil, ps("answer|string|Answer value or arbitrary JSON payload")},
 
 		{"stream.events", "GET /api/v1/stream/events", "List recent Stream events", listEP("events", func(r *http.Request) ([]brain.Event, error) {
 			return s.Brain.Store.ListEvents(r.Context(), firstNonEmptyStr(r.URL.Query().Get("session_id"), "default"), r.URL.Query().Get("project_id"), 60)

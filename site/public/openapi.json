@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.38.1"
+    "version": "v1.39.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -53,6 +53,218 @@
         "summary": "JSON-RPC Agent Client Protocol over WebSocket",
         "tags": [
           "acp"
+        ]
+      }
+    },
+    "/api/v1/agents": {
+      "get": {
+        "operationId": "agents.list",
+        "parameters": [
+          {
+            "description": "Optional Space ID filter",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Agent status filter",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum Agents to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List active and historical Agents with readable names, previews, and latest step summary",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}": {
+      "get": {
+        "operationId": "agents.get",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Space ID scope for readable name lookup",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Get one Agent with events, steps, previews, and result by ID or readable name",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/steer": {
+      "post": {
+        "operationId": "agents.steer",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Space ID scope for readable name lookup",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "immediate": {
+                    "description": "Interrupt the in-flight turn and apply steering at once",
+                    "type": "boolean"
+                  },
+                  "message": {
+                    "description": "Steering instruction for the Agent",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Queue a mid-flight steering message for an active Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/stop": {
+      "post": {
+        "operationId": "agents.stop",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Space ID scope for readable name lookup",
+            "in": "query",
+            "name": "space_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "reason": {
+                    "description": "Optional reason for stopping the Agent",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Stop an active Agent and cancel its worker run",
+        "tags": [
+          "agents"
         ]
       }
     },
@@ -497,6 +709,54 @@
         "summary": "Check existence and size of a BLAKE3 blob for instant deduplication",
         "tags": [
           "fabric"
+        ]
+      }
+    },
+    "/api/v1/blocked/{id}/answer": {
+      "post": {
+        "operationId": "blocked.answer",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "answer": {
+                    "description": "Answer value or arbitrary JSON payload",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Close an open Blocked item with Jan's answer",
+        "tags": [
+          "blocked"
         ]
       }
     },
@@ -4036,10 +4296,16 @@
       "name": "acp"
     },
     {
+      "name": "agents"
+    },
+    {
       "name": "artifacts"
     },
     {
       "name": "auth"
+    },
+    {
+      "name": "blocked"
     },
     {
       "name": "brain"

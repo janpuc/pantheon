@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -247,6 +248,240 @@ func TestV2EventsReplayAndLiveWakeupWithoutGaps(t *testing.T) {
 func jsonNumber(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestAgentsV2ListDetailAndSnapshotEnrichment(t *testing.T) {
+	_, store, handler := newEventsV2TestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAgent(ctx, &brain.Agent{ID: "run-fix", SpaceID: "space-a", Name: "fix-ci", Purpose: "build", Intent: "fix ci", Model: "test/model", Status: "running", StartedAt: now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAgent(ctx, &brain.Agent{ID: "run-done", SpaceID: "space-a", Name: "preview-b", Purpose: "build", Intent: "preview build", Model: "test/model", Status: "succeeded", StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, &brain.Run{ID: "run-fix", ProjectID: "space-a", Engine: "api", Status: "running", Model: "test/model", StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRunStep(ctx, &brain.RunStep{RunID: "run-fix", ProjectID: "space-a", Seq: 1, StepName: "generate", Phase: "generate", Status: "done", Summary: "Wrote index.html"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertPreview(ctx, &brain.Preview{AgentID: "run-fix", SpaceID: "space-a", Kind: "static", URL: "/preview/run-fix/", ArtifactID: "artifact://shot-fix"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendOrderedEvent(ctx, brain.OrderedEventInput{SpaceID: "space-a", AgentID: "run-fix", Kind: brain.EventAgentStep, Data: json.RawMessage(`{"tool":"write_file"}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	var list struct {
+		Agents []agentV2 `json:"agents"`
+		Count  int       `json:"count"`
+	}
+	rec := get("/api/v1/agents?space_id=space-a")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /agents status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode agents: %v", err)
+	}
+	if list.Count != 2 || len(list.Agents) != 2 {
+		t.Fatalf("agents list = %+v", list)
+	}
+	var fix *agentV2
+	for i := range list.Agents {
+		if list.Agents[i].ID == "run-fix" {
+			fix = &list.Agents[i]
+		}
+	}
+	if fix == nil || fix.Name != "fix-ci" || fix.PreviewURL != "/preview/run-fix/" ||
+		fix.ScreenshotArtifactID != "artifact://shot-fix" || fix.LatestStepSummary != "Wrote index.html" {
+		t.Fatalf("enriched agent = %+v", fix)
+	}
+	var filtered struct {
+		Agents []agentV2 `json:"agents"`
+	}
+	rec = get("/api/v1/agents?space_id=space-a&status=running&limit=1")
+	if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || len(filtered.Agents) != 1 || filtered.Agents[0].ID != "run-fix" {
+		t.Fatalf("filtered agents status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var detail struct {
+		Agent    agentV2              `json:"agent"`
+		Events   []brain.OrderedEvent `json:"events"`
+		Steps    []brain.RunStep      `json:"steps"`
+		Previews []brain.Preview      `json:"previews"`
+		Result   *brain.Run           `json:"result"`
+	}
+	rec = get("/api/v1/agents/fix-ci?space_id=space-a")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /agents/fix-ci status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode agent detail: %v", err)
+	}
+	if detail.Agent.ID != "run-fix" || len(detail.Events) != 2 || detail.Events[1].Kind != brain.EventAgentStep || len(detail.Steps) != 1 || len(detail.Previews) != 1 || detail.Result == nil || detail.Result.ID != "run-fix" {
+		t.Fatalf("agent detail = %+v", detail)
+	}
+	rec = get("/api/v1/agents/run-fix")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"fix-ci"`) {
+		t.Fatalf("GET /agents/run-fix status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := get("/api/v1/agents/missing-agent"); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing agent status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var snap v2Snapshot
+	rec = get("/api/v1/snapshot")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET snapshot status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if len(snap.Previews) != 1 || snap.Previews[0].URL != "/preview/run-fix/" || snap.Previews[0].ArtifactID != "artifact://shot-fix" {
+		t.Fatalf("snapshot previews = %+v", snap.Previews)
+	}
+	var snapFix *agentV2
+	for i := range snap.Agents {
+		if snap.Agents[i].ID == "run-fix" {
+			snapFix = &snap.Agents[i]
+		}
+	}
+	if snapFix == nil || snapFix.Name != "fix-ci" || snapFix.PreviewURL != "/preview/run-fix/" ||
+		snapFix.ScreenshotArtifactID != "artifact://shot-fix" || snapFix.LatestStepSummary != "Wrote index.html" {
+		t.Fatalf("snapshot agent enrichment = %+v", snapFix)
+	}
+}
+
+func TestAgentsV2SteerAndStop(t *testing.T) {
+	_, store, handler := newEventsV2TestServer(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := store.CreateAgent(ctx, &brain.Agent{ID: "run-steer", SpaceID: "space-a", Name: "steer-me", Purpose: "build", Model: "test/model", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateAgent(ctx, &brain.Agent{ID: "run-ended", SpaceID: "space-a", Name: "done-agent", Purpose: "build", Model: "test/model", Status: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, &brain.Run{ID: "run-steer", ProjectID: "space-a", Engine: "api", Status: "running", Model: "test/model", StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertRun(ctx, &brain.Run{ID: "run-ended", ProjectID: "space-a", Engine: "api", Status: "succeeded", Model: "test/model", StartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/steer-me/steer", bytes.NewBufferString(`{"message":"focus on tests","immediate":true}`)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("steer status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var steerResp struct {
+		AgentID   string          `json:"agent_id"`
+		Steer     *brain.RunSteer `json:"steer"`
+		Immediate bool            `json:"immediate"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &steerResp); err != nil {
+		t.Fatal(err)
+	}
+	if steerResp.AgentID != "run-steer" || steerResp.Steer == nil || steerResp.Steer.Message != "focus on tests" || !steerResp.Immediate {
+		t.Fatalf("steer response = %+v", steerResp)
+	}
+	steers, err := store.ListRunSteers(ctx, "run-steer")
+	if err != nil || len(steers) != 1 || steers[0].Message != "focus on tests" {
+		t.Fatalf("queued steers = %+v, %v", steers, err)
+	}
+	events, err := store.ListEventsAfterSeq(ctx, 0, "", "run-steer", 0)
+	if err != nil || len(events) != 1 || events[0].Kind != brain.EventAgentSteered || !strings.Contains(string(events[0].Data), "focus on tests") {
+		t.Fatalf("agent.steered events = %+v, %v", events, err)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/done-agent/steer", bytes.NewBufferString(`{"message":"too late"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("steer finished agent status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/steer-me/steer", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("steer missing message status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/steer-me/stop", bytes.NewBufferString(`{"reason":"changed mind"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var stopResp struct {
+		AgentID   string     `json:"agent_id"`
+		Run       *brain.Run `json:"run"`
+		Cancelled bool       `json:"cancelled"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stopResp); err != nil {
+		t.Fatal(err)
+	}
+	if stopResp.AgentID != "run-steer" || !stopResp.Cancelled || stopResp.Run == nil || stopResp.Run.Status != "cancelled" {
+		t.Fatalf("stop response = %+v", stopResp)
+	}
+	run, err := store.GetRun(ctx, "run-steer")
+	if err != nil || run.Status != "cancelled" {
+		t.Fatalf("run after stop = %+v, %v", run, err)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/agents/missing-agent/stop", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("stop missing agent status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBlockedAnswerV2ConflictAndClose(t *testing.T) {
+	_, store, handler := newEventsV2TestServer(t)
+	ctx := context.Background()
+	item := &brain.BlockedItem{SpaceID: "space-a", AgentID: "run-1", Title: "Need a key", Resume: "verify deploy"}
+	if err := store.OpenBlockedItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	post := func(id, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		var reader *bytes.Buffer
+		if body == "" {
+			reader = bytes.NewBuffer(nil)
+		} else {
+			reader = bytes.NewBufferString(body)
+		}
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/blocked/"+id+"/answer", reader))
+		return rec
+	}
+	rec := post(item.ID, `{"answer":"ship it"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answer status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var closed brain.BlockedItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &closed); err != nil {
+		t.Fatal(err)
+	}
+	if closed.ID != item.ID || closed.ClosedAt == nil || strings.TrimSpace(string(closed.AnswerJSON)) != `"ship it"` {
+		t.Fatalf("closed blocked item = %+v answer=%s", closed, closed.AnswerJSON)
+	}
+	if rec := post(item.ID, `{"answer":"again"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate answer status=%d body=%s, want 409", rec.Code, rec.Body.String())
+	}
+	if rec := post("missing-blocked", `{"answer":"x"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing blocked status=%d body=%s, want 404", rec.Code, rec.Body.String())
+	}
+	if rec := post(item.ID, `{not-json`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid answer status=%d body=%s, want 400", rec.Code, rec.Body.String())
+	}
 }
 
 func TestV2EventsLastEventIDOverridesStaleAfterQuery(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/agenttools"
@@ -33,8 +34,37 @@ type previewSourceFile struct {
 	rel string
 }
 
+type previewState struct {
+	blobsOnce sync.Once
+	blobsErr  error
+	holds     sync.Map
+}
+
+var previewStateInitMu sync.Mutex
+
+func (m *Manager) ensurePreviewState() *previewState {
+	previewStateInitMu.Lock()
+	defer previewStateInitMu.Unlock()
+	if m.previewState == nil {
+		m.previewState = &previewState{}
+	}
+	return m.previewState
+}
+
+func (m *Manager) previewHeld(runID string) bool {
+	previewStateInitMu.Lock()
+	state := m.previewState
+	previewStateInitMu.Unlock()
+	if state == nil {
+		return false
+	}
+	_, ok := state.holds.Load(runID)
+	return ok
+}
+
 func (m *Manager) previewBlobStore() (*fabric.BlobStore, error) {
-	m.blobsOnce.Do(func() {
+	state := m.ensurePreviewState()
+	state.blobsOnce.Do(func() {
 		if m.Blobs != nil {
 			return
 		}
@@ -44,12 +74,12 @@ func (m *Manager) previewBlobStore() (*fabric.BlobStore, error) {
 		}
 		bs, err := fabric.NewBlobStore(dir, fabric.IrohConfig{})
 		if err != nil {
-			m.blobsErr = err
+			state.blobsErr = err
 			return
 		}
 		m.Blobs = bs
 	})
-	return m.Blobs, m.blobsErr
+	return m.Blobs, state.blobsErr
 }
 
 func previewScreenshotEnabled(req agenttools.PreviewRequest) bool {
@@ -145,7 +175,7 @@ func (m *Manager) publishAgentPreview(ctx context.Context, in RunInput, h runtim
 		}
 		expires := time.Now().UTC().Add(brain.DefaultPreviewTTL)
 		p.TargetURL, p.SandboxJSON, p.ExpiresAt = targetURL, sandboxJSON, &expires
-		m.previewHolds.Store(agentID, held)
+		m.ensurePreviewState().holds.Store(agentID, held)
 		if previewScreenshotEnabled(req) {
 			pageURL = targetURL
 		}
@@ -157,7 +187,7 @@ func (m *Manager) publishAgentPreview(ctx context.Context, in RunInput, h runtim
 	}
 	if err := m.Brain.Store.UpsertPreview(ctx, p); err != nil {
 		if kind == "dynamic" {
-			m.previewHolds.Delete(agentID)
+			m.ensurePreviewState().holds.Delete(agentID)
 		}
 		return agenttools.PreviewResult{}, err
 	}

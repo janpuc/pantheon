@@ -94,6 +94,26 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 	if eventsOp.OperationID != "events.stream" {
 		t.Fatalf("expected events.stream operation: %+v", eventsOp)
 	}
+	agentsListOp := doc.Paths["/api/v1/agents"]["get"]
+	if agentsListOp.OperationID != "agents.list" || len(agentsListOp.Parameters) != 3 {
+		t.Fatalf("expected agents.list with filters: %+v", agentsListOp)
+	}
+	agentGetOp := doc.Paths["/api/v1/agents/{id}"]["get"]
+	if agentGetOp.OperationID != "agents.get" {
+		t.Fatalf("expected agents.get operation: %+v", agentGetOp)
+	}
+	agentSteerOp := doc.Paths["/api/v1/agents/{id}/steer"]["post"]
+	if agentSteerOp.OperationID != "agents.steer" || agentSteerOp.RequestBody == nil || agentSteerOp.RequestBody.Content["application/json"].Schema.Properties["message"].Type != "string" {
+		t.Fatalf("expected agents.steer with message body: %+v", agentSteerOp)
+	}
+	agentStopOp := doc.Paths["/api/v1/agents/{id}/stop"]["post"]
+	if agentStopOp.OperationID != "agents.stop" {
+		t.Fatalf("expected agents.stop operation: %+v", agentStopOp)
+	}
+	blockedAnswerOp := doc.Paths["/api/v1/blocked/{id}/answer"]["post"]
+	if blockedAnswerOp.OperationID != "blocked.answer" {
+		t.Fatalf("expected blocked.answer operation: %+v", blockedAnswerOp)
+	}
 
 	harvestOp := doc.Paths["/api/v1/superpowers/harvest"]["put"]
 	if harvestOp.OperationID != "harvest.set" || harvestOp.RequestBody == nil || harvestOp.RequestBody.Content["application/json"].Schema.Properties["enabled"].Type != "boolean" {

@@ -169,7 +169,7 @@ func TestPreviewToolDynamicHoldsSandboxWithTTL(t *testing.T) {
 	if err := json.Unmarshal(preview.SandboxJSON, &held); err != nil || !held.HoldForPreview || held.ID != "sb-dyn" {
 		t.Fatalf("stored sandbox handle = %s, %v", preview.SandboxJSON, err)
 	}
-	if _, ok := m.previewHolds.Load("agent-dyn"); !ok {
+	if !m.previewHeld("agent-dyn") {
 		t.Fatal("dynamic preview did not record the held sandbox for run cleanup")
 	}
 	if _, failed, _ := tools.Dispatch(ctx, "preview", `{"kind":"dynamic","port":0}`); !failed {
