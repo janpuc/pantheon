@@ -173,6 +173,21 @@ func (e *Engine) Reflect(ctx context.Context, projectID string) (*CompiledContex
 			b.WriteByte('\n')
 		}
 	}
+	if rules, _ := e.Store.ListCheckedRules(ctx, projectID); len(rules) > 0 {
+		var active []string
+		for _, rule := range rules {
+			if rule.Enabled {
+				active = append(active, fmt.Sprintf("- %s (%s)\n", rule.Title, rule.Kind))
+			}
+		}
+		if len(active) > 0 {
+			b.WriteString("## Active Checked Rules\n")
+			for _, line := range active {
+				b.WriteString(line)
+			}
+			b.WriteByte('\n')
+		}
+	}
 	if tasks, _ := e.Store.ListTasks(ctx, projectID, ""); len(tasks) > 0 {
 		b.WriteString("## Open Tasks and Gates\n")
 		count := 0
