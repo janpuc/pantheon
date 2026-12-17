@@ -321,6 +321,7 @@ func main() {
 	if bErr != nil {
 		logger.Warn("failed to initialize BLAKE3 blob store", "dir", blobsDir, "err", bErr)
 	}
+	wfManager.Blobs = blobStore
 
 	srv := &protocol.Server{
 		Brain:           brainEngine,
@@ -436,6 +437,24 @@ func main() {
 			}
 		}
 		logger.Info("reclaimed expired agent leases", "count", len(reclaimed), "ambiguous_calls", len(ambiguous))
+	})
+
+	// Preview expiry janitor (every 5 minutes): expire stale Previews and destroy held sandboxes.
+	runPeriodic(ctx, 5*time.Minute, 30*time.Second, 20*time.Second, func(pctx context.Context) {
+		expired, err := store.ExpireStalePreviews(pctx, func(dctx context.Context, raw json.RawMessage) error {
+			var h runtime.SandboxHandle
+			if uerr := json.Unmarshal(raw, &h); uerr != nil {
+				return uerr
+			}
+			h.HoldForPreview = false
+			return workerRT.Destroy(dctx, h)
+		})
+		if len(expired) > 0 {
+			logger.Info("expired stale previews", "count", len(expired))
+		}
+		if err != nil {
+			logger.Warn("preview expiry janitor failed", "err", err)
+		}
 	})
 
 	// Invisible background Brain auto-compaction (every 15 minutes when uncompiled WAL >= 24).

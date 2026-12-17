@@ -1,13 +1,15 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, Brain, Command, Cpu, FolderKanban, History, Menu, MessageSquare, Plus, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
-import { ApiError, apiFetch, ArtifactBundle, AuthInfo, ForgeChange, formatApiError, getRunSteps, getSavedToken, landForgeChange, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeRealtime, undoForgeChange } from "./api";
+import { Activity, Brain, Command, FolderKanban, History, MessageSquare, MoreHorizontal, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, fetchSnapshotV2, ForgeChange, formatApiError, getRunSteps, getSavedToken, listAgentsV2, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type BlockedItemV2, type PreviewV2, type V2Event, type V2Snapshot } from "./api";
+import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, previewFromEvent } from "./agents";
 import { foldRunCards, orderRunCards } from "./runCards";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import { loadLocalSnapshot, saveLocalSnapshot, syncSnapshotFromServer } from "./sync/localStore";
-import { NowRunningBar } from "./NowRunningBar";
 import { SignInScreen } from "./components/SignInScreen";
 import type { ArtifactModalState } from "./components/ArtifactDrawer";
-import { buildGroupedModelOptions, Button, ChevronPulse, Dialog, OculusBeam, Select, shortModelName, Toast } from "./ui";
+import AgentDiveView, { AgentHistoryView } from "./components/AgentDiveView";
+import { BlockedBanner } from "./components/BlockedBanner";
+import { buildGroupedModelOptions, Dialog, OculusBeam, shortModelName, Toast } from "./ui";
 import { ChatMessage, computeOutputTokensPerSec, runWithToast } from "./utils";
 
 const StreamView = lazy(() => import("./components/StreamView"));
@@ -28,9 +30,6 @@ const ShortcutsDialog = lazy(() => import("./components/AppDialogs").then((m) =>
 const MobileMenuDialog = lazy(() => import("./components/AppDialogs").then((m) => ({ default: m.MobileMenuDialog })));
 
 type PanelId = "runs" | "policy" | "settings" | "brain" | "compare" | "cmd" | "peek" | "shortcuts" | "mobileMenu" | "spark" | "spaces";
-
-// MANAGE_SPACES is the Space picker entry that opens the Spaces view. No Space ID has a colon.
-const MANAGE_SPACES = ":spaces";
 
 // mapStreamEvents turns the stored events into the conversation. The milestones of a run
 // fold into one run card below the reply of the turn that started the run.
@@ -78,8 +77,16 @@ function mapStreamEvents(stored: StreamEventRecord[]): ChatMessage[] {
 
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
-  // The Stream is the only surface. The change history opens over it.
-  const [history, setHistory] = useState<{ open: boolean; focusId?: string }>({ open: false });
+  // The Stream is the only surface. History and advanced tools open over or inside it.
+  const [changesOpen, setChangesOpen] = useState<{ open: boolean; focusId?: string }>({ open: false });
+  const [agentHistoryOpen, setAgentHistoryOpen] = useState(false);
+  const [focusedAgent, setFocusedAgent] = useState<AgentV2 | null>(null);
+  const [agents, setAgents] = useState<AgentV2[]>([]);
+  const [blocked, setBlocked] = useState<BlockedItemV2[]>([]);
+  const [previews, setPreviews] = useState<PreviewV2[]>([]);
+  const [v2Events, setV2Events] = useState<V2Event[]>([]);
+  const [v2Connected, setV2Connected] = useState(false);
+  const [v2Usage, setV2Usage] = useState<V2Snapshot["usage"] | null>(null);
   const [auth, setAuth] = useState<AuthInfo | null>(null);
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState("");
@@ -113,6 +120,8 @@ export default function App() {
   const gPressedRef = useRef(0);
   const undoRetryRef = useRef<(retryAfter?: boolean) => Promise<void>>(async () => {});
   const mountedProjectRef = useRef(mountedProject);
+  const v2WatermarkRef = useRef(0);
+  const undoForgeRef = useRef<(changeId: string, label: string) => Promise<void>>(async () => {});
   const inspectedRunRef = useRef<RunItem | null>(inspectedRun);
   const selectedProjectRef = useRef<ProjectDetail | null>(selectedProject);
   const isStreamingRef = useRef(false);
@@ -265,6 +274,166 @@ export default function App() {
     } catch { /* ignore if project was deleted */ }
   }, []);
 
+  const applyV2Snapshot = useCallback((snap: V2Snapshot) => {
+    const watermark = Number.isFinite(snap.watermark_seq) ? snap.watermark_seq : 0;
+    if (watermark > v2WatermarkRef.current) v2WatermarkRef.current = watermark;
+    setAgents(snap.agents || []);
+    setBlocked(snap.blocked || []);
+    setPreviews(snap.previews || []);
+    setV2Usage(snap.usage || null);
+    if (snap.spaces) {
+      projectsRef.current = snap.spaces;
+      setProjects(snap.spaces);
+      schedulePersistReplica();
+    }
+  }, [schedulePersistReplica]);
+
+  const applyV2Event = useCallback((event: V2Event) => {
+    setV2Events((prev) => [...prev.slice(-299), event]);
+    if (event.kind.startsWith("agent.")) setAgents((prev) => applyAgentEvent(prev, event));
+    if (event.kind.startsWith("preview.")) {
+      setPreviews((prev) => applyPreviewEvent(prev, event));
+      const preview = previewFromEvent(event);
+      if (preview) {
+        setAgents((prev) => prev.map((agent) => {
+          if (agent.id !== preview.agent_id && agent.name !== preview.agent_id) return agent;
+          if (event.kind === "preview.expired" || preview.status.toLowerCase() === "expired") {
+            return { ...agent, preview_url: undefined, screenshot_artifact_id: undefined };
+          }
+          return { ...agent, preview_url: preview.url, screenshot_artifact_id: preview.artifact_id };
+        }));
+      }
+    }
+    if (event.kind === "blocked.opened" || event.kind === "blocked.closed") {
+      setBlocked((prev) => applyBlockedEvent(prev, event));
+    }
+    if (event.kind.startsWith("space.")) {
+      setProjects((prev) => {
+        const next = applyProjectEvent(prev, event);
+        projectsRef.current = next;
+        return next;
+      });
+    }
+  }, []);
+
+  const refreshV2Snapshot = useCallback(async () => {
+    try {
+      const snap = await fetchSnapshotV2();
+      applyV2Snapshot(snap);
+    } catch (err) {
+      console.error("refresh v2 snapshot error:", err);
+    }
+  }, [applyV2Snapshot]);
+
+  const refreshAgentsV2 = useCallback(async () => {
+    try {
+      const list = await listAgentsV2("", 200);
+      setAgents(list);
+    } catch (err) {
+      console.error("refresh agents error:", err);
+    }
+  }, []);
+
+  const diveAgent = useCallback((agent: AgentV2) => {
+    setFocusedAgent(agent);
+    setAgentHistoryOpen(false);
+    setChangesOpen({ open: false });
+    setPanel(null);
+  }, []);
+
+  const stepOutAgent = useCallback(() => {
+    setFocusedAgent(null);
+    setAgentHistoryOpen(false);
+  }, []);
+
+  const openAgentHistory = useCallback(() => {
+    setFocusedAgent(null);
+    setChangesOpen({ open: false });
+    setPanel(null);
+    setAgentHistoryOpen(true);
+    void refreshAgentsV2();
+  }, [refreshAgentsV2]);
+
+  const openChanges = useCallback((focusId?: string) => {
+    setChangesOpen({ open: true, focusId });
+  }, []);
+
+  const handleAnswerBlocked = useCallback(async (id: string, answer: string) => {
+    const removed = blocked.find((item) => item.id === id);
+    setBlocked((prev) => prev.filter((item) => item.id !== id));
+    try {
+      await answerBlockedV2(id, answer);
+    } catch (err) {
+      if (removed) {
+        setBlocked((prev) => {
+          if (prev.some((item) => item.id === removed.id)) return prev;
+          return [...prev, removed].sort((a, b) => (a.opened_at || "").localeCompare(b.opened_at || "") || a.id.localeCompare(b.id));
+        });
+      }
+      showToast(`Answer failed: ${formatApiError(err, "Could not answer the blocked item").message}`);
+    }
+  }, [blocked, showToast]);
+
+  const handleSlashCommand = useCallback((raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("/")) return false;
+    const [commandRaw, ...restParts] = trimmed.split(/\s+/);
+    const command = commandRaw.toLowerCase();
+    const rest = restParts.join(" ").trim();
+    switch (command) {
+      case "/history":
+        openAgentHistory();
+        return true;
+      case "/changes":
+        openChanges();
+        return true;
+      case "/in": {
+        if (!rest) {
+          setPanel("spaces");
+          return true;
+        }
+        const lower = rest.toLowerCase();
+        const agent = agents.find((item) => (item.id || "").toLowerCase() === lower || agentDisplayName(item).toLowerCase() === lower);
+        if (agent) {
+          diveAgent(agent);
+          return true;
+        }
+        const space = projects.find((item) => (item.id || "").toLowerCase() === lower || (item.name || "").toLowerCase() === lower);
+        if (space) {
+          setMountedProject(space.id);
+          setFocusedAgent(null);
+          setAgentHistoryOpen(false);
+          setChangesOpen({ open: false });
+          setPanel(null);
+          return true;
+        }
+        showToast(`No Agent or Space named ${rest}`);
+        return true;
+      }
+      case "/out":
+        if (focusedAgent) setFocusedAgent(null);
+        else if (agentHistoryOpen) setAgentHistoryOpen(false);
+        else if (changesOpen.open) setChangesOpen({ open: false });
+        else if (mountedProject) setMountedProject("");
+        return true;
+      case "/answer": {
+        if (!rest) {
+          showToast("Type /answer followed by your answer");
+          return true;
+        }
+        const first = blocked[0];
+        if (!first) {
+          showToast("Nothing is blocked right now");
+          return true;
+        }
+        void handleAnswerBlocked(first.id, rest);
+        return true;
+      }
+      default:
+        return false;
+    }
+  }, [agents, projects, focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject, blocked, showToast, openAgentHistory, openChanges, diveAgent, handleAnswerBlocked]);
+
   const refreshForgeAndStatus = useCallback(async () => {
     await Promise.all([refreshForge(), refreshStatus()]);
   }, [refreshForge, refreshStatus]);
@@ -345,6 +514,43 @@ export default function App() {
     void syncReplicaSnapshot();
     void refreshAll();
   }, [auth?.authenticated, refreshAll, syncReplicaSnapshot]);
+
+  useEffect(() => {
+    if (!auth?.authenticated) {
+      setV2Connected(false);
+      return;
+    }
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    const start = async () => {
+      let snap: V2Snapshot | null = null;
+      try {
+        snap = await fetchSnapshotV2();
+      } catch (err) {
+        console.error("load v2 snapshot error:", err);
+      }
+      if (cancelled) return;
+      if (snap) applyV2Snapshot(snap);
+      const after = snap?.watermark_seq ?? v2WatermarkRef.current;
+      unsubscribe = subscribeEventsV2(after, {
+        onEvent: (event) => {
+          if (!cancelled) applyV2Event(event);
+        },
+        onConnectedChange: (connected) => {
+          if (!cancelled) setV2Connected(connected);
+        },
+        onError: (err) => {
+          console.error("v2 events error:", err);
+        },
+      });
+    };
+    void start();
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      setV2Connected(false);
+    };
+  }, [auth?.authenticated, applyV2Snapshot, applyV2Event]);
 
   useEffect(() => {
     const wasConnected = prevRealtimeConnectedRef.current;
@@ -433,26 +639,16 @@ export default function App() {
     return () => { es.close(); setSseConnected(false); };
   }, [auth?.authenticated, refreshAll]);
 
-  const forgeForgingCount = useMemo(
-    () => forgeChanges.filter((c) => c.status === "forging").length,
-    [forgeChanges]
-  );
-
-  const forgeWaitingCount = useMemo(
-    () => forgeChanges.filter((c) => c.status === "gate" || c.status === "ready").length,
-    [forgeChanges]
-  );
-
   useEffect(() => {
-    const prefix = forgeWaitingCount > 0 ? `(${forgeWaitingCount}) ` : "";
-    document.title = `${prefix}${history.open ? "Changes" : mountedProject || "Stream"} - Pantheon`;
-  }, [history.open, mountedProject, forgeWaitingCount]);
+    const prefix = focusedAgent ? `${agentDisplayName(focusedAgent)} ` : agentHistoryOpen ? "History " : changesOpen.open ? "Changes " : mountedProject ? `/in ${mountedProject} ` : "";
+    document.title = `${prefix}Stream - Pantheon`;
+  }, [focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPanel((p) => (p === "cmd" ? null : "cmd")); return; }
       if ((e.metaKey || e.ctrlKey) && e.key === "/") { e.preventDefault(); setPanel((p) => (p === "shortcuts" ? null : "shortcuts")); return; }
-      if (e.altKey && !e.metaKey && !e.ctrlKey && !history.open) {
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
         const k = e.key.toLowerCase();
         if (e.code === "KeyF" || k === "f" || e.key === "ƒ") { e.preventDefault(); setPanel((p) => (p === "peek" ? null : "peek")); return; }
         if (e.code === "KeyZ" || k === "z" || e.key === "Ω") { e.preventDefault(); void undoRetryRef.current(false); return; }
@@ -460,11 +656,13 @@ export default function App() {
       }
       if (e.key === "Escape" && !e.defaultPrevented) {
         const closeOrder: Array<[boolean, () => void]> = [
-          [panel === "cmd" || panel === "peek" || panel === "shortcuts" || panel === "spark", () => setPanel(null)],
+          [panel === "cmd" || panel === "peek" || panel === "shortcuts" || panel === "spark" || panel === "mobileMenu", () => setPanel(null)],
           [Boolean(artifactModal), () => setArtifactModal(null)],
           [Boolean(inspectedRun), () => setInspectedRun(null)],
+          [changesOpen.open, () => setChangesOpen({ open: false })],
+          [Boolean(focusedAgent), () => setFocusedAgent(null)],
+          [agentHistoryOpen, () => setAgentHistoryOpen(false)],
           [panel !== null, () => setPanel(null)],
-          [history.open, () => setHistory({ open: false })],
           [Boolean(selectedProject), () => setSelectedProject(null)],
           [Boolean(openCardMenuId), () => setOpenCardMenuId("")],
         ];
@@ -474,15 +672,29 @@ export default function App() {
       }
       const target = e.target as HTMLElement | null;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName || "") || target?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "h") { e.preventDefault(); setHistory((h) => ({ open: !h.open })); return; }
-      if (e.key === "?") { e.preventDefault(); setPanel((p) => (!history.open ? "peek" : p === "shortcuts" ? null : "shortcuts")); }
-      else if (e.key === "f") { e.preventDefault(); setHistory({ open: false }); setPanel("peek"); }
-      else if (e.key === "n") { e.preventDefault(); setPanel("spark"); }
-      else if (e.key === "/") { e.preventDefault(); setHistory({ open: false }); window.setTimeout(() => composerInputRef.current?.focus(), 30); }
+      if (e.key === "h") { e.preventDefault(); openAgentHistory(); return; }
+      if (e.key === "u") {
+        e.preventDefault();
+        const landed = [...forgeChangesRef.current].reverse().find((change) => change.status === "landed");
+        if (landed) void undoForgeRef.current(landed.id, landed.display_id || landed.title || "the change");
+        else void undoRetryRef.current(false);
+        return;
+      }
+      if (e.key === "?") { e.preventDefault(); setPanel((p) => (p === "peek" ? null : "peek")); return; }
+      if (e.key === "n") { e.preventDefault(); setPanel("spark"); return; }
+      if (e.key === "/") {
+        e.preventDefault();
+        setPanel(null);
+        setChangesOpen({ open: false });
+        setFocusedAgent(null);
+        setAgentHistoryOpen(false);
+        window.setTimeout(() => composerInputRef.current?.focus(), 30);
+        return;
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [history.open, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId]);
+  }, [changesOpen.open, focusedAgent, agentHistoryOpen, panel, artifactModal, inspectedRun, selectedProject, openCardMenuId, openAgentHistory]);
 
   const handleTokenSignIn = async (e: FormEvent) => {
     e.preventDefault();
@@ -584,17 +796,23 @@ export default function App() {
   }, [status]);
 
   const groupedModelOptions = useMemo(() => buildGroupedModelOptions(distinctModels, status?.tanks), [distinctModels, status?.tanks]);
-  const headerProjectOptions = useMemo(() => [
-    { value: "", label: "global", title: "Global stream" },
-    ...projects.map((p) => ({ value: p.id, label: `/in ${p.id}`, sublabel: p.name !== p.id ? p.name : undefined, title: `${p.id} (${p.name})` })),
-    { value: MANAGE_SPACES, label: "Manage Spaces", title: "Open the Spaces view" },
-  ], [projects]);
+
+  const ambientQuota = useMemo(() => {
+    const windowPcts = (status?.quotas || []).flatMap((q) => q.windows || []).map((w) => w.remaining_pct).filter((pct) => typeof pct === "number" && Number.isFinite(pct));
+    if (windowPcts.length > 0) return `${Math.round(Math.min(...windowPcts))}% quota`;
+    const tankPcts = (status?.tanks || []).filter((tank) => tank.enabled && typeof tank.remaining_pct === "number").map((tank) => tank.remaining_pct);
+    if (tankPcts.length > 0) return `${Math.round(Math.min(...tankPcts))}% quota`;
+    const snapshotPcts = Object.values(v2Usage || {}).flatMap((q) => q.windows || []).map((w) => w.remaining_pct).filter((pct) => typeof pct === "number" && Number.isFinite(pct));
+    if (snapshotPcts.length > 0) return `${Math.round(Math.min(...snapshotPcts))}% quota`;
+    return "";
+  }, [status?.quotas, status?.tanks, v2Usage]);
 
   const commandActions = useMemo(() => [
-    { label: "Change history (h)", group: "Navigation", run: () => setHistory({ open: true }) },
-    { label: "Manage Spaces", group: "Navigation", run: () => setPanel("spaces") },
-    { label: "Keyboard Shortcuts (?)", group: "Help", run: () => setPanel("shortcuts") },
-    { label: "Capture New Spark (n)", group: "Actions", run: () => setPanel("spark") },
+    { label: "Agent history", group: "Navigation", run: () => openAgentHistory() },
+    { label: "Change history", group: "Navigation", run: () => openChanges() },
+    { label: "Spaces", group: "Navigation", run: () => setPanel("spaces") },
+    { label: "Keyboard Shortcuts", group: "Help", run: () => setPanel("shortcuts") },
+    { label: "New Spark", group: "Actions", run: () => setPanel("spark") },
     { label: "Compare Two Models Side by Side", group: "Actions", run: () => setPanel("compare") },
     { label: "Open Brain", group: "Actions", run: () => setPanel("brain") },
     { label: "Open Policy & Scoreboard", group: "Actions", run: () => setPanel("policy") },
@@ -605,12 +823,10 @@ export default function App() {
     { label: `Toggle Autocomplete (${autocompleteEnabled ? "on" : "off"})`, group: "Actions", run: toggleAutocomplete },
     { label: "Refresh project memory", group: "Brain", run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", json: { project_id: mountedProject } }) },
     ...distinctModels.map((m) => ({ label: `Switch Foreground Model -> ${m}`, group: "Models", run: () => handleSelectModel(m) })),
-  ], [autocompleteEnabled, distinctModels, mountedProject, toggleAutocomplete]);
+  ], [autocompleteEnabled, distinctModels, mountedProject, toggleAutocomplete, openAgentHistory, openChanges]);
 
   if (auth === null) return <div className="min-h-dvh flex items-center justify-center bg-[var(--stone-0)] text-[var(--ink-primary)] p-6"><OculusBeam variant="shaft" tone="oculus" label="Connecting to Pantheon" /></div>;
   if (!auth.authenticated) return <SignInScreen auth={auth} tokenInput={tokenInput} authError={authError} onTokenChange={setTokenInput} onSubmit={handleTokenSignIn} onPasskeySuccess={handlePasskeySignInSuccess} />;
-
-  const openHistory = (focusId?: string) => setHistory({ open: true, focusId });
 
   // Views that open over the Stream from Settings. Cmd+K lists them too.
   const settingsViews: Array<{ id: PanelId; label: string; icon: ReactNode; badge?: number }> = [
@@ -620,7 +836,7 @@ export default function App() {
     { id: "runs", label: "Quotas", icon: <Activity className="w-3.5 h-3.5" />, badge: status?.active_runs || 0 },
   ];
 
-  const liveConnected = realtimeConnected || sseConnected;
+  const liveConnected = realtimeConnected || sseConnected || v2Connected;
   const closePanel = () => setPanel(null);
   const viewFallback = <OculusBeam variant="shaft" tone="oculus" label="Loading view" />;
   const handleUndoChange = async (changeId: string, label: string) => {
@@ -630,92 +846,74 @@ export default function App() {
       await refreshForgeAndStatus();
     }, "Undo failed", showToast);
   };
-
-  const handleDeliverChange = async (changeId: string, label: string) => {
-    await runWithToast(async () => {
-      await landForgeChange(changeId);
-      showToast(`Delivered ${label}`);
-      await refreshForgeAndStatus();
-    }, "Deliver failed", showToast);
-  };
+  undoForgeRef.current = handleUndoChange;
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden flex flex-col md:flex-row bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[var(--ink-primary)]">
-      <aside className="hidden md:flex md:w-56 md:flex-col border-r border-[var(--hairline)] bg-[var(--stone-1)] p-3 justify-between">
-        <div>
-          <div className="flex items-center justify-between px-2 pb-3 mb-3 border-b border-[var(--hairline)]">
-            <div className="flex items-center gap-2.5"><img src="/icon.svg" alt="Pantheon" className="w-6 h-6" /><span className="font-display text-sm font-semibold tracking-tight text-[var(--ink-primary)]">Pantheon</span></div>
-            {!liveConnected && <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>}
-          </div>
-          <div className="flex gap-1.5 mb-4">
-            <Button variant="primary" size="sm" onClick={() => setPanel("spark")} title="Capture Spark (n)" className="flex-1"><Sparkles className="w-3.5 h-3.5" /> Spark</Button>
-            <Button variant="secondary" size="sm" onClick={() => setPanel("cmd")} title="Command Palette (Cmd/Ctrl+K)" className="px-2.5"><Command className="w-3.5 h-3.5" /></Button>
-            <Button variant="secondary" size="sm" onClick={() => setPanel("shortcuts")} title="Keyboard Shortcuts (Cmd/Ctrl+/ or ?)" className="px-2.5 font-mono">?</Button>
-          </div>
-          <nav className="space-y-0.5">
-            <button type="button" onClick={() => setHistory({ open: false })} title="Stream" className="w-full flex items-center justify-between px-2.5 py-2 text-sm font-medium border-l-2 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer border-[var(--oculus)] bg-[var(--stone-2)] text-[var(--ink-primary)]">
-              <span className="flex items-center gap-2.5"><MessageSquare className="w-4 h-4" />Stream</span>
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] text-[var(--ink-primary)]">
+      <header className="cr-safe-top shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 sm:px-4">
+        <div className="h-11 flex items-center justify-between gap-2 min-w-0">
+          <nav aria-label="Stream navigation" className="flex items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => { setFocusedAgent(null); setAgentHistoryOpen(false); setChangesOpen({ open: false }); setMountedProject(""); setPanel(null); }}
+              title="Stream"
+              aria-label="Stream"
+              className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--oculus)] hover:bg-[var(--stone-2)] cursor-pointer shrink-0"
+            >
+              <MessageSquare className="w-4 h-4" />
             </button>
+            <h2 className="font-display text-sm font-semibold truncate">Stream</h2>
           </nav>
+          <div className="flex items-center gap-2 shrink-0">
+            {!liveConnected && <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>}
+            <button
+              type="button"
+              onClick={() => setPanel("mobileMenu")}
+              aria-label="Open menu"
+              title="Menu"
+              className="cr-press min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <MoreHorizontal className="w-5 h-5" />
+            </button>
+          </div>
         </div>
-        <div className="space-y-2 pt-3 border-t border-[var(--hairline)]">
-          {(status?.foreground_model || status?.version) && (
-            <div className="px-2.5 text-[11px] text-[var(--ink-muted)] space-y-0.5">
-              {status?.foreground_model && <div className="flex items-center gap-1.5 font-mono truncate" title={status.foreground_model}><Cpu className="w-3 h-3 shrink-0 text-[var(--ink-secondary)]" /><span className="truncate">{status.display_name || shortModelName(status.foreground_model)}</span></div>}
-              {status?.version && <div className="font-mono text-[10px]">{status.version}</div>}
+      </header>
+
+      {(browserOffline || apiReconnecting || replicaSyncing) && (
+        <div className="shrink-0 bg-[var(--stone-1)] border-b border-[var(--hairline)] min-w-0">
+          <OculusBeam variant="hairline" tone={browserOffline ? "amber" : "oculus"} thickness={1} />
+          {(browserOffline || apiReconnecting) && (
+            <div className="px-3 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--amber)] min-w-0">
+              <span className="truncate">{browserOffline ? "Offline replica active" : "Reconnecting live sync"}</span>
+              <button type="button" onClick={() => { void syncReplicaSnapshot(); void refreshAll(); }} className="shrink-0 min-h-[32px] text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
             </div>
           )}
-          <button type="button" onClick={() => setPanel("settings")} className="w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/70 transition-colors duration-120 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--oculus)] cursor-pointer">
-            <span className="flex items-center gap-2.5"><Settings className="w-3.5 h-3.5" /> Settings</span>
-            <span className="font-mono text-[10px] text-[var(--ink-muted)]">Cmd+K</span>
-          </button>
         </div>
-      </aside>
+      )}
 
-      <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden">
-        <header className="cr-safe-top shrink-0 border-b border-[var(--hairline)] bg-[var(--stone-1)] px-3 sm:px-4">
-          <div className="h-12 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <img src="/icon.svg" alt="Pantheon" className="md:hidden w-5 h-5 shrink-0" />
-              <h2 className="font-display text-sm font-semibold">Stream</h2>
-              <Select size="sm" value={mountedProject} onChange={(v) => (v === MANAGE_SPACES ? setPanel("spaces") : setMountedProject(v))} options={headerProjectOptions} className="w-36 sm:w-44" ariaLabel="Active space" />
-              <Button variant="secondary" size="sm" onClick={() => openHistory()} className="hidden md:inline-flex" title="Change history (h)">
-                <History className="w-3.5 h-3.5" /> History
-                {forgeForgingCount > 0 && <ChevronPulse tone="oculus" className="text-xs" />}
-                {forgeWaitingCount > 0 && <span className="font-mono text-[10px] tabular-nums px-1 border border-[var(--amber)]/35 bg-[var(--amber)]/12 text-[var(--amber)]">{forgeWaitingCount}</span>}
-              </Button>
-            </div>
-            <div className="flex items-center gap-1 sm:gap-2">
-              {distinctModels.length > 0 && (
-                <>
-                  <button type="button" onClick={() => setPanel("cmd")} className="sm:hidden cr-press h-8 inline-flex items-center gap-1.5 text-[11px] font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 text-[var(--ink-primary)] max-w-36 truncate">
-                    <Cpu className="w-3 h-3 text-[var(--oculus)] shrink-0" /><span className="truncate">{status?.display_name || shortModelName(status?.foreground_model)}</span>
-                  </button>
-                  <Select size="sm" align="right" value={status?.foreground_model || ""} onChange={(val) => { handleSelectModel(val); showToast(`Voice: ${shortModelName(val)}`); }} options={groupedModelOptions} className="hidden sm:block w-52" title={status?.status_line} ariaLabel="Foreground model" />
-                </>
-              )}
-              <button type="button" onClick={() => setPanel("spark")} className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--oculus)] cursor-pointer" aria-label="New Spark"><Plus className="w-5 h-5" /></button>
-              <button type="button" onClick={() => setPanel("mobileMenu")} className="md:hidden cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Controls and settings"><Menu className="w-5 h-5" /></button>
-              <Button variant="ghost" size="sm" onClick={() => void refreshAll()} className="hidden sm:inline-flex px-2" title="Refresh"><RefreshCw className="w-3.5 h-3.5" /></Button>
-            </div>
-          </div>
-        </header>
-
-        {(browserOffline || apiReconnecting || replicaSyncing) && (
-          <div className="shrink-0 bg-[var(--stone-1)] border-b border-[var(--hairline)]">
-            <OculusBeam variant="hairline" tone={browserOffline ? "amber" : "oculus"} thickness={1} />
-            {(browserOffline || apiReconnecting) && (
-              <div className="px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--amber)]">
-                <span>{browserOffline ? "Offline replica active" : "Reconnecting live sync"}</span>
-                <button type="button" onClick={() => { void syncReplicaSnapshot(); void refreshAll(); }} className="text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
-              </div>
-            )}
-          </div>
-        )}
-
-        <NowRunningBar runs={status?.recent_runs || []} activeSteps={liveActiveSteps} onInspect={(r) => void openStepRail(r)} onSteer={handleSteerRun} onCancel={handleCancelRun} />
-
-        <main className="flex-1 overflow-y-auto pb-20 md:pb-6">
+      <main className="flex-1 min-h-0 overflow-hidden flex flex-col">
+        {blocked.length > 0 && <BlockedBanner items={blocked} onAnswer={handleAnswerBlocked} />}
+        {focusedAgent ? (
+          <AgentDiveView
+            key={focusedAgent.id || focusedAgent.name}
+            agentRef={focusedAgent.id || focusedAgent.name}
+            agentSeed={focusedAgent}
+            agents={agents}
+            previews={previews}
+            events={v2Events}
+            spaceId={focusedAgent.space_id || mountedProject}
+            onBack={stepOutAgent}
+            onRefresh={() => { void refreshAgentsV2(); }}
+            showToast={showToast}
+          />
+        ) : agentHistoryOpen ? (
+          <AgentHistoryView
+            agents={agents}
+            previews={previews}
+            onDive={diveAgent}
+            onBack={() => setAgentHistoryOpen(false)}
+          />
+        ) : (
           <Suspense fallback={viewFallback}>
             <StreamView
               messages={messages}
@@ -729,35 +927,35 @@ export default function App() {
               undoRetryRef={undoRetryRef}
               onOpenPeek={(q) => { if (q) setPeekInitialQ(q); setPanel("peek"); }}
               onRefresh={refreshAll}
-              onTurnSettled={() => void Promise.all([refreshEvents(mountedProjectRef.current), refreshForge()])}
+              onTurnSettled={() => void Promise.all([refreshEvents(mountedProjectRef.current), refreshForge(), refreshV2Snapshot()])}
               forgeChanges={forgeChanges}
               activeSteps={liveActiveSteps}
-              onOpenHistory={openHistory}
+              agents={agents}
+              previews={previews}
+              events={v2Events}
+              onDiveAgent={diveAgent}
+              onCommand={handleSlashCommand}
+              onOpenHistory={openChanges}
               onUndoChange={handleUndoChange}
-              onDeliverChange={handleDeliverChange}
               showToast={showToast}
             />
           </Suspense>
-        </main>
+        )}
+      </main>
 
-        <nav className="md:hidden shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] flex justify-around cr-safe-bottom z-20">
-          <button type="button" onClick={() => setHistory({ open: false })} className="cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-[var(--oculus)]">
-            <span className="absolute top-0 inset-x-8 h-[2px] bg-[var(--oculus)]" />
-            <MessageSquare className="w-4 h-4" />
-            <span>Stream</span>
-          </button>
-          <button type="button" onClick={() => openHistory()} className="cr-press relative flex-1 min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-            <span className="relative flex items-center gap-1">
-              <History className="w-4 h-4" />
-              {forgeForgingCount > 0 && <ChevronPulse tone="oculus" className="text-[11px]" />}
-              {forgeWaitingCount ? <span className="absolute -top-1.5 -right-3.5 text-[9px] font-mono tabular-nums px-1 border border-[var(--amber)]/40 bg-[var(--amber)] text-[var(--stone-0)] font-semibold">{forgeWaitingCount}</span> : null}
-            </span>
-            <span>History</span>
-          </button>
-        </nav>
+      <footer className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] px-3 py-1.5 cr-safe-bottom flex items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)] min-w-0">
+        <span className="truncate min-w-0" title={mountedProject || "Global Stream"}>
+          {mountedProject ? `/in ${projects.find((p) => p.id === mountedProject)?.name || mountedProject}` : "Global Stream"}
+        </span>
+        <span className="flex items-center gap-2 shrink-0 min-w-0">
+          <span className="font-mono truncate max-w-[42vw] sm:max-w-64" title={status?.foreground_model || ""}>
+            {status?.display_name || shortModelName(status?.foreground_model) || "No model"}
+          </span>
+          {ambientQuota && <span className="font-mono tabular-nums text-[var(--ink-muted)] shrink-0" title="Lowest remaining quota">{ambientQuota}</span>}
+        </span>
+      </footer>
 
-        <Toast message={toast} onDismiss={() => setToast("")} />
-      </div>
+      <Toast message={toast} onDismiss={() => setToast("")} />
 
       <Suspense fallback={null}>
         {panel === "peek" && <PeekDialog open initialQuestion={peekInitialQ} onInitialConsumed={() => setPeekInitialQ("")} mountedProject={mountedProject} foregroundModel={status?.foreground_model} onClose={closePanel} onPromoted={refreshAll} showToast={showToast} />}
@@ -766,7 +964,15 @@ export default function App() {
             open
             onClose={closePanel}
             items={[
+              { label: "Agent history", icon: <History className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openAgentHistory() },
+              { label: "Changes", icon: <History className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openChanges() },
               { label: "Spaces", icon: <FolderKanban className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spaces") },
+              { label: "Commands", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("cmd") },
+              { label: "Quotas", icon: <Activity className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("runs") },
+              { label: "Brain", icon: <Brain className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("brain") },
+              { label: "Policy", icon: <SlidersHorizontal className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("policy") },
+              { label: "Compare", icon: <Scale className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("compare") },
+              { label: "New Spark", icon: <Sparkles className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spark") },
               { label: "Settings", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
               { label: "Shortcuts", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("shortcuts") },
               { label: "Refresh", icon: <RefreshCw className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => void refreshAll() },
@@ -776,11 +982,11 @@ export default function App() {
         {panel === "cmd" && <CommandPalette open onClose={closePanel} actions={commandActions} />}
         {panel === "shortcuts" && <ShortcutsDialog open onClose={closePanel} />}
         {panel === "spark" && <SparkDialog open onClose={closePanel} onCreated={refreshAll} showToast={showToast} />}
-        {history.open && (
+        {changesOpen.open && (
           <div role="dialog" aria-modal="true" aria-label="Change history" className="fixed inset-0 z-40 flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] cr-safe-top">
             <div className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--hairline)] bg-[var(--stone-1)] flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold flex items-center gap-2"><History className="w-4 h-4 text-[var(--oculus)]" />Changes</h3>
-              <button type="button" onClick={() => setHistory({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline font-mono text-[10px]">Esc</span><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline font-mono text-[10px]">Esc</span><X className="w-4 h-4" /></button>
             </div>
             <div className="flex-1 min-h-0 overflow-hidden">
               <ForgeView
@@ -791,14 +997,14 @@ export default function App() {
                 activeSteps={liveActiveSteps}
                 availableModels={distinctModels}
                 tanks={status?.tanks}
-                initialSelectedId={history.focusId}
+                initialSelectedId={changesOpen.focusId}
                 onRefresh={refreshForgeAndStatus}
                 onOpenStepRail={(r) => void openStepRail(r)}
                 onSteerRun={handleSteerRun}
                 onCancelRun={handleCancelRun}
                 onGoToStream={(spaceId) => {
                   if (spaceId !== undefined) setMountedProject(spaceId);
-                  setHistory({ open: false });
+                  setChangesOpen({ open: false });
                 }}
                 showToast={showToast}
               />
@@ -814,7 +1020,7 @@ export default function App() {
         )}
         {panel === "compare" && <CompareDrawer open onClose={closePanel} distinctModels={distinctModels} groupedModelOptions={groupedModelOptions} projects={projects} mountedProject={mountedProject} onRefresh={refreshAll} showToast={showToast} />}
         {panel === "brain" && <BrainDrawer open onClose={closePanel} projects={projects} mountedProject={mountedProject} showToast={showToast} />}
-        {selectedProject && <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} onOpenInStream={(id) => { setMountedProject(id); setSelectedProject(null); setPanel(null); setHistory({ open: false }); }} onReloadProject={openProjectDetail} onRefresh={refreshAll} onDeletedProject={(pid) => { if (mountedProject === pid) setMountedProject(""); setSelectedProject(null); }} onOpenArtifact={(id) => void openArtifactInspector(id)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />}
+        {selectedProject && <ProjectDrawer project={selectedProject} onClose={() => setSelectedProject(null)} onOpenInStream={(id) => { setMountedProject(id); setSelectedProject(null); setPanel(null); setChangesOpen({ open: false }); setFocusedAgent(null); setAgentHistoryOpen(false); }} onReloadProject={openProjectDetail} onRefresh={refreshAll} onDeletedProject={(pid) => { if (mountedProject === pid) setMountedProject(""); setSelectedProject(null); }} onOpenArtifact={(id) => void openArtifactInspector(id)} onOpenStepRail={(r) => void openStepRail(r)} showToast={showToast} />}
         {panel === "runs" && <QuotasDrawer open onClose={closePanel} status={status} refreshingQuotas={refreshingQuotas} onRefreshQuotas={() => void handleRefreshQuotas()} onOpenStepRail={(r) => void openStepRail(r)} onOpenArtifact={(id) => void openArtifactInspector(id)} />}
         {panel === "policy" && <PolicyDrawer open onClose={closePanel} closeOnEscape={false} projects={projects} availableModels={distinctModels} tanks={status?.tanks} initialProject={mountedProject} onChanged={() => void refreshAll()} />}
         {panel === "settings" && (

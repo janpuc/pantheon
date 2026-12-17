@@ -73,18 +73,33 @@ type ToolCall struct {
 	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
+// DefaultPreviewTTL is the default idle TTL and upper bound for a living Preview.
+const DefaultPreviewTTL = 2 * time.Hour
+
 // Preview is one static or dynamic living preview attached to an Agent or Space.
 type Preview struct {
-	ID         string     `json:"id"`
-	AgentID    string     `json:"agent_id"`
-	SpaceID    string     `json:"space_id,omitempty"`
-	Kind       string     `json:"kind"`
-	URL        string     `json:"url,omitempty"`
-	ArtifactID string     `json:"artifact_id,omitempty"`
-	Status     string     `json:"status"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	ID          string          `json:"id"`
+	AgentID     string          `json:"agent_id"`
+	SpaceID     string          `json:"space_id,omitempty"`
+	Kind        string          `json:"kind"`
+	URL         string          `json:"url,omitempty"`
+	ArtifactID  string          `json:"artifact_id,omitempty"`
+	Status      string          `json:"status"`
+	BlobHash    string          `json:"blob_hash,omitempty"`
+	TargetURL   string          `json:"target_url,omitempty"`
+	SandboxJSON json.RawMessage `json:"-"`
+	ExpiresAt   *time.Time      `json:"expires_at,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+// IsActive reports whether the Preview is still viewable at now.
+func (p Preview) IsActive(now time.Time) bool {
+	switch strings.ToLower(strings.TrimSpace(p.Status)) {
+	case "expired", "deleted", "abandoned":
+		return false
+	}
+	return p.ExpiresAt == nil || p.ExpiresAt.After(now)
 }
 
 // BlockedItem is one item that genuinely waits for Jan.
@@ -163,6 +178,37 @@ func (s *Store) ListAgents(ctx context.Context, spaceID string) ([]Agent, error)
 		args = append(args, sp)
 	}
 	q += ` ORDER BY started_at ASC, id ASC`
+	out, err := queryAll(ctx, s, q, scanAgent, args...)
+	if out == nil {
+		out = []Agent{}
+	}
+	return out, err
+}
+
+// ListAgentsFiltered returns Agents in reverse start order with optional Space and status filters.
+func (s *Store) ListAgentsFiltered(ctx context.Context, spaceID, status string, limit int) ([]Agent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	q := `SELECT ` + agentCols + ` FROM agents`
+	var conds []string
+	var args []any
+	if sp := strings.TrimSpace(spaceID); sp != "" {
+		conds = append(conds, `space_id = ?`)
+		args = append(args, sp)
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		conds = append(conds, `status = ?`)
+		args = append(args, st)
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	q += ` ORDER BY started_at DESC, id ASC LIMIT ?`
+	args = append(args, limit)
 	out, err := queryAll(ctx, s, q, scanAgent, args...)
 	if out == nil {
 		out = []Agent{}
@@ -613,6 +659,11 @@ func (s *Store) CloseBlockedItem(ctx context.Context, id string, answer json.Raw
 	return nil
 }
 
+// GetBlockedItem fetches one Blocked item by ID.
+func (s *Store) GetBlockedItem(ctx context.Context, id string) (*BlockedItem, error) {
+	return scanOne(s.queryRow(ctx, s.rebind(`SELECT `+blockedCols+` FROM blocked_items WHERE id = ?`), strings.TrimSpace(id)), scanBlockedItem)
+}
+
 // ListOpenBlockedItems returns open Blocked items ordered by opening time.
 func (s *Store) ListOpenBlockedItems(ctx context.Context, spaceID string) ([]BlockedItem, error) {
 	q := `SELECT ` + blockedCols + ` FROM blocked_items WHERE closed_at IS NULL`
@@ -629,12 +680,17 @@ func (s *Store) ListOpenBlockedItems(ctx context.Context, spaceID string) ([]Blo
 	return out, err
 }
 
-const previewCols = `id, agent_id, space_id, kind, url, artifact_id, status, expires_at, created_at, updated_at`
+const previewCols = `id, agent_id, space_id, kind, url, artifact_id, status, expires_at, created_at, updated_at, blob_hash, target_url, sandbox_json`
 
 func scanPreview(r rowScanner) (Preview, error) {
 	var p Preview
-	if err := r.Scan(&p.ID, &p.AgentID, &p.SpaceID, &p.Kind, &p.URL, &p.ArtifactID, &p.Status, &p.ExpiresAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	var blobHash, targetURL, sandboxJSON string
+	if err := r.Scan(&p.ID, &p.AgentID, &p.SpaceID, &p.Kind, &p.URL, &p.ArtifactID, &p.Status, &p.ExpiresAt, &p.CreatedAt, &p.UpdatedAt, &blobHash, &targetURL, &sandboxJSON); err != nil {
 		return p, err
+	}
+	p.BlobHash, p.TargetURL = blobHash, targetURL
+	if strings.TrimSpace(sandboxJSON) != "" {
+		p.SandboxJSON = json.RawMessage(sandboxJSON)
 	}
 	return p, nil
 }
@@ -666,10 +722,12 @@ func (s *Store) UpsertPreview(ctx context.Context, p *Preview) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO previews (`+previewCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO previews (`+previewCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET agent_id=excluded.agent_id, space_id=excluded.space_id, kind=excluded.kind,
-			url=excluded.url, artifact_id=excluded.artifact_id, status=excluded.status, expires_at=excluded.expires_at, updated_at=excluded.updated_at`),
-			p.ID, p.AgentID, p.SpaceID, p.Kind, p.URL, p.ArtifactID, p.Status, p.ExpiresAt, p.CreatedAt, p.UpdatedAt)
+			url=excluded.url, artifact_id=excluded.artifact_id, status=excluded.status, expires_at=excluded.expires_at,
+			blob_hash=excluded.blob_hash, target_url=excluded.target_url, sandbox_json=excluded.sandbox_json, updated_at=excluded.updated_at`),
+			p.ID, p.AgentID, p.SpaceID, p.Kind, p.URL, p.ArtifactID, p.Status, p.ExpiresAt, p.CreatedAt, p.UpdatedAt,
+			p.BlobHash, p.TargetURL, jsonText(p.SandboxJSON, ""))
 		if err != nil {
 			return err
 		}
@@ -689,6 +747,130 @@ func (s *Store) UpsertPreview(ctx context.Context, p *Preview) error {
 	}
 	s.emitOrderedPulse(ev)
 	return nil
+}
+
+// GetPreviewByID fetches one Preview by exact ID.
+func (s *Store) GetPreviewByID(ctx context.Context, id string) (*Preview, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+previewCols+` FROM previews WHERE id = ?`, strings.TrimSpace(id)), scanPreview)
+}
+
+// GetPreview resolves a Preview by ID, then the latest active Preview for an Agent,
+// then the latest expired Preview for an Agent so callers can return HTTP 410.
+func (s *Store) GetPreview(ctx context.Context, ref string) (*Preview, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return nil, sql.ErrNoRows
+	}
+	p, err := s.GetPreviewByID(ctx, ref)
+	if err == nil {
+		return p, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	return scanOne(s.queryRow(ctx, s.rebind(`SELECT `+previewCols+` FROM previews WHERE agent_id = ?
+		ORDER BY CASE WHEN status NOT IN ('expired', 'deleted', 'abandoned') AND (expires_at IS NULL OR expires_at > ?) THEN 0 ELSE 1 END,
+		updated_at DESC, created_at DESC, id DESC LIMIT 1`), ref, now), scanPreview)
+}
+
+// GetActivePreviewForAgent returns the most recent active Preview for an Agent,
+// optionally filtered to one kind.
+func (s *Store) GetActivePreviewForAgent(ctx context.Context, agentID, kind string) (*Preview, error) {
+	now := time.Now().UTC()
+	q := `SELECT ` + previewCols + ` FROM previews WHERE agent_id = ? AND status NOT IN ('expired', 'deleted', 'abandoned') AND (expires_at IS NULL OR expires_at > ?)`
+	args := []any{strings.TrimSpace(agentID), now}
+	if k := strings.TrimSpace(kind); k != "" {
+		q += ` AND kind = ?`
+		args = append(args, k)
+	}
+	q += ` ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1`
+	return scanOne(s.queryRow(ctx, s.rebind(q), args...), scanPreview)
+}
+
+// ListPreviewsForAgent returns every Preview for an Agent ordered by latest update.
+func (s *Store) ListPreviewsForAgent(ctx context.Context, agentID string) ([]Preview, error) {
+	out, err := queryAll(ctx, s, `SELECT `+previewCols+` FROM previews WHERE agent_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC`, scanPreview, strings.TrimSpace(agentID))
+	if out == nil {
+		out = []Preview{}
+	}
+	return out, err
+}
+
+// TouchPreview refreshes a dynamic Preview idle TTL, capped at DefaultPreviewTTL.
+func (s *Store) TouchPreview(ctx context.Context, id string, ttl time.Duration) error {
+	if ttl <= 0 || ttl > DefaultPreviewTTL {
+		ttl = DefaultPreviewTTL
+	}
+	now := time.Now().UTC()
+	return s.execErr(ctx, `UPDATE previews SET expires_at = ?, updated_at = ? WHERE id = ? AND status NOT IN ('expired', 'deleted', 'abandoned')`,
+		now.Add(ttl), now, strings.TrimSpace(id))
+}
+
+// PreviewHandleDestroyer destroys a held preview sandbox handle from stored sandbox JSON.
+type PreviewHandleDestroyer func(ctx context.Context, sandboxJSON json.RawMessage) error
+
+// ExpireStalePreviews marks active Previews whose expires_at passed as expired,
+// emits preview.expired in the same transaction, and destroys their held sandbox handles.
+func (s *Store) ExpireStalePreviews(ctx context.Context, destroyers ...PreviewHandleDestroyer) ([]Preview, error) {
+	now := time.Now().UTC()
+	var expired []Preview
+	var events []OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, s.rebind(`SELECT `+previewCols+` FROM previews WHERE status NOT IN ('expired', 'deleted', 'abandoned') AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY updated_at ASC, id ASC`), now)
+		candidates, err := scanAll(rows, err, scanPreview)
+		if err != nil {
+			return err
+		}
+		for _, p := range candidates {
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE previews SET status = 'expired', updated_at = ? WHERE id = ? AND status NOT IN ('expired', 'deleted', 'abandoned')`), now, p.ID)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				continue
+			}
+			p.Status, p.UpdatedAt = "expired", now
+			data, err := json.Marshal(p)
+			if err != nil {
+				return err
+			}
+			ev, err := s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: p.SpaceID, AgentID: p.AgentID, Kind: EventPreviewExpired, Data: data})
+			if err != nil {
+				return err
+			}
+			expired = append(expired, p)
+			events = append(events, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range events {
+		s.emitOrderedPulse(ev)
+	}
+	var destroy PreviewHandleDestroyer
+	if len(destroyers) > 0 {
+		destroy = destroyers[0]
+	}
+	if destroy == nil {
+		return expired, nil
+	}
+	var destroyErr error
+	for _, p := range expired {
+		if len(bytes.TrimSpace(p.SandboxJSON)) == 0 {
+			continue
+		}
+		if derr := destroy(ctx, p.SandboxJSON); derr != nil {
+			destroyErr = errors.Join(destroyErr, fmt.Errorf("destroy preview %s sandbox: %w", p.ID, derr))
+		}
+	}
+	return expired, destroyErr
 }
 
 // ListPreviews returns active Previews, optionally filtered to one Space.

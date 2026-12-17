@@ -9,17 +9,17 @@ import (
 
 // removedSlashCommands are the commands of the surfaces that were taken out of Pantheon.
 var removedSlashCommands = []string{
-	"/inbox", "/projects", "/workers", "/steps", "/history", "/policy", "/scoreboard",
+	"/inbox", "/projects", "/workers", "/steps", "/policy", "/scoreboard",
 	"/sanctuary", "/forge", "/spark", "/run", "/brain", "/bind", "/suggest",
 	"/intelligence", "/haptics", "/detach", "/download", "/unpin",
 }
 
-// TestSlashMenuHasExactlyNineteenCommands checks the size and the names of the menu.
-func TestSlashMenuHasExactlyNineteenCommands(t *testing.T) {
+// TestSlashMenuHasExactlyTwentyOneCommands checks the size and the names of the menu.
+func TestSlashMenuHasExactlyTwentyOneCommands(t *testing.T) {
 	want := []string{
 		"/in", "/out", "/local", "/revert",
 		"/model", "/deep", "/compare",
-		"/attach", "/copy", "/retry", "/undo", "/clear",
+		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
 		"/changes", "/build", "/steer", "/cancel",
 		"/quotas", "/keys", "/quit",
 	}
@@ -45,7 +45,7 @@ func TestSlashMenuGroupsTheCommands(t *testing.T) {
 	want := map[string][]string{
 		"Space":   {"/in", "/out", "/local", "/revert"},
 		"Model":   {"/model", "/deep", "/compare"},
-		"Stream":  {"/attach", "/copy", "/retry", "/undo", "/clear"},
+		"Stream":  {"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer"},
 		"Changes": {"/changes", "/build", "/steer", "/cancel"},
 		"App":     {"/quotas", "/keys", "/quit"},
 	}
@@ -67,7 +67,7 @@ func TestSlashMenuOrderFollowsTheGroupOrder(t *testing.T) {
 	want := []string{
 		"/in", "/local",
 		"/model", "/deep", "/compare",
-		"/attach", "/copy", "/retry", "/undo", "/clear",
+		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
 		"/changes", "/build",
 		"/quotas", "/keys", "/quit",
 	}

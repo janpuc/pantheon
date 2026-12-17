@@ -23,6 +23,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
@@ -112,6 +113,7 @@ type Manager struct {
 	LLM                 *engine.APIAdapter
 	Engines             *engine.Registry
 	CodeMode            *codemode.Engine
+	Blobs               *fabric.BlobStore
 	Runtime             runtime.WorkerRuntime
 	RestateIngress      string
 	RestateAdmin        string
@@ -144,6 +146,7 @@ type Manager struct {
 	ingressClient *ingress.Client
 	inflight      *inflightRegistry
 	agentMCP      *agentMCPRegistry
+	previewState  *previewState
 }
 
 type inflightRegistry struct {
@@ -820,9 +823,15 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
 	totalIn, totalCached, totalOut := 0, 0, 0
 	destroyed := false
+	previewHandle := func(h runtime.SandboxHandle) runtime.SandboxHandle {
+		if m.previewHeld(in.RunID) {
+			h.HoldForPreview = true
+		}
+		return h
+	}
 	destroySandbox := func() {
 		if handle.ID != "" {
-			_, err := runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+			_, err := runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, previewHandle(handle)) })
 			destroyed = err == nil
 		}
 	}
@@ -830,7 +839,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		if !destroyed && handle.ID != "" && (isRunStopError(runErr) || ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID)) {
 			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer stop()
-			_ = m.Runtime.Destroy(cleanupCtx, handle)
+			_ = m.Runtime.Destroy(cleanupCtx, previewHandle(handle))
 		}
 	}()
 	defer func() {

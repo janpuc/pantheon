@@ -103,11 +103,12 @@ type PaletteItem struct {
 
 // PaletteState holds the filter, scope and cursor of the Picker.
 type PaletteState struct {
-	Open   bool
-	Query  string
-	Cursor int
-	Scope  int
-	Items  []PaletteItem
+	Open    bool
+	Query   string
+	Cursor  int
+	Scope   int
+	Items   []PaletteItem
+	History bool
 }
 
 func (m Model) openPickerScoped(scope int) Model {
@@ -122,6 +123,9 @@ func (m *Model) refreshPaletteItems() { m.palette.Items = m.buildPaletteItems() 
 // buildPaletteItems lists Spaces recent first, then the configured models, then actions.
 // Legacy surfaces have no rows. A row's right column is live state or a key chord.
 func (m Model) buildPaletteItems() []PaletteItem {
+	if m.palette.History {
+		return m.agentHistoryItems()
+	}
 	var items []PaletteItem
 	spaces := slices.Clone(m.spaces)
 	slices.SortStableFunc(spaces, func(a, b brain.Project) int {
@@ -245,6 +249,16 @@ func (p *PaletteState) Filtered() []PaletteItem {
 	q := strings.ToLower(strings.TrimSpace(p.Query))
 	terms := strings.Fields(q)
 	var out []PaletteItem
+	if p.History {
+		for _, it := range p.Items {
+			hay := strings.ToLower(it.Section + " " + it.Label + " " + it.Detail + " " + it.Note + " " + it.Payload)
+			if slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(hay, term) }) {
+				continue
+			}
+			out = append(out, it)
+		}
+		return out
+	}
 	spaceHit := false
 	for _, it := range p.Items {
 		if section != "" && it.Section != section {
@@ -344,6 +358,9 @@ func (m Model) renderPicker(w, regionH int) string {
 	var list []string
 	if len(filtered) == 0 {
 		msg := pick(m.palette.Scope == pickerScopeModels, "No models match. Try another name.", "Nothing matches.")
+		if m.palette.History {
+			msg = "No past Agents yet."
+		}
 		list = append(list, m.theme.MetaText.Render(clipText(msg, listW)))
 	}
 	for _, r := range rows {
@@ -539,6 +556,11 @@ func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 		return m.mountProject("")
 	case "mount_project", "create_space":
 		return m.mountProject(chosen.Payload)
+	case "mount_agent":
+		if ag := m.agentByRef(chosen.Payload); ag != nil {
+			return m.diveAgent(*ag)
+		}
+		return m, nil
 	case "select_model":
 		return m, m.cmdSelectModel(chosen.Payload)
 	}

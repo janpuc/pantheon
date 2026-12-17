@@ -27,14 +27,15 @@ type Limits struct {
 }
 
 type Options struct {
-	WorkDir      string
-	BaseCommit   string
-	RunSensors   func(ctx context.Context) ([]brain.SensorVerdict, bool)
-	QueryMetrics func(ctx context.Context, promql string) (string, error)
-	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
-	PantheonGET  func(ctx context.Context, path string) (string, error)
-	ExecCode     func(ctx context.Context, script string) (string, error)
-	AskAdvisor   func(ctx context.Context, kind, question, evidence string) (string, error)
+	WorkDir        string
+	BaseCommit     string
+	RunSensors     func(ctx context.Context) ([]brain.SensorVerdict, bool)
+	QueryMetrics   func(ctx context.Context, promql string) (string, error)
+	QueryLogs      func(ctx context.Context, logsql string, limit int) (string, error)
+	PantheonGET    func(ctx context.Context, path string) (string, error)
+	ExecCode       func(ctx context.Context, script string) (string, error)
+	AskAdvisor     func(ctx context.Context, kind, question, evidence string) (string, error)
+	PublishPreview func(ctx context.Context, req PreviewRequest) (PreviewResult, error)
 	// CheckPublish runs the Forge publish checks on the full new content of
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
@@ -151,7 +152,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "ask_advisor", "finish"}
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "preview", "ask_advisor", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -198,6 +199,14 @@ func (t *Toolset) tools() []tool {
 	if t.opts.ExecCode != nil {
 		tools = append(tools, newTool("code", "Run a QuickJS-WASM Code Mode script with pantheon, mcp, web, llm and artifacts namespaces for parallel batching, MCP discovery, web access and artifact transforms.", t.code,
 			argument{"script", "string", "JavaScript or TypeScript body to execute.", true}))
+	}
+	if t.opts.PublishPreview != nil {
+		tools = append(tools, newTool("preview", "Publish a living static or dynamic Preview behind /preview/{agentID}/ and optionally capture a Chromium screenshot.", t.preview,
+			argument{"kind", "string", "Preview kind: static or dynamic.", true},
+			argument{"path", "string", "Static preview directory or entry file relative to the work dir. Defaults to the work dir.", false},
+			argument{"files", "array", "Optional static file paths relative to the work dir.", false},
+			argument{"port", "integer", "Listening port for a dynamic preview.", false},
+			argument{"capture_screenshot", "boolean", "Capture a headless Chromium screenshot. Defaults to true.", false}))
 	}
 	if t.opts.AskAdvisor != nil {
 		tools = append(tools, newTool("ask_advisor", "Request compact frontier advice when stuck or reviewing. The deterministic arbiter may decline with a reason.", t.askAdvisor,

@@ -301,6 +301,21 @@ func (k *K8sJobRuntime) DestroyRun(ctx context.Context, namespace, id string) er
 	return k.Destroy(ctx, SandboxHandle{Namespace: namespace, JobName: sanitizeK8sName("pantheon-w-" + strings.ToLower(id))})
 }
 
+// PodIP resolves the running pod IP for a sandbox handle.
+func (k *K8sJobRuntime) PodIP(ctx context.Context, h SandboxHandle) (string, error) {
+	if strings.TrimSpace(h.PodName) == "" {
+		return "", fmt.Errorf("sandbox handle has no pod name")
+	}
+	pod, err := k.Client.CoreV1().Pods(defaultStr(h.Namespace, k.Namespace)).Get(ctx, h.PodName, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(pod.Status.PodIP) == "" {
+		return "", fmt.Errorf("pod %s has no IP yet", h.PodName)
+	}
+	return pod.Status.PodIP, nil
+}
+
 // Destroy deletes the ephemeral Kubernetes Job and its Pod cleanly.
 func (k *K8sJobRuntime) Destroy(ctx context.Context, h SandboxHandle) error {
 	if h.HoldForPreview || h.JobName == "" {

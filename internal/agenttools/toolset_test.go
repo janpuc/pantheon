@@ -242,6 +242,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		QueryLogs:    func(context.Context, string, int) (string, error) { return "", nil },
 		PantheonGET:  func(context.Context, string) (string, error) { return "", nil },
 		ExecCode:     func(_ context.Context, script string) (string, error) { return "ran " + script, nil },
+		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
+			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
+		},
 		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
 			return kind + " " + question + " " + evidence, nil
 		},
@@ -258,12 +261,16 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 func TestDispatchCodeAndAskAdvisor(t *testing.T) {
 	tools, _ := localToolset(t, Options{
 		ExecCode: func(_ context.Context, script string) (string, error) { return "script:" + script, nil },
+		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
+			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
+		},
 		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
 			return kind + ":" + question + ":" + evidence, nil
 		},
 	})
 	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "script:return 1")
 	callTool(t, tools, "code", map[string]any{"script": "  "}, true, "script is required")
+	callTool(t, tools, "preview", map[string]any{"kind": "static", "path": "."}, false, "/preview/agent-1/")
 	callTool(t, tools, "ask_advisor", map[string]any{"kind": "debug", "question": "why", "evidence": "stack"}, false, "debug:why:stack")
 	if out, failed, _ := tools.Dispatch(t.Context(), "ask_advisor", `{"kind":"debug"}`); !failed || !strings.Contains(out, "missing argument") {
 		t.Fatalf("ask_advisor accepted missing arguments: %q %v", out, failed)

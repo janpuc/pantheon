@@ -165,7 +165,7 @@ func TestForgeEndpointsAndSmartHTTP(t *testing.T) {
 		t.Fatalf("preview failed status=%d body=%s", prevResp.StatusCode, prevBuf.String())
 	}
 
-	// 5. Land directly onto main -> refreshes SCIP/AST symbols and expires preview.
+	// 5. Land directly onto main -> refreshes SCIP/AST symbols while the preview stays viewable.
 	resp, raw = doJSON(http.MethodPost, "/api/v1/forge/changes/"+ch.ID+"/land", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("land status=%d body=%s", resp.StatusCode, string(raw))
@@ -187,16 +187,18 @@ func TestForgeEndpointsAndSmartHTTP(t *testing.T) {
 		t.Fatalf("symbol search failed status=%d body=%s", resp.StatusCode, string(raw))
 	}
 
-	// 7. Preview expires with 410 Gone after Land.
+	// 7. Preview remains viewable with 200 OK after Land.
 	prevReq2, _ := http.NewRequest(http.MethodGet, ts.URL+"/preview/"+ch.ID+"/index.html", nil)
 	prevReq2.Header.Set("Authorization", "Bearer "+tok)
 	prevResp2, err := http.DefaultClient.Do(prevReq2)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var prevBuf2 bytes.Buffer
+	_, _ = prevBuf2.ReadFrom(prevResp2.Body)
 	_ = prevResp2.Body.Close()
-	if prevResp2.StatusCode != http.StatusGone {
-		t.Fatalf("expected 410 Gone for landed preview, got %d", prevResp2.StatusCode)
+	if prevResp2.StatusCode != http.StatusOK || !strings.Contains(prevBuf2.String(), "Forge Preview") {
+		t.Fatalf("expected 200 OK for landed preview, got %d body=%s", prevResp2.StatusCode, prevBuf2.String())
 	}
 
 	// 8. Undo atomic rollback restores main and sets status back to ready.

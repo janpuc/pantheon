@@ -4,6 +4,7 @@ import { apiFetch, formatApiError, getForgeChange, getRunSteps, type ForgeChange
 import { ChevronPulse, shortModelName } from "../ui";
 import { deliveryEventWords, runCardEnded, runCardEndLine, runCardNow, type RunCard } from "../runCards";
 import { DiffLines } from "./DiffLines";
+import { LivingPreviewCard } from "./LivingPreviewCard";
 
 interface DeliveryEvent { change_id: string; kind: string; detail?: string; created_at: string }
 
@@ -30,14 +31,13 @@ export interface RunCardRowProps {
   step?: RunStep;
   mountedProject: string;
   onUndo: (change: string, label: string) => Promise<void>;
-  onDeliver: (change: string, label: string) => Promise<void>;
   onOpenHistory: (changeId?: string) => void;
 }
 
 // RunCardRow is a run started from the conversation, in place in the Stream. It is folded
 // by default and shows the title, what happens now or how it ended, and the agents that
 // joined. A click unfolds the checks, the diff and the steps.
-export const RunCardRow = memo(function RunCardRow({ card, change, step, mountedProject, onUndo, onDeliver, onOpenHistory }: RunCardRowProps) {
+export const RunCardRow = memo(function RunCardRow({ card, change, step, mountedProject, onUndo, onOpenHistory }: RunCardRowProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState<ForgeChange | null>(null);
@@ -67,7 +67,9 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
   const title = change?.title || `Work in ${card.spaceId || "this Space"}`;
   const label = card.spaceId && card.spaceId !== mountedProject ? `${card.spaceId} ${displayId}`.trim() : displayId;
   const canUndo = card.state === "delivered" && Boolean(changeId) && (!change || change.status === "landed");
-  const canDeliver = card.state === "ready" && Boolean(changeId) && (!change || change.status === "ready");
+  const preview = detail || change;
+  const previewURL = preview?.preview_url;
+  const screenshotID = preview?.screenshot_artifact_id;
   const status = ended ? runCardEndLine({ ...card, displayId }) : `${runCardNow(change, step)}   ${formatTimer(now - new Date(card.startedAt).getTime())}`;
   const tone = card.state === "failed" ? "text-[var(--crimson)]" : card.state === "delivered" || card.state === "ready" ? "text-emerald-600 dark:text-emerald-400" : ended ? "text-[var(--ink-secondary)]" : "text-[var(--ink-primary)]";
 
@@ -102,7 +104,21 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
         </span>
       </button>
 
-      {(card.forks.length > 0 || canUndo || canDeliver) && (
+      {(previewURL || screenshotID) && (
+        <div className="px-4 pb-3 pl-11">
+          <LivingPreviewCard
+            title={title}
+            url={previewURL}
+            agentID={preview?.id || changeId || card.runId}
+            artifactID={screenshotID}
+            status={preview?.status || card.state}
+            model={card.model}
+            compact
+          />
+        </div>
+      )}
+
+      {(card.forks.length > 0 || canUndo) && (
         <div className="px-4 pb-3 pl-11 space-y-1">
           {card.forks.map((f) => {
             const state = f.state || (ended ? (card.state === "delivered" || card.state === "ready" ? "done" : "stopped") : "");
@@ -117,10 +133,9 @@ export const RunCardRow = memo(function RunCardRow({ card, change, step, mounted
               </div>
             );
           })}
-          {(canUndo || canDeliver) && (
+          {canUndo && (
             <div className="pt-1 flex gap-2">
-              {canUndo && <button type="button" disabled={busy} onClick={() => void act(onUndo)} className="cr-press inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium border border-[var(--hairline-strong)] hover:border-[var(--oculus)] hover:text-[var(--oculus)] disabled:opacity-50 cursor-pointer"><Undo2 className="w-3.5 h-3.5" />{busy ? "Undoing" : "Undo"}</button>}
-              {canDeliver && <button type="button" disabled={busy} onClick={() => void act(onDeliver)} className="cr-press inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium border border-[var(--oculus)]/50 text-[var(--oculus)] hover:bg-[var(--oculus-dim)] disabled:opacity-50 cursor-pointer"><Check className="w-3.5 h-3.5" />{busy ? "Delivering" : "Deliver"}</button>}
+              <button type="button" disabled={busy} onClick={() => void act(onUndo)} className="cr-press inline-flex items-center gap-1.5 min-h-[40px] px-3 text-xs font-medium border border-[var(--hairline-strong)] hover:border-[var(--oculus)] hover:text-[var(--oculus)] disabled:opacity-50 cursor-pointer"><Undo2 className="w-3.5 h-3.5" />{busy ? "Undoing" : "Undo"}</button>
             </div>
           )}
         </div>

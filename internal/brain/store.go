@@ -282,7 +282,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_agents_space ON agents(space_id)`,
 		`CREATE TABLE IF NOT EXISTS tool_calls (agent_id TEXT NOT NULL, seq BIGINT NOT NULL, lease_epoch BIGINT NOT NULL, tool TEXT NOT NULL, args_json TEXT NOT NULL DEFAULT '{}', effect TEXT NOT NULL DEFAULT 'read', status TEXT NOT NULL DEFAULT 'intent', result_json TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (agent_id, seq))`,
 		`CREATE INDEX IF NOT EXISTS idx_tool_calls_agent_status ON tool_calls(agent_id, status)`,
-		`CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'static', url TEXT NOT NULL DEFAULT '', artifact_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ready', expires_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'static', url TEXT NOT NULL DEFAULT '', artifact_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ready', expires_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, blob_hash TEXT NOT NULL DEFAULT '', target_url TEXT NOT NULL DEFAULT '', sandbox_json TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS idx_previews_space ON previews(space_id)`,
 		`CREATE TABLE IF NOT EXISTS blocked_items (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'question', title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', resume TEXT NOT NULL DEFAULT '', opened_at TIMESTAMP NOT NULL, closed_at TIMESTAMP NULL, answer_json TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS idx_blocked_items_space_open ON blocked_items(space_id, closed_at)`,
@@ -390,6 +390,15 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if err := s.addColumn(ctx, "forge_changes", "file_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
+	}
+	for column, definition := range map[string]string{
+		"blob_hash":    "TEXT NOT NULL DEFAULT ''",
+		"target_url":   "TEXT NOT NULL DEFAULT ''",
+		"sandbox_json": "TEXT NOT NULL DEFAULT ''",
+	} {
+		if err := s.addColumn(ctx, "previews", column, definition); err != nil {
+			return err
+		}
 	}
 	if err := s.addColumn(ctx, "projects", "delivery", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
 		return err

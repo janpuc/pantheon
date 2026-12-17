@@ -32,7 +32,7 @@ type RunCardView struct {
 // RunCardFork is an agent that joined a run: a subscription session, a failover, a
 // parallel attempt or a CI repair.
 type RunCardFork struct {
-	ID, Kind, Model, Text, State string
+	ID, Kind, Model, Name, Text, State string
 }
 
 // runCardAdvice tells a failed turn that the work it started goes on in its card.
@@ -244,6 +244,20 @@ func (m Model) resolveRunCard(v RunCardView, expanded bool, width int) RunCardVi
 		v.Model = defaultIfEmpty(v.Model, m.forgeChangeModel(*ch))
 	}
 	v.Title = defaultIfEmpty(v.Title, "Work in "+defaultIfEmpty(v.SpaceID, "this Space"))
+	for i := range v.Forks {
+		if v.Forks[i].Name != "" {
+			continue
+		}
+		for _, ag := range m.agents {
+			if ag.ID == v.Forks[i].ID {
+				v.Forks[i].Name = agentDisplayName(ag)
+				break
+			}
+		}
+		if v.Forks[i].Name == "" && m.focusedAgent != nil && m.focusedAgent.ID == v.Forks[i].ID {
+			v.Forks[i].Name = agentDisplayName(*m.focusedAgent)
+		}
+	}
 	switch v.State {
 	case "delivered":
 		v.CanUndo = v.ChangeID != "" && (ch == nil || ch.Status == brain.ForgeStatusLanded)
@@ -382,7 +396,11 @@ func renderRunCard(theme Theme, v RunCardView, docW int, expanded, focused, hove
 			model = opts.ModelName(f.Model)
 		}
 		what := strings.TrimRight(defaultIfEmpty(f.Text, "Another agent joined."), ".")
-		left := "     " + theme.MetaText.Render("↳") + " " + strings.Join(appendNonEmpty(nil, pick(model != "", theme.AsstLabel.Render(model), ""), theme.TextStyle.Render(clipText(what, max(8, contentW-ansi.StringWidth(model)-14)))), "  ")
+		name := ""
+		if f.Name != "" {
+			name = theme.AsstLabel.Render(clipText(f.Name, 20))
+		}
+		left := "     " + theme.MetaText.Render("↳") + " " + strings.Join(appendNonEmpty(nil, name, pick(model != "", theme.AsstLabel.Render(model), ""), theme.TextStyle.Render(clipText(what, max(8, contentW-ansi.StringWidth(model)-ansi.StringWidth(name)-18)))), "  ")
 		lines = append(lines, rowWithRight(left, mark+" ", docW))
 	}
 	if expanded {
