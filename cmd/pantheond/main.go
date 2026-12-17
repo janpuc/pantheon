@@ -182,6 +182,13 @@ func main() {
 	}
 
 	apiAdapter := engine.NewAPIAdapter(llmURL, gatewayKey, nil)
+	apiAdapter.ModelOptions = make(map[string]engine.APIModelOptions)
+	for _, model := range tankRouter.ModelsConfig() {
+		apiAdapter.ModelOptions[strings.ToLower(model.LogicalModel())] = engine.APIModelOptions{
+			ReasoningEffort: model.ReasoningEffort,
+			MaxOutputTokens: model.MaxOutputTokens,
+		}
+	}
 	if len(srvCfg.Providers) > 0 {
 		apiAdapter.Providers = make(map[string]engine.ProviderEndpoint, len(srvCfg.Providers))
 		for name, p := range srvCfg.Providers {
@@ -226,7 +233,13 @@ func main() {
 		})
 		ing.Start(ctx)
 	}
+	internalMCP := envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp")
+	agentMCPSecret := envOr("PANTHEON_SESSION_KEY", envOr("PANTHEON_AUTH_TOKEN", envOr("PANTHEON_OIDC_CLIENT_SECRET", subRunnerToken)))
 	wfManager := workflow.NewManager(workflow.Manager{
+		WorkerMode:         srvCfg.Worker.Mode,
+		AgentMCPURL:        internalMCP,
+		AgentMCPSecret:     agentMCPSecret,
+		AgentTelemetry:     mcpClient,
 		Brain:              brainEngine,
 		Router:             tankRouter,
 		LLM:                apiAdapter,
@@ -335,7 +348,7 @@ func main() {
 		WebPush:         webPush,
 		PublicURL:       publicURL,
 		WebFS:           webAssets,
-		InternalMCP:     envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp"),
+		InternalMCP:     internalMCP,
 		InternalMCPTok:  os.Getenv("PANTHEON_AUTH_TOKEN"),
 		SubRunnerURL:    subRunnerURL,
 		SubRunnerToken:  subRunnerToken,
@@ -367,6 +380,8 @@ func main() {
 	if metrics.Telemetry != nil {
 		metrics.Telemetry.CodeModePoolReady.Set(2)
 	}
+
+	httpHandler := srv.Handler()
 
 	// Start Restate service endpoint on :9080 and self-register with Restate Admin API.
 	restateSrv := wfManager.BuildRestateServer()
@@ -441,7 +456,6 @@ func main() {
 		}
 	})
 
-	httpHandler := srv.Handler()
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           httpHandler,

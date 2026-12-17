@@ -17,6 +17,14 @@ When `worker.driver=k8s-job`, `RunWorkflow` dispatches an isolated Kubernetes Jo
 2. **Three-tier `mise`-first tooling**: `pantheon-worker` ships with `mise`, `git`, `ripgrep`, `fd`, and `jq` preinstalled. If the target repository includes a `mise.toml` or `.tool-versions`, the worker resolves the exact project toolchain cleanly without ad-hoc `curl | sh` or `apt-get` installs.
 3. **Optional shared tool cache PVC**: setting `worker.toolCache.enabled=true` mounts a shared PVC for `mise` downloads so repeated Go, Node, Rust, or Python builds start warm. When using a `ReadWriteOnce` storage class alongside `maxConcurrentRuns > 1`, Pantheon schedules concurrent worker Jobs with pod affinity to the cache volume's node so pods never stall on multi-attach errors.
 
+## Forge Worker Modes
+
+Agent mode works against the pinned checkout. The model reads, edits, and tests files in the sandbox. Model turns and tool batches are journaled separately for API models, and individual calls appear in the Step Rail. A failed verification sends sensor output back into the same conversation for repair. Forge records additions, edits, and deletions without writing the files back over the sandbox.
+
+Subscription models use the same toolset over a run-scoped MCP endpoint. The journal stores each CLI session as one step, with a 15-minute session limit or the remaining run wall clock budget, whichever is shorter.
+
+Bundle mode requests file contents in one JSON response before verification. It remains the automatic choice for empty Spaces and Spaces with only a root README.
+
 ## Multi-Language Auto-Sensors and Three-Strike Loop-Breaker
 
 Workers never declare success on unverified code. Before a change turns ready, the worker inspects the repository and executes deterministic verification sensors automatically:

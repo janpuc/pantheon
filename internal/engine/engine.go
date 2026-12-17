@@ -85,6 +85,7 @@ type StreamEvent struct {
 
 type TurnRequest struct {
 	Model             string
+	Role              string
 	Effort            string
 	SystemPrompt      string
 	CompiledPacket    string
@@ -99,6 +100,9 @@ type TurnRequest struct {
 	MCPServerURL      string
 	MCPToken          string
 	WorkDir           string
+
+	apiTools           []map[string]any
+	apiMaxOutputTokens int
 }
 
 type ToolTrace struct {
@@ -118,6 +122,7 @@ type TurnResult struct {
 	FallbackFrom   string      `json:"fallback_from,omitempty"`
 	QuotaWarning   string      `json:"quota_warning,omitempty"`
 	Text           string      `json:"text"`
+	FinishReason   string      `json:"finish_reason,omitempty"`
 	Thinking       string      `json:"thinking,omitempty"`
 	RecalledClaims []string    `json:"recalled_claims,omitempty"`
 	ToolTraces     []ToolTrace `json:"tool_traces,omitempty"`
@@ -198,7 +203,9 @@ func BuildCLIPrompt(req TurnRequest) string {
 // AssembleMessages builds the strict prompt-cache-stable message layout.
 func AssembleMessages(req TurnRequest) []Message {
 	msgs := make([]Message, 0, len(req.History)+4)
-	msgs = append(msgs, Message{Role: "system", Content: StaticDoctrine})
+	if !req.DisableTools {
+		msgs = append(msgs, Message{Role: "system", Content: StaticDoctrine})
+	}
 	for _, sys := range []string{req.CompiledPacket, req.LocalSystemPrompt} {
 		if strings.TrimSpace(sys) != "" {
 			msgs = append(msgs, Message{Role: "system", Content: sys})

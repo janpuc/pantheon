@@ -25,6 +25,7 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/telemetry"
+	restate "github.com/restatedev/sdk-go"
 )
 
 func buildTestManager(t *testing.T, srv *httptest.Server) *Manager {
@@ -102,6 +103,70 @@ func (r freshLocalRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, cm
 func (r freshLocalRuntime) Create(_ context.Context, spec runtime.SandboxSpec) (runtime.SandboxHandle, error) {
 	dir := filepath.Join(r.root, spec.RunID)
 	return runtime.SandboxHandle{ID: spec.RunID, WorkDir: dir, Driver: "local", LandlockActive: true}, os.MkdirAll(dir, 0o750)
+}
+
+func TestRepoBackedBuildUsesPinnedForgeBaseAndRejectsModuleChange(t *testing.T) {
+	const module = "module example.org/space\n\ngo 1.24\n"
+	const path = "src/feature.go"
+	const brief = "Add a feature to `src/feature.go`."
+	source := "package product\n// " + strings.Repeat("x", 17<<10) + "\n// end of named source\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string
+			Messages []engine.Message
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.Messages) < 2 {
+			t.Error("missing system prompt or brief")
+			return
+		}
+		system, prompt := req.Messages[0].Content, req.Messages[len(req.Messages)-1].Content
+		if strings.Contains(system, "example.com/app") || !strings.Contains(system, "example.org/space") {
+			t.Errorf("unexpected system prompt: %s", system)
+		}
+		for _, want := range []string{"Tracked files (paths only):\n", "\ngo.mod\n" + path + "\n", module, source} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("repository context omitted %q", want[:min(len(want), 80)])
+			}
+		}
+		if req.Model == "openai/primary-test" {
+			respondBundle(w, "Replaced the module.", map[string]string{"go.mod": "module example.org/wrong\n"})
+			return
+		}
+		if !strings.Contains(prompt, "go.mod changes the existing module line") {
+			t.Error("next model did not receive the protected path rejection")
+		}
+		respondBundle(w, "Added the feature.", map[string]string{path: source + "\nfunc Feature() {}\n"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, brief)
+	in.JournalVersion, in.Budget.MaxSteps = reliabilityJournalVersion, 1
+	in.RepoURL = "file:///unused-external-checkout"
+	seed := &brain.ForgeChange{ID: "seed-repo", SpaceID: in.ProjectID, Status: brain.ForgeStatusReady, Files: map[string]string{"go.mod": module, path: source}}
+	if err := m.Brain.Store.UpsertForgeChange(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Forge.LandChange(t.Context(), seed.ID); err != nil {
+		t.Fatal(err)
+	}
+	base, err := m.Forge.HeadCommit(t.Context(), in.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		if name == "clone_git_workspace" {
+			t.Fatal("an existing Forge mirror should be used instead of cloning")
+		}
+		return fn(t.Context())
+	})
+	if err != nil || v == nil || !v.Success || !slices.Equal(v.FilesCreated, []string{path}) {
+		t.Fatalf("protected bundle did not fail over to a valid change: %+v %v", v, err)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+	if err != nil || !slices.Equal(ch.ParentIDs, []string{base}) {
+		t.Fatalf("change is not pinned to Forge main: %+v %v", ch, err)
+	}
 }
 
 func TestNativeForgeFollowupReadsLandedMainAndDiffsAgainstIt(t *testing.T) {
@@ -315,6 +380,59 @@ func TestRunWorkflowReplaysV135Journal(t *testing.T) {
 	}
 }
 
+func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
+	dir := t.TempDir()
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer srv.Close()
+	m := buildTestManagerAt(t, srv, dir)
+	in := testBuildInput(t, m, "Create a package")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.executeRunSteps(ctx, in, nil)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("generation did not start")
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM runs WHERE id = ?", in.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if !m.runStopped(ctx, in.RunID) {
+		t.Fatal("a missing run must be stopped")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, errRunGone) || !restate.IsTerminalError(durableRunError(err)) || !restate.IsTerminalError(durableRunError(sql.ErrNoRows)) {
+			t.Fatalf("missing run did not stop terminally: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("workflow did not stop")
+	}
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("provider request did not cancel")
+	}
+}
+
 func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
 	for _, tc := range []struct{ name, trigger string }{
 		{"after_artifact", "BEFORE UPDATE OF status ON runs WHEN NEW.status='succeeded'"},
@@ -396,6 +514,132 @@ func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
 				t.Fatalf("Expected one artifact: %+v %v", arts, err)
 			}
 		})
+	}
+}
+
+type repairTestRuntime struct {
+	fakeRuntime
+	verifications int
+}
+
+func (rt *repairTestRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	if slices.Equal(cmd, []string{"test", "-f", "main.go"}) {
+		rt.verifications++
+		if rt.verifications == 1 {
+			return runtime.ExecResult{ExitCode: 1, Stderr: "missing main.go marker"}, nil
+		}
+	}
+	return rt.fakeRuntime.Exec(ctx, h, cmd, opts)
+}
+
+func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
+	const (
+		first  = "openai/primary-test"
+		second = "anthropic/claude-test"
+		third  = "google/gemini-test"
+		fourth = "opencode-go/repair-test"
+	)
+	models := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string
+			Messages []engine.Message
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		models <- req.Model
+		switch req.Model {
+		case first:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":50}}\n\n")
+		case second:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case third, fourth:
+			if req.Model == fourth && !strings.Contains(req.Messages[len(req.Messages)-1].Content, "missing main.go marker") {
+				t.Error("repair did not receive sensor feedback")
+			}
+			respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+		}
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.LLM.IdleReadTimeout = 100 * time.Millisecond
+	rt := &repairTestRuntime{}
+	m.Runtime = rt
+	roles := m.Router.RolesConfig()
+	roles.Code.Fallbacks = []string{second, third, fourth}
+	m.Router.SetRolesConfig(roles)
+	in := testBuildInput(t, m, "Create a package")
+	in.JournalVersion = reliabilityJournalVersion
+	in.Budget.MaxSteps, in.Budget.MaxStrikes = 2, 1
+	type entry struct {
+		name   string
+		output []byte
+	}
+	var journal []entry
+	v, err := m.executeRunSteps(t.Context(), in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		out, err := fn(t.Context())
+		if err == nil {
+			journal = append(journal, entry{name, out})
+		}
+		return out, err
+	})
+	if err != nil || v == nil || !v.Success || rt.verifications != 2 {
+		t.Fatalf("expected successful repair after two model failures: %+v %v, verifications=%d", v, err, rt.verifications)
+	}
+	var got []string
+	for len(models) > 0 {
+		got = append(got, <-models)
+	}
+	if !slices.Equal(got, []string{first, second, third, fourth}) {
+		t.Fatalf("failed models were not skipped: %v", got)
+	}
+	run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	if err != nil || run.InputTokens != 10 || run.OutputTokens <= 50 {
+		t.Fatalf("failed attempt usage was not included: %+v %v", run, err)
+	}
+	v, err = m.executeRunSteps(t.Context(), in, func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
+		if len(journal) == 0 || journal[0].name != name {
+			t.Fatalf("replay diverged at %q", name)
+		}
+		out := journal[0].output
+		journal = journal[1:]
+		return out, nil
+	})
+	if err != nil || v == nil || !v.Success || len(journal) != 0 {
+		t.Fatalf("failover journal did not replay: %+v %v", v, err)
+	}
+}
+
+func TestDurableRunWallBudgetStopsGenerationAndKeepsUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":20}}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Create a package")
+	in.JournalVersion, in.Budget.MaxWallSec = reliabilityJournalVersion, 1
+	if err := m.Brain.Store.UpsertForgeChange(t.Context(), &brain.ForgeChange{ID: "chg-" + in.RunID, RunID: in.RunID, SpaceID: in.ProjectID, Status: brain.ForgeStatusForging}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	v, err := m.executeRunSteps(ctx, in, nil)
+	if err != nil || v == nil || v.Success || !strings.Contains(v.Summary, "1-second wall clock budget") {
+		t.Fatalf("expected a timed out verdict: %+v %v", v, err)
+	}
+	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil || run.Status != "timed_out" || run.InputTokens != 4 || run.OutputTokens != 20 {
+		t.Fatalf("expected timed_out and recorded usage: %+v %v", run, err)
+	}
+	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if err != nil || ch.Status != brain.ForgeStatusFailed {
+		t.Fatalf("timed out change remained active: %+v %v", ch, err)
 	}
 }
 

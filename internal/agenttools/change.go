@@ -1,0 +1,80 @@
+package agenttools
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/janpuc/pantheon/internal/redact"
+	"github.com/janpuc/pantheon/internal/runtime"
+)
+
+type Change struct {
+	Files        map[string]string `json:"files,omitempty"`
+	DeletedFiles []string          `json:"deleted_files,omitempty"`
+}
+
+// CollectChange exports the sandbox changes representable as Forge file contents and deletions.
+func (t *Toolset) CollectChange(ctx context.Context, include func(string) bool) (Change, error) {
+	diff, err := t.diff(ctx, "--raw", "-z", "--no-renames")
+	if err != nil {
+		return Change{}, err
+	}
+	out := Change{Files: make(map[string]string)}
+	if diff == "" {
+		return out, nil
+	}
+	records := strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00")
+	if len(records)%2 != 0 {
+		return Change{}, fmt.Errorf("invalid sandbox Git diff")
+	}
+	const maxChangeBytes = 2 << 20
+	total := 0
+	for i := 0; i < len(records); i += 2 {
+		raw := records[i+1]
+		if !include(raw) {
+			continue
+		}
+		path, err := t.requiredFilePath(raw)
+		if err != nil || path != raw || !utf8.ValidString(path) {
+			return Change{}, fmt.Errorf("invalid sandbox change path: %q", raw)
+		}
+		fields := strings.Fields(records[i])
+		if len(fields) != 5 {
+			return Change{}, fmt.Errorf("invalid sandbox Git diff for %q", path)
+		}
+		oldMode, newMode, status := strings.TrimPrefix(fields[0], ":"), fields[1], fields[4]
+		isRegular := func(mode string) bool { return mode == "100644" || mode == "100755" }
+		if status == "D" && isRegular(oldMode) {
+			out.DeletedFiles = append(out.DeletedFiles, path)
+			continue
+		}
+		if !(status == "A" && newMode == "100644" || status == "M" && isRegular(oldMode) && newMode == oldMode) {
+			return Change{}, fmt.Errorf("Forge cannot publish the file type or mode change at %q", path)
+		}
+		body, err := t.fileExec(ctx, path, `
+if [ ! -f "$1" ]; then
+	printf '%s\n' "not a regular file: $1" >&2
+	exit 1
+fi
+exec head -c "$2" -- "$1"
+`, runtime.ExecOpts{}, strconv.Itoa(maxChangeBytes-total+1))
+		if err != nil {
+			return Change{}, err
+		}
+		total += len(body)
+		if total > maxChangeBytes {
+			return Change{}, fmt.Errorf("Forge agent changes exceed 2 MiB of file contents")
+		}
+		if !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
+			return Change{}, fmt.Errorf("Forge cannot publish the binary file %q", path)
+		}
+		if redact.RedactText(body) != body {
+			return Change{}, fmt.Errorf("Forge cannot publish %q because it contains sensitive information", path)
+		}
+		out.Files[path] = body
+	}
+	return out, nil
+}

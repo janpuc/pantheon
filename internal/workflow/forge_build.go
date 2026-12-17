@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
@@ -21,28 +21,10 @@ import (
 var (
 	errNoChangedFiles = errors.New("The model returned no changed product files")
 	errInvalidBundle  = errors.New("Invalid generated file bundle")
+	errRunGone        = errors.New("Run no longer exists")
 )
 
-func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string) (string, string, error) {
-	if _, err := m.Forge.EnsureRepo(ctx, spaceID); err != nil {
-		return "", "", err
-	}
-	if commit == "" {
-		var err error
-		commit, err = m.Forge.HeadCommit(ctx, spaceID)
-		if err != nil {
-			return "", "", err
-		}
-	}
-	files, err := m.Forge.ReadCommitFiles(ctx, spaceID, commit)
-	if err != nil {
-		return "", "", err
-	}
-	for name := range files {
-		if forge.IsProcessFile(name) {
-			delete(files, name)
-		}
-	}
+func (m *Manager) installForgeTree(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string) error {
 	reader, writer := io.Pipe()
 	archiveErr := make(chan error, 1)
 	go func() {
@@ -54,49 +36,18 @@ func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle
 	_ = reader.Close()
 	streamErr := <-archiveErr
 	if err != nil || res.ExitCode != 0 {
-		return "", "", fmt.Errorf("Could not unpack the Forge base (exit %d): %v %s", res.ExitCode, err, res.Stderr)
+		return fmt.Errorf("Could not unpack the Forge base (exit %d): %v %s", res.ExitCode, err, res.Stderr)
 	}
-	if streamErr != nil {
-		return "", "", streamErr
-	}
-	var outline strings.Builder
-	fmt.Fprintf(&outline, "Forge main at %s\nFiles: %s\n", commit, strings.Join(mapKeys(files), ", "))
-	if res, err := m.Runtime.Exec(ctx, h, []string{"code-intel", "outline"}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second}); err == nil && res.ExitCode == 0 {
-		outline.WriteString(strings.TrimSpace(res.Stdout[:min(2400, len(res.Stdout))]))
-	}
-	// API models cannot read the sandbox directly. Include small existing files in their prompt.
-	// Secret looking paths stay in the sandbox and are listed by name only, every other body
-	// is redacted before it leaves the Space.
-	const maxSourceBytes = 16 << 10
-	var omitted []string
-	for _, name := range mapKeys(files) {
-		if forge.IsSecretPath(name) {
-			omitted = append(omitted, name)
-			continue
-		}
-		data := redact.RedactText(files[name])
-		if outline.Len()+len(name)+len(data)+20 < maxSourceBytes {
-			fmt.Fprintf(&outline, "\n\nFile %s:\n%s", name, data)
-		}
-	}
-	if len(omitted) > 0 {
-		outline.WriteString("\n\nFiles left out of this outline:")
-		for _, name := range omitted {
-			fmt.Fprintf(&outline, "\n- %s: omitted, may hold secrets", name)
-		}
-	}
-	return commit, outline.String(), nil
+	return streamErr
 }
 
-// restoreForgeBase puts the pinned Forge base back into the sandbox for the paths a
-// previous attempt wrote. Without it a failed attempt leaves its files behind and the
-// next attempt verifies against files the Land step will not publish.
-func (m *Manager) restoreForgeBase(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string, previous map[string]string) error {
-	if commit == "" || len(previous) == 0 || m.Forge == nil {
+// restoreWorkerBase reverts paths from the previous attempt so verification matches what Land can publish.
+func (m *Manager) restoreWorkerBase(ctx context.Context, h runtime.SandboxHandle, spaceID string, repo workerCheckout, previous map[string]string) error {
+	if repo.Commit == "" || len(previous) == 0 {
 		return nil
 	}
 	paths := mapKeys(previous)
-	base, err := m.Forge.ReadCommitPaths(ctx, spaceID, commit, paths)
+	base, err := m.readWorkerBase(ctx, h, spaceID, repo, paths)
 	if err != nil {
 		return fmt.Errorf("read the Forge base for the sandbox restore: %w", err)
 	}
@@ -125,7 +76,7 @@ func (m *Manager) restoreForgeBase(ctx context.Context, h runtime.SandboxHandle,
 	return nil
 }
 
-func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, refused map[string]bool) string {
+func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, current string, failed map[string]bool, wrap bool) string {
 	if m.Router == nil {
 		return ""
 	}
@@ -139,10 +90,14 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, role, curren
 		}
 		candidates := append([]string{p.PrimaryModel}, p.Fallbacks...)
 		if i := slices.Index(candidates, current); i >= 0 {
-			candidates = candidates[i+1:]
+			if wrap {
+				candidates = slices.Concat(candidates[i+1:], candidates[:i])
+			} else {
+				candidates = candidates[i+1:]
+			}
 		}
 		for _, model := range candidates {
-			if model == "" || model == current || refused[model] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
+			if model == "" || strings.EqualFold(model, current) || failed[strings.ToLower(model)] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
 				continue
 			}
 			if role == string(router.RoleCode) {
@@ -320,12 +275,22 @@ func (m *Manager) buildForgeGate(ctx context.Context, in RunInput, ch *brain.For
 }
 
 func (m *Manager) runStopped(ctx context.Context, id string) bool {
-	if ctx.Err() != nil {
-		return true
+	return m.runStopError(ctx, id) != nil
+}
+
+func (m *Manager) runStopError(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if run, err := m.Brain.Store.GetRun(ctx, id); err == nil && (run.Status == "cancelled" || run.Status == "timed_out") {
-		return true
+	run, err := m.Brain.Store.GetRun(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errRunGone
 	}
-	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, id)
-	return err == nil && ch.Status == brain.ForgeStatusAbandoned
+	if err == nil && (run.Status == "cancelled" || run.Status == "timed_out") {
+		return context.Canceled
+	}
+	if ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, id); err == nil && ch.Status == brain.ForgeStatusAbandoned {
+		return context.Canceled
+	}
+	return nil
 }

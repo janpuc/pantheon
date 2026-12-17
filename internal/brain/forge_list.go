@@ -36,7 +36,7 @@ func (s *Store) ListForgeChangeSummaries(ctx context.Context, spaceID string, st
 // by it: Postgres rejects a NUL character when it converts them to jsonb, and one such
 // change would fail the whole list. The file count comes from the column filled on write.
 func forgeChangeSummaryQuery() string {
-	cols := strings.NewReplacer("diff_ast", "'' AS diff_ast", "diff_text", "'' AS diff_text", "files_json", "'{}' AS files_json", ", brief,", ", '' AS brief,").Replace(forgeChangeCols)
+	cols := strings.NewReplacer("diff_ast", "'' AS diff_ast", "diff_text", "'' AS diff_text", ", files_json,", ", '{}' AS files_json,", ", brief,", ", '' AS brief,").Replace(forgeChangeCols)
 	return `WITH selected AS (
 		SELECT ` + cols + `, file_count
 		FROM forge_changes WHERE (?='' OR space_id=?) AND (?='' OR status=?)

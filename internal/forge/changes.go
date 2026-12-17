@@ -127,7 +127,7 @@ func validateLand(ch *brain.ForgeChange) error {
 
 func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain.ForgeChange) (string, error) {
 	// Fast-forward path when change carries no inline file map and its CommitID already exists in bare repo.
-	if len(ch.Files) == 0 && strings.TrimSpace(ch.CommitID) != "" {
+	if len(ch.Files) == 0 && len(ch.DeletedFiles) == 0 && strings.TrimSpace(ch.CommitID) != "" {
 		commitID := strings.TrimSpace(ch.CommitID)
 		if out, err := runGit(ctx, "", nil, "--git-dir", repoPath, "cat-file", "-t", commitID); err == nil && strings.TrimSpace(string(out)) == "commit" {
 			if _, err := runGit(ctx, "", nil, "--git-dir", repoPath, "merge-base", "--is-ancestor", preOpID, commitID); err == nil {
@@ -162,9 +162,23 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 		}
 		files[rel] = content
 	}
-	if len(files) > 0 && len(ch.ParentIDs) == 1 && isCommitID(ch.ParentIDs[0]) && preOpID != ch.ParentIDs[0] {
+	deleted := make(map[string]bool, len(ch.DeletedFiles))
+	for _, raw := range ch.DeletedFiles {
+		rel, ok := ProductPath(raw)
+		if !ok {
+			return "", fmt.Errorf("invalid deleted file path in Forge change: %q", raw)
+		}
+		if _, exists := files[rel]; exists || deleted[rel] {
+			return "", fmt.Errorf("Two change entries target %q", rel)
+		}
+		deleted[rel] = true
+	}
+	if len(files)+len(deleted) > 0 && len(ch.ParentIDs) == 1 && isCommitID(ch.ParentIDs[0]) && preOpID != ch.ParentIDs[0] {
 		args := []string{"--git-dir", repoPath, "--literal-pathspecs", "diff", "--name-only", ch.ParentIDs[0], preOpID, "--"}
 		for path := range files {
+			args = append(args, path)
+		}
+		for path := range deleted {
 			args = append(args, path)
 		}
 		diff, err := runGit(ctx, "", nil, args...)
@@ -175,7 +189,7 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 			return "", fmt.Errorf("Main changed the same files after this build started. Abandon and retry the change against main: %w", brain.ErrStateChanged)
 		}
 	}
-	if len(ch.Files) > 0 && len(files) == 0 {
+	if len(ch.Files) > 0 && len(files)+len(deleted) == 0 {
 		return "", fmt.Errorf("This change has no product files to land: %w", brain.ErrStateChanged)
 	}
 
@@ -192,14 +206,34 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 		return "", fmt.Errorf("check out the pre-land commit: %w", err)
 	}
 
-	for rel, content := range files {
-		dst := filepath.Join(tmpDir, rel)
-		for path := dst; path != tmpDir; path = filepath.Dir(path) {
-			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-				return "", fmt.Errorf("Cannot write change file through a symbolic link: %q", rel)
-			} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", err
+	for rel := range deleted {
+		dst, err := landFilePath(tmpDir, rel)
+		if err != nil {
+			return "", err
+		}
+		info, err := os.Lstat(dst)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("Cannot delete a non-regular change file: %q", rel)
+		}
+		if err := os.Remove(dst); err != nil {
+			return "", fmt.Errorf("delete file %s: %w", rel, err)
+		}
+		for dir := filepath.Dir(dst); dir != tmpDir; dir = filepath.Dir(dir) {
+			if err := os.Remove(dir); err != nil {
+				break
 			}
+		}
+	}
+	for rel, content := range files {
+		dst, err := landFilePath(tmpDir, rel)
+		if err != nil {
+			return "", err
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 			return "", fmt.Errorf("create parent dir for %s: %w", rel, err)
@@ -229,6 +263,18 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 		return "", fmt.Errorf("push landed commit: %w", err)
 	}
 	return strings.TrimSpace(string(commit)), nil
+}
+
+func landFilePath(root, rel string) (string, error) {
+	dst := filepath.Join(root, rel)
+	for path := dst; path != root; path = filepath.Dir(path) {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("Cannot apply change through a symbolic link: %q", rel)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return dst, nil
 }
 
 func (m *Manager) mirrorPushMain(ctx context.Context, repoPath, rawURL string) error {

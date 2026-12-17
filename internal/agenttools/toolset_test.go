@@ -1,0 +1,226 @@
+package agenttools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/runtime"
+)
+
+func localToolset(t *testing.T, opts Options) (*Toolset, string) {
+	t.Helper()
+	dir := t.TempDir()
+	tools, err := NewToolset(&runtime.LocalRuntime{}, runtime.SandboxHandle{WorkDir: dir}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tools, dir
+}
+
+func callTool(t *testing.T, tools *Toolset, name string, args map[string]any, isError bool, contains string) string {
+	t.Helper()
+	raw := "{}"
+	if args != nil {
+		b, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = string(b)
+	}
+	out, failed, finished := tools.Dispatch(t.Context(), name, raw)
+	if failed != isError || finished != (name == "finish" && !isError) || !strings.Contains(out, contains) {
+		t.Fatalf("%s: output %q, error %v, finished %v. Want output containing %q and error %v", name, out, failed, finished, contains, isError)
+	}
+	return out
+}
+
+func TestDispatchPathConfinement(t *testing.T) {
+	tools, dir := localToolset(t, Options{})
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), filepath.Join(dir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	for path, message := range map[string]string{
+		"../x": "outside", "/etc/passwd": "outside", ".git/config": ".git",
+		"nested/.git": ".git", "outside/x": "symlink", "dangling": "symlink",
+	} {
+		t.Run(path, func(t *testing.T) {
+			callTool(t, tools, "read_file", map[string]any{"path": path}, true, message)
+			callTool(t, tools, "write_file", map[string]any{"path": path, "content": "data"}, true, message)
+		})
+	}
+	callTool(t, tools, "write_file", map[string]any{"path": filepath.Join(dir, "inside/a"), "content": "data"}, false, "inside/a")
+	callTool(t, tools, "read_file", map[string]any{"path": "inside/./a"}, false, "1 | data")
+}
+
+func TestDispatchReadAndEditFile(t *testing.T) {
+	tools, _ := localToolset(t, Options{})
+	path := "nested/notes.txt"
+	callTool(t, tools, "write_file", map[string]any{
+		"path": path, "content": "aaa\none\ntwo\n" + strings.Repeat("extra\n", 402),
+	}, false, "Wrote")
+	callTool(t, tools, "edit_file", map[string]any{"path": path, "old_text": "missing", "new_text": "new"}, true, "zero matches")
+	callTool(t, tools, "edit_file", map[string]any{"path": path, "old_text": "aa", "new_text": "new"}, true, "multiple matches")
+	callTool(t, tools, "edit_file", map[string]any{"path": path, "old_text": "one", "new_text": "new"}, false, "2 | new")
+	out := callTool(t, tools, "read_file", map[string]any{"path": path}, false, "Total lines: 405, truncated: true")
+	if !strings.Contains(out, "400 | extra") || strings.Contains(out, "401 | extra") {
+		t.Fatal("read_file did not default to 400 lines")
+	}
+	callTool(t, tools, "read_file", map[string]any{"path": path, "offset_line": 405}, false, "Total lines: 405, truncated: false\n   405 | extra")
+	callTool(t, tools, "write_file", map[string]any{"path": path}, true, "missing argument")
+}
+
+func TestDispatchProtectsModuleLine(t *testing.T) {
+	tools, _ := localToolset(t, Options{})
+	for path, content := range map[string]string{
+		"go.mod":        "module example.com/original\n\ngo 1.27\n",
+		"nested/go.mod": "module(\n example.com/original\n)\n\ngo 1.27\n",
+	} {
+		callTool(t, tools, "write_file", map[string]any{"path": path, "content": content}, false, "Wrote")
+		callTool(t, tools, "write_file", map[string]any{
+			"path": path, "content": strings.ReplaceAll(content, "original", "changed"),
+		}, true, "defines the repository's module identity")
+		callTool(t, tools, "edit_file", map[string]any{
+			"path": path, "old_text": "example.com/original", "new_text": "example.com/changed",
+		}, true, "cannot change the module line")
+		callTool(t, tools, "edit_file", map[string]any{"path": path, "old_text": "1.27", "new_text": "1.28"}, false, "go 1.28")
+		callTool(t, tools, "read_file", map[string]any{"path": path}, false, "example.com/original")
+	}
+}
+
+type execFunc func(context.Context, runtime.SandboxHandle, []string, runtime.ExecOpts) (runtime.ExecResult, error)
+
+func (f execFunc) Exec(ctx context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	return f(ctx, h, cmd, opts)
+}
+
+func TestDispatchRunCapsRedactedOutputAndChecksGuard(t *testing.T) {
+	handle := runtime.SandboxHandle{ID: "test-run", WorkDir: "/workspace"}
+	secret := "sk-" + strings.Repeat("x", 30)
+	calls := 0
+	tools, err := NewToolset(execFunc(func(_ context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+		calls++
+		if h != handle || opts.WorkDir != "/workspace/repo" || opts.Timeout != 900*time.Second ||
+			!reflect.DeepEqual(cmd, []string{"sh", "-c", "test command"}) {
+			t.Fatalf("unexpected execution: %+v %q %+v", h, cmd, opts)
+		}
+		return runtime.ExecResult{
+			Stdout: "HEAD\n" + secret + "\n" + strings.Repeat("a", 9000) + "OMIT_ME" + strings.Repeat("b", 15000),
+			Stderr: "TAIL\n" + secret, ExitCode: 7,
+		}, nil
+	}), handle, Options{WorkDir: "/workspace/repo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, tools, "run", map[string]any{"command": "kubectl delete namespace example"}, true, "hard-deny")
+	out := callTool(t, tools, "run", map[string]any{"command": "test command", "timeout_sec": 5000}, true, "Exit code: 7\nHEAD")
+	if calls != 1 || len(out) > 16*1024 || !strings.Contains(out, "[output truncated]") ||
+		strings.Contains(out, "OMIT_ME") || strings.Contains(out, secret) || !strings.Contains(out, "TAIL\n[REDACTED_TOKEN]") {
+		t.Fatalf("run did not guard, cap or redact output as expected")
+	}
+}
+
+func TestDispatchGitListAndDiff(t *testing.T) {
+	tools, dir := localToolset(t, Options{Limits: Limits{MaxListFiles: 3}})
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s (%v)", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, content string) {
+		t.Helper()
+		callTool(t, tools, "write_file", map[string]any{"path": path, "content": content}, false, "Wrote")
+	}
+	git("init")
+	write("tracked.txt", "base\n")
+	write(".gitignore", "ignored.txt\n")
+	git("add", ".")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Base")
+	tools.opts.BaseCommit = git("rev-parse", "HEAD")
+	write("new.txt", "new line\n")
+	write("nested/child.txt", "nested\n")
+	write("ignored.txt", "ignored\n")
+	out := callTool(t, tools, "list_files", nil, false, ".gitignore\nnested/child.txt\nnew.txt\n[file list truncated]")
+	if strings.Contains(out, "ignored.txt") {
+		t.Fatalf("ignored file listed: %q", out)
+	}
+	callTool(t, tools, "list_files", map[string]any{"max_depth": 1}, false, ".gitignore\nnew.txt\ntracked.txt")
+	write("tracked.txt", "second\n")
+	git("add", "tracked.txt")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-m", "Second")
+	out = callTool(t, tools, "git_diff", nil, false, "+new line")
+	if !strings.Contains(out, "-base\n+second") || strings.Contains(out, "ignored.txt") || git("diff", "--cached", "--name-only") != "" {
+		t.Fatalf("unexpected base diff or staged files: %q", out)
+	}
+	callTool(t, tools, "git_diff", map[string]any{"stat_only": true}, false, "3 files changed")
+}
+
+func TestDispatchSearch(t *testing.T) {
+	tools, dir := localToolset(t, Options{})
+	for _, path := range []string{"a.txt", "b.txt", "c.go"} {
+		callTool(t, tools, "write_file", map[string]any{"path": path, "content": "ant\nneedle\nneedle\n"}, false, "Wrote")
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "secret.txt"), []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		callTool(t, tools, "search", map[string]any{"pattern": "needle", "path": "a.txt", "max_results": 1}, false, "a.txt:2:needle\n[search results truncated]")
+		out := callTool(t, tools, "search", map[string]any{"pattern": "needle", "glob": "*.txt"}, false, "b.txt:2:needle")
+		if strings.Contains(out, ".git/") || strings.Contains(out, "c.go") {
+			t.Fatalf("search should skip Git metadata and nonmatching files: %q", out)
+		}
+	}
+	check()
+
+	bin := t.TempDir()
+	for _, name := range []string{"sh", "find", "grep"} {
+		binary, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(binary, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	check()
+}
+
+func TestDispatchOptionalToolsAndFinish(t *testing.T) {
+	tools, _ := localToolset(t, Options{
+		RunSensors: func(context.Context) ([]brain.SensorVerdict, bool) {
+			return []brain.SensorVerdict{{Name: "go-test", Passed: true}}, true
+		},
+		QueryMetrics: func(_ context.Context, promql string) (string, error) {
+			return promql, nil
+		},
+		PantheonGET: func(_ context.Context, path string) (string, error) {
+			return path, nil
+		},
+	})
+	callTool(t, tools, "run_sensors", nil, false, "go-test: passed")
+	callTool(t, tools, "query_metrics", map[string]any{"promql": "up"}, false, "up")
+	callTool(t, tools, "query_logs", map[string]any{"logsql": "query"}, true, "unavailable")
+	callTool(t, tools, "pantheon_api", map[string]any{"path": "https://example.com"}, true, "local Pantheon API path")
+	callTool(t, tools, "pantheon_api", map[string]any{"path": "/api/v1/status"}, false, "/api/v1/status")
+	callTool(t, tools, "finish", map[string]any{"summary": "done"}, false, "done")
+}

@@ -21,42 +21,53 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/gitship"
 	"github.com/janpuc/pantheon/internal/harness"
 	"github.com/janpuc/pantheon/internal/httpclient"
 	"github.com/janpuc/pantheon/internal/notify"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
+	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/telemetry"
 	restate "github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
 	restateserver "github.com/restatedev/sdk-go/server"
 )
 
+const (
+	reliabilityJournalVersion = 2
+	agentJournalVersion       = 3
+)
+
+var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
+
 // RunInput starts a durable worker build/verification run.
 type RunInput struct {
-	// JournalVersion is zero for inputs dispatched before native Forge checkout.
-	JournalVersion int                `json:"journal_version,omitempty"`
-	RunID          string             `json:"run_id"`
-	ProjectID      string             `json:"project_id"`
-	TaskID         string             `json:"task_id,omitempty"`
-	Title          string             `json:"title,omitempty"`
-	Brief          string             `json:"brief"`
-	Role           string             `json:"role,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	RouteReason    string             `json:"route_reason,omitempty"`
-	RequestAudit   bool               `json:"request_audit,omitempty"`
-	RepoURL        string             `json:"repo_url,omitempty"`
-	Branch         string             `json:"branch,omitempty"`
-	BaseCommit     string             `json:"base_commit,omitempty"`
-	RetryOf        string             `json:"retry_of,omitempty"`
-	TraceID        string             `json:"trace_id,omitempty"`
-	Attachments    []string           `json:"attachments,omitempty"`
-	Sensors        []brain.SensorSpec `json:"sensors,omitempty"`
-	Budget         brain.RunBudget    `json:"budget,omitempty"`
+	// JournalVersion selects the step sequence for an invocation across replays.
+	JournalVersion int                     `json:"journal_version,omitempty"`
+	RunID          string                  `json:"run_id"`
+	ProjectID      string                  `json:"project_id"`
+	TaskID         string                  `json:"task_id,omitempty"`
+	Title          string                  `json:"title,omitempty"`
+	Brief          string                  `json:"brief"`
+	Role           string                  `json:"role,omitempty"`
+	Model          string                  `json:"model,omitempty"`
+	RouteReason    string                  `json:"route_reason,omitempty"`
+	RequestAudit   bool                    `json:"request_audit,omitempty"`
+	RepoURL        string                  `json:"repo_url,omitempty"`
+	Branch         string                  `json:"branch,omitempty"`
+	BaseCommit     string                  `json:"base_commit,omitempty"`
+	RetryOf        string                  `json:"retry_of,omitempty"`
+	TraceID        string                  `json:"trace_id,omitempty"`
+	Attachments    []string                `json:"attachments,omitempty"`
+	Sensors        []brain.SensorSpec      `json:"sensors,omitempty"`
+	Budget         brain.RunBudget         `json:"budget,omitempty"`
+	Mode           serverconfig.WorkerMode `json:"mode,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -124,10 +135,16 @@ type Manager struct {
 	BuildKitHost       string
 	UseLandlock        bool
 	PublicURL          string
+	WorkerMode         serverconfig.WorkerMode
+	AgentMCPURL        string
+	AgentMCPSecret     string
+	AgentTelemetry     codemode.MCPClient
+	PantheonGET        func(context.Context, string) (string, error)
 	Logger             *slog.Logger
 
 	ingressClient *ingress.Client
 	inflight      *inflightRegistry
+	agentMCP      *agentMCPRegistry
 }
 
 type inflightRegistry struct {
@@ -152,6 +169,8 @@ func NewManager(m Manager) *Manager {
 			interrupt: make(map[string]bool),
 		}
 	}
+	m.agentMCP = newAgentMCPRegistry(m.AgentMCPSecret)
+	m.AgentMCPSecret = ""
 	return &m
 }
 
@@ -256,7 +275,7 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			return restate.Void{}, err
 		}))
 
-	runWf := restate.NewWorkflow("RunWorkflow", restate.WithInactivityTimeout(5*time.Minute), restate.WithAbortTimeout(5*time.Minute)).
+	runWf := restate.NewWorkflow("RunWorkflow", restate.WithInactivityTimeout(agentSubscriptionTimeout+5*time.Minute), restate.WithAbortTimeout(5*time.Minute)).
 		Handler("Run", restate.NewWorkflowHandler(func(ctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
 			if in.RunID == "" {
 				in.RunID = restate.Key(ctx)
@@ -384,7 +403,16 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = 1
+	in.JournalVersion = agentJournalVersion
+	if in.Mode == "" {
+		in.Mode = m.WorkerMode
+		if in.Mode == "" {
+			in.Mode = serverconfig.WorkerModeAuto
+		}
+	}
+	if !in.Mode.Valid() {
+		return nil, ErrInvalidWorkerMode
+	}
 	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
 	if in.Budget.MaxSteps <= 0 {
 		in.Budget = brain.DefaultRunBudget()
@@ -404,7 +432,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		TraceID: in.TraceID,
 		ID:      in.RunID, TaskID: in.TaskID, ProjectID: in.ProjectID, Engine: runEngine, TankID: tankID,
 		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, WorkerDriver: m.driverName(),
-		Status: "queued", Brief: in.Brief, Budget: in.Budget, StartedAt: time.Now().UTC(),
+		Status: "queued", Brief: in.Brief, Budget: in.Budget, Mode: string(in.Mode), StartedAt: time.Now().UTC(),
 	}
 	if err := m.Brain.Store.ReserveQueuedRun(ctx, run); err != nil {
 		return nil, err
@@ -574,15 +602,24 @@ func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes st
 }
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-	return m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	verdict, err := m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
 			out, err := fn(rctx)
-			if errors.Is(err, context.Canceled) {
-				return out, restate.ToTerminalError(err)
-			}
-			return out, err
+			return out, durableRunError(err)
 		}, restate.WithName(name))
 	})
+	return verdict, durableRunError(err)
+}
+
+func durableRunError(err error) error {
+	if isRunStopError(err) && !restate.IsTerminalError(err) {
+		return restate.ToTerminalError(err)
+	}
+	return err
+}
+
+func isRunStopError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, errRunGone) || errors.Is(err, sql.ErrNoRows) || restate.IsTerminalError(err)
 }
 
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
@@ -590,19 +627,21 @@ type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]b
 var errLegacySteerInterrupted = errors.New("steer_interrupted")
 
 type generatedBundle struct {
-	Summary      string              `json:"summary"`
-	Files        map[string]string   `json:"files"`
-	Sensors      []brain.SensorSpec  `json:"sensors,omitempty"`
-	InputTokens  int                 `json:"input_tokens,omitempty"`
-	CachedTokens int                 `json:"cached_tokens,omitempty"`
-	OutputTokens int                 `json:"output_tokens,omitempty"`
-	TokensPerSec float64             `json:"tokens_per_sec,omitempty"`
-	TTFTMs       int64               `json:"ttft_ms,omitempty"`
-	Role         string              `json:"role,omitempty"`
-	Model        string              `json:"model,omitempty"`
-	RouteReason  string              `json:"route_reason,omitempty"`
-	Failure      *engine.EngineError `json:"failure,omitempty"`
-	Interrupted  bool                `json:"interrupted,omitempty"`
+	Summary       string              `json:"summary"`
+	Files         map[string]string   `json:"files"`
+	Sensors       []brain.SensorSpec  `json:"sensors,omitempty"`
+	InputTokens   int                 `json:"input_tokens,omitempty"`
+	CachedTokens  int                 `json:"cached_tokens,omitempty"`
+	OutputTokens  int                 `json:"output_tokens,omitempty"`
+	TokensPerSec  float64             `json:"tokens_per_sec,omitempty"`
+	TTFTMs        int64               `json:"ttft_ms,omitempty"`
+	Role          string              `json:"role,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	RouteReason   string              `json:"route_reason,omitempty"`
+	Failure       *engine.EngineError `json:"failure,omitempty"`
+	Interrupted   bool                `json:"interrupted,omitempty"`
+	DeletedFiles  []string            `json:"deleted_files,omitempty"`
+	BudgetStopped bool                `json:"budget_stopped,omitempty"`
 }
 
 type sensorStepResult struct {
@@ -682,7 +721,7 @@ func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority 
 	return &brain.Task{ProjectID: projectID, Title: title, Brief: brief, Kind: kind, Status: brain.TaskStatusWaitingHuman, Priority: priority, Card: card}
 }
 
-func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
+func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (runVerdict *brain.RunVerdict, runErr error) {
 	if in.TraceID != "" {
 		ctx = telemetry.WithTraceContext(ctx, telemetry.TraceContext{TraceID: in.TraceID, Flags: "01"})
 	}
@@ -712,6 +751,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		"model", in.Model,
 		"driver", m.driverName(),
 	)
+	legacyJournal := in.JournalVersion == 0
+	reliableJournal := in.JournalVersion >= reliabilityJournalVersion
+	var deadline time.Time
+	if step == nil {
+		step = func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) { return fn(ctx) }
+	}
 	runStep := func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -722,10 +767,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			defer stop()
 			defer unwatch()
 			sctx = engine.WithProviderSession(telemetry.WithTraceContext(sctx, traceCtx), in.RunID)
-			if name != "destroy_sandbox" && m.runStopped(sctx, in.RunID) {
-				return nil, context.Canceled
+			if name != "destroy_sandbox" && name != "finalize_wall_budget" {
+				if err := m.runStopError(sctx, in.RunID); err != nil {
+					return nil, err
+				}
 			}
-			if strings.HasPrefix(name, "generate_code_") || strings.HasPrefix(name, "write_and_verify_") || name == "create_sandbox" || name == "checkout_forge_main" || name == "clone_git_workspace" || strings.HasPrefix(name, "finalize_") {
+			if strings.HasPrefix(name, "generate_code_") || strings.HasPrefix(name, "agent_") || strings.HasPrefix(name, "write_and_verify_") || name == "create_sandbox" || name == "checkout_forge_main" || name == "clone_git_workspace" || strings.HasPrefix(name, "finalize_") {
 				sctx, span := telemetry.StartSpan(sctx, "worker.step", map[string]any{"step": name})
 				status := stepSpanStatus{span: span}
 				out, err := fn(context.WithValue(sctx, stepSpanKey{}, &status))
@@ -738,13 +785,66 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			return fn(sctx)
 		}
-		if step != nil {
-			return step(name, guarded)
+		if !deadline.IsZero() && name != "destroy_sandbox" && name != "finalize_wall_budget" {
+			return m.runBudgetedStep(step, name, in.RunID, deadline, guarded)
 		}
-		return guarded(ctx)
+		return step(name, guarded)
+	}
+	if reliableJournal && in.Budget.MaxWallSec > 0 {
+		startedAt, err := runStepJSON(runStep, "run_started_at", func(sctx context.Context) (time.Time, error) {
+			run, err := m.getWorkflowRun(sctx, in.RunID)
+			if err != nil {
+				return time.Time{}, err
+			}
+			return run.StartedAt, nil
+		})
+		if err != nil {
+			runSpan.End(err)
+			return nil, err
+		}
+		deadline = startedAt.Add(time.Duration(in.Budget.MaxWallSec) * time.Second)
 	}
 	stepSeq := 0
 	nextSeq := func() int { stepSeq++; return stepSeq }
+	var handle runtime.SandboxHandle
+	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
+	totalIn, totalCached, totalOut := 0, 0, 0
+	destroyed := false
+	destroySandbox := func() {
+		if handle.ID != "" {
+			_, err := runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+			destroyed = err == nil
+		}
+	}
+	defer func() {
+		if !destroyed && handle.ID != "" && (isRunStopError(runErr) || ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID)) {
+			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer stop()
+			_ = m.Runtime.Destroy(cleanupCtx, handle)
+		}
+	}()
+	defer func() {
+		if !errors.Is(runErr, errWallBudgetExceeded) {
+			return
+		}
+		in.Role, in.Model, in.RouteReason = activeRole, activeModel, activeReason
+		usage := runUsage{InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut}
+		verdict, err := runStepJSON(runStep, "finalize_wall_budget", func(sctx context.Context) (brain.RunVerdict, error) {
+			return m.finalizeWallBudget(sctx, in, usage)
+		})
+		if err != nil {
+			runErr = err
+			runSpan.End(err)
+			return
+		}
+		destroySandbox()
+		if m.Metrics != nil {
+			m.Metrics.ObserveWorkerRun(m.driverName(), activeModel, "timed_out")
+		}
+		runSpan.SetAttr("status", "timed_out")
+		runSpan.End(errWallBudgetExceeded)
+		runVerdict, runErr = &verdict, nil
+	}()
 
 	sandboxSeq := nextSeq()
 	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
@@ -792,13 +892,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return h, nil
 	})
 	if err != nil {
-		if m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			runSpan.End(context.Canceled)
-			return nil, context.Canceled
+		if errors.Is(err, errWallBudgetExceeded) {
+			return nil, err
+		}
+		if isRunStopError(err) {
+			runSpan.End(err)
+			return nil, err
 		}
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Detail: err.Error()}
 		if _, finErr := runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
-			_, err := m.finalizeRun(sctx, in, 1, "", "", nil, runUsage{}, verdict)
+			_, err := m.finalizeRun(sctx, in, 1, "", "", nil, nil, runUsage{}, verdict)
 			return nil, err
 		}); finErr != nil {
 			runSpan.End(finErr)
@@ -811,46 +914,79 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return verdict, nil
 	}
 
-	defer func() {
-		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer stop()
-			_ = m.Runtime.Destroy(cleanupCtx, handle)
+	var repo workerCheckout
+	checkoutFailure := func(detail string) (*brain.RunVerdict, error) {
+		verdict := &brain.RunVerdict{Summary: "Pantheon could not load the Space code. No files were changed.", Detail: detail}
+		if _, err := runStep("finalize_checkout_error", func(sctx context.Context) ([]byte, error) {
+			_, err := m.finalizeRun(sctx, in, stepSeq, "", "", nil, nil, runUsage{}, verdict)
+			return nil, err
+		}); err != nil {
+			runSpan.End(err)
+			return nil, err
 		}
-	}()
-	var repoOutline string
-	in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
-	legacyJournal := in.JournalVersion == 0
-	if !legacyJournal && in.RepoURL == "" && m.Forge != nil {
-		type nativeCheckout struct{ Commit, Outline, Detail string }
-		checkout, checkoutErr := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (nativeCheckout, error) {
-			commit, outline, err := m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
-			if err != nil {
-				return nativeCheckout{Detail: err.Error()}, nil
-			}
-			return nativeCheckout{Commit: commit, Outline: outline}, nil
-		})
-		if checkoutErr != nil || checkout.Detail != "" {
-			if checkoutErr != nil {
-				checkout.Detail = checkoutErr.Error()
-			}
-			verdict := &brain.RunVerdict{Summary: "Pantheon could not load the Space code. No files were changed.", Detail: checkout.Detail}
-			if _, finErr := runStep("finalize_checkout_error", func(sctx context.Context) ([]byte, error) {
-				_, err := m.finalizeRun(sctx, in, stepSeq, "", "", nil, runUsage{}, verdict)
-				return nil, err
-			}); finErr != nil {
-				runSpan.End(finErr)
-				return nil, finErr
-			}
-			_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
-			runSpan.End(fmt.Errorf("Space checkout failed"))
-			return verdict, nil
-		}
-		in.BaseCommit, repoOutline = checkout.Commit, checkout.Outline
+		destroySandbox()
+		runSpan.End(fmt.Errorf("Space checkout failed"))
+		return verdict, nil
 	}
-	if in.RepoURL != "" {
+	if !reliableJournal {
+		in.RepoURL, in.Branch = m.resolveProjectRepo(ctx, in.ProjectID, in.RepoURL, in.Branch)
+	}
+	if reliableJournal || (!legacyJournal && in.RepoURL == "" && m.Forge != nil) {
+		checkout, err := runStepJSON(runStep, "checkout_forge_main", func(sctx context.Context) (workerCheckout, error) {
+			checkoutIn := in
+			if reliableJournal {
+				checkoutIn.RepoURL, checkoutIn.Branch = m.resolveProjectRepo(sctx, in.ProjectID, in.RepoURL, in.Branch)
+			}
+			result, err := m.checkoutForgeMain(sctx, handle, checkoutIn)
+			if err != nil {
+				result.Detail = err.Error()
+			}
+			return result, nil
+		})
+		if errors.Is(err, errWallBudgetExceeded) || isRunStopError(err) {
+			return nil, err
+		}
+		if err != nil {
+			return checkoutFailure(err.Error())
+		}
+		repo = checkout
+		if reliableJournal {
+			in.RepoURL, in.Branch = repo.RepoURL, repo.Branch
+		}
+		if repo.Detail != "" && (!reliableJournal || !repo.Unavailable || in.RepoURL == "") {
+			return checkoutFailure(repo.Detail)
+		}
+		in.BaseCommit = repo.Commit
+	}
+	if reliableJournal && in.RepoURL != "" && repo.Unavailable {
+		cloneSeq := nextSeq()
+		cloned, err := runStepJSON(runStep, "clone_git_workspace", func(sctx context.Context) (workerCheckout, error) {
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, "Cloning repository because Forge checkout is unavailable")
+			if m.XRay != nil {
+				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+in.Branch)
+			}
+			result, err := m.cloneWorkerRepo(sctx, handle, in)
+			if err != nil {
+				result.Detail = err.Error()
+			}
+			summary := "Loaded the pinned repository clone"
+			if err != nil {
+				summary = "Failed to load the pinned repository clone"
+			}
+			m.finishVisibleStep(sctx, st, err == nil, summary, nil, "", result.Detail, 0)
+			return result, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if cloned.Detail != "" {
+			return checkoutFailure(cloned.Detail)
+		}
+		repo, in.BaseCommit = cloned, cloned.Commit
+	}
+	if !reliableJournal && in.RepoURL != "" {
 		branch, cloneSeq := firstNonEmpty(in.Branch, "main"), nextSeq()
-		outlineBytes, _ := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
+		outlineBytes, cloneErr := runStep("clone_git_workspace", func(sctx context.Context) ([]byte, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, cloneSeq, "clone_git_workspace", "sandbox", in.Role, in.Model, in.RouteReason, fmt.Sprintf("Cloning %s (%s)", in.RepoURL, branch))
 			if m.XRay != nil {
 				_ = m.XRay.RecordNet(sctx, "chg-"+in.RunID, in.RunID, in.RepoURL, "git clone "+branch)
@@ -873,11 +1009,16 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			m.finishVisibleStep(sctx, st, true, "Cloned repo, synced workspace rules, and extracted outline", nil, outRes.Stdout, outRes.Stderr, 0)
 			return []byte(strings.TrimSpace(strings.Join(parts, "\n\n"))), nil
 		})
-		repoOutline = string(outlineBytes)
+		if errors.Is(cloneErr, errWallBudgetExceeded) || isRunStopError(cloneErr) {
+			return nil, cloneErr
+		}
+		repo.Outline = string(outlineBytes)
+		repo.Existing = true
 	}
 
+	var agentInputs string
 	if len(in.Attachments) > 0 {
-		inputListBytes, _ := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
+		inputListBytes, inputErr := runStep("materialize_inputs", func(sctx context.Context) ([]byte, error) {
 			var lines []string
 			_, _ = m.Runtime.Exec(sctx, handle, []string{"mkdir", "-p", filepath.Join(handle.WorkDir, ".pantheon", "inputs"), filepath.Join(handle.WorkDir, ".pantheon", "outputs")}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 15 * time.Second})
 			for _, rawID := range in.Attachments {
@@ -896,12 +1037,60 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			return []byte(strings.Join(lines, "\n")), nil
 		})
+		if errors.Is(inputErr, errWallBudgetExceeded) || isRunStopError(inputErr) {
+			return nil, inputErr
+		}
+		agentInputs = string(inputListBytes)
 		if len(inputListBytes) > 0 {
-			repoOutline = strings.TrimSpace(repoOutline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
+			repo.Outline = strings.TrimSpace(repo.Outline + "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + string(inputListBytes))
 		}
 	}
 
-	sensors, autoSensors := in.Sensors, len(in.Sensors) == 0
+	var agent agentConversation
+	useAgent := false
+	if in.JournalVersion >= agentJournalVersion {
+		mode, err := runStepJSON(runStep, "select_worker_mode", func(sctx context.Context) (serverconfig.WorkerMode, error) {
+			mode := selectWorkerMode(in.Mode, repo)
+			if err := m.Brain.Store.SetRunMode(sctx, in.RunID, string(mode)); err != nil {
+				if stopErr := m.runStopError(sctx, in.RunID); stopErr != nil {
+					return "", stopErr
+				}
+				return "", err
+			}
+			return mode, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		in.Mode, useAgent = mode, mode == serverconfig.WorkerModeAgent
+		if useAgent {
+			type preparation struct {
+				preparedAgent
+				Detail string `json:"detail,omitempty"`
+			}
+			prepared, err := runStepJSON(runStep, "agent_prepare", func(sctx context.Context) (preparation, error) {
+				a, err := m.prepareAgent(sctx, handle, in, repo, agentInputs)
+				if err != nil && sctx.Err() != nil {
+					return preparation{}, sctx.Err()
+				}
+				var detail string
+				if err != nil {
+					detail = redact.RedactText(err.Error())
+				}
+				return preparation{preparedAgent: a, Detail: detail}, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if prepared.Detail != "" {
+				return checkoutFailure(prepared.Detail)
+			}
+			agent.preparedAgent = prepared.preparedAgent
+			agent.appendUser(prepared.Brief)
+		}
+	}
+
+	sensors := in.Sensors
 	maxIter := in.Budget.MaxSteps
 	if maxIter <= 0 || maxIter > 4 {
 		maxIter = 3
@@ -914,25 +1103,29 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastVerdict                                []brain.SensorVerdict
 		sandboxWritten                             map[string]string
 		allPassed, loopBroken                      bool
-		totalIn, totalCached, totalOut             int
 		lastTokSec                                 float64
 		lastTTFTMs                                 int64
-		activeRole                                 = firstNonEmpty(in.Role, string(router.RoleCode))
-		activeModel, activeReason                  = in.Model, in.RouteReason
 		steerHistory                               []string
+		repairFeedback                             string
 	)
 
-	steerInterrupts, attempt := 0, 0
-	refused := make(map[string]bool)
+	const maxModelFailovers = 4
+	steerInterrupts, attempt, failovers, rotatedAt := 0, 0, 0, 0
+	failedModels := make(map[string]bool)
 	var nextModel string
 	for iter := 1; iter <= maxIter; iter++ {
-		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			runSpan.End(context.Canceled)
-			return nil, context.Canceled
+		if !reliableJournal {
+			if err := m.runStopError(ctx, in.RunID); err != nil {
+				runSpan.End(err)
+				return nil, err
+			}
 		}
 		attempt++
 		if nextModel != "" {
 			activeModel, activeReason = nextModel, "Previous model refused the request"
+			if reliableJournal {
+				activeReason = "Previous model failed generation"
+			}
 		}
 		stepAttempt := attempt
 		if legacyJournal {
@@ -957,9 +1150,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			steerHistory = append(steerHistory, messages...)
 		} else {
-			steers, _ := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]brain.RunSteer, error) {
+			steers, err := runStepJSON(runStep, consumeName, func(sctx context.Context) ([]brain.RunSteer, error) {
 				return m.Brain.Store.ConsumePendingRunSteers(sctx, in.RunID, genName)
 			})
+			if err != nil && (reliableJournal || isRunStopError(err)) {
+				return nil, err
+			}
 			for _, steer := range steers {
 				steerHistory = append(steerHistory, steer.Message)
 				if steer.AppliedAt != nil {
@@ -969,12 +1165,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 
 		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
-		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil {
-			escMode := m.Router.RolesConfig().EffectiveFrontierEscalation()
-			if rot, _ := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
-				if escMode == "auto" {
+		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
+			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
+				if m.Router.RolesConfig().EffectiveFrontierEscalation() == "auto" {
 					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
-					if dec.Model != "" && dec.Model != activeModel {
+					if dec.Model != "" && dec.Model != activeModel && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
 						return map[string]string{
 							"role":   string(router.RoleDeep),
 							"model":  dec.Model,
@@ -998,14 +1193,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 						}
 					}
 				}
-				nextModel := router.NextCrossFamilyFallback(activeModel, candidates)
+				var blocked map[string]bool
+				if reliableJournal {
+					blocked = failedModels
+				}
+				nextModel := router.NextCrossFamilyFallback(activeModel, candidates, blocked)
 				if nextModel == "" {
 					dec := m.Router.ResolveRole(sctx, router.RoleCode, in.ProjectID, "", activeModel)
 					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) {
 						nextModel = dec.Model
 					}
 				}
-				if nextModel == "" || refused[nextModel] {
+				if nextModel == "" || failedModels[strings.ToLower(nextModel)] {
 					return nil, nil
 				}
 				return map[string]string{
@@ -1013,42 +1212,63 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					"model":  nextModel,
 					"reason": "strike-2 cross-family workhorse retry",
 				}, nil
-			}); rot["model"] != "" {
+			})
+			if err != nil && (reliableJournal || isRunStopError(err)) {
+				runSpan.End(err)
+				return nil, err
+			}
+			rotatedAt = iter
+			if rot["model"] != "" {
 				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
 			}
 		}
 
 		nextModel = ""
-		codeSeq := nextSeq()
-		bundle, berr := runStepJSON(runStep, genName, func(sctx context.Context) (generatedBundle, error) {
+		var codeSeq int
+		generateBundle := func(sctx context.Context) (generatedBundle, error) {
 			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, codeSeq, genName, "generate", activeRole, activeModel, activeReason, fmt.Sprintf("Generating code (attempt %d)", attempt))
 			if steerWaitMs > 2000 {
 				st.WaitReason, st.WaitMs = "steer", steerWaitMs
 				m.saveAndEmitStep(sctx, "RUN_STEP_PROGRESS", st)
 			}
-			// Cap each single generation attempt below Restate's 10m HTTP/2 abort so slow models fail over cleanly instead of replaying.
-			const genAttemptTimeout = 420 * time.Second
-			genCtx, genCancel := context.WithTimeout(context.WithValue(sctx, modelAttemptKey{}, attempt), genAttemptTimeout)
+			genParent := context.WithValue(sctx, modelAttemptKey{}, attempt)
+			if !deadline.IsZero() {
+				var cancelDeadline context.CancelFunc
+				genParent, cancelDeadline = context.WithDeadline(genParent, deadline)
+				defer cancelDeadline()
+			}
+			genCtx, genCancel := context.WithTimeout(genParent, genAttemptTimeout)
 			m.registerInflightRun(in.RunID, genCancel)
 			defer func() {
 				m.clearInflightRun(in.RunID)
 				genCancel()
 			}()
 			tracker := newLiveGenTracker(m, st)
-			stopTracker := tracker.start(sctx)
+			stopTracker := tracker.start(sctx, genCancel)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
-			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, lastError, steerHistory, func(ev engine.StreamEvent) {
+			feedback := lastError
+			if repairFeedback != "" {
+				feedback = strings.TrimSpace(lastError + "\n" + repairFeedback)
+			}
+			b, err := m.generateProjectFilesStream(genCtx, handle, runCopy, repo, feedback, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
 			stopTracker()
+			if stopErr := m.runStopError(sctx, in.RunID); stopErr != nil {
+				return generatedBundle{}, stopErr
+			}
 			if err != nil {
-				if m.consumeSteerInterrupt(in.RunID) && !m.runStopped(context.WithoutCancel(sctx), in.RunID) {
+				if m.consumeSteerInterrupt(in.RunID) {
 					m.finishVisibleStep(sctx, st, true, "Interrupted for immediate operator steer", nil, "", "", 0)
 					if legacyJournal {
 						return generatedBundle{}, errLegacySteerInterrupted
 					}
-					return generatedBundle{Interrupted: true}, nil
+					if b == nil {
+						b = &generatedBundle{}
+					}
+					b.Interrupted = true
+					return *b, nil
 				}
 				if legacyJournal {
 					m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
@@ -1056,7 +1276,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := engine.ClassifyError(err, 0)
 				outcome := "Pantheon could not generate files"
-				if (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused) != "" {
+				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false) != "" {
 					outcome = "Pantheon switched to the next model"
 				}
 				ee = ee.WithModelOutcome(activeModel, outcome)
@@ -1064,10 +1284,20 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					ee.Summary = "The model did not change any product files. No verification ran."
 				} else if errors.Is(err, errInvalidBundle) {
 					ee.Summary = "Pantheon could not read the generated file bundle. No verification ran."
+					if reliableJournal {
+						ee.Summary = redact.RedactText(err.Error()) + ". No verification ran."
+					}
+				}
+				if b == nil {
+					b = &generatedBundle{}
+				}
+				b.Files, b.Failure = nil, ee
+				if b.OutputTokens > 0 {
+					st.OutputTokens = b.OutputTokens
 				}
 				st.FilesTouched, st.Detail = nil, ee.Detail
 				m.finishVisibleStep(sctx, st, false, ee.Summary, nil, "", "", 0)
-				return generatedBundle{Failure: ee}, nil
+				return *b, nil
 			}
 			b.Role, b.Model, b.RouteReason = activeRole, activeModel, activeReason
 			if b.OutputTokens > 0 {
@@ -1085,7 +1315,23 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				"out_tok", b.OutputTokens,
 			)
 			return *b, nil
-		})
+		}
+		var bundle generatedBundle
+		var berr error
+		if useAgent {
+			agent.appendFeedback(lastError, repairFeedback, steerHistory)
+			repairFeedback = ""
+			runCopy := in
+			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
+			bundle, berr = m.runAgentAttempt(runStep, nextSeq, runCopy, handle, &agent, attempt, totalIn+totalOut)
+		} else {
+			codeSeq = nextSeq()
+			bundle, berr = runStepJSON(runStep, genName, generateBundle)
+		}
+		totalIn, totalCached, totalOut = totalIn+bundle.InputTokens, totalCached+bundle.CachedTokens, totalOut+bundle.OutputTokens
+		if berr != nil && (reliableJournal || isRunStopError(berr)) {
+			return nil, berr
+		}
 		interrupted := bundle.Interrupted || (legacyJournal && berr != nil && strings.Contains(berr.Error(), errLegacySteerInterrupted.Error()))
 		if interrupted && steerInterrupts < 2 {
 			steerInterrupts++
@@ -1101,11 +1347,34 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				ee = engine.ClassifyError(berr, 0)
 			}
 			lastError, lastDetail = ee.Summary, ee.Detail
-			if !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
+			if bundle.BudgetStopped {
+				break
+			}
+			if reliableJournal && bundle.Failure != nil && ee.Code != engine.ErrCodeCancelled {
+				failedModels[strings.ToLower(activeModel)] = true
+				next, err := runStepJSON(runStep, fmt.Sprintf("failover_model_%d", attempt), func(sctx context.Context) (string, error) {
+					if failovers >= maxModelFailovers {
+						return "", nil
+					}
+					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, true), nil
+				})
+				if err != nil {
+					runSpan.End(err)
+					return nil, err
+				}
+				if next == "" {
+					break
+				}
+				failovers++
+				nextModel = next
+				iter--
+				continue
+			}
+			if !reliableJournal && !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
 				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
-					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, refused), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false), nil
 				}); next != "" {
-					refused[activeModel], nextModel = true, next
+					failedModels[strings.ToLower(activeModel)], nextModel = true, next
 					iter--
 					continue
 				}
@@ -1123,7 +1392,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			continue
 		}
 		lastBundle = bundle
-		totalIn, totalCached, totalOut = totalIn+lastBundle.InputTokens, totalCached+lastBundle.CachedTokens, totalOut+lastBundle.OutputTokens
 		if lastBundle.TokensPerSec > 0 {
 			lastTokSec = lastBundle.TokensPerSec
 		}
@@ -1132,57 +1400,69 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 
 		if legacyJournal && len(lastBundle.Sensors) > 0 && len(in.Sensors) == 0 {
-			sensors, autoSensors = lastBundle.Sensors, false
+			sensors = lastBundle.Sensors
 		}
 		verifySeq := nextSeq()
 		sr, serr := runStepJSON(runStep, fmt.Sprintf("write_and_verify_%d", iter), func(sctx context.Context) (sensorStepResult, error) {
-			files, activeSensors := mapKeys(lastBundle.Files), sensors
-			if autoSensors || len(activeSensors) == 0 {
-				activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
+			files := lastBundle.changedPaths()
+			var activeSensors []brain.SensorSpec
+			if useAgent {
+				activeSensors = m.agentSensors(sctx, sensors, handle)
+			} else {
+				activeSensors = m.workerSensors(sctx, sensors, handle, lastBundle.Files)
 			}
-			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", activeRole, activeModel, activeReason, fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors)))
-			var onWrite func(string)
-			if m.XRay != nil {
-				onWrite = func(path string) { _ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, path, "write") }
+			heading := fmt.Sprintf("Writing %d files and running %d sensor(s)", len(files), len(activeSensors))
+			if useAgent {
+				heading = fmt.Sprintf("Verifying %d changed files with %d sensor(s)", len(files), len(activeSensors))
 			}
-			// Restore the pinned base so the sensors see only the files of this attempt.
-			if err := m.restoreForgeBase(sctx, handle, in.ProjectID, in.BaseCommit, sandboxWritten); err != nil {
-				m.finishVisibleStep(sctx, st, false, "Failed restoring the Space code into the sandbox", files, "", err.Error(), 0)
-				return sensorStepResult{}, err
-			}
-			if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite); err != nil {
-				if sctx.Err() != nil || m.runStopped(context.WithoutCancel(sctx), in.RunID) {
-					return sensorStepResult{}, context.Canceled
+			st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, verifySeq, fmt.Sprintf("write_and_verify_%d", iter), "verify", activeRole, activeModel, activeReason, heading)
+			if !useAgent {
+				var onWrite func(string)
+				if m.XRay != nil {
+					onWrite = func(path string) { _ = m.XRay.RecordFile(sctx, "chg-"+in.RunID, in.RunID, path, "write") }
 				}
-				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
-					RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
-				}); cerr == nil {
-					handle = recreated
-					if in.BaseCommit != "" {
-						_, _, err = m.checkoutForgeMain(sctx, handle, in.ProjectID, in.BaseCommit)
-					} else {
-						err = nil
-					}
-					if err == nil {
-						err = m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite)
-					}
-				}
-				if err != nil {
-					m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err.Error(), 0)
+				// Restore the pinned base so the sensors see only the files of this attempt.
+				if err := m.restoreWorkerBase(sctx, handle, in.ProjectID, repo, sandboxWritten); err != nil {
+					m.finishVisibleStep(sctx, st, false, "Failed restoring the Space code into the sandbox", files, "", err.Error(), 0)
 					return sensorStepResult{}, err
 				}
-			}
-			sandboxWritten = maps.Clone(lastBundle.Files)
-			if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
-				m.progressVisibleStep(sctx, st, "Running go mod tidy", files, "", "")
-				sw := &stepStreamWriter{mgr: m, ctx: sctx, step: st}
-				if serr := m.Runtime.StreamExec(sctx, handle, []string{"sh", "-c", "cd " + handle.WorkDir + " && go mod tidy 2>&1"}, sw); serr != nil {
-					_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
+				if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite); err != nil {
+					if err := m.runStopError(sctx, in.RunID); err != nil {
+						return sensorStepResult{}, err
+					}
+					if repo.Cloned {
+						m.finishVisibleStep(sctx, st, false, "Failed writing files into the pinned clone", files, "", err.Error(), 0)
+						return sensorStepResult{}, err
+					}
+					if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
+						RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
+					}); cerr == nil {
+						handle = recreated
+						if in.BaseCommit != "" {
+							err = m.installForgeTree(sctx, handle, in.ProjectID, in.BaseCommit)
+						} else {
+							err = nil
+						}
+						if err == nil {
+							err = m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite)
+						}
+					}
+					if err != nil {
+						m.finishVisibleStep(sctx, st, false, "Failed writing files into sandbox", files, "", err.Error(), 0)
+						return sensorStepResult{}, err
+					}
+				}
+				if _, hasGoMod := lastBundle.Files["go.mod"]; hasGoMod {
+					m.progressVisibleStep(sctx, st, "Running go mod tidy", files, "", "")
+					sw := &stepStreamWriter{mgr: m, ctx: sctx, step: st}
+					if serr := m.Runtime.StreamExec(sctx, handle, []string{"sh", "-c", "cd " + handle.WorkDir + " && go mod tidy 2>&1"}, sw); serr != nil {
+						_, _ = m.Runtime.Exec(sctx, handle, []string{"go", "mod", "tidy"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 60 * time.Second})
+					}
 				}
 			}
 			var verdicts []brain.SensorVerdict
 			if len(activeSensors) == 0 {
-				verdicts = []brain.SensorVerdict{{Name: "auto", Status: "skipped", Reason: "No verification sensors matched the workspace."}}
+				verdicts = skippedWorkerSensors()
 			}
 			ok := true
 			var liveOut strings.Builder
@@ -1213,7 +1493,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
 			}
 			var dStat, dPatch string
-			if in.RepoURL != "" {
+			if !useAgent && (repo.Cloned || (!reliableJournal && in.RepoURL != "")) {
 				const codeOnly = ` -- . ':(exclude,glob)**/FORGE_CHANGE.md' ':(exclude,glob)**/FORGE_REVIEW.md' ':(exclude).pantheon'`
 				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N"+codeOnly)
 				stRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff --stat"+codeOnly)
@@ -1233,13 +1513,21 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return sensorStepResult{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch}, nil
 		})
 		if serr != nil {
+			if errors.Is(serr, errWallBudgetExceeded) {
+				return nil, serr
+			}
+			if isRunStopError(serr) {
+				runSpan.End(serr)
+				return nil, serr
+			}
 			lastError = serr.Error()
-			if tripped, _ := breaker.Record(lastError, ""); tripped {
+			if tripped, _ := breaker.Record(lastError, ""); tripped && (!reliableJournal || iter > 1) {
 				loopBroken = true
 				break
 			}
 			continue
 		}
+		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
 		if sr.OK {
 			allPassed = true
@@ -1254,21 +1542,25 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		if legacyJournal {
 			lastError = lastDetail
+		} else if reliableJournal {
+			repairFeedback = lastDetail
 		}
-		if tripped, _ := breaker.Record(lastError, strings.Join(mapKeys(lastBundle.Files), ",")); tripped {
+		if tripped, _ := breaker.Record(lastError, strings.Join(lastBundle.changedPaths(), ",")); tripped && (!reliableJournal || iter > 1) {
 			loopBroken = true
 			break
 		}
 	}
 
-	if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-		runSpan.End(context.Canceled)
-		return nil, context.Canceled
+	if !reliableJournal {
+		if err := m.runStopError(ctx, in.RunID); err != nil {
+			runSpan.End(err)
+			return nil, err
+		}
 	}
 	finSeq := nextSeq()
 	finalVerdict, finishErr := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finish", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
-		run, err := m.Brain.Store.GetRun(sctx, in.RunID)
+		run, err := m.getWorkflowRun(sctx, in.RunID)
 		if err != nil {
 			return brain.RunVerdict{}, err
 		}
@@ -1282,18 +1574,22 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				return brain.RunVerdict{}, err
 			}
 		}
-		if !finalizedRunVerdict(run) && len(lastBundle.Files) > 0 {
-			bundleDump, _ := json.MarshalIndent(map[string]any{
+		if !finalizedRunVerdict(run) && len(lastBundle.Files)+len(lastBundle.DeletedFiles) > 0 {
+			artifact := map[string]any{
 				"run_id": in.RunID, "project_id": in.ProjectID, "repo_url": in.RepoURL, "branch": in.Branch,
 				"summary": lastBundle.Summary, "diff_stat": diffStat, "diff_patch": diffPatch, "files": lastBundle.Files, "sensors": lastVerdict,
-			}, "", "  ")
+			}
+			if len(lastBundle.DeletedFiles) > 0 {
+				artifact["deleted_files"] = lastBundle.DeletedFiles
+			}
+			bundleDump, _ := json.MarshalIndent(artifact, "", "  ")
 			art, err := m.Brain.Store.SaveRunOutputArtifact(sctx, in.ProjectID, in.RunID, "bundle", in.ProjectID+"-bundle.json", "application/json", bundleDump)
 			if err != nil {
 				return brain.RunVerdict{}, err
 			}
 			artID = art.ID
 		}
-		summary := verifiedBuildSummary(lastBundle.Summary, len(lastBundle.Files), lastVerdict)
+		summary := verifiedBuildSummary(lastBundle.Summary, len(lastBundle.Files)+len(lastBundle.DeletedFiles), lastVerdict)
 		if !allPassed {
 			summary = firstNonEmpty(lastError, "Pantheon could not finish this build.")
 		}
@@ -1322,7 +1618,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			TokensPerSec: lastTokSec, TTFTMs: lastTTFTMs,
 		}
 		m.finishVisibleStep(sctx, st, allPassed, summary, nil, "", "", 0)
-		cardID, err := m.finalizeRun(sctx, inFinal, finSeq, diffStat, diffPatch, lastBundle.Files, u, &verdict)
+		cardID, err := m.finalizeRun(sctx, inFinal, finSeq, diffStat, diffPatch, lastBundle.Files, lastBundle.DeletedFiles, u, &verdict)
 		if err != nil {
 			return brain.RunVerdict{}, err
 		}
@@ -1335,7 +1631,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		runSpan.End(finishErr)
 		return nil, finishErr
 	}
-	_, _ = runStep("destroy_sandbox", func(sctx context.Context) ([]byte, error) { return nil, m.Runtime.Destroy(sctx, handle) })
+	destroySandbox()
 	finalStatus := "failed"
 	if finalVerdict.Success {
 		finalStatus = "succeeded"
@@ -1385,14 +1681,22 @@ func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.Sand
 	return out, nil
 }
 
+func (m *Manager) getWorkflowRun(ctx context.Context, id string) (*brain.Run, error) {
+	run, err := m.Brain.Store.GetRun(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errRunGone
+	}
+	return run, err
+}
+
 func finalizedRunVerdict(run *brain.Run) bool {
 	return run.Verdict != nil && (run.Status == "succeeded" || run.Status == "failed")
 }
 
 // Finalization advances the run, then the change, then its decision task. Each
 // write can already be committed when Restate retries the step.
-func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, u runUsage, verdict *brain.RunVerdict) (string, error) {
-	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, deletedFiles []string, u runUsage, verdict *brain.RunVerdict) (string, error) {
+	run, err := m.getWorkflowRun(ctx, in.RunID)
 	if err != nil {
 		return "", err
 	}
@@ -1412,7 +1716,12 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		if !verdict.Success {
 			run.StatusReason, run.StatusActor = verdict.Summary, "system"
 		}
-		if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
+		if err := m.Brain.Store.FinalizeRun(ctx, run); err != nil {
+			if errors.Is(err, brain.ErrStateChanged) {
+				if stopErr := m.runStopError(ctx, in.RunID); stopErr != nil {
+					return "", stopErr
+				}
+			}
 			return "", err
 		}
 		m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
@@ -1441,7 +1750,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	})
 	cardTask.ID = "review-" + in.RunID
 	cardTask.ClaimedByRunID = in.RunID
-	ch, err := m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, verdict, cardTask.ID)
+	ch, err := m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, deletedFiles, verdict, cardTask.ID)
 	if err != nil {
 		return "", err
 	}
@@ -1475,7 +1784,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	return cardTask.ID, nil
 }
 
-func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, verdict *brain.RunVerdict, taskID string) (*brain.ForgeChange, error) {
+func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, deletedFiles []string, verdict *brain.RunVerdict, taskID string) (*brain.ForgeChange, error) {
 	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
 	if errors.Is(err, sql.ErrNoRows) {
 		ch = &brain.ForgeChange{
@@ -1500,20 +1809,21 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 	if !verdict.Success {
 		ch.Status, ch.StatusReason, ch.StatusActor = brain.ForgeStatusFailed, verdict.Summary, "system"
 	}
-	if len(bundleFiles) > 0 {
-		ch.Files = maps.Clone(bundleFiles)
+	if len(bundleFiles)+len(deletedFiles) > 0 {
+		ch.Files, ch.DeletedFiles = maps.Clone(bundleFiles), slices.Clone(deletedFiles)
+		paths := append(mapKeys(bundleFiles), deletedFiles...)
 		var before map[string]string
 		if m.Forge != nil {
 			var headFiles map[string]string
 			var ferr error
 			if in.BaseCommit != "" {
-				headFiles, ferr = m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundleFiles))
+				headFiles, ferr = m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, paths)
 			} else {
 				headFiles, ferr = m.Forge.ReadHeadFiles(ctx, in.ProjectID)
 			}
 			if ferr == nil {
-				before = make(map[string]string, len(bundleFiles))
-				for k := range bundleFiles {
+				before = make(map[string]string, len(paths))
+				for _, k := range paths {
 					if orig, ok := headFiles[k]; ok {
 						before[k] = orig
 					}
@@ -1597,35 +1907,29 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
 }
 
-func (m *Manager) generateProjectFiles(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string) (*generatedBundle, error) {
-	return m.generateProjectFilesStream(ctx, in, repoOutline, previousError, steers, nil)
-}
-
-func (m *Manager) generateProjectFilesStream(ctx context.Context, in RunInput, repoOutline, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
-	const sysPrompt = `You are a senior Go software engineer inside an isolated build sandbox.
-Return ONLY a single raw JSON object (no markdown fences, no commentary) with this exact schema:
-{
-  "summary": "one sentence summary of what was built",
-  "files": {
-    "go.mod": "module example.com/app\n\ngo 1.24\n...",
-    "main.go": "...",
-    "main_test.go": "..."
-  }
-}
-Important sandbox constraints:
-- The container has Go installed and pre-cached module modernc.org/sqlite v1.64.0 (pure Go SQLite, CGO_ENABLED=0 compatible).
-- The worker container also bundles jj (Jujutsu), ast-grep (sg), and difftastic (difft). Prefer anonymous jj revisions and structural AST edits over fragile text patches.
-- Always specify "require modernc.org/sqlite v1.64.0" in go.mod if using SQLite. Do NOT require CGO or gcc. Use modernc.org/sqlite (driver name "sqlite") or standard library only.
-- Return only product files that you changed. Do not write Forge review drafts or files under .pantheon.
-- Describe code changes, not verification or landing status.`
+func (m *Manager) generateProjectFilesStream(ctx context.Context, h runtime.SandboxHandle, in RunInput, repo workerCheckout, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
+	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
+Return only a single raw JSON object with the keys "summary" and "files". The summary describes the code changes in one sentence. The files object maps paths relative to the repository root to the complete new content of each file.
+Return only product files you changed. Do not write Forge review drafts or files under .pantheon. Do not describe verification or landing status.`
+	if repo.Existing {
+		sysPrompt += `
+This repository already exists. Edit only what the brief needs and use the exact paths in the repository outline. Never emit go.mod or go.sum unless the brief requires dependency changes. Preserve the existing module declaration.`
+		if repo.ModulePath != "" {
+			sysPrompt += "\nThe repository's Go module path is " + repo.ModulePath + "."
+		}
+	} else {
+		sysPrompt += `
+For example, a new empty Space can use {"summary":"Add the Go entry point","files":{"go.mod":"module example.com/app\n\ngo 1.24\n","main.go":"package main\n\nfunc main() {}\n"}}.
+The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-cached. If using SQLite, require that version in go.mod and use the driver name sqlite without CGO.`
+	}
 
 	var up strings.Builder
 	fmt.Fprintf(&up, "Project: %s\nBrief: %s\n", in.ProjectID, in.Brief)
 	if symCtx := forge.BuildSymbolContext(ctx, m.Brain.Store, in.ProjectID, in.Brief, 12); symCtx != "" {
 		fmt.Fprintf(&up, "\nIndexed Space symbols (SCIP/AST):\n%s\n", symCtx)
 	}
-	if repoOutline != "" {
-		fmt.Fprintf(&up, "\nExisting repository outline from code-intel:\n%s\n", repoOutline)
+	if repo.Outline != "" {
+		fmt.Fprintf(&up, "\nRepository context:\n%s\n", repo.Outline)
 	}
 	if len(steers) > 0 {
 		up.WriteString("\nHigh-priority live operator steering instructions (must be followed):\n")
@@ -1637,13 +1941,22 @@ Important sandbox constraints:
 		fmt.Fprintf(&up, "\nThe previous attempt failed. Use this information to address the cause:\n%s\n", previousError)
 	}
 	comp, err := m.completeForWorkflowStream(ctx, in.Model, in.Role, sysPrompt, up.String(), onEvent)
-	if err != nil {
-		return nil, err
-	}
 	var bundle generatedBundle
-	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &bundle); err != nil {
-		return nil, fmt.Errorf("%w: %w", errInvalidBundle, err)
+	if comp != nil {
+		bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	}
+	if err != nil {
+		return &bundle, err
+	}
+	var generated struct {
+		Summary string             `json:"summary"`
+		Files   map[string]string  `json:"files"`
+		Sensors []brain.SensorSpec `json:"sensors,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(extractJSONObject(comp.Text)), &generated); err != nil {
+		return &bundle, fmt.Errorf("%w: %w", errInvalidBundle, err)
+	}
+	bundle.Summary, bundle.Files, bundle.Sensors = generated.Summary, generated.Files, generated.Sensors
 	files := make(map[string]string, len(bundle.Files))
 	for p, content := range bundle.Files {
 		path, ok := forge.ProductPath(p)
@@ -1651,15 +1964,20 @@ Important sandbox constraints:
 			continue
 		}
 		if _, exists := files[path]; exists {
-			return nil, fmt.Errorf("%w: two entries target %q", errInvalidBundle, path)
+			return &bundle, fmt.Errorf("%w: two entries target %q", errInvalidBundle, path)
 		}
 		files[path] = content
 	}
 	bundle.Files = files
-	if in.BaseCommit != "" && m.Forge != nil {
-		base, err := m.Forge.ReadCommitPaths(ctx, in.ProjectID, in.BaseCommit, mapKeys(bundle.Files))
+	if repo.Commit != "" {
+		base, err := m.readWorkerBase(ctx, h, in.ProjectID, repo, mapKeys(bundle.Files))
 		if err != nil {
-			return nil, err
+			return &bundle, err
+		}
+		if in.JournalVersion >= reliabilityJournalVersion {
+			if err := validateProtectedPaths(in.Brief, base, bundle.Files); err != nil {
+				return &bundle, err
+			}
 		}
 		for path, generated := range bundle.Files {
 			if prior, exists := base[path]; exists && generated == prior {
@@ -1668,9 +1986,8 @@ Important sandbox constraints:
 		}
 	}
 	if len(bundle.Files) == 0 {
-		return nil, errNoChangedFiles
+		return &bundle, errNoChangedFiles
 	}
-	bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens, bundle.TokensPerSec, bundle.TTFTMs = comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs
 	return &bundle, nil
 }
 
@@ -1771,7 +2088,7 @@ func extractJSONObject(s string) string {
 	return s
 }
 
-func mapKeys(m map[string]string) []string { return slices.Sorted(maps.Keys(m)) }
+func mapKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
 func slugify(s string) string {
 	var b strings.Builder

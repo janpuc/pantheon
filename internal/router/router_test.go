@@ -217,7 +217,7 @@ func TestNextCrossFamilyFallback(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		if got := NextCrossFamilyFallback(tc.current, tc.candidates); got != tc.want {
+		if got := NextCrossFamilyFallback(tc.current, tc.candidates, nil); got != tc.want {
 			t.Errorf("%s: NextCrossFamilyFallback(%q, %v) = %q, want %q", tc.name, tc.current, tc.candidates, got, tc.want)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
@@ -266,14 +267,13 @@ func (m *Manager) completeForWorkflow(ctx context.Context, model, role, sysPromp
 
 func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sysPrompt, userPrompt string, onEvent func(engine.StreamEvent)) (*workflowCompletion, error) {
 	start := time.Now()
-	adapterName := "api"
 	attrs := map[string]any{"role": role, "model": model}
 	if attempt, ok := ctx.Value(modelAttemptKey{}).(int); ok {
 		attrs["attempt"] = attempt
 	}
 	ctx, sp := telemetry.StartSpan(ctx, "model.turn", attrs)
 	traceScope, _ := telemetry.FromContext(ctx)
-	turnReq := engine.TurnRequest{Model: model, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, DisableTools: true, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
+	turnReq := engine.TurnRequest{Model: model, Role: role, Effort: router.EffortForRole(router.Role(role)), CompiledPacket: sysPrompt, UserPrompt: userPrompt, MaxSteps: 1, DisableTools: true, RunID: traceScope.RunID, ProjectID: traceScope.SpaceID}
 	var firstAt time.Time
 	wrapEvent := func(ev engine.StreamEvent) {
 		if ev.Type == "text_delta" && ev.Text != "" && firstAt.IsZero() {
@@ -284,73 +284,45 @@ func (m *Manager) completeForWorkflowStream(ctx context.Context, model, role, sy
 		}
 	}
 
+	var adapter engine.EngineAdapter
 	if strings.HasPrefix(strings.ToLower(model), "sub/") && m.Engines != nil {
 		subAdapter, _, _ := engine.ResolveSubModel(model)
-		adapterName = subAdapter
-		if adapter, err := m.Engines.Get(subAdapter); err == nil {
-			res, err := adapter.RunTurn(ctx, turnReq, wrapEvent)
-			if err != nil {
-				sp.End(err)
-				if m.Metrics != nil {
-					m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
-				}
-				return nil, err
-			}
-			comp := makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
-			sp.SetAttr("in_tok", comp.InputTokens)
-			sp.SetAttr("cached_tok", comp.CachedTokens)
-			sp.SetAttr("out_tok", comp.OutputTokens)
-			sp.End(nil)
-			if m.Metrics != nil {
-				m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
-			}
-			return comp, nil
-		}
+		adapter, _ = m.Engines.Get(subAdapter)
 	}
-	if m.LLM == nil {
+	if adapter == nil && m.LLM != nil {
+		adapter = m.LLM
+	}
+	if adapter == nil {
 		err := fmt.Errorf("LLM adapter not configured")
 		sp.End(err)
 		return nil, err
 	}
-	if onEvent != nil {
-		res, err := m.LLM.RunTurn(ctx, turnReq, wrapEvent)
-		if err == nil && strings.TrimSpace(res.Text) != "" {
-			comp := makeCompletion(res.Text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
-			sp.SetAttr("in_tok", comp.InputTokens)
-			sp.SetAttr("cached_tok", comp.CachedTokens)
-			sp.SetAttr("out_tok", comp.OutputTokens)
-			sp.End(nil)
-			if m.Metrics != nil {
-				m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
-			}
-			return comp, nil
-		}
-		if err == nil {
-			err = fmt.Errorf("Model returned an empty response")
-		}
-		sp.End(err)
-		if m.Metrics != nil {
-			m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
-		}
-		return nil, err
+	if onEvent == nil && adapter.Name() == "api" {
+		wrapEvent = nil
 	}
-	raw, u, err := m.LLM.CompleteWithUsage(ctx, model, sysPrompt, userPrompt)
+	res, err := adapter.RunTurn(ctx, turnReq, wrapEvent)
+	if res == nil {
+		res = &engine.TurnResult{}
+	}
+	if err == nil && strings.TrimSpace(res.Text) == "" {
+		err = fmt.Errorf("Model returned an empty response")
+	}
+	status, text := "ok", res.Text
 	if err != nil {
-		sp.End(err)
-		if m.Metrics != nil {
-			m.Metrics.ObserveTurn(role, model, adapterName, "error", time.Since(start), 0, 0, 0, 0)
-		}
-		return nil, err
+		status, text = "error", ""
 	}
-	comp := makeCompletion(raw, u.InputTokens, u.CachedTokens, u.OutputTokens, start, firstAt)
+	comp := makeCompletion(text, res.InputTokens, res.CachedTokens, res.OutputTokens, start, firstAt)
+	if err != nil && firstAt.IsZero() {
+		comp.TTFTMs = 0
+	}
 	sp.SetAttr("in_tok", comp.InputTokens)
 	sp.SetAttr("cached_tok", comp.CachedTokens)
 	sp.SetAttr("out_tok", comp.OutputTokens)
-	sp.End(nil)
+	sp.End(err)
 	if m.Metrics != nil {
-		m.Metrics.ObserveTurn(role, model, adapterName, "ok", time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
+		m.Metrics.ObserveTurn(role, model, adapter.Name(), status, time.Since(start), time.Duration(comp.TTFTMs)*time.Millisecond, comp.InputTokens, comp.CachedTokens, comp.OutputTokens)
 	}
-	return comp, nil
+	return comp, err
 }
 
 // streamFileKeyRe matches file path entries inside streaming JSON `"files": { "path/to/file.go": "..." }`.
@@ -445,13 +417,16 @@ func (lt *liveGenTracker) flushLocked(ctx context.Context) {
 	}
 	lt.dirty = false
 	lt.lastFlush = time.Now()
-	if think := strings.TrimSpace(lt.thinkBuf.String()); think != "" {
+	if think := redact.RedactText(strings.TrimSpace(lt.thinkBuf.String())); think != "" {
 		if len(think) > 240 {
 			think = think[len(think)-240:]
 		}
 		lt.step.Thinking = think
 	}
 	lt.step.OutputTokens = lt.approxOutTok + max(lt.thoughtTokens, lt.thinkBuf.Len()/4)
+	if strings.HasPrefix(lt.step.StepName, "agent_") && lt.textBuf.Len() > 0 {
+		lt.step.StdoutTail = shortenAgentOutput(redact.RedactText(lt.textBuf.String()))
+	}
 	if lt.waitAt.IsZero() {
 		if len(lt.filesOrder) > 0 {
 			lt.step.FilesTouched = append([]string(nil), lt.filesOrder...)
@@ -467,8 +442,9 @@ func (lt *liveGenTracker) flushLocked(ctx context.Context) {
 	lt.mgr.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", lt.step)
 }
 
-func (lt *liveGenTracker) start(ctx context.Context) func() {
-	stop, done := make(chan struct{}), make(chan struct{})
+func (lt *liveGenTracker) start(ctx context.Context, cancelGeneration context.CancelFunc) func() {
+	watchCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(time.Second)
@@ -476,17 +452,21 @@ func (lt *liveGenTracker) start(ctx context.Context) func() {
 		for {
 			select {
 			case <-ticker.C:
+				if lt.mgr.runStopped(watchCtx, lt.step.RunID) {
+					cancelGeneration()
+					return
+				}
 				lt.mu.Lock()
 				lt.updateWait()
-				lt.flushLocked(ctx)
+				lt.flushLocked(watchCtx)
 				lt.mu.Unlock()
-			case <-stop:
+			case <-watchCtx.Done():
 				return
 			}
 		}
 	}()
 	return func() {
-		close(stop)
+		stop()
 		<-done
 		lt.mu.Lock()
 		defer lt.mu.Unlock()

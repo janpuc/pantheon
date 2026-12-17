@@ -132,6 +132,11 @@ func (w *WebClient) validatePublicURL(ctx context.Context, rawURL string) error 
 	return err
 }
 
+// ResolvePublicIPs returns vetted addresses for callers that pin their connection to the result.
+func ResolvePublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+	return (&WebClient{}).resolveSafeIPs(ctx, host)
+}
+
 func (w *WebClient) resolveSafeIPs(ctx context.Context, host string) ([]net.IP, error) {
 	if isBlockedHostname(host) {
 		return nil, fmt.Errorf("blocked internal host %q", host)

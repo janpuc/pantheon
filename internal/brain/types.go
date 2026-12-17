@@ -317,6 +317,7 @@ type Run struct {
 	Model               string      `json:"model"`
 	RouteReason         string      `json:"route_reason,omitempty"`
 	WorkerDriver        string      `json:"worker_driver"`
+	Mode                string      `json:"mode"`
 	TraceID             string      `json:"trace_id,omitempty"`
 	Status              string      `json:"status"`
 	Brief               string      `json:"brief,omitempty"`
@@ -535,6 +536,7 @@ type ForgeChange struct {
 	PreLandOpID          string            `json:"pre_land_op_id,omitempty"`
 	PostLandOpID         string            `json:"post_land_op_id,omitempty"`
 	Files                map[string]string `json:"files,omitempty"`
+	DeletedFiles         []string          `json:"deleted_files,omitempty"`
 	CreatedAt            time.Time         `json:"created_at"`
 	UpdatedAt            time.Time         `json:"updated_at"`
 }

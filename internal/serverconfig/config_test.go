@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestWorkerModeConfig(t *testing.T) {
+	for _, raw := range []string{"", "worker: {}", "worker: {mode: auto}", "worker: {mode: agent}", "worker: {mode: bundle}"} {
+		cfg, err := ParseYAML([]byte(raw))
+		if err != nil || !cfg.Worker.Mode.Valid() {
+			t.Fatalf("could not load worker mode from %q: %+v %v", raw, cfg.Worker, err)
+		}
+	}
+	if cfg, err := ParseYAML(nil); err != nil || cfg.Worker.Mode != WorkerModeAuto {
+		t.Fatalf("default worker mode was not auto: %+v %v", cfg.Worker, err)
+	}
+	if _, err := ParseYAML([]byte("worker: {mode: invalid}")); err == nil {
+		t.Fatal("invalid worker mode was accepted")
+	}
+}
+
 func TestLoadBrainAndRolesConfigWithEnvOverride(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

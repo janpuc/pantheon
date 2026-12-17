@@ -40,9 +40,26 @@ type GitConfig struct {
 	APIBase  string `yaml:"apiBase,omitempty" json:"apiBase,omitempty"`
 }
 
+type WorkerMode string
+
+const (
+	WorkerModeAuto   WorkerMode = "auto"
+	WorkerModeAgent  WorkerMode = "agent"
+	WorkerModeBundle WorkerMode = "bundle"
+)
+
+func (m WorkerMode) Valid() bool {
+	return m == WorkerModeAuto || m == WorkerModeAgent || m == WorkerModeBundle
+}
+
+type WorkerConfig struct {
+	Mode WorkerMode `yaml:"mode" json:"mode"`
+}
+
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
 // and optionally overridden by environment variables.
 type Config struct {
+	Worker          WorkerConfig              `yaml:"worker" json:"worker"`
 	DefaultTimezone string                    `yaml:"defaultTimezone,omitempty" json:"defaultTimezone,omitempty"`
 	Models          []router.ModelConfig      `yaml:"models,omitempty" json:"models,omitempty"`
 	Roles           router.RolesConfig        `yaml:"roles" json:"roles"`
@@ -73,7 +90,7 @@ func Load(path string) (Config, error) {
 // ParseYAML parses /etc/pantheon/config.yaml bytes into a sanitized Config.
 func ParseYAML(raw []byte) (Config, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return Config{}, nil
+		return sanitizeConfig(Config{}), nil
 	}
 	var cfg Config
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
@@ -82,6 +99,9 @@ func ParseYAML(raw []byte) (Config, error) {
 	roles, err := router.ParseRolesConfigYAML(raw)
 	if err != nil {
 		return Config{}, err
+	}
+	if cfg.Worker.Mode != "" && !cfg.Worker.Mode.Valid() {
+		return Config{}, fmt.Errorf("worker.mode must be auto, agent or bundle")
 	}
 	cfg.Roles = roles
 	cfg.Models = router.SanitizeModelsConfig(cfg.Models)
@@ -146,6 +166,9 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 }
 
 func sanitizeConfig(cfg Config) Config {
+	if cfg.Worker.Mode == "" {
+		cfg.Worker.Mode = WorkerModeAuto
+	}
 	cfg.DefaultTimezone = strings.TrimSpace(cfg.DefaultTimezone)
 	if _, err := time.LoadLocation(cfg.DefaultTimezone); err != nil || cfg.DefaultTimezone == "" || cfg.DefaultTimezone == "Local" {
 		cfg.DefaultTimezone = "UTC"

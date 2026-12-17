@@ -406,7 +406,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		candSysPrompt += "\n\n" + mouthLocalTime(ctx, s.DefaultTimezone)
 		emittedAnyOutput := false
 		res, err = candAdapter.RunTurn(turnCtx, engine.TurnRequest{
-			Model: candModel, Effort: dec.Effort, SystemPrompt: candSysPrompt, CompiledPacket: candPacket,
+			Model: candModel, Role: string(dec.Role), Effort: dec.Effort, SystemPrompt: candSysPrompt, CompiledPacket: candPacket,
 			LocalSystemPrompt: localSysPrompt, History: history, UserPrompt: effectivePrompt, Images: hydratedImages,
 			MaxSteps: stepLimit, ProjectID: req.ProjectID, MCPServerURL: mcpURL, MCPToken: s.InternalMCPTok,
 		}, func(ev engine.StreamEvent) {
