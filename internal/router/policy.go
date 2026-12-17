@@ -79,10 +79,8 @@ func deepDescription(mode string) string {
 	switch mode {
 	case "never":
 		return "Explicit /deep reasoning. Forge never escalates to Frontier automatically."
-	case "auto":
-		return "Explicit /deep reasoning. Forge can use the deep policy automatically starting with the second build attempt after a failure."
 	default:
-		return "Explicit /deep reasoning. Forge retries on other workhorse models and asks for approval before escalating to Frontier."
+		return "Explicit /deep reasoning. Forge can use the configured deep policy automatically starting with the second build attempt after a failure."
 	}
 }
 

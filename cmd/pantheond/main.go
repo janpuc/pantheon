@@ -81,6 +81,7 @@ func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, re
 		Brief:     prompt,
 		RepoURL:   repoURL,
 		Budget:    budget,
+		Origin:    codemode.RunOriginFromContext(ctx),
 	})
 }
 

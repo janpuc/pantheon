@@ -44,6 +44,7 @@ const (
 	agentJournalVersion         = 3
 	agentRecoveryJournalVersion = 4
 	agentBudgetJournalVersion   = 5
+	deliveryJournalVersion      = 6
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -69,6 +70,9 @@ type RunInput struct {
 	Attachments     []string                `json:"attachments,omitempty"`
 	Sensors         []brain.SensorSpec      `json:"sensors,omitempty"`
 	Budget          brain.RunBudget         `json:"budget,omitempty"`
+	RaceArm         bool                    `json:"race_arm,omitempty"`
+	CIRepairOf      string                  `json:"ci_repair_of,omitempty"`
+	Origin          *brain.RunOrigin        `json:"origin,omitempty"`
 	AutoAgentBudget *brain.RunBudget        `json:"auto_agent_budget,omitempty"`
 	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
 }
@@ -146,6 +150,9 @@ type Manager struct {
 	AgentMCPSecret      string
 	AgentTelemetry      codemode.MCPClient
 	PantheonGET         func(context.Context, string) (string, error)
+	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
+	CIPollInterval      time.Duration
+	CIWatchTimeout      time.Duration
 	Logger              *slog.Logger
 
 	ingressClient *ingress.Client
@@ -296,7 +303,10 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 				artID = verdict.ArtifactID
 			}
 			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: finalStatus, ArtifactID: artID, Verdict: verdict})
-			return verdict, err
+			if err == nil && verdict != nil && verdict.Success && in.JournalVersion >= deliveryJournalVersion {
+				err = m.followDeliveryCI(in, durableRunStep(ctx), func(delay time.Duration) error { return restate.Sleep(ctx, delay) })
+			}
+			return verdict, durableRunError(err)
 		})).
 		Handler("Status", restate.NewWorkflowSharedHandler(func(ctx restate.WorkflowSharedContext, _ restate.Void) (RunStatus, error) {
 			return restate.Get[RunStatus](ctx, "status")
@@ -409,7 +419,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = agentBudgetJournalVersion
+	in.JournalVersion = deliveryJournalVersion
 	in.AutoAgentBudget = nil
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
@@ -441,7 +451,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		TraceID: in.TraceID,
 		ID:      in.RunID, TaskID: in.TaskID, ProjectID: in.ProjectID, Engine: runEngine, TankID: tankID,
 		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, WorkerDriver: m.driverName(),
-		Status: "queued", Brief: in.Brief, Budget: in.Budget, Mode: string(in.Mode), StartedAt: time.Now().UTC(),
+		Status: "queued", Brief: in.Brief, Budget: in.Budget, Mode: string(in.Mode), StartedAt: time.Now().UTC(), Origin: in.Origin,
 	}
 	if err := m.Brain.Store.ReserveQueuedRun(ctx, run); err != nil {
 		return nil, err
@@ -463,7 +473,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if m.Forge != nil {
 		if head, err := m.Forge.HeadCommit(ctx, in.ProjectID); err == nil && head != "" {
 			parentIDs = []string{head}
-			if in.RepoURL == "" {
+			if in.RepoURL == "" && in.BaseCommit == "" {
 				in.BaseCommit = head
 			}
 		}
@@ -514,7 +524,12 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		return nil, err
 	}
 	run.Status = "running"
-	go func() { _, _ = m.executeRunSteps(context.Background(), in, nil) }()
+	go func() {
+		ctx := context.Background()
+		if verdict, err := m.executeRunSteps(ctx, in, nil); err == nil && verdict != nil && verdict.Success {
+			m.followDeliveryCIInline(ctx, in)
+		}
+	}()
 	return run, nil
 }
 
@@ -611,13 +626,16 @@ func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes st
 }
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-	verdict, err := m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	return m.executeRunSteps(wctx, in, durableRunStep(wctx))
+}
+
+func durableRunStep(wctx restate.WorkflowContext) stepRunner {
+	return func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
 			out, err := fn(rctx)
 			return out, durableRunError(err)
 		}, restate.WithName(name))
-	})
-	return verdict, durableRunError(err)
+	}
 }
 
 func durableRunError(err error) error {
@@ -803,6 +821,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return step(name, guarded)
 	}
+	if in.Origin != nil {
+		if _, err := runStep("post_run_start", func(sctx context.Context) ([]byte, error) {
+			return nil, m.recordRunStart(sctx, in)
+		}); err != nil {
+			return nil, err
+		}
+	}
 	sandboxMaxWallSec := int64(in.Budget.MaxWallSec)
 	if in.AutoAgentBudget != nil {
 		sandboxMaxWallSec = max(sandboxMaxWallSec, int64(in.AutoAgentBudget.MaxWallSec))
@@ -850,7 +875,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		in.Role, in.Model, in.RouteReason = activeRole, activeModel, activeReason
 		usage := runUsage{InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut}
 		verdict, err := runStepJSON(runStep, "finalize_wall_budget", func(sctx context.Context) (brain.RunVerdict, error) {
-			return m.finalizeWallBudget(sctx, in, usage, handle, agent.Base, agentPrepared, stepSeq)
+			verdict, err := m.finalizeWallBudget(sctx, in, usage, handle, agent.Base, agentPrepared, stepSeq)
+			if err == nil {
+				change, _ := m.Brain.Store.GetForgeChangeByRun(sctx, in.RunID)
+				err = m.recordRunOutcome(sctx, in, change, "failed", "", verdict.Summary)
+			}
+			return verdict, err
 		})
 		if err != nil {
 			runErr = err
@@ -1162,6 +1192,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 		}
 		attempt++
+		previousModel := activeModel
 		if nextModel != "" {
 			activeModel, activeReason = nextModel, "Previous model refused the request"
 			if reliableJournal {
@@ -1208,7 +1239,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
 		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
 			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
-				if m.Router.RolesConfig().EffectiveFrontierEscalation() == "auto" {
+				if m.Router.RolesConfig().EffectiveFrontierEscalation() != "never" {
 					dec := m.Router.ResolveRole(sctx, router.RoleDeep, in.ProjectID, "", "")
 					if dec.Model != "" && dec.Model != activeModel && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
 						return map[string]string{
@@ -1264,6 +1295,15 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 		}
 
+		if in.Origin != nil && previousModel != activeModel {
+			if _, err := runStep(fmt.Sprintf("post_run_fork_%d", attempt), func(sctx context.Context) ([]byte, error) {
+				fork := in
+				fork.Model = activeModel
+				return nil, m.recordRunFork(sctx, fork, "failover", attempt, "")
+			}); err != nil {
+				return nil, err
+			}
+		}
 		nextModel = ""
 		var codeSeq int
 		generateBundle := func(sctx context.Context) (generatedBundle, error) {
@@ -1598,7 +1638,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	}
 	finSeq := nextSeq()
 	finalVerdict, finishErr := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
-		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finish", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
+		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finish", activeRole, activeModel, activeReason, "Saving the build result")
 		run, err := m.getWorkflowRun(sctx, in.RunID)
 		if err != nil {
 			return brain.RunVerdict{}, err
@@ -1784,8 +1824,8 @@ func finalizedRunVerdict(run *brain.Run) bool {
 	return run.Verdict != nil && (run.Status == "succeeded" || run.Status == "failed")
 }
 
-// Finalization advances the run, then the change, then its decision task. Each
-// write can already be committed when Restate retries the step.
+// Finalization advances the run and change, then delivers or queues review.
+// Each write can already be committed when Restate retries the step.
 func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, deletedFiles []string, u runUsage, verdict *brain.RunVerdict) (string, error) {
 	run, err := m.getWorkflowRun(ctx, in.RunID)
 	if err != nil {
@@ -1821,64 +1861,91 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
 	}
 
-	title := in.Title
-	options := []brain.CardOption{{Key: "retry", Label: "Retry", Style: "primary"}, {Key: "park", Label: "Decline", Style: "secondary"}}
-	if verdict.Success {
-		title = firstNonEmpty(title, "Change ready for Forge: "+in.ProjectID)
-		options = []brain.CardOption{{Key: "approve", Label: "Land", Style: "primary"}, {Key: "iterate", Label: "Retry", Style: "secondary"}, {Key: "park", Label: "Decline", Style: "secondary"}}
-	} else {
-		title = firstNonEmpty(title, "Build blocked in Forge: "+in.ProjectID)
-	}
-	diffSummary := diffStat
-	if diffSummary == "" && len(verdict.FilesCreated) > 0 {
-		if len(verdict.FilesCreated) == 1 {
-			diffSummary = "1 file updated"
-		} else {
-			diffSummary = fmt.Sprintf("%d files updated", len(verdict.FilesCreated))
-		}
-	}
-	cardTask := newInboxTask(in.ProjectID, title, verdict.Summary, brain.TaskKindHumanGate, 15, &brain.InboxCard{
-		Summary: verdict.Summary, FilesCreated: verdict.FilesCreated, RunID: in.RunID,
-		ArtifactID: verdict.ArtifactID, Artifacts: verdict.OutputArtifacts, DiffSummary: diffSummary,
-		Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, Sensors: verdict.Sensors, Options: options,
-	})
-	cardTask.ID = "review-" + in.RunID
-	cardTask.ClaimedByRunID = in.RunID
-	ch, err := m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, deletedFiles, verdict, cardTask.ID)
+	ch, err := m.finalizeForgeChange(ctx, in, diffPatch, bundleFiles, deletedFiles, verdict)
 	if err != nil {
 		return "", err
 	}
-	switch ch.Status {
-	case brain.ForgeStatusGate, brain.ForgeStatusReady, brain.ForgeStatusConflict:
-		if ch.Gate != nil && ch.Gate.TaskID != "" {
-			cardTask.ID = ch.Gate.TaskID
+	project, err := m.Brain.Store.GetProject(ctx, in.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	if in.RaceArm {
+		return "", nil
+	}
+	cardID := ""
+	next := "Inspect the failed draft or retry the build."
+	state := "failed"
+	reason := firstNonEmpty(ch.StatusReason, verdict.Error, verdict.Summary)
+	if !verdict.Success && verdict.PublishRejection == "" && verdict.BudgetHit == "" {
+		var failed []string
+		for _, sensor := range verdict.Sensors {
+			if sensor.Status == "failed" && sensor.Name != "" {
+				failed = append(failed, sensor.Name)
+			}
 		}
-		if err := m.Brain.Store.CreateForgeDecisionTask(ctx, ch.ID, cardTask); errors.Is(err, brain.ErrStateChanged) {
-			return "", nil
-		} else if err != nil {
+		if len(failed) > 0 {
+			reason = "Verification failed for " + strings.Join(failed, ", ")
+		}
+	}
+	if verdict.Success {
+		state, reason = "ready", ""
+		next = "Review and land the change in Forge."
+		if project.Delivery == brain.DeliveryAuto || in.CIRepairOf != "" {
+			if in.RequestAudit && ch.Status == brain.ForgeStatusReady {
+				_, _, _ = m.auditBuild(ctx, &brain.Task{ProjectID: in.ProjectID, Title: ch.Title, Card: &brain.InboxCard{
+					RunID: in.RunID, Model: in.Model, Summary: verdict.Summary, ArtifactID: verdict.ArtifactID, DiffSummary: diffStat, Body: ch.DiffText,
+				}})
+			}
+			ch, reason, err = m.deliverChange(ctx, ch, in)
+			if err != nil {
+				return "", err
+			}
+			if reason != "" {
+				state = "failed"
+				next = "Inspect the draft to see why it could not be delivered."
+			} else if ch.Status == brain.ForgeStatusLanded {
+				state = "delivered"
+				next = "View or undo the delivered change in history."
+			}
+		}
+	}
+	diffSummary := diffStat
+	if diffSummary == "" && (len(ch.Files)+len(ch.DeletedFiles) > 0 || ch.Additions+ch.Deletions > 0) {
+		diffSummary = ch.DiffStat()
+	}
+	if project.Delivery == brain.DeliveryReview && in.CIRepairOf == "" && ch.Status == brain.ForgeStatusReady {
+		cardTask := newInboxTask(in.ProjectID, firstNonEmpty(in.Title, "Change ready for Forge: "+in.ProjectID), verdict.Summary, brain.TaskKindHumanGate, 15, &brain.InboxCard{
+			Summary: verdict.Summary, FilesCreated: verdict.FilesCreated, RunID: in.RunID,
+			ArtifactID: verdict.ArtifactID, Artifacts: verdict.OutputArtifacts, DiffSummary: diffSummary,
+			Role: in.Role, Model: in.Model, RouteReason: in.RouteReason, Sensors: verdict.Sensors,
+			Options: []brain.CardOption{{Key: "approve", Label: "Land", Style: "primary"}, {Key: "iterate", Label: "Retry", Style: "secondary"}, {Key: "park", Label: "Decline", Style: "secondary"}},
+		})
+		cardTask.ID, cardTask.ClaimedByRunID = "review-"+in.RunID, in.RunID
+		if err := m.Brain.Store.CreateForgeDecisionTask(ctx, ch.ID, cardTask); err == nil {
+			cardID = cardTask.ID
+		} else if !errors.Is(err, brain.ErrStateChanged) {
 			return "", err
 		}
-	case brain.ForgeStatusFailed:
-		cardTask.ID = ""
-	default:
-		return "", nil
+	}
+	if err := m.recordRunOutcome(ctx, in, ch, state, diffSummary, reason); err != nil {
+		return "", err
 	}
 	if verdict.Success {
 		if err := m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, ""); err != nil {
 			return "", err
 		}
 		m.retainVerifiedClaim(ctx, in.ProjectID, verdict)
-		m.RefreshProjectResume(ctx, in.ProjectID, summarizeSensors(verdict.Sensors), verdict.ArtifactID, "Review and land the change in Forge.")
-	} else {
-		m.RefreshProjectResume(ctx, in.ProjectID, fmt.Sprintf("Latest build failed after %d step(s): %s", steps, verdict.Summary), verdict.ArtifactID, "Inspect the Step Rail logs and retry or steer the next build.")
 	}
-	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
-	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
-	m.notifyAsync(ch.QualifiedDisplayID()+": "+title, verdict.Summary)
-	return cardTask.ID, nil
+	m.RefreshProjectResume(ctx, in.ProjectID, firstNonEmpty(reason, summarizeSensors(verdict.Sensors)), verdict.ArtifactID, next)
+	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardID})
+	if cardID != "" {
+		m.emit("INBOX_UPDATED", map[string]any{"task_id": cardID, "project_id": in.ProjectID})
+	}
+	m.notifyAsync(ch.QualifiedDisplayID()+": "+ch.Title, firstNonEmpty(reason, verdict.Summary))
+	return cardID, nil
 }
 
-func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, deletedFiles []string, verdict *brain.RunVerdict, taskID string) (*brain.ForgeChange, error) {
+func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatch string, bundleFiles map[string]string, deletedFiles []string, verdict *brain.RunVerdict) (*brain.ForgeChange, error) {
 	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
 	if errors.Is(err, sql.ErrNoRows) {
 		ch = &brain.ForgeChange{
@@ -1901,7 +1968,10 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 	changedAt := time.Now().UTC()
 	ch.Status, ch.StatusChangedAt = brain.ForgeStatusReady, &changedAt
 	if !verdict.Success {
-		ch.Status, ch.StatusReason, ch.StatusActor = brain.ForgeStatusFailed, verdict.Summary, "system"
+		ch.Status, ch.StatusReason, ch.StatusActor = brain.ForgeStatusFailed, firstNonEmpty(verdict.Error, verdict.Summary), "system"
+		if verdict.PublishRejection != "" {
+			ch.StatusReason = strings.TrimRight(verdict.Summary, ".") + " and " + verdict.PublishRejection
+		}
 	}
 	if len(bundleFiles)+len(deletedFiles) > 0 {
 		ch.Files, ch.DeletedFiles = maps.Clone(bundleFiles), slices.Clone(deletedFiles)
@@ -1947,25 +2017,6 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 		if strings.HasPrefix(strings.ToLower(art.ContentType), "image/") || strings.HasPrefix(strings.ToLower(art.MimeType), "image/") {
 			ch.ScreenshotArtifactID = art.ID
 			break
-		}
-	}
-	if !verdict.Success && verdict.BudgetHit != "" && verdict.PublishRejection != "" {
-		ch.Gate = publishRejectionGate(in, ch, verdict, taskID)
-		ch.Status, ch.StatusReason = brain.ForgeStatusGate, verdict.Summary+" "+verdict.PublishRejection
-		ch.Summary = ch.Gate.Question + " " + verdict.Summary
-	} else if !verdict.Success && verdict.BudgetHit != "" && verdict.BudgetHit != "wall_clock" && len(bundleFiles)+len(deletedFiles) > 0 {
-		// The wall clock path seals a timed out run and opens no decision card.
-		ch.Gate = budgetStopGate(in, ch, verdict, taskID)
-		ch.Status = brain.ForgeStatusGate
-		ch.Summary = ch.Gate.Question + " " + verdict.Summary
-	} else if !verdict.Success && verdict.BudgetHit == "" {
-		ch.Gate, err = m.buildForgeGate(ctx, in, ch, taskID)
-		if err != nil {
-			return nil, err
-		}
-		if ch.Gate != nil {
-			ch.Status = brain.ForgeStatusGate
-			ch.Summary = ch.Gate.Question + " " + verdict.Summary
 		}
 	}
 	if err := m.Brain.Store.SaveForgeChange(ctx, ch, brain.ForgeStatusForging); err != nil {
@@ -2095,6 +2146,19 @@ The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-
 	if len(bundle.Files) == 0 {
 		return &bundle, errNoChangedFiles
 	}
+	var rejections []string
+	for _, path := range mapKeys(bundle.Files) {
+		content := bundle.Files[path]
+		if err := agentPublishCheck(path, content); err != nil {
+			rejections = append(rejections, err.Error())
+			if forge.IsSecretPath(path) {
+				delete(bundle.Files, path)
+			} else {
+				bundle.Files[path] = redact.RedactText(content)
+			}
+		}
+	}
+	bundle.PublishRejection = strings.Join(rejections, "\n")
 	return &bundle, nil
 }
 

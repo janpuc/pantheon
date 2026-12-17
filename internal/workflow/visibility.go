@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -152,6 +153,9 @@ func (m *Manager) CancelRun(ctx context.Context, id, reason string) (*brain.Run,
 	if run == nil || run.Status != "cancelled" {
 		return run, err
 	}
+	in := RunInput{RunID: id, ProjectID: run.ProjectID, Origin: run.Origin}
+	change, _ := m.Brain.Store.GetForgeChangeByRun(ctx, id)
+	cardErr := m.recordRunOutcome(ctx, in, change, "failed", "", firstNonEmpty(run.StatusReason, "The build was cancelled."))
 	m.interruptInflightRun(id)
 	if m.inflight != nil {
 		m.inflight.mu.Lock()
@@ -167,7 +171,8 @@ func (m *Manager) CancelRun(ctx context.Context, id, reason string) (*brain.Run,
 	if err := m.cleanupCancelledRun(ctx, id); err != nil {
 		return run, fmt.Errorf("Pantheon saved the cancellation and will retry cleanup: %w", err)
 	}
-	return m.Brain.Store.GetRun(ctx, id)
+	updated, err := m.Brain.Store.GetRun(ctx, id)
+	return updated, errors.Join(err, cardErr)
 }
 
 func (m *Manager) registerRunContext(id string, cancel context.CancelFunc) {
@@ -528,6 +533,10 @@ func (m *Manager) AuditInboxCard(ctx context.Context, taskID string) (*brain.Aud
 	if err != nil {
 		return nil, nil, err
 	}
+	return m.auditBuild(ctx, task)
+}
+
+func (m *Manager) auditBuild(ctx context.Context, task *brain.Task) (*brain.AuditReport, *brain.Task, error) {
 	avoidModel, runID := task.Card.Model, task.Card.RunID
 	if avoidModel == "" && runID != "" {
 		if run, rerr := m.Brain.Store.GetRun(ctx, runID); rerr == nil && run != nil {
@@ -590,12 +599,16 @@ If there are zero real blockers, set "clean": true and "blockers": [].`
 		DurationMs: time.Since(start).Milliseconds(), CreatedAt: time.Now().UTC(),
 	}
 	task.Card.Audit = report
-	if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
-		return nil, nil, err
+	if task.ID != "" {
+		if err := m.Brain.Store.UpdateTask(ctx, task); err != nil {
+			return nil, nil, err
+		}
 	}
 	m.recordModelTelemetry(ctx, string(router.RoleReview), dec.Model, parsed.Clean, 1, comp.InputTokens, comp.CachedTokens, comp.OutputTokens, comp.TokensPerSec, comp.TTFTMs)
 	m.finishVisibleStep(ctx, step, true, report.Summary, nil, strings.Join(report.Blockers, "\n"), "", comp.TokensPerSec)
-	m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": task.ProjectID, "audited": true, "clean": report.Clean})
+	if task.ID != "" {
+		m.emit("INBOX_UPDATED", map[string]any{"task_id": task.ID, "project_id": task.ProjectID, "audited": true, "clean": report.Clean})
+	}
 	return report, task, nil
 }
 

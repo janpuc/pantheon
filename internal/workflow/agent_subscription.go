@@ -27,6 +27,9 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 	name := fmt.Sprintf("agent_session_%d", attempt)
 	seq := nextSeq()
 	res, err := runStepJSON(runStep, name, func(ctx context.Context) (journalAgentSession, error) {
+		if err := m.recordRunFork(ctx, in, "subscription", attempt, ""); err != nil {
+			return journalAgentSession{}, err
+		}
 		var count atomic.Int32
 		turn, err := m.trackAgentModel(ctx, in, seq, attempt, name, agentSubscriptionTimeout, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
 			adapterName, _, _ := engine.ResolveSubModel(in.Model)

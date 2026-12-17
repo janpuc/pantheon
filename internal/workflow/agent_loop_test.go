@@ -254,7 +254,7 @@ func TestAgentTurnLimitOutcomeFollowsVerification(t *testing.T) {
 		success                   bool
 	}{
 		{"passing sensors", "test -f main.go", "Stopped at the 1-turn limit. Verification passed.", "succeeded", brain.ForgeStatusReady, true},
-		{"failing sensors", "echo broken check && exit 1", stopped, "failed", brain.ForgeStatusGate, false},
+		{"failing sensors", "echo broken check && exit 1", stopped, "failed", brain.ForgeStatusFailed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -285,12 +285,15 @@ func TestAgentTurnLimitOutcomeFollowsVerification(t *testing.T) {
 			}
 			change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
 			if err != nil || change.Status != tc.change || change.Files["main.go"] != "package main\n" ||
-				!strings.Contains(change.Summary, tc.summary) || (change.Gate != nil) == tc.success {
+				!strings.Contains(change.Summary, tc.summary) || change.Gate != nil {
 				t.Fatalf("unexpected change: %+v %v", change, err)
 			}
 			card, err := m.Brain.Store.GetTask(t.Context(), "review-"+in.RunID)
-			if err != nil || card.Status != brain.TaskStatusWaitingHuman || card.Card.Summary != tc.summary {
-				t.Fatalf("missing decision card: %+v %v", card, err)
+			if tc.success && (err != nil || card.Status != brain.TaskStatusWaitingHuman || card.Card.Summary != tc.summary) {
+				t.Fatalf("missing review card: %+v %v", card, err)
+			}
+			if !tc.success && (err == nil || card != nil) {
+				t.Fatalf("failure opened a decision card: %+v %v", card, err)
 			}
 			steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
 			if err != nil || !slices.ContainsFunc(steps, func(st brain.RunStep) bool {
@@ -567,7 +570,7 @@ func TestAgentPublishRejectionBecomesRepairFeedback(t *testing.T) {
 	}
 }
 
-func TestAgentBudgetStopWithPublishRejectionKeepsGatedChange(t *testing.T) {
+func TestAgentBudgetStopWithPublishRejectionKeepsFailedDraft(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		message := engine.Message{Role: "assistant", ToolCalls: []engine.ToolCall{{ID: "leak", Type: "function", Function: engine.ToolFunction{
 			Name: "run", Arguments: `{"command":` + jsonQuote(leakCommand) + `}`,
@@ -588,9 +591,9 @@ func TestAgentBudgetStopWithPublishRejectionKeepsGatedChange(t *testing.T) {
 		t.Fatalf("unexpected budget verdict: %+v %v", verdict, err)
 	}
 	change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
-	if err != nil || change.Status != brain.ForgeStatusGate || change.Gate == nil || !strings.Contains(change.StatusReason, "Forge cannot publish") ||
+	if err != nil || change.Status != brain.ForgeStatusFailed || change.Gate != nil || !strings.Contains(change.StatusReason, "Forge cannot publish") ||
 		!strings.Contains(change.Files["main.go"], "[REDACTED") {
-		t.Fatalf("budget stop did not keep a gated change: %+v %v", change, err)
+		t.Fatalf("budget stop did not keep an ungated failed draft: %+v %v", change, err)
 	}
 }
 

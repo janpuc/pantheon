@@ -83,6 +83,7 @@ func withMouthBindingURL(rawURL, key string) string {
 
 type mouthDispatches struct {
 	id      string
+	origin  *brain.RunOrigin
 	emit    func(string, any)
 	mu      sync.Mutex
 	closed  bool
@@ -104,6 +105,7 @@ func (s *Server) observeMouthDispatches(ctx context.Context, key string) context
 }
 
 func (s *Server) withMouthDispatchObserver(ctx context.Context, key string, turn *mouthDispatches) context.Context {
+	ctx = codemode.WithRunOrigin(ctx, turn.origin)
 	return codemode.WithRunDispatchObserver(ctx, func(ctx context.Context, run *brain.Run) {
 		dispatch := engine.TurnDispatch{RunID: run.ID, SpaceID: run.ProjectID, Model: run.Model}
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
@@ -116,6 +118,13 @@ func (s *Server) withMouthDispatchObserver(ctx context.Context, key string, turn
 		defer turn.mu.Unlock()
 		if current, ok := s.mouthTurns.Load(key); !ok || current != turn || turn.closed {
 			return
+		}
+		if len(turn.started) > 0 {
+			first := turn.started[0]
+			card := brain.RunCard{RunID: first.RunID, SpaceID: first.SpaceID, State: "forked", ForkKind: "parallel", RelatedRunID: run.ID, Model: run.Model, Text: "Another agent started a parallel build."}
+			if err := s.Brain.Store.AppendRunCard(readCtx, turn.origin, "parallel-"+run.ID, card); err != nil {
+				s.Logger.Warn("could not post parallel build", "run_id", run.ID, "err", err)
+			}
 		}
 		turn.started = append(turn.started, dispatch)
 		if turn.emit != nil {
