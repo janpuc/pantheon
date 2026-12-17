@@ -435,8 +435,9 @@ func (lt *liveGenTracker) flushLocked(ctx context.Context) {
 	lt.mgr.saveAndEmitStep(ctx, "RUN_STEP_PROGRESS", lt.step)
 }
 
-func (lt *liveGenTracker) start(ctx context.Context) func() {
-	stop, done := make(chan struct{}), make(chan struct{})
+func (lt *liveGenTracker) start(ctx context.Context, cancelGeneration context.CancelFunc) func() {
+	watchCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(time.Second)
@@ -444,17 +445,21 @@ func (lt *liveGenTracker) start(ctx context.Context) func() {
 		for {
 			select {
 			case <-ticker.C:
+				if lt.mgr.runStopped(watchCtx, lt.step.RunID) {
+					cancelGeneration()
+					return
+				}
 				lt.mu.Lock()
 				lt.updateWait()
-				lt.flushLocked(ctx)
+				lt.flushLocked(watchCtx)
 				lt.mu.Unlock()
-			case <-stop:
+			case <-watchCtx.Done():
 				return
 			}
 		}
 	}()
 	return func() {
-		close(stop)
+		stop()
 		<-done
 		lt.mu.Lock()
 		defer lt.mu.Unlock()

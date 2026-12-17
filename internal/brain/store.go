@@ -762,6 +762,21 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	return nil
 }
 
+// FinalizeRun updates an active run without recreating a deleted row.
+func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
+	res, err := s.exec(ctx, `UPDATE runs SET role=?, model=?, route_reason=?, status=?,
+		steps=(SELECT COUNT(*) FROM run_steps WHERE run_id=runs.id), input_tokens=?, cached_tokens=?, output_tokens=?,
+		cost_usd=?, verdict_json=?, finished_at=?, status_reason=?, status_actor=?, status_changed_at=?
+		WHERE id=? AND status IN ('queued', 'running')`,
+		r.Role, r.Model, r.RouteReason, r.Status, r.InputTokens, r.CachedTokens, r.OutputTokens,
+		r.CostUSD, marshalJSON(r.Verdict), r.FinishedAt, r.StatusReason, r.StatusActor, r.StatusChangedAt, r.ID)
+	if err := affectedStatus(res, err); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseRunUpdated, r.ProjectID, r.ID)
+	return nil
+}
+
 func (s *Store) ReserveQueuedRun(ctx context.Context, r *Run) error {
 	return s.execErr(ctx, `INSERT INTO runs (id, task_id, project_id, engine, tank_id, role, model, route_reason, worker_driver, status, budget_json, started_at, brief, trace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		r.ID, r.TaskID, r.ProjectID, r.Engine, r.TankID, r.Role, r.Model, r.RouteReason, r.WorkerDriver, marshalJSON(r.Budget), r.StartedAt, r.Brief, r.TraceID)

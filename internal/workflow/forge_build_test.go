@@ -25,6 +25,7 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/telemetry"
+	restate "github.com/restatedev/sdk-go"
 )
 
 func buildTestManager(t *testing.T, srv *httptest.Server) *Manager {
@@ -312,6 +313,59 @@ func TestRunWorkflowReplaysV135Journal(t *testing.T) {
 	})
 	if err != nil || v == nil || !v.Success || len(journal) != 0 {
 		t.Fatalf("Legacy replay: verdict=%+v err=%v remaining=%+v", v, err, journal)
+	}
+}
+
+func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
+	dir := t.TempDir()
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer srv.Close()
+	m := buildTestManagerAt(t, srv, dir)
+	in := testBuildInput(t, m, "Create a package")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.executeRunSteps(ctx, in, nil)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("generation did not start")
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM runs WHERE id = ?", in.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if !m.runStopped(ctx, in.RunID) {
+		t.Fatal("a missing run must be stopped")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, errRunGone) || !restate.IsTerminalError(durableRunError(err)) || !restate.IsTerminalError(durableRunError(sql.ErrNoRows)) {
+			t.Fatalf("missing run did not stop terminally: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("workflow did not stop")
+	}
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("provider request did not cancel")
 	}
 }
 

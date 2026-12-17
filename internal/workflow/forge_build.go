@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 var (
 	errNoChangedFiles = errors.New("The model returned no changed product files")
 	errInvalidBundle  = errors.New("Invalid generated file bundle")
+	errRunGone        = errors.New("Run no longer exists")
 )
 
 func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, spaceID, commit string) (string, string, error) {
@@ -320,12 +322,22 @@ func (m *Manager) buildForgeGate(ctx context.Context, in RunInput, ch *brain.For
 }
 
 func (m *Manager) runStopped(ctx context.Context, id string) bool {
-	if ctx.Err() != nil {
-		return true
+	return m.runStopError(ctx, id) != nil
+}
+
+func (m *Manager) runStopError(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if run, err := m.Brain.Store.GetRun(ctx, id); err == nil && (run.Status == "cancelled" || run.Status == "timed_out") {
-		return true
+	run, err := m.Brain.Store.GetRun(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errRunGone
 	}
-	ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, id)
-	return err == nil && ch.Status == brain.ForgeStatusAbandoned
+	if err == nil && (run.Status == "cancelled" || run.Status == "timed_out") {
+		return context.Canceled
+	}
+	if ch, err := m.Brain.Store.GetForgeChangeByRun(ctx, id); err == nil && ch.Status == brain.ForgeStatusAbandoned {
+		return context.Canceled
+	}
+	return nil
 }

@@ -574,15 +574,24 @@ func (m *Manager) ResolveHumanGate(ctx context.Context, taskID, choice, notes st
 }
 
 func (m *Manager) executeDurableRun(wctx restate.WorkflowContext, in RunInput) (*brain.RunVerdict, error) {
-	return m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	verdict, err := m.executeRunSteps(wctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
 		return restate.Run(wctx, func(rctx restate.RunContext) ([]byte, error) {
 			out, err := fn(rctx)
-			if errors.Is(err, context.Canceled) {
-				return out, restate.ToTerminalError(err)
-			}
-			return out, err
+			return out, durableRunError(err)
 		}, restate.WithName(name))
 	})
+	return verdict, durableRunError(err)
+}
+
+func durableRunError(err error) error {
+	if isRunStopError(err) && !restate.IsTerminalError(err) {
+		return restate.ToTerminalError(err)
+	}
+	return err
+}
+
+func isRunStopError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, errRunGone) || errors.Is(err, sql.ErrNoRows) || restate.IsTerminalError(err)
 }
 
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
@@ -682,7 +691,7 @@ func newInboxTask(projectID, title, brief string, kind brain.TaskKind, priority 
 	return &brain.Task{ProjectID: projectID, Title: title, Brief: brief, Kind: kind, Status: brain.TaskStatusWaitingHuman, Priority: priority, Card: card}
 }
 
-func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (*brain.RunVerdict, error) {
+func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRunner) (_ *brain.RunVerdict, runErr error) {
 	if in.TraceID != "" {
 		ctx = telemetry.WithTraceContext(ctx, telemetry.TraceContext{TraceID: in.TraceID, Flags: "01"})
 	}
@@ -722,8 +731,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			defer stop()
 			defer unwatch()
 			sctx = engine.WithProviderSession(telemetry.WithTraceContext(sctx, traceCtx), in.RunID)
-			if name != "destroy_sandbox" && m.runStopped(sctx, in.RunID) {
-				return nil, context.Canceled
+			if name != "destroy_sandbox" {
+				if err := m.runStopError(sctx, in.RunID); err != nil {
+					return nil, err
+				}
 			}
 			if strings.HasPrefix(name, "generate_code_") || strings.HasPrefix(name, "write_and_verify_") || name == "create_sandbox" || name == "checkout_forge_main" || name == "clone_git_workspace" || strings.HasPrefix(name, "finalize_") {
 				sctx, span := telemetry.StartSpan(sctx, "worker.step", map[string]any{"step": name})
@@ -792,9 +803,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		return h, nil
 	})
 	if err != nil {
-		if m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			runSpan.End(context.Canceled)
-			return nil, context.Canceled
+		if isRunStopError(err) {
+			runSpan.End(err)
+			return nil, err
 		}
 		verdict := &brain.RunVerdict{Success: false, Summary: "Failed to create worker sandbox", Detail: err.Error()}
 		if _, finErr := runStep("finalize_create_error", func(sctx context.Context) ([]byte, error) {
@@ -812,7 +823,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	}
 
 	defer func() {
-		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+		if isRunStopError(runErr) || ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
 			cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer stop()
 			_ = m.Runtime.Destroy(cleanupCtx, handle)
@@ -926,9 +937,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	refused := make(map[string]bool)
 	var nextModel string
 	for iter := 1; iter <= maxIter; iter++ {
-		if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-			runSpan.End(context.Canceled)
-			return nil, context.Canceled
+		if err := m.runStopError(ctx, in.RunID); err != nil {
+			runSpan.End(err)
+			return nil, err
 		}
 		attempt++
 		if nextModel != "" {
@@ -1035,15 +1046,18 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				genCancel()
 			}()
 			tracker := newLiveGenTracker(m, st)
-			stopTracker := tracker.start(sctx)
+			stopTracker := tracker.start(sctx, genCancel)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
 			b, err := m.generateProjectFilesStream(genCtx, runCopy, repoOutline, lastError, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
 			stopTracker()
+			if stopErr := m.runStopError(sctx, in.RunID); stopErr != nil {
+				return generatedBundle{}, stopErr
+			}
 			if err != nil {
-				if m.consumeSteerInterrupt(in.RunID) && !m.runStopped(context.WithoutCancel(sctx), in.RunID) {
+				if m.consumeSteerInterrupt(in.RunID) {
 					m.finishVisibleStep(sctx, st, true, "Interrupted for immediate operator steer", nil, "", "", 0)
 					if legacyJournal {
 						return generatedBundle{}, errLegacySteerInterrupted
@@ -1086,6 +1100,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			)
 			return *b, nil
 		})
+		if isRunStopError(berr) {
+			runSpan.End(berr)
+			return nil, berr
+		}
 		interrupted := bundle.Interrupted || (legacyJournal && berr != nil && strings.Contains(berr.Error(), errLegacySteerInterrupted.Error()))
 		if interrupted && steerInterrupts < 2 {
 			steerInterrupts++
@@ -1151,8 +1169,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				return sensorStepResult{}, err
 			}
 			if err := m.writeFilesToSandbox(sctx, handle, lastBundle.Files, onWrite); err != nil {
-				if sctx.Err() != nil || m.runStopped(context.WithoutCancel(sctx), in.RunID) {
-					return sensorStepResult{}, context.Canceled
+				if err := m.runStopError(sctx, in.RunID); err != nil {
+					return sensorStepResult{}, err
 				}
 				if recreated, cerr := m.Runtime.Create(sctx, runtime.SandboxSpec{
 					RunID: fmt.Sprintf("%s-r%d", in.RunID, iter), ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage, MaxWallSec: int64(in.Budget.MaxWallSec),
@@ -1233,6 +1251,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			return sensorStepResult{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch}, nil
 		})
 		if serr != nil {
+			if isRunStopError(serr) {
+				runSpan.End(serr)
+				return nil, serr
+			}
 			lastError = serr.Error()
 			if tripped, _ := breaker.Record(lastError, ""); tripped {
 				loopBroken = true
@@ -1261,14 +1283,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	if ctx.Err() != nil || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
-		runSpan.End(context.Canceled)
-		return nil, context.Canceled
+	if err := m.runStopError(ctx, in.RunID); err != nil {
+		runSpan.End(err)
+		return nil, err
 	}
 	finSeq := nextSeq()
 	finalVerdict, finishErr := runStepJSON(runStep, "finalize_and_emit_card", func(sctx context.Context) (brain.RunVerdict, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, finSeq, "finalize_and_emit_card", "finish", activeRole, activeModel, activeReason, "Collecting artifacts and emitting Inbox card")
-		run, err := m.Brain.Store.GetRun(sctx, in.RunID)
+		run, err := m.getWorkflowRun(sctx, in.RunID)
 		if err != nil {
 			return brain.RunVerdict{}, err
 		}
@@ -1385,6 +1407,14 @@ func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.Sand
 	return out, nil
 }
 
+func (m *Manager) getWorkflowRun(ctx context.Context, id string) (*brain.Run, error) {
+	run, err := m.Brain.Store.GetRun(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errRunGone
+	}
+	return run, err
+}
+
 func finalizedRunVerdict(run *brain.Run) bool {
 	return run.Verdict != nil && (run.Status == "succeeded" || run.Status == "failed")
 }
@@ -1392,7 +1422,7 @@ func finalizedRunVerdict(run *brain.Run) bool {
 // Finalization advances the run, then the change, then its decision task. Each
 // write can already be committed when Restate retries the step.
 func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffStat, diffPatch string, bundleFiles map[string]string, u runUsage, verdict *brain.RunVerdict) (string, error) {
-	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	run, err := m.getWorkflowRun(ctx, in.RunID)
 	if err != nil {
 		return "", err
 	}
@@ -1412,7 +1442,12 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		if !verdict.Success {
 			run.StatusReason, run.StatusActor = verdict.Summary, "system"
 		}
-		if err := m.Brain.Store.UpsertRun(ctx, run); err != nil {
+		if err := m.Brain.Store.FinalizeRun(ctx, run); err != nil {
+			if errors.Is(err, brain.ErrStateChanged) {
+				if stopErr := m.runStopError(ctx, in.RunID); stopErr != nil {
+					return "", stopErr
+				}
+			}
 			return "", err
 		}
 		m.recordModelTelemetry(ctx, in.Role, in.Model, verdict.Success, steps, u.InputTokens, u.CachedTokens, u.OutputTokens, u.TokensPerSec, u.TTFTMs)
