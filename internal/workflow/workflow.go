@@ -150,6 +150,8 @@ type Manager struct {
 	agentMCP      *agentMCPRegistry
 	previewState  *previewState
 	tendStart     func(context.Context, tendRequest) (string, error)
+	cookStep      func(context.Context, cookIterationRequest) (cookIterationOutcome, error)
+	cookMu        sync.Mutex
 }
 
 type inflightRegistry struct {
