@@ -79,6 +79,8 @@ type apiInvocation struct {
 
 var openAPIPathParamRe = regexp.MustCompile(`\{([^}]+)\}`)
 
+const forgeChangesPath = "/api/v1/forge/changes"
+
 func runAPI(client *apiClient, args []string) {
 	inv, err := parseAPIInvocation(args)
 	if err != nil {
@@ -105,10 +107,17 @@ func normalizeAPIPath(raw string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/preview/") || strings.HasPrefix(p, "/mcp") || p == "/healthz" || p == "/readyz" || p == "/metrics" {
-		return p
+	if !(strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/preview/") || strings.HasPrefix(p, "/mcp") || p == "/healthz" || p == "/readyz" || p == "/metrics") {
+		p = "/api/v1" + p
 	}
-	return "/api/v1" + p
+	if rest, ok := strings.CutPrefix(p, forgeChangesPath+"/"); ok {
+		end := strings.IndexAny(rest, "/?")
+		if end < 0 {
+			end = len(rest)
+		}
+		p = forgeChangesPath + "/" + strings.ReplaceAll(rest[:end], "#", "%23") + rest[end:]
+	}
+	return p
 }
 
 func parseAPIInvocation(args []string) (apiInvocation, error) {
@@ -498,6 +507,9 @@ func sendOrDryRun(client *apiClient, method, fullURL string, reqBody []byte, con
 		_, err = stdout.Write(raw)
 		return err
 	}
+	if u, err := url.Parse(fullURL); err == nil && (u.Path == forgeChangesPath || strings.HasPrefix(u.Path, forgeChangesPath+"/")) {
+		raw = omitForgeShortID(raw)
+	}
 	if trimmed := bytes.TrimSpace(raw); json.Valid(trimmed) {
 		var buf bytes.Buffer
 		if (prettyTTY && json.Indent(&buf, trimmed, "", "  ") == nil) || (!prettyTTY && json.Compact(&buf, trimmed) == nil) {
@@ -509,6 +521,42 @@ func sendOrDryRun(client *apiClient, method, fullURL string, reqBody []byte, con
 		_, err = fmt.Fprintln(stdout)
 	}
 	return err
+}
+
+// omitForgeShortID hides the deprecated field from formatted CLI output without changing raw API JSON.
+func omitForgeShortID(raw []byte) []byte {
+	type fields = map[string]json.RawMessage
+	var payload fields
+	if json.Unmarshal(raw, &payload) != nil {
+		return raw
+	}
+	switch {
+	case payload["short_id"] != nil:
+		delete(payload, "short_id")
+	case payload["change"] != nil:
+		var change fields
+		if json.Unmarshal(payload["change"], &change) != nil || change["short_id"] == nil {
+			return raw
+		}
+		delete(change, "short_id")
+		payload["change"], _ = json.Marshal(change)
+	case payload["changes"] != nil:
+		var changes []fields
+		if json.Unmarshal(payload["changes"], &changes) != nil || len(changes) == 0 {
+			return raw
+		}
+		for _, change := range changes {
+			delete(change, "short_id")
+		}
+		payload["changes"], _ = json.Marshal(changes)
+	default:
+		return raw
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func renderOperationCatalog(ops []resolvedOp, stdout io.Writer, human bool) error {

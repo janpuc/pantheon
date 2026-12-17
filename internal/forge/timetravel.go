@@ -228,11 +228,11 @@ func (m *Manager) ForkChange(ctx context.Context, sourceID string, in ForkInput)
 	newID := brain.NewID()
 	title := firstNonEmptyStr(strings.TrimSpace(in.Title), "Fork: "+strings.TrimSpace(src.Title))
 	if title == "Fork:" || title == "" {
-		title = "Fork: " + src.ChangeID
+		title = "Fork: " + src.DisplayID
 	}
 
 	summaryParts := []string{
-		fmt.Sprintf("Forked from %s (%s) at step %d", src.ChangeID, src.ID, in.StepNum),
+		fmt.Sprintf("Forked from %s at step %d", src.DisplayID, in.StepNum),
 	}
 	if model := strings.TrimSpace(in.Model); model != "" {
 		summaryParts = append(summaryParts, "model="+model)

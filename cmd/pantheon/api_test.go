@@ -117,6 +117,47 @@ func TestNormalizeAPIPath(t *testing.T) {
 	}
 }
 
+func TestForgeAPIChangeNumber(t *testing.T) {
+	var path, space string
+	const response = `{"space_id":"demo","short_id":"xyz","number":12,"display_id":"#12"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, space = r.URL.Path, r.URL.Query().Get("space_id")
+		_, _ = w.Write([]byte(response))
+	}))
+	defer server.Close()
+	client := &apiClient{baseURL: server.URL, http: server.Client()}
+	op := resolvedOp{Method: http.MethodGet, Path: "/api/v1/forge/changes/{id}",
+		PathParams: []openAPIParameter{{Name: "id"}}, QueryParams: []openAPIParameter{{Name: "space_id"}}}
+	for _, tc := range []struct {
+		ref, space string
+	}{
+		{"demo#12", ""},
+		{"#12", "demo"},
+		{"12", "demo"},
+		{"chg-full", ""},
+	} {
+		var out bytes.Buffer
+		inv := apiInvocation{}
+		if tc.space != "" {
+			inv.OpFlags = []opFlagToken{{Name: "space-id", Value: tc.space, HasVal: true}}
+		}
+		if err := executeResolvedOp(client, op, []string{tc.ref}, inv, nil, &out, true); err != nil {
+			t.Fatal(err)
+		}
+		if path != "/api/v1/forge/changes/"+tc.ref || space != tc.space {
+			t.Errorf("%q reached %q with Space %q", tc.ref, path, space)
+		}
+		if strings.Contains(out.String(), "xyz") || !strings.Contains(out.String(), `"display_id": "#12"`) {
+			t.Errorf("unexpected formatted CLI response: %s", out.String())
+		}
+	}
+	var out bytes.Buffer
+	inv := apiInvocation{Positional: []string{"/forge/changes/demo#12"}, RawOutput: true}
+	if err := executeRawPath(client, inv, nil, &out, false); err != nil || path != "/api/v1/forge/changes/demo#12" || out.String() != response {
+		t.Fatalf("raw response: path=%q, out=%q, err=%v", path, out.String(), err)
+	}
+}
+
 func TestOpenAPIOperationDrivenCLI(t *testing.T) {
 	var gotMethod, gotPath, gotQuery, gotAuth string
 	var gotBody map[string]any

@@ -514,6 +514,8 @@ type ForgeChange struct {
 	SpaceID              string            `json:"space_id"`
 	ChangeID             string            `json:"change_id"`
 	ShortID              string            `json:"short_id"`
+	Number               int64             `json:"number"`
+	DisplayID            string            `json:"display_id"`
 	Brief                string            `json:"brief,omitempty"`
 	RetryOf              string            `json:"retry_of,omitempty"`
 	PrevStatus           ForgeChangeStatus `json:"prev_status,omitempty"`

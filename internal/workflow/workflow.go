@@ -1816,7 +1816,7 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	}
 	m.emit("RUN_FINISHED", map[string]any{"run_id": in.RunID, "project_id": in.ProjectID, "role": in.Role, "model": in.Model, "route_reason": in.RouteReason, "success": verdict.Success, "artifact_id": verdict.ArtifactID, "card_id": cardTask.ID})
 	m.emit("INBOX_UPDATED", map[string]any{"task_id": cardTask.ID, "project_id": in.ProjectID})
-	m.notifyAsync(title, verdict.Summary)
+	m.notifyAsync(ch.QualifiedDisplayID()+": "+title, verdict.Summary)
 	return cardTask.ID, nil
 }
 

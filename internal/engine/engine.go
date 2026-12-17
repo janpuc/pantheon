@@ -145,12 +145,14 @@ type TurnResult struct {
 
 // TurnDispatch is a build a Mouth turn sent to the Forge.
 type TurnDispatch struct {
-	RunID    string `json:"run_id"`
-	ChangeID string `json:"change_id,omitempty"`
-	ShortID  string `json:"short_id,omitempty"`
-	SpaceID  string `json:"space_id,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Model    string `json:"model,omitempty"`
+	RunID     string `json:"run_id"`
+	ChangeID  string `json:"change_id,omitempty"`
+	ShortID   string `json:"short_id,omitempty"`
+	Number    int64  `json:"number,omitempty"`
+	DisplayID string `json:"display_id,omitempty"`
+	SpaceID   string `json:"space_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Model     string `json:"model,omitempty"`
 }
 
 type EngineAdapter interface {

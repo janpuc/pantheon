@@ -110,6 +110,7 @@ func (s *Server) withMouthDispatchObserver(ctx context.Context, key string, turn
 		defer cancel()
 		if ch, err := s.Brain.Store.GetForgeChangeByRun(readCtx, run.ID); err == nil {
 			dispatch.ChangeID, dispatch.ShortID, dispatch.Title = ch.ID, ch.ShortID, ch.Title
+			dispatch.Number, dispatch.DisplayID = ch.Number, ch.DisplayID
 		}
 		turn.mu.Lock()
 		defer turn.mu.Unlock()
@@ -147,7 +148,11 @@ func mouthTurnError(ee *engine.EngineError, res *engine.TurnResult) mouthTurnErr
 	if res != nil && len(res.Dispatches) > 0 {
 		payload.Dispatches = res.Dispatches
 		first := res.Dispatches[0]
-		payload.Survived = "Your build was sent before that and is running in the Forge as " + firstNonEmptyStr(first.ShortID, first.ChangeID, first.RunID) + "."
+		ref := firstNonEmptyStr(first.ChangeID, first.RunID)
+		if first.DisplayID != "" {
+			ref = first.SpaceID + " " + first.DisplayID
+		}
+		payload.Survived = "Your build was sent before that and is running in the Forge as " + ref + "."
 	}
 	return payload
 }

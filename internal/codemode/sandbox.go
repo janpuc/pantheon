@@ -279,9 +279,11 @@ declare const pantheon: {
   gitLog(spaceId: string, limit?: number): string;
   gitShow(spaceId: string, ref: string): string;
   gitRead(spaceId: string, path: string, ref?: string): string;
-  listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
-  landChange(changeId: string): { change: any; symbols_indexed: number; mirrored: boolean };
-  undoChange(changeId: string): any;
+  listChanges(opts?: { space_id?: string; status?: string; limit?: number }): Array<{ id: string; space_id: string; change_id: string; number: number; display_id: string; title: string; status: string; behavior_changed: boolean; additions: number; deletions: number; preview_url?: string }>;
+  /** Accepts a full ID, space#number, or #number in the current Space. */
+  landChange(changeRef: string): { change: any; symbols_indexed: number; mirrored: boolean };
+  /** Accepts a full ID, space#number, or #number in the current Space. */
+  undoChange(changeRef: string): any;
   searchSymbols(spaceId: string, query?: string, limit?: number): Array<{ file_path: string; symbol_name: string; kind: string; signature?: string; line: number; callers?: string[] }>;
   readSkill(name: string): { name: string; content: string } | null;
   webFetch(url: string, maxChars?: number): { url: string; status: number; content_type: string; title?: string; text: string; truncated?: boolean };
@@ -1102,7 +1104,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.landChange requires non-empty changeId")
 			}
-			return e.Forge.LandChange(ctx, id)
+			return e.Forge.LandChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"undoChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			if e.Forge == nil {
@@ -1112,7 +1114,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.undoChange requires non-empty changeId")
 			}
-			return e.Forge.UndoChange(ctx, id)
+			return e.Forge.UndoChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"searchSymbols": {minArgs: 1, softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
 			spaceID := firstStr(a.trimStr(0, ""), req.ProjectID)

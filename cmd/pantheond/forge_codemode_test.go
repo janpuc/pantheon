@@ -38,22 +38,20 @@ func TestCodeModeCancelRunAndReadSpaceGit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	landed, err := fm.LandChange(ctx, ready.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := cm.ExecuteCode(ctx, codemode.ExecRequest{Code: `
+	result, err := cm.ExecuteCode(ctx, codemode.ExecRequest{ProjectID: "demo", Code: `
+const landed = pantheon.landChange("#2");
 const cancelled = pantheon.cancelRun("run-1", "Stopped in chat");
 const log = pantheon.gitLog("demo", 1);
 const show = pantheon.gitShow("demo", "main");
 const file = pantheon.gitRead("demo", "sample.txt");
-return { status: cancelled.status, reason: cancelled.status_reason, log, show, file };
+const undone = pantheon.undoChange("demo#2");
+return { status: cancelled.status, reason: cancelled.status_reason, log, show, file, commit: landed.change.commit_id, undone: undone.status };
 `})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, ok := result.Result.(map[string]any)
-	if !ok || got["status"] != "cancelled" || got["reason"] != "Stopped in chat." || got["file"] != "A small example\n" || got["log"] != landed.Change.CommitID+"\t"+ready.Title+"\n" || !strings.Contains(got["show"].(string), "+A small example") {
+	if !ok || got["status"] != "cancelled" || got["reason"] != "Stopped in chat." || got["file"] != "A small example\n" || got["log"] != got["commit"].(string)+"\t"+ready.Title+"\n" || got["undone"] != "ready" || !strings.Contains(got["show"].(string), "+A small example") {
 		t.Fatalf("bad code mode results: %+v", result)
 	}
 	if change, err := store.GetForgeChange(ctx, live.ID); err != nil || change.Status != brain.ForgeStatusAbandoned {

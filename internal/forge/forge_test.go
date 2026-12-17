@@ -299,7 +299,7 @@ func TestLandUndoConflictResolveAndSync(t *testing.T) {
 	}
 
 	// LandChange commits files atomically onto main and indexes symbols.
-	landRes, err := mgr.LandChange(ctx, synced.ID)
+	landRes, err := mgr.LandChange(ctx, synced.SpaceID+synced.DisplayID)
 	if err != nil {
 		t.Fatalf("LandChange: %v", err)
 	}
@@ -323,6 +323,14 @@ func TestLandUndoConflictResolveAndSync(t *testing.T) {
 	headAfterLand, err := mgr.HeadCommit(ctx, "forge-ops")
 	if err != nil || headAfterLand != landRes.Change.PostLandOpID {
 		t.Fatalf("expected main at %s, got %s err=%v", landRes.Change.PostLandOpID, headAfterLand, err)
+	}
+	repoPath, err := mgr.RepoPath(synced.SpaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := runGit(ctx, "", nil, "--git-dir", repoPath, "log", "-1", "--format=%B", headAfterLand)
+	if err != nil || !strings.Contains(string(message), "\nForge-Change: forge-ops #1\n") {
+		t.Fatalf("landed commit did not record its Forge change: %q, %v", message, err)
 	}
 	headFiles, err := mgr.ReadHeadFiles(ctx, "forge-ops")
 	if err != nil || !strings.Contains(headFiles["greet.go"], "func Greet") {

@@ -249,11 +249,12 @@ func commitChangeToMain(ctx context.Context, repoPath, preOpID string, ch *brain
 		return "", fmt.Errorf("stage change files: %w", err)
 	}
 
-	msg := SanitizeChangeTitle(ch.Title, "Land Forge change "+ch.ChangeID)
+	msg := SanitizeChangeTitle(ch.Title, "Land Forge change "+ch.DisplayID)
 	if summary := strings.TrimSpace(ch.Summary); summary != "" {
 		msg += "\n\n" + summary
 	}
 
+	msg += "\n\nForge-Change: " + ch.QualifiedDisplayID()
 	if _, err := runGit(ctx, tmpDir, nil, "commit", "--allow-empty", "-m", msg); err != nil {
 		return "", fmt.Errorf("commit change: %w", err)
 	}
@@ -318,10 +319,10 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 		return nil, err
 	}
 	if ch.Status != brain.ForgeStatusLanded {
-		return nil, fmt.Errorf("cannot undo change %s with status %q", ch.ID, ch.Status)
+		return nil, fmt.Errorf("cannot undo change %s with status %q", ch.QualifiedDisplayID(), ch.Status)
 	}
 	if strings.TrimSpace(ch.PreLandOpID) == "" {
-		return nil, fmt.Errorf("change %s has no pre-land commit recorded", ch.ID)
+		return nil, fmt.Errorf("change %s has no pre-land commit recorded", ch.QualifiedDisplayID())
 	}
 
 	repoPath, err := m.RepoPath(ch.SpaceID)

@@ -48,6 +48,7 @@ func affectedStatus(res sql.Result, err error) error {
 	return err
 }
 
+// withForgeShortID maintains the deprecated API identifier for legacy clients.
 func (s *Store) withForgeShortID(ctx context.Context, id string, save func(string) error) error {
 	var existing string
 	if err := s.queryRow(ctx, `SELECT short_id FROM forge_changes WHERE id=?`, id).Scan(&existing); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -260,16 +261,16 @@ func execTaskState(ctx context.Context, tx *sql.Tx, s *Store, id string, status 
 }
 
 type RecentForgeChange struct {
-	ShortID   string
+	Number    int64
 	Title     string
 	Status    ForgeChangeStatus
 	UpdatedAt time.Time
 }
 
 func (s *Store) RecentForgeChanges(ctx context.Context, spaceID string, limit int) ([]RecentForgeChange, error) {
-	return queryAll(ctx, s, `SELECT short_id, title, status, updated_at FROM forge_changes WHERE space_id=? ORDER BY updated_at DESC, id LIMIT ?`, func(r rowScanner) (RecentForgeChange, error) {
+	return queryAll(ctx, s, `SELECT COALESCE(number, 0), title, status, updated_at FROM forge_changes WHERE space_id=? ORDER BY updated_at DESC, id LIMIT ?`, func(r rowScanner) (RecentForgeChange, error) {
 		var change RecentForgeChange
-		err := r.Scan(&change.ShortID, &change.Title, &change.Status, &change.UpdatedAt)
+		err := r.Scan(&change.Number, &change.Title, &change.Status, &change.UpdatedAt)
 		return change, err
 	}, spaceID, limit)
 }

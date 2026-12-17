@@ -70,7 +70,11 @@ func (s *Server) BuildOpenAPISpec() map[string]any {
 		}
 		for _, m := range pathParamPattern.FindAllStringSubmatch(spec.Path, -1) {
 			pname := strings.TrimSuffix(m[1], "...")
-			addParam(pname, "path", "string", "Path parameter "+pname, true)
+			desc := "Path parameter " + pname
+			if pname == "id" && strings.HasPrefix(spec.Path, "/api/v1/forge/changes/{id}") {
+				desc = "Forge change reference: full ID, <space>#<number>, or a number with space_id"
+			}
+			addParam(pname, "path", "string", desc, true)
 		}
 		for _, q := range spec.Query {
 			addParam(q.Name, "query", q.Type, q.Description, q.Required)

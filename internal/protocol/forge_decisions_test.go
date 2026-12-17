@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,28 @@ func forgeRequest(h http.Handler, method, path, body string) *httptest.ResponseR
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+func TestGetForgeChangeByNumber(t *testing.T) {
+	srv, h := newTestForgeServer(t, "")
+	ch := &brain.ForgeChange{ID: "chg-demo", SpaceID: "demo", Title: "A change"}
+	if err := srv.Brain.Store.UpsertForgeChange(t.Context(), ch); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"demo%231", "%231?space_id=demo", "1?space_id=demo", ch.ID, ch.ShortID} {
+		w := forgeRequest(h, http.MethodGet, "/api/v1/forge/changes/"+ref, "")
+		var out brain.ForgeChange
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.ID != ch.ID ||
+			out.Number != 1 || out.DisplayID != "#1" || out.ShortID != ch.ShortID {
+			t.Errorf("%s: unexpected response %d %s", ref, w.Code, w.Body)
+		}
+	}
+	for _, ref := range []string{"%231", "1", "other%231", "1?space_id=other"} {
+		w := forgeRequest(h, http.MethodGet, "/api/v1/forge/changes/"+ref, "")
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: expected not found, got %d %s", ref, w.Code, w.Body)
+		}
+	}
 }
 
 func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
@@ -81,7 +104,7 @@ func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
 		return ch
 	}
 	path := func(ch *brain.ForgeChange, action string) string {
-		return "/api/v1/forge/changes/" + ch.ShortID + "/" + action
+		return "/api/v1/forge/changes/" + url.PathEscape(ch.SpaceID+ch.DisplayID) + "/" + action
 	}
 	for _, c := range []struct{ choice, model, role string }{{"approve", frontier, "deep"}, {"retry", worker, "code"}} {
 		ch := gate(c.choice)
@@ -166,7 +189,7 @@ func TestForgeGateDecisionsRetryRestoreAndLandConflicts(t *testing.T) {
 	}
 	in := <-dispatched
 	linked, _ := store.GetForgeChangeByRun(ctx, in.RunID)
-	if linked.RetryOf != ch.ID || linked.Brief != ch.Brief || linked.ShortID == ch.ShortID {
+	if linked.RetryOf != ch.ID || linked.Brief != ch.Brief || linked.Number <= ch.Number {
 		t.Fatalf("invalid retry change: %+v", linked)
 	}
 	w = forgeRequest(h, http.MethodPost, path(linked, "land"), "")
@@ -297,7 +320,7 @@ func TestForgeListSnapshotRunPlanAndXRaySummary(t *testing.T) {
 	if err := x.RecordBlocked(ctx, ch.ID, run.ID, "kernel", "test", "file", "denied"); err != nil {
 		t.Fatal(err)
 	}
-	w = forgeRequest(h, http.MethodGet, "/api/v1/forge/changes/"+ch.ShortID+"/xray?limit=1", "")
+	w = forgeRequest(h, http.MethodGet, "/api/v1/forge/changes/"+url.PathEscape(ch.DisplayID)+"/xray?limit=1&space_id="+url.QueryEscape(ch.SpaceID), "")
 	var ray struct {
 		Events  []brain.ForgeXRayEvent
 		Summary brain.ForgeXRaySummary
