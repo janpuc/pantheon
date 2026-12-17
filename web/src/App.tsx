@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Activity, Brain, Command, FolderKanban, History, MessageSquare, MoreHorizontal, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
-import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, fetchSnapshotV2, ForgeChange, formatApiError, getRunSteps, getSavedToken, listAgentsV2, listForgeChanges, onConnectivityChange, onUnauthorized, Project, ProjectDetail, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type BlockedItemV2, type PreviewV2, type V2Event, type V2Snapshot } from "./api";
+import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, createSketch, fetchSnapshotV2, ForgeChange, formatApiError, getRunSteps, getSavedToken, guardOverride, listAgentsV2, listForgeChanges, listSketches, onConnectivityChange, onUnauthorized, pickArena, Project, ProjectDetail, promoteSketch, remixArena, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setSavedToken, startArena, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type Arena, type BlockedItemV2, type PreviewV2, type PromoteSketchInput, type Sketch, type V2Event, type V2Snapshot } from "./api";
 import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, previewFromEvent } from "./agents";
 import { foldRunCards, orderRunCards } from "./runCards";
 import { clearActiveE2EEKey } from "./auth/passkey";
@@ -75,6 +75,10 @@ function mapStreamEvents(stored: StreamEventRecord[]): ChatMessage[] {
   return out;
 }
 
+function slugSpaceName(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/g, "");
+}
+
 export default function App() {
   const [dark, setDark] = useState(() => { const s = localStorage.getItem("pantheon_theme"); return s ? s === "dark" : true; });
   // The Stream is the only surface. History and advanced tools open over or inside it.
@@ -84,6 +88,7 @@ export default function App() {
   const [agents, setAgents] = useState<AgentV2[]>([]);
   const [blocked, setBlocked] = useState<BlockedItemV2[]>([]);
   const [previews, setPreviews] = useState<PreviewV2[]>([]);
+  const [arena, setArena] = useState<Arena | null>(null);
   const [v2Events, setV2Events] = useState<V2Event[]>([]);
   const [v2Connected, setV2Connected] = useState(false);
   const [v2Usage, setV2Usage] = useState<V2Snapshot["usage"] | null>(null);
@@ -120,6 +125,7 @@ export default function App() {
   const gPressedRef = useRef(0);
   const undoRetryRef = useRef<(retryAfter?: boolean) => Promise<void>>(async () => {});
   const mountedProjectRef = useRef(mountedProject);
+  const activeSketchRef = useRef("");
   const v2WatermarkRef = useRef(0);
   const undoForgeRef = useRef<(changeId: string, label: string) => Promise<void>>(async () => {});
   const inspectedRunRef = useRef<RunItem | null>(inspectedRun);
@@ -374,6 +380,110 @@ export default function App() {
     }
   }, [blocked, showToast]);
 
+  const surfaceSketch = useCallback((sk: Sketch) => {
+    if (!sk) return;
+    if (sk.id) activeSketchRef.current = sk.id;
+    if (sk.agent_id) {
+      const status = sk.status === "promoted" ? "succeeded" : sk.status === "discarded" ? "abandoned" : "waiting";
+      const agent: AgentV2 = {
+        id: sk.agent_id,
+        space_id: sk.space_id || "",
+        name: sk.name || "sketch",
+        purpose: "sketch",
+        intent: sk.prompt || "",
+        status,
+        model: sk.model || "",
+        started_at: sk.created_at || new Date().toISOString(),
+        preview_url: sk.preview_url,
+        screenshot_artifact_id: sk.screenshot_artifact_id,
+        latest_step_summary: sk.summary || sk.status || "ready",
+      };
+      setAgents((prev) => {
+        const idx = prev.findIndex((item) => item.id === agent.id);
+        if (idx < 0) return [...prev, agent];
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...agent };
+        return next;
+      });
+    }
+    if (sk.preview_url) {
+      const now = new Date().toISOString();
+      const preview: PreviewV2 = {
+        id: sk.preview_id || `sketch:${sk.id}`,
+        agent_id: sk.agent_id,
+        space_id: sk.space_id,
+        kind: sk.kind || "static",
+        url: sk.preview_url,
+        artifact_id: sk.screenshot_artifact_id,
+        status: "ready",
+        created_at: sk.created_at || now,
+        updated_at: sk.updated_at || now,
+      };
+      setPreviews((prev) => {
+        const keyOf = (item: PreviewV2) => item.id || `${item.agent_id}:${item.url || ""}`;
+        const idx = prev.findIndex((item) => keyOf(item) === keyOf(preview) || (item.agent_id === preview.agent_id && item.url === preview.url));
+        if (idx < 0) return [...prev, preview];
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...preview, id: next[idx].id || preview.id };
+        return next;
+      });
+    }
+  }, []);
+
+  const handleOverrideBlocked = useCallback(async (item: BlockedItemV2, reason: string) => {
+    const removed = blocked.find((entry) => entry.id === item.id);
+    setBlocked((prev) => prev.filter((entry) => entry.id !== item.id));
+    try {
+      await guardOverride({
+        space_id: item.space_id,
+        agent_id: item.agent_id || "",
+        blocked_id: item.id,
+        command: item.command || "",
+        rule: item.rule || "",
+        reason,
+      });
+      showToast("Approved once");
+      void refreshV2Snapshot();
+    } catch (err) {
+      if (removed) {
+        setBlocked((prev) => {
+          if (prev.some((entry) => entry.id === removed.id)) return prev;
+          return [...prev, removed].sort((a, b) => (a.opened_at || "").localeCompare(b.opened_at || "") || a.id.localeCompare(b.id));
+        });
+      }
+      showToast(`Approve failed: ${formatApiError(err, "Could not approve the override").message}`);
+    }
+  }, [blocked, showToast, refreshV2Snapshot]);
+
+  const handlePickArena = useCallback(async (agentID: string) => {
+    const current = arena;
+    if (!current) return;
+    try {
+      const updated = await pickArena(current.id, { winner_agent_id: agentID });
+      setArena(updated);
+      const winner = [...(updated.variants || []), ...(updated.remixes || [])].find((variant) => variant.agent_id === agentID || variant.agent_id === updated.winner_agent_id);
+      showToast(`Picked ${winner?.name || agentID}`);
+      void refreshV2Snapshot();
+    } catch (err) {
+      showToast(`Pick failed: ${formatApiError(err).message}`);
+      throw err;
+    }
+  }, [arena, showToast, refreshV2Snapshot]);
+
+  const handleRemixArena = useCallback(async (instruction: string) => {
+    const current = arena;
+    if (!current) return;
+    try {
+      const updated = await remixArena(current.id, instruction);
+      setArena(updated);
+      showToast("Arena remix ready");
+      void refreshV2Snapshot();
+    } catch (err) {
+      showToast(`Remix failed: ${formatApiError(err).message}`);
+      throw err;
+    }
+  }, [arena, showToast, refreshV2Snapshot]);
+
   const handleSlashCommand = useCallback((raw: string): boolean => {
     const trimmed = raw.trim();
     if (!trimmed.startsWith("/")) return false;
@@ -426,13 +536,126 @@ export default function App() {
           showToast("Nothing is blocked right now");
           return true;
         }
+        if (first.kind === "irreversible") {
+          void handleOverrideBlocked(first, rest);
+          return true;
+        }
         void handleAnswerBlocked(first.id, rest);
+        return true;
+      }
+      case "/sketch": {
+        if (!rest) {
+          showToast("Type /sketch followed by an idea");
+          return true;
+        }
+        void (async () => {
+          try {
+            const sketch = await createSketch({ prompt: rest });
+            surfaceSketch(sketch);
+            showToast(`Sketch ${sketch.name || sketch.id} ready`);
+            void refreshV2Snapshot();
+          } catch (err) {
+            showToast(`Sketch failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/promote": {
+        void (async () => {
+          try {
+            let id = activeSketchRef.current;
+            if (!id) {
+              const sketches = await listSketches();
+              const active = sketches.find((sketch) => (sketch.status || "").toLowerCase() === "active") || sketches[0];
+              id = active?.id || "";
+            }
+            if (!id) {
+              showToast("No Sketch to promote. Start one with /sketch <idea>.");
+              return;
+            }
+            const input: PromoteSketchInput = {};
+            if (rest) {
+              input.name = rest;
+              input.space_id = slugSpaceName(rest) || undefined;
+            }
+            const promoted = await promoteSketch(id, input);
+            const spaceID = promoted.promoted_space_id || input.space_id || "";
+            activeSketchRef.current = "";
+            if (spaceID) {
+              surfaceSketch(promoted);
+              setMountedProject(spaceID);
+              setFocusedAgent(null);
+              setAgentHistoryOpen(false);
+              setChangesOpen({ open: false });
+              setPanel(null);
+              void refreshProjects();
+            }
+            showToast(`Promoted Sketch to ${spaceID || "Space"}`);
+            void refreshV2Snapshot();
+          } catch (err) {
+            showToast(`Promote failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/arena": {
+        if (!rest) {
+          showToast("Type /arena followed by an idea");
+          return true;
+        }
+        void (async () => {
+          try {
+            let spaceID = mountedProjectRef.current;
+            if (!spaceID) {
+              spaceID = "play";
+              try {
+                await apiFetch("/api/v1/projects", { method: "POST", json: { id: spaceID, name: "Play", stage: "building" } });
+              } catch {
+                // The Arena request reports any setup failure.
+              }
+            }
+            const created = await startArena({ space_id: spaceID, prompt: rest });
+            setArena(created);
+            showToast(`Arena started with ${created.variants?.length || 0} variants`);
+            void refreshV2Snapshot();
+          } catch (err) {
+            showToast(`Arena failed: ${formatApiError(err).message}`);
+          }
+        })();
+        return true;
+      }
+      case "/pick": {
+        if (!rest) {
+          showToast("Type /pick followed by an agent name");
+          return true;
+        }
+        if (!arena) {
+          showToast("Start an Arena with /arena <idea> first.");
+          return true;
+        }
+        const lower = rest.toLowerCase();
+        const match = [...(arena.variants || []), ...(arena.remixes || [])].find((variant) =>
+          [variant.agent_id, variant.name, variant.label].some((value) => (value || "").toLowerCase() === lower)
+        );
+        void handlePickArena(match?.agent_id || rest).catch(() => {});
+        return true;
+      }
+      case "/remix": {
+        if (!rest) {
+          showToast("Type /remix followed by an instruction");
+          return true;
+        }
+        if (!arena) {
+          showToast("Start an Arena with /arena <idea> first.");
+          return true;
+        }
+        void handleRemixArena(rest).catch(() => {});
         return true;
       }
       default:
         return false;
     }
-  }, [agents, projects, focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject, blocked, showToast, openAgentHistory, openChanges, diveAgent, handleAnswerBlocked]);
+  }, [agents, projects, focusedAgent, agentHistoryOpen, changesOpen.open, mountedProject, blocked, arena, showToast, openAgentHistory, openChanges, diveAgent, handleAnswerBlocked, handleOverrideBlocked, handlePickArena, handleRemixArena, surfaceSketch, refreshV2Snapshot, refreshProjects]);
 
   const refreshForgeAndStatus = useCallback(async () => {
     await Promise.all([refreshForge(), refreshStatus()]);
@@ -892,7 +1115,7 @@ export default function App() {
       )}
 
       <main className="flex-1 min-h-0 overflow-hidden flex flex-col">
-        {blocked.length > 0 && <BlockedBanner items={blocked} onAnswer={handleAnswerBlocked} />}
+        {blocked.length > 0 && <BlockedBanner items={blocked} onAnswer={handleAnswerBlocked} onOverride={handleOverrideBlocked} />}
         {focusedAgent ? (
           <AgentDiveView
             key={focusedAgent.id || focusedAgent.name}
@@ -933,6 +1156,9 @@ export default function App() {
               agents={agents}
               previews={previews}
               events={v2Events}
+              arena={arena}
+              onPickArena={handlePickArena}
+              onRemixArena={handleRemixArena}
               onDiveAgent={diveAgent}
               onCommand={handleSlashCommand}
               onOpenHistory={openChanges}

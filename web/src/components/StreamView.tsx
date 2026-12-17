@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type MutableRefObject, type RefObject } from "react";
 import { ArrowUp, ArrowUpRight, Check, Copy, Download, FileText, Paperclip, Terminal, X } from "lucide-react";
-import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type PreviewV2, type V2Event } from "../api";
+import { apiFetch, artifactDownloadUrl, ArtifactMeta, authHeaders, DispatchRef, ForgeChange, formatApiError, isTransientStatus, Project, readSSEStream, RunStep, sleepAbortable, ToolTrace, uploadArtifact, type AgentV2, type Arena, type PreviewV2, type V2Event } from "../api";
 import { agentDisplayName, eventAgentID, eventNarration, fieldString, formatAgentElapsed, isAgentActive, orderedLiveAgents, previewsForAgent, streamPreviewList } from "../agents";
+import { ArenaCard } from "./ArenaCard";
 import { RunCardRow } from "./RunCardRow";
 import { LivingPreviewCard } from "./LivingPreviewCard";
 import { LiveActionRail, ThinkingDisclosure } from "../ActionRail";
@@ -204,6 +205,9 @@ interface StreamViewProps {
   agents: AgentV2[];
   previews: PreviewV2[];
   events: V2Event[];
+  arena?: Arena | null;
+  onPickArena: (agentID: string) => Promise<void>;
+  onRemixArena: (instruction: string) => Promise<void>;
   onDiveAgent: (agent: AgentV2) => void;
   onCommand: (text: string) => boolean;
   onOpenHistory: (changeId?: string) => void;
@@ -284,7 +288,7 @@ function ResultEventRow({ event, agents }: { event: V2Event; agents: AgentV2[] }
 
 export default function StreamView({
   messages, setMessages, mountedProject, projects, foregroundModel, autocompleteEnabled, peekOpen, composerInputRef, undoRetryRef, onOpenPeek, onRefresh, onTurnSettled,
-  forgeChanges, activeSteps, agents, previews, events, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
+  forgeChanges, activeSteps, agents, previews, events, arena, onPickArena, onRemixArena, onDiveAgent, onCommand, onOpenHistory, onUndoChange, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);
@@ -454,7 +458,19 @@ export default function StreamView({
     return messages.map((m) => { const prev = { model, role }; if (m.role === "assistant") { model = m.model; role = m.work_role || "chat"; } return prev; });
   }, [messages]);
 
-  const previewCards = useMemo(() => streamPreviewList(previews, agents), [previews, agents]);
+  const arenaPreviewIDs = useMemo(() => {
+    const status = (arena?.status || "").trim().toLowerCase();
+    if (!arena || status === "picked" || status === "discarded") return new Set<string>();
+    const ids = new Set<string>();
+    for (const variant of [...(arena.variants || []), ...(arena.remixes || [])]) {
+      if (variant.agent_id) ids.add(variant.agent_id);
+    }
+    return ids;
+  }, [arena]);
+  const previewCards = useMemo(
+    () => streamPreviewList(previews, agents).filter((entry) => !entry.preview.agent_id || !arenaPreviewIDs.has(entry.preview.agent_id)),
+    [previews, agents, arenaPreviewIDs]
+  );
   const resultCards = useMemo(() => events.filter((event) => event.kind.startsWith("result.")).slice(-5), [events]);
 
   return (
@@ -490,6 +506,7 @@ export default function StreamView({
             {(m.dispatches || []).filter((d) => !cardRuns.has(d.run_id)).map((d) => <DispatchRow key={d.run_id} d={d} />)}
           </div>
         ))}
+        {arena && <ArenaCard arena={arena} onPick={onPickArena} onRemix={onRemixArena} />}
         {resultCards.length > 0 && (
           <section className="space-y-1.5" aria-label="Results">
             {resultCards.map((event, index) => (
