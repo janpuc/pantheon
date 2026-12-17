@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,12 +64,36 @@ const (
 	playKindOverride = "override"
 )
 
+const (
+	flowKindCook   = "cook"
+	flowKindLive   = "live"
+	flowKindRule   = "rule"
+	flowKindRules  = "rules"
+	flowKindWatch  = "watch"
+	flowKindReveal = "reveal"
+)
+
 type playResultMsg struct {
 	kind      string
 	sketch    *Sketch
 	arena     *Arena
 	blockedID string
 	err       error
+}
+
+type flowResultMsg struct {
+	kind   string
+	reveal *MorningReveal
+	live   *MakeLiveResult
+	rules  []brain.CheckedRule
+	note   string
+	err    error
+}
+
+type whereWeAreMsg struct {
+	spaceID string
+	card    *brain.WhereWeAreCard
+	err     error
 }
 
 func (m Model) v2Available() bool {
@@ -111,6 +137,122 @@ func waitV2Event(ch <-chan V2Event) tea.Cmd {
 		}
 		return v2EventMsg{ev: ev, ch: ch}
 	}
+}
+
+func (m Model) cmdFetchWhereWeAre(spaceID string) tea.Cmd {
+	if !m.v2Available() || strings.TrimSpace(spaceID) == "" {
+		return nil
+	}
+	client, id := m.client, strings.TrimSpace(spaceID)
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		card, err := client.ResumeSpace(ctx, id)
+		return whereWeAreMsg{spaceID: id, card: card, err: err}
+	})
+}
+
+func (m Model) cmdStartCook(in CookRequest) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(5*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindCook, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		reveal, err := client.StartCook(ctx, in)
+		return flowResultMsg{kind: flowKindCook, reveal: reveal, err: err}
+	})
+}
+
+func (m Model) cmdMakeSpaceLive(spaceID string, in MakeLiveRequest) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(5*time.Minute, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindLive, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		live, err := client.MakeSpaceLive(ctx, spaceID, in)
+		return flowResultMsg{kind: flowKindLive, live: live, err: err}
+	})
+}
+
+func (m Model) cmdAddRule(spaceID, title, pattern string) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindRule, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		rule, err := client.CreateRule(ctx, RuleRequest{SpaceID: spaceID, Title: title, Kind: brain.CheckedRuleRegexForbid, Spec: map[string]any{"pattern": pattern}})
+		if err != nil {
+			return flowResultMsg{kind: flowKindRule, err: err}
+		}
+		return flowResultMsg{kind: flowKindRule, note: "Rule added: " + rule.Title}
+	})
+}
+
+func (m Model) cmdManageRules(spaceID, target string, enabled *bool) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		rules, err := client.ListRules(ctx, spaceID)
+		if err != nil {
+			return flowResultMsg{kind: flowKindRules, err: err}
+		}
+		if enabled == nil {
+			return flowResultMsg{kind: flowKindRules, rules: rules}
+		}
+		ref := resolveRuleRef(rules, target)
+		if ref == "" {
+			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("Rule not found: %s", target)}
+		}
+		if _, err := client.SetRuleEnabled(ctx, ref, *enabled); err != nil {
+			return flowResultMsg{kind: flowKindRules, err: err}
+		}
+		rules, err = client.ListRules(ctx, spaceID)
+		if err != nil {
+			return flowResultMsg{kind: flowKindRules, err: err}
+		}
+		return flowResultMsg{kind: flowKindRules, rules: rules, note: pick(*enabled, "Rule enabled", "Rule disabled")}
+	})
+}
+
+func resolveRuleRef(rules []brain.CheckedRule, target string) string {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	if n, err := strconv.Atoi(target); err == nil && n >= 1 && n <= len(rules) {
+		return rules[n-1].ID
+	}
+	for _, rule := range rules {
+		if strings.EqualFold(rule.ID, target) || strings.EqualFold(strings.TrimSpace(rule.Title), target) {
+			return rule.ID
+		}
+	}
+	return ""
+}
+
+func (m Model) cmdAddWatcher(spaceID string, in WatcherRequest) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindWatch, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		watcher, err := client.CreateWatcher(ctx, in)
+		if err != nil {
+			return flowResultMsg{kind: flowKindWatch, err: err}
+		}
+		return flowResultMsg{kind: flowKindWatch, note: "Watcher added: " + watcher.Kind}
+	})
+}
+
+func (m Model) cmdFetchLatestReveal(spaceID string) tea.Cmd {
+	client := m.client
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		if client == nil {
+			return flowResultMsg{kind: flowKindReveal, err: fmt.Errorf("not connected to Pantheon")}
+		}
+		reveal, err := client.LatestReveal(ctx, spaceID)
+		return flowResultMsg{kind: flowKindReveal, reveal: reveal, err: err}
+	})
 }
 
 func (m Model) cmdFetchAgentsV2(spaceID string) tea.Cmd {
@@ -664,12 +806,49 @@ func (m *Model) removeV2Blocked(id string) {
 	m.blocked = slices.DeleteFunc(m.blocked, func(b brain.BlockedItem) bool { return b.ID == id })
 }
 
+func revealKey(r *MorningReveal) string {
+	if r == nil {
+		return ""
+	}
+	if !r.GeneratedAt.IsZero() {
+		return r.SpaceID + "|" + r.GeneratedAt.UTC().Format(time.RFC3339Nano) + "|" + r.Summary
+	}
+	return r.SpaceID + "|" + r.Summary
+}
+
+func (m *Model) showReveal(r *MorningReveal) {
+	if r == nil {
+		return
+	}
+	copy := *r
+	m.reveal = &copy
+	m.revealDismissedKey = ""
+}
+
+func (m *Model) dismissReveal() {
+	if m.reveal == nil {
+		return
+	}
+	m.revealDismissedKey = revealKey(m.reveal)
+	m.reveal = nil
+	m.resizeLayout()
+	m.refreshViewportContent()
+}
+
 func (m *Model) applyV2Snapshot(snap *V2Snapshot) {
 	if snap == nil {
 		return
 	}
 	m.v2Watermark = snap.WatermarkSeq
-	m.spaces = snap.Spaces
+	m.spaces = make([]brain.Project, len(snap.Spaces))
+	for i, sp := range snap.Spaces {
+		m.spaces[i] = sp.Project
+	}
+	if snap.LatestReveal != nil {
+		if key := revealKey(snap.LatestReveal); key != "" && key != m.revealDismissedKey && (m.reveal == nil || key != revealKey(m.reveal)) {
+			m.showReveal(snap.LatestReveal)
+		}
+	}
 	m.agents = append([]V2Agent(nil), snap.Agents...)
 	for i := range m.agents {
 		if m.agents[i].Name == "" {
@@ -897,6 +1076,19 @@ func (m *Model) applyV2Event(ev V2Event) {
 		}[ev.Kind]
 		ag := V2Agent{Agent: brain.Agent{ID: agentID}, LatestStepSummary: firstNonEmptyString(decodeStringField(fields, "summary"), verb)}
 		m.upsertV2Agent(ag)
+	case brain.EventMsgReveal:
+		var reveal MorningReveal
+		if json.Unmarshal(ev.Data, &reveal) == nil {
+			if reveal.SpaceID == "" {
+				reveal.SpaceID = ev.SpaceID
+			}
+			if reveal.GeneratedAt.IsZero() {
+				reveal.GeneratedAt = m.now()
+			}
+			if key := revealKey(&reveal); key != "" && key != m.revealDismissedKey {
+				m.showReveal(&reveal)
+			}
+		}
 	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
 		var proj brain.Project
 		_ = json.Unmarshal(ev.Data, &proj)
@@ -1141,8 +1333,176 @@ func (m Model) renderBlockedBanner(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+func (m Model) topBannerLines(width int) []string {
+	var lines []string
+	add := func(block string) {
+		if block == "" {
+			return
+		}
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, strings.Split(block, "\n")...)
+	}
+	add(m.renderMorningRevealCard(width))
+	add(m.renderBlockedBanner(width))
+	add(m.renderWhereWeAre(width))
+	return lines
+}
+
+func (m Model) renderTopBanner(width int) string {
+	return strings.Join(m.topBannerLines(width), "\n")
+}
+
+func (m Model) revealDetailLine(label, value string, width int) string {
+	left := "   " + m.theme.MetaText.Render(label+"  ")
+	avail := max(10, width-ansi.StringWidth(ansi.Strip(left))-1)
+	return clampPaneLine(left+m.theme.TextStyle.Render(clipText(singleLine(value, 200), avail)), width)
+}
+
+func (m Model) morningRevealLines(width int) []string {
+	r := m.reveal
+	if r == nil {
+		return nil
+	}
+	header := " " + m.theme.BadgeInfo.Render("Morning Reveal")
+	if goal := strings.TrimSpace(r.Goal); goal != "" {
+		hintW := ansi.StringWidth("  Esc dismiss") + 2
+		avail := max(10, width-ansi.StringWidth(ansi.Strip(header))-hintW)
+		header += "  " + m.theme.AsstLabel.Render(clipText(singleLine(goal, 90), avail))
+	}
+	header += "  " + m.theme.MetaText.Render("Esc dismiss")
+	lines := []string{clampPaneLine(header, width)}
+
+	var stats []string
+	if len(r.Shipped) > 0 {
+		stats = append(stats, fmt.Sprintf("%d shipped", len(r.Shipped)))
+	}
+	if len(r.Previews) > 0 {
+		stats = append(stats, fmt.Sprintf("%d previews", len(r.Previews)))
+	}
+	if len(r.RolledBack) > 0 {
+		stats = append(stats, fmt.Sprintf("%d rolled back", len(r.RolledBack)))
+	}
+	if len(r.ParkedNotes) > 0 {
+		stats = append(stats, fmt.Sprintf("%d parked notes", len(r.ParkedNotes)))
+	}
+	if r.QuotaSpent.Tokens > 0 {
+		stats = append(stats, fmt.Sprintf("%d tokens", r.QuotaSpent.Tokens))
+	}
+	if r.QuotaSpent.CostUSD > 0 {
+		stats = append(stats, fmt.Sprintf("$%.2f", r.QuotaSpent.CostUSD))
+	}
+	if len(r.QuotaSpent.PoolUsedPct) > 0 {
+		pools := make([]string, 0, len(r.QuotaSpent.PoolUsedPct))
+		for pool := range r.QuotaSpent.PoolUsedPct {
+			pools = append(pools, pool)
+		}
+		sort.Strings(pools)
+		for _, pool := range pools {
+			stats = append(stats, fmt.Sprintf("%s %.0f%%", pool, r.QuotaSpent.PoolUsedPct[pool]))
+		}
+	}
+	if len(stats) > 0 {
+		lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(strings.Join(stats, "  ")), width))
+	}
+
+	var details []string
+	for _, item := range r.Shipped {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			details = append(details, m.revealDetailLine("Shipped", trimmed, width))
+		}
+	}
+	for _, rawURL := range r.Previews {
+		display := strings.TrimSpace(rawURL)
+		if display == "" {
+			continue
+		}
+		resolved := resolvePreviewURL(m.baseURL(), display)
+		left := "   " + m.theme.BadgeInfo.Render("Preview") + "  "
+		avail := max(10, width-ansi.StringWidth(ansi.Strip(left))-1)
+		details = append(details, clampPaneLine(left+FormatOSC8Link(resolved, clipText(display, avail)), width))
+	}
+	for _, item := range r.RolledBack {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			details = append(details, m.revealDetailLine("Rolled back", trimmed, width))
+		}
+	}
+	for _, item := range r.ParkedNotes {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			details = append(details, m.revealDetailLine("Parked", trimmed, width))
+		}
+	}
+	if myth := strings.TrimSpace(r.MythDiscovery); myth != "" {
+		details = append(details, m.revealDetailLine("Discovery", myth, width))
+	}
+
+	maxLines := max(2, min(10, m.layout().bodyH-4))
+	room := maxLines - len(lines)
+	if room > 0 && len(details) > 0 {
+		if len(details) <= room {
+			lines = append(lines, details...)
+		} else if room == 1 {
+			lines = append(lines, details[0])
+		} else {
+			lines = append(lines, details[:room-1]...)
+			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(fmt.Sprintf("+%d more", len(details)-(room-1))), width))
+		}
+	}
+	return lines
+}
+
+func (m Model) renderMorningRevealCard(width int) string {
+	lines := m.morningRevealLines(width)
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) whereWeAreLines(width int) []string {
+	card := m.whereWeAre
+	if card == nil {
+		return nil
+	}
+	stage := strings.TrimSpace(string(card.Stage))
+	if stage == "" {
+		stage = "idea"
+	}
+	last := strings.TrimSpace(card.LastLanded)
+	if last == "" {
+		last = "none yet"
+	}
+	head := " " + m.theme.BadgeInfo.Render("Where we are") + "  " + m.theme.AsstLabel.Render(stage) + "  "
+	avail := max(10, width-ansi.StringWidth(ansi.Strip(head))-2)
+	line1 := head + m.theme.MetaText.Render(clipText(singleLine("Last landed  "+last, 160), avail))
+	active := "none"
+	if len(card.ActiveAgents) > 0 {
+		active = strings.Join(card.ActiveAgents, ", ")
+	}
+	next := "Type to continue"
+	switch {
+	case card.OpenBlocked > 0:
+		next = fmt.Sprintf("Answer %d Blocked", card.OpenBlocked)
+	case len(card.ActiveAgents) > 0:
+		next = "Watch active Agents"
+	case strings.TrimSpace(card.LatestPreview) != "":
+		next = "Open latest Preview"
+	}
+	line2 := "   " + m.theme.MetaText.Render("Active  "+clipText(singleLine(active, 80), max(10, width/3))) + "  " + m.theme.BadgeInfo.Render("Next  "+next)
+	return []string{clampPaneLine(line1, width), clampPaneLine(line2, width)}
+}
+
+func (m Model) renderWhereWeAre(width int) string {
+	lines := m.whereWeAreLines(width)
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m Model) streamBannerHeight(width int) int {
-	return len(m.blockedBannerLines(width))
+	return len(m.topBannerLines(width))
 }
 
 func resolvePreviewURL(baseURL, raw string) string {
@@ -1960,4 +2320,56 @@ func arenaVariantRef(arena *Arena, ref string) string {
 		}
 	}
 	return ref
+}
+
+func (m Model) handleFlowResult(msg flowResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		if msg.kind == flowKindReveal && strings.Contains(strings.ToLower(msg.err.Error()), "not found") {
+			m.appendSystem("No Morning Reveal yet.")
+			m.syncProgramStatus()
+			return m, nil
+		}
+		prefix := map[string]string{
+			flowKindCook: "Cook failed: ", flowKindLive: "Make live failed: ", flowKindRule: "Rule failed: ",
+			flowKindRules: "Rules failed: ", flowKindWatch: "Watcher failed: ", flowKindReveal: "Reveal failed: ",
+		}[msg.kind]
+		m.setErrNotice(defaultIfEmpty(prefix, "Flow failed: "), msg.err)
+		m.syncProgramStatus()
+		return m, nil
+	}
+	switch msg.kind {
+	case flowKindCook, flowKindReveal:
+		if msg.reveal != nil {
+			m.showReveal(msg.reveal)
+			m.notice = pick(msg.kind == flowKindCook, "Morning Reveal ready", "Latest Morning Reveal")
+		}
+	case flowKindLive:
+		if msg.live != nil && strings.TrimSpace(msg.live.URL) != "" {
+			m.notice = "Live at " + msg.live.URL
+			m.appendSystem("Live at " + msg.live.URL)
+		}
+	case flowKindRule, flowKindWatch:
+		if msg.note != "" {
+			m.notice = msg.note
+			m.appendSystem(msg.note)
+		}
+	case flowKindRules:
+		if msg.note != "" {
+			m.notice = msg.note
+		}
+		if len(msg.rules) == 0 {
+			m.appendSystem("No rules yet.")
+		} else {
+			lines := []string{"Rules"}
+			for i, rule := range msg.rules {
+				state := pick(rule.Enabled, "enabled", "disabled")
+				lines = append(lines, fmt.Sprintf("%d. [%s] %s (%s)", i+1, state, rule.Title, rule.Kind))
+			}
+			m.appendSystem(strings.Join(lines, "\n"))
+		}
+	}
+	m.resizeLayout()
+	m.refreshViewportContent()
+	m.syncProgramStatus()
+	return m, nil
 }

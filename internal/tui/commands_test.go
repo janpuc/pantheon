@@ -14,13 +14,14 @@ var removedSlashCommands = []string{
 	"/intelligence", "/haptics", "/detach", "/download", "/unpin",
 }
 
-// TestSlashMenuHasExactlyTwentySixCommands checks the size and the names of the menu.
-func TestSlashMenuHasExactlyTwentySixCommands(t *testing.T) {
+// TestSlashMenuHasExactlyThirtyThreeCommands checks the size and the names of the menu.
+func TestSlashMenuHasExactlyThirtyThreeCommands(t *testing.T) {
 	want := []string{
 		"/in", "/out", "/local", "/revert",
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
 		"/sketch", "/promote", "/arena", "/pick", "/remix",
+		"/cook", "/live", "/rule", "/rules", "/watch", "/reveal", "/dismiss",
 		"/changes", "/build", "/steer", "/cancel",
 		"/quotas", "/keys", "/quit",
 	}
@@ -48,6 +49,7 @@ func TestSlashMenuGroupsTheCommands(t *testing.T) {
 		"Model":   {"/model", "/deep", "/compare"},
 		"Stream":  {"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer"},
 		"Play":    {"/sketch", "/promote", "/arena", "/pick", "/remix"},
+		"Flow":    {"/cook", "/live", "/rule", "/rules", "/watch", "/reveal", "/dismiss"},
 		"Changes": {"/changes", "/build", "/steer", "/cancel"},
 		"App":     {"/quotas", "/keys", "/quit"},
 	}
@@ -71,6 +73,7 @@ func TestSlashMenuOrderFollowsTheGroupOrder(t *testing.T) {
 		"/model", "/deep", "/compare",
 		"/attach", "/copy", "/retry", "/undo", "/clear", "/history", "/answer",
 		"/sketch", "/promote", "/arena",
+		"/cook", "/live", "/rule", "/rules", "/watch", "/reveal",
 		"/changes", "/build",
 		"/quotas", "/keys", "/quit",
 	}

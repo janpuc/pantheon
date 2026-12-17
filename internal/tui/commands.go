@@ -2,12 +2,14 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +30,7 @@ type slashCommandDef struct {
 }
 
 // slashGroups is the display order of the grouped slash menu.
-var slashGroups = []string{"Space", "Model", "Stream", "Play", "Changes", "App"}
+var slashGroups = []string{"Space", "Model", "Stream", "Play", "Flow", "Changes", "App"}
 
 var slashCommandRegistry []slashCommandDef
 
@@ -139,6 +141,60 @@ func init() {
 				return m.usageErr("Start an Arena with /arena <idea> first.")
 			}
 			return m, m.cmdRemixArena(arena.ID, rest)
+		}},
+
+		{cmd: "/cook", group: "Flow", arg: "<goal>", hint: "cook overnight, optional --until HH:MM --cap 40", minArgs: 1, usage: "Usage: /cook <goal> [--until HH:MM] [--cap 40]", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			if m.project == "" {
+				return m.usageErr("Mount a Space first with /in <space>, then /cook <goal>.")
+			}
+			in, err := parseCookCommand(m.project, rest, m.now())
+			if err != nil {
+				return m.usageErr(err.Error())
+			}
+			m.notice = "Cooking " + m.project
+			return m, m.cmdStartCook(in)
+		}},
+		{cmd: "/live", group: "Flow", arg: "[slug]", hint: "make the mounted Space live with the app template", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			if m.project == "" {
+				return m.usageErr("Mount a Space first with /in <space>, then /live [slug].")
+			}
+			slug := strings.TrimSpace(rest)
+			m.notice = "Making " + m.project + " live"
+			return m, m.cmdMakeSpaceLive(m.project, MakeLiveRequest{Slug: slug})
+		}},
+		{cmd: "/rule", group: "Flow", arg: "<title> | <regex>", hint: "add a checked rule that blocks a forbidden pattern", minArgs: 1, usage: "Usage: /rule <title> | <regex>", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			title, pattern, ok := strings.Cut(rest, "|")
+			title, pattern = strings.TrimSpace(title), strings.TrimSpace(pattern)
+			if !ok || title == "" || pattern == "" {
+				return m.usageErr("Usage: /rule <title> | <regex>")
+			}
+			m.notice = "Adding rule " + title
+			return m, m.cmdAddRule(m.project, title, pattern)
+		}},
+		{cmd: "/rules", group: "Flow", arg: "[number|id] [on|off]", hint: "list or toggle checked rules", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			target, enabled, errText := parseRulesCommand(rest)
+			if errText != "" {
+				return m.usageErr(errText)
+			}
+			return m, m.cmdManageRules(m.project, target, enabled)
+		}},
+		{cmd: "/watch", group: "Flow", arg: "<ci|live|schedule> [config]", hint: "add a bounded self-tending watcher", minArgs: 1, usage: "Usage: /watch <ci|live|schedule> [config]", run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			if m.project == "" {
+				return m.usageErr("Mount a Space first with /in <space>, then /watch <kind> [config].")
+			}
+			kind, config, errText := parseWatchCommand(rest)
+			if errText != "" {
+				return m.usageErr(errText)
+			}
+			m.notice = "Adding " + kind + " watcher"
+			return m, m.cmdAddWatcher(m.project, WatcherRequest{SpaceID: m.project, Kind: kind, Config: config})
+		}},
+		{cmd: "/reveal", group: "Flow", hint: "show the latest Morning Reveal", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
+			return m, m.cmdFetchLatestReveal(m.project)
+		}},
+		{cmd: "/dismiss", group: "Flow", hint: "dismiss the Morning Reveal card", zeroArg: true, hidden: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
+			m.dismissReveal()
+			return m, m.setNotice("Dismissed Morning Reveal", noticeTTL)
 		}},
 
 		{cmd: "/changes", group: "Changes", hint: "open the change history, Esc closes it", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m.openChangeHistory() }},
@@ -355,4 +411,146 @@ func (m Model) cmdSelectModel(model string) tea.Cmd {
 }
 func (m Model) cmdRefreshQuotas() tea.Cmd {
 	return apiKeyCmd[[]usage.PlanQuota](m.client, 40*time.Second, http.MethodPost, "/api/v1/tanks/refresh", nil, "quotas")
+}
+
+func parseCookCommand(spaceID, rest string, now time.Time) (CookRequest, error) {
+	usage := "Usage: /cook <goal> [--until HH:MM] [--cap 40]"
+	req := CookRequest{SpaceID: strings.TrimSpace(spaceID), MaxPoolUsedPct: 40}
+	fields := strings.Fields(rest)
+	var goalParts []string
+	for i := 0; i < len(fields); i++ {
+		field := fields[i]
+		switch {
+		case field == "--until" || strings.HasPrefix(field, "--until="):
+			val := strings.TrimPrefix(field, "--until=")
+			if field == "--until" {
+				if i+1 >= len(fields) {
+					return req, fmt.Errorf("%s", usage)
+				}
+				i++
+				val = fields[i]
+			}
+			hh, mm, ok := parseClockHHMM(val)
+			if !ok {
+				return req, fmt.Errorf("%s", usage)
+			}
+			base := now.In(now.Location())
+			target := time.Date(base.Year(), base.Month(), base.Day(), hh, mm, 0, 0, base.Location())
+			if !target.After(base) {
+				target = target.AddDate(0, 0, 1)
+			}
+			req.UntilAt = target.UTC().Format(time.RFC3339)
+		case field == "--cap" || strings.HasPrefix(field, "--cap="):
+			val := strings.TrimPrefix(field, "--cap=")
+			if field == "--cap" {
+				if i+1 >= len(fields) {
+					return req, fmt.Errorf("%s", usage)
+				}
+				i++
+				val = fields[i]
+			}
+			capPct, err := strconv.ParseFloat(val, 64)
+			if err != nil || capPct <= 0 || capPct > 100 {
+				return req, fmt.Errorf("%s", usage)
+			}
+			req.MaxPoolUsedPct = capPct
+		case strings.HasPrefix(field, "--"):
+			return req, fmt.Errorf("%s", usage)
+		default:
+			goalParts = append(goalParts, field)
+		}
+	}
+	req.Goal = strings.TrimSpace(strings.Join(goalParts, " "))
+	if req.Goal == "" {
+		return req, fmt.Errorf("%s", usage)
+	}
+	return req, nil
+}
+
+func parseClockHHMM(val string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(val), ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	hh, errH := strconv.Atoi(parts[0])
+	mm, errM := strconv.Atoi(parts[1])
+	if errH != nil || errM != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return 0, 0, false
+	}
+	return hh, mm, true
+}
+
+func parseRulesCommand(rest string) (string, *bool, string) {
+	const usage = "Usage: /rules [number|id] [on|off]"
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return "", nil, ""
+	}
+	fields := strings.Fields(rest)
+	if len(fields) < 2 {
+		return "", nil, usage
+	}
+	last := fields[len(fields)-1]
+	enabled := true
+	switch strings.ToLower(last) {
+	case "on":
+	case "off":
+		enabled = false
+	default:
+		return "", nil, usage
+	}
+	target := strings.TrimSpace(rest[:len(rest)-len(last)])
+	if target == "" {
+		return "", nil, usage
+	}
+	return target, &enabled, ""
+}
+
+func parseWatchCommand(rest string) (string, map[string]any, string) {
+	const usage = "Usage: /watch <ci|live|schedule> [config]"
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", nil, usage
+	}
+	kind := strings.ToLower(fields[0])
+	if !slices.Contains([]string{"ci", "live", "schedule", "deps", "logs", "upstream"}, kind) {
+		return "", nil, usage
+	}
+	cfgText := strings.TrimSpace(strings.TrimPrefix(rest, fields[0]))
+	config := map[string]any{}
+	if cfgText != "" {
+		switch {
+		case strings.HasPrefix(cfgText, "{"):
+			if err := json.Unmarshal([]byte(cfgText), &config); err != nil {
+				return "", nil, "Watcher config must be a JSON object or short text."
+			}
+		case strings.Contains(cfgText, "="):
+			ok := true
+			for _, tok := range fields[1:] {
+				key, val, found := strings.Cut(tok, "=")
+				if !found || strings.TrimSpace(key) == "" {
+					ok = false
+					break
+				}
+				config[strings.TrimSpace(key)] = strings.TrimSpace(val)
+			}
+			if !ok {
+				config = map[string]any{watchDefaultConfigKey(kind): cfgText}
+			}
+		default:
+			config[watchDefaultConfigKey(kind)] = cfgText
+		}
+	}
+	return kind, config, ""
+}
+
+func watchDefaultConfigKey(kind string) string {
+	switch kind {
+	case "live":
+		return "url"
+	case "schedule":
+		return "prompt"
+	default:
+		return "target"
+	}
 }

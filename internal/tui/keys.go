@@ -105,6 +105,8 @@ func (m Model) drainQueue() (tea.Model, tea.Cmd) {
 // closeInnermostLayer closes exactly one layer, innermost first, and reports whether it did.
 func (m *Model) closeInnermostLayer() bool {
 	switch {
+	case m.activeTab == TabStream && m.reveal != nil:
+		m.dismissReveal()
 	case m.activeTab == TabChanges && m.forgeInlinePromptActive():
 		m.clearForgeInlineModes()
 	case m.activeTab == TabChanges && m.forgeComposerFocused():
@@ -568,6 +570,9 @@ func (m *Model) afterComposerEdit(prevVal string) tea.Cmd {
 		return nil
 	}
 	m.slashIdx, m.atIdx = 0, 0
+	if strings.TrimSpace(newVal) != "" && m.whereWeAre != nil {
+		m.whereWeAre = nil
+	}
 	if m.slashDismissed != "" && !strings.HasPrefix(newVal, "/") {
 		m.slashDismissed = ""
 	}
