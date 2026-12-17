@@ -164,7 +164,7 @@ func (m *Manager) finalizeWallBudget(ctx context.Context, in RunInput, usage run
 }
 
 func (m *Manager) recoverAgentWallChange(ctx context.Context, in RunInput, h runtime.SandboxHandle, base string, seq int, verdict *brain.RunVerdict) error {
-	tools, err := agenttools.NewToolset(m.Runtime, h, m.agentToolOptions(in, h, base))
+	tools, err := agenttools.NewToolset(m.Runtime, h, m.agentToolOptions(in, h, base, nil))
 	if err != nil {
 		verdict.Detail = redact.RedactText(err.Error())
 		return nil

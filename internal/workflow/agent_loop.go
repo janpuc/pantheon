@@ -41,6 +41,13 @@ type agentConversation struct {
 	turns, steerCount int
 	lastEditTurn      int
 	leaseEpoch        int64
+	readsOrSearches   int
+	editCalls         int
+	failedVerify      int
+	maxSameToolError  int
+	toolErrStreak     map[string]int
+	hadFailover       bool
+	advisor           *advisorRunState
 	nudgedToEdit      bool
 	nudgedToWrap      bool
 }
@@ -156,7 +163,7 @@ func (a *agentConversation) nudgeProgress(runStep stepRunner, turnLimit int, wra
 
 func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in RunInput, h runtime.SandboxHandle, a *agentConversation, attempt int, used engine.CompletionUsage, wrapAt time.Time) (generatedBundle, error) {
 	bundle := generatedBundle{Role: in.Role, Model: in.Model, RouteReason: in.RouteReason}
-	opts := m.agentToolOptions(in, h, a.Base)
+	opts := m.agentToolOptions(in, h, a.Base, a)
 	tools, err := agenttools.NewToolset(m.Runtime, h, opts)
 	if err != nil {
 		return bundle, err
@@ -284,7 +291,7 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 			nextSeq()
 		}
 		results, err := runStepJSON(runStep, batchName, func(ctx context.Context) ([]journalAgentTool, error) {
-			return m.runAgentToolBatch(ctx, in, tools, calls, firstSeq, attempt, batchName)
+			return m.runAgentToolBatch(ctx, in, tools, calls, firstSeq, attempt, batchName, a)
 		})
 		if err != nil {
 			return bundle, err
@@ -455,7 +462,7 @@ func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt
 	return result, nil
 }
 
-func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *agenttools.Toolset, calls []engine.ToolCall, seq, attempt int, name string) ([]journalAgentTool, error) {
+func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *agenttools.Toolset, calls []engine.ToolCall, seq, attempt int, name string, a *agentConversation) ([]journalAgentTool, error) {
 	batchCtx, cancel := context.WithTimeout(ctx, genAttemptTimeout)
 	defer cancel()
 	var results []journalAgentTool
@@ -476,6 +483,7 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			output, failed = "Tool skipped because finish already completed", true
 		default:
 			output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
+			a.recordToolOutcome(call.Function.Name, failed)
 		}
 		stopWatch()
 		finish(output, failed, done)
@@ -486,6 +494,29 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 		return nil, stopErr
 	}
 	return results, nil
+}
+
+func (a *agentConversation) recordToolOutcome(name string, failed bool) {
+	if a == nil {
+		return
+	}
+	switch name {
+	case "read_file", "list_files", "search", "git_diff":
+		a.readsOrSearches++
+	case "write_file", "edit_file":
+		a.editCalls++
+	}
+	if a.toolErrStreak == nil {
+		a.toolErrStreak = make(map[string]int)
+	}
+	if failed {
+		a.toolErrStreak[name]++
+		if a.toolErrStreak[name] > a.maxSameToolError {
+			a.maxSameToolError = a.toolErrStreak[name]
+		}
+	} else {
+		a.toolErrStreak[name] = 0
+	}
 }
 
 func (m *Manager) beginAgentTool(ctx context.Context, in RunInput, seq, attempt int, name, tool, args string) (*brain.RunStep, func(string, bool, bool)) {

@@ -74,6 +74,7 @@ type RunInput struct {
 	Origin          *brain.RunOrigin        `json:"origin,omitempty"`
 	AutoAgentBudget *brain.RunBudget        `json:"auto_agent_budget,omitempty"`
 	Mode            serverconfig.WorkerMode `json:"mode,omitempty"`
+	HardTask        bool                    `json:"hard_task,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -109,6 +110,7 @@ type Manager struct {
 	Router              *router.Router
 	LLM                 *engine.APIAdapter
 	Engines             *engine.Registry
+	CodeMode            *codemode.Engine
 	Runtime             runtime.WorkerRuntime
 	RestateIngress      string
 	RestateAdmin        string
@@ -131,6 +133,7 @@ type Manager struct {
 	AgentMCPURL         string
 	AgentMCPSecret      string
 	AgentTelemetry      codemode.MCPClient
+	AdvisorConfig       AdvisorConfig
 	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	CIPollInterval      time.Duration
@@ -1216,6 +1219,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			rotatedAt = iter
 			if rot["model"] != "" {
 				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
+				agent.hadFailover = true
 			}
 		}
 
@@ -1384,6 +1388,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				failovers++
 				nextModel = next
+				agent.hadFailover = true
 				iter--
 				continue
 			}
@@ -1392,6 +1397,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					return m.nextConfiguredModel(sctx, in.ProjectID, activeRole, activeModel, failedModels, false), nil
 				}); next != "" {
 					failedModels[strings.ToLower(activeModel)], nextModel = true, next
+					agent.hadFailover = true
 					iter--
 					continue
 				}
@@ -1542,6 +1548,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			allPassed = true
 			break
 		}
+		agent.failedVerify++
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		if legacyJournal {
 			lastError = lastDetail

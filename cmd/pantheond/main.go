@@ -247,6 +247,7 @@ func main() {
 		Router:              tankRouter,
 		LLM:                 apiAdapter,
 		Engines:             engines,
+		CodeMode:            cmEngine,
 		Runtime:             workerRT,
 		RestateIngress:      os.Getenv("PANTHEON_RESTATE_INGRESS_URL"),
 		RestateAdmin:        restateAdmin,

@@ -17,6 +17,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
@@ -97,7 +98,7 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
-func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string) agenttools.Options {
+func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
@@ -107,6 +108,22 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			}
 			return runtime.RunSensors(ctx, m.Runtime, h, sensors)
 		},
+	}
+	if m.CodeMode != nil {
+		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
+			if err != nil {
+				return "", err
+			}
+			payload, err := json.Marshal(res)
+			if err != nil {
+				return "", err
+			}
+			return codemode.LimitModelToolResult(string(payload)), nil
+		}
+	}
+	opts.AskAdvisor = func(ctx context.Context, kind, question, evidence string) (string, error) {
+		return m.adviseAgent(ctx, in, a, kind, question, evidence)
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
