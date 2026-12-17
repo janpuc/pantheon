@@ -153,6 +153,9 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	opts.AskAdvisor = func(ctx context.Context, kind, question, evidence string) (string, error) {
 		return m.adviseAgent(ctx, in, a, kind, question, evidence)
 	}
+	opts.PublishPreview = func(ctx context.Context, req agenttools.PreviewRequest) (agenttools.PreviewResult, error) {
+		return m.publishAgentPreview(ctx, in, h, req)
+	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
 		if slices.Contains(servers, "prometheus") {

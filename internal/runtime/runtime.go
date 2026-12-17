@@ -74,6 +74,11 @@ type WorkerRuntime interface {
 	Destroy(ctx context.Context, h SandboxHandle) error
 }
 
+// PodIPResolver resolves the pod IP of a live sandbox handle for dynamic Previews.
+type PodIPResolver interface {
+	PodIP(ctx context.Context, h SandboxHandle) (string, error)
+}
+
 // LoopBreaker tracks normalized error + diff hashes to abort after N non-converging strikes.
 type LoopBreaker struct {
 	MaxStrikes int

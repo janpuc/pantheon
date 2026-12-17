@@ -411,6 +411,24 @@ func (d *AgentSandboxDriver) DestroyRun(ctx context.Context, namespace, id strin
 	return err
 }
 
+// PodIP resolves the claimed sandbox pod IP, following the K8sJobRuntime fallback when active.
+func (d *AgentSandboxDriver) PodIP(ctx context.Context, h SandboxHandle) (string, error) {
+	if h.Driver == "k8s-job" && d.cfg.Fallback != nil {
+		return d.cfg.Fallback.PodIP(ctx, h)
+	}
+	if strings.TrimSpace(h.PodName) == "" {
+		return "", fmt.Errorf("sandbox handle has no pod name")
+	}
+	pod, err := d.client.CoreV1().Pods(defaultStr(h.Namespace, d.cfg.Namespace)).Get(ctx, h.PodName, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(pod.Status.PodIP) == "" {
+		return "", fmt.Errorf("pod %s has no IP yet", h.PodName)
+	}
+	return pod.Status.PodIP, nil
+}
+
 // Destroy deletes the SandboxClaim unless HoldForPreview is set, or delegates to K8sJobRuntime fallback.
 func (d *AgentSandboxDriver) Destroy(ctx context.Context, h SandboxHandle) error {
 	if h.Driver == "k8s-job" && d.cfg.Fallback != nil {
