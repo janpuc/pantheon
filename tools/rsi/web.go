@@ -44,17 +44,18 @@ const (
 	profileMarker = ".rsi-profile"
 )
 
-// primarySurfaces are the only top level destinations the product law allows.
-var primarySurfaces = []string{"Stream", "Forge"}
+// primarySurfaces are the only top level destinations the product law allows. The Stream
+// is the one pane, everything else opens over it.
+var primarySurfaces = []string{"Stream"}
 
 // webCheckNames is the report order of the checks.
-var webCheckNames = []string{"load", "console", "views", "two-surface", "copy-law", "mobile"}
+var webCheckNames = []string{"load", "console", "views", "one-surface", "copy-law", "mobile"}
 
 var webHints = map[string]string{
 	"load":        "Check the app boot and sign in path in web/src (main.tsx, App.tsx, api.ts)",
 	"console":     "Fix the errors the browser logs, start at web/src (App.tsx, api.ts)",
 	"views":       "Check the view switch and lazy views in web/src (App.tsx, components)",
-	"two-surface": "Fold other destinations into Stream or Forge in web/src (App.tsx)",
+	"one-surface": "Open other destinations as overlays over the Stream in web/src (App.tsx)",
 	"copy-law":    "Replace the forbidden characters in the UI strings of web/src",
 	"mobile":      "Fix the narrow layout in web/src (App.tsx, index.css, components)",
 }
@@ -829,7 +830,7 @@ func driveWeb(ctx context.Context, p page, rec *webRecorder, console *consoleLog
 
 	begin = time.Now()
 	notes, err = checkSurfaces(ctx, p, visit)
-	rec.add("two-surface", time.Since(begin), err, strings.Join(notes, "\n"))
+	rec.add("one-surface", time.Since(begin), err, strings.Join(notes, "\n"))
 
 	begin = time.Now()
 	lines := textViolations(texts)
@@ -928,7 +929,7 @@ func checkSurfaces(ctx context.Context, p page, visit func(string)) ([]string, e
 		probes = append(probes, probe)
 	}
 	if extra := extraDestinations(probes); len(extra) > 0 {
-		problems = append([]string{"top level destinations beyond Stream and Forge: " + strings.Join(extra, ", ")}, problems...)
+		problems = append([]string{"top level destinations beyond the Stream: " + strings.Join(extra, ", ")}, problems...)
 	}
 	return notes, joined(problems)
 }

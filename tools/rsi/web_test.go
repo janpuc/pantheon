@@ -195,9 +195,9 @@ func TestNavLabels(t *testing.T) {
 
 func TestExtraDestinations(t *testing.T) {
 	got := extraDestinations([]navProbe{
-		{"Stream", true}, {"forge", true}, {"Spaces", true}, {"Brain", false}, {"Spaces", true}, {"Inbox", true},
+		{"Stream", true}, {"forge", true}, {"Spaces", true}, {"Brain", false}, {"Spaces", true}, {"Inbox", true}, {"History", false},
 	})
-	if want := []string{"Spaces", "Inbox"}; !slices.Equal(got, want) {
+	if want := []string{"forge", "Spaces", "Inbox"}; !slices.Equal(got, want) {
 		t.Errorf("extra = %v", got)
 	}
 	if got := extraDestinations([]navProbe{{"Stream", true}, {"Settings", false}}); len(got) != 0 {
