@@ -40,8 +40,9 @@ import (
 )
 
 const (
-	reliabilityJournalVersion = 2
-	agentJournalVersion       = 3
+	reliabilityJournalVersion   = 2
+	agentJournalVersion         = 3
+	agentRecoveryJournalVersion = 4
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -115,32 +116,33 @@ type EventPublisher func(eventType string, payload map[string]any)
 
 // Manager owns Restate durable service bindings, ingress invocation, and fallback execution.
 type Manager struct {
-	Brain              *brain.Engine
-	Router             *router.Router
-	LLM                *engine.APIAdapter
-	Engines            *engine.Registry
-	Runtime            runtime.WorkerRuntime
-	RestateIngress     string
-	RestateAdmin       string
-	SelfEndpoint       string
-	Namespace          string
-	WorkerImage        string
-	Publish            EventPublisher
-	Notifier           notify.Notifier
-	Shipper            *gitship.Shipper
-	Forge              *forge.Manager
-	XRay               *sandboxsec.XRayRecorder
-	Metrics            *telemetry.Metrics
-	GlobalImageVolumes []runtime.ToolchainVolume
-	BuildKitHost       string
-	UseLandlock        bool
-	PublicURL          string
-	WorkerMode         serverconfig.WorkerMode
-	AgentMCPURL        string
-	AgentMCPSecret     string
-	AgentTelemetry     codemode.MCPClient
-	PantheonGET        func(context.Context, string) (string, error)
-	Logger             *slog.Logger
+	Brain               *brain.Engine
+	Router              *router.Router
+	LLM                 *engine.APIAdapter
+	Engines             *engine.Registry
+	Runtime             runtime.WorkerRuntime
+	RestateIngress      string
+	RestateAdmin        string
+	SelfEndpoint        string
+	Namespace           string
+	WorkerImage         string
+	Publish             EventPublisher
+	Notifier            notify.Notifier
+	Shipper             *gitship.Shipper
+	Forge               *forge.Manager
+	XRay                *sandboxsec.XRayRecorder
+	Metrics             *telemetry.Metrics
+	GlobalImageVolumes  []runtime.ToolchainVolume
+	BuildKitHost        string
+	UseLandlock         bool
+	PublicURL           string
+	WorkerMode          serverconfig.WorkerMode
+	MaxAgentInputTokens int
+	AgentMCPURL         string
+	AgentMCPSecret      string
+	AgentTelemetry      codemode.MCPClient
+	PantheonGET         func(context.Context, string) (string, error)
+	Logger              *slog.Logger
 
 	ingressClient *ingress.Client
 	inflight      *inflightRegistry
@@ -403,7 +405,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = agentJournalVersion
+	in.JournalVersion = agentRecoveryJournalVersion
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
 		if in.Mode == "" {
@@ -414,9 +416,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 		return nil, ErrInvalidWorkerMode
 	}
 	in.RunID = firstNonEmpty(in.RunID, brain.NewID())
-	if in.Budget.MaxSteps <= 0 {
-		in.Budget = brain.DefaultRunBudget()
-	}
+	in.Budget = m.resolveRunBudget(in.Budget)
 	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
 	dec := m.Router.ResolveRole(ctx, router.Role(in.Role), in.ProjectID, in.Model, "")
 	in.Role, in.Model, in.RouteReason = string(dec.Role), dec.Model, firstNonEmpty(in.RouteReason, dec.Reason)
@@ -641,7 +641,9 @@ type generatedBundle struct {
 	Failure       *engine.EngineError `json:"failure,omitempty"`
 	Interrupted   bool                `json:"interrupted,omitempty"`
 	DeletedFiles  []string            `json:"deleted_files,omitempty"`
+	DiffPatch     string              `json:"diff_patch,omitempty"`
 	BudgetStopped bool                `json:"budget_stopped,omitempty"`
+	BudgetHit     string              `json:"budget_hit,omitempty"`
 }
 
 type sensorStepResult struct {
@@ -807,6 +809,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	stepSeq := 0
 	nextSeq := func() int { stepSeq++; return stepSeq }
 	var handle runtime.SandboxHandle
+	var agent agentConversation
+	agentPrepared := false
 	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
 	totalIn, totalCached, totalOut := 0, 0, 0
 	destroyed := false
@@ -830,7 +834,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		in.Role, in.Model, in.RouteReason = activeRole, activeModel, activeReason
 		usage := runUsage{InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut}
 		verdict, err := runStepJSON(runStep, "finalize_wall_budget", func(sctx context.Context) (brain.RunVerdict, error) {
-			return m.finalizeWallBudget(sctx, in, usage)
+			return m.finalizeWallBudget(sctx, in, usage, handle, agent.Base, agentPrepared, stepSeq)
 		})
 		if err != nil {
 			runErr = err
@@ -846,6 +850,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		runVerdict, runErr = &verdict, nil
 	}()
 
+	sandboxMaxWallSec := int64(in.Budget.MaxWallSec)
+	if in.JournalVersion >= agentRecoveryJournalVersion && in.Mode != serverconfig.WorkerModeBundle && sandboxMaxWallSec > 0 {
+		// Keep the job alive past the generation deadline so verification can run on a stopped checkout.
+		sandboxMaxWallSec += int64(agentWallRecoveryTimeout / time.Second)
+	}
 	sandboxSeq := nextSeq()
 	handle, err := runStepJSON(runStep, "create_sandbox", func(sctx context.Context) (runtime.SandboxHandle, error) {
 		st := m.beginVisibleStep(sctx, in.RunID, in.ProjectID, sandboxSeq, "create_sandbox", "sandbox", in.Role, in.Model, in.RouteReason, "Provisioning isolated worker sandbox")
@@ -862,7 +871,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			ProjectID:    in.ProjectID,
 			Namespace:    m.Namespace,
 			Image:        m.WorkerImage,
-			MaxWallSec:   int64(in.Budget.MaxWallSec),
+			MaxWallSec:   sandboxMaxWallSec,
 			ImageVolumes: runtime.SelectToolchains(m.GlobalImageVolumes, requestedTC),
 			BuildKitHost: m.BuildKitHost,
 			UseLandlock:  m.UseLandlock,
@@ -1046,7 +1055,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 	}
 
-	var agent agentConversation
 	useAgent := false
 	if in.JournalVersion >= agentJournalVersion {
 		mode, err := runStepJSON(runStep, "select_worker_mode", func(sctx context.Context) (serverconfig.WorkerMode, error) {
@@ -1087,6 +1095,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			agent.preparedAgent = prepared.preparedAgent
 			agent.appendUser(prepared.Brief)
+			agentPrepared = in.JournalVersion >= agentRecoveryJournalVersion
 		}
 	}
 
@@ -1105,6 +1114,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		allPassed, loopBroken                      bool
 		lastTokSec                                 float64
 		lastTTFTMs                                 int64
+		budgetHit                                  string
 		steerHistory                               []string
 		repairFeedback                             string
 	)
@@ -1323,7 +1333,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			repairFeedback = ""
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
-			bundle, berr = m.runAgentAttempt(runStep, nextSeq, runCopy, handle, &agent, attempt, totalIn+totalOut)
+			bundle, berr = m.runAgentAttempt(runStep, nextSeq, runCopy, handle, &agent, attempt, engine.CompletionUsage{
+				InputTokens: totalIn, CachedTokens: totalCached, OutputTokens: totalOut,
+			})
 		} else {
 			codeSeq = nextSeq()
 			bundle, berr = runStepJSON(runStep, genName, generateBundle)
@@ -1338,7 +1350,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			iter--
 			continue
 		}
-		if bundle.Interrupted || berr != nil || bundle.Failure != nil {
+		if bundle.BudgetHit != "" {
+			budgetHit, lastError, lastDetail = bundle.BudgetHit, bundle.Failure.Summary, bundle.Failure.Detail
+			if len(bundle.Files)+len(bundle.DeletedFiles) == 0 {
+				lastBundle, lastVerdict, diffStat, diffPatch = bundle, nil, "", ""
+				break
+			}
+		} else if bundle.Interrupted || berr != nil || bundle.Failure != nil {
 			ee := bundle.Failure
 			if ee == nil {
 				if berr == nil {
@@ -1460,39 +1478,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					}
 				}
 			}
-			var verdicts []brain.SensorVerdict
-			if len(activeSensors) == 0 {
-				verdicts = skippedWorkerSensors()
-			}
-			ok := true
-			var liveOut strings.Builder
-			for idx, sensor := range activeSensors {
-				m.progressVisibleStep(sctx, st, fmt.Sprintf("Running sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
-				sensorCtx, span := telemetry.StartSpan(sctx, "worker.sensor", map[string]any{"sensor": sensor.Name})
-				sv, sok := runtime.RunSensors(sensorCtx, m.Runtime, handle, []brain.SensorSpec{sensor})
-				span.SetAttr("passed", sok)
-				if sok {
-					span.End(nil)
-				} else {
-					span.End(fmt.Errorf("Sensor failed"))
-				}
-				verdicts = append(verdicts, sv...)
-				if !sok {
-					ok = false
-				}
-				for _, v := range sv {
-					fmt.Fprintf(&liveOut, "[%s] %s (%dms)\n%s\n", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output))
-					if m.XRay != nil {
-						if v.ExitCode == 126 {
-							_ = m.XRay.RecordBlocked(sctx, "chg-"+in.RunID, in.RunID, "worker", v.Name, v.Name, v.Output)
-						} else if !v.StartedAt.IsZero() && len(sensor.Command) > 0 {
-							_ = m.XRay.RecordExecAt(sctx, "chg-"+in.RunID, in.RunID, sensor.Command[0], firstNonEmpty(sensor.Workdir, handle.WorkDir), fmt.Sprintf("%s exit=%d duration_ms=%d", v.Name, v.ExitCode, v.DurationMs), v.StartedAt)
-						}
-					}
-				}
-				m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
-			}
-			var dStat, dPatch string
+			verdicts, ok, tail := m.verifyWorkerChange(sctx, in, handle, st, files, activeSensors)
+			dStat, dPatch := "", lastBundle.DiffPatch
 			if !useAgent && (repo.Cloned || (!reliableJournal && in.RepoURL != "")) {
 				const codeOnly = ` -- . ':(exclude,glob)**/FORGE_CHANGE.md' ':(exclude,glob)**/FORGE_REVIEW.md' ':(exclude).pantheon'`
 				_, _ = m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' add -N"+codeOnly)
@@ -1500,16 +1487,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				ptRes, _ := m.execSh(sctx, handle, 15*time.Second, "git -c safe.directory='*' diff"+codeOnly+" | head -c 32768")
 				dStat, dPatch = strings.TrimSpace(stRes.Stdout), ptRes.Stdout
 			}
-			var outParts []string
-			for _, v := range verdicts {
-				outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
-			}
-			tail := strings.Join(outParts, "\n")
-			if ok {
-				m.finishVisibleStep(sctx, st, true, summarizeSensors(verdicts), files, tail, "", 0)
-			} else {
-				m.finishVisibleStep(sctx, st, false, "Verification sensor(s) failed", files, "", tail, 0)
-			}
+			m.finishWorkerVerification(sctx, st, ok, verdicts, files, tail)
 			return sensorStepResult{OK: ok, Verdicts: verdicts, DiffStat: dStat, DiffPatch: dPatch}, nil
 		})
 		if serr != nil {
@@ -1520,6 +1498,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				runSpan.End(serr)
 				return nil, serr
 			}
+			if budgetHit != "" {
+				lastDetail = redact.RedactText(serr.Error())
+				break
+			}
 			lastError = serr.Error()
 			if tripped, _ := breaker.Record(lastError, ""); tripped && (!reliableJournal || iter > 1) {
 				loopBroken = true
@@ -1529,6 +1511,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
+		if budgetHit != "" {
+			break
+		}
 		if sr.OK {
 			allPassed = true
 			break
@@ -1595,7 +1580,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		verdict := brain.RunVerdict{
 			Success: allPassed, Summary: summary, ArtifactID: artID, OutputArtifacts: outputArtifacts,
-			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken,
+			FilesCreated: mapKeys(lastBundle.Files), Sensors: lastVerdict, LoopBroken: loopBroken, BudgetHit: budgetHit,
 		}
 		if !allPassed {
 			verdict.Error, verdict.Detail = summary, lastDetail
@@ -1653,6 +1638,54 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	return &finalVerdict, nil
 }
 
+func (m *Manager) verifyWorkerChange(sctx context.Context, in RunInput, handle runtime.SandboxHandle, st *brain.RunStep, files []string, activeSensors []brain.SensorSpec) ([]brain.SensorVerdict, bool, string) {
+	var verdicts []brain.SensorVerdict
+	if len(activeSensors) == 0 {
+		verdicts = skippedWorkerSensors()
+	}
+	ok := true
+	var liveOut strings.Builder
+	for idx, sensor := range activeSensors {
+		m.progressVisibleStep(sctx, st, fmt.Sprintf("Running sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
+		sensorCtx, span := telemetry.StartSpan(sctx, "worker.sensor", map[string]any{"sensor": sensor.Name})
+		sv, sok := runtime.RunSensors(sensorCtx, m.Runtime, handle, []brain.SensorSpec{sensor})
+		span.SetAttr("passed", sok)
+		if sok {
+			span.End(nil)
+		} else {
+			span.End(fmt.Errorf("Sensor failed"))
+		}
+		verdicts = append(verdicts, sv...)
+		if !sok {
+			ok = false
+		}
+		for _, v := range sv {
+			fmt.Fprintf(&liveOut, "[%s] %s (%dms)\n%s\n", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output))
+			if m.XRay != nil {
+				if v.ExitCode == 126 {
+					_ = m.XRay.RecordBlocked(sctx, "chg-"+in.RunID, in.RunID, "worker", v.Name, v.Name, v.Output)
+				} else if !v.StartedAt.IsZero() && len(sensor.Command) > 0 {
+					_ = m.XRay.RecordExecAt(sctx, "chg-"+in.RunID, in.RunID, sensor.Command[0], firstNonEmpty(sensor.Workdir, handle.WorkDir), fmt.Sprintf("%s exit=%d duration_ms=%d", v.Name, v.ExitCode, v.DurationMs), v.StartedAt)
+				}
+			}
+		}
+		m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
+	}
+	var outParts []string
+	for _, v := range verdicts {
+		outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
+	}
+	return verdicts, ok, strings.Join(outParts, "\n")
+}
+
+func (m *Manager) finishWorkerVerification(ctx context.Context, st *brain.RunStep, ok bool, verdicts []brain.SensorVerdict, files []string, tail string) {
+	if ok {
+		m.finishVisibleStep(ctx, st, true, summarizeSensors(verdicts), files, tail, "", 0)
+	} else {
+		m.finishVisibleStep(ctx, st, false, "Verification sensor(s) failed", files, "", tail, 0)
+	}
+}
+
 func (m *Manager) collectSandboxOutputs(ctx context.Context, handle runtime.SandboxHandle, projectID, runID string) ([]brain.Artifact, error) {
 	outDir := filepath.Join(handle.WorkDir, ".pantheon", "outputs")
 	listRes, lerr := m.execSh(ctx, handle, 15*time.Second, fmt.Sprintf("test -d %q && find %q -maxdepth 2 -type f | sort || true", outDir, outDir))
@@ -1706,6 +1739,9 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 	if finalizedRunVerdict(run) {
 		*verdict = *run.Verdict
 	} else {
+		if !verdict.Success {
+			verdict.Error = redact.RedactText(firstNonEmpty(verdict.Error, verdict.Summary, "Pantheon could not finish this build."))
+		}
 		now, status := time.Now().UTC(), "failed"
 		if verdict.Success {
 			status = "succeeded"
@@ -1834,6 +1870,9 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 		ch.BehaviorChanged = sd.BehaviorChanged
 		ch.DiffAST = sd.DiffAST
 		ch.DiffText = firstNonEmpty(sd.DiffText, diffPatch)
+		if in.Mode == serverconfig.WorkerModeAgent && diffPatch != "" {
+			ch.DiffText = diffPatch
+		}
 		ch.Additions = sd.Additions
 		ch.Deletions = sd.Deletions
 		for k := range bundleFiles {
@@ -1852,7 +1891,7 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 			break
 		}
 	}
-	if !verdict.Success {
+	if !verdict.Success && verdict.BudgetHit == "" {
 		ch.Gate, err = m.buildForgeGate(ctx, in, ch, taskID)
 		if err != nil {
 			return nil, err

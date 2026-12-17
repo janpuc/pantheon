@@ -87,6 +87,9 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 				out.Usage = engine.CompletionUsage{InputTokens: result.InputTokens, CachedTokens: result.CachedTokens, OutputTokens: result.OutputTokens}
 			}
 			if callErr != nil {
+				if in.JournalVersion >= agentRecoveryJournalVersion && strings.Contains(callErr.Error(), "error_max_turns") {
+					out.FinishReason = "max_turns"
+				}
 				failure := engine.ClassifyError(callErr, 0)
 				failure.Summary, failure.Detail = forAdapter(failure.Summary), forAdapter(failure.Detail)
 				return out, failure

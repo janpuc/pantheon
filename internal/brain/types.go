@@ -282,11 +282,12 @@ type CompiledContext struct {
 }
 
 type RunBudget struct {
-	MaxSteps   int     `json:"max_steps"`
-	MaxWallSec int     `json:"max_wall_sec"`
-	MaxTokens  int     `json:"max_tokens"`
-	MaxCostUSD float64 `json:"max_cost_usd"`
-	MaxStrikes int     `json:"max_strikes"`
+	MaxSteps       int     `json:"max_steps"`
+	MaxWallSec     int     `json:"max_wall_sec"`
+	MaxTokens      int     `json:"max_tokens"`
+	MaxInputTokens int     `json:"max_input_tokens,omitempty"`
+	MaxCostUSD     float64 `json:"max_cost_usd"`
+	MaxStrikes     int     `json:"max_strikes"`
 }
 
 func DefaultRunBudget() RunBudget {
@@ -331,6 +332,7 @@ type Run struct {
 	CostUSD             float64     `json:"cost_usd"`
 	Budget              RunBudget   `json:"budget"`
 	Verdict             *RunVerdict `json:"verdict,omitempty"`
+	Error               string      `json:"error,omitempty"`
 	StartedAt           time.Time   `json:"started_at"`
 	FinishedAt          *time.Time  `json:"finished_at,omitempty"`
 }
