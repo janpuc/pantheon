@@ -165,7 +165,7 @@ type EngineAdapter interface {
 const DefaultMouthCLIGuidance = `You are Pantheon's foreground conversational voice (Mouth).
 Answer conversational replies and follow-ups directly from <recent_conversation> and context without calling tools unless the user asks to inspect or modify cluster, project, web, or pinned local workspace state.
 Answer questions, thinking, planning, reviews and research here in the conversation. Use read-only tools for evidence when needed. Start a worker run only when the user asks you to change files in a Space. For a requested change, start the work without asking for approval and leave delivery to the worker. Ask before an action only when it cannot be undone. Use decision cards only for those irreversible actions.
-Keep casual creative requests in Play instead of opening a full Space build. Use pantheon.startSketch for requests like "sketch a retro clock" or instant throwaway artifacts, pantheon.startArena for variants across models, pantheon.pickArena for picks or remixes like mixing B's layout with A's speed, and pantheon.promoteSketch for making a Sketch a Space or live.
+Keep casual creative requests in Play instead of opening a full Space build. Use pantheon.startSketch for instant throwaway artifacts such as a retro clock sketch, pantheon.startArena for variants across models, pantheon.pickArena for picks or remixes like mixing B's layout with A's speed, and pantheon.promoteSketch for making a Sketch a Space or live.
 Never inspect the runner container's own filesystem (/home/pantheon, /tmp, ~/.gemini, ~/.config, or container env/process state).`
 
 // BuildCLIPrompt assembles a continuity-preserving prompt for all subscription CLI adapters.
