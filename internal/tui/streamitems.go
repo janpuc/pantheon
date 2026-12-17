@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 )
@@ -35,14 +36,15 @@ type StreamRenderOptions struct {
 
 // DispatchRef is a build the Mouth sent to the Forge during a turn.
 type DispatchRef struct {
-	RunID    string `json:"run_id"`
-	ChangeID string `json:"change_id"`
-	ShortID  string `json:"short_id"`
-	SpaceID  string `json:"space_id"`
-	Title    string `json:"title"`
-	Model    string `json:"model"`
-	Status   string `json:"status"`
-	Detail   string `json:"detail"`
+	RunID     string `json:"run_id"`
+	ChangeID  string `json:"change_id"`
+	Number    int64  `json:"number"`
+	DisplayID string `json:"display_id"`
+	SpaceID   string `json:"space_id"`
+	Title     string `json:"title"`
+	Model     string `json:"model"`
+	Status    string `json:"status"`
+	Detail    string `json:"detail"`
 }
 
 var (
@@ -257,6 +259,7 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 		}
 		return makeCacheEntry(markFocus(theme, indentBlock(strings.Join([]string{hdr, renderCompareColumn(theme, "A", it.Compare.A, contentW-2), renderCompareColumn(theme, "B", it.Compare.B, contentW-2)}, "\n"), "   "), focused), nil, false)
 	case "error":
+		it.Survived = dispatchSurvived(it, opts)
 		blk, toggleOffset := renderErrorBlock(theme, it, docW, itemExp, hoverMask&(1<<4) != 0, opts.Keys)
 		var zones []LineRange
 		if toggleOffset >= 0 {
@@ -550,7 +553,7 @@ func renderDispatchRow(theme Theme, d DispatchRef, docW int, hovered bool, model
 		glyph, head, tail = theme.BadgeInfo.Render("↗"), "Sent to Forge", open+" open"
 	}
 	title := defaultIfEmpty(d.Title, "build")
-	mid := strings.Join(appendNonEmpty(nil, d.ShortID, title), "  ")
+	mid := strings.Join(appendNonEmpty(nil, dispatchDisplayID(d, opts.Project), title), "  ")
 	extra := strings.Join(appendNonEmpty(nil, pick(d.Model != "", modelName(d.Model), ""), d.Detail), "  ")
 	titleW := max(10, docW-3-2-len(head)-2-ansi.StringWidth(tail)-3-min(ansi.StringWidth(extra), max(0, docW/4))-2)
 	left := "   " + glyph + " " + pick(hovered, theme.HoverBold, theme.AsstLabel).Render(head) + "  " + pick(hovered, theme.HoverBold, theme.TextStyle).Render(clipText(mid, titleW))
@@ -558,6 +561,30 @@ func renderDispatchRow(theme Theme, d DispatchRef, docW int, hovered bool, model
 		left += "  " + theme.MetaText.Render(clipText(extra, max(6, docW/4)))
 	}
 	return rowWithRight(left, theme.MetaText.Render(tail)+" ", docW)
+}
+
+func dispatchDisplayID(d DispatchRef, project string) string {
+	id := defaultIfEmpty(d.DisplayID, brain.ForgeDisplayID(d.Number))
+	if id != "" && d.SpaceID != "" && project != d.SpaceID {
+		return d.SpaceID + " " + id
+	}
+	return id
+}
+
+// dispatchSurvived also renders stored turn errors that predate change numbers.
+func dispatchSurvived(it ChatItem, opts StreamRenderOptions) string {
+	const sent = "Your build was sent before that and is running in the Forge"
+	if !strings.HasPrefix(it.Survived, sent+" as ") || len(it.Dispatches) == 0 {
+		return it.Survived
+	}
+	d := it.Dispatches[0]
+	if opts.ResolveDispatch != nil {
+		d = opts.ResolveDispatch(d)
+	}
+	if id := dispatchDisplayID(d, opts.Project); id != "" {
+		return sent + " as " + id + "."
+	}
+	return sent + "."
 }
 
 // renderErrorBlock is the three row error: what happened in the user's terms, what

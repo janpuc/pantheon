@@ -23,7 +23,7 @@ func TestDispatchEventShowsTheBuildWhileTheTurnRuns(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.streaming = true
 	updated, _ := m.Update(streamChunkMsg{chunk: SSEChunk{Event: "dispatch", Dispatches: []DispatchRef{
-		{RunID: "run-1", ChangeID: "ch-1", ShortID: "abc", SpaceID: "demo", Title: "Add the guard", Model: "test/model"},
+		{RunID: "run-1", ChangeID: "ch-1", Number: 12, DisplayID: "#12", SpaceID: "demo", Title: "Add the guard", Model: "test/model"},
 	}}})
 	m = updated.(Model)
 	if len(m.items) == 0 {
@@ -35,7 +35,7 @@ func TestDispatchEventShowsTheBuildWhileTheTurnRuns(t *testing.T) {
 	}
 	doc, _, _ := RenderStreamDocument(m.theme, m.items, StreamRenderOptions{Width: 120, Now: testClock, Keys: m.keys})
 	plain := stripOSCAndCSI(doc)
-	if !strings.Contains(plain, "Add the guard") || !strings.Contains(plain, "abc") {
+	if !strings.Contains(plain, "Add the guard") || !strings.Contains(plain, "demo #12") {
 		t.Fatalf("expected the dispatch row with the build, got:\n%s", plain)
 	}
 	if !strings.Contains(plain, "Sent to Forge") {
@@ -51,9 +51,9 @@ func TestErrorEventCarriesWhatSurvived(t *testing.T) {
 		Event:    "error",
 		Err:      errors.New("the provider fell over"),
 		ErrCode:  "provider_error",
-		Survived: "Your build was sent before that and is running in the Forge as abc.",
+		Survived: "Your build was sent before that and is running in the Forge as #12.",
 		Dispatches: []DispatchRef{
-			{RunID: "run-1", ChangeID: "ch-1", ShortID: "abc", Title: "Add the guard"},
+			{RunID: "run-1", ChangeID: "ch-1", Number: 12, DisplayID: "#12", Title: "Add the guard"},
 		},
 	}})
 	m = updated.(Model)
@@ -88,7 +88,7 @@ func TestErrorKeepsTheDispatchRowOfTheFailedReply(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.streaming = true
 	updated, _ := m.Update(streamChunkMsg{chunk: SSEChunk{Event: "dispatch", Dispatches: []DispatchRef{
-		{RunID: "run-1", ChangeID: "ch-1", ShortID: "abc", Title: "Add the guard"},
+		{RunID: "run-1", ChangeID: "ch-1", Number: 12, DisplayID: "#12", Title: "Add the guard"},
 	}}})
 	m = updated.(Model)
 	updated, _ = m.Update(streamChunkMsg{chunk: SSEChunk{Event: "error", Err: errors.New("the provider fell over")}})
@@ -108,8 +108,8 @@ func TestErrorKeepsTheDispatchRowOfTheFailedReply(t *testing.T) {
 // TestDecodeSSEStreamReadsTheBuildsOfATurn checks the decoder for the dispatch event,
 // the done payload and the error payload.
 func TestDecodeSSEStreamReadsTheBuildsOfATurn(t *testing.T) {
-	body := "event: dispatch\ndata: {\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\",\"space_id\":\"demo\",\"title\":\"Add the guard\",\"model\":\"test/model\"}\n\n" +
-		"event: done\ndata: {\"text\":\"All good.\",\"dispatches\":[{\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\",\"title\":\"Add the guard\",\"model\":\"test/model\"}]}\n\n"
+	body := "event: dispatch\ndata: {\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\",\"number\":12,\"display_id\":\"#12\",\"space_id\":\"demo\",\"title\":\"Add the guard\",\"model\":\"test/model\"}\n\n" +
+		"event: done\ndata: {\"text\":\"All good.\",\"dispatches\":[{\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\",\"number\":12,\"display_id\":\"#12\",\"title\":\"Add the guard\",\"model\":\"test/model\"}]}\n\n"
 	ch := make(chan SSEChunk, 8)
 	if _, terminal, err := decodeSSEStream(strings.NewReader(body), ch); err != nil || !terminal {
 		t.Fatalf("expected a terminal stream, got terminal=%v err=%v", terminal, err)
@@ -124,14 +124,14 @@ func TestDecodeSSEStreamReadsTheBuildsOfATurn(t *testing.T) {
 			done = append(done, chunk.Dispatches...)
 		}
 	}
-	if len(dispatch) != 1 || dispatch[0].RunID != "run-1" || dispatch[0].ShortID != "abc" || dispatch[0].SpaceID != "demo" {
+	if len(dispatch) != 1 || dispatch[0].RunID != "run-1" || dispatch[0].Number != 12 || dispatch[0].DisplayID != "#12" || dispatch[0].SpaceID != "demo" {
 		t.Fatalf("expected the dispatch event to decode, got %+v", dispatch)
 	}
 	if len(done) != 1 || done[0].ChangeID != "ch-1" || done[0].Title != "Add the guard" {
 		t.Fatalf("expected the done payload to decode, got %+v", done)
 	}
 
-	errBody := "event: error\ndata: {\"error\":\"the provider fell over\",\"code\":\"provider_error\",\"retryable\":true,\"survived\":\"Your build was sent before that.\",\"dispatches\":[{\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\"}]}\n\n"
+	errBody := "event: error\ndata: {\"error\":\"the provider fell over\",\"code\":\"provider_error\",\"retryable\":true,\"survived\":\"Your build was sent before that.\",\"dispatches\":[{\"run_id\":\"run-1\",\"change_id\":\"ch-1\",\"short_id\":\"abc\",\"number\":12,\"display_id\":\"#12\"}]}\n\n"
 	errCh := make(chan SSEChunk, 4)
 	decodeSSEStream(strings.NewReader(errBody), errCh)
 	close(errCh)

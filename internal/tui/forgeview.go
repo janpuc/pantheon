@@ -94,15 +94,11 @@ var defaultStepPlan = []PlannedStep{
 	{4, "finish", "Finish", "title, summary and diff"},
 }
 
-func forgeShortID(ch brain.ForgeChange) string {
-	if s := strings.TrimSpace(ch.ShortID); s != "" {
-		return s
+func (m Model) forgeChangeLabel(ch brain.ForgeChange) string {
+	if m.project == ch.SpaceID {
+		return defaultIfEmpty(brain.ForgeDisplayID(ch.Number), ch.ID)
 	}
-	id := strings.ToLower(defaultIfEmpty(ch.ChangeID, ch.ID))
-	if len(id) > 3 {
-		return id[len(id)-3:]
-	}
-	return id
+	return ch.QualifiedDisplayID()
 }
 
 func (m Model) forgeChangeByID(id string) *brain.ForgeChange {
@@ -134,7 +130,7 @@ func (m Model) selectedForgeChange() *brain.ForgeChange {
 }
 
 func forgeMatchesFilter(ch brain.ForgeChange, filter string) bool {
-	return filter == "" || strings.Contains(strings.ToLower(forgeDisplayTitle(ch)+" "+forgeShortID(ch)+" "+ch.SpaceID+" "+string(ch.Status)), filter)
+	return filter == "" || strings.Contains(strings.ToLower(forgeDisplayTitle(ch)+" "+ch.QualifiedDisplayID()+" "+string(ch.Status)), filter)
 }
 
 // forgeFull returns the selected change with its diff and files when the detail has arrived.
@@ -417,7 +413,7 @@ func (m Model) forgeComposerLabel() string {
 		return "steer now, the current model call restarts"
 	case "ask":
 		if sel != nil {
-			return "ask about " + forgeShortID(*sel)
+			return "ask about " + m.forgeChangeLabel(*sel)
 		}
 	}
 	return ""
@@ -427,7 +423,7 @@ func (m Model) forgeComposerChip() string {
 	sel := m.selectedForgeChange()
 	id := ""
 	if sel != nil {
-		id = " " + forgeShortID(*sel)
+		id = " " + m.forgeChangeLabel(*sel)
 	}
 	return pick(m.forgePrompt.kind == "ask", "ask", "steer") + id
 }
@@ -637,7 +633,8 @@ func (m Model) resolveDispatch(d DispatchRef) DispatchRef {
 	if ch == nil {
 		return d
 	}
-	d.ChangeID, d.ShortID, d.Title, d.SpaceID, d.Status = ch.ID, forgeShortID(*ch), forgeDisplayTitle(*ch), ch.SpaceID, string(ch.Status)
+	d.ChangeID, d.Title, d.SpaceID, d.Status = ch.ID, forgeDisplayTitle(*ch), ch.SpaceID, string(ch.Status)
+	d.Number, d.DisplayID = ch.Number, brain.ForgeDisplayID(ch.Number)
 	d.Model = defaultIfEmpty(m.forgeChangeModel(*ch), d.Model)
 	switch ch.Status {
 	case brain.ForgeStatusReady, brain.ForgeStatusLanded:
@@ -771,12 +768,6 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 	meta.graphStart = start
 	end := min(len(rows), start+height)
 	now := m.now()
-	multiSpace := false
-	for _, ch := range m.forgeChanges {
-		if ch.SpaceID != m.forgeChanges[0].SpaceID {
-			multiSpace = true
-		}
-	}
 	more := 0
 	for _, r := range rows[end:] {
 		if r.kind != fgHeader {
@@ -826,18 +817,20 @@ func (m Model) renderForgeGraph(rows []forgeGraphRow, width, height, _ int, meta
 			default:
 				fact = strings.TrimSuffix(formatAgo(ch.UpdatedAt, now), " ago")
 			}
-			space := ""
-			if multiSpace && m.project == "" && rowW >= 60 {
-				space = clipText(ch.SpaceID, 12) + " "
+			label := m.forgeChangeLabel(*ch)
+			if m.project != ch.SpaceID && ch.Number > 0 {
+				number := brain.ForgeDisplayID(ch.Number)
+				label = clipText(ch.SpaceID, max(4, rowW/2-4-lipgloss.Width(number))) + " " + number
 			}
-			titleW := max(6, rowW-2-2-4-1-lipgloss.Width(space)-lipgloss.Width(fact)-2)
+			label = fmt.Sprintf("%-4s", label)
+			titleW := max(6, rowW-2-2-lipgloss.Width(label)-1-lipgloss.Width(fact)-2)
 			title := clipText(forgeDisplayTitle(*ch), titleW)
 			if selected || hov {
-				left := pick(selected, m.theme.UserEdgeAccent, m.theme.RowBand.Render(" ")) + m.theme.RowBand.Render(" ") + rebandGlyph(m, ch.Status) + m.theme.RowBand.Render(" ") + m.theme.RowBandAccent.Render(fmt.Sprintf("%-4s", forgeShortID(*ch))) + m.theme.RowBand.Render(" ") + m.theme.RowBandMeta.Render(space) + m.theme.RowBandBold.Render(title)
+				left := pick(selected, m.theme.UserEdgeAccent, m.theme.RowBand.Render(" ")) + m.theme.RowBand.Render(" ") + rebandGlyph(m, ch.Status) + m.theme.RowBand.Render(" ") + m.theme.RowBandAccent.Render(label) + m.theme.RowBand.Render(" ") + m.theme.RowBandBold.Render(title)
 				fill := max(1, rowW-ansi.StringWidth(left)-lipgloss.Width(fact)-1)
 				out = append(out, left+m.theme.RowBand.Render(strings.Repeat(" ", fill))+m.theme.RowBandMeta.Render(fact+" "))
 			} else {
-				left := "  " + m.forgeGlyph(ch.Status) + " " + m.theme.KeyCap.Render(fmt.Sprintf("%-4s", forgeShortID(*ch))) + " " + m.theme.MetaText.Render(space) + m.theme.TextStyle.Render(title)
+				left := "  " + m.forgeGlyph(ch.Status) + " " + m.theme.KeyCap.Render(label) + " " + m.theme.TextStyle.Render(title)
 				out = append(out, rowWithRight(left, m.theme.MetaText.Render(fact+" "), rowW))
 			}
 			meta.zones = append(meta.zones, forgeZone{"forge:row:" + ch.ID, y, 0, width})
@@ -876,7 +869,7 @@ func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, m
 	var head []string
 	title := forgeDisplayTitle(ch)
 	badge := m.forgeBadge(ch.Status)
-	shortID := m.theme.KeyCap.Render(forgeShortID(ch)) + " "
+	label := m.theme.KeyCap.Render(m.forgeChangeLabel(ch)) + " "
 	if m.forgeZoomed && m.forgeLayoutMode() != 0 {
 		pos, total := 0, 0
 		for _, id := range m.forgeSelectable() {
@@ -887,13 +880,13 @@ func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, m
 				}
 			}
 		}
-		left := " " + m.theme.MetaText.Render("‹") + " " + m.forgeGlyph(sel.Status) + " " + shortID + " "
+		left := " " + m.theme.MetaText.Render("‹") + " " + m.forgeGlyph(sel.Status) + " " + label + " "
 		right := m.theme.MetaText.Render(fmt.Sprintf("%d of %d ", pos, total))
 		head = append(head, rowWithRight(left+m.theme.AsstLabel.Render(clipText(title, width-lipgloss.Width(left)-lipgloss.Width(right)-1)), right, width))
 	} else {
-		titleW := max(10, innerW-lipgloss.Width(badge)-lipgloss.Width(shortID)-3)
+		titleW := max(10, innerW-lipgloss.Width(badge)-lipgloss.Width(label)-3)
 		titleLines := wrapPlainLines(title, titleW)
-		head = append(head, rowWithRight(" "+badge+"  "+m.theme.AsstLabel.Render(titleLines[0]), shortID, width))
+		head = append(head, rowWithRight(" "+badge+"  "+m.theme.AsstLabel.Render(titleLines[0]), label, width))
 		if len(titleLines) > 1 {
 			head = append(head, " "+strings.Repeat(" ", lipgloss.Width(badge)+2)+m.theme.AsstLabel.Render(clipText(strings.Join(titleLines[1:], " "), titleW)))
 		}
@@ -1823,7 +1816,7 @@ func (m Model) retryForgeChange(ch brain.ForgeChange, model string) (tea.Model, 
 	if model != "" {
 		body["model"] = model
 	}
-	return m, batchNonNil(m.cmdForgePost(ch.ID, "retry", body, "Retry started for "+forgeShortID(ch)), m.ensureAnimTick())
+	return m, batchNonNil(m.cmdForgePost(ch.ID, "retry", body, "Retry started for "+m.forgeChangeLabel(ch)), m.ensureAnimTick())
 }
 
 func (m Model) handleForgeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1928,7 +1921,7 @@ func (m Model) runForgeAction(action, key string) (tea.Model, tea.Cmd) {
 		return m, m.setNotice("Select a change first", noticeTTL)
 	}
 	ch := *sel
-	id := forgeShortID(ch)
+	id := m.forgeChangeLabel(ch)
 	offline := func() (tea.Model, tea.Cmd) { return m, m.setNotice("Offline, nothing was sent", noticeTTL) }
 	refuse := func(what, need string) (tea.Model, tea.Cmd) {
 		return m, m.setNotice(what+" needs "+need+", this change is "+forgeStateWord(ch.Status), noticeTTL)
@@ -2104,25 +2097,25 @@ func (m Model) handleForgeActionDone(msg forgeActionDoneMsg) (tea.Model, tea.Cmd
 		m.recordForgeCheckpoint(msg.changeID, *msg.checkpoint)
 	}
 	id := msg.changeID
-	short := id
+	label := id
 	if ch := m.forgeChangeByID(id); ch != nil {
-		short = forgeShortID(*ch)
+		label = m.forgeChangeLabel(*ch)
 	}
 	var noticeCmd tea.Cmd
 	switch msg.action {
 	case "land":
-		noticeCmd = m.offerUndo("Landed "+short+" on main", func(mm Model) (tea.Model, tea.Cmd) {
+		noticeCmd = m.offerUndo("Landed "+label+" on main", func(mm Model) (tea.Model, tea.Cmd) {
 			mm.forgeActionPending = "Undoing the landed change"
 			return mm, batchNonNil(mm.cmdUndoForgeChange(id), mm.ensureAnimTick())
 		})
 	case "abandon":
-		noticeCmd = m.offerUndo("Abandoned "+short, func(mm Model) (tea.Model, tea.Cmd) {
-			mm.forgeActionPending = "Restoring " + short
+		noticeCmd = m.offerUndo("Abandoned "+label, func(mm Model) (tea.Model, tea.Cmd) {
+			mm.forgeActionPending = "Restoring " + label
 			mm.forgePendingSelectID = id
-			return mm, batchNonNil(mm.cmdForgePost(id, "restore", map[string]any{}, "Restored "+short), mm.ensureAnimTick())
+			return mm, batchNonNil(mm.cmdForgePost(id, "restore", map[string]any{}, "Restored "+label), mm.ensureAnimTick())
 		})
 	case "cancel":
-		noticeCmd = m.setNotice("Cancelled "+short+"   "+displayKey(m.keys.First("forge_retry"))+" retry", undoNoticeTTL)
+		noticeCmd = m.setNotice("Cancelled "+label+"   "+displayKey(m.keys.First("forge_retry"))+" retry", undoNoticeTTL)
 	default:
 		noticeCmd = m.setNotice(strings.TrimPrefix(msg.note, "✓ "), noticeTTL)
 	}

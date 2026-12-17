@@ -1247,7 +1247,7 @@ func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {
 	promptToSend := cleanQ
 	var prior []string
 	if sel := m.forgeChangeByID(m.peek.ChangeID); sel != nil {
-		prior = append(prior, fmt.Sprintf("The question is about Forge change %s in Space %s: %s (state %s).", forgeShortID(*sel), sel.SpaceID, forgeDisplayTitle(*sel), sel.Status))
+		prior = append(prior, fmt.Sprintf("The question is about Forge change %s: %s (state %s).", sel.QualifiedDisplayID(), forgeDisplayTitle(*sel), sel.Status))
 	}
 	for _, t := range m.peek.Turns {
 		if strings.TrimSpace(t.Question) != "" && strings.TrimSpace(t.Answer) != "" {

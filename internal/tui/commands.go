@@ -106,7 +106,7 @@ func init() {
 		{cmd: "/steer", group: "Forge", arg: "<note>", hint: "steer the running change at its next step", when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			runID, steerMsg := m.resolveRunArg(rest)
 			if runID == "" || steerMsg == "" {
-				return m.usageErr("Usage: /steer <note>. With several running changes: /steer <id> <note>.")
+				return m.usageErr("Usage: /steer <note>. With several running changes: /steer <change> <note>.")
 			}
 			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
 				if _, err := apiKey[*brain.RunSteer](m.client, ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/steer", map[string]any{"message": steerMsg}, "steer"); err != nil {
@@ -115,10 +115,10 @@ func init() {
 				return "Steer queued for the next step", nil
 			})
 		}},
-		{cmd: "/cancel", group: "Forge", arg: "[id]", hint: "cancel the running change", zeroArg: true, when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			runID, _ := m.resolveRunArg(strings.TrimSpace(rest + " cancel"))
-			if runID == "" {
-				return m.usageErr("Several changes are running. Use /cancel <id>, or Shift+X on the change in Forge.")
+		{cmd: "/cancel", group: "Forge", arg: "[change]", hint: "cancel the running change", zeroArg: true, when: func(m Model) bool { return len(m.activeWorkerRuns()) > 0 }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+			runID, arg := m.resolveRunArg(strings.TrimSpace(rest + " cancel"))
+			if runID == "" || arg != "cancel" {
+				return m.usageErr("Choose a running change with /cancel <change>, or Shift+X on the change in Forge.")
 			}
 			return m, actionCmd(15*time.Second, func(ctx context.Context) (string, error) {
 				return "Cancelled the running change", m.client.post(ctx, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", map[string]any{"reason": "Cancelled by you from Stream"})
@@ -197,13 +197,17 @@ func (m Model) resolveRunArg(rest string) (string, string) {
 		return "", ""
 	}
 	first, tail, _ := strings.Cut(rest, " ")
+	space, number, numbered := brain.ParseForgeNumber(first, m.project)
 	for _, r := range active {
 		ch := m.forgeChangeForRun(r.ID)
-		if r.ID == first || strings.HasPrefix(r.ID, first) && len(first) >= 6 || (ch != nil && forgeShortID(*ch) == first) {
+		if r.ID == first || strings.HasPrefix(r.ID, first) && len(first) >= 6 {
+			return r.ID, strings.TrimSpace(tail)
+		}
+		if ch != nil && (first == ch.ID || first == ch.ShortID || (numbered && space == ch.SpaceID && number == ch.Number)) {
 			return r.ID, strings.TrimSpace(tail)
 		}
 	}
-	if len(active) == 1 {
+	if len(active) == 1 && !numbered && !strings.HasPrefix(first, "chg-") {
 		return active[0].ID, rest
 	}
 	return "", ""
