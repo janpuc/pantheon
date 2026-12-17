@@ -56,6 +56,7 @@ func normalizeHarvestPolicy(pol HarvestPolicy) HarvestPolicy {
 // HarvestAction records one action taken during a spare-quota harvest pass.
 type HarvestAction struct {
 	Pool         string  `json:"pool"`
+	Model        string  `json:"model,omitempty"`
 	RemainingPct float64 `json:"remaining_pct"`
 	ResetInMin   int     `json:"reset_in_min"`
 	Action       string  `json:"action"`
@@ -147,7 +148,7 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 	var eligible []HarvestAction
 	for _, q := range quotas {
 		pool := strings.ToLower(strings.TrimSpace(q.Pool))
-		if pool == "" || pool == "alibaba" || pool == "chatgpt" || pool == "claude" {
+		if pool == "" || pool == "alibaba" || pool == "chatgpt" || pool == "claude" || !m.Router.IsPoolBackgroundAllowed(pool) {
 			continue
 		}
 		if q.Status != usage.StatusOK || q.NextResetAt == nil || (chatPool != "" && strings.EqualFold(q.Pool, chatPool)) {
@@ -158,7 +159,7 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 		}
 		resetIn := int(q.NextResetAt.Sub(now).Minutes())
 		if resetIn > 0 && resetIn <= pol.WindowBeforeResetMin && q.EffectiveRemainingPct >= pol.MinRemainingPct && q.EffectiveUsedPct < pol.MaxUsedCeilingPct {
-			eligible = append(eligible, HarvestAction{Pool: q.Pool, RemainingPct: q.EffectiveRemainingPct, ResetInMin: resetIn})
+			eligible = append(eligible, HarvestAction{Pool: q.Pool, Model: m.modelInSparePool(ctx, pool), RemainingPct: q.EffectiveRemainingPct, ResetInMin: resetIn})
 		}
 	}
 	if len(eligible) == 0 {
@@ -172,10 +173,16 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 		actions = append(actions, act)
 	}
 
+	var launchable []HarvestAction
+	for _, act := range eligible {
+		if act.Model != "" && m.Router.IsPoolBackgroundAllowed(act.Pool) {
+			launchable = append(launchable, act)
+		}
+	}
 	projects, _ := m.Brain.Store.ListProjects(ctx)
 	launched := 0
 	for _, p := range projects {
-		if launched >= pol.MaxRunsPerPass {
+		if launched >= pol.MaxRunsPerPass || len(launchable) == 0 {
 			break
 		}
 		tasks, err := m.Brain.Store.ListTasks(ctx, p.ID, brain.TaskStatusReady)
@@ -186,16 +193,39 @@ func (m *Manager) RunSpareQuotaHarvest(ctx context.Context, quotas []usage.PlanQ
 			if t.Kind != brain.TaskKindMaintenance {
 				continue
 			}
-			if run, rerr := m.StartRun(ctx, RunInput{ProjectID: p.ID, TaskID: t.ID, Title: "Harvest: " + t.Title, Brief: t.Brief, Role: string(router.RoleCode)}); rerr == nil && run != nil {
-				act := eligible[0]
-				act.Action, act.ProjectID, act.RunID = "maintenance_run", p.ID, run.ID
-				actions = append(actions, act)
+			trigger := launchable[launched%len(launchable)]
+			if run, rerr := m.StartRun(ctx, RunInput{ProjectID: p.ID, TaskID: t.ID, Title: "Harvest: " + t.Title, Brief: t.Brief, Role: string(router.RoleCode), Model: trigger.Model}); rerr == nil && run != nil {
+				trigger.Action, trigger.ProjectID, trigger.RunID = "maintenance_run", p.ID, run.ID
+				actions = append(actions, trigger)
 				launched++
 				break
 			}
 		}
 	}
 	return actions, nil
+}
+
+// modelInSparePool returns an enabled configured model bound to the exact pool so a
+// harvest run consumes the expiring quota that triggered it.
+func (m *Manager) modelInSparePool(ctx context.Context, pool string) string {
+	if m.Router == nil {
+		return ""
+	}
+	for _, mc := range m.Router.ModelsConfig() {
+		if mc.IsEnabled() && strings.EqualFold(m.Router.PoolForModel(mc.LogicalModel()), pool) {
+			return mc.LogicalModel()
+		}
+	}
+	if m.Brain != nil && m.Brain.Store != nil {
+		if tanks, err := m.Brain.Store.ListTanks(ctx); err == nil {
+			for _, t := range tanks {
+				if t.Enabled && strings.EqualFold(m.Router.PoolForModel(t.LogicalModel), pool) {
+					return t.LogicalModel
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // RaceInput configures an explicit opt-in Best-of-2 parallel worker race.

@@ -178,15 +178,32 @@ type RoleConfig struct {
 
 // RolesConfig holds the declarative 5-role routing table plus optional microTask and frontier escalation policy.
 type RolesConfig struct {
-	Chat               RoleConfig     `yaml:"chat" json:"chat"`
-	Code               RoleConfig     `yaml:"code" json:"code"`
-	Fast               RoleConfig     `yaml:"fast" json:"fast"`
-	Deep               RoleConfig     `yaml:"deep" json:"deep"`
-	Review             RoleConfig     `yaml:"review" json:"review"`
-	MicroTask          string         `yaml:"microTask" json:"microTask"`
-	MicroTaskFallback  string         `yaml:"microTaskFallback" json:"microTaskFallback"`
-	EscalateToFrontier string         `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
-	PoolConcurrency    map[string]int `yaml:"poolConcurrency,omitempty" json:"pool_concurrency,omitempty"`      // Optional max concurrent code runs per quota pool.
+	Chat               RoleConfig      `yaml:"chat" json:"chat"`
+	Code               RoleConfig      `yaml:"code" json:"code"`
+	Fast               RoleConfig      `yaml:"fast" json:"fast"`
+	Deep               RoleConfig      `yaml:"deep" json:"deep"`
+	Review             RoleConfig      `yaml:"review" json:"review"`
+	MicroTask          string          `yaml:"microTask" json:"microTask"`
+	MicroTaskFallback  string          `yaml:"microTaskFallback" json:"microTaskFallback"`
+	EscalateToFrontier string          `yaml:"escalateToFrontier,omitempty" json:"escalateToFrontier,omitempty"` // gate (default) | never | auto
+	PoolConcurrency    map[string]int  `yaml:"poolConcurrency,omitempty" json:"pool_concurrency,omitempty"`      // Optional max concurrent code runs per quota pool.
+	BackgroundAllowed  map[string]bool `yaml:"backgroundAllowed,omitempty" json:"background_allowed,omitempty"`  // Optional per-pool background work policy.
+}
+
+// IsPoolBackgroundAllowed reports whether unattended background work may draw from pool.
+// Explicit roles.backgroundAllowed values win. By default Alibaba Token Plan and metered
+// or unpooled models are blocked while included and flat subscription pools are allowed.
+func (rc RolesConfig) IsPoolBackgroundAllowed(pool string) bool {
+	p := strings.ToLower(strings.TrimSpace(pool))
+	if allowed, ok := rc.BackgroundAllowed[p]; ok {
+		return allowed
+	}
+	switch p {
+	case "", "alibaba", "metered":
+		return false
+	default:
+		return true
+	}
 }
 
 // EffectiveFrontierEscalation returns the normalized Frontier escalation policy ("gate", "never", or "auto").
@@ -285,6 +302,19 @@ func sanitizeRolesConfig(rc RolesConfig) RolesConfig {
 			rc.PoolConcurrency = clean
 		} else {
 			rc.PoolConcurrency = nil
+		}
+	}
+	if len(rc.BackgroundAllowed) > 0 {
+		clean := make(map[string]bool, len(rc.BackgroundAllowed))
+		for k, v := range rc.BackgroundAllowed {
+			if p := strings.ToLower(strings.TrimSpace(k)); p != "" {
+				clean[p] = v
+			}
+		}
+		if len(clean) > 0 {
+			rc.BackgroundAllowed = clean
+		} else {
+			rc.BackgroundAllowed = nil
 		}
 	}
 	return rc

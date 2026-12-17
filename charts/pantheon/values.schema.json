@@ -348,6 +348,10 @@
         "poolConcurrency": {
           "type": "object",
           "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
+        "backgroundAllowed": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
         }
       }
     },

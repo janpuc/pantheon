@@ -378,8 +378,62 @@ func pinnedChatDecision(model, reason, effort string, tank *brain.Tank, hint str
 	return dec
 }
 
-// ResolveRole resolves a Work Role to an exact model + tank + transparent reason string.
+// IsBackgroundPurpose reports whether purpose is unattended background work governed by
+// the explicit background_allowed pool policy.
+func IsBackgroundPurpose(purpose string) bool {
+	switch strings.ToLower(strings.TrimSpace(purpose)) {
+	case "cook", "tend", "self", "harvest":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsPoolBackgroundAllowed reports whether unattended background work may draw from pool.
+func (r *Router) IsPoolBackgroundAllowed(pool string) bool {
+	if r == nil {
+		return (RolesConfig{}).IsPoolBackgroundAllowed(pool)
+	}
+	return r.RolesConfig().IsPoolBackgroundAllowed(pool)
+}
+
+func (r *Router) hasQuotaLookup() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.quotaLookup != nil
+}
+
+// backgroundModelBlocked reports the policy reason a model cannot run in the background.
+func (r *Router) backgroundModelBlocked(model string) (bool, string) {
+	pool := r.PoolForModel(model)
+	if !r.IsPoolBackgroundAllowed(pool) {
+		return true, shortPoolLabel(model) + " background not allowed"
+	}
+	if r.hasQuotaLookup() {
+		q, known := r.LookupQuota(pool)
+		if !known {
+			return true, shortPoolLabel(model) + " quota unknown"
+		}
+		remaining, _, _ := usage.EffectiveForModel(q, model, time.Now().UTC())
+		if remaining <= 0 {
+			return true, shortPoolLabel(model) + " depleted"
+		}
+	}
+	return false, ""
+}
+
+// ResolveRole resolves a foreground Work Role to an exact model + tank + transparent reason string.
 func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicitModel, avoidModel string) RouteDecision {
+	return r.resolveRole(ctx, role, false, projectID, explicitModel, avoidModel)
+}
+
+// ResolveRoleWithContext resolves a Work Role for a purpose. Background purposes skip pools
+// that are not background_allowed, have unknown quota when a quota manager is attached, or are depleted.
+func (r *Router) ResolveRoleWithContext(ctx context.Context, role Role, purpose, projectID, explicitModel, excludeFamily string) RouteDecision {
+	return r.resolveRole(ctx, role, IsBackgroundPurpose(purpose), projectID, explicitModel, excludeFamily)
+}
+
+func (r *Router) resolveRole(ctx context.Context, role Role, background bool, projectID, explicitModel, avoidModel string) RouteDecision {
 	normRole := NormalizeRole(role)
 	if !ValidWorkRole(normRole) {
 		normRole = RoleCode
@@ -387,11 +441,17 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	effort := EffortForRole(normRole)
 
 	if m := strings.TrimSpace(explicitModel); m != "" {
-		tank := r.findBestTankAnyHeadroom(ctx, m)
-		if normRole == RoleChat {
-			return pinnedChatDecision(m, "pinned", effort, tank, "chat is strictly pinned and will not auto-swap")
+		if !background {
+			tank := r.findBestTankAnyHeadroom(ctx, m)
+			if normRole == RoleChat {
+				return pinnedChatDecision(m, "pinned", effort, tank, "chat is strictly pinned and will not auto-swap")
+			}
+			return RouteDecision{Role: normRole, Model: m, Effort: effort, Tank: tank, Reason: "explicit"}
 		}
-		return RouteDecision{Role: normRole, Model: m, Effort: effort, Tank: tank, Reason: "explicit"}
+		if blocked, _ := r.backgroundModelBlocked(m); !blocked {
+			tank := r.findBestTankAnyHeadroom(ctx, m)
+			return RouteDecision{Role: normRole, Model: m, Effort: effort, Tank: tank, Reason: "explicit"}
+		}
 	}
 
 	policies, _ := r.EffectivePolicies(ctx, projectID)
@@ -407,6 +467,11 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		pinned, reason := pol.PrimaryModel, "pinned"
 		if pinned == "" {
 			pinned = r.ForegroundModel()
+		}
+		if background {
+			if blocked, why := r.backgroundModelBlocked(pinned); blocked {
+				return RouteDecision{Role: normRole, Model: "", Effort: effort, Reason: "no background-allowed pool available: " + why}
+			}
 		}
 		if strings.HasPrefix(pol.Scope, "project:") {
 			reason = "project pinned"
@@ -452,6 +517,15 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 					skipDetail = r.DisplayName(m) + " skipped (unavailable)"
 				}
 				continue
+			}
+			if background {
+				if blocked, why := r.backgroundModelBlocked(m); blocked {
+					if skipReason == "" {
+						skipReason = why
+						skipDetail = r.DisplayName(m) + " skipped (" + why + ")"
+					}
+					continue
+				}
 			}
 			if t.RemainingPct <= minHeadroom {
 				if skipReason == "" {
@@ -523,6 +597,11 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 		if normRole != RoleDeep && r.IsFrontier(t.LogicalModel) {
 			continue
 		}
+		if background {
+			if blocked, _ := r.backgroundModelBlocked(t.LogicalModel); blocked {
+				continue
+			}
+		}
 		if avoidFam == "" || modelFamily(t.LogicalModel) != avoidFam {
 			cp := t
 			return RouteDecision{Role: normRole, Model: cp.LogicalModel, Effort: effort, Tank: &cp, Reason: "fallback available"}
@@ -531,6 +610,11 @@ func (r *Router) ResolveRole(ctx context.Context, role Role, projectID, explicit
 	fallbackModel := pol.PrimaryModel
 	if fallbackModel == "" {
 		fallbackModel = r.ForegroundModel()
+	}
+	if background && fallbackModel != "" {
+		if blocked, why := r.backgroundModelBlocked(fallbackModel); blocked {
+			return RouteDecision{Role: normRole, Model: "", Effort: effort, Reason: "no background-allowed pool available: " + why}
+		}
 	}
 	return RouteDecision{Role: normRole, Model: fallbackModel, Effort: effort, Reason: "default fallback"}
 }

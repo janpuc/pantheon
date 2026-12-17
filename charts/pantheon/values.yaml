@@ -211,6 +211,9 @@ roles:
   microTaskFallback: ""
   # Frontier escalation mode on repeated workhorse failures: "gate" (default) | "never" | "auto"
   escalateToFrontier: gate
+  # Optional per-pool background policy. Unset pools default to alibaba false,
+  # metered false, other included and flat subscription pools true.
+  backgroundAllowed: {}
 
 brain:
   embedUrl: ""
