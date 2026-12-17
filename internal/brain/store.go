@@ -739,6 +739,13 @@ func scanRun(r rowScanner) (Run, error) {
 	}
 	unmarshalInto(budgetJSON, &run.Budget)
 	run.Verdict = unmarshalPtr[RunVerdict](verdictJSON)
+	if run.Status == "failed" || run.Status == "timed_out" {
+		run.Error = run.StatusReason
+		if run.Verdict != nil {
+			run.Error = defaultStr(run.Verdict.Error, defaultStr(run.Verdict.Summary, run.Error))
+		}
+		run.Error = defaultStr(run.Error, "Pantheon could not finish this build.")
+	}
 	return run, nil
 }
 
@@ -839,6 +846,9 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 		if err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE run_steps SET status='cancelled', finished_at=?, summary=? WHERE run_id=? AND finished_at IS NULL AND status='running'`), now, reason, id); err != nil {
+			return err
+		}
 		if _, err := s.resolveTasksForForgeChange(ctx, tx, run.ProjectID, id, "", "cancelled", now); err != nil {
 			return err
 		}
@@ -852,6 +862,7 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 	}
 	s.notify(ctx, PulseRunUpdated, run.ProjectID, id)
 	s.notify(ctx, PulseForgeUpdated, run.ProjectID, "chg-"+id)
+	s.notify(ctx, PulseRunStep, run.ProjectID, id)
 	s.notify(ctx, PulseInboxUpdated, run.ProjectID, "")
 	readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()
@@ -1150,6 +1161,10 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 	setDefault(&st.Status, "running")
 	tail := func(v string) string { return v[max(len(v)-4000, 0):] }
 	thinkTail := func(v string) string { return v[max(len(v)-1500, 0):] }
+	detail := st.Detail
+	if st.Phase != "tool" {
+		detail = tail(detail)
+	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE runs SET steps=steps WHERE id=? AND status NOT IN ('cancelled', 'timed_out')`), st.RunID); err != nil {
 			return err
@@ -1168,7 +1183,7 @@ func (s *Store) UpsertRunStep(ctx context.Context, st *RunStep) error {
 			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 			WHERE NOT EXISTS (SELECT 1 FROM runs WHERE id=? AND status IN ('cancelled', 'timed_out'))
 			ON CONFLICT(id) DO UPDATE SET step_name=excluded.step_name, phase=excluded.phase, attempt=excluded.attempt, status=excluded.status, role=excluded.role, model=excluded.model, route_reason=excluded.route_reason, summary=excluded.summary, files_json=excluded.files_json, stdout_tail=excluded.stdout_tail, stderr_tail=excluded.stderr_tail, thinking=excluded.thinking, output_tokens=excluded.output_tokens, tokens_per_sec=excluded.tokens_per_sec, elapsed_ms=excluded.elapsed_ms, finished_at=excluded.finished_at, detail=excluded.detail, wait_reason=excluded.wait_reason, wait_ms=excluded.wait_ms`
-		res, err := tx.ExecContext(ctx, s.rebind(q), st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), thinkTail(st.Thinking), st.OutputTokens, st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt, st.Attempt, tail(st.Detail), st.WaitReason, st.WaitMs, st.RunID)
+		res, err := tx.ExecContext(ctx, s.rebind(q), st.ID, st.RunID, st.ProjectID, st.Seq, st.StepName, st.Phase, st.Status, st.Role, st.Model, st.RouteReason, st.Summary, marshalStringSlice(st.FilesTouched), tail(st.StdoutTail), tail(st.StderrTail), thinkTail(st.Thinking), st.OutputTokens, st.TokensPerSec, st.ElapsedMs, st.StartedAt, st.FinishedAt, st.Attempt, detail, st.WaitReason, st.WaitMs, st.RunID)
 		if err := affectedStatus(res, err); err != nil {
 			return err
 		}

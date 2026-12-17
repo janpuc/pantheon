@@ -726,7 +726,8 @@ function GlassCockpitStepsPanel({
         <div className="space-y-2">
           {mergedSteps.map((st) => {
             const isStepRunning = st.status === "running";
-            const hasTail = Boolean((st.stdout_tail && st.stdout_tail.trim()) || (st.stderr_tail && st.stderr_tail.trim()));
+            const detail = st.phase === "tool" ? st.detail : undefined;
+            const hasTail = Boolean(detail || st.stdout_tail?.trim() || st.stderr_tail?.trim());
             const showTail = isStepRunning || Boolean(expandedTails[st.id]);
             const stBadge = formatRouteBadge(st.role, st.model, st.route_reason);
             const safeTokPerSec = computeOutputTokensPerSec({
@@ -755,8 +756,8 @@ function GlassCockpitStepsPanel({
                   <div className="flex items-center gap-2 min-w-0">
                     {isStepRunning ? (
                       <ChevronPulse tone="oculus" />
-                    ) : st.status === "failed" ? (
-                      <X className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" />
+                    ) : st.status === "failed" || st.status === "cancelled" ? (
+                      <X className={`w-3.5 h-3.5 shrink-0 ${st.status === "failed" ? "text-[var(--crimson)]" : "text-[var(--ink-muted)]"}`} />
                     ) : (
                       <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     )}
@@ -764,6 +765,7 @@ function GlassCockpitStepsPanel({
                       {st.phase || "step"}
                     </span>
                     <span className="font-medium text-[var(--ink-primary)] truncate">{st.step_name}</span>
+                    {st.status === "cancelled" && <span className="sr-only">Cancelled</span>}
                   </div>
 
                   <div className="flex items-center gap-2.5 font-mono text-[10px] text-[var(--ink-secondary)] tabular-nums shrink-0">
@@ -816,14 +818,14 @@ function GlassCockpitStepsPanel({
                         className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer"
                       >
                         {showTail ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                        <span>{showTail ? "Hide output tail" : "Show output tail"}</span>
+                        <span>{showTail ? "Hide" : "Show"} {detail ? "tool details" : "output tail"}</span>
                       </button>
                     )}
                     {showTail && (
                       <div className="space-y-1.5">
-                        {st.stdout_tail && st.stdout_tail.trim() && (
+                        {(detail || st.stdout_tail?.trim()) && (
                           <pre className="text-[11px] font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-40 overflow-y-auto text-[var(--ink-primary)]/90">
-                            {st.stdout_tail}
+                            {detail || st.stdout_tail}
                           </pre>
                         )}
                         {st.stderr_tail && st.stderr_tail.trim() && (

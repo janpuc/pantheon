@@ -72,7 +72,9 @@ func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult,
 		ch.CommitID = postOpID
 		ch.PreLandOpID = preOpID
 		ch.PostLandOpID = postOpID
-		ch.Status = brain.ForgeStatusLanded
+		now := time.Now().UTC()
+		ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusLanded, "user", &now
+		ch.StatusReason = "Landed by you."
 		ch.HasConflict = false
 
 		if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusReady, preOpID, postOpID); err != nil {
@@ -334,7 +336,9 @@ func (m *Manager) UndoChange(ctx context.Context, changeID string) (*brain.Forge
 		return nil, fmt.Errorf("reset main to %s: %w", ch.PreLandOpID, err)
 	}
 
-	ch.Status = brain.ForgeStatusReady
+	now := time.Now().UTC()
+	ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusReady, "user", &now
+	ch.StatusReason = "Landing undone by you."
 	postLand := ch.PostLandOpID
 	ch.PostLandOpID = ""
 	if err := m.persistMainTransition(ctx, repoPath, ch, brain.ForgeStatusLanded, postLand, ch.PreLandOpID); err != nil {

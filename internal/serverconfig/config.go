@@ -53,7 +53,8 @@ func (m WorkerMode) Valid() bool {
 }
 
 type WorkerConfig struct {
-	Mode WorkerMode `yaml:"mode" json:"mode"`
+	Mode           WorkerMode `yaml:"mode" json:"mode"`
+	MaxInputTokens int        `yaml:"maxInputTokens,omitempty" json:"maxInputTokens,omitempty"`
 }
 
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
@@ -143,6 +144,10 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			cfg.Brain.EmbedDimensions = n
 		}
+	}
+
+	if n, err := strconv.Atoi(strings.TrimSpace(getenv("PANTHEON_WORKER_MAX_INPUT_TOKENS"))); err == nil && n > 0 {
+		cfg.Worker.MaxInputTokens = n
 	}
 
 	// Resolve provider API keys from configured apiKeyEnv or PANTHEON_PROVIDER_<NAME>_API_KEY.

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 )
@@ -22,6 +23,23 @@ func (a agentSessionAdapter) RunTurn(ctx context.Context, req engine.TurnRequest
 }
 
 func TestAgentSubscriptionUsesActiveRunMCP(t *testing.T) {
+	for _, tc := range []struct {
+		name, hit, finish string
+		cached, output    int
+	}{
+		{name: "cached input is free", cached: 995, output: 5},
+		{name: "output budget", hit: "output_tokens", cached: 995, output: 11},
+		{name: "uncached input budget", hit: "input_tokens", cached: 980, output: 5},
+		{name: "turn limit", hit: "turns", finish: "max_turns", cached: 995, output: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAgentSubscriptionMCP(t, tc.hit, tc.finish, tc.cached, tc.output)
+		})
+	}
+}
+
+func testAgentSubscriptionMCP(t *testing.T, wantHit, finish string, cached, output int) {
+	t.Helper()
 	api := httptest.NewServer(http.NotFoundHandler())
 	defer api.Close()
 	m := buildTestManager(t, api)
@@ -30,7 +48,8 @@ func TestAgentSubscriptionUsesActiveRunMCP(t *testing.T) {
 	defer mcp.Close()
 	m.AgentMCPURL = mcp.URL + "/mcp"
 	in := testBuildInput(t, m, "Create main.go")
-	in.JournalVersion, in.Mode, in.Model = agentJournalVersion, serverconfig.WorkerModeAgent, "sub/pi-rpc/test-model"
+	in.JournalVersion, in.Mode, in.Model = agentRecoveryJournalVersion, serverconfig.WorkerModeAgent, "sub/pi-rpc/test-model"
+	in.Budget.MaxTokens, in.Budget.MaxInputTokens = 10, 10
 	var endpoint, token string
 	call := func(ctx context.Context, body string) (int, string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
@@ -62,14 +81,15 @@ func TestAgentSubscriptionUsesActiveRunMCP(t *testing.T) {
 				return nil, fmt.Errorf("MCP call: HTTP %d %q %v", code, out, err)
 			}
 		}
-		return &engine.TurnResult{InputTokens: 10, OutputTokens: 5}, nil
+		return &engine.TurnResult{InputTokens: 1000, CachedTokens: cached, OutputTokens: output, FinishReason: finish}, nil
 	}))
 	verdict, err := m.executeRunSteps(t.Context(), in, nil)
-	if err != nil || verdict == nil || !verdict.Success {
+	if err != nil || verdict == nil || verdict.Success != (wantHit == "") || verdict.BudgetHit != wantHit ||
+		len(verdict.Sensors) != 1 || !verdict.Sensors[0].Passed {
 		t.Fatalf("subscription agent did not verify: %+v %v", verdict, err)
 	}
 	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
-	if err != nil || ch.Files["main.go"] != "package main\n" {
+	if err != nil || ch.Files["main.go"] != "package main\n" || (wantHit != "" && ch.Status != brain.ForgeStatusFailed) {
 		t.Fatalf("MCP edit was not captured: %+v %v", ch, err)
 	}
 	code, _, err := call(t.Context(), `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)

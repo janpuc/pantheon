@@ -78,6 +78,12 @@ func (t *Toolset) exec(ctx context.Context, cmd []string, opts runtime.ExecOpts)
 	if opts.Timeout == 0 {
 		opts.Timeout = 120 * time.Second
 	}
+	cmd = append([]string{"sh", "-ec", `
+n=${GIT_CONFIG_COUNT:-0}
+export "GIT_CONFIG_KEY_$n=safe.directory" "GIT_CONFIG_VALUE_$n=*"
+export GIT_CONFIG_COUNT=$((n + 1))
+exec "$@"
+`, "agenttools-git-config"}, cmd...)
 	return t.executor.Exec(ctx, t.handle, cmd, opts)
 }
 

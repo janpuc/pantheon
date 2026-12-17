@@ -12,6 +12,7 @@ data:
     {{- end }}
     worker:
       mode: {{ .Values.worker.mode | quote }}
+      maxInputTokens: {{ .Values.worker.maxInputTokens }}
     roles:
       {{- toYaml .Values.roles | nindent 6 }}
     brain:

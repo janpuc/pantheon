@@ -65,6 +65,7 @@ restate:
 
 worker:
   mode: auto
+  maxInputTokens: 0 # Use 40 times the output token budget by default.
   driver: k8s-job # k8s-job | agent-sandbox | local
   image: ghcr.io/janpuc/pantheon-worker:v1.37.0
   toolCachePvc: ""

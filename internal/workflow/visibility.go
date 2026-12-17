@@ -49,6 +49,12 @@ func (m *Manager) saveAndEmitStep(ctx context.Context, eventType string, st *bra
 }
 
 func (m *Manager) beginVisibleStep(ctx context.Context, runID, projectID string, seq int, stepName, phase, role, model, routeReason, summary string) *brain.RunStep {
+	st := newVisibleStep(runID, projectID, seq, stepName, phase, role, model, routeReason, summary)
+	m.saveAndEmitStep(ctx, "RUN_STEP_STARTED", st)
+	return st
+}
+
+func newVisibleStep(runID, projectID string, seq int, stepName, phase, role, model, routeReason, summary string) *brain.RunStep {
 	st := &brain.RunStep{
 		ID: fmt.Sprintf("%s:%d", runID, seq), RunID: runID, ProjectID: projectID, Seq: seq, StepName: stepName,
 		Phase: phase, Status: "running", Role: role, Model: model, RouteReason: routeReason, Summary: summary, StartedAt: time.Now().UTC(),
@@ -56,7 +62,6 @@ func (m *Manager) beginVisibleStep(ctx context.Context, runID, projectID string,
 	if phase == "generate" {
 		_, _ = fmt.Sscanf(stepName, "generate_code_%d", &st.Attempt)
 	}
-	m.saveAndEmitStep(ctx, "RUN_STEP_STARTED", st)
 	return st
 }
 

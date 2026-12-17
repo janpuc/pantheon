@@ -21,6 +21,22 @@ func TestWorkerModeConfig(t *testing.T) {
 	}
 }
 
+func TestWorkerMaxInputTokensConfig(t *testing.T) {
+	cfg, err := ParseYAML([]byte("worker: {maxInputTokens: 1234}"))
+	if err != nil || cfg.Worker.MaxInputTokens != 1234 {
+		t.Fatalf("invalid input budget config: %+v %v", cfg.Worker, err)
+	}
+	cfg = ApplyEnv(cfg, func(k string) string {
+		if k == "PANTHEON_WORKER_MAX_INPUT_TOKENS" {
+			return "5678"
+		}
+		return ""
+	})
+	if cfg.Worker.MaxInputTokens != 5678 {
+		t.Fatalf("env did not override the input budget: %+v", cfg.Worker)
+	}
+}
+
 func TestLoadBrainAndRolesConfigWithEnvOverride(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

@@ -43,7 +43,7 @@ var (
 
 	redactBearerRe = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[A-Za-z0-9._\-]{12,}`)
 	redactTokenRe  = regexp.MustCompile(`\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z\-_]{20,})\b`)
-	redactAssignRe = regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*["']?)([A-Za-z0-9._\-+/=]{16,})`)
+	redactAssignRe = regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password)["']?\s*[=:]\s*["']?)([A-Za-z0-9._\-+/=]{16,})`)
 	entropyAssign  = regexp.MustCompile(`(?i)(?:^|[\s,;({])(?:[a-z0-9_]*_)?(?:password|passwd|pwd|secret|api_key|apikey|token)\s*[:=]\s*["']?([^\s"';,]{12,128})["']?`)
 )
 

@@ -233,6 +233,8 @@ The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and s
 
 The server config and Helm value `worker.mode` default to `auto`. Auto uses `agent` when the checkout has tracked product files beyond a root README and `bundle` otherwise. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
 
+In agent mode, `budget.max_tokens` on `POST /api/v1/runs` caps output tokens. `budget.max_input_tokens` caps uncached input tokens and defaults to 40 times the output cap. Cached input does not count toward either cap. Set `worker.maxInputTokens` in server config or Helm values, or set `PANTHEON_WORKER_MAX_INPUT_TOKENS`, to change the server default.
+
 Agent workers use `gateway.mcpRoutes` entries named `prometheus` and `victoria-logs` for optional read-only telemetry. Subscription agents use the same internal service URL as the Code Mode MCP endpoint. Their run token is derived from an existing server secret when configured and kept separate from normal API authentication.
 
 ### 4-Tier Model Routing Summary

@@ -109,22 +109,21 @@ type gitDiffArgs struct {
 
 func (t *Toolset) gitDiff(ctx context.Context, args gitDiffArgs) (string, error) {
 	if args.StatOnly {
-		return t.diff(ctx, "--stat")
+		return t.diff(ctx, "--stat", "--", ".")
 	}
-	return t.diff(ctx)
+	return t.diff(ctx, "--", ".")
 }
 
 func (t *Toolset) diff(ctx context.Context, args ...string) (string, error) {
 	cmd := []string{"sh", "-ec", `
-git_safe() { git -c safe.directory='*' "$@"; }
 if [ -n "$1" ]; then
-	base=$(git_safe rev-parse --verify --end-of-options "$1^{commit}")
+	base=$(git rev-parse --verify --end-of-options "$1^{commit}")
 else
-	base=$(git_safe rev-parse --verify HEAD 2>/dev/null || git_safe hash-object -w -t tree --stdin </dev/null)
+	base=$(git rev-parse --verify HEAD 2>/dev/null || git hash-object -w -t tree --stdin </dev/null)
 fi
-git_safe add -N -- .
+git add -N -- .
 shift
-exec git -c safe.directory='*' --no-pager diff --no-ext-diff --no-textconv --no-color "$@" "$base" -- .
+exec git --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color "$base" "$@"
 `, "agenttools", t.opts.BaseCommit}
 	return t.output(ctx, append(cmd, args...), runtime.ExecOpts{})
 }

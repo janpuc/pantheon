@@ -18,7 +18,7 @@ type Change struct {
 
 // CollectChange exports the sandbox changes representable as Forge file contents and deletions.
 func (t *Toolset) CollectChange(ctx context.Context, include func(string) bool) (Change, error) {
-	diff, err := t.diff(ctx, "--raw", "-z", "--no-renames")
+	diff, err := t.diff(ctx, "--raw", "-z", "--no-renames", "--", ".")
 	if err != nil {
 		return Change{}, err
 	}
@@ -77,4 +77,16 @@ exec head -c "$2" -- "$1"
 		out.Files[path] = body
 	}
 	return out, nil
+}
+
+// ChangePatch reads the text diff of an already validated change.
+func (t *Toolset) ChangePatch(ctx context.Context, paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	patch, err := t.diff(ctx, append([]string{"--no-renames", "--"}, paths...)...)
+	if err != nil {
+		return ""
+	}
+	return capOutput(redact.RedactText(strings.ToValidUTF8(patch, "�")), 32*1024, 16*1024)
 }

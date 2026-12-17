@@ -1,10 +1,13 @@
 package protocol
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func TestRunMCPRouteRejectsBadToken(t *testing.T) {
@@ -19,6 +22,39 @@ func TestRunMCPRouteRejectsBadToken(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "Bearer" {
 			t.Fatalf("run MCP returned HTTP %d: %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestAgentRunAPIReturnsFailedRunErrorAndToolDetail(t *testing.T) {
+	srv, _ := newTestForgeServer(t, "server-token")
+	ctx := t.Context()
+	run := &brain.Run{ID: "agent-stop", Status: "failed", Verdict: &brain.RunVerdict{Summary: "Output budget reached."}}
+	if err := srv.Brain.Store.UpsertRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	st := &brain.RunStep{RunID: run.ID, Phase: "tool", Status: "done", Detail: "Arguments: {}\nOutput: [REDACTED_TOKEN]"}
+	if err := srv.Brain.Store.UpsertRunStep(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, out any) {
+		t.Helper()
+		raw, err := srv.Workflows.PantheonGET(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(raw), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got brain.Run
+	get("/api/v1/runs/agent-stop", &got)
+	if got.Error != run.Verdict.Summary {
+		t.Fatalf("run error was not exposed: %+v", got)
+	}
+	var rail struct{ Steps []brain.RunStep }
+	get("/api/v1/runs/agent-stop/steps", &rail)
+	if len(rail.Steps) != 1 || rail.Steps[0].Detail != st.Detail {
+		t.Fatalf("tool detail was not exposed: %+v", rail)
 	}
 }
 

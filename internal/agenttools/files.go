@@ -68,7 +68,7 @@ func (t *Toolset) listFiles(ctx context.Context, args listFilesArgs) (string, er
 		return "", err
 	}
 	out, err := t.fileExec(ctx, path, `
-exec git -c safe.directory='*' --literal-pathspecs ls-files -z --cached --others --exclude-standard -- "$1"
+exec git --literal-pathspecs ls-files -z --cached --others --exclude-standard -- "$1"
 `, runtime.ExecOpts{})
 	if err != nil {
 		return "", err

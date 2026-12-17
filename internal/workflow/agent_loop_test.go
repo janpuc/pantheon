@@ -184,6 +184,106 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 	}
 }
 
+func TestAgentTokenBudgetVerifiesPartialChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, finish, hit string
+		cached, output    int
+	}{
+		{name: "cached input is free", finish: "stop", cached: 990, output: 5},
+		{name: "output limit", finish: "length", hit: "output_tokens", cached: 990, output: 6},
+		{name: "uncached input limit", finish: "stop", hit: "input_tokens", cached: 950, output: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Max int `json:"max_tokens"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				message := engine.Message{Role: "assistant", Content: "Created main.go"}
+				finish, cached, output := tc.finish, tc.cached, tc.output
+				switch req.Max {
+				case 10:
+					message.ToolCalls = []engine.ToolCall{{ID: "write", Type: "function", Function: engine.ToolFunction{
+						Name: "write_file", Arguments: `{"path":"main.go","content":"package main\n"}`,
+					}}}
+					finish, cached, output = "tool_calls", 990, 4
+				case 6:
+				default:
+					t.Errorf("unexpected output allowance %d", req.Max)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": message, "finish_reason": finish}},
+					"usage":   map[string]any{"prompt_tokens": 1000, "completion_tokens": output, "prompt_tokens_details": map[string]int{"cached_tokens": cached}},
+				})
+			}))
+			defer model.Close()
+			m := buildTestManager(t, model)
+			m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+			in := testBuildInput(t, m, "Create main.go")
+			m.LLM.ModelOptions = map[string]engine.APIModelOptions{in.Model: {MaxOutputTokens: 32}}
+			in.JournalVersion, in.Mode = agentRecoveryJournalVersion, serverconfig.WorkerModeAgent
+			in.Budget.MaxTokens, in.Budget.MaxInputTokens = 10, 30
+			verdict, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || verdict == nil || verdict.BudgetHit != tc.hit || verdict.Success != (tc.hit == "") ||
+				len(verdict.Sensors) != 1 || !verdict.Sensors[0].Passed {
+				t.Fatalf("unexpected budget or sensor verdict: %+v %v", verdict, err)
+			}
+			run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+			if err != nil || run.InputTokens != 2000 || run.CachedTokens != 990+tc.cached || run.OutputTokens != 4+tc.output ||
+				(tc.hit != "" && (run.Status != "failed" || run.Error != verdict.Summary || run.Error == "")) {
+				t.Fatalf("unexpected usage or failed run error: %+v %v", run, err)
+			}
+			change, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
+			if err != nil || change.Files["main.go"] != "package main\n" || !strings.Contains(change.DiffText, "+package main") ||
+				(tc.hit != "" && (change.Status != brain.ForgeStatusFailed || change.StatusReason != run.Error)) {
+				t.Fatalf("missing saved diff or stop reason: %+v %v", change, err)
+			}
+		})
+	}
+}
+
+func TestAgentToolStepStoresRedactedArgumentsAndOutput(t *testing.T) {
+	model := httptest.NewServer(http.NotFoundHandler())
+	defer model.Close()
+	m := buildTestManager(t, model)
+	in := testBuildInput(t, m, "Inspect a tool")
+	secret := "sk-" + strings.Repeat("x", 30)
+	_, finish := m.beginAgentTool(t.Context(), in, 1, 1, "agent_tools_1_1_1", "run", `{"command":"echo `+secret+`"}`)
+	finish("first "+secret+"\n"+strings.Repeat("界", 1800)+"\nlast "+secret, false, false)
+	steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if err != nil || len(steps) != 1 {
+		t.Fatalf("missing tool step: %+v %v", steps, err)
+	}
+	detail := steps[0].Detail
+	for _, want := range []string{`{"command":"echo [REDACTED_TOKEN]"}`, "first [REDACTED_TOKEN]", "[truncated]", "last [REDACTED_TOKEN]"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("missing %q in tool detail", want)
+		}
+	}
+	if len(detail) > 4100 || strings.Contains(detail, secret) || strings.Contains(steps[0].StdoutTail, secret) {
+		t.Fatal("tool detail was not capped or redacted")
+	}
+}
+
+func TestResolveRunBudgetUsesRunOverrideAndScalesDefault(t *testing.T) {
+	m := &Manager{}
+	in := brain.RunBudget{MaxTokens: 10}
+	if got := m.resolveRunBudget(in); got.MaxTokens != 10 || got.MaxInputTokens != 400 {
+		t.Fatalf("uncached budget did not scale with the output limit: %+v", got)
+	}
+	m.MaxAgentInputTokens = 500
+	if got := m.resolveRunBudget(in); got.MaxInputTokens != 500 {
+		t.Fatalf("server budget did not override the scaled default: %+v", got)
+	}
+	in.MaxInputTokens = 600
+	if got := m.resolveRunBudget(in); got.MaxInputTokens != 600 {
+		t.Fatalf("run budget did not override the server: %+v", got)
+	}
+}
+
 func TestAgentWallBudgetKeepsModelUsage(t *testing.T) {
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -206,6 +306,49 @@ func TestAgentWallBudgetKeepsModelUsage(t *testing.T) {
 	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
 	if err != nil || run.Status != "timed_out" || run.InputTokens != 4 || run.OutputTokens != 20 {
 		t.Fatalf("timed-out turn usage was lost: %+v %v", run, err)
+	}
+}
+
+func TestAgentWallBudgetVerifiesPartialChange(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []engine.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if slices.ContainsFunc(req.Messages, func(m engine.Message) bool { return m.Role == "tool" }) {
+			<-r.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": engine.Message{
+				Role: "assistant",
+				ToolCalls: []engine.ToolCall{{ID: "write", Type: "function", Function: engine.ToolFunction{
+					Name: "write_file", Arguments: `{"path":"main.go","content":"package main\n"}`,
+				}}},
+			}, "finish_reason": "tool_calls"}},
+		})
+	}))
+	defer model.Close()
+	m := buildTestManager(t, model)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode, in.Budget.MaxWallSec = agentRecoveryJournalVersion, "agent", 2
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	verdict, err := m.executeRunSteps(ctx, in, nil)
+	if err != nil || verdict == nil || verdict.Success || verdict.BudgetHit != "wall_clock" ||
+		len(verdict.Sensors) != 1 || !verdict.Sensors[0].Passed {
+		t.Fatalf("wall stop did not verify partial work: %+v %v", verdict, err)
+	}
+	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil || run.Status != "timed_out" || run.Error == "" || run.Error != verdict.Summary {
+		t.Fatalf("wall stop did not record its error: %+v %v", run, err)
+	}
+	change, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if err != nil || change.Status != brain.ForgeStatusFailed || change.StatusReason != run.Error ||
+		change.Files["main.go"] != "package main\n" || !strings.Contains(change.DiffText, "+package main") {
+		t.Fatalf("wall stop did not publish the saved diff: %+v %v", change, err)
 	}
 }
 

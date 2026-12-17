@@ -111,7 +111,7 @@ func TestDispatchRunCapsRedactedOutputAndChecksGuard(t *testing.T) {
 	tools, err := NewToolset(execFunc(func(_ context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
 		calls++
 		if h != handle || opts.WorkDir != "/workspace/repo" || opts.Timeout != 900*time.Second ||
-			!reflect.DeepEqual(cmd, []string{"sh", "-c", "test command"}) {
+			len(cmd) < 4 || !reflect.DeepEqual(cmd[4:], []string{"sh", "-c", "test command"}) {
 			t.Fatalf("unexpected execution: %+v %q %+v", h, cmd, opts)
 		}
 		return runtime.ExecResult{
@@ -128,6 +128,16 @@ func TestDispatchRunCapsRedactedOutputAndChecksGuard(t *testing.T) {
 		strings.Contains(out, "OMIT_ME") || strings.Contains(out, secret) || !strings.Contains(out, "TAIL\n[REDACTED_TOKEN]") {
 		t.Fatalf("run did not guard, cap or redact output as expected")
 	}
+}
+
+func TestDispatchRunAppendsSafeDirectory(t *testing.T) {
+	tools, _ := localToolset(t, Options{})
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "test.existing")
+	t.Setenv("GIT_CONFIG_VALUE_0", "preserved")
+	callTool(t, tools, "run", map[string]any{
+		"command": "git config --get test.existing && git config --get safe.directory",
+	}, false, "preserved\n*")
 }
 
 func TestDispatchGitListAndDiff(t *testing.T) {

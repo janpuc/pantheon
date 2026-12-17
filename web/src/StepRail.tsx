@@ -123,9 +123,10 @@ export default function StepRailModal({
         <ol className="relative border-l border-[var(--hairline)] ml-2 space-y-3">
           {steps.map((st) => {
             const isOpen = !!expanded[st.id];
-            const hasTail = Boolean(st.stdout_tail || st.stderr_tail);
+            const detail = st.phase === "tool" ? st.detail : undefined;
+            const hasTail = Boolean(detail || st.stdout_tail || st.stderr_tail);
             const stBadge = formatRouteBadge(st.role, st.model, st.route_reason);
-            const isStepRunning = st.status !== "done" && st.status !== "failed";
+            const isStepRunning = st.status === "running";
             const safeTokPerSec = computeOutputTokensPerSec({
               outputTokens: st.output_tokens,
               durationMs: st.elapsed_ms,
@@ -139,7 +140,8 @@ export default function StepRailModal({
                   {isStepRunning && <OculusBeam variant="hairline" tone="oculus" thickness={1} className="absolute inset-x-0 top-0" />}
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      {st.status === "done" ? <CheckCircle2 className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" /> : st.status === "failed" ? <XCircle className="w-3.5 h-3.5 text-[var(--crimson)] shrink-0" /> : <ChevronPulse tone="oculus" />}
+                      {st.status === "done" ? <CheckCircle2 className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" /> : isStepRunning ? <ChevronPulse tone="oculus" /> : <XCircle className={`w-3.5 h-3.5 shrink-0 ${st.status === "failed" ? "text-[var(--crimson)]" : "text-[var(--ink-muted)]"}`} />}
+                      {st.status === "cancelled" && <span className="sr-only">Cancelled</span>}
                       {isStepRunning ? <OculusBeamText tone="oculus" className="font-mono font-semibold text-[11px]">{st.phase}</OculusBeamText> : <span className="font-mono font-semibold text-[11px] text-[var(--ink-secondary)]">{st.phase}</span>}
                       <span className="font-medium truncate">{st.step_name}</span>
                     </div>
@@ -167,11 +169,11 @@ export default function StepRailModal({
                     <div className="pt-1">
                       <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [st.id]: !prev[st.id] }))} className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer">
                         {isOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                        {isOpen ? "Hide output tail" : "Show output tail"}
+                        {isOpen ? "Hide" : "Show"} {detail ? "tool details" : "output tail"}
                       </button>
                       {isOpen && (
                         <div className="mt-1.5 space-y-1.5">
-                          {st.stdout_tail && <pre className="text-[10px] font-mono whitespace-pre-wrap bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-48 overflow-y-auto text-[var(--ink-primary)]">{st.stdout_tail}</pre>}
+                          {(detail || st.stdout_tail) && <pre className="text-[10px] font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-48 overflow-y-auto text-[var(--ink-primary)]">{detail || st.stdout_tail}</pre>}
                           {st.stderr_tail && <pre className="text-[10px] font-mono whitespace-pre-wrap bg-[var(--crimson)]/5 border border-[var(--crimson)]/30 p-2.5 max-h-48 overflow-y-auto text-[var(--crimson)]">{st.stderr_tail}</pre>}
                         </div>
                       )}

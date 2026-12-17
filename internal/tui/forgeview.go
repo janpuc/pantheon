@@ -1407,6 +1407,8 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 			glyph, dur = m.theme.CyanPill.Render(m.pulse()), formatLiveTimer(now.Sub(steps[0].StartedAt))
 		case "failed":
 			glyph = m.theme.BadgeErr.Render("✕")
+		case "cancelled":
+			glyph = m.theme.MetaText.Render("⊘")
 		}
 		headNote := ""
 		models := map[string]bool{}
@@ -1432,6 +1434,9 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 				each := formatDurationMs(g.totalMs / int64(max(1, g.attempts)))
 				right := pick(g.attempts > 1 && each != "", each+" each", each)
 				reason := pick(g.status == "failed", g.summary, "")
+				if g.status == "cancelled" {
+					gGlyph, reason = m.theme.MetaText.Render("⊘"), "Cancelled"
+				}
 				row := fmt.Sprintf("      %s %s  %s  %s", gGlyph, m.theme.TextStyle.Render(fmt.Sprintf("%-16s", clipText(defaultIfEmpty(m.displayModelName(g.model), name), 16))), m.theme.MetaText.Render(fmt.Sprintf("%-11s", pluralize(g.attempts, "attempt", "attempts"))),
 					pick(g.status == "failed", m.theme.BadgeErr, m.theme.MetaText).Render(clipText(reason, max(8, innerW-52))))
 				out = append(out, rowWithRight(row, m.theme.MetaText.Render(right)+" ", width))
@@ -1464,6 +1469,21 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 			}
 			if n := len(last.FilesTouched); n > 8 {
 				out = append(out, "        "+m.theme.MetaText.Render(fmt.Sprintf("and %d more files", n-8)))
+			}
+		}
+		if ps.Phase == "tool" && slices.ContainsFunc(steps, func(st brain.RunStep) bool { return st.Detail != "" }) {
+			if !m.forgeThinkingOpen {
+				out = append(out, "        "+m.theme.MetaText.Render("▸ tool details  "+displayKey(m.keys.First("forge_expand"))+" unfolds"))
+			} else {
+				for _, st := range steps {
+					if st.Detail == "" {
+						continue
+					}
+					out = append(out, "        "+m.theme.AsstLabel.Render(clipText(firstCleanLine(st.Summary), innerW-9)))
+					for _, wl := range wrapPlainLines(sanitizeForgeDisplayText(st.Detail), innerW-12) {
+						out = append(out, "          "+m.theme.MetaText.Render(wl))
+					}
+				}
 			}
 		}
 		if ps.Phase == "verify" {
