@@ -33,6 +33,7 @@ type Store struct {
 	artifactDir string
 	hasPgVector bool
 	searchCaps  SearchCapabilities
+	writeMu     sync.Mutex
 	notifyMu    sync.RWMutex
 	notifier    func(PulseEvent)
 }
@@ -276,6 +277,17 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_events_session_created ON events(session_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_project_compiled ON events(project_id, compiled)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_project_created ON events(project_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', parent_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT '', intent TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running', wait_reason TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', budget_json TEXT NOT NULL DEFAULT '{}', reserved_json TEXT NOT NULL DEFAULT '{}', spent_json TEXT NOT NULL DEFAULT '{}', lease_owner TEXT NOT NULL DEFAULT '', lease_epoch BIGINT NOT NULL DEFAULT 0, lease_until TIMESTAMP NULL, checkpoint TEXT NOT NULL DEFAULT '', result_id TEXT NOT NULL DEFAULT '', started_at TIMESTAMP NOT NULL, finished_at TIMESTAMP NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_agents_space ON agents(space_id)`,
+		`CREATE TABLE IF NOT EXISTS tool_calls (agent_id TEXT NOT NULL, seq BIGINT NOT NULL, lease_epoch BIGINT NOT NULL, tool TEXT NOT NULL, args_json TEXT NOT NULL DEFAULT '{}', effect TEXT NOT NULL DEFAULT 'read', status TEXT NOT NULL DEFAULT 'intent', result_json TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, PRIMARY KEY (agent_id, seq))`,
+		`CREATE INDEX IF NOT EXISTS idx_tool_calls_agent_status ON tool_calls(agent_id, status)`,
+		`CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'static', url TEXT NOT NULL DEFAULT '', artifact_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ready', expires_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_previews_space ON previews(space_id)`,
+		`CREATE TABLE IF NOT EXISTS blocked_items (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'question', title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', resume TEXT NOT NULL DEFAULT '', opened_at TIMESTAMP NOT NULL, closed_at TIMESTAMP NULL, answer_json TEXT NOT NULL DEFAULT '')`,
+		`CREATE INDEX IF NOT EXISTS idx_blocked_items_space_open ON blocked_items(space_id, closed_at)`,
+		`CREATE TABLE IF NOT EXISTS checked_rules (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', spec_json TEXT NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS watchers (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', every_sec INTEGER NOT NULL DEFAULT 0, next_at TIMESTAMP NULL, cooldown_sec INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 2, enabled BOOLEAN NOT NULL DEFAULT TRUE)`,
+		`CREATE TABLE IF NOT EXISTS incidents (fingerprint TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', watcher_id TEXT NOT NULL DEFAULT '', first_at TIMESTAMP NOT NULL, last_at TIMESTAMP NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, agent_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open')`,
 		`CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, scope TEXT NOT NULL, layer TEXT NOT NULL, statement TEXT NOT NULL, provenance_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', superseded_by TEXT NOT NULL DEFAULT '', confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8, verify_cmd TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NULL, embedding BYTEA NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_claims_scope_status ON claims(scope, status)`,
 		`CREATE TABLE IF NOT EXISTS compiled_contexts (scope TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1, packet_markdown TEXT NOT NULL, token_count INTEGER NOT NULL DEFAULT 0, last_event_id TEXT NOT NULL DEFAULT '', compiled_at TIMESTAMP NOT NULL)`,
@@ -346,8 +358,20 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE forge_changes ADD COLUMN status_changed_at TIMESTAMP NULL`,
 		`ALTER TABLE forge_changes ADD COLUMN gate_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE forge_changes ADD COLUMN deleted_files_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE events ADD COLUMN seq BIGINT`,
+		`ALTER TABLE events ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE events ADD COLUMN data TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		_, _ = s.db.ExecContext(ctx, alter)
+	}
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_events_seq ON events(seq) WHERE seq IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_events_project_seq ON events(project_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_agent_seq ON events(agent_id, seq)`,
+	} {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("exec v2 event index: %w\nSQL: %s", err, stmt)
+		}
 	}
 	if s.driver == DriverPostgres {
 		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_claims_fts ON claims USING GIN (to_tsvector('english', statement))`)

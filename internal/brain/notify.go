@@ -17,6 +17,7 @@ const (
 	PulseInboxUpdated   = "inbox_updated"
 	PulseProjectUpdated = "project_updated"
 	PulseForgeUpdated   = "forge_updated"
+	PulseOrderedEvent   = "ordered_event"
 	PulseStatus         = "status"
 )
 
@@ -37,6 +38,21 @@ func (s *Store) SetNotifier(fn func(PulseEvent)) {
 	s.notifyMu.Lock()
 	s.notifier = fn
 	s.notifyMu.Unlock()
+}
+
+func (s *Store) emitLocalPulse(ev PulseEvent) {
+	if s == nil || ev.Kind == "" {
+		return
+	}
+	if ev.Timestamp == 0 {
+		ev.Timestamp = time.Now().UTC().UnixMilli()
+	}
+	s.notifyMu.RLock()
+	fn := s.notifier
+	s.notifyMu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
 }
 
 func (s *Store) notify(ctx context.Context, kind, projectID, id string) {

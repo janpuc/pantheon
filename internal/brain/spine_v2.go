@@ -1,0 +1,581 @@
+package brain
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// ErrLeaseLost means a lease epoch or owner no longer owns the Agent.
+var ErrLeaseLost = errors.New("agent lease lost")
+
+type ToolCallEffect string
+
+const (
+	ToolEffectRead      ToolCallEffect = "read"
+	ToolEffectWorkspace ToolCallEffect = "workspace"
+	ToolEffectExternal  ToolCallEffect = "external"
+)
+
+func (e ToolCallEffect) valid() bool {
+	return e == ToolEffectRead || e == ToolEffectWorkspace || e == ToolEffectExternal
+}
+
+const (
+	ToolCallStatusIntent    = "intent"
+	ToolCallStatusDone      = "done"
+	ToolCallStatusFailed    = "failed"
+	ToolCallStatusAmbiguous = "ambiguous"
+)
+
+// Agent is one unified-loop worker inside a Space.
+type Agent struct {
+	ID           string          `json:"id"`
+	SpaceID      string          `json:"space_id"`
+	ParentID     string          `json:"parent_id,omitempty"`
+	Name         string          `json:"name"`
+	Purpose      string          `json:"purpose"`
+	Intent       string          `json:"intent"`
+	Status       string          `json:"status"`
+	WaitReason   string          `json:"wait_reason,omitempty"`
+	Model        string          `json:"model"`
+	BudgetJSON   json.RawMessage `json:"budget_json"`
+	ReservedJSON json.RawMessage `json:"reserved_json"`
+	SpentJSON    json.RawMessage `json:"spent_json"`
+	LeaseOwner   string          `json:"lease_owner,omitempty"`
+	LeaseEpoch   int64           `json:"lease_epoch"`
+	LeaseUntil   *time.Time      `json:"lease_until,omitempty"`
+	Checkpoint   string          `json:"checkpoint,omitempty"`
+	ResultID     string          `json:"result_id,omitempty"`
+	StartedAt    time.Time       `json:"started_at"`
+	FinishedAt   *time.Time      `json:"finished_at,omitempty"`
+}
+
+// ToolCall is one durable tool invocation row fenced by lease_epoch.
+type ToolCall struct {
+	AgentID    string          `json:"agent_id"`
+	Seq        int64           `json:"seq"`
+	LeaseEpoch int64           `json:"lease_epoch"`
+	Tool       string          `json:"tool"`
+	ArgsJSON   json.RawMessage `json:"args_json"`
+	Effect     ToolCallEffect  `json:"effect"`
+	Status     string          `json:"status"`
+	ResultJSON json.RawMessage `json:"result_json,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
+}
+
+// Preview is one static or dynamic living preview attached to an Agent or Space.
+type Preview struct {
+	ID         string     `json:"id"`
+	AgentID    string     `json:"agent_id"`
+	SpaceID    string     `json:"space_id,omitempty"`
+	Kind       string     `json:"kind"`
+	URL        string     `json:"url,omitempty"`
+	ArtifactID string     `json:"artifact_id,omitempty"`
+	Status     string     `json:"status"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+// BlockedItem is one item that genuinely waits for Jan.
+type BlockedItem struct {
+	ID         string          `json:"id"`
+	SpaceID    string          `json:"space_id"`
+	AgentID    string          `json:"agent_id,omitempty"`
+	Kind       string          `json:"kind"`
+	Title      string          `json:"title"`
+	Body       string          `json:"body,omitempty"`
+	Resume     string          `json:"resume,omitempty"`
+	OpenedAt   time.Time       `json:"opened_at"`
+	ClosedAt   *time.Time      `json:"closed_at,omitempty"`
+	AnswerJSON json.RawMessage `json:"answer_json,omitempty"`
+}
+
+func jsonText(raw json.RawMessage, fallback string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return fallback
+	}
+	return string(trimmed)
+}
+
+func rawJSON(raw string) json.RawMessage {
+	if strings.TrimSpace(raw) == "" {
+		return json.RawMessage(`{}`)
+	}
+	return json.RawMessage(raw)
+}
+
+const agentCols = `id, space_id, parent_id, name, purpose, intent, status, wait_reason, model, budget_json, reserved_json, spent_json, lease_owner, lease_epoch, lease_until, checkpoint, result_id, started_at, finished_at`
+
+func scanAgent(r rowScanner) (Agent, error) {
+	var a Agent
+	var budget, reserved, spent string
+	if err := r.Scan(&a.ID, &a.SpaceID, &a.ParentID, &a.Name, &a.Purpose, &a.Intent, &a.Status, &a.WaitReason, &a.Model,
+		&budget, &reserved, &spent, &a.LeaseOwner, &a.LeaseEpoch, &a.LeaseUntil, &a.Checkpoint, &a.ResultID, &a.StartedAt, &a.FinishedAt); err != nil {
+		return a, err
+	}
+	a.BudgetJSON, a.ReservedJSON, a.SpentJSON = rawJSON(budget), rawJSON(reserved), rawJSON(spent)
+	return a, nil
+}
+
+// CreateAgent inserts a new Agent row.
+func (s *Store) CreateAgent(ctx context.Context, a *Agent) error {
+	if a == nil {
+		return fmt.Errorf("agent is required")
+	}
+	if strings.TrimSpace(a.ID) == "" {
+		a.ID = NewID()
+	}
+	if strings.TrimSpace(a.Status) == "" {
+		a.Status = "running"
+	}
+	if a.StartedAt.IsZero() {
+		a.StartedAt = time.Now().UTC()
+	}
+	return s.execErr(ctx, `INSERT INTO agents (`+agentCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.SpaceID, a.ParentID, a.Name, a.Purpose, a.Intent, a.Status, a.WaitReason, a.Model,
+		jsonText(a.BudgetJSON, "{}"), jsonText(a.ReservedJSON, "{}"), jsonText(a.SpentJSON, "{}"),
+		a.LeaseOwner, a.LeaseEpoch, a.LeaseUntil, a.Checkpoint, a.ResultID, a.StartedAt, a.FinishedAt)
+}
+
+// GetAgent fetches one Agent by ID.
+func (s *Store) GetAgent(ctx context.Context, id string) (*Agent, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id = ?`, id), scanAgent)
+}
+
+// ListAgents returns Agents ordered by start time, optionally filtered to one Space.
+func (s *Store) ListAgents(ctx context.Context, spaceID string) ([]Agent, error) {
+	q := `SELECT ` + agentCols + ` FROM agents`
+	var args []any
+	if sp := strings.TrimSpace(spaceID); sp != "" {
+		q += ` WHERE space_id = ?`
+		args = append(args, sp)
+	}
+	q += ` ORDER BY started_at ASC, id ASC`
+	out, err := queryAll(ctx, s, q, scanAgent, args...)
+	if out == nil {
+		out = []Agent{}
+	}
+	return out, err
+}
+
+// AcquireAgentLease takes ownership of an Agent, incrementing lease_epoch and fencing older owners.
+func (s *Store) AcquireAgentLease(ctx context.Context, agentID, owner string, ttl time.Duration) (*Agent, error) {
+	if strings.TrimSpace(agentID) == "" {
+		return nil, fmt.Errorf("agent id is required")
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	now := time.Now().UTC()
+	var out Agent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = lease_epoch + 1, lease_until = ? WHERE id = ?`), owner, now.Add(ttl), agentID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return sql.ErrNoRows
+		}
+		ag, err := scanAgent(tx.QueryRowContext(ctx, s.rebind(`SELECT `+agentCols+` FROM agents WHERE id = ?`), agentID))
+		if err != nil {
+			return err
+		}
+		out = ag
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RenewAgentLease extends a lease only when owner and epoch still match.
+func (s *Store) RenewAgentLease(ctx context.Context, agentID, owner string, epoch int64, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	res, err := s.exec(ctx, `UPDATE agents SET lease_until = ? WHERE id = ? AND lease_owner = ? AND lease_epoch = ?`,
+		time.Now().UTC().Add(ttl), agentID, owner, epoch)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// UpdateAgentCheckpoint stores a checkpoint ref only when the lease epoch still matches.
+func (s *Store) UpdateAgentCheckpoint(ctx context.Context, agentID string, epoch int64, checkpoint string) error {
+	res, err := s.exec(ctx, `UPDATE agents SET checkpoint = ? WHERE id = ? AND lease_epoch = ?`, checkpoint, agentID, epoch)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// ReclaimExpiredLeases transfers expired running leases to newOwner and marks incomplete external tool calls ambiguous.
+// Read and workspace tool calls stay intent so a resumed Agent may rerun them safely.
+func (s *Store) ReclaimExpiredLeases(ctx context.Context, newOwner string, ttl time.Duration) ([]Agent, []ToolCall, error) {
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	now := time.Now().UTC()
+	reclaimed := []Agent{}
+	ambiguous := []ToolCall{}
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, s.rebind(`SELECT `+agentCols+` FROM agents WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < ? ORDER BY id ASC`), now)
+		expired, err := scanAll(rows, err, scanAgent)
+		if err != nil {
+			return err
+		}
+		for _, ag := range expired {
+			newEpoch := ag.LeaseEpoch + 1
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = ?, lease_until = ? WHERE id = ? AND lease_epoch = ?`),
+				newOwner, newEpoch, now.Add(ttl), ag.ID, ag.LeaseEpoch)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				continue
+			}
+			callsRows, err := tx.QueryContext(ctx, s.rebind(`SELECT `+toolCallCols+` FROM tool_calls WHERE agent_id = ? AND status = ? AND effect = ? AND lease_epoch < ? ORDER BY seq ASC`),
+				ag.ID, ToolCallStatusIntent, string(ToolEffectExternal), newEpoch)
+			calls, err := scanAll(callsRows, err, scanToolCall)
+			if err != nil {
+				return err
+			}
+			if len(calls) > 0 {
+				if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE tool_calls SET status = ?, updated_at = ? WHERE agent_id = ? AND status = ? AND effect = ? AND lease_epoch < ?`),
+					ToolCallStatusAmbiguous, now, ag.ID, ToolCallStatusIntent, string(ToolEffectExternal), newEpoch); err != nil {
+					return err
+				}
+				for i := range calls {
+					calls[i].Status = ToolCallStatusAmbiguous
+					calls[i].UpdatedAt = now
+				}
+				ambiguous = append(ambiguous, calls...)
+			}
+			ag.LeaseOwner, ag.LeaseEpoch, ag.LeaseUntil = newOwner, newEpoch, ptrTime(now.Add(ttl))
+			reclaimed = append(reclaimed, ag)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return reclaimed, ambiguous, nil
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+const toolCallCols = `agent_id, seq, lease_epoch, tool, args_json, effect, status, result_json, created_at, updated_at`
+
+func scanToolCall(r rowScanner) (ToolCall, error) {
+	var tc ToolCall
+	var args, effect, result string
+	if err := r.Scan(&tc.AgentID, &tc.Seq, &tc.LeaseEpoch, &tc.Tool, &args, &effect, &tc.Status, &result, &tc.CreatedAt, &tc.UpdatedAt); err != nil {
+		return tc, err
+	}
+	tc.ArgsJSON = rawJSON(args)
+	if strings.TrimSpace(result) != "" {
+		tc.ResultJSON = json.RawMessage(result)
+	}
+	tc.Effect = ToolCallEffect(effect)
+	return tc, nil
+}
+
+// RecordToolCallIntent writes a durable tool_calls row only when epoch matches the Agent's current lease_epoch.
+func (s *Store) RecordToolCallIntent(ctx context.Context, tc *ToolCall) error {
+	if tc == nil {
+		return fmt.Errorf("tool call is required")
+	}
+	if strings.TrimSpace(tc.AgentID) == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	if strings.TrimSpace(tc.Tool) == "" {
+		return fmt.Errorf("tool name is required")
+	}
+	if tc.Effect == "" {
+		tc.Effect = ToolEffectRead
+	}
+	if !tc.Effect.valid() {
+		return fmt.Errorf("invalid tool call effect: %q", tc.Effect)
+	}
+	if tc.Status == "" {
+		tc.Status = ToolCallStatusIntent
+	}
+	now := time.Now().UTC()
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		var currentEpoch int64
+		if err := tx.QueryRowContext(ctx, s.rebind(s.agentEpochLockQuery()), tc.AgentID).Scan(&currentEpoch); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrLeaseLost
+			}
+			return err
+		}
+		if currentEpoch != tc.LeaseEpoch {
+			return ErrLeaseLost
+		}
+		if tc.Seq <= 0 {
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COALESCE(MAX(seq), 0) + 1 FROM tool_calls WHERE agent_id = ?`), tc.AgentID).Scan(&tc.Seq); err != nil {
+				return err
+			}
+		}
+		tc.CreatedAt, tc.UpdatedAt = now, now
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO tool_calls (`+toolCallCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			tc.AgentID, tc.Seq, tc.LeaseEpoch, tc.Tool, jsonText(tc.ArgsJSON, "{}"), string(tc.Effect), tc.Status, jsonText(tc.ResultJSON, ""), tc.CreatedAt, tc.UpdatedAt)
+		return err
+	})
+}
+
+func (s *Store) agentEpochLockQuery() string {
+	if s.driver == DriverPostgres {
+		return `SELECT lease_epoch FROM agents WHERE id = ? FOR UPDATE`
+	}
+	return `SELECT lease_epoch FROM agents WHERE id = ?`
+}
+
+// CompleteToolCall records a tool call result only when epoch matches both the Agent and the tool_calls row.
+func (s *Store) CompleteToolCall(ctx context.Context, agentID string, seq, epoch int64, status string, resultJSON json.RawMessage) error {
+	if strings.TrimSpace(status) == "" {
+		status = ToolCallStatusDone
+	}
+	now := time.Now().UTC()
+	return s.writeTx(ctx, func(tx *sql.Tx) error {
+		var currentEpoch int64
+		if err := tx.QueryRowContext(ctx, s.rebind(s.agentEpochLockQuery()), agentID).Scan(&currentEpoch); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrLeaseLost
+			}
+			return err
+		}
+		if currentEpoch != epoch {
+			return ErrLeaseLost
+		}
+		var rowEpoch int64
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT lease_epoch FROM tool_calls WHERE agent_id = ? AND seq = ?`), agentID, seq).Scan(&rowEpoch)
+		if err != nil {
+			return err
+		}
+		if rowEpoch != epoch {
+			return ErrLeaseLost
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE tool_calls SET status = ?, result_json = ?, updated_at = ? WHERE agent_id = ? AND seq = ?`),
+			status, jsonText(resultJSON, ""), now, agentID, seq)
+		return err
+	})
+}
+
+const blockedCols = `id, space_id, agent_id, kind, title, body, resume, opened_at, closed_at, answer_json`
+
+func scanBlockedItem(r rowScanner) (BlockedItem, error) {
+	var b BlockedItem
+	var answer string
+	if err := r.Scan(&b.ID, &b.SpaceID, &b.AgentID, &b.Kind, &b.Title, &b.Body, &b.Resume, &b.OpenedAt, &b.ClosedAt, &answer); err != nil {
+		return b, err
+	}
+	if strings.TrimSpace(answer) != "" {
+		b.AnswerJSON = json.RawMessage(answer)
+	}
+	return b, nil
+}
+
+// OpenBlockedItem inserts an open Blocked item and emits blocked.opened in the same transaction.
+func (s *Store) OpenBlockedItem(ctx context.Context, item *BlockedItem) error {
+	if item == nil {
+		return fmt.Errorf("blocked item is required")
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		item.ID = NewID()
+	}
+	if strings.TrimSpace(item.Kind) == "" {
+		item.Kind = "question"
+	}
+	if strings.TrimSpace(item.Title) == "" {
+		return fmt.Errorf("blocked item title is required")
+	}
+	if item.OpenedAt.IsZero() {
+		item.OpenedAt = time.Now().UTC()
+	}
+	item.ClosedAt = nil
+	var ev OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO blocked_items (`+blockedCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`),
+			item.ID, item.SpaceID, item.AgentID, item.Kind, item.Title, item.Body, item.Resume, item.OpenedAt, jsonText(item.AnswerJSON, ""))
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		ev, err = s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventBlockedOpened, Data: data})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.emitOrderedPulse(ev)
+	return nil
+}
+
+// CloseBlockedItem closes a Blocked item with an answer and emits blocked.closed in the same transaction.
+func (s *Store) CloseBlockedItem(ctx context.Context, id string, answer json.RawMessage) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("blocked item id is required")
+	}
+	now := time.Now().UTC()
+	var ev OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		item, err := scanBlockedItem(tx.QueryRowContext(ctx, s.rebind(`SELECT `+blockedCols+` FROM blocked_items WHERE id = ?`), id))
+		if err != nil {
+			return err
+		}
+		if item.ClosedAt != nil {
+			return ErrStateChanged
+		}
+		answerText := jsonText(answer, "")
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE blocked_items SET closed_at = ?, answer_json = ? WHERE id = ? AND closed_at IS NULL`), now, answerText, id); err != nil {
+			return err
+		}
+		item.ClosedAt = ptrTime(now)
+		if answerText != "" {
+			item.AnswerJSON = json.RawMessage(answerText)
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		ev, err = s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: item.SpaceID, AgentID: item.AgentID, Kind: EventBlockedClosed, Data: data})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.emitOrderedPulse(ev)
+	return nil
+}
+
+// ListOpenBlockedItems returns open Blocked items ordered by opening time.
+func (s *Store) ListOpenBlockedItems(ctx context.Context, spaceID string) ([]BlockedItem, error) {
+	q := `SELECT ` + blockedCols + ` FROM blocked_items WHERE closed_at IS NULL`
+	var args []any
+	if sp := strings.TrimSpace(spaceID); sp != "" {
+		q += ` AND space_id = ?`
+		args = append(args, sp)
+	}
+	q += ` ORDER BY opened_at ASC, id ASC`
+	out, err := queryAll(ctx, s, q, scanBlockedItem, args...)
+	if out == nil {
+		out = []BlockedItem{}
+	}
+	return out, err
+}
+
+const previewCols = `id, agent_id, space_id, kind, url, artifact_id, status, expires_at, created_at, updated_at`
+
+func scanPreview(r rowScanner) (Preview, error) {
+	var p Preview
+	if err := r.Scan(&p.ID, &p.AgentID, &p.SpaceID, &p.Kind, &p.URL, &p.ArtifactID, &p.Status, &p.ExpiresAt, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// UpsertPreview inserts or updates a Preview and emits preview.ready or preview.updated in the same transaction.
+func (s *Store) UpsertPreview(ctx context.Context, p *Preview) error {
+	if p == nil {
+		return fmt.Errorf("preview is required")
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		p.ID = NewID()
+	}
+	if strings.TrimSpace(p.Kind) == "" {
+		p.Kind = "static"
+	}
+	if strings.TrimSpace(p.Status) == "" {
+		p.Status = "ready"
+	}
+	now := time.Now().UTC()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	var ev OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		var existing string
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM previews WHERE id = ?`), p.ID).Scan(&existing)
+		exists := err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO previews (`+previewCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET agent_id=excluded.agent_id, space_id=excluded.space_id, kind=excluded.kind,
+			url=excluded.url, artifact_id=excluded.artifact_id, status=excluded.status, expires_at=excluded.expires_at, updated_at=excluded.updated_at`),
+			p.ID, p.AgentID, p.SpaceID, p.Kind, p.URL, p.ArtifactID, p.Status, p.ExpiresAt, p.CreatedAt, p.UpdatedAt)
+		if err != nil {
+			return err
+		}
+		eventKind := EventPreviewReady
+		if exists {
+			eventKind = EventPreviewUpdated
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		ev, err = s.appendOrderedEventTx(ctx, tx, OrderedEventInput{SpaceID: p.SpaceID, AgentID: p.AgentID, Kind: eventKind, Data: data})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	s.emitOrderedPulse(ev)
+	return nil
+}
+
+// ListPreviews returns active Previews, optionally filtered to one Space.
+func (s *Store) ListPreviews(ctx context.Context, spaceID string) ([]Preview, error) {
+	q := `SELECT ` + previewCols + ` FROM previews WHERE status NOT IN ('expired', 'deleted') AND (expires_at IS NULL OR expires_at > ?)`
+	args := []any{time.Now().UTC()}
+	if sp := strings.TrimSpace(spaceID); sp != "" {
+		q += ` AND space_id = ?`
+		args = append(args, sp)
+	}
+	q += ` ORDER BY created_at DESC, id ASC`
+	out, err := queryAll(ctx, s, q, scanPreview, args...)
+	if out == nil {
+		out = []Preview{}
+	}
+	return out, err
+}
