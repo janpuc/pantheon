@@ -76,11 +76,11 @@ Silent mid-conversation model swaps destroy trust: tone, formatting, and reasoni
 
 ### Frontier Escalation (`escalateToFrontier`)
 
-`roles.escalateToFrontier` decides when a build may reach the `frontier` tier. It has three values and the default is `gate`.
+`roles.escalateToFrontier` decides when a build may reach the `frontier` tier. The default configuration value remains `gate` for compatibility, but it no longer opens a decision.
 
 | Value | Behaviour |
 | --- | --- |
-| `gate` | A build never reaches the Frontier tier on its own. When the workhorse models are exhausted, the change in the Forge turns into a change that needs you and asks whether to approve the Frontier run. |
+| `gate` | Legacy spelling for `auto`. No decision is requested. |
 | `never` | A build never reaches the Frontier tier. The build stops with the workhorse models it has. |
 | `auto` | A build may use the `deep` policy automatically from the second attempt after a failure. |
 

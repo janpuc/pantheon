@@ -1,13 +1,10 @@
 # CLI and Terminal TUI
 
-The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive terminal workspace with two surfaces, and an OpenAPI 3.1 operation-driven command-line client.
+The `pantheon` CLI is a single static Go binary built for `darwin/arm64`, `darwin/amd64`, `linux/arm64`, and `linux/amd64`. It serves two roles cleanly: an interactive Stream workspace and an OpenAPI 3.1 operation-driven command-line client.
 
-The terminal workspace has exactly two surfaces:
+Mount a Space with `/in <space>`. Ask questions and request file changes without leaving Stream. Verified changes ship by default. Review mode is an explicit Space setting.
 
-- **Stream** is where you talk to the Mouth. It is the chat surface with the transcript, the composer, and the docked Side-Peek.
-- **Forge** is where changes live. Every change is a node in a graph, and you inspect it with the Diff, Steps and X-Ray tabs.
-
-There is no Inbox, no Projects view, no Workers view and no pull request flow. A decision that waits for you is a change in Forge that needs you.
+Open Forge when you want change history, a diff, verification details or Undo. The current terminal shortcuts below still open that view directly.
 
 ## Installation Channels
 
@@ -105,7 +102,7 @@ pantheon api forge decide --help
 # Check cluster status
 pantheon api status get
 
-# List the changes in the Forge and decide on one that needs you
+# Inspect change history and resolve a legacy decision if one exists
 pantheon api forge list
 pantheon api forge decide <change-id> --choice approve
 
@@ -317,8 +314,8 @@ Every change is a node in a graph of one Space. A change is in one of these stat
 | State | Badge | What it means |
 | --- | --- | --- |
 | running | `» RUNNING` | A build is working on it right now |
-| needs you | `◆ NEEDS YOU` | A decision waits for you |
-| ready | `◇ READY` | The build is verified and ready to land |
+| needs you | `◆ NEEDS YOU` | An explicit or legacy decision waits for you |
+| ready | `◇ READY` | Verified and waiting for manual Land, or an undone landing |
 | landed | `○ LANDED` | The change is on the Space main branch |
 | frozen | `❄ FROZEN` | The change is parked at a checkpoint |
 | abandoned | `⊘ ABANDONED` | The change was abandoned |
@@ -341,17 +338,17 @@ The last row of the Forge shows the keys that act on the selected change.
 
 ### Decisions
 
-A change that needs you shows a decision card with the full question, the cause per model and the options with their price. You answer it on the change itself:
+Routine builds do not ask for decisions. Failed verification leaves a failed draft. Frontier escalation follows the configured models. Use the existing keys when inspecting an explicit or legacy decision:
 
 - `y` approves the decision. The run it names starts.
 - `r` retries the change on the configured workhorse models.
 - `n` declines the decision and keeps the change parked.
 
-Land is never offered on a change that needs a decision. The change becomes ready first, and then `L` lands it on the Space main branch.
+A change must be ready before it can land. Verified builds normally land automatically. In review mode, use `L` on a ready change.
 
 ### Land, Undo and Abandon
 
-- **Land (`L`)** puts a ready change on the Space main branch. The notice that follows offers `u` to undo the landing for 8 seconds.
+- **Land (`L`)** puts a ready change on the Space main branch when manual delivery is needed. Use **Undo (`u`)** on a landed change. Undo pushes a revert on a mirrored Space and resets local-only main when the landing is still at the tip.
 - **Abandon (`A`)** gives up on a change. The notice offers `u` to restore it for 8 seconds.
 - **Cancel (`X`)** stops a running change. The notice offers `r` to retry it. The change itself is abandoned, so `r` starts a fresh run from it.
 
@@ -461,7 +458,7 @@ Turn haptics on and off from the Settings tab of the Shortcuts overlay. The per-
 
 - **Synchronized output**: every frame is wrapped in the synchronized output markers. Terminals that do not know the mode ignore them, so no allow list is needed.
 - **OSC 9;4 native tab and taskbar progress**: drives your terminal's native progress bar during streaming, `!` commands, file uploads, and active runs, resetting cleanly on completion, cancel, and exit.
-- **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts with `Approve` and `Inspect` actions when a run finishes, fails, or opens a decision in the Forge while the terminal is not focused.
+- **OSC 99 Kitty desktop notifications (with OSC 9 fallback)**: sends desktop alerts for background work while the terminal is not focused. Use Inspect to open change history. Decision actions are for explicit or legacy decisions.
 - **Kitty graphics inline images (`[ui] inline_images = true`)**: renders crisp downscaled PNG thumbnails directly inside Stream turns and Forge changes on Ghostty, Kitty, and WezTerm, automatically clearing terminal image memory on `/clear`, surface switches, and exit.
 - **Zero-poll realtime pulse (`/api/v1/realtime`)**: maintains one persistent SSE subscription backed by PostgreSQL `LISTEN / NOTIFY` (with an automatic in-process broadcast fallback) so runs, step rail updates, Forge changes, and multi-device Stream events arrive in milliseconds without background polling.
 - **Zero-install embedded SSH TUI and Git origin**: when `PANTHEON_SSH_ADDR` and OpenSSH public keys (`PANTHEON_SSH_AUTHORIZED_KEYS` or `PANTHEON_SSH_AUTHORIZED_KEYS_FILE`) are enabled on `pantheond` (or via Helm `ssh.enabled: true`), clients connect directly over SSH (`ssh -p 2222 user@host`) with strict public-key-only fail-closed auth and zero local CLI install. The same SSH endpoint also serves non-PTY Git operations (`git clone ssh://user@host:2222/<space>.git`).

@@ -1,40 +1,14 @@
 # Core Concepts
 
-Pantheon is organized around two surfaces, a durable memory model, and strict boundaries between interactive conversation and background execution. Understanding these primitives keeps your workspace clean even across dozens of Spaces and concurrent builds.
+Stream is your workspace. Ask a question, think through a plan, request a review or do research in the conversation. The Mouth answers directly. When you ask to change files in a Space, Pantheon starts the work and reports back to the same conversation.
 
-## The Two Surfaces
+## Stream and change history
 
-Every Pantheon surface (the mobile PWA, desktop browser, and terminal TUI) exposes the same two surfaces.
+- **Global Stream** is for cross-Space questions and work. No Space is mounted.
+- **Space Stream** starts with `/in <space>`. It brings in that Space's repository, working context and memory without leaving the conversation.
+- **Forge** is change history, available when you need it. Open a change to see its diff, verification details or X-Ray events. You do not need to watch those details to get a result.
 
-### Stream
-
-Stream is your conversational workspace. It supports live Server-Sent Events (SSE) token streaming, collapsible tool execution traces, file attachments, inline ghost-text autocomplete, and optional Space mounting (`/in <space>`).
-
-- **Global Stream** (no Space mounted): useful for cross-Space questions, cluster diagnostics, quick research, and launching work across several Spaces.
-- **Space Stream** (`/in <space>`): automatically loads the Space's compiled context packet, recent resume, repository metadata, and scoped Brain memories while keeping the global Stream uncluttered.
-
-### Forge
-
-Forge is where background work lives. Every build is a change, and every change is a node in a graph. You inspect a change with three tabs:
-
-- **Diff** shows what the change does to the files, as a unified diff or as a structural side by side view.
-- **Steps** shows the live step rail of the build, with the model that ran each step.
-- **X-Ray** shows the telemetry events of the change, one row per event.
-
-A change is in one of these states:
-
-| State | Badge | Meaning |
-| --- | --- | --- |
-| running | `» RUNNING` | A build is working on the change now |
-| needs you | `◆ NEEDS YOU` | A decision waits for you |
-| ready | `◇ READY` | The build is verified and ready to land |
-| landed | `○ LANDED` | The change is on the Space main branch |
-| frozen | `❄ FROZEN` | The change is parked at a checkpoint |
-| abandoned | `⊘ ABANDONED` | The change was abandoned |
-| failed | `✕ FAILED` | The change failed and can be retried |
-
-Background builds never merge code or move a branch on their own. When a build needs your decision, the change waits for you in Forge.
-
+Stream records when work starts, when another agent joins, and what was delivered or why it failed. A delivered result includes the change number and diff stat. Undo the landing from change history if the result is not what you wanted.
 ---
 
 ## What Is a Space (The One-Question Rule)
@@ -54,7 +28,7 @@ Every Space maps to its own memory namespace (`project:<id>`) alongside shared `
 
 A Pantheon Space supports `0`, `1`, or `N` Git repositories:
 
-- **Zero-repo Spaces**: useful for research, architecture spikes, RFC drafting, infrastructure planning, or operational runbooks that produce artifacts rather than Git diffs.
+- **Zero-repo Spaces**: keep context without a remote. If you ask for a file change, the Space uses a native repository. Asking for research or a plan still gets an answer in Stream.
 - **Single-repo Spaces**: the standard layout. Set `repo_url` and `default_branch` once, and every worker build clones that repo automatically.
 - **Multi-repo Spaces**: attach multiple named repositories under `manifest.repos` (`name`, `url`, `default_branch`, `role`). For example, a full-stack service might attach `api`, `web`, and `infra` under one Space so shared architectural decisions live in one Brain scope while individual worker builds target a specific repo alias.
 
@@ -97,28 +71,15 @@ Inside a single database transaction, Pantheon:
 
 ---
 
-## A Decision on a Change That Needs You
+## Delivery and recovery
 
-Long-running worker builds execute inside Restate durable workflows. When a build completes its automated verification checks, or when it hits a decision it must not take alone, the workflow suspends on a Restate awakeable promise and the change turns into a change that needs you.
+Every Space defaults to `delivery: auto`, including existing Spaces. A verified change goes onto the Space main branch through the same Forge action as manual Land. Set `delivery: review` for a Space if you want verified changes to wait for Land instead.
 
-Key properties of such a decision:
+Failed verification leaves a failed draft with the reason and an option to retry. It does not open a decision card. Model failover and Frontier escalation use the configured policy without asking. Pantheon asks before actions that cannot be undone. Old decision cards are still available through the Forge and Inbox APIs.
 
-- **Zero idle RAM**: the worker Kubernetes Job has already terminated and its verified bundle is stored durably. Restate persists the suspended workflow state on disk.
-- **Crash and restart survival**: restarting `pantheond`, upgrading Helm releases, or rebooting cluster nodes never loses a pending decision.
-- **Bounded iteration**: answering with a retry wakes the suspended workflow with your feedback, dispatches a follow-up build with the prior diff, re-runs all sensors, and updates the same change.
+Undo never rewrites a public branch. A Space with a remote gets a new revert commit and a normal push. A Space with no remote can reset its local main ref when that landing is still at its tip. If a revert conflicts or the remote rejects the push, Pantheon reports the failure instead of overwriting history.
 
-You answer the decision on the change in Forge. The decision card shows the full question, the cause per model, and the options with their price.
-
-| Key | Answer | What happens |
-| --- | --- | --- |
-| `y` | Approve | The run the option names starts |
-| `r` | Retry | The change runs again on the configured workhorse models |
-| `n` | Decline | The change stays parked and waits for later |
-
-Land is never offered on a change that needs a decision. The change has to become ready first.
-
-The legacy HTTP API of the old Inbox cards is still served for compatibility. `GET /api/v1/inbox` lists the old decision cards, `POST /api/v1/inbox/{id}/decide` answers one with `approve`, `iterate`, `park` or `retry`, and `POST /api/v1/inbox/{id}/ship` opens a GitHub pull request. Those endpoints are a legacy API. The product surface is Forge.
-
+After an automatic GitHub mirror push, Pantheon watches the pushed commit's check runs for up to 20 minutes. If CI turns red, one repair build gets the failed job names and available log tails. If the repair fails or also turns red, Pantheon reverts the delivery. If CI never reports a result, Pantheon records that it could not confirm CI. The delivery history records each action.
 ---
 
 ## Ephemeral Side-Peek (`?`)
@@ -128,7 +89,7 @@ Sometimes you need a quick answer (a CLI flag, an error code, a syntax reminder,
 Press `?` as the first character of an empty composer (or `Alt+/` in the TUI and PWA) to open **Ephemeral Side-Peek**:
 
 - Side-Peek streams answers in a docked sheet and supports follow-up turns inside it.
-- Nothing in Side-Peek is written to your main Stream transcript unless you explicitly choose to keep it.
+- A Side-Peek exchange stays out of your main transcript unless you explicitly keep it. If you ask for a file change and work starts, its run cards still appear in the originating Stream.
 - Three endings keep context hygiene effortless:
   - `Esc`: dismiss completely with zero trace left in Stream.
   - `Alt+P` (Promote to Stream): append the exchange into the active Stream thread and close the sheet.
@@ -149,7 +110,7 @@ Pantheon separates reversible chat turns from durable worker executions so short
 
 - Undo and Retry **never** cancel, delete, or revert an active or completed Kubernetes worker Job, a pushed Git branch, or a landed change.
 - To adjust an active worker run mid-flight, use **Steer** (`pantheon api runs steer <run-id> --message "Keep the public interface stable"`) or **Cancel** (`pantheon api runs cancel <run-id>`).
-- To discard a completed build, abandon the change in Forge with `A`. The notice offers `u` to restore it for 8 seconds. Because workers run in ephemeral Jobs and never push to the main branch automatically, abandoning a change leaves your repository untouched.
+- Abandon an unlanded draft without changing the branch. To reverse a delivered change, use the change's Undo action, not chat Undo.
 
 ---
 
@@ -159,9 +120,9 @@ Every Space tracks an explicit operational stage so a list of Spaces reflects re
 
 | Stage | Meaning | Typical Actions |
 | --- | --- | --- |
-| `idea` | An idea with no build underway yet | Mount via `/in <space>`, start a build in the Forge |
-| `building` | A build is being implemented right now | Watch the Steps tab, steer the change |
-| `live` | The Space has a working result | Land changes, keep the Space as the source of truth |
+| `idea` | An idea with no build underway yet | Mount via `/in <space>` and ask for a change |
+| `building` | A build is being implemented right now | Follow the run card or steer the change |
+| `live` | The Space has a working result | View deliveries and undo from history if needed |
 | `parked` | Intentionally shelved for later without deleting Brain memory | Re-activate anytime or harvest with spare quota |
 
 Older stages are read as their new equivalent: `spark` and `shaping` read as `idea`, `shipping` and `maintaining` read as `live`, and `archived` reads as `parked`. The server always writes the four new values.
