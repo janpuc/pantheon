@@ -66,7 +66,7 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET,
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
-			sensors := m.agentSensors(ctx, in.Sensors, h)
+			sensors := m.agentSensors(ctx, in.Sensors, h, base)
 			if len(sensors) == 0 {
 				return skippedWorkerSensors(), true
 			}
@@ -130,28 +130,68 @@ func (m *Manager) workerSensors(ctx context.Context, sensors []brain.SensorSpec,
 	return runtime.DetectWorkspaceAutoSensors(ctx, m.Runtime, h, files)
 }
 
-func (m *Manager) agentSensors(ctx context.Context, sensors []brain.SensorSpec, h runtime.SandboxHandle) []brain.SensorSpec {
+// agentSensors picks the sensors for the agent's run_sensors tool and for the
+// final verification, so both run the same list. With a base commit the Go
+// sensors are scoped to the change, see runtime.ScopeGoSensors.
+func (m *Manager) agentSensors(ctx context.Context, sensors []brain.SensorSpec, h runtime.SandboxHandle, base string) []brain.SensorSpec {
 	if len(sensors) > 0 {
 		return sensors
 	}
 	// The workspace probe loads manifests. Include code and test names so it
 	// can use the same filename-based sensor detection as bundle verification.
 	files := make(map[string]string)
+	var goPaths []string
 	tracked, err := m.execWorkerGit(ctx, h, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err == nil {
-		for path := range strings.SplitSeq(tracked, "\x00") {
-			name := strings.ToLower(path)
-			if !forge.IsProcessFile(path) && (strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".py") || path == "pytest.ini") {
-				files[path] = "present"
+		deleted := make(map[string]bool)
+		if out, err := m.execWorkerGit(ctx, h, "ls-files", "-z", "--deleted"); err == nil {
+			for path := range strings.SplitSeq(out, "\x00") {
+				deleted[path] = true
 			}
 		}
-		if deleted, err := m.execWorkerGit(ctx, h, "ls-files", "-z", "--deleted"); err == nil {
-			for path := range strings.SplitSeq(deleted, "\x00") {
-				delete(files, path)
+		for path := range strings.SplitSeq(tracked, "\x00") {
+			if path == "" || deleted[path] || forge.IsProcessFile(path) {
+				continue
+			}
+			name := strings.ToLower(path)
+			if strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".py") || path == "pytest.ini" {
+				files[path] = "present"
+			}
+			if strings.HasSuffix(path, ".go") || path == "go.mod" || strings.HasSuffix(path, "/go.mod") {
+				goPaths = append(goPaths, path)
 			}
 		}
 	}
-	return m.workerSensors(ctx, sensors, h, files)
+	detected := m.workerSensors(ctx, sensors, h, files)
+	if base == "" || err != nil {
+		return detected
+	}
+	changed, err := m.agentChangedPaths(ctx, h, base)
+	if err != nil {
+		return detected
+	}
+	return runtime.ScopeGoSensors(detected, changed, goPaths)
+}
+
+// agentChangedPaths lists the product paths that differ from base, including
+// deletions and untracked files.
+func (m *Manager) agentChangedPaths(ctx context.Context, h runtime.SandboxHandle, base string) ([]string, error) {
+	diff, err := m.execWorkerGit(ctx, h, "diff", "--name-only", "-z", "--no-renames", base, "--")
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := m.execWorkerGit(ctx, h, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for path := range strings.SplitSeq(diff+untracked, "\x00") {
+		if path != "" && !forge.IsProcessFile(path) {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
 }
 
 func skippedWorkerSensors() []brain.SensorVerdict {

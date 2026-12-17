@@ -1458,7 +1458,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			files := lastBundle.changedPaths()
 			var activeSensors []brain.SensorSpec
 			if useAgent {
-				activeSensors = m.agentSensors(sctx, sensors, handle)
+				activeSensors = m.agentSensors(sctx, sensors, handle, agent.Base)
 			} else {
 				activeSensors = m.workerSensors(sctx, sensors, handle, lastBundle.Files)
 			}

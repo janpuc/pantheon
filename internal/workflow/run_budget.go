@@ -182,7 +182,7 @@ func (m *Manager) recoverAgentWallChange(ctx context.Context, in RunInput, h run
 	paths := change.changedPaths()
 	verifyCtx, stop := context.WithTimeout(ctx, agentWallRecoveryTimeout-45*time.Second)
 	defer stop()
-	sensors := m.agentSensors(verifyCtx, in.Sensors, h)
+	sensors := m.agentSensors(verifyCtx, in.Sensors, h, base)
 	const stepName = "agent_wall_verify"
 	st := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq+1, stepName, "verify", in.Role, in.Model, in.RouteReason,
 		fmt.Sprintf("Verifying %d changed files after the wall clock stop", len(paths)))
