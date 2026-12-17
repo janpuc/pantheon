@@ -839,6 +839,9 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 		if err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE run_steps SET status='cancelled', finished_at=?, summary=? WHERE run_id=? AND finished_at IS NULL AND status='running'`), now, reason, id); err != nil {
+			return err
+		}
 		if _, err := s.resolveTasksForForgeChange(ctx, tx, run.ProjectID, id, "", "cancelled", now); err != nil {
 			return err
 		}
@@ -852,6 +855,7 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 	}
 	s.notify(ctx, PulseRunUpdated, run.ProjectID, id)
 	s.notify(ctx, PulseForgeUpdated, run.ProjectID, "chg-"+id)
+	s.notify(ctx, PulseRunStep, run.ProjectID, id)
 	s.notify(ctx, PulseInboxUpdated, run.ProjectID, "")
 	readCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer stop()

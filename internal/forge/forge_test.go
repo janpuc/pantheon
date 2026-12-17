@@ -306,6 +306,10 @@ func TestLandUndoConflictResolveAndSync(t *testing.T) {
 	if landRes.Change.Status != brain.ForgeStatusLanded {
 		t.Fatalf("expected landed status, got %q", landRes.Change.Status)
 	}
+	landedAt := landRes.Change.StatusChangedAt
+	if landRes.Change.StatusActor != "user" || landedAt == nil {
+		t.Fatalf("land did not record status metadata: %+v", landRes.Change)
+	}
 	if landRes.Change.PreLandOpID != preHead {
 		t.Fatalf("expected PreLandOpID=%s, got %s", preHead, landRes.Change.PreLandOpID)
 	}
@@ -332,6 +336,10 @@ func TestLandUndoConflictResolveAndSync(t *testing.T) {
 	}
 	if undone.Status != brain.ForgeStatusReady || undone.PostLandOpID != "" {
 		t.Fatalf("expected ready status with empty PostLandOpID after undo, got %+v", undone)
+	}
+	stored, err := store.GetForgeChange(ctx, undone.ID)
+	if err != nil || stored.StatusActor != "user" || stored.StatusChangedAt == nil || !stored.StatusChangedAt.After(*landedAt) {
+		t.Fatalf("undo did not persist fresh status metadata: %+v %v", stored, err)
 	}
 	headAfterUndo, err := mgr.HeadCommit(ctx, "forge-ops")
 	if err != nil || headAfterUndo != preHead {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func forgeStateTestStore(t *testing.T) *Store {
@@ -117,6 +118,15 @@ func TestCancelRunRejectsLateStoreWritesAndResolvesLinkedTasks(t *testing.T) {
 	if err := s.CreateTask(ctx, &Task{ID: "direct", ProjectID: run.ProjectID, Status: TaskStatusWaitingHuman, Kind: TaskKindHumanGate, Card: &InboxCard{}}); err != nil {
 		t.Fatal(err)
 	}
+	for _, st := range []*RunStep{
+		{RunID: run.ID, Seq: 1, Status: "done", FinishedAt: new(time.Time)},
+		{RunID: run.ID, Seq: 2, Status: "running", Detail: "Tool arguments"},
+		{RunID: run.ID, Seq: 3, Status: "running"},
+	} {
+		if err := s.UpsertRunStep(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cancelled, err := s.CancelRun(ctx, run.ID, "The request was superseded\nby you. Additional context.")
 	if err != nil || cancelled.Status != "cancelled" || cancelled.StatusReason != "The request was superseded by you." || cancelled.StatusActor != "user" || cancelled.StatusChangedAt == nil {
 		t.Fatalf("cancel: %+v %v", cancelled, err)
@@ -129,6 +139,15 @@ func TestCancelRunRejectsLateStoreWritesAndResolvesLinkedTasks(t *testing.T) {
 	} {
 		if !errors.Is(err, ErrStateChanged) {
 			t.Fatalf("accepted late state write: %v", err)
+		}
+	}
+	steps, err := s.ListRunSteps(ctx, run.ID)
+	if err != nil || len(steps) != 3 || steps[0].Status != "done" || steps[1].Detail != "Tool arguments" {
+		t.Fatalf("unexpected steps after cancellation: %+v %v", steps, err)
+	}
+	for _, st := range steps[1:] {
+		if st.Status != "cancelled" || st.FinishedAt == nil || !st.FinishedAt.Equal(*cancelled.FinishedAt) {
+			t.Fatalf("open step was not closed: %+v", st)
 		}
 	}
 	if _, err := s.RestoreForgeChange(ctx, ch.ID); !errors.Is(err, ErrStateChanged) {
