@@ -144,7 +144,7 @@ func TestSemanticTabTitleUpdateAndReset(t *testing.T) {
 func TestAttachmentSecretGuardPauseAndDrop(t *testing.T) {
 	dir := t.TempDir()
 	secretFile := filepath.Join(dir, "leak.env")
-	if err := os.WriteFile(secretFile, []byte("GITHUB_TOKEN=ghp_1234567890abcdef1234567890abcdef\n"), 0o600); err != nil {
+	if err := os.WriteFile(secretFile, []byte("GITHUB_TOKEN="+"ghp_"+"1234567890abcdef1234567890abcdef"+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

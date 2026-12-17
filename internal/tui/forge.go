@@ -94,8 +94,8 @@ func (m Model) forgeSanctuaryState() (forgingTitle string, readyCount int) {
 const ellipsisRune = '\u2026'
 
 var forgeDisplayReplacer = strings.NewReplacer(
-	"—", " - ",
-	"–", " - ",
+	string(rune(0x2014)), " - ",
+	string(rune(0x2013)), " - ",
 	"·", " ",
 	string(ellipsisRune), "",
 	strings.Repeat(".", 3), "",

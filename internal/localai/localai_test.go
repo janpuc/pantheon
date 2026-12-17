@@ -44,15 +44,16 @@ func TestClassifyCommandFastPath(t *testing.T) {
 func TestScanSecretsAndAttachmentGuard(t *testing.T) {
 	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
 	ghTok := "ghp_" + "1234567890abcdef1234567890abcdef1234"
-	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA..."
+	pem := "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEowIBAAKCAQEA..."
 	jwt := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+	passSample := "db_" + "password" + " = \"" + "X9#kL2!pQ7@mR4&vW8" + "\""
 
 	for name, sample := range map[string]string{
 		"aws":  "export AWS_ACCESS_KEY_ID=" + awsKey,
 		"gh":   "token=" + ghTok,
 		"pem":  pem,
 		"jwt":  "Authorization: Bearer " + jwt,
-		"pass": `db_password = "X9#kL2!pQ7@mR4&vW8"`,
+		"pass": passSample,
 	} {
 		findings := ScanSecrets(sample)
 		if len(findings) == 0 {

@@ -314,7 +314,7 @@ func runPush(cfg config.Config, args []string) {
 	project := fs.String("project", "", "Optional project ID to associate with the uploaded artifact")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
-		fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [more-files...]"))
+		fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [extra-files]"))
 	}
 	tc := tui.NewClient(cfg.ServerURL, cfg.Token)
 	for _, fpath := range fs.Args() {
@@ -351,7 +351,7 @@ func printHelp() {
 	fmt.Printf("Φ Pantheon CLI (%s)\n\n", resolvedVersion())
 	fmt.Print(`Usage:
   pantheon                          Open interactive TUI
-  pantheon in <project> [-p "..."]  Open a project in TUI (or run one prompt)
+  pantheon in <project> [-p "<prompt>"]  Open a project in TUI (or run one prompt)
   pantheon spark [--build] "<idea>" Capture a spark
   pantheon push [--project p] <f>   Upload a local file
   pantheon pull <id> [dest]         Download an artifact

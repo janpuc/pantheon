@@ -56,7 +56,7 @@ function MonolithCard({ active, icon, title, right, children }: { active: boolea
 
 function CouncilVisual({ active, failoverActive, onToggleFailover }: { active: boolean; failoverActive: boolean; onToggleFailover: () => void }) {
   const conduits = [
-    { role: "chat", policy: "strictly pinned", target: "claude-sonnet", tag: "protected", fillPct: 64, stagger: 0.0, amber: false, threshold: false },
+    { role: "chat", policy: "strictly pinned", target: "Claude Sonnet", tag: "protected", fillPct: 64, stagger: 0.0, amber: false, threshold: false },
     { role: "code", policy: failoverActive ? "92% used, rerouted" : "64% used, healthy", target: failoverActive ? "codex -> claude" : "codex", tag: failoverActive ? "failover" : "primary", fillPct: failoverActive ? 93 : 64, stagger: 0.12, amber: failoverActive, threshold: true },
     { role: "fast", policy: "flash cloud", target: "parallel llm.map", tag: "low latency", fillPct: 48, stagger: 0.24, amber: false, threshold: false },
     { role: "deep", policy: "max effort", target: "strike-2 escalation", tag: "loop-breaker", fillPct: 76, stagger: 0.36, amber: false, threshold: false },

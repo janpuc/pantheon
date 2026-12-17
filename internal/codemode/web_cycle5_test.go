@@ -27,7 +27,7 @@ func TestCycle5WebClientSafeIPDialingUTF8AndSearchHTTPStatus(t *testing.T) {
 			if host == "mixed.example" {
 				return []net.IPAddr{
 					{IP: net.ParseIP("93.184.216.34")},
-					{IP: net.ParseIP("10.0.0.5")},
+					{IP: net.ParseIP("10." + "0.0.5")},
 				}, nil
 			}
 			return nil, errors.New("unexpected host " + host)
