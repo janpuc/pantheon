@@ -708,54 +708,78 @@ func runTUI(ctx context.Context, opts options) (Suite, []Shortcoming) {
 		}}
 	}
 
-	bin := filepath.Join(opts.out, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		return setupFailed("cannot create the binary directory", err)
-	}
-	if out, err := buildBinaries(ctx, opts.repo, bin); err != nil {
-		return setupFailed("cannot build the binaries", fmt.Errorf("%w: %s", err, tail(out, 800)))
-	}
-
-	data, err := os.MkdirTemp(opts.out, "tui-data-")
+	env, cleanup, reason, err := startSandbox(ctx, opts, "tui", "./cmd/pantheond", "./cmd/pantheon")
+	rec.env = env
 	if err != nil {
-		return setupFailed("cannot create the data directory", err)
+		return setupFailed(reason, err)
 	}
-	defer os.RemoveAll(data)
-	for _, dir := range []string{"home", "config", "tmp"} {
-		if err := os.Mkdir(filepath.Join(data, dir), 0o700); err != nil {
-			return setupFailed("cannot create the data directory", err)
-		}
-	}
-
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
-		return setupFailed("cannot generate a token", err)
-	}
-	bearer := hex.EncodeToString(raw)
-	ports, err := freePorts(2)
-	if err != nil {
-		return setupFailed("cannot find a free port", err)
-	}
-	listen := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
-	restate := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))
-	rec.env = tuiEnv{bin: bin, data: data, url: "http://" + listen, token: bearer}
-
-	stop, err := startServer(ctx, rec.env, filepath.Join(opts.out, "tui-server.log"), listen, restate)
-	if err != nil {
-		return setupFailed("server did not come up", err)
-	}
-	defer stop()
+	defer cleanup()
 
 	driveTUI(ctx, rec)
 	return rec.suite, rec.found
 }
 
-// buildBinaries compiles the server and the client into dir. The build runs in
-// its own process group, so a timeout also stops the compilers.
-func buildBinaries(ctx context.Context, repo, dir string) (string, error) {
+// startSandbox builds pkgs and starts pantheond on loopback with a throwaway
+// data directory and a random token. The name prefixes the data directory and
+// the server log. The environment is returned on failure too, so the caller
+// can redact with it. A failure comes with a short reason. On success the
+// caller must run cleanup.
+func startSandbox(ctx context.Context, opts options, name string, pkgs ...string) (env tuiEnv, cleanup func(), reason string, err error) {
+	bin := filepath.Join(opts.out, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return env, nil, "cannot create the binary directory", err
+	}
+	if out, err := buildBinaries(ctx, opts.repo, bin, pkgs...); err != nil {
+		return env, nil, "cannot build the binaries", fmt.Errorf("%w: %s", err, tail(out, 800))
+	}
+
+	data, err := os.MkdirTemp(opts.out, name+"-data-")
+	if err != nil {
+		return env, nil, "cannot create the data directory", err
+	}
+	started := false
+	defer func() {
+		if !started {
+			os.RemoveAll(data)
+		}
+	}()
+	for _, dir := range []string{"home", "config", "tmp"} {
+		if err := os.Mkdir(filepath.Join(data, dir), 0o700); err != nil {
+			return env, nil, "cannot create the data directory", err
+		}
+	}
+
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return env, nil, "cannot generate a token", err
+	}
+	bearer := hex.EncodeToString(raw)
+	ports, err := freePorts(2)
+	if err != nil {
+		return env, nil, "cannot find a free port", err
+	}
+	listen := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
+	restate := net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))
+	env = tuiEnv{bin: bin, data: data, url: "http://" + listen, token: bearer}
+
+	stop, err := startServer(ctx, env, filepath.Join(opts.out, name+"-server.log"), listen, restate)
+	if err != nil {
+		return env, nil, "server did not come up", err
+	}
+	started = true
+	return env, func() {
+		stop()
+		os.RemoveAll(data)
+	}, "", nil
+}
+
+// buildBinaries compiles pkgs into dir. The build runs in its own process
+// group, so a timeout also stops the compilers.
+func buildBinaries(ctx context.Context, repo, dir string, pkgs ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, tuiBuildTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", dir+string(os.PathSeparator), "./cmd/pantheond", "./cmd/pantheon")
+	args := append([]string{"build", "-o", dir + string(os.PathSeparator)}, pkgs...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = repo
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }

@@ -220,26 +220,7 @@ func TestOutInsideRepoIsRefused(t *testing.T) {
 	}
 }
 
-func TestStubSuitesAndUsage(t *testing.T) {
-	repo := fakeRepo(t)
-	for suite, reason := range map[string]string{"web": "lands in Change 3"} {
-		out := filepath.Join(t.TempDir(), "out")
-		var stdout, stderr bytes.Buffer
-		if code := run(context.Background(), []string{"--suite=" + suite, "--repo=" + repo, "--out=" + out}, &stdout, &stderr); code != exitOK {
-			t.Fatalf("code %d: %s", code, stderr.String())
-		}
-		data, err := os.ReadFile(filepath.Join(out, "report.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var r Report
-		if err := json.Unmarshal(data, &r); err != nil {
-			t.Fatal(err)
-		}
-		if len(r.Suites) != 1 || r.Suites[0].Status != StatusSkipped || r.Suites[0].Reason != reason {
-			t.Errorf("suites = %+v", r.Suites)
-		}
-	}
+func TestUsage(t *testing.T) {
 	for _, args := range [][]string{{"--suite=nope"}, {"--bogus"}, {"extra"}, {"--pkgs=-exec=x"}, {"--pkgs=,"}, {"--repo=" + t.TempDir()}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != exitUsage {

@@ -58,13 +58,7 @@ func suiteRegistry() []suiteDef {
 	return []suiteDef{
 		{"core", runCore},
 		{"tui", runTUI},
-		{"web", stubSuite("web", "lands in Change 3")},
-	}
-}
-
-func stubSuite(name, reason string) func(context.Context, options) (Suite, []Shortcoming) {
-	return func(context.Context, options) (Suite, []Shortcoming) {
-		return Suite{Name: name, Status: StatusSkipped, Reason: reason, Checks: []Check{}}, nil
+		{"web", runWeb},
 	}
 }
 
