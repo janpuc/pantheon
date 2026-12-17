@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	agentLeaseTTL           = 60 * time.Second
-	agentLeaseRenewInterval = 10 * time.Second
-	agentCheckpointPrefix   = "refs/pantheon/agents/"
+	agentLeaseTTL         = 60 * time.Second
+	agentCheckpointPrefix = "refs/pantheon/agents/"
 )
+
+var agentLeaseRenewInterval = 10 * time.Second
 
 func runAgentPurpose(in RunInput) string {
 	if purpose := strings.TrimSpace(in.Purpose); purpose != "" {
@@ -47,6 +48,7 @@ type runAgentSpine struct {
 	ambiguous   []brain.ToolCall
 	prior       []brain.ToolCall
 	renewCancel context.CancelFunc
+	cancel      context.CancelFunc
 	renewWG     sync.WaitGroup
 }
 
@@ -91,7 +93,7 @@ func (m *Manager) ensureRunAgentRecord(ctx context.Context, in RunInput, run *br
 	return store.CreateAgent(ctx, ag)
 }
 
-func (m *Manager) beginRunAgent(ctx context.Context, in RunInput) (*runAgentSpine, error) {
+func (m *Manager) beginRunAgent(ctx context.Context, runCancel context.CancelFunc, in RunInput) (*runAgentSpine, error) {
 	if m.Brain == nil || m.Brain.Store == nil {
 		return nil, nil
 	}
@@ -129,7 +131,7 @@ func (m *Manager) beginRunAgent(ctx context.Context, in RunInput) (*runAgentSpin
 	}
 	spine := &runAgentSpine{
 		mgr: m, in: in, agent: lease, owner: owner, epoch: lease.LeaseEpoch,
-		checkpoint: lease.Checkpoint, resumed: wasRunning,
+		checkpoint: lease.Checkpoint, resumed: wasRunning, cancel: runCancel,
 	}
 	if calls, err := store.ListToolCalls(ctx, in.RunID); err == nil {
 		for _, tc := range calls {
@@ -174,6 +176,9 @@ func (s *runAgentSpine) startRenew() {
 					continue
 				}
 				if errors.Is(err, brain.ErrLeaseLost) {
+					if s.cancel != nil {
+						s.cancel()
+					}
 					return
 				}
 				if s.mgr.Logger != nil {
@@ -199,19 +204,17 @@ func (s *runAgentSpine) finish(ctx context.Context, status, resultID string) {
 	}
 	s.stopRenew()
 	store := s.mgr.Brain.Store
-	if err := store.FinishAgent(ctx, s.in.RunID, s.epoch, status, resultID); err != nil {
-		if !errors.Is(err, brain.ErrLeaseLost) && s.mgr.Logger != nil {
-			s.mgr.Logger.Warn("finish agent failed", "run_id", s.in.RunID, "err", err)
-		}
-	}
 	data, _ := json.Marshal(map[string]any{
 		"agent_id": s.in.RunID, "run_id": s.in.RunID, "status": status, "result_id": resultID,
 		"lease_epoch": s.epoch, "checkpoint": s.checkpoint, "resumed": s.resumed,
 	})
-	if _, err := store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
+	event := brain.OrderedEventInput{
 		SpaceID: s.in.ProjectID, AgentID: s.in.RunID, RunID: s.in.RunID, Kind: brain.EventAgentFinished, Data: data,
-	}); err != nil && s.mgr.Logger != nil {
-		s.mgr.Logger.Warn("append agent finished event failed", "run_id", s.in.RunID, "err", err)
+	}
+	if err := store.FinishAgent(ctx, s.in.RunID, s.epoch, status, resultID, event); err != nil {
+		if !errors.Is(err, brain.ErrLeaseLost) && s.mgr.Logger != nil {
+			s.mgr.Logger.Warn("finish agent failed", "run_id", s.in.RunID, "err", err)
+		}
 	}
 }
 

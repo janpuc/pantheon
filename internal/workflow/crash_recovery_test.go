@@ -348,3 +348,35 @@ func TestCrashRecoveryWatcherIncidentDedupePreventsDuplicateAgents(t *testing.T)
 		t.Fatalf("different fingerprint claim = %v, %v", claimed, err)
 	}
 }
+
+func TestLeaseLossCancelsRunAndSkipsFinishedEvent(t *testing.T) {
+	m := newCrashTestManager(t)
+	oldInterval := agentLeaseRenewInterval
+	agentLeaseRenewInterval = 5 * time.Millisecond
+	defer func() { agentLeaseRenewInterval = oldInterval }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	in := RunInput{RunID: brain.NewID(), ProjectID: "test-space", Brief: "Watch lease", Purpose: "build"}
+	spine, err := m.beginRunAgent(ctx, cancel, in)
+	if err != nil {
+		t.Fatalf("beginRunAgent: %v", err)
+	}
+	if _, err := m.Brain.Store.AcquireAgentLease(ctx, in.RunID, "other-worker", time.Minute); err != nil {
+		t.Fatalf("steal lease: %v", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("lease loss did not cancel the active worker context")
+	}
+	spine.finish(context.Background(), "succeeded", "")
+	events, err := m.Brain.Store.ListEventsAfterSeq(context.Background(), 0, in.ProjectID, in.RunID, 0)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	for _, ev := range events {
+		if ev.Kind == brain.EventAgentFinished {
+			t.Fatalf("fenced stale worker emitted agent.finished: %+v", ev)
+		}
+	}
+}

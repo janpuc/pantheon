@@ -456,3 +456,77 @@ func TestCloseBlockedItemConcurrentEmitsSingleEvent(t *testing.T) {
 		t.Fatalf("blocked.closed events = %d, want exactly 1", closedEvents)
 	}
 }
+
+func TestReclaimExpiredLeasesDoesNotStealRenewedLease(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	ag := &Agent{SpaceID: "space-a", Name: "cook", Purpose: "cook", Model: "test/model"}
+	if err := s.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	lease, err := s.AcquireAgentLease(ctx, ag.ID, "worker-a", 20*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AcquireAgentLease: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if err := s.RenewAgentLease(ctx, ag.ID, "worker-a", lease.LeaseEpoch, time.Minute); err != nil {
+		t.Fatalf("RenewAgentLease before reclaim: %v", err)
+	}
+	reclaimed, ambiguous, err := s.ReclaimExpiredLeases(ctx, "reaper", time.Minute)
+	if err != nil {
+		t.Fatalf("ReclaimExpiredLeases: %v", err)
+	}
+	if len(reclaimed) != 0 || len(ambiguous) != 0 {
+		t.Fatalf("reclaimer stole a renewed lease: reclaimed=%+v ambiguous=%+v", reclaimed, ambiguous)
+	}
+	current, err := s.GetAgent(ctx, ag.ID)
+	if err != nil || current.LeaseOwner != "worker-a" || current.LeaseEpoch != lease.LeaseEpoch {
+		t.Fatalf("renewed agent changed: %+v, %v", current, err)
+	}
+	if current.LeaseUntil == nil || !current.LeaseUntil.After(time.Now().UTC()) {
+		t.Fatalf("renewed lease_until was not preserved: %+v", current.LeaseUntil)
+	}
+}
+
+func TestFinishAgentFencesStaleEpochAndCommitsEventAtomically(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	ag := &Agent{SpaceID: "space-a", Name: "fix-ci", Purpose: "build"}
+	if err := s.CreateAgent(ctx, ag); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	lease, err := s.AcquireAgentLease(ctx, ag.ID, "worker-a", time.Minute)
+	if err != nil {
+		t.Fatalf("AcquireAgentLease: %v", err)
+	}
+	event := OrderedEventInput{
+		SpaceID: "space-a", AgentID: ag.ID, RunID: ag.ID, Kind: EventAgentFinished,
+		Data: json.RawMessage(`{"status":"succeeded"}`),
+	}
+	if err := s.FinishAgent(ctx, ag.ID, lease.LeaseEpoch+1, "succeeded", "res-1", event); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("FinishAgent with stale epoch = %v, want ErrLeaseLost", err)
+	}
+	if events, err := s.ListEventsAfterSeq(ctx, 0, "space-a", ag.ID, 0); err != nil || len(events) != 0 {
+		t.Fatalf("stale FinishAgent emitted events: %+v, %v", events, err)
+	}
+	badEvent := event
+	badEvent.Kind = EventAgentDelta
+	if err := s.FinishAgent(ctx, ag.ID, lease.LeaseEpoch, "succeeded", "res-1", badEvent); err == nil {
+		t.Fatal("FinishAgent should roll back when the event cannot be appended")
+	}
+	current, err := s.GetAgent(ctx, ag.ID)
+	if err != nil || current.Status != "running" || current.ResultID != "" || current.FinishedAt != nil {
+		t.Fatalf("failed event append did not roll back agent update: %+v, %v", current, err)
+	}
+	if err := s.FinishAgent(ctx, ag.ID, lease.LeaseEpoch, "succeeded", "res-1", event); err != nil {
+		t.Fatalf("FinishAgent: %v", err)
+	}
+	current, err = s.GetAgent(ctx, ag.ID)
+	if err != nil || current.Status != "succeeded" || current.ResultID != "res-1" || current.FinishedAt == nil || current.LeaseUntil != nil {
+		t.Fatalf("finished agent = %+v, %v", current, err)
+	}
+	events, err := s.ListEventsAfterSeq(ctx, 0, "space-a", ag.ID, 0)
+	if err != nil || len(events) != 1 || events[0].Kind != EventAgentFinished || events[0].Seq != 1 {
+		t.Fatalf("finished agent events = %+v, %v", events, err)
+	}
+}

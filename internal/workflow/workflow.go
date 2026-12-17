@@ -752,18 +752,21 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		return step(name, guarded)
 	}
-	spine, err := m.beginRunAgent(ctx, in)
+	spine, err := m.beginRunAgent(ctx, cancel, in)
 	if err != nil {
 		runSpan.End(err)
 		return nil, err
 	}
 	if spine != nil {
 		defer func() {
+			spine.stopRenew()
 			finalStatus := "failed"
 			if runVerdict != nil && runVerdict.Success {
 				finalStatus = "succeeded"
 			}
-			if errors.Is(runErr, context.Canceled) || m.runStopped(context.WithoutCancel(ctx), in.RunID) {
+			finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if errors.Is(runErr, context.Canceled) || m.runStopped(finishCtx, in.RunID) {
 				finalStatus = "cancelled"
 			}
 			if errors.Is(runErr, errWallBudgetExceeded) || (runVerdict != nil && runVerdict.BudgetHit == "wall_clock") {
@@ -773,8 +776,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			if runVerdict != nil {
 				resultID = runVerdict.ArtifactID
 			}
-			finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
 			spine.finish(finishCtx, finalStatus, resultID)
 		}()
 	}

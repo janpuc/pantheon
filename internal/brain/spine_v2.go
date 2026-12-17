@@ -259,22 +259,47 @@ func (s *Store) UpdateAgentRunInfo(ctx context.Context, agentID, name, purpose, 
 }
 
 // FinishAgent marks an Agent terminal only when the lease epoch still matches.
-func (s *Store) FinishAgent(ctx context.Context, agentID string, epoch int64, status, resultID string) error {
+// Any supplied events, normally agent.finished, commit in the same transaction
+// so a fenced stale worker cannot emit a terminal event.
+func (s *Store) FinishAgent(ctx context.Context, agentID string, epoch int64, status, resultID string, events ...OrderedEventInput) error {
 	if status == "" {
 		status = "failed"
 	}
 	now := time.Now().UTC()
-	res, err := s.exec(ctx, `UPDATE agents SET status = ?, result_id = ?, finished_at = ?, lease_until = NULL WHERE id = ? AND lease_epoch = ?`,
-		status, resultID, now, agentID, epoch)
+	var appended []OrderedEvent
+	err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET status = ?, result_id = ?, finished_at = ?, lease_until = NULL WHERE id = ? AND lease_epoch = ?`),
+			status, resultID, now, agentID, epoch)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrLeaseLost
+		}
+		for _, in := range events {
+			if strings.TrimSpace(in.Kind) == "" {
+				in.Kind = EventAgentFinished
+			}
+			if strings.TrimSpace(in.AgentID) == "" {
+				in.AgentID = agentID
+			}
+			ev, err := s.appendOrderedEventTx(ctx, tx, in)
+			if err != nil {
+				return err
+			}
+			appended = append(appended, ev)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrLeaseLost
+	for _, ev := range appended {
+		s.emitOrderedPulse(ev)
 	}
 	return nil
 }
@@ -351,8 +376,8 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context, newOwner string, ttl t
 		}
 		for _, ag := range expired {
 			newEpoch := ag.LeaseEpoch + 1
-			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = ?, lease_until = ? WHERE id = ? AND lease_epoch = ? AND status = 'running'`),
-				newOwner, newEpoch, now.Add(ttl), ag.ID, ag.LeaseEpoch)
+			res, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET lease_owner = ?, lease_epoch = ?, lease_until = ? WHERE id = ? AND lease_epoch = ? AND status = 'running' AND lease_until < ?`),
+				newOwner, newEpoch, now.Add(ttl), ag.ID, ag.LeaseEpoch, now)
 			if err != nil {
 				return err
 			}
