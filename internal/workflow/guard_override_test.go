@@ -20,8 +20,8 @@ func TestGuardRefusalAndSingleUseOverrideAudit(t *testing.T) {
 	ctx := context.Background()
 	in := RunInput{RunID: "agent-guard", ProjectID: "test-space"}
 	cmd := "kubectl delete pvc data-0"
-	if _, err := m.authorizeAgentCommand(ctx, in, cmd); err == nil || !strings.Contains(err.Error(), "hard-deny") {
-		t.Fatalf("ungranted command was not refused: %v", err)
+	if _, err := m.authorizeAgentCommand(ctx, in, cmd); err == nil || !strings.HasPrefix(err.Error(), agenttools.PolicyRefusalPrefix) || !strings.Contains(err.Error(), "hard-deny") {
+		t.Fatalf("ungranted command was not refused with the shared policy prefix: %v", err)
 	}
 	items, err := m.Brain.Store.ListOpenBlockedItems(ctx, "test-space")
 	if err != nil || len(items) != 1 {

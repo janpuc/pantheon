@@ -92,18 +92,18 @@ func cleanPreviewPath(raw string) (string, error) {
 		return ".", nil
 	}
 	if strings.ContainsRune(trimmed, '\x00') || strings.Contains(trimmed, `\`) {
-		return "", fmt.Errorf("preview path must be a relative workspace path")
+		return "", agenttools.PolicyRefusal("preview path must be a relative workspace path")
 	}
 	clean := path.Clean(trimmed)
 	if clean == "." {
 		return ".", nil
 	}
 	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", fmt.Errorf("preview path must stay inside the workspace")
+		return "", agenttools.PolicyRefusal("preview path must stay inside the workspace")
 	}
 	for part := range strings.SplitSeq(clean, "/") {
 		if part == ".git" || part == "node_modules" {
-			return "", fmt.Errorf("preview path cannot include %s", part)
+			return "", agenttools.PolicyRefusal("preview path cannot include %s", part)
 		}
 	}
 	return clean, nil

@@ -13,22 +13,22 @@ import (
 
 func (t *Toolset) confinedPath(path string) (string, error) {
 	if strings.ContainsRune(path, 0) {
-		return "", fmt.Errorf("path contains a NUL byte")
+		return "", PolicyRefusal("path contains a NUL byte")
 	}
 	clean := filepath.Clean(path)
 	if filepath.IsAbs(clean) {
 		var err error
 		clean, err = filepath.Rel(t.opts.WorkDir, clean)
 		if err != nil {
-			return "", fmt.Errorf("path is outside the sandbox work dir")
+			return "", PolicyRefusal("path is outside the sandbox work dir")
 		}
 	}
 	if !filepath.IsLocal(clean) {
-		return "", fmt.Errorf("path is outside the sandbox work dir")
+		return "", PolicyRefusal("path is outside the sandbox work dir")
 	}
 	for component := range strings.SplitSeq(clean, string(filepath.Separator)) {
 		if strings.EqualFold(component, ".git") {
-			return "", fmt.Errorf(".git paths are not accessible")
+			return "", PolicyRefusal(".git paths are not accessible")
 		}
 	}
 	return clean, nil
@@ -42,7 +42,7 @@ prefix=.
 while [ -n "$rest" ]; do
 	prefix="$prefix/${rest%%/*}"
 	if [ -L "$prefix" ]; then
-		printf '%s\n' "symlink paths are not accessible: $prefix" >&2
+		printf '%s\n' "` + PolicyRefusalPrefix + `symlink paths are not accessible: $prefix" >&2
 		exit 1
 	fi
 	case "$rest" in
@@ -252,7 +252,7 @@ func (t *Toolset) checkPublish(path, content string) error {
 
 func protectModuleLine(path, before, after string) error {
 	if filepath.Base(path) == "go.mod" && !slices.Equal(moduleLines(before), moduleLines(after)) {
-		return fmt.Errorf("cannot change the module line of an existing go.mod because it defines the repository's module identity")
+		return PolicyRefusal("cannot change the module line of an existing go.mod because it defines the repository's module identity")
 	}
 	return nil
 }

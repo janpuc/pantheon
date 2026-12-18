@@ -9,28 +9,31 @@ import (
 	"path"
 	"strings"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/redact"
 )
+
+var agentPantheonAllowedPrefixes = []string{
+	"/api/v1/runs", "/api/v1/forge", "/api/v1/status", "/api/v1/projects",
+	"/api/v1/snapshot", "/api/v1/rsi/metrics", "/api/v1/agents", "/api/v1/incidents",
+	"/api/v1/watchers", "/api/v1/rules", "/api/v1/scoreboard", "/api/v1/spaces", "/api/v1/reveal",
+}
 
 func agentPantheonGET(api *http.ServeMux) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, target string) (string, error) {
 		u, err := url.ParseRequestURI(target)
 		if err != nil || u.IsAbs() || u.RawPath != "" || u.Path != path.Clean(u.Path) || strings.Contains(u.Path, "\\") {
-			return "", fmt.Errorf("A local Pantheon API path is required")
+			return "", agenttools.PolicyRefusal("A local Pantheon API path is required. Allowed Pantheon API prefixes: %s", strings.Join(agentPantheonAllowedPrefixes, ", "))
 		}
 		allowed := false
-		for _, prefix := range []string{
-			"/api/v1/runs", "/api/v1/forge", "/api/v1/status", "/api/v1/projects",
-			"/api/v1/snapshot", "/api/v1/rsi/metrics", "/api/v1/agents", "/api/v1/incidents",
-			"/api/v1/watchers", "/api/v1/rules", "/api/v1/scoreboard", "/api/v1/spaces", "/api/v1/reveal",
-		} {
+		for _, prefix := range agentPantheonAllowedPrefixes {
 			if u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/") {
 				allowed = true
 				break
 			}
 		}
 		if !allowed {
-			return "", fmt.Errorf("This path is not available to the worker")
+			return "", agenttools.PolicyRefusal("This path is not available to the worker. Allowed Pantheon API prefixes: %s", strings.Join(agentPantheonAllowedPrefixes, ", "))
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.RequestURI(), nil)
 		if err != nil {

@@ -368,7 +368,7 @@ func collectAgentChange(ctx context.Context, in RunInput, tools *agenttools.Tool
 // agentPublishPathError rejects product paths Forge cannot publish.
 func agentPublishPathError(path string) error {
 	if clean, ok := forge.ProductPath(path); !ok || clean != path || forge.IsSecretPath(path) {
-		return fmt.Errorf("Forge cannot publish the path %q", path)
+		return agenttools.PolicyRefusal("Forge cannot publish the path %q", path)
 	}
 	return nil
 }
