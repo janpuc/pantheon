@@ -728,6 +728,28 @@ func TestLandEmptyCommitAndBestEffortMirrorRedaction(t *testing.T) {
 	}
 }
 
+func TestTitleIsRefusalOrChatter(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"I can't complete this task as specified because I don't have access to", true},
+		{"I'm sorry but I cannot do that", true},
+		{"I fixed the tests and updated the docs", true},
+		{"Sorry, this request needs more context", true},
+		{"As an AI language model I cannot edit files", true},
+		{"The worker is unable to connect to the repository", true},
+		{"Add edit support to existing todo app", false},
+		{"Update the sensor fallback behavior", false},
+		{"I/O scheduler latency improvements", false},
+		{"", false},
+	} {
+		if got := TitleIsRefusalOrChatter(tc.raw); got != tc.want {
+			t.Errorf("TitleIsRefusalOrChatter(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestSanitizeChangeTitleAndLandClosesLegacyInbox(t *testing.T) {
 	got := SanitizeChangeTitle("# `todo-go` — Build SQLite CLI\nRequirements:\n- Add list command", "fallback")
 	if got != "todo-go - Build SQLite CLI" {

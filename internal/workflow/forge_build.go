@@ -184,7 +184,7 @@ func (m *Manager) dispatchTitle(ctx context.Context, in RunInput) string {
 		return fallback
 	}
 	title := forge.SanitizeChangeTitle(res.Text, fallback)
-	if len(strings.Fields(title)) < 3 {
+	if forge.TitleIsRefusalOrChatter(res.Text) || forge.TitleIsRefusalOrChatter(title) || len(strings.Fields(title)) < 3 {
 		return fallback
 	}
 	return title
