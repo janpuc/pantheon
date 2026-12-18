@@ -150,6 +150,9 @@ func (s *Store) AdmitLesson(ctx context.Context, l *Lesson, ev *LessonEvidence) 
 		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM lessons WHERE dedupe_key = ?`), l.DedupeKey).Scan(&savedID); err != nil {
 			return err
 		}
+		if err := s.lockLesson(ctx, tx, savedID); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO lesson_evidence (lesson_id, source_kind, source_id, detail, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(lesson_id, source_kind, source_id) DO NOTHING`),
 			savedID, ev.SourceKind, ev.SourceID, ev.Detail, now)
 		if err != nil {
@@ -167,16 +170,19 @@ func (s *Store) AdmitLesson(ctx context.Context, l *Lesson, ev *LessonEvidence) 
 	return s.GetLesson(ctx, savedID)
 }
 
-func (s *Store) refreshLessonSupport(ctx context.Context, tx *sql.Tx, lessonID string, now time.Time) error {
-	if s.driver == DriverPostgres {
-		// Serialize support recounts per lesson. Without the row lock two transactions
-		// adding different evidence can each count before seeing the other's insert and
-		// write the same stale support. SQLite already serializes writers.
-		var locked string
-		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM lessons WHERE id = ? FOR UPDATE`), lessonID).Scan(&locked); err != nil {
-			return err
-		}
+// lockLesson takes the lesson row lock on Postgres before any evidence row is touched.
+// Every writer locks the parent first, so evidence changes and support recounts for one
+// lesson serialize and cannot deadlock on foreign key locks. SQLite serializes writers.
+func (s *Store) lockLesson(ctx context.Context, tx *sql.Tx, lessonID string) error {
+	if s.driver != DriverPostgres {
+		return nil
 	}
+	var locked string
+	return tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM lessons WHERE id = ? FOR UPDATE`), lessonID).Scan(&locked)
+}
+
+// refreshLessonSupport recounts live evidence. Callers hold the lesson lock.
+func (s *Store) refreshLessonSupport(ctx context.Context, tx *sql.Tx, lessonID string, now time.Time) error {
 	var live int
 	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM lesson_evidence WHERE lesson_id = ? AND withdrawn_at IS NULL`), lessonID).Scan(&live); err != nil {
 		return err
@@ -234,25 +240,43 @@ func (s *Store) SetLessonStatus(ctx context.Context, id string, status LessonSta
 	if actor == "" {
 		actor = "user"
 	}
+	id = strings.TrimSpace(id)
 	now := time.Now().UTC()
-	query := `UPDATE lessons SET status = ?, status_actor = ?, status_changed_at = ?, updated_at = ? WHERE id = ?`
-	if status == LessonStatusAdopted {
-		// A lesson whose evidence was all withdrawn has nothing left to stand on.
-		query += ` AND EXISTS (SELECT 1 FROM lesson_evidence e WHERE e.lesson_id = lessons.id AND e.withdrawn_at IS NULL)`
-	}
-	res, err := s.exec(ctx, query, string(status), actor, now, now, strings.TrimSpace(id))
-	if err != nil {
-		return nil, err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return nil, err
-	} else if n == 0 {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// Lock first, then check evidence in a fresh statement, so an adoption cannot
+		// race the withdrawal of the last evidence and undo its retirement.
+		if err := s.lockLesson(ctx, tx, id); err != nil {
+			return err
+		}
 		if status == LessonStatusAdopted {
-			if l, gerr := s.GetLesson(ctx, id); gerr == nil && l.EvidenceCount == 0 {
-				return nil, fmt.Errorf("%w: a lesson with no live evidence cannot be adopted", ErrLessonInvalid)
+			var live int
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM lesson_evidence WHERE lesson_id = ? AND withdrawn_at IS NULL`), id).Scan(&live); err != nil {
+				return err
+			}
+			if live == 0 {
+				var exists int
+				if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM lessons WHERE id = ?`), id).Scan(&exists); err != nil {
+					return err
+				}
+				if exists == 0 {
+					return sql.ErrNoRows
+				}
+				return fmt.Errorf("%w: a lesson with no live evidence cannot be adopted", ErrLessonInvalid)
 			}
 		}
-		return nil, sql.ErrNoRows
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE lessons SET status = ?, status_actor = ?, status_changed_at = ?, updated_at = ? WHERE id = ?`), string(status), actor, now, now, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return sql.ErrNoRows
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return s.GetLesson(ctx, id)
 }
@@ -281,6 +305,9 @@ func (s *Store) RecordLessonUsage(ctx context.Context, lessonIDs []string, runID
 func (s *Store) WithdrawLessonEvidence(ctx context.Context, lessonID, sourceKind, sourceID string) error {
 	now := time.Now().UTC()
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := s.lockLesson(ctx, tx, lessonID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE lesson_evidence SET withdrawn_at = ? WHERE lesson_id = ? AND source_kind = ? AND source_id = ? AND withdrawn_at IS NULL`),
 			now, lessonID, sourceKind, sourceID); err != nil {
 			return err
@@ -290,6 +317,9 @@ func (s *Store) WithdrawLessonEvidence(ctx context.Context, lessonID, sourceKind
 }
 
 func (s *Store) withdrawLessonLiveEvidence(ctx context.Context, tx *sql.Tx, lessonID string, now time.Time) error {
+	if err := s.lockLesson(ctx, tx, lessonID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE lesson_evidence SET withdrawn_at = ? WHERE lesson_id = ? AND withdrawn_at IS NULL`), now, lessonID); err != nil {
 		return err
 	}
