@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -50,8 +51,10 @@ type agentConversation struct {
 	failedVerify          int
 	maxSameToolError      int
 	toolErrStreak         map[string]int
+	repeatMu              sync.Mutex
 	repeatCalls           map[string]*agentRepeatCall
 	treeVersion           int
+	finishReserveActive   bool
 	untrustedNonce        string
 	hadFailover           bool
 	spine                 *runAgentSpine
@@ -63,6 +66,7 @@ type agentConversation struct {
 
 type agentRepeatCall struct {
 	failStreak     int
+	failTree       int
 	verified       bool
 	verifiedTree   int
 	verifiedOutput string
@@ -218,6 +222,8 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 	bundle := generatedBundle{Role: in.Role, Model: in.Model, RouteReason: in.RouteReason}
 	opts := m.agentToolOptions(in, h, a.Base, a)
 	opts.UntrustedNonce = a.ensureUntrustedNonce()
+	opts.Gate = a.toolGate(m.Metrics)
+	opts.Record = a.recordRepeatOutcome
 	tools, err := agenttools.NewToolset(m.Runtime, h, opts)
 	if err != nil {
 		return bundle, err
@@ -279,11 +285,15 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 				return bundle, err
 			}
 		}
-		finishReserve := turnLimit-a.turns <= agentFinishReserveTurns
+		// Very small turn limits (tests, quick fixes) have no room for a reserve.
+		finishReserve := turnLimit > agentFinishReserveTurns && turnLimit-a.turns <= agentFinishReserveTurns
 		if finishReserve {
 			a.notifyFinishReserve()
 		}
 		a.turns++
+		// The reserve is enforced at dispatch only on the API path. A subscription CLI runs
+		// the whole session in one call and enforces its own MaxSteps.
+		a.setFinishReserve(finishReserve && !sub)
 		if sub {
 			result, err := m.runAgentSubscription(runStep, nextSeq, in, h, opts, a, attempt)
 			if err != nil {
@@ -528,16 +538,6 @@ func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt
 
 const agentRepeatGuardFailMessage = "Pantheon repeat guard: this identical call already failed 2 times in a row and was not executed again. Change approach, for example fix the arguments, read the target file, or use a different tool."
 
-var agentVerificationCommandPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`\bgo\s+test\b`),
-	regexp.MustCompile(`\bgo\s+vet\b`),
-	regexp.MustCompile(`\bgofmt\b`),
-	regexp.MustCompile(`\bnpm\s+run\s+build\b`),
-	regexp.MustCompile(`\bnpm\s+test\b`),
-	regexp.MustCompile(`\bhelm\s+lint\b`),
-	regexp.MustCompile(`\btools/rsi\b`),
-}
-
 func agentRepeatKey(name, rawArgs string) string {
 	normalized := strings.TrimSpace(rawArgs)
 	if normalized == "" {
@@ -567,11 +567,99 @@ func isAgentVerificationCall(name, rawArgs string) bool {
 	if json.Unmarshal([]byte(rawArgs), &args) != nil {
 		return false
 	}
-	command := strings.Join(strings.Fields(args.Command), " ")
-	for _, pattern := range agentVerificationCommandPatterns {
-		if pattern.MatchString(command) {
-			return true
+	return agentReadOnlyVerification(args.Command)
+}
+
+var (
+	agentVerifyCdPrefix   = regexp.MustCompile(`^cd\s+[\w./-]+\s*&&\s*`)
+	agentVerifyEnvPrefix  = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+`)
+	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint|go\s+run\s+\./tools/rsi)\b`)
+	agentVerifyMutating   = regexp.MustCompile(`(?:^|\s)(?:-w|-fix|--fix|-update|--update|--write)(?:[\s=]|$)`)
+	agentVerifyPipeFilter = regexp.MustCompile(`^(?:head|tail|grep|sort|uniq|wc|cat)\b`)
+)
+
+// agentReadOnlyVerification reports whether a shell command is a known read-only check.
+// Only those results may be replayed by the repeat guard. It accepts an optional cd
+// prefix, env assignments, 2>&1 and pipes into text filters. Lists, redirections,
+// substitutions and write flags such as gofmt -w make it an ordinary command.
+func agentReadOnlyVerification(command string) bool {
+	cmd := strings.Join(strings.Fields(command), " ")
+	cmd = agentVerifyCdPrefix.ReplaceAllString(cmd, "")
+	cmd = strings.ReplaceAll(cmd, "2>&1", "")
+	segments, ok := splitAgentPipeline(cmd)
+	if !ok || len(segments) == 0 {
+		return false
+	}
+	first := agentVerifyEnvPrefix.ReplaceAllString(segments[0], "")
+	if !agentVerifyCommand.MatchString(first) || agentVerifyMutating.MatchString(first) {
+		return false
+	}
+	for _, seg := range segments[1:] {
+		if !agentVerifyPipeFilter.MatchString(seg) || strings.Contains(seg, " -i") {
+			return false
 		}
+	}
+	return true
+}
+
+// splitAgentPipeline splits on unquoted pipes and refuses any unquoted list, redirection,
+// subshell or substitution. Double quoted $ and backticks are refused too.
+func splitAgentPipeline(cmd string) ([]string, bool) {
+	var segments []string
+	var cur strings.Builder
+	var quote rune
+	runes := []rune(cmd)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			}
+		case quote == '"':
+			if r == '$' || r == '`' || r == '\\' {
+				return nil, false
+			}
+			if r == '"' {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '|':
+			if i+1 < len(runes) && runes[i+1] == '|' {
+				return nil, false
+			}
+			segments = append(segments, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			continue
+		case strings.ContainsRune(";&<>`$(){}\n\\", r):
+			return nil, false
+		}
+		cur.WriteRune(r)
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	segments = append(segments, strings.TrimSpace(cur.String()))
+	for _, seg := range segments {
+		if seg == "" {
+			return nil, false
+		}
+	}
+	return segments, true
+}
+
+// agentCallMayChangeTree reports whether a call can change the working tree. A
+// successful edit does. Any run command that is not a known read-only check may write
+// files even when it fails (sed -i, go generate, gofmt -w), and so may Code Mode.
+func agentCallMayChangeTree(name, rawArgs string, failed bool) bool {
+	switch name {
+	case "write_file", "edit_file":
+		return !failed
+	case "run":
+		return !isAgentVerificationCall(name, rawArgs)
+	case "code":
+		return true
 	}
 	return false
 }
@@ -583,18 +671,50 @@ func verificationCallPassed(name, output string) bool {
 	return true
 }
 
+func (a *agentConversation) setFinishReserve(active bool) {
+	if a == nil {
+		return
+	}
+	a.repeatMu.Lock()
+	a.finishReserveActive = active
+	a.repeatMu.Unlock()
+}
+
+// toolGate enforces the finish reserve and the repeat guard at dispatch, so a call the
+// model makes outside the offered schema or through run MCP is refused the same way.
+func (a *agentConversation) toolGate(metrics *telemetry.Metrics) func(name, rawArgs string) (string, bool) {
+	return func(name, rawArgs string) (string, bool) {
+		if a == nil {
+			return "", false
+		}
+		a.repeatMu.Lock()
+		reserve := a.finishReserveActive
+		a.repeatMu.Unlock()
+		if reserve && !slices.Contains(agentFinishReserveToolNames, name) {
+			return agenttools.PolicyRefusalMessage("the turn limit reserve is active. Only finish, git_diff and read_file remain. Call finish with your summary now"), true
+		}
+		msg, kind, blocked := a.repeatGuardHit(name, rawArgs)
+		if !blocked {
+			return "", false
+		}
+		if metrics != nil {
+			metrics.ObserveAgentRepeatGuard(kind)
+		}
+		return msg, kind == "fail"
+	}
+}
+
 func (a *agentConversation) repeatGuardHit(name, rawArgs string) (message, kind string, blocked bool) {
 	if a == nil {
 		return "", "", false
 	}
-	if a.repeatCalls == nil {
-		a.repeatCalls = make(map[string]*agentRepeatCall)
-	}
+	a.repeatMu.Lock()
+	defer a.repeatMu.Unlock()
 	entry := a.repeatCalls[agentRepeatKey(name, rawArgs)]
 	if entry == nil {
 		return "", "", false
 	}
-	if entry.failStreak >= 2 {
+	if entry.failStreak >= 2 && entry.failTree == a.treeVersion {
 		return agentRepeatGuardFailMessage, "fail", true
 	}
 	if entry.verified && entry.verifiedTree == a.treeVersion && isAgentVerificationCall(name, rawArgs) {
@@ -607,10 +727,12 @@ func (a *agentConversation) recordRepeatOutcome(name, rawArgs, output string, fa
 	if a == nil {
 		return
 	}
+	a.repeatMu.Lock()
+	defer a.repeatMu.Unlock()
 	if a.repeatCalls == nil {
 		a.repeatCalls = make(map[string]*agentRepeatCall)
 	}
-	if name == "write_file" || name == "edit_file" {
+	if agentCallMayChangeTree(name, rawArgs, failed) {
 		a.treeVersion++
 	}
 	key := agentRepeatKey(name, rawArgs)
@@ -620,7 +742,12 @@ func (a *agentConversation) recordRepeatOutcome(name, rawArgs, output string, fa
 			entry = &agentRepeatCall{}
 			a.repeatCalls[key] = entry
 		}
+		if entry.failStreak > 0 && entry.failTree != a.treeVersion {
+			// The tree changed since the last failure, so this failure starts a new streak.
+			entry.failStreak = 0
+		}
 		entry.failStreak++
+		entry.failTree = a.treeVersion
 		entry.verified = false
 		entry.verifiedOutput = ""
 		return
@@ -660,18 +787,6 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			output, failed = "Tool batch reached its time limit", true
 		case finished:
 			output, failed = "Tool skipped because finish already completed", true
-		case func() bool {
-			msg, kind, blocked := a.repeatGuardHit(call.Function.Name, call.Function.Arguments)
-			if !blocked {
-				return false
-			}
-			output, failed = msg, kind == "fail"
-			if m.Metrics != nil {
-				m.Metrics.ObserveAgentRepeatGuard(kind)
-			}
-			a.recordToolOutcome(call.Function.Name, failed)
-			return true
-		}():
 		default:
 			var durable *brain.ToolCall
 			var effect brain.ToolCallEffect
@@ -687,7 +802,6 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			if !durableBlocked {
 				output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
 				a.recordToolOutcome(call.Function.Name, failed)
-				a.recordRepeatOutcome(call.Function.Name, call.Function.Arguments, output, failed)
 				if durable != nil {
 					if ferr := a.spine.finishTool(batchCtx, durable, effect, output, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
 						m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", call.Function.Name, "err", ferr)

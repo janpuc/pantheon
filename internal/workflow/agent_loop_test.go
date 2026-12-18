@@ -370,9 +370,9 @@ func TestAgentProgressNudgesReplay(t *testing.T) {
 	const wrapUp = "Wrap up. Write what is missing, run the relevant tests, and call finish."
 	wrapAt := time.Now().Add(time.Hour)
 	journal := map[string][]byte{}
-	check := func(step stepRunner) agentConversation {
+	check := func(step stepRunner) *agentConversation {
 		t.Helper()
-		var a agentConversation
+		a := &agentConversation{}
 		for a.turns = 0; a.turns <= 15; a.turns++ {
 			if err := a.nudgeProgress(step, 60, wrapAt, 1, a.turns+1); err != nil {
 				t.Fatal(err)
@@ -528,13 +528,17 @@ func newRepeatGuardTestContext(t *testing.T) (*Manager, RunInput, runtime.Sandbo
 
 func TestAgentRepeatGuardBlocksThirdIdenticalFailure(t *testing.T) {
 	m, in, h, ctx := newRepeatGuardTestContext(t)
-	tools, err := agenttools.NewToolset(m.Runtime, h, agenttools.Options{WorkDir: h.WorkDir})
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(h.WorkDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a := &agentConversation{}
+	opts := agenttools.Options{WorkDir: h.WorkDir, Gate: a.toolGate(m.Metrics), Record: a.recordRepeatOutcome}
+	tools, err := agenttools.NewToolset(m.Runtime, h, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	call := engine.ToolCall{ID: "call-fail", Type: "function", Function: engine.ToolFunction{
-		Name: "run", Arguments: `{"command":"printf x >> hits && exit 1"}`,
+		Name: "edit_file", Arguments: `{"path":"main.go","old_text":"missing text","new_text":"x"}`,
 	}}
 	for i := range 3 {
 		results, err := m.runAgentToolBatch(ctx, in, tools, []engine.ToolCall{call}, i+1, 1, fmt.Sprintf("agent_tools_1_%d", i+1), a)
@@ -543,18 +547,14 @@ func TestAgentRepeatGuardBlocksThirdIdenticalFailure(t *testing.T) {
 		}
 		out := results[0].Message.Content
 		if i < 2 {
-			if strings.Contains(out, "Pantheon repeat guard") || !strings.Contains(out, "Exit code: 1") {
-				t.Fatalf("attempt %d output = %q", i+1, out)
+			if strings.Contains(out, "Pantheon repeat guard") {
+				t.Fatalf("attempt %d was blocked too early: %q", i+1, out)
 			}
 			continue
 		}
 		if !strings.Contains(out, "Pantheon repeat guard") || !strings.Contains(out, "failed 2 times") || !strings.Contains(out, "Change approach") {
 			t.Fatalf("third attempt was not blocked by the repeat guard: %q", out)
 		}
-	}
-	hits, err := os.ReadFile(filepath.Join(h.WorkDir, "hits"))
-	if err != nil || strings.Count(string(hits), "x") != 2 {
-		t.Fatalf("blocked call still executed: hits=%q err=%v", hits, err)
 	}
 	if got := repeatGuardCount(t, m, "fail"); got != 1 {
 		t.Fatalf("repeat guard fail counter = %v, want 1", got)
@@ -570,11 +570,81 @@ func TestAgentRepeatGuardBlocksThirdIdenticalFailure(t *testing.T) {
 	}
 }
 
+func TestAgentRepeatGuardAllowsRetryAfterTreeChange(t *testing.T) {
+	a := &agentConversation{}
+	test := `{"command":"go test ./internal/usage/"}`
+	a.recordRepeatOutcome("run", test, "FAIL", true)
+	a.recordRepeatOutcome("run", test, "FAIL", true)
+	if _, _, blocked := a.repeatGuardHit("run", test); !blocked {
+		t.Fatal("a third identical failing check on an unchanged tree must be blocked")
+	}
+	a.recordRepeatOutcome("edit_file", `{"path":"internal/usage/types.go"}`, "Edited", false)
+	if _, _, blocked := a.repeatGuardHit("run", test); blocked {
+		t.Fatal("a failing check must be allowed again after an edit")
+	}
+	a.recordRepeatOutcome("run", test, "FAIL", true)
+	if _, _, blocked := a.repeatGuardHit("run", test); blocked {
+		t.Fatal("one failure after the edit must not reuse the old streak")
+	}
+	edit := `{"path":"x.go","old_text":"a","new_text":"b"}`
+	a.recordRepeatOutcome("edit_file", edit, "not found", true)
+	a.recordRepeatOutcome("edit_file", edit, "not found", true)
+	if _, _, blocked := a.repeatGuardHit("edit_file", edit); !blocked {
+		t.Fatal("a failed edit must not count as a tree change that resets its own streak")
+	}
+}
+
+func TestAgentRepeatGuardTreatsMutatingCommandsAsChange(t *testing.T) {
+	vet := `{"command":"go vet ./..."}`
+	for _, mutating := range []string{
+		`{"command":"sed -i s/a/b/ internal/x.go"}`,
+		`{"command":"gofmt -w ."}`,
+		`{"command":"go generate ./... && false"}`,
+	} {
+		a := &agentConversation{}
+		a.recordRepeatOutcome("run", vet, "ok", false)
+		if _, kind, blocked := a.repeatGuardHit("run", vet); !blocked || kind != "verify" {
+			t.Fatal("an identical passing check on an unchanged tree must be replayed")
+		}
+		a.recordRepeatOutcome("run", mutating, "", true)
+		if _, _, blocked := a.repeatGuardHit("run", vet); blocked {
+			t.Fatalf("%s must invalidate the passing check even when it fails", mutating)
+		}
+	}
+}
+
+func TestAgentToolGateEnforcesFinishReserveAtDispatch(t *testing.T) {
+	m, _, h, _ := newRepeatGuardTestContext(t)
+	a := &agentConversation{}
+	tools, err := agenttools.NewToolset(m.Runtime, h, agenttools.Options{WorkDir: h.WorkDir, Gate: a.toolGate(m.Metrics), Record: a.recordRepeatOutcome})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.setFinishReserve(true)
+	out, failed, _ := tools.Dispatch(t.Context(), "write_file", `{"path":"late.go","content":"package main\n"}`)
+	if !failed || !strings.HasPrefix(out, agenttools.PolicyRefusalPrefix) || !strings.Contains(out, "turn limit reserve") {
+		t.Fatalf("off schema call in the reserve was not refused: failed=%v out=%q", failed, out)
+	}
+	if _, err := os.Stat(filepath.Join(h.WorkDir, "late.go")); !os.IsNotExist(err) {
+		t.Fatalf("refused write still executed: %v", err)
+	}
+	if out, failed, _ := tools.Dispatch(t.Context(), "git_diff", `{"stat_only":true}`); failed && strings.Contains(out, "turn limit reserve") {
+		t.Fatalf("git_diff must stay available in the reserve: %q", out)
+	}
+	a.setFinishReserve(false)
+	if out, failed, _ := tools.Dispatch(t.Context(), "write_file", `{"path":"late.go","content":"package main\n"}`); failed {
+		t.Fatalf("write outside the reserve failed: %q", out)
+	}
+}
+
 func TestAgentRepeatGuardReusesPassingVerificationUntilEdit(t *testing.T) {
 	m, in, h, ctx := newRepeatGuardTestContext(t)
 	sensorCalls := 0
+	a := &agentConversation{}
 	tools, err := agenttools.NewToolset(m.Runtime, h, agenttools.Options{
 		WorkDir: h.WorkDir,
+		Gate:    a.toolGate(m.Metrics),
+		Record:  a.recordRepeatOutcome,
 		RunSensors: func(context.Context) ([]brain.SensorVerdict, bool) {
 			sensorCalls++
 			return []brain.SensorVerdict{{Name: "go-test", Passed: true}}, true
@@ -583,7 +653,6 @@ func TestAgentRepeatGuardReusesPassingVerificationUntilEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &agentConversation{}
 	runBatch := func(call engine.ToolCall, seq int) string {
 		t.Helper()
 		results, err := m.runAgentToolBatch(ctx, in, tools, []engine.ToolCall{call}, seq, 1, fmt.Sprintf("agent_tools_1_%d", seq), a)
@@ -631,7 +700,15 @@ func TestAgentVerificationCallDetection(t *testing.T) {
 		{"run", `{"command":"npm test"}`, true},
 		{"run", `{"command":"helm lint charts/pantheon"}`, true},
 		{"run", `{"command":"go run ./tools/rsi --suite=core --out=/tmp/rsi"}`, true},
+		{"run", `{"command":"go test ./... 2>&1 | grep -E \"^(--- FAIL|FAIL|ok)\" | head -40"}`, true},
 		{"run", `{"command":"ls -la"}`, false},
+		{"run", `{"command":"gofmt -w ."}`, false},
+		{"run", `{"command":"gofmt -s -l internal; go vet ./..."}`, false},
+		{"run", `{"command":"go test ./... > out.txt"}`, false},
+		{"run", `{"command":"go test ./... | tee out.txt"}`, false},
+		{"run", `{"command":"go test $(go list ./...)"}`, false},
+		{"run", `{"command":"go test ./... -update"}`, false},
+		{"run", `{"command":"go test ./... || true"}`, false},
 		{"read_file", `{"path":"main.go"}`, false},
 	} {
 		if got := isAgentVerificationCall(tc.name, tc.args); got != tc.want {

@@ -48,7 +48,12 @@ type Options struct {
 	UntrustedNonce string
 	Limits         Limits
 	Observe        func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
-	Session        context.Context
+	// Gate runs after Observe and before the tool on every dispatch path. A non-empty
+	// refusal replaces the call, so the tool never executes.
+	Gate func(name, argsJSON string) (refusal string, isError bool)
+	// Record sees the outcome of every executed call.
+	Record  func(name, argsJSON, output string, isError bool)
+	Session context.Context
 }
 
 type Toolset struct {
@@ -292,6 +297,14 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 		if done != nil {
 			defer func() { done(output, isError, finished) }()
 		}
+	}
+	if t.opts.Gate != nil {
+		if refusal, refusedErr := t.opts.Gate(name, argsJSON); refusal != "" {
+			return redact.RedactText(refusal), refusedErr, false
+		}
+	}
+	if t.opts.Record != nil {
+		defer func() { t.opts.Record(name, argsJSON, output, isError) }()
 	}
 	for _, d := range t.tools() {
 		if d.name == name {
