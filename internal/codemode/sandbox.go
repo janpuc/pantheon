@@ -3,8 +3,10 @@ package codemode
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -95,12 +97,186 @@ func WithRunOrigin(ctx context.Context, origin *brain.RunOrigin) context.Context
 }
 
 func RunOriginFromContext(ctx context.Context) *brain.RunOrigin {
-	origin, _ := ctx.Value(runOriginKey{}).(*brain.RunOrigin)
+	origin, ok := ctx.Value(runOriginKey{}).(*brain.RunOrigin)
+	if !ok || origin == nil {
+		return nil
+	}
 	return origin
+}
+
+type spaceIDKey struct{}
+
+// WithSpaceID binds a Code Mode context to one Space for MCP route ACL checks.
+func WithSpaceID(ctx context.Context, spaceID string) context.Context {
+	return context.WithValue(ctx, spaceIDKey{}, strings.TrimSpace(spaceID))
+}
+
+type changeActorKey struct{}
+
+// WithChangeActor binds an explicit Forge landing actor to a context.
+func WithChangeActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, changeActorKey{}, strings.TrimSpace(actor))
+}
+
+// ChangeActorFromContext returns the explicit Forge landing actor bound to ctx, if any.
+func ChangeActorFromContext(ctx context.Context) string {
+	actor, _ := ctx.Value(changeActorKey{}).(string)
+	return strings.TrimSpace(actor)
+}
+
+type mcpRoutePolicyKey struct{}
+
+// WithMCPRoutePolicy overrides the Space MCP route policy for one Code Mode context.
+// Forked children use it to enforce the intersection of parent and target route ACLs.
+func WithMCPRoutePolicy(ctx context.Context, policy *brain.ProjectManifest) context.Context {
+	if policy == nil {
+		return ctx
+	}
+	copy := *policy
+	copy.AllowedMCPRoutes = append([]string(nil), policy.AllowedMCPRoutes...)
+	return context.WithValue(ctx, mcpRoutePolicyKey{}, &copy)
+}
+
+func mcpRoutePolicyFromContext(ctx context.Context) *brain.ProjectManifest {
+	policy, _ := ctx.Value(mcpRoutePolicyKey{}).(*brain.ProjectManifest)
+	return policy
+}
+
+// SpaceIDFromContext resolves the active Space from WithSpaceID or a RunOrigin.
+func SpaceIDFromContext(ctx context.Context) string {
+	if id, ok := ctx.Value(spaceIDKey{}).(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
+	}
+	if origin := RunOriginFromContext(ctx); origin != nil {
+		return strings.TrimSpace(origin.ProjectID)
+	}
+	return ""
+}
+
+func (e *Engine) manifestForSpace(ctx context.Context, spaceID string) (brain.ProjectManifest, bool, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if policy := mcpRoutePolicyFromContext(ctx); policy != nil {
+		return *policy, policy.MCPRoutesConfigured, nil
+	}
+	if spaceID == "" {
+		return brain.ProjectManifest{}, false, nil
+	}
+	if e.Brain == nil || e.Brain.Store == nil {
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
+	}
+	project, err := e.Brain.Store.GetProject(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A bound Space that cannot be found must deny every MCP route.
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
+	}
+	if err != nil {
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, err
+	}
+	if project == nil {
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
+	}
+	return project.Manifest, project.Manifest.MCPRoutesConfigured, nil
+}
+
+func (e *Engine) mcpRouteAllowed(ctx context.Context, spaceID, route string) (bool, error) {
+	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
+	if err != nil {
+		return false, err
+	}
+	if !configured {
+		return true, nil
+	}
+	return manifest.AllowsMCPRoute(route), nil
+}
+
+func (e *Engine) allowedMCPServers(ctx context.Context, spaceID string) []string {
+	if e.MCP == nil {
+		return nil
+	}
+	servers := e.MCP.Servers()
+	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
+	if err != nil {
+		return nil
+	}
+	if !configured {
+		return servers
+	}
+	out := make([]string, 0, len(servers))
+	for _, server := range servers {
+		if manifest.AllowsMCPRoute(server) {
+			out = append(out, server)
+		}
+	}
+	return out
+}
+
+func (e *Engine) lineageHasPurpose(ctx context.Context, agentID, purpose string) bool {
+	purpose = strings.ToLower(strings.TrimSpace(purpose))
+	if purpose == "" || strings.TrimSpace(agentID) == "" || e.Brain == nil || e.Brain.Store == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	id := strings.TrimSpace(agentID)
+	for id != "" && !seen[id] && len(seen) < 64 {
+		seen[id] = true
+		ag, err := e.Brain.Store.GetAgent(ctx, id)
+		if err != nil || ag == nil {
+			break
+		}
+		if strings.EqualFold(strings.TrimSpace(ag.Purpose), purpose) {
+			return true
+		}
+		id = strings.TrimSpace(ag.ParentID)
+	}
+	return false
+}
+
+func (e *Engine) crossSpaceRunPolicy(ctx context.Context, parentSpace, targetSpace string) (*brain.ProjectManifest, error) {
+	if parentSpace == "" {
+		return nil, fmt.Errorf("A parent Space is required to start a run in Space %s", targetSpace)
+	}
+	if e.Brain == nil || e.Brain.Store == nil {
+		return nil, fmt.Errorf("brain store is not configured for cross-Space startRun")
+	}
+	parentProject, err := e.Brain.Store.GetProject(ctx, parentSpace)
+	if err != nil {
+		return nil, fmt.Errorf("load parent Space %s: %w", parentSpace, err)
+	}
+	targetProject, err := e.Brain.Store.GetProject(ctx, targetSpace)
+	if err != nil {
+		return nil, fmt.Errorf("load target Space %s: %w", targetSpace, err)
+	}
+	if parentProject == nil || targetProject == nil {
+		return nil, fmt.Errorf("Space lookup failed for cross-Space startRun")
+	}
+	if parentProject.Manifest.AllowsForkTarget(targetSpace) {
+		return nil, nil
+	}
+	policy := parentProject.Manifest.IntersectMCPRoutes(targetProject.Manifest)
+	if policy.MCPRoutesConfigured && len(policy.AllowedMCPRoutes) == 0 {
+		return nil, fmt.Errorf("Starting a run in Space %s from Space %s is denied because they share no allowed MCP routes", targetSpace, parentSpace)
+	}
+	return &policy, nil
 }
 
 type RunStarter interface {
 	StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error)
+}
+
+// ForkRunRequest carries the parent lineage and effective route policy for a cross-Space run.
+type ForkRunRequest struct {
+	ProjectID        string
+	Prompt           string
+	RepoURL          string
+	Budget           brain.RunBudget
+	ParentRunID      string
+	InheritedPurpose string
+	MCPRoutePolicy   *brain.ProjectManifest
+}
+
+// ForkRunStarter starts a child run with parent lineage and an optional MCP route restriction.
+type ForkRunStarter interface {
+	StartForkRun(ctx context.Context, req ForkRunRequest) (*brain.Run, error)
 }
 
 type RunCanceller interface {
@@ -421,11 +597,23 @@ const localAPIDecls = `declare const local: {
 // DiscoverAPIs searches connected MCP tool catalogs and approved recipes and renders compact TypeScript declarations.
 func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []string) (string, error) {
 	var tools []MCPToolMeta
+	spaceID := SpaceIDFromContext(ctx)
 	if e.MCP != nil {
 		var err error
 		if tools, err = e.MCP.ListTools(ctx, namespaces); err != nil {
 			return "", err
 		}
+	}
+	if manifest, configured, err := e.manifestForSpace(ctx, spaceID); err != nil {
+		return "", err
+	} else if configured {
+		allowed := make([]MCPToolMeta, 0, len(tools))
+		for _, tool := range tools {
+			if manifest.AllowsMCPRoute(tool.Server) {
+				allowed = append(allowed, tool)
+			}
+		}
+		tools = allowed
 	}
 	type scoredTool struct {
 		tool  MCPToolMeta
@@ -498,7 +686,7 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 	} else {
 		b.WriteString("// No matching MCP tools found. Available servers: ")
 		if e.MCP != nil {
-			b.WriteString(strings.Join(e.MCP.Servers(), ", "))
+			b.WriteString(strings.Join(e.allowedMCPServers(ctx, spaceID), ", "))
 		}
 		b.WriteByte('\n')
 	}
@@ -1076,7 +1264,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				ID: id, Name: firstStr(spec.Name, id), Stage: normalizeProjectStage(spec.Stage),
 				RepoURL: strings.TrimSpace(spec.RepoURL), DefaultBranch: firstStr(spec.DefaultBranch, "main"),
 			}
-			if err := e.Brain.Store.UpsertProject(ctx, p); err != nil {
+			if err := e.Brain.Store.CreateProject(ctx, p); err != nil {
 				return nil, err
 			}
 			if stored, err := e.Brain.Store.GetProject(ctx, id); err == nil && stored != nil {
@@ -1136,7 +1324,35 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 					return nil, fmt.Errorf("invalid run budget: %w", err)
 				}
 			}
+			parentSpace := firstStr(req.ProjectID, SpaceIDFromContext(ctx))
+			parentRunID := strings.TrimSpace(req.RunID)
+			crossSpace := pid != parentSpace && (parentSpace != "" || parentRunID != "")
+			var routePolicy *brain.ProjectManifest
+			if crossSpace {
+				var err error
+				routePolicy, err = e.crossSpaceRunPolicy(ctx, parentSpace, pid)
+				if err != nil {
+					return nil, err
+				}
+			}
+			inheritedPurpose := ""
+			if parentRunID != "" && e.lineageHasPurpose(ctx, parentRunID, "self") {
+				inheritedPurpose = "self"
+			}
 			if e.Runs != nil {
+				if fork, ok := e.Runs.(ForkRunStarter); ok && (crossSpace || routePolicy != nil || inheritedPurpose != "" || parentRunID != "") {
+					run, err := fork.StartForkRun(ctx, ForkRunRequest{
+						ProjectID: pid, Prompt: prompt, RepoURL: repoURL, Budget: budget,
+						ParentRunID: parentRunID, InheritedPurpose: inheritedPurpose, MCPRoutePolicy: routePolicy,
+					})
+					if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
+						observeRunDispatch(ctx, run)
+					}
+					return run, err
+				}
+				if crossSpace {
+					return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
+				}
 				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL, budget)
 				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
 					observeRunDispatch(ctx, run)
@@ -1145,6 +1361,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
+			}
+			if crossSpace {
+				return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
 			}
 			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: budget, StartedAt: time.Now().UTC()}
 			return run, e.Brain.Store.UpsertRun(ctx, run)
@@ -1221,7 +1440,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.landChange requires non-empty changeId")
 			}
-			return e.Forge.LandChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
+			return e.Forge.LandChange(WithChangeActor(ctx, "agent"), brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"undoChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			if e.Forge == nil {
@@ -1468,25 +1687,35 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		})
 	}
 
+	effectiveSpaceID := strings.TrimSpace(req.ProjectID)
+	if effectiveSpaceID == "" {
+		effectiveSpaceID = SpaceIDFromContext(ctx)
+	}
 	_ = registerNamespace(jsCtx, "mcp_host", hasBrain, map[string]hostMethod{
 		"call": {minArgs: 2, redact: true, fn: func(a hostArgs) (any, error) {
 			if e.MCP == nil {
 				return nil, fmt.Errorf("mcp client not configured")
 			}
+			server := a.str(0, "")
+			allowed, err := e.mcpRouteAllowed(ctx, effectiveSpaceID, server)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, fmt.Errorf("MCP route %s is not allowed in Space %s", server, effectiveSpaceID)
+			}
 			var callArgs map[string]any
 			if err := a.jsonInto(2, &callArgs); err != nil {
 				return nil, fmt.Errorf("decode mcp args: %w", err)
 			}
-			return e.MCP.CallTool(ctx, a.str(0, ""), a.str(1, ""), callArgs)
+			return e.MCP.CallTool(ctx, server, a.str(1, ""), callArgs)
 		}},
 	})
 
 	mcpServersJSON := "[]"
-	if e.MCP != nil {
-		if srvs := e.MCP.Servers(); len(srvs) > 0 {
-			if b, err := json.Marshal(srvs); err == nil {
-				mcpServersJSON = string(b)
-			}
+	if srvs := e.allowedMCPServers(ctx, effectiveSpaceID); len(srvs) > 0 {
+		if b, err := json.Marshal(srvs); err == nil {
+			mcpServersJSON = string(b)
 		}
 	}
 	var recipeSetup strings.Builder

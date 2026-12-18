@@ -5,7 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -126,6 +128,37 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
+func (m *Manager) agentToolAllowsMCPRoute(ctx context.Context, in RunInput, route string) error {
+	if in.MCPRoutePolicy != nil {
+		if !in.MCPRoutePolicy.AllowsMCPRoute(route) {
+			return fmt.Errorf("MCP route %s is not allowed in Space %s", route, in.ProjectID)
+		}
+		return nil
+	}
+	return m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, route)
+}
+
+func (m *Manager) agentSpaceAllowsMCPRoute(ctx context.Context, spaceID, route string) error {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return nil
+	}
+	if m.Brain == nil || m.Brain.Store == nil {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	project, err := m.Brain.Store.GetProject(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) || project == nil {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	if err != nil {
+		return err
+	}
+	if !project.Manifest.AllowsMCPRoute(route) {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	return nil
+}
+
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
@@ -139,9 +172,15 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			}
 			return runtime.RunSensors(ctx, m.Runtime, h, sensors)
 		},
+		ForkAgent: func(ctx context.Context, spaceID, intent, model string) (string, error) {
+			return m.forkAgent(ctx, in, spaceID, intent, model)
+		},
 	}
 	if m.CodeMode != nil {
 		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+			if in.MCPRoutePolicy != nil {
+				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
+			}
 			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
 			if err != nil {
 				return "", err
@@ -161,13 +200,19 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
-		if slices.Contains(servers, "prometheus") {
+		if slices.Contains(servers, "prometheus") && m.agentToolAllowsMCPRoute(context.Background(), in, "prometheus") == nil {
 			opts.QueryMetrics = func(ctx context.Context, query string) (string, error) {
+				if err := m.agentToolAllowsMCPRoute(ctx, in, "prometheus"); err != nil {
+					return "", err
+				}
 				return m.agentTelemetryQuery(ctx, "prometheus", []string{"execute_query", "query"}, []string{"query", "promql"}, query, 0)
 			}
 		}
-		if slices.Contains(servers, "victoria-logs") {
+		if slices.Contains(servers, "victoria-logs") && m.agentToolAllowsMCPRoute(context.Background(), in, "victoria-logs") == nil {
 			opts.QueryLogs = func(ctx context.Context, query string, limit int) (string, error) {
+				if err := m.agentToolAllowsMCPRoute(ctx, in, "victoria-logs"); err != nil {
+					return "", err
+				}
 				return m.agentTelemetryQuery(ctx, "victoria-logs", []string{"query_logs", "query"}, []string{"query", "logsql"}, query, limit)
 			}
 		}

@@ -37,6 +37,8 @@ type Options struct {
 	ExecCode       func(ctx context.Context, script string) (string, error)
 	AskAdvisor     func(ctx context.Context, kind, question, evidence string) (string, error)
 	PublishPreview func(ctx context.Context, req PreviewRequest) (PreviewResult, error)
+	// ForkAgent spawns a child Agent in the current or another Space and returns its summary and result ID.
+	ForkAgent func(ctx context.Context, spaceID, intent, model string) (string, error)
 	// AuthorizeCommand runs the hard-deny guard before a shell tool executes.
 	AuthorizeCommand func(ctx context.Context, cmd string) (context.Context, error)
 	// CheckPublish runs the Forge publish checks on the full new content of
@@ -160,7 +162,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "preview", "ask_advisor", "finish"}
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "preview", "fork", "ask_advisor", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -216,6 +218,12 @@ func (t *Toolset) tools() []tool {
 			argument{"port", "integer", "Listening port for a dynamic preview.", false},
 			argument{"capture_screenshot", "boolean", "Capture a headless Chromium screenshot. Defaults to true.", false}))
 	}
+	if t.opts.ForkAgent != nil {
+		tools = append(tools, newTool("fork", "Spawn a child Agent in the current Space or another Space with that Space's Brain context, repositories, and MCP route scope, then return the child's summary and Result ID.", t.fork,
+			argument{"intent", "string", "Concise task intent for the child Agent.", true},
+			argument{"space_id", "string", "Target Space ID. Omit to fork in the current Space.", false},
+			argument{"model", "string", "Optional explicit model override for the child Agent.", false}))
+	}
 	if t.opts.AskAdvisor != nil {
 		tools = append(tools, newTool("ask_advisor", "Request compact frontier advice when stuck or reviewing. The deterministic arbiter may decline with a reason.", t.askAdvisor,
 			argument{"kind", "string", "Advice kind: plan, debug or review.", true},
@@ -238,6 +246,17 @@ func (t *Toolset) code(ctx context.Context, args struct {
 		return "", fmt.Errorf("script is required")
 	}
 	return t.opts.ExecCode(ctx, args.Script)
+}
+
+func (t *Toolset) fork(ctx context.Context, args struct {
+	Intent  string `json:"intent"`
+	SpaceID string `json:"space_id"`
+	Model   string `json:"model"`
+}) (string, error) {
+	if strings.TrimSpace(args.Intent) == "" {
+		return "", fmt.Errorf("intent is required")
+	}
+	return t.opts.ForkAgent(ctx, strings.TrimSpace(args.SpaceID), strings.TrimSpace(args.Intent), strings.TrimSpace(args.Model))
 }
 
 func (t *Toolset) askAdvisor(ctx context.Context, args struct {

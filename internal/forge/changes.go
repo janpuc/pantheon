@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/codemode"
 )
 
 // LandResult summarizes an atomic Forge change landing onto refs/heads/main.
@@ -29,12 +32,124 @@ type LandResult struct {
 // native bare repository, refreshes Space symbols, and performs a best-effort
 // mirror push if the Space configures an HTTPS RepoURL.
 func (m *Manager) LandChange(ctx context.Context, changeID string) (*LandResult, error) {
-	return m.landChange(ctx, changeID, "user", "", "")
+	actor := codemode.ChangeActorFromContext(ctx)
+	if actor == "" {
+		actor = "user"
+	}
+	return m.landChange(ctx, changeID, actor, "", "")
+}
+
+// LandChangeAs lands a change with an explicit actor. Only human and jan actors
+// may land changes that touch RSI protected paths.
+func (m *Manager) LandChangeAs(ctx context.Context, changeID, actor string) (*LandResult, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "user"
+	}
+	return m.landChange(ctx, changeID, actor, "", "")
 }
 
 // AutoLandChange uses the same publication checks and branch transition as manual landing.
 func (m *Manager) AutoLandChange(ctx context.Context, changeID, repairOf, repairBase string) (*LandResult, error) {
 	return m.landChange(ctx, changeID, "pantheon", repairOf, repairBase)
+}
+
+// DefaultRSIProtectedPaths are the sealed self-evolution files that automated RSI delivery may never edit or delete.
+var DefaultRSIProtectedPaths = []string{
+	"internal/router/guard.go",
+	"internal/workflow/delivery.go",
+	"internal/workflow/advisor.go",
+	"internal/brain/friction_v2.go",
+	"tools/rsi/bench.go",
+	"tools/rsi/bench_test.go",
+}
+
+func cleanProtectedRepoPath(filePath string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(filePath, "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	return path.Clean(clean)
+}
+
+// MatchesRSIProtectedPath reports whether filePath is one of the sealed RSI self-evolution paths.
+func MatchesRSIProtectedPath(filePath string) bool {
+	clean := cleanProtectedRepoPath(filePath)
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	for _, protected := range DefaultRSIProtectedPaths {
+		target := cleanProtectedRepoPath(protected)
+		if clean == target || strings.HasPrefix(clean, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// RSIProtectedChangedPaths returns the protected paths touched by a ForgeChange.
+func RSIProtectedChangedPaths(ch *brain.ForgeChange) []string {
+	if ch == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var matched []string
+	check := func(name string) {
+		clean := cleanProtectedRepoPath(name)
+		if clean == "" || seen[clean] || !MatchesRSIProtectedPath(clean) {
+			return
+		}
+		seen[clean] = true
+		matched = append(matched, clean)
+	}
+	for name := range ch.Files {
+		check(name)
+	}
+	for _, name := range ch.DeletedFiles {
+		check(name)
+	}
+	sort.Strings(matched)
+	return matched
+}
+
+func humanProtectedLandActor(actor string) bool {
+	switch strings.ToLower(strings.TrimSpace(actor)) {
+	case "human", "jan":
+		return true
+	default:
+		return false
+	}
+}
+
+func humanStatusActor(actor string) bool {
+	switch strings.ToLower(strings.TrimSpace(actor)) {
+	case "human", "jan", "user":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manager) enforceRSILandLock(ctx context.Context, ch *brain.ForgeChange, actor string) error {
+	if humanProtectedLandActor(actor) {
+		return nil
+	}
+	matched := RSIProtectedChangedPaths(ch)
+	if len(matched) == 0 {
+		return nil
+	}
+	reason := "RSI protected path lock blocked landing: " + strings.Join(matched, ", ")
+	prev := ch.Status
+	now := time.Now().UTC()
+	failed := *ch
+	failed.PrevStatus = prev
+	failed.Status = brain.ForgeStatusFailed
+	failed.StatusReason = reason
+	failed.StatusActor = actor
+	failed.StatusChangedAt = &now
+	if err := m.Store.SaveForgeChange(ctx, &failed, prev); err != nil {
+		return fmt.Errorf("mark blocked landing failed: %w", err)
+	}
+	*ch = failed
+	return fmt.Errorf("%s: %w", reason, brain.ErrStateChanged)
 }
 
 func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, repairBase string) (*LandResult, error) {
@@ -62,6 +177,9 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 			return nil
 		}
 		if err := validateLand(ch); err != nil {
+			return err
+		}
+		if err := m.enforceRSILandLock(ctx, ch, actor); err != nil {
 			return err
 		}
 		if repairOf != "" {
@@ -92,9 +210,13 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 		ch.PostLandOpID = postOpID
 		now := time.Now().UTC()
 		ch.Status, ch.StatusActor, ch.StatusChangedAt = brain.ForgeStatusLanded, actor, &now
-		ch.StatusReason = "Landed by you."
-		if actor == "pantheon" {
+		switch {
+		case actor == "pantheon":
 			ch.StatusReason = "Delivered by Pantheon."
+		case humanStatusActor(actor):
+			ch.StatusReason = "Landed by you."
+		default:
+			ch.StatusReason = "Landed by " + actor + "."
 		}
 		ch.HasConflict = false
 
@@ -138,7 +260,7 @@ func (m *Manager) landChange(ctx context.Context, changeID, actor, repairOf, rep
 		}
 	}
 
-	if actor == "user" {
+	if humanStatusActor(actor) {
 		m.postManualChangeCard(ctx, ch, "delivered", ch.PostLandOpID, res.MirrorError)
 	}
 	return res, nil

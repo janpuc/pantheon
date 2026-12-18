@@ -195,6 +195,8 @@ func main() {
 		runAPI(client, args)
 	case "mcp":
 		runMCP(cfg, args)
+	case "worker":
+		runWorker(cfg, client, args)
 	case "init":
 		runInit(cfg, args)
 	case "config":
@@ -357,6 +359,7 @@ func printHelp() {
   pantheon pull <id> [dest]         Download an artifact
   pantheon api [resource action]    Call any API operation dynamically from OpenAPI 3.1
   pantheon mcp [--endpoint path]    Bridge stdio MCP to remote /mcp/workspace or /mcp
+  pantheon worker [--name hermes] [--builds-dir ~/Builds] [--once]  Run queued Mac or remote jobs
   pantheon init                     Interactive XDG config.toml setup
   pantheon config <subcommand>      Local config, profiles, keybindings, and completions
   pantheon doctor                   Verify server, auth, quotas, and push

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -174,6 +175,54 @@ func (s *Store) AppendOrderedEvent(ctx context.Context, in OrderedEventInput) (O
 	var out OrderedEvent
 	if err := s.writeTx(ctx, func(tx *sql.Tx) error {
 		ev, err := s.appendOrderedEventTx(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		out = ev
+		return nil
+	}); err != nil {
+		return OrderedEvent{}, err
+	}
+	s.emitOrderedPulse(out)
+	return out, nil
+}
+
+// MutateMetaAndAppendOrderedEvent reads the requested pantheon_meta keys, applies updates,
+// and appends one ordered event inside a single atomic transaction serialized by the event lock.
+func (s *Store) MutateMetaAndAppendOrderedEvent(
+	ctx context.Context,
+	keys []string,
+	fn func(meta map[string]string) (updates map[string]string, ev OrderedEventInput, err error),
+) (OrderedEvent, error) {
+	var out OrderedEvent
+	if err := s.writeTx(ctx, func(tx *sql.Tx) error {
+		if s.driver == DriverPostgres {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, eventSeqLockID); err != nil {
+				return fmt.Errorf("acquire event seq lock: %w", err)
+			}
+		}
+		meta := make(map[string]string, len(keys))
+		for _, key := range keys {
+			var val string
+			err := tx.QueryRowContext(ctx, s.rebind(`SELECT value FROM pantheon_meta WHERE key = ?`), key).Scan(&val)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("read meta %q: %w", key, err)
+			}
+			if err == nil {
+				meta[key] = val
+			}
+		}
+		updates, evIn, err := fn(meta)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for k, v := range updates {
+			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO pantheon_meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`), k, v, now); err != nil {
+				return fmt.Errorf("write meta %q: %w", k, err)
+			}
+		}
+		ev, err := s.appendOrderedEventTx(ctx, tx, evIn)
 		if err != nil {
 			return err
 		}

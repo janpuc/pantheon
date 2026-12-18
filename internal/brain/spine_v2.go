@@ -312,6 +312,12 @@ func (s *Store) UpdateAgentCheckpoint(ctx context.Context, agentID string, epoch
 	return nil
 }
 
+// UpdateAgentParent sets the parent Agent ID on an Agent when it is not set yet.
+func (s *Store) UpdateAgentParent(ctx context.Context, agentID, parentID string) error {
+	_, err := s.exec(ctx, `UPDATE agents SET parent_id = ? WHERE id = ? AND parent_id = ''`, strings.TrimSpace(parentID), strings.TrimSpace(agentID))
+	return err
+}
+
 // UpdateAgentRunInfo refreshes descriptive fields and status for a running Agent row.
 func (s *Store) UpdateAgentRunInfo(ctx context.Context, agentID, name, purpose, intent, model, status string) error {
 	res, err := s.exec(ctx, `UPDATE agents SET name = ?, purpose = ?, intent = ?, model = ?, status = ? WHERE id = ?`,

@@ -289,6 +289,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS guard_overrides (agent_id TEXT NOT NULL, command_hash TEXT NOT NULL, space_id TEXT NOT NULL DEFAULT '', blocked_id TEXT NOT NULL DEFAULT '', command TEXT NOT NULL DEFAULT '', rule TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', consumed BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, consumed_at TIMESTAMP NULL, PRIMARY KEY (agent_id, command_hash))`,
 		`CREATE TABLE IF NOT EXISTS checked_rules (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', spec_json TEXT NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS watchers (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, config_json TEXT NOT NULL DEFAULT '{}', every_sec INTEGER NOT NULL DEFAULT 0, next_at TIMESTAMP NULL, cooldown_sec INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 2, enabled BOOLEAN NOT NULL DEFAULT TRUE)`,
+		`CREATE TABLE IF NOT EXISTS remote_jobs (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL DEFAULT '', space_id TEXT NOT NULL DEFAULT '', worker_name TEXT NOT NULL DEFAULT 'hermes', repo TEXT NOT NULL DEFAULT '', commit_rev TEXT NOT NULL DEFAULT '', script_path TEXT NOT NULL DEFAULT '', args_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'queued', output TEXT NOT NULL DEFAULT '', exit_code INTEGER NOT NULL DEFAULT 0, claim_token TEXT NOT NULL DEFAULT '', lease_until TIMESTAMP NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_remote_jobs_worker_status ON remote_jobs(worker_name, status, created_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_remote_jobs_agent ON remote_jobs(agent_id)`,
 		`CREATE TABLE IF NOT EXISTS incidents (fingerprint TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', watcher_id TEXT NOT NULL DEFAULT '', first_at TIMESTAMP NOT NULL, last_at TIMESTAMP NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, agent_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'open', finding TEXT NOT NULL DEFAULT '', coalesced INTEGER NOT NULL DEFAULT 0, blocked_id TEXT NOT NULL DEFAULT '', last_attempt_at TIMESTAMP NULL)`,
 		`CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, scope TEXT NOT NULL, layer TEXT NOT NULL, statement TEXT NOT NULL, provenance_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'active', superseded_by TEXT NOT NULL DEFAULT '', confidence DOUBLE PRECISION NOT NULL DEFAULT 0.8, verify_cmd TEXT NOT NULL DEFAULT '', expires_at TIMESTAMP NULL, embedding BYTEA NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_claims_scope_status ON claims(scope, status)`,
@@ -422,6 +425,14 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	for column, definition := range map[string]string{
+		"claim_token": "TEXT NOT NULL DEFAULT ''",
+		"lease_until": "TIMESTAMP NULL",
+	} {
+		if err := s.addColumn(ctx, "remote_jobs", column, definition); err != nil {
+			return err
+		}
+	}
+	for column, definition := range map[string]string{
 		"finding":         "TEXT NOT NULL DEFAULT ''",
 		"coalesced":       "INTEGER NOT NULL DEFAULT 0",
 		"blocked_id":      "TEXT NOT NULL DEFAULT ''",
@@ -496,6 +507,12 @@ func normalizeProject(p *Project, now time.Time) error {
 		}
 	}
 	p.DeliveryExcludePaths = cleaned
+	if p.Manifest.AllowedMCPRoutes != nil {
+		p.Manifest.AllowedMCPRoutes = CleanMCPRoutes(p.Manifest.AllowedMCPRoutes)
+	}
+	if p.Manifest.AllowedForkTargets != nil {
+		p.Manifest.AllowedForkTargets = CleanMCPRoutes(p.Manifest.AllowedForkTargets)
+	}
 	return nil
 }
 
@@ -523,6 +540,44 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	}
 	if err := s.writeTx(ctx, func(tx *sql.Tx) error { return upsertProjectTx(ctx, tx, s, p) }); err != nil {
 		return err
+	}
+	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
+	return nil
+}
+
+// CreateProject inserts a new Space only when its ID does not already exist.
+// It never overwrites an existing Space manifest or MCP route ACL.
+func (s *Store) CreateProject(ctx context.Context, p *Project) error {
+	if p == nil {
+		return fmt.Errorf("project is required")
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		return fmt.Errorf("project id is required")
+	}
+	now := time.Now().UTC()
+	if err := normalizeProject(p, now); err != nil {
+		return err
+	}
+	delivery := p.Delivery
+	if strings.TrimSpace(string(delivery)) == "" {
+		delivery = "auto"
+	}
+	liveCheckJSON := ""
+	if p.LiveCheck != nil {
+		liveCheckJSON = marshalJSON(p.LiveCheck)
+	}
+	res, err := s.exec(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition,
+		p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("Space %s already exists: %w", p.ID, ErrStateChanged)
 	}
 	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
 	return nil
@@ -1502,6 +1557,20 @@ func (s *Store) DeletePushSubscription(ctx context.Context, endpoint string) err
 func repoNameFromURL(u string) string {
 	parts := strings.Split(strings.TrimSuffix(strings.TrimRight(u, "/"), ".git"), "/")
 	return parts[len(parts)-1]
+}
+
+// UpdateProjectMCPRoutes sets the Space MCP route allowlist and records that it is configured.
+func (s *Store) UpdateProjectMCPRoutes(ctx context.Context, projectID string, routes []string) (*Project, error) {
+	p, err := s.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	p.Manifest.AllowedMCPRoutes = CleanMCPRoutes(routes)
+	p.Manifest.MCPRoutesConfigured = true
+	if err := s.UpsertProject(ctx, p); err != nil {
+		return nil, err
+	}
+	return s.GetProject(ctx, projectID)
 }
 
 func (s *Store) UpdateProjectRepos(ctx context.Context, projectID string, repos []ProjectRepo) (*Project, error) {

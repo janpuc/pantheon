@@ -1,5 +1,7 @@
 # Core Concepts
 
+Pantheon v2.0.0 is the self-evolving OS release. It adds per-Space MCP route allowlists, cross-Space `fork`, honest friction metrics, hard RSI path locks, a sealed Pantheon versus Pi bench, Myth Hunter discoveries inside Morning Reveal, and the optional `hermes` remote Mac worker.
+
 Stream is your workspace. Ask a question, think through a plan, request a review or do research in the conversation. The Mouth answers directly. When you ask to change files in a Space, Pantheon starts the work and reports back to the same conversation.
 
 ## Stream and change history
@@ -73,7 +75,7 @@ Inside a single database transaction, Pantheon:
 
 ## Delivery and recovery
 
-Every Space defaults to `delivery: auto`, including existing Spaces. A verified change goes onto the Space main branch through the same Forge action as manual Land. Set `delivery: review` for a Space if you want verified changes to wait for Land instead.
+Every Space uses one of four explicit delivery modes. `manual` leaves a verified change ready for review, `land` lands it onto the Space main branch, `publish` lands and mirrors it to the remote repository, and `deploy` also verifies the revision-bound live check. Legacy `auto` resolves to `publish` for repo-backed Spaces and `land` for local Spaces, and `review` resolves to `manual`.
 
 Failed verification leaves a failed draft with the reason and an option to retry. It does not open a decision card. Model failover and Frontier escalation use the configured policy without asking. Pantheon asks before actions that cannot be undone. Old decision cards are still available through the Forge and Inbox APIs.
 
@@ -141,4 +143,28 @@ When you mount a Space with `/in payments-api`, Pantheon scopes Stream turns, Br
 
 - The model calls `pantheon.readProjectResume("billing-ledger")` or `pantheon.recallAcrossProjects("idempotency key", 5)` inside Code Mode.
 - Only the requested snippet enters the current turn, keeping `payments-api` memory clean.
+- The `fork` tool can spawn a child Agent in the current Space or in another Space with that Space's Brain packet, repositories, and MCP route allowlist. The child Agent keeps `ParentID` pointing at its caller.
 - Type `/out` (or open `Ctrl+P` and pick "Back to the global Stream") to return to the global Stream whenever you finish Space-focused work.
+
+## Per-Space MCP Route Allowlists
+
+Spaces without an MCP route configuration allow every connected gateway route. Configure a Space with `PUT /api/v1/projects/{id}/mcp-routes` or `PATCH /api/v1/projects/{id}` to enforce an allowlist:
+
+```bash
+pantheon api projects mcp-routes kubernetes \
+  -F allowed_mcp_routes='["kubectl","flux"]'
+```
+
+An empty configured allowlist denies every external MCP route. Both Code Mode discovery and execution enforce the allowlist, and Agent telemetry routes such as `prometheus` and `victoria-logs` are filtered through the same Space manifest.
+
+## Honest Friction, RSI Path Locks, and Sealed Bench
+
+`GET /api/v1/rsi/metrics` computes forced friction counters and outcome metrics read only from the commit-ordered event log, Spaces, Agents, and scoreboard statistics. Forced friction counters include liveness questions, relay pastes, rubber-stamp acknowledgements, opaque stalls, repeated corrections, and guard refusals. Voluntary watching and Play steering such as `agent.steered` or Agent dives never increment any friction counter.
+
+Self-evolution delivery cannot edit or delete the sealed guard, delivery policy, advisor, friction evaluator, or bench files. Any `purpose == "self"` run, and any `tend` run on the `pantheon` Space, is rejected in Go before land or publish with failure class `rsi_protected_path` and one Blocked item. `tools/rsi --suite=bench` runs an external `--bench-dir` task set or a built-in three-task smoke fixture, stages the first three dev tasks before the full set, stops early on a dev regression, and compares candidates against `--pi-cmd` with Pareto scoring and a two-sigma noise band. Solved rate can never drop.
+
+## Myth Hunter and Remote Mac Worker
+
+The low-priority Myth Hunter runs on background_allowed spare quota and does zero work when quota is unknown. It inspects scoreboard stats, friction metrics, and live Spaces, then tucks at most one `model_upgrade`, `rule_candidate`, or `space_link` discovery into the next Morning Reveal. Seen discoveries are deduplicated so the same myth never repeats across consecutive reveals.
+
+Optional Mac jobs can be queued with `POST /api/v1/remote-workers/jobs` and picked up by `pantheon worker --name hermes --builds-dir ~/Builds --once` or a polling loop. The worker validates that `script_path` stays strictly inside the checked-out repository with no traversal or shell metacharacters, runs only an executable file directly, and posts the exit code and output back to `/api/v1/remote-workers/jobs/{id}/complete`. Completion emits `agent.step` and `agent.finished` into the same Glass Pane Agent row.

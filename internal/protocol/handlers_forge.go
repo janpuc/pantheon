@@ -91,7 +91,7 @@ func (s *Server) handleLandForgeChange() http.HandlerFunc {
 		start := time.Now()
 		id := forgeRequestReference(r, "id")
 		ctx, sp := telemetry.StartSpan(r.Context(), "forge.land", map[string]any{"change_id": id})
-		res, err := s.forge().LandChange(ctx, id)
+		res, err := s.forge().LandChangeAs(ctx, id, "human")
 		dur := time.Since(start)
 		if err != nil {
 			sp.End(err)

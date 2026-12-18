@@ -245,6 +245,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
 			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
 		},
+		ForkAgent: func(_ context.Context, spaceID, intent, model string) (string, error) {
+			return "forked " + spaceID + " " + intent + " " + model, nil
+		},
 		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
 			return kind + " " + question + " " + evidence, nil
 		},

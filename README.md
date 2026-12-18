@@ -18,7 +18,7 @@
 </p>
 
 <p>
-  <strong>Pantheon is for you.</strong> A self-hosted Kubernetes AI operating system uniting your models, official subscription CLIs, compiled memory, and durable Restate workflows behind one Go control plane, terminal TUI, and iOS-ready PWA.
+  <strong>Pantheon is for you.</strong> Pantheon v2.0.0 is a self-hosted Kubernetes AI operating system uniting your models, official subscription CLIs, compiled memory, and a unified durable Agent loop behind one Go control plane, terminal TUI, and iOS-ready PWA.
 </p>
 
 </div>
@@ -27,7 +27,8 @@
 
 - **Pantheon is every mind, one roof.** Every API model and official subscription CLI (`agy`, `pi`, `claude`, `codex`) stands behind one control plane with identical tools, declarative 5-role routing, and live quota awareness.
 - **Pantheon is a brain that endures.** Decisions, constraints, repository rules (`AGENTS.md`, `SKILL.md`), and multi-repo project context are compiled into durable memory shared across every session and device.
-- **Pantheon is hands that outlast the night.** Restate journals every workflow and every pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
+- **Pantheon is hands that outlast the night.** A commit-ordered event log with Restate durability journals every workflow and pending decision across restarts, while isolated non-root Kubernetes workers verify code with deterministic checks before a change is landed.
+- **Pantheon is a self-evolving OS.** Pantheon v2.0.0 adds per-Space MCP route allowlists, cross-Space `fork`, Overnight Cook with Morning Reveal and Myth Hunter, honest friction metrics from the event log, hard RSI path locks, a sealed Pantheon versus Pi bench, and an optional `hermes` remote Mac worker queue.
 - **Pantheon is one voice, nothing hidden.** Live Step Rails, token speeds, routing reasons, inline ghost text, and mid-run steering keep every foreground turn and background worker open to inspection.
 - **Pantheon is yours, on your metal.** One Apache-2.0 Go control plane (`pantheond`), zero telemetry, and verifiable SLSA v1 build provenance running on your own cluster.
 - **Pantheon is for you.** One terminal TUI (`pantheon`), one iOS-ready Stream workspace, and one OpenAPI 3.1 CLI united under a single roof.
@@ -72,6 +73,11 @@ flowchart TB
 
 ## Capabilities
 
+- **Stream Glass Pane and Readable Agents:** One Stream surface across TUI and PWA powered by the commit-ordered event log, with readable Agent names, In and Out dives, Where-We-Are Space cards, and live `agent.step` streaming from every worker and remote Mac job.
+- **Per-Space MCP Routes and Cross-Space Fork:** Configure `allowed_mcp_routes` and `mcp_routes_configured` per Space with `PUT /api/v1/projects/{id}/mcp-routes` or `PATCH /api/v1/projects/{id}`. The `code` sandbox and telemetry tools enforce the allowlist, and the `fork` tool spawns a child Agent bound to another Space's Brain packet, repositories, and MCP scope.
+- **Overnight Cook, Morning Reveal, and Myth Hunter:** Bounded background iterations on `background_allowed` spare quota produce one calm Morning Reveal card. The low-priority Myth Hunter scouts scoreboard stats, honest friction metrics, and live Spaces and tucks at most one deduplicated discovery into the next reveal.
+- **Honest Friction and Sealed Bench:** `GET /api/v1/rsi/metrics` computes forced friction and outcome metrics read only from durable state. Voluntary watching and Play steering are never penalized, protected self-evolution paths are locked in Go before land or publish, and `tools/rsi --suite=bench` gates candidate changes against a Pi yardstick with Pareto scoring and a two-sigma noise band.
+- **Optional Remote Mac Worker (`hermes`):** Queue jobs with `/api/v1/remote-workers/jobs` and run `pantheon worker --name hermes --builds-dir ~/Builds` to claim, validate, execute, and stream results into the same Agent row.
 - **Live Step Rail and Mid-Run Steering:** Every background worker step streams live onto a vertical Step Rail in both the PWA and TUI alongside a compact `Now Running` bar (hidden when idle). Inject steering notes mid-run via `POST /api/v1/runs/{id}/steer`, `/steer`, or the inline Step Rail input.
 - **Deliver and Undo:** Verified changes land by default. A Space can opt into manual review. Failed verification leaves a draft with the reason. Undo from history uses a new revert commit when the Space mirrors a remote.
 - **Native iOS and Desktop Push:** One-tap notifications when a build needs your decision, built in with zero third-party relays.
@@ -206,6 +212,7 @@ pantheon spark [--build] "<idea>" # Capture an idea and optionally start a build
 pantheon push [--project p] <f>   # Upload a local file
 pantheon pull <id> [dest]         # Download an artifact
 pantheon api [resource action]    # Call any API operation dynamically from OpenAPI 3.1
+pantheon worker --name hermes --builds-dir ~/Builds --once  # Run one queued remote worker job
 pantheon init                     # Interactive XDG config.toml setup
 pantheon config <show|set|reset-keybindings|profile|completion>
 pantheon doctor                   # Verify server, auth, quotas, and push

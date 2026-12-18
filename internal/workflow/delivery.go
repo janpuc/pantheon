@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/redact"
 )
 
@@ -119,6 +120,74 @@ func (m *Manager) appendDeliveryOrderedEvent(ctx context.Context, ch *brain.Forg
 	}
 }
 
+// DefaultRSIProtectedPaths are the sealed self-evolution files that automated RSI delivery may never edit or delete.
+var DefaultRSIProtectedPaths = forge.DefaultRSIProtectedPaths
+
+func matchesRSIProtectedPath(filePath string) bool {
+	return forge.MatchesRSIProtectedPath(filePath)
+}
+
+func rsiLockedChangedPaths(ch *brain.ForgeChange) []string {
+	return forge.RSIProtectedChangedPaths(ch)
+}
+
+func (m *Manager) rsiPathLockApplies(ctx context.Context, ch *brain.ForgeChange, in RunInput) bool {
+	purposes := m.lineagePurposes(ctx, in.RunID)
+	if purpose := strings.ToLower(strings.TrimSpace(in.Purpose)); purpose != "" {
+		purposes[purpose] = true
+	}
+	if purposes["self"] || purposes["tend"] || purposes["cook"] {
+		return true
+	}
+	spaceID := strings.TrimSpace(ch.SpaceID)
+	if spaceID == "" {
+		spaceID = strings.TrimSpace(in.ProjectID)
+	}
+	if spaceID == "pantheon" || strings.TrimSpace(in.ProjectID) == "pantheon" {
+		return purposes["self"] || purposes["tend"] || purposes["cook"]
+	}
+	return false
+}
+
+func (m *Manager) enforceRSIPathLock(ctx context.Context, ch *brain.ForgeChange, in RunInput, baseCommit, candidateCommit, summary string) (bool, string, error) {
+	if !m.rsiPathLockApplies(ctx, ch, in) {
+		return false, "", nil
+	}
+	matched := rsiLockedChangedPaths(ch)
+	if len(matched) == 0 {
+		return false, "", nil
+	}
+	reason := "RSI protected path lock blocked delivery: " + strings.Join(matched, ", ")
+	prev := ch.Status
+	now := time.Now().UTC()
+	ch.PrevStatus = prev
+	ch.Status = brain.ForgeStatusFailed
+	ch.StatusReason = reason
+	ch.StatusActor = "rsi-lock"
+	ch.StatusChangedAt = &now
+	if err := m.Brain.Store.SaveForgeChange(ctx, ch, prev); err != nil {
+		return false, "", err
+	}
+	item := &brain.BlockedItem{
+		SpaceID: ch.SpaceID, AgentID: firstNonEmpty(in.RunID, ch.RunID), Kind: "rsi_protected_path",
+		Title: "RSI protected path lock",
+		Body: fmt.Sprintf("Space: %s\nRun: %s\nChange: %s\nProtected paths: %s",
+			ch.SpaceID, firstNonEmpty(in.RunID, ch.RunID), ch.QualifiedDisplayID(), strings.Join(matched, ", ")),
+		Resume: "Leave protected self-evolution files unchanged or route this change through human review.",
+	}
+	if err := m.Brain.Store.OpenBlockedItem(ctx, item); err != nil {
+		return false, "", err
+	}
+	if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "rsi_protected_path_blocked", Detail: reason}); err != nil {
+		return false, "", err
+	}
+	m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultReady, map[string]any{
+		"base_commit": baseCommit, "candidate_commit": candidateCommit, "summary": summary,
+		"failure_class": "rsi_protected_path", "blocked": true, "protected_paths": matched, "reason": reason,
+	})
+	return true, reason, nil
+}
+
 func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in RunInput) (*brain.ForgeChange, string, error) {
 	return m.deliverChangeWithVerdict(ctx, ch, in, nil)
 }
@@ -155,6 +224,11 @@ func (m *Manager) deliverChangeWithVerdict(ctx context.Context, ch *brain.ForgeC
 	}
 	if checks == nil {
 		checks = []brain.SensorVerdict{}
+	}
+	if blocked, reason, err := m.enforceRSIPathLock(ctx, ch, in, baseCommit, candidateCommit, summary); err != nil {
+		return nil, "", err
+	} else if blocked {
+		return ch, reason, nil
 	}
 	ruleFiles := make(map[string]string, len(ch.Files)+len(ch.DeletedFiles))
 	for name, content := range ch.Files {

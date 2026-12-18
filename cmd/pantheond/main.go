@@ -84,6 +84,22 @@ func (w *workflowRunStarter) StartRun(ctx context.Context, projectID, prompt, re
 	})
 }
 
+func (w *workflowRunStarter) StartForkRun(ctx context.Context, req codemode.ForkRunRequest) (*brain.Run, error) {
+	in := workflow.RunInput{
+		ProjectID:      req.ProjectID,
+		Brief:          req.Prompt,
+		RepoURL:        req.RepoURL,
+		Budget:         req.Budget,
+		Origin:         codemode.RunOriginFromContext(ctx),
+		ParentID:       req.ParentRunID,
+		MCPRoutePolicy: req.MCPRoutePolicy,
+	}
+	if req.InheritedPurpose != "" {
+		in.Purpose = req.InheritedPurpose
+	}
+	return w.wf.StartRun(ctx, in)
+}
+
 func (w *workflowRunStarter) CancelRun(ctx context.Context, runID, reason string) (*brain.Run, error) {
 	return w.wf.CancelRun(ctx, runID, reason)
 }
@@ -541,6 +557,18 @@ func main() {
 		}
 		if fired > 0 {
 			logger.Info("watchers fired bounded tend agents", "count", fired)
+		}
+	})
+
+	// Low-priority nightly Myth Hunter scout uses spare background quota and tucks one discovery into the next reveal.
+	runPeriodic(ctx, 24*time.Hour, 30*time.Second, 5*time.Minute, func(mctx context.Context) {
+		discovery, err := wfManager.ScoutMyth(mctx)
+		if err != nil {
+			logger.Warn("myth hunter scout failed", "err", err)
+			return
+		}
+		if discovery != nil {
+			logger.Info("myth hunter discovered a signal", "kind", discovery.Kind, "title", discovery.Title)
 		}
 	})
 
