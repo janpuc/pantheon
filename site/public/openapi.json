@@ -10,7 +10,7 @@
   "info": {
     "description": "Self-hosted Kubernetes AI operating system HTTP API.",
     "title": "Pantheon API",
-    "version": "v1.41.0"
+    "version": "v2.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2562,6 +2562,27 @@
         ]
       }
     },
+    "/api/v1/myth/scout": {
+      "post": {
+        "operationId": "myth.scout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Run one low-priority Myth Hunter scout and tuck at most one discovery into the next reveal",
+        "tags": [
+          "myth"
+        ]
+      }
+    },
     "/api/v1/openapi.json": {
       "get": {
         "operationId": "system.openapi",
@@ -2879,6 +2900,75 @@
         "tags": [
           "projects"
         ]
+      },
+      "patch": {
+        "operationId": "projects.patch",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "allowed_mcp_routes": {
+                    "description": "MCP gateway route names allowed in this Space",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "default_branch": {
+                    "description": "Default Git branch",
+                    "type": "string"
+                  },
+                  "mcp_routes_configured": {
+                    "description": "Whether the allowlist is enforced (empty list denies all)",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Display name",
+                    "type": "string"
+                  },
+                  "repo_url": {
+                    "description": "Primary Git repository URL",
+                    "type": "string"
+                  },
+                  "stage": {
+                    "description": "Space lifecycle stage (idea, building, live, parked)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Update Space metadata, stage, and MCP route allowlist fields",
+        "tags": [
+          "projects"
+        ]
       }
     },
     "/api/v1/projects/{id}/compile": {
@@ -2967,6 +3057,68 @@
           }
         },
         "summary": "Set verified change delivery mode, path exclusions, and live check",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/mcp-routes": {
+      "put": {
+        "operationId": "projects.mcp-routes",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "allowed_mcp_routes": {
+                    "description": "MCP gateway route names allowed in this Space",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "mcp_routes_configured": {
+                    "description": "Whether the allowlist is enforced (empty list denies all)",
+                    "type": "boolean"
+                  },
+                  "routes": {
+                    "description": "Alias for allowed_mcp_routes",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Set the per-Space MCP route allowlist",
         "tags": [
           "projects"
         ]
@@ -3290,6 +3442,212 @@
         ]
       }
     },
+    "/api/v1/remote-workers/jobs": {
+      "get": {
+        "operationId": "remote-workers.list",
+        "parameters": [
+          {
+            "description": "Optional worker name filter",
+            "in": "query",
+            "name": "worker_name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional status filter",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum jobs to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "List queued, running, and completed remote worker jobs",
+        "tags": [
+          "remote-workers"
+        ]
+      },
+      "post": {
+        "operationId": "remote-workers.enqueue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "agent_id": {
+                    "description": "Agent row ID to stream into",
+                    "type": "string"
+                  },
+                  "args": {
+                    "description": "String arguments passed directly to the executable",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "args_json": {
+                    "description": "JSON array alias for args",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "commit_rev": {
+                    "description": "Git commit revision for the checked-out repo",
+                    "type": "string"
+                  },
+                  "repo": {
+                    "description": "Repository directory name under the worker builds dir",
+                    "type": "string"
+                  },
+                  "script_path": {
+                    "description": "Relative executable script path inside the repo",
+                    "type": "string"
+                  },
+                  "space_id": {
+                    "description": "Space ID for the job",
+                    "type": "string"
+                  },
+                  "worker_name": {
+                    "description": "Remote worker name, default hermes",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "script_path"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Enqueue a Mac or remote worker job that streams into an Agent row",
+        "tags": [
+          "remote-workers"
+        ]
+      }
+    },
+    "/api/v1/remote-workers/jobs/{id}/complete": {
+      "post": {
+        "operationId": "remote-workers.complete",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "exit_code": {
+                    "description": "Process exit code",
+                    "type": "integer"
+                  },
+                  "output": {
+                    "description": "Combined command output",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Complete a claimed remote job with exit code and output",
+        "tags": [
+          "remote-workers"
+        ]
+      }
+    },
+    "/api/v1/remote-workers/{name}/claim": {
+      "post": {
+        "operationId": "remote-workers.claim",
+        "parameters": [
+          {
+            "description": "Path parameter name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Atomically claim the oldest queued job for a named remote worker",
+        "tags": [
+          "remote-workers"
+        ]
+      }
+    },
     "/api/v1/reveal/latest": {
       "get": {
         "operationId": "reveal.latest",
@@ -3319,6 +3677,38 @@
         "summary": "Read the latest Morning Reveal from the ordered event log",
         "tags": [
           "reveal"
+        ]
+      }
+    },
+    "/api/v1/rsi/metrics": {
+      "get": {
+        "operationId": "rsi.metrics",
+        "parameters": [
+          {
+            "description": "RFC3339 timestamp or duration such as 24h",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Read honest RSI friction and outcome metrics from the event log",
+        "tags": [
+          "rsi"
         ]
       }
     },
@@ -5321,6 +5711,9 @@
       "name": "models"
     },
     {
+      "name": "myth"
+    },
+    {
       "name": "projects"
     },
     {
@@ -5330,7 +5723,13 @@
       "name": "realtime"
     },
     {
+      "name": "remote-workers"
+    },
+    {
       "name": "reveal"
+    },
+    {
+      "name": "rsi"
     },
     {
       "name": "rules"
