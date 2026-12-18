@@ -757,6 +757,15 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
 	var firstErr error
+	var firstErrAt time.Time
+	// After an error, keep reading only briefly for trailing usage, so keepalives
+	// cannot hold back the fallback until the idle timeout.
+	stopAfterError := func() error {
+		if firstErrAt.IsZero() {
+			firstErrAt = time.Now()
+		}
+		return nil
+	}
 	emittedAny, emittedThought := false, false
 	idleTimeout := a.IdleReadTimeout
 	if idleTimeout <= 0 {
@@ -764,6 +773,9 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	}
 
 	timedOut, scanErr := scanLinesWithIdleTimeout(resp.Body, idleTimeout, func(line string) error {
+		if firstErr != nil && time.Since(firstErrAt) > postErrorUsageDrain {
+			return io.EOF
+		}
 		if !strings.HasPrefix(line, "data:") {
 			return nil
 		}
@@ -806,18 +818,19 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		if decodeErr != nil {
 			if failure := chatToolCallDecodeError(decodeErr); failure != nil {
 				firstErr = failure
+				return stopAfterError()
 			}
 			return nil
 		}
 		if firstErr = chatResponseError(chunk.Error); firstErr != nil {
-			return nil
+			return stopAfterError()
 		}
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
 				finishReason = ch.FinishReason
 			}
 			if firstErr = chatChoiceRefusal(ch.FinishReason, ch.Delta.Refusal); firstErr != nil {
-				return nil
+				return stopAfterError()
 			}
 			if td := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning); td != "" {
 				thoughtBuf.WriteString(td)

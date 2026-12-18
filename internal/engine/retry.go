@@ -28,6 +28,9 @@ const (
 	ErrCodeCleanupFailed        = "cleanup_failed"
 
 	maxRetryAfterWait = 10 * time.Second
+
+	// postErrorUsageDrain bounds how long a stream is read after an error frame.
+	postErrorUsageDrain = 3 * time.Second
 )
 
 var (
@@ -126,7 +129,7 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 		statusCode == 0 && containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
 		return mk(ErrCodeAuthExpired, "Subscription login expired (run pantheon doctor)", false)
 	case (statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) &&
-		(containsAny(lower, "malformed", "invalid arguments", "invalid field type", "invalid_arguments", "invalid_tool_arguments") ||
+		(containsAny(lower, "malformed", "invalid arguments", "invalid field type", "invalid_arguments", "invalid_tool_arguments", "tool_use_failed", "failed_generation") ||
 			strings.Contains(lower, "arguments") && containsAny(lower, "invalid", "not valid json", "must be a json object")):
 		return mk(ErrCodeWorkError, "Model request or tool arguments were invalid", false)
 	case (statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && explicitModelRefusal(lower):

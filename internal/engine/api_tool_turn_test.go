@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAPIAdapterClassifiesWorkErrorsAndRefusals(t *testing.T) {
@@ -105,5 +106,40 @@ func TestAPIAdapterStreamKeepsFirstErrorAndLaterUsage(t *testing.T) {
 	if !errors.As(err, &failure) || failure.Code != ErrCodeWorkError || failure.ProviderFailure() ||
 		turn.Usage != (CompletionUsage{InputTokens: 12, CachedTokens: 5, OutputTokens: 4}) {
 		t.Fatalf("lost first error or final usage: %+v %v", turn.Usage, err)
+	}
+}
+
+// A provider error frame followed by keepalives must return within the short
+// usage drain so the fallback starts while the original stream is still open.
+func TestAPIAdapterStreamProviderErrorDoesNotWaitForKeepalives(t *testing.T) {
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"Service unavailable\"}}\n\n")
+		flusher.Flush()
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(100 * time.Millisecond):
+				if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+	defer close(done)
+	adapter := NewAPIAdapter(srv.URL, "", nil)
+	start := time.Now()
+	_, err := adapter.CompleteToolTurn(t.Context(), TurnRequest{Model: "test-model"}, nil, 0, func(StreamEvent) {})
+	var failure *EngineError
+	if !errors.As(err, &failure) || !failure.ProviderFailure() {
+		t.Fatalf("want a provider failure, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > postErrorUsageDrain+2*time.Second {
+		t.Fatalf("provider error waited %s for the stream to end", elapsed)
 	}
 }

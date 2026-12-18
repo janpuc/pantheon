@@ -29,6 +29,7 @@ func TestEngineErrorProviderFailure(t *testing.T) {
 		{"timeout", ClassifyError(context.DeadlineExceeded, 0), true},
 		{"provider error", &EngineError{Code: ErrCodeProviderError}, true},
 		{"output limit", &EngineError{Code: ErrCodeOutputLimit}, false},
+		{"tool use failed echoing model text", ClassifyError(errors.New(`{"error":{"code":"tool_use_failed","failed_generation":"show model not found"}}`), http.StatusBadRequest), false},
 		{"work error with provider-shaped text", &EngineError{Code: ErrCodeWorkError, Detail: "data_inspection_failed"}, false},
 		{"cancelled", ClassifyError(context.Canceled, 0), false},
 		{"nil", nil, false},
