@@ -354,20 +354,83 @@ func (m *Manager) markMythSeen(ctx context.Context, key string) error {
 	return m.Brain.Store.SetMeta(ctx, mythSeenKey, string(raw))
 }
 
-func (m *Manager) consumeMythDiscovery(ctx context.Context) (string, *MythDiscovery) {
-	if pending := m.loadMythPending(ctx); pending != nil {
-		_ = m.markMythSeen(ctx, pending.Key())
-		_ = m.Brain.Store.SetMeta(ctx, mythPendingKey, "")
-		_ = m.Brain.Store.SetMeta(ctx, mythLatestKey, "")
-		rendered := pending.Render()
-		out := *pending
-		return rendered, &out
-	}
-	if raw, err := m.Brain.Store.GetMeta(ctx, mythLatestKey); err == nil {
-		if rendered := strings.TrimSpace(raw); rendered != "" {
-			_ = m.Brain.Store.SetMeta(ctx, mythLatestKey, "")
-			return rendered, nil
+func claimMythFromMeta(meta map[string]string) (string, *MythDiscovery, map[string]string) {
+	updates := map[string]string{}
+	seen := map[string]bool{}
+	if rawSeen := strings.TrimSpace(meta[mythSeenKey]); rawSeen != "" {
+		var keys []string
+		if json.Unmarshal([]byte(rawSeen), &keys) == nil {
+			for _, k := range keys {
+				if strings.TrimSpace(k) != "" {
+					seen[k] = true
+				}
+			}
 		}
 	}
-	return "", nil
+	if rawPending := strings.TrimSpace(meta[mythPendingKey]); rawPending != "" {
+		var pending MythDiscovery
+		if json.Unmarshal([]byte(rawPending), &pending) == nil && strings.TrimSpace(pending.Title) != "" {
+			updates[mythPendingKey] = ""
+			updates[mythLatestKey] = ""
+			key := strings.TrimSpace(pending.Key())
+			if key != "" && seen[key] {
+				return "", nil, updates
+			}
+			if key != "" {
+				seen[key] = true
+				keys := make([]string, 0, len(seen))
+				for existing := range seen {
+					keys = append(keys, existing)
+				}
+				sort.Strings(keys)
+				if len(keys) > mythSeenLimit {
+					keys = keys[len(keys)-mythSeenLimit:]
+				}
+				if b, err := json.Marshal(keys); err == nil {
+					updates[mythSeenKey] = string(b)
+				}
+			}
+			out := pending
+			return pending.Render(), &out, updates
+		}
+	}
+	if rendered := strings.TrimSpace(meta[mythLatestKey]); rendered != "" {
+		updates[mythLatestKey] = ""
+		return rendered, nil, updates
+	}
+	return "", nil, updates
+}
+
+func (m *Manager) consumeMythDiscovery(ctx context.Context) (string, *MythDiscovery) {
+	var rendered string
+	var myth *MythDiscovery
+	_, err := m.Brain.Store.MutateMetaAndAppendOrderedEvent(ctx, []string{mythPendingKey, mythLatestKey, mythSeenKey},
+		func(meta map[string]string) (map[string]string, brain.OrderedEventInput, error) {
+			r, d, updates := claimMythFromMeta(meta)
+			rendered, myth = r, d
+			return updates, brain.OrderedEventInput{Kind: brain.EventUsageUpdated, Data: json.RawMessage(`{"myth_consumed":true}`)}, nil
+		})
+	if err != nil {
+		return "", nil
+	}
+	return rendered, myth
+}
+
+func (m *Manager) appendRevealWithAtomicMyth(ctx context.Context, spaceID string, reveal *MorningReveal) error {
+	_, err := m.Brain.Store.MutateMetaAndAppendOrderedEvent(ctx, []string{mythPendingKey, mythLatestKey, mythSeenKey},
+		func(meta map[string]string) (map[string]string, brain.OrderedEventInput, error) {
+			r, d, updates := claimMythFromMeta(meta)
+			reveal.MythDiscovery = r
+			reveal.Myth = d
+			reveal.GeneratedAt = time.Now().UTC()
+			reveal.Summary = morningRevealSummary(reveal)
+			raw, err := json.Marshal(reveal)
+			if err != nil {
+				return nil, brain.OrderedEventInput{}, err
+			}
+			return updates, brain.OrderedEventInput{
+				SpaceID: spaceID, Kind: brain.EventMsgReveal, Data: raw,
+			}, nil
+		})
+	return err
 }

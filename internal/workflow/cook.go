@@ -184,16 +184,7 @@ func (m *Manager) StartOvernightCook(ctx context.Context, in CookInput) (*Mornin
 	if len(reveal.QuotaSpent.PoolUsedPct) == 0 {
 		reveal.QuotaSpent.PoolUsedPct = nil
 	}
-	reveal.MythDiscovery, reveal.Myth = m.consumeMythDiscovery(ctx)
-	reveal.GeneratedAt = time.Now().UTC()
-	reveal.Summary = morningRevealSummary(reveal)
-	raw, err := json.Marshal(reveal)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.Brain.Store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
-		SpaceID: spaceID, Kind: brain.EventMsgReveal, Data: raw,
-	}); err != nil {
+	if err := m.appendRevealWithAtomicMyth(ctx, spaceID, reveal); err != nil {
 		return nil, err
 	}
 	if m.Notifier != nil {

@@ -167,3 +167,51 @@ func TestMythHunterTucksDiscoveryIntoRevealAndDeduplicates(t *testing.T) {
 		t.Fatalf("discovery repeated across consecutive reveals: %+v", second)
 	}
 }
+
+func TestMythDiscoveryClaimedAtomicallyAcrossConcurrentReveals(t *testing.T) {
+	ctx := context.Background()
+	m, store := mythTestManager(t)
+	d := MythDiscovery{
+		Title:           "Promote faster workhorse model",
+		Kind:            MythKindModelUpgrade,
+		Summary:         "Model B beats Model A on pass rate",
+		Evidence:        "scoreboard 10/10 vs 7/10",
+		SuggestedAction: "Use Model B for code role",
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta(ctx, mythPendingKey, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan *MythDiscovery, 2)
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			rev := &MorningReveal{SpaceID: "space-a", Goal: "concurrent reveal"}
+			if err := m.appendRevealWithAtomicMyth(ctx, "space-a", rev); err != nil {
+				errs <- err
+				return
+			}
+			results <- rev.Myth
+		}()
+	}
+	close(start)
+	claimed := 0
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("appendRevealWithAtomicMyth error: %v", err)
+		case got := <-results:
+			if got != nil {
+				claimed++
+			}
+		}
+	}
+	if claimed != 1 {
+		t.Fatalf("concurrent reveals claimed myth %d times, want exactly 1", claimed)
+	}
+}
