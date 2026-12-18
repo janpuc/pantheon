@@ -42,10 +42,13 @@ func defaultPkgs() []string {
 }
 
 type options struct {
-	suite string
-	out   string
-	repo  string
-	pkgs  []string
+	suite        string
+	out          string
+	repo         string
+	pkgs         []string
+	benchDir     string
+	piCmd        string
+	candidateCmd string
 }
 
 type suiteDef struct {
@@ -59,6 +62,7 @@ func suiteRegistry() []suiteDef {
 		{"core", runCore},
 		{"tui", runTUI},
 		{"web", runWeb},
+		{"bench", runBench},
 	}
 }
 
@@ -117,10 +121,13 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	var pkgs string
 	fs := flag.NewFlagSet("rsi", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&opts.suite, "suite", "all", "suite to run: all, core, tui or web")
+	fs.StringVar(&opts.suite, "suite", "all", "suite to run: all, core, tui, web or bench")
 	fs.StringVar(&opts.out, "out", defaultOut, "report directory, must be outside the repository")
 	fs.StringVar(&opts.repo, "repo", "", "repository root (default: walk up to go.mod)")
 	fs.StringVar(&pkgs, "pkgs", strings.Join(defaultPkgs(), ","), "comma separated Go packages to test")
+	fs.StringVar(&opts.benchDir, "bench-dir", "", "external sealed bench task directory outside the repository")
+	fs.StringVar(&opts.piCmd, "pi-cmd", "", "optional baseline Pi command for sealed bench comparison")
+	fs.StringVar(&opts.candidateCmd, "candidate-cmd", "", "optional candidate command for sealed bench tasks")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
@@ -166,6 +173,16 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return opts, fmt.Errorf("--out %s is inside the repository %s, choose a directory outside of it", out, repo)
 	}
 	opts.out = out
+	if strings.TrimSpace(opts.benchDir) != "" {
+		benchDir, err := resolvePath(opts.benchDir)
+		if err != nil {
+			return opts, fmt.Errorf("resolve --bench-dir: %w", err)
+		}
+		if isInside(repo, benchDir) {
+			return opts, fmt.Errorf("--bench-dir %s is inside the repository %s, choose a directory outside of it", benchDir, repo)
+		}
+		opts.benchDir = benchDir
+	}
 	return opts, nil
 }
 

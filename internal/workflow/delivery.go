@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,6 +120,106 @@ func (m *Manager) appendDeliveryOrderedEvent(ctx context.Context, ch *brain.Forg
 	}
 }
 
+// DefaultRSIProtectedPaths are the sealed self-evolution files that automated RSI delivery may never edit or delete.
+var DefaultRSIProtectedPaths = []string{
+	"internal/router/guard.go",
+	"internal/workflow/delivery.go",
+	"internal/workflow/advisor.go",
+	"internal/brain/friction_v2.go",
+	"tools/rsi/bench.go",
+	"tools/rsi/bench_test.go",
+}
+
+func cleanProtectedRepoPath(filePath string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(filePath, "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	return path.Clean(clean)
+}
+
+func matchesRSIProtectedPath(filePath string) bool {
+	clean := cleanProtectedRepoPath(filePath)
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return false
+	}
+	for _, protected := range DefaultRSIProtectedPaths {
+		target := cleanProtectedRepoPath(protected)
+		if clean == target || strings.HasPrefix(clean, target+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func rsiLockedChangedPaths(ch *brain.ForgeChange) []string {
+	seen := map[string]bool{}
+	var matched []string
+	check := func(name string) {
+		clean := cleanProtectedRepoPath(name)
+		if clean == "" || seen[clean] || !matchesRSIProtectedPath(clean) {
+			return
+		}
+		seen[clean] = true
+		matched = append(matched, clean)
+	}
+	for name := range ch.Files {
+		check(name)
+	}
+	for _, name := range ch.DeletedFiles {
+		check(name)
+	}
+	slices.Sort(matched)
+	return matched
+}
+
+func (m *Manager) rsiPathLockApplies(ctx context.Context, ch *brain.ForgeChange, in RunInput) bool {
+	purpose := strings.ToLower(strings.TrimSpace(in.Purpose))
+	if purpose == "" && m.Brain != nil && m.Brain.Store != nil && strings.TrimSpace(in.RunID) != "" {
+		if ag, err := m.Brain.Store.GetAgent(ctx, in.RunID); err == nil && ag != nil {
+			purpose = strings.ToLower(strings.TrimSpace(ag.Purpose))
+		}
+	}
+	if purpose == "self" {
+		return true
+	}
+	spaceID := strings.TrimSpace(ch.SpaceID)
+	if spaceID == "" {
+		spaceID = strings.TrimSpace(in.ProjectID)
+	}
+	if spaceID == "pantheon" || strings.TrimSpace(in.ProjectID) == "pantheon" {
+		return purpose == "self" || purpose == "tend"
+	}
+	return false
+}
+
+func (m *Manager) enforceRSIPathLock(ctx context.Context, ch *brain.ForgeChange, in RunInput, baseCommit, candidateCommit, summary string) (bool, string, error) {
+	if !m.rsiPathLockApplies(ctx, ch, in) {
+		return false, "", nil
+	}
+	matched := rsiLockedChangedPaths(ch)
+	if len(matched) == 0 {
+		return false, "", nil
+	}
+	reason := "RSI protected path lock blocked delivery: " + strings.Join(matched, ", ")
+	item := &brain.BlockedItem{
+		SpaceID: ch.SpaceID, AgentID: firstNonEmpty(in.RunID, ch.RunID), Kind: "rsi_protected_path",
+		Title: "RSI protected path lock",
+		Body: fmt.Sprintf("Space: %s\nRun: %s\nChange: %s\nProtected paths: %s",
+			ch.SpaceID, firstNonEmpty(in.RunID, ch.RunID), ch.QualifiedDisplayID(), strings.Join(matched, ", ")),
+		Resume: "Leave protected self-evolution files unchanged or route this change through human review.",
+	}
+	if err := m.Brain.Store.OpenBlockedItem(ctx, item); err != nil {
+		return false, "", err
+	}
+	if err := m.Brain.Store.RecordDeliveryEvent(ctx, brain.DeliveryEvent{ChangeID: ch.ID, Kind: "rsi_protected_path_blocked", Detail: reason}); err != nil {
+		return false, "", err
+	}
+	m.appendDeliveryOrderedEvent(ctx, ch, in, brain.EventResultReady, map[string]any{
+		"base_commit": baseCommit, "candidate_commit": candidateCommit, "summary": summary,
+		"failure_class": "rsi_protected_path", "blocked": true, "protected_paths": matched, "reason": reason,
+	})
+	return true, reason, nil
+}
+
 func (m *Manager) deliverChange(ctx context.Context, ch *brain.ForgeChange, in RunInput) (*brain.ForgeChange, string, error) {
 	return m.deliverChangeWithVerdict(ctx, ch, in, nil)
 }
@@ -155,6 +256,11 @@ func (m *Manager) deliverChangeWithVerdict(ctx context.Context, ch *brain.ForgeC
 	}
 	if checks == nil {
 		checks = []brain.SensorVerdict{}
+	}
+	if blocked, reason, err := m.enforceRSIPathLock(ctx, ch, in, baseCommit, candidateCommit, summary); err != nil {
+		return nil, "", err
+	} else if blocked {
+		return ch, reason, nil
 	}
 	ruleFiles := make(map[string]string, len(ch.Files)+len(ch.DeletedFiles))
 	for name, content := range ch.Files {
