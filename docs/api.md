@@ -77,7 +77,7 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 
 `GET /api/v1/runs/{id}/outcome` returns a compact JSON outcome card computed from existing `runs`, `run_steps`, `forge_changes`, and `tool_calls` rows without adding a new table.
 
-Fields: `run_id`, `status`, `verdict_success`, `verdict_summary`, `budget_hit`, `turns` (count of `generate` steps), `tool_calls`, `failed_tool_calls`, `tool_failures_by_tool`, `sensors_passed`, `sensors_failed`, `files_changed`, `changed_files`, `change_id`, `change_status`, `input_tokens`, `output_tokens`, `wall_time_seconds`, and `model`. Unknown runs return HTTP 404.
+Fields: `run_id`, `status`, `verdict_success`, `verdict_summary`, `budget_hit`, `turns` (count of `generate` steps), `tool_calls`, `failed_tool_calls`, `repeat_guard_hits` (calls the repeat guard refused or replayed, which never run and are not in `tool_calls`), `tool_failures_by_tool`, `sensors_passed`, `sensors_failed`, `files_changed`, `changed_files` (Forge diff paths, or the verdict list when there is no change), `change_id`, `change_status`, `input_tokens`, `output_tokens`, `wall_time_seconds`, and `model`. Unknown runs return HTTP 404.
 
 ## Evidence-Gated Lessons
 

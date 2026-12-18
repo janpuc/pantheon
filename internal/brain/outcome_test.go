@@ -31,6 +31,9 @@ func TestGetRunOutcomeAggregatesExistingTables(t *testing.T) {
 	if err := s.UpsertRunStep(ctx, &RunStep{RunID: run.ID, ProjectID: run.ProjectID, Seq: 2, StepName: "agent_turn_1_2", Phase: "generate", Status: "done"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpsertRunStep(ctx, &RunStep{RunID: run.ID, ProjectID: run.ProjectID, Seq: 3, StepName: "agent_tools_1_2_1", Phase: "tool", Status: "failed", Summary: "run false", Detail: "Output:\nPantheon repeat guard: this identical call already failed 2 times"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.UpsertForgeChange(ctx, &ForgeChange{
 		ID: "chg-outcome", SpaceID: run.ProjectID, RunID: run.ID, Title: "Fix outcome",
 		Status: ForgeStatusReady, Files: map[string]string{"internal/brain/outcome.go": "package brain"},
@@ -54,6 +57,9 @@ func TestGetRunOutcomeAggregatesExistingTables(t *testing.T) {
 	}
 	if out.Turns != 2 || out.ToolCalls != 3 || out.FailedToolCalls != 2 || out.ToolFailuresByTool["run"] != 2 {
 		t.Fatalf("unexpected step or tool counts: %+v", out)
+	}
+	if out.RepeatGuardHits != 1 {
+		t.Fatalf("repeat guard hits = %d, want 1", out.RepeatGuardHits)
 	}
 	if out.SensorsPassed != 1 || out.SensorsFailed != 1 {
 		t.Fatalf("unexpected sensor counts: %+v", out)

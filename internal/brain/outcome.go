@@ -13,14 +13,17 @@ import (
 // RunOutcome is a compact outcome card derived from existing run, step, Forge,
 // and tool-call rows without adding a new table.
 type RunOutcome struct {
-	RunID              string         `json:"run_id"`
-	Status             string         `json:"status"`
-	VerdictSuccess     bool           `json:"verdict_success"`
-	VerdictSummary     string         `json:"verdict_summary,omitempty"`
-	BudgetHit          string         `json:"budget_hit,omitempty"`
-	Turns              int            `json:"turns"`
-	ToolCalls          int            `json:"tool_calls"`
-	FailedToolCalls    int            `json:"failed_tool_calls"`
+	RunID           string `json:"run_id"`
+	Status          string `json:"status"`
+	VerdictSuccess  bool   `json:"verdict_success"`
+	VerdictSummary  string `json:"verdict_summary,omitempty"`
+	BudgetHit       string `json:"budget_hit,omitempty"`
+	Turns           int    `json:"turns"`
+	ToolCalls       int    `json:"tool_calls"`
+	FailedToolCalls int    `json:"failed_tool_calls"`
+	// RepeatGuardHits counts calls the repeat guard refused or replayed. They never run,
+	// so they have no durable tool call row and are not in ToolCalls.
+	RepeatGuardHits    int            `json:"repeat_guard_hits"`
 	ToolFailuresByTool map[string]int `json:"tool_failures_by_tool"`
 	SensorsPassed      int            `json:"sensors_passed"`
 	SensorsFailed      int            `json:"sensors_failed"`
@@ -75,6 +78,11 @@ func (s *Store) GetRunOutcome(ctx context.Context, id string) (*RunOutcome, erro
 	}
 	if err := s.aggregateRunToolCalls(ctx, run.ID, steps, out); err != nil {
 		return nil, err
+	}
+	for _, st := range steps {
+		if st.Phase == "tool" && strings.Contains(st.Detail, "Pantheon repeat guard:") {
+			out.RepeatGuardHits++
+		}
 	}
 	change, err := s.GetForgeChangeByRun(ctx, run.ID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
