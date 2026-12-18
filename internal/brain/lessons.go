@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"path"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -273,4 +276,242 @@ func (s *Store) withdrawLessonLiveEvidence(ctx context.Context, tx *sql.Tx, less
 		return err
 	}
 	return s.refreshLessonSupport(ctx, tx, lessonID, now)
+}
+
+func positiveLessonAction(title string) string {
+	title = LessonLine(title, 0)
+	if title == "" {
+		return ""
+	}
+	return LessonLine("Landed: "+title, lessonCapacity)
+}
+
+func negativeLessonAction(title string) string {
+	title = LessonLine(title, 0)
+	if title == "" {
+		return ""
+	}
+	const prefix, suffix = "Do not re-propose without new evidence: ", " (prior discarded)"
+	room := lessonCapacity - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
+	runes := []rune(title)
+	if len(runes) > room {
+		title = string(runes[:room])
+	}
+	return prefix + title + suffix
+}
+
+func lessonPathPrefix(file string) string {
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(file), "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	if clean == "" || clean == "." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+		return ""
+	}
+	dir := path.Dir(clean)
+	if dir == "." {
+		return clean
+	}
+	parts := strings.Split(dir, "/")
+	if len(parts) >= 2 {
+		return parts[0] + "/" + parts[1]
+	}
+	return parts[0]
+}
+
+func topLessonPathPrefixes(files []string, limit int) []string {
+	counts := map[string]int{}
+	for _, file := range files {
+		if prefix := lessonPathPrefix(file); prefix != "" {
+			counts[prefix]++
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	ordered := make([]string, 0, len(counts))
+	for prefix := range counts {
+		ordered = append(ordered, prefix)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if counts[ordered[i]] != counts[ordered[j]] {
+			return counts[ordered[i]] > counts[ordered[j]]
+		}
+		return ordered[i] < ordered[j]
+	})
+	if limit > 0 && len(ordered) > limit {
+		ordered = ordered[:limit]
+	}
+	sort.Strings(ordered)
+	return ordered
+}
+
+func buildLessonCue(spaceID string, files []string, brief string) string {
+	cue := "space:" + LessonLine(spaceID, 160)
+	if prefixes := topLessonPathPrefixes(files, 2); len(prefixes) > 0 {
+		return cue + " " + strings.Join(prefixes, " ")
+	}
+	if briefLine := LessonLine(brief, 80); briefLine != "" {
+		return cue + " " + briefLine
+	}
+	return cue
+}
+
+func lessonChangeFiles(ch *ForgeChange) []string {
+	files := make([]string, 0, len(ch.Files)+len(ch.DeletedFiles))
+	for name := range ch.Files {
+		files = append(files, name)
+	}
+	files = append(files, ch.DeletedFiles...)
+	return files
+}
+
+// RecordForgeChangeLesson extracts one rule-based lesson from a human discard
+// or a landing. A landing also withdraws prior negative evidence for the same
+// equal-dedupe change topic.
+func (s *Store) RecordForgeChangeLesson(ctx context.Context, ch *ForgeChange) error {
+	if ch == nil {
+		return nil
+	}
+	var run *Run
+	if ch.Brief == "" && ch.RunID != "" {
+		if loaded, err := s.GetRun(ctx, ch.RunID); err == nil {
+			run = loaded
+		}
+	}
+	brief := ch.Brief
+	if brief == "" && run != nil {
+		brief = run.Brief
+	}
+	files := lessonChangeFiles(ch)
+	cue := buildLessonCue(ch.SpaceID, files, brief)
+	title := LessonLine(ch.Title, 0)
+	now := time.Now().UTC()
+	switch ch.Status {
+	case ForgeStatusLanded:
+		action := positiveLessonAction(title)
+		if action == "" {
+			return nil
+		}
+		lesson := &Lesson{SpaceID: ch.SpaceID, Kind: LessonKindPositive, Cue: cue, Action: action, Status: LessonStatusCandidate}
+		detail := "Landed change " + ch.ID
+		if _, err := s.AdmitLesson(ctx, lesson, &LessonEvidence{SourceKind: LessonSourceForgeChange, SourceID: ch.ID, Detail: detail}); err != nil {
+			return err
+		}
+		negative := negativeLessonAction(title)
+		if negative == "" {
+			return nil
+		}
+		negativeKey := LessonDedupeKey(ch.SpaceID, LessonKindNegative, cue, negative)
+		var negativeID string
+		err := s.queryRow(ctx, `SELECT id FROM lessons WHERE dedupe_key = ?`, negativeKey).Scan(&negativeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			return s.withdrawLessonLiveEvidence(ctx, tx, negativeID, now)
+		})
+	case ForgeStatusAbandoned, ForgeStatusDeclined:
+		action := negativeLessonAction(title)
+		if action == "" {
+			return nil
+		}
+		lesson := &Lesson{SpaceID: ch.SpaceID, Kind: LessonKindNegative, Cue: cue, Action: action, Status: LessonStatusCandidate}
+		detail := "Discarded change " + ch.ID
+		_, err := s.AdmitLesson(ctx, lesson, &LessonEvidence{SourceKind: LessonSourceForgeChange, SourceID: ch.ID, Detail: detail})
+		return err
+	default:
+		return nil
+	}
+}
+
+// RecordRunLesson extracts a caution when a run stops at its turn limit.
+func (s *Store) RecordRunLesson(ctx context.Context, run *Run) error {
+	if run == nil || run.Verdict == nil || run.Verdict.BudgetHit != "turns" {
+		return nil
+	}
+	steps, err := s.ListRunSteps(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	turns := 0
+	files := make([]string, 0)
+	for _, st := range steps {
+		if st.Phase == "generate" {
+			turns++
+		}
+		files = append(files, st.FilesTouched...)
+	}
+	brief := run.Brief
+	if change, err := s.GetForgeChangeByRun(ctx, run.ID); err == nil && change != nil {
+		files = append(files, lessonChangeFiles(change)...)
+		if brief == "" {
+			brief = change.Brief
+		}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if run.Verdict != nil {
+		files = append(files, run.Verdict.FilesCreated...)
+	}
+	briefLine := LessonLine(brief, 80)
+	if len(files) == 0 && briefLine == "" {
+		return nil
+	}
+	action := fmt.Sprintf("A run on this kind of work hit the turn limit after %d turns, plan smaller steps", turns)
+	lesson := &Lesson{SpaceID: run.ProjectID, Kind: LessonKindCaution, Cue: buildLessonCue(run.ProjectID, files, brief), Action: action, Status: LessonStatusCandidate}
+	_, err = s.AdmitLesson(ctx, lesson, &LessonEvidence{SourceKind: LessonSourceRun, SourceID: run.ID, Detail: fmt.Sprintf("budget_hit=turns turns=%d", turns)})
+	return err
+}
+
+func (s *Store) recordForgeLessonBestEffort(ctx context.Context, ch *ForgeChange) {
+	if ch == nil || (ch.Status != ForgeStatusLanded && ch.Status != ForgeStatusAbandoned && ch.Status != ForgeStatusDeclined) {
+		return
+	}
+	if err := s.RecordForgeChangeLesson(ctx, ch); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Default().Warn("record forge change lesson failed", "change_id", ch.ID, "space_id", ch.SpaceID, "status", ch.Status, "err", err)
+	}
+}
+
+func (s *Store) recordRunLessonBestEffort(ctx context.Context, run *Run) {
+	if run == nil {
+		return
+	}
+	if err := s.RecordRunLesson(ctx, run); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Default().Warn("record run lesson failed", "run_id", run.ID, "err", err)
+	}
+}
+
+func (s *Store) recordRunLessonByIDBestEffort(ctx context.Context, id string) {
+	run, err := s.GetRun(ctx, id)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Default().Warn("load run for lesson failed", "run_id", id, "err", err)
+		}
+		return
+	}
+	s.recordRunLessonBestEffort(ctx, run)
+}
+
+func (s *Store) recordForgeLessonByIDBestEffort(ctx context.Context, id string) {
+	ch, err := s.GetForgeChange(ctx, id)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Default().Warn("load forge change for lesson failed", "change_id", id, "err", err)
+		}
+		return
+	}
+	s.recordForgeLessonBestEffort(ctx, ch)
+}
+
+func (s *Store) recordForgeLessonByRunBestEffort(ctx context.Context, runID string) {
+	ch, err := s.GetForgeChangeByRun(ctx, runID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Default().Warn("load forge change for run lesson failed", "run_id", runID, "err", err)
+		}
+		return
+	}
+	s.recordForgeLessonBestEffort(ctx, ch)
 }
