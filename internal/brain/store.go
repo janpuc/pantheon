@@ -1126,7 +1126,8 @@ func (s *Store) ReconcileStaleRuns(ctx context.Context, maxAge time.Duration) (i
 	}
 	now := time.Now().UTC()
 	verdictJSON := marshalJSON(&RunVerdict{Success: false, Summary: "run timed out during stale run reconciliation", Error: "stale run exceeded maximum wall time"})
-	res, err := s.exec(ctx, `UPDATE runs SET status='timed_out', finished_at=?, status_changed_at=?, status_actor='system', status_reason='Pantheon stopped this build after the time limit.', verdict_json=CASE WHEN verdict_json='' THEN ? ELSE verdict_json END WHERE status IN ('running', 'queued') AND started_at < ?`, now, now, verdictJSON, now.Add(-maxAge))
+	cutoff := now.Add(-maxAge)
+	res, err := s.exec(ctx, `UPDATE runs SET status='timed_out', finished_at=?, status_changed_at=?, status_actor='system', status_reason='Pantheon stopped this build after the time limit.', verdict_json=CASE WHEN verdict_json='' THEN ? ELSE verdict_json END WHERE status IN ('running', 'queued') AND started_at < ? AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = runs.id AND a.status = 'running' AND a.lease_until > ?) AND NOT EXISTS (SELECT 1 FROM run_steps rs WHERE rs.run_id = runs.id AND COALESCE(rs.finished_at, rs.started_at) > ?)`, now, now, verdictJSON, cutoff, now, cutoff)
 	if err != nil {
 		return 0, err
 	}

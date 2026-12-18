@@ -60,8 +60,10 @@ func TestAgentRunAPIReturnsFailedRunErrorAndToolDetail(t *testing.T) {
 
 func TestAgentPantheonGETRestrictsRoutes(t *testing.T) {
 	srv, _ := newTestForgeServer(t, "server-token")
-	if out, err := srv.Workflows.PantheonGET(t.Context(), "/api/v1/runs?limit=1"); err != nil || !strings.Contains(out, `"runs"`) {
-		t.Fatalf("in-process GET did not reach the runs API: %q, %v", out, err)
+	for _, allowed := range []string{"/api/v1/runs?limit=1", "/api/v1/snapshot", "/api/v1/rsi/metrics", "/api/v1/agents", "/api/v1/rules", "/api/v1/watchers", "/api/v1/incidents"} {
+		if out, err := srv.Workflows.PantheonGET(t.Context(), allowed); err != nil || strings.TrimSpace(out) == "" {
+			t.Fatalf("in-process GET failed on allowed path %q: %q, %v", allowed, out, err)
+		}
 	}
 	for _, path := range []string{"/api/v1/config", "/api/v1/runs-extra", "/api/v1/runs/../config", "/api/v1/runs/%2e%2e/config", "https://example.com/api/v1/runs", "//elsewhere/api/v1/runs"} {
 		if _, err := srv.Workflows.PantheonGET(t.Context(), path); err == nil {
