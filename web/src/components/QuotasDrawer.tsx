@@ -100,7 +100,7 @@ export default function QuotasDrawer({
                       })}
                     </div>
                   ) : (
-                    <div className="text-[11px] font-mono text-[var(--ink-muted)]">{q.error || "No quota windows reported"}</div>
+                    <div className="text-[11px] font-mono text-[var(--ink-muted)]">{q.status === "ok" ? "Live 429 tracked (no provider quota API)" : q.error || "No quota windows reported"}</div>
                   )}
                 </div>
               );

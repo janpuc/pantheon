@@ -163,12 +163,66 @@ func ProbeClaude(ctx context.Context, scriptPath, sdkPath string) PlanQuota {
 	return runCLIQuotaProbe(ctx, "claude", "claude usage", 25*time.Second, nodeBin, []string{scriptPath, sdkPath}, buildClaudeProbeEnv(os.Environ()), ParseClaudeQuota)
 }
 
-// ProbeAllSubRunnerCLIs runs the local agy, codex, and claude quota probes in parallel with fault isolation.
+// ProbeGoogleAIUltra checks whether Pi stores a google-ai-ultra OAuth entry.
+// It inspects key existence only and never reads, decodes, or logs credential values.
+func ProbeGoogleAIUltra(ctx context.Context) (out PlanQuota) {
+	out, now := initProbe("google-ai-ultra")
+	defer recoverProbePanic("google-ai-ultra", &out)
+	for _, authPath := range piAuthPaths() {
+		raw, err := os.ReadFile(authPath)
+		if err != nil {
+			continue
+		}
+		var entries map[string]json.RawMessage
+		if json.Unmarshal(raw, &entries) != nil {
+			continue
+		}
+		if _, ok := entries["google-ai-ultra"]; !ok {
+			continue
+		}
+		out.Plan = "ultra-pi"
+		out.Status = StatusOK
+		out.EffectiveRemainingPct, out.EffectiveUsedPct = 100, 0
+		out.CheckedAt = now
+		out.LastOKAt = &now
+		return out
+	}
+	return failQuota(out, StatusUnconfigured, "Pi google-ai-ultra credentials not found")
+}
+
+func piAuthPaths() []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if dir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); dir != "" {
+		add(filepath.Join(dir, "auth.json"))
+	}
+	home := strings.TrimSpace(os.Getenv("HOME"))
+	if home == "" {
+		if resolved, err := os.UserHomeDir(); err == nil {
+			home = resolved
+		}
+	}
+	if home != "" {
+		add(filepath.Join(home, ".pi", "agent", "auth.json"))
+	}
+	return paths
+}
+
+// ProbeAllSubRunnerCLIs runs the local Pi, agy, codex, and claude quota probes in parallel with fault isolation.
 func ProbeAllSubRunnerCLIs(ctx context.Context, scriptPath, sdkPath string) map[string]PlanQuota {
 	probes := map[string]func() PlanQuota{
-		"google":  func() PlanQuota { return ProbeAgy(ctx) },
-		"chatgpt": func() PlanQuota { return ProbeCodex(ctx) },
-		"claude":  func() PlanQuota { return ProbeClaude(ctx, scriptPath, sdkPath) },
+		"google":          func() PlanQuota { return ProbeAgy(ctx) },
+		"google-ai-ultra": func() PlanQuota { return ProbeGoogleAIUltra(ctx) },
+		"chatgpt":         func() PlanQuota { return ProbeCodex(ctx) },
+		"claude":          func() PlanQuota { return ProbeClaude(ctx, scriptPath, sdkPath) },
 	}
 	results := make(map[string]PlanQuota, len(probes))
 	var mu sync.Mutex

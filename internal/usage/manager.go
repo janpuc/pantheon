@@ -97,7 +97,7 @@ func (m *Manager) Refresh(ctx context.Context) map[string]PlanQuota {
 			defer colMu.Unlock()
 			if err != nil {
 				m.logger.Warn("sub-runner usage fetch failed", "err", err)
-				for _, pool := range []string{"google-gemini", "google-claude-gpt", "chatgpt", "claude"} {
+				for _, pool := range []string{"google-gemini", "google-claude-gpt", "google-ai-ultra", "chatgpt", "claude"} {
 					collected[pool] = PlanQuota{Pool: pool, Label: PoolLabel(pool), Status: StatusStale, Error: err.Error(), CheckedAt: now}
 				}
 				return
