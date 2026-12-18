@@ -1326,8 +1326,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			parentSpace := firstStr(req.ProjectID, SpaceIDFromContext(ctx))
 			parentRunID := strings.TrimSpace(req.RunID)
+			crossSpace := pid != parentSpace && (parentSpace != "" || parentRunID != "")
 			var routePolicy *brain.ProjectManifest
-			if pid != parentSpace {
+			if crossSpace {
 				var err error
 				routePolicy, err = e.crossSpaceRunPolicy(ctx, parentSpace, pid)
 				if err != nil {
@@ -1339,7 +1340,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				inheritedPurpose = "self"
 			}
 			if e.Runs != nil {
-				if fork, ok := e.Runs.(ForkRunStarter); ok && (pid != parentSpace || routePolicy != nil || inheritedPurpose != "" || parentRunID != "") {
+				if fork, ok := e.Runs.(ForkRunStarter); ok && (crossSpace || routePolicy != nil || inheritedPurpose != "" || parentRunID != "") {
 					run, err := fork.StartForkRun(ctx, ForkRunRequest{
 						ProjectID: pid, Prompt: prompt, RepoURL: repoURL, Budget: budget,
 						ParentRunID: parentRunID, InheritedPurpose: inheritedPurpose, MCPRoutePolicy: routePolicy,
@@ -1349,7 +1350,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 					}
 					return run, err
 				}
-				if pid != parentSpace {
+				if crossSpace {
 					return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
 				}
 				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL, budget)
@@ -1361,7 +1362,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
 			}
-			if pid != parentSpace {
+			if crossSpace {
 				return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
 			}
 			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: budget, StartedAt: time.Now().UTC()}
