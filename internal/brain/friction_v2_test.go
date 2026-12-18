@@ -24,10 +24,14 @@ func TestEvaluateFrictionCountersAndVoluntaryInvariant(t *testing.T) {
 	}
 	tend := &Agent{ID: "tend-run", SpaceID: "space-a", Name: "tend-run", Purpose: "tend", Status: "done"}
 	regular := &Agent{ID: "build-run", SpaceID: "space-a", Name: "build-run", Purpose: "build", Status: "done"}
+	active := &Agent{ID: "active-run", SpaceID: "space-a", Name: "active-run", Purpose: "build", Status: "running"}
 	if err := s.CreateAgent(ctx, tend); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CreateAgent(ctx, regular); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateAgent(ctx, active); err != nil {
 		t.Fatal(err)
 	}
 	appendEvent := func(space, agent, kind string, data any) {
@@ -41,7 +45,7 @@ func TestEvaluateFrictionCountersAndVoluntaryInvariant(t *testing.T) {
 		}
 	}
 	since := time.Now().UTC().Add(-time.Hour)
-	appendEvent("space-a", "", EventMsgUser, map[string]any{"text": "Are you still working on this?"})
+	appendEvent("space-a", "", EventMsgUser, map[string]any{"text": "Why did you stop? Are you still working on this?"})
 	appendEvent("space-a", "", EventMsgUser, map[string]any{"text": "Pasting from another agent the cluster output"})
 	appendEvent("space-a", "", EventMsgUser, map[string]any{"text": "ok"})
 	appendEvent("space-a", "", EventAgentStalled, map[string]any{"reason": "lease expired"})
@@ -91,5 +95,44 @@ func TestEvaluateFrictionCountersAndVoluntaryInvariant(t *testing.T) {
 		afterWatch.GuardRefusals != report.GuardRefusals ||
 		afterWatch.ForcedFrictionTotal() != report.ForcedFrictionTotal() {
 		t.Fatalf("agent.steered changed friction counters: before=%+v after=%+v", report, afterWatch)
+	}
+}
+
+func TestEvaluateFrictionVoluntaryPlayDoesNotCountAsLivenessFriction(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	if err := s.UpsertProject(ctx, &Project{ID: "play-space", Name: "Play Space", Stage: StageLive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateAgent(ctx, &Agent{ID: "stalled-play", SpaceID: "play-space", Name: "stalled-play", Purpose: "build", Status: "stalled", WaitReason: "stalled"}); err != nil {
+		t.Fatal(err)
+	}
+	appendUser := func(text string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendOrderedEvent(ctx, OrderedEventInput{SpaceID: "play-space", Kind: EventMsgUser, Data: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := time.Now().UTC().Add(-time.Hour)
+	appendUser("any progress on the preview?")
+	appendUser("looks fun, let's tweak the button")
+	report, err := s.EvaluateFriction(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.LivenessQuestions != 0 {
+		t.Fatalf("voluntary Play messages inflated liveness_questions: %+v", report)
+	}
+	appendUser("why did you stop? still running?")
+	report, err = s.EvaluateFriction(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.LivenessQuestions != 1 {
+		t.Fatalf("stalled-agent stuck question liveness_questions = %d, want 1", report.LivenessQuestions)
 	}
 }

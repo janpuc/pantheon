@@ -78,11 +78,18 @@ func (s *Store) EvaluateFriction(ctx context.Context, since time.Time) (Friction
 	}
 	agentPurpose := make(map[string]string, len(agents))
 	stalledSpaces := map[string]bool{}
+	activeSpaces := map[string]bool{}
 	for _, ag := range agents {
 		agentPurpose[ag.ID] = strings.ToLower(strings.TrimSpace(ag.Purpose))
-		if strings.EqualFold(strings.TrimSpace(ag.Status), "stalled") || strings.Contains(strings.ToLower(ag.WaitReason), "stalled") {
-			if strings.TrimSpace(ag.SpaceID) != "" {
-				stalledSpaces[ag.SpaceID] = true
+		status := strings.ToLower(strings.TrimSpace(ag.Status))
+		stalled := status == "stalled" || strings.Contains(strings.ToLower(ag.WaitReason), "stalled")
+		active := status == "running" || status == "queued" || status == "waiting" || stalled
+		if space := strings.TrimSpace(ag.SpaceID); space != "" {
+			if stalled {
+				stalledSpaces[space] = true
+			}
+			if active {
+				activeSpaces[space] = true
 			}
 		}
 	}
@@ -114,8 +121,13 @@ func (s *Store) EvaluateFriction(ctx context.Context, since time.Time) (Friction
 		data := ev.data
 		signal := frictionSignal(data)
 		text := eventText(data)
-		if hasSignal(signal, "liveness") || (ev.kind == EventMsgUser && isLivenessQuestion(text)) {
+		if hasSignal(signal, "liveness") {
 			report.LivenessQuestions++
+		} else if ev.kind == EventMsgUser && isStuckLivenessQuestion(text) {
+			space := strings.TrimSpace(ev.spaceID)
+			if stalledSpaces[space] || activeSpaces[space] {
+				report.LivenessQuestions++
+			}
 		}
 		if hasSignal(signal, "relay") || (ev.kind == EventMsgUser && isRelayPaste(text)) {
 			report.RelayPastes++
@@ -394,29 +406,23 @@ func resultChangeKey(ev frictionEvent) string {
 	return fmt.Sprintf("event:%d", ev.seq)
 }
 
-func isLivenessQuestion(text string) bool {
+func isStuckLivenessQuestion(text string) bool {
 	trimmed := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(text))), " ")
 	if trimmed == "" {
 		return false
 	}
 	for _, phrase := range []string{
-		"are you still", "still working", "still running", "still alive", "are you there",
-		"still there", "you there", "liveness", "any update", "any progress",
-		"what's the status", "what is the status", "how is it going", "how's it going",
-		"done yet", "is it done",
+		"stuck", "why did you stop", "still running", "froze", "did it die", "u there",
 	} {
 		if strings.Contains(trimmed, phrase) {
 			return true
 		}
 	}
-	short := strings.Trim(trimmed, "?!. ")
-	if short == "hello" || short == "ping" || short == "status" || short == "progress" {
-		return true
-	}
-	if strings.HasSuffix(trimmed, "?") && (strings.Contains(trimmed, "status") || strings.Contains(trimmed, "progress")) {
-		return true
-	}
 	return false
+}
+
+func isLivenessQuestion(text string) bool {
+	return isStuckLivenessQuestion(text)
 }
 
 func isRelayPaste(text string) bool {

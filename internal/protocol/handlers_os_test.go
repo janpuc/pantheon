@@ -35,12 +35,12 @@ func TestOSRSIMetricsAndAgentDiveVoluntaryInvariant(t *testing.T) {
 	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageLive}); err != nil {
 		t.Fatal(err)
 	}
-	agent := &brain.Agent{ID: "dive-agent", SpaceID: "space-a", Name: "dive-agent", Purpose: "build", Status: "done"}
+	agent := &brain.Agent{ID: "dive-agent", SpaceID: "space-a", Name: "dive-agent", Purpose: "build", Status: "stalled", WaitReason: "stalled"}
 	if err := store.CreateAgent(ctx, agent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
-		SpaceID: "space-a", AgentID: agent.ID, Kind: brain.EventMsgUser, Data: json.RawMessage(`{"text":"Are you still working?"}`),
+		SpaceID: "space-a", AgentID: agent.ID, Kind: brain.EventMsgUser, Data: json.RawMessage(`{"text":"Why did you stop?"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
