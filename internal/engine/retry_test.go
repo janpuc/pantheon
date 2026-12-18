@@ -29,7 +29,6 @@ func TestEngineErrorProviderFailure(t *testing.T) {
 		{"timeout", ClassifyError(context.DeadlineExceeded, 0), true},
 		{"provider error", &EngineError{Code: ErrCodeProviderError}, true},
 		{"output limit", &EngineError{Code: ErrCodeOutputLimit}, false},
-		{"bad tool arguments", &EngineError{Code: ErrCodeInvalidRequest, Detail: "invalid field type"}, false},
 		{"work error with provider-shaped text", &EngineError{Code: ErrCodeWorkError, Detail: "data_inspection_failed"}, false},
 		{"cancelled", ClassifyError(context.Canceled, 0), false},
 		{"nil", nil, false},

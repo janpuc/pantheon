@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -149,6 +150,81 @@ func classifyGenerationFailure(err error) *engine.EngineError {
 		return workFailure(err)
 	}
 	return engine.ClassifyError(err, 0)
+}
+
+func failoverOutcome(next string, atLimit bool) string {
+	switch {
+	case next != "":
+		return "Pantheon switched to the next model"
+	case atLimit:
+		return "Pantheon reached the model failover limit"
+	default:
+		return "Pantheon had no eligible model left"
+	}
+}
+
+func (m *Manager) showFailoverOutcome(ctx context.Context, runID, stepName, summary string) {
+	if stepName == "" {
+		return
+	}
+	steps, err := m.Brain.Store.ListRunSteps(ctx, runID)
+	if err != nil {
+		m.Logger.Warn("could not load failed generation step", "run_id", runID, "err", err)
+		return
+	}
+	for _, step := range slices.Backward(steps) {
+		if step.StepName == stepName && step.Status == "failed" {
+			if step.Summary != summary {
+				step.Summary = summary
+				m.saveAndEmitStep(ctx, "RUN_STEP_DONE", &step)
+			}
+			return
+		}
+	}
+}
+
+var (
+	failureTimestamp = regexp.MustCompile(`\b(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)\b`)
+	failureTempPath  = regexp.MustCompile(`/(?:private/)?(?:tmp|var/tmp|var/folders|dev/shm)/[^\s"'):,]+`)
+	failureAddress   = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)\b|\[[0-9a-fA-F:]*:[0-9a-fA-F:]+\](?::\d+)?`)
+	failureDuration  = regexp.MustCompile(`\b(?:\d+(?:\.\d+)?[ \t]?(?:ns|us|µs|ms|s|m|h))+\b`)
+)
+
+func normalizeFailureIdentity(text string) string {
+	text = failureTimestamp.ReplaceAllString(text, "")
+	text = failureTempPath.ReplaceAllString(text, "<temp>")
+	text = failureAddress.ReplaceAllString(text, "<address>")
+	text = failureDuration.ReplaceAllString(text, "")
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func sensorFailureSignature(v brain.SensorVerdict) string {
+	var tests []string
+	header, _, _ := strings.Cut(v.Output, "\n")
+	for line := range strings.SplitSeq(v.Output, "\n") {
+		line = strings.TrimSpace(line)
+		if names, ok := strings.CutPrefix(line, "Failed: "); ok && strings.Contains(header, " tests failed") {
+			for name := range strings.SplitSeq(names, ", ") {
+				if !strings.HasSuffix(name, " (package)") {
+					tests = append(tests, name)
+				}
+			}
+			break
+		}
+		if name, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
+			if fields := strings.Fields(name); len(fields) > 0 {
+				tests = append(tests, fields[0])
+			}
+		}
+	}
+	identity := ""
+	if len(tests) > 0 {
+		slices.Sort(tests)
+		identity = strings.Join(slices.Compact(tests), ", ")
+	} else {
+		identity = normalizeFailureIdentity(v.Output)
+	}
+	return fmt.Sprintf("%q (exit %d): %s", v.Name, v.ExitCode, identity)
 }
 
 func sensorFailureIssue(v brain.SensorVerdict) string {

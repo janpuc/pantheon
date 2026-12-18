@@ -247,6 +247,47 @@ func TestAgentTokenBudgetVerifiesPartialChange(t *testing.T) {
 	}
 }
 
+func TestAgentProviderFailurePreservesLastTurn(t *testing.T) {
+	models := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		select {
+		case models <- req.Model:
+		default:
+			t.Error("unexpected extra model call")
+		}
+		if req.Model == "openai/primary-test" {
+			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"content_filter","message":{}}],"usage":{"completion_tokens":7}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"write_file","arguments":"{\"path\":\"main.go\",\"content\":\"package main\\n\"}"}}]}}],"usage":{"completion_tokens":3}}`)
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode = agentBudgetJournalVersion, serverconfig.WorkerModeAgent
+	in.Budget.MaxSteps = 1
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || verdict == nil || !verdict.Success || verdict.BudgetHit != "turns" {
+		t.Fatalf("fallback did not get the remaining turn: %+v %v", verdict, err)
+	}
+	if len(models) != 2 || <-models != in.Model || <-models != "openai/fallback-test" {
+		t.Fatal("expected one primary call and one fallback call")
+	}
+	run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	if err != nil || run.OutputTokens != 10 {
+		t.Fatalf("provider usage was not preserved: %+v %v", run, err)
+	}
+	steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if err != nil || !slices.ContainsFunc(steps, func(st brain.RunStep) bool {
+		return st.StepName == "agent_turn_1_1" && strings.Contains(st.Summary, "switched to the next model")
+	}) {
+		t.Fatalf("agent failure step did not report the switch: %+v %v", steps, err)
+	}
+}
+
 func TestAgentTurnLimitOutcomeFollowsVerification(t *testing.T) {
 	const stopped = "Pantheon reached the agent's 1-turn limit."
 	for _, tc := range []struct {

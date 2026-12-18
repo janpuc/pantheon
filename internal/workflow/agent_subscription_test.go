@@ -2,15 +2,20 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
+	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 )
 
@@ -20,6 +25,173 @@ func (agentSessionAdapter) Name() string { return "pi-rpc" }
 
 func (a agentSessionAdapter) RunTurn(ctx context.Context, req engine.TurnRequest, _ func(engine.StreamEvent)) (*engine.TurnResult, error) {
 	return a(ctx, req)
+}
+
+func TestAgentSubscriptionClassifiesRemoteResults(t *testing.T) {
+	for _, tc := range []struct {
+		finish, code string
+		provider     bool
+	}{
+		{"stop", engine.ErrCodeWorkError, false},
+		{"content_filter", engine.ErrCodeProviderError, true},
+		{"data_inspection_failed", engine.ErrCodeProviderError, true},
+	} {
+		t.Run(tc.finish, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_ = json.NewEncoder(w).Encode(engine.RemoteSubStreamEvent{
+					Type: "result", Result: &engine.TurnResult{FinishReason: tc.finish},
+				})
+			}))
+			defer srv.Close()
+			m := buildTestManager(t, srv)
+			m.Engines = engine.NewRegistry(engine.NewRemoteSubAdapter("pi-rpc", srv.URL, "", ""))
+			m.AgentMCPURL = srv.URL
+			in := testBuildInput(t, m, "Create main.go")
+			in.Model = "sub/pi-rpc/test-model"
+			h := runtime.SandboxHandle{WorkDir: t.TempDir()}
+			a := &agentConversation{}
+			step := func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+				return fn(t.Context())
+			}
+			result, err := m.runAgentSubscription(step, func() int { return 1 }, in, h, m.agentToolOptions(in, h, "", a), a, 1, engine.CompletionUsage{})
+			if err != nil || result.Failure == nil || result.Failure.Code != tc.code || result.Failure.ProviderFailure() != tc.provider {
+				t.Fatalf("wrong subscription failure: %+v %v", result.Failure, err)
+			}
+			_, err = m.completeForWorkflow(t.Context(), in.Model, in.Role, "", "Create main.go")
+			failure, ok := err.(*engine.EngineError)
+			if !ok || failure.Code != tc.code || failure.ProviderFailure() != tc.provider {
+				t.Fatalf("wrong subscription bundle failure: %v", err)
+			}
+		})
+	}
+}
+
+type agentDrainRuntime struct {
+	freshLocalRuntime
+	started, release chan struct{}
+}
+
+func (rt *agentDrainRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, cmd []string, opts runtime.ExecOpts) (runtime.ExecResult, error) {
+	if len(cmd) >= 3 && slices.Equal(cmd[len(cmd)-3:], []string{"sh", "-c", "test -f block-for-drain"}) {
+		close(rt.started)
+		<-rt.release
+		return runtime.ExecResult{}, ctx.Err()
+	}
+	return rt.freshLocalRuntime.Exec(ctx, h, cmd, opts)
+}
+
+func TestAgentSubscriptionDrainFailurePreservesCumulativeUsage(t *testing.T) {
+	const primary = "sub/pi-rpc/test-model"
+	const fallback = "openai/fallback-test"
+	rt := &agentDrainRuntime{
+		freshLocalRuntime: freshLocalRuntime{root: t.TempDir()},
+		started:           make(chan struct{}), release: make(chan struct{}),
+	}
+	toolDone := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/turn" {
+			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"write_file","arguments":"{\"path\":\"main.go\",\"content\":\"package main\\n\"}"}}]}}],"usage":{"prompt_tokens":20,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens":10}}`)
+			return
+		}
+		var req engine.RemoteSubRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"command":"test -f block-for-drain"}}}`
+		call, err := http.NewRequestWithContext(ctx, http.MethodPost, req.MCPServerURL, strings.NewReader(body))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		call.Header.Set("Authorization", "Bearer "+req.MCPToken)
+		call.Header.Set("Accept", "application/json, text/event-stream")
+		call.Header.Set("Content-Type", "application/json")
+		go func() {
+			defer close(toolDone)
+			resp, err := http.DefaultClient.Do(call)
+			if err == nil {
+				resp.Body.Close()
+			}
+		}()
+		select {
+		case <-rt.started:
+		case <-toolDone:
+			t.Error("MCP tool did not reach the runtime")
+			return
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_ = json.NewEncoder(w).Encode(engine.RemoteSubStreamEvent{
+			Type: "result", Result: &engine.TurnResult{Text: "Checked file", InputTokens: 80, CachedTokens: 30, OutputTokens: 50},
+		})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = rt
+	m.Engines = engine.NewRegistry(engine.NewRemoteSubAdapter("pi-rpc", srv.URL, "", ""))
+	mcp := httptest.NewServer(m.RunMCPHandler())
+	defer mcp.Close()
+	released := false
+	release := func() {
+		if !released {
+			close(rt.release)
+			released = true
+		}
+	}
+	defer release()
+	m.AgentMCPURL = mcp.URL
+	if err := m.Router.SeedConfiguredModels(t.Context(), srv.URL, "", []router.ModelConfig{
+		{ID: primary, Tier: router.TierWorkhorse},
+		{ID: fallback, Tier: router.TierWorkhorse},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roles := m.Router.RolesConfig()
+	roles.Code.Primary, roles.Code.Fallbacks = primary, []string{fallback}
+	m.Router.SetRolesConfig(roles)
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode, in.Model = agentBudgetJournalVersion, serverconfig.WorkerModeAgent, primary
+	in.Budget.MaxSteps = 1
+	checkUsage := func(input, cached, output int) {
+		t.Helper()
+		run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+		if err != nil || run.InputTokens != input || run.CachedTokens != cached || run.OutputTokens != output {
+			t.Fatalf("want usage %d/%d/%d, got %+v %v", input, cached, output, run, err)
+		}
+	}
+	checkedNext := false
+	v, err := m.executeRunSteps(ctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		out, err := fn(ctx)
+		switch name {
+		case "agent_session_1":
+			release()
+			select {
+			case <-toolDone:
+			case <-ctx.Done():
+				t.Fatal("MCP request did not complete")
+			}
+			var step budgetedStepResult
+			var result journalAgentSession
+			if err != nil || json.Unmarshal(out, &step) != nil || json.Unmarshal(step.Output, &result) != nil || result.Failure == nil ||
+				!strings.Contains(result.Failure.Detail, "did not stop after the session ended") {
+				t.Fatalf("expected drain failure: %s %v", out, err)
+			}
+			checkUsage(80, 30, 50)
+		case "agent_turn_2_1":
+			checkedNext = true
+			checkUsage(100, 35, 60)
+		}
+		return out, err
+	})
+	if err != nil || v == nil || !v.Success || !checkedNext {
+		t.Fatalf("fallback did not verify: %+v %v", v, err)
+	}
+	checkUsage(100, 35, 60)
 }
 
 func TestAgentSubscriptionUsesActiveRunMCP(t *testing.T) {

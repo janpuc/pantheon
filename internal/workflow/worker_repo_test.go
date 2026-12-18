@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,21 @@ import (
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
+
+func TestTrackedProductFilesExcludesGitlinkAtFrontierThreshold(t *testing.T) {
+	hash := strings.Repeat("a", 40)
+	var listing strings.Builder
+	for i := range frontierMinProductFiles - 1 {
+		fmt.Fprintf(&listing, "100644 blob %s 1\tsrc/file%d.go\x00", hash, i)
+	}
+	fmt.Fprintf(&listing, "160000 commit %s -\tdeps/submodule\x00", hash)
+	m := &Manager{Runtime: &fakeRuntime{}}
+	checkout := workerCheckout{}
+	m.setWorkerOutline(t.Context(), runtime.SandboxHandle{}, &checkout, forge.ParseTrackedFiles(listing.String()), nil)
+	if checkout.TrackedProductFiles != frontierMinProductFiles-1 {
+		t.Fatalf("checkout with one gitlink counted %d product files", checkout.TrackedProductFiles)
+	}
+}
 
 func TestInstallForgeTreeLinksWarmWebNodeModulesAndExcludesIt(t *testing.T) {
 	ctx := context.Background()

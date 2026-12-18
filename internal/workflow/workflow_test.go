@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,7 +70,7 @@ func (rt *failingSensorRuntime) Exec(ctx context.Context, h runtime.SandboxHandl
 		i := rt.calls
 		rt.calls++
 		if i < len(rt.failures) {
-			return runtime.ExecResult{ExitCode: 1, Stderr: "--- FAIL: " + rt.failures[i] + " (0.00s)"}, nil
+			return runtime.ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("--- FAIL: %s (0.%02ds)", rt.failures[i], i+1)}, nil
 		}
 	}
 	return rt.fakeRuntime.Exec(ctx, h, cmd, opts)
@@ -92,9 +93,18 @@ func TestSequentialStepsAndFrontierEscalation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			models := make(chan string, 5)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct{ Model string }
+				var req struct {
+					Model    string
+					Messages []engine.Message
+				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					t.Error(err)
+				}
+				if i := len(models); i > 0 && i <= len(tc.failures) {
+					want := fmt.Sprintf("--- FAIL: %s (0.%02ds)", tc.failures[i-1], i)
+					if !strings.Contains(req.Messages[len(req.Messages)-1].Content, want) {
+						t.Errorf("repair feedback lost full diagnostic %q", want)
+					}
 				}
 				models <- req.Model
 				respondBundle(w, "Built demo.", map[string]string{"main.go": "package main\n"})
@@ -156,6 +166,82 @@ func TestSequentialStepsAndFrontierEscalation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSensorFailureSignatureNormalizesRejection(t *testing.T) {
+	first := brain.SensorVerdict{Name: "sensor", ExitCode: 1, Output: "2026-01-02T03:04:05Z failed to read /tmp/test123/out after 200ms at 0x1234"}
+	second := brain.SensorVerdict{Name: "sensor", ExitCode: 1, Output: "2026-01-02T03:04:06Z failed to read /tmp/test456/out after 3000 ms at 0xabcd"}
+	want := sensorFailureSignature(first)
+	if got := sensorFailureSignature(second); got != want {
+		t.Fatalf("same rejection produced signatures %q and %q", want, got)
+	}
+	for _, different := range []brain.SensorVerdict{
+		{Name: "another sensor", ExitCode: 1, Output: first.Output},
+		{Name: first.Name, ExitCode: 2, Output: first.Output},
+		{Name: first.Name, ExitCode: 1, Output: "failed to write /tmp/test123/out"},
+	} {
+		if got := sensorFailureSignature(different); got == want {
+			t.Fatalf("different failure shared signature %q", got)
+		}
+	}
+}
+
+func TestLegacyBundleSteerPreservesCumulativeUsage(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"reasoning":"Planning"}}],"usage":{"prompt_tokens":80,"prompt_tokens_details":{"cached_tokens":30},"completion_tokens":50}}`+"\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"files\":{\"main.go\":\"package main\\n\"}}"}}],"usage":{"prompt_tokens":20,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens":10}}`)
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion = 0
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var steerErr error
+	m.Publish = func(event string, step map[string]any) {
+		if event == "RUN_STEP_PROGRESS" && step["thinking"] == "Planning" {
+			_, steerErr = m.SteerRunImmediate(ctx, in.RunID, "Use a minimal entry point", true)
+		}
+	}
+	checkedNext := false
+	verdict, err := m.executeRunSteps(ctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		out, err := fn(ctx)
+		if strings.HasPrefix(name, "generate_code_") {
+			run, readErr := m.Brain.Store.GetRun(ctx, in.RunID)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			var bundle generatedBundle
+			if err != nil || json.Unmarshal(out, &bundle) != nil {
+				t.Fatalf("generation did not return a bundle: %s %v", out, err)
+			}
+			if bundle.Interrupted {
+				if run.InputTokens != 80 || run.CachedTokens != 30 || run.OutputTokens != 50 {
+					t.Fatalf("first attempt lost live usage: %+v", run)
+				}
+			} else {
+				checkedNext = true
+				if run.InputTokens != 100 || run.CachedTokens != 35 || run.OutputTokens != 60 {
+					t.Fatalf("next attempt did not carry live usage: %+v", run)
+				}
+			}
+		}
+		return out, err
+	})
+	if err != nil || steerErr != nil || verdict == nil || !verdict.Success || !checkedNext {
+		t.Fatalf("steered build did not complete: %+v %v %v", verdict, err, steerErr)
+	}
+	run, err := m.Brain.Store.GetRun(ctx, in.RunID)
+	if err != nil || run.InputTokens != 100 || run.CachedTokens != 35 || run.OutputTokens != 60 {
+		t.Fatalf("finalization lost usage: %+v %v", run, err)
 	}
 }
 

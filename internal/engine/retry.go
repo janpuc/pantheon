@@ -122,8 +122,16 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
 		statusCode == 0 && containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
 		return mk(ErrCodeAuthExpired, "Subscription login expired (run pantheon doctor)", false)
-	case containsAny(lower, "data_inspection_failed"):
-		return mk(ErrCodeInvalidRequest, "Content filter rejected request", false)
+	case containsAny(lower, "data_inspection_failed", "content_filter"):
+		return mk(ErrCodeProviderError, "Content filter rejected request", false)
+	case (statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) &&
+		(containsAny(lower, "malformed", "invalid arguments", "invalid field type", "invalid_arguments", "invalid_tool_arguments") ||
+			strings.Contains(lower, "arguments") && containsAny(lower, "invalid", "not valid json", "must be a json object")):
+		return mk(ErrCodeWorkError, "Model request or tool arguments were invalid", false)
+	case (statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) && explicitModelRefusal(lower):
+		return mk(ErrCodeProviderError, "Model provider refused the request", false)
+	case statusCode == 0 && strings.Contains(lower, "invalid_request_error"):
+		return mk(ErrCodeWorkError, "Model request was invalid", false)
 	case slices.Contains([]int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusMethodNotAllowed}, statusCode):
 		return mk(ErrCodeInvalidRequest, "Request rejected by model provider", false)
 	case statusCode == http.StatusTooManyRequests ||
@@ -146,15 +154,25 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 
 // RefusedModel reports whether a provider rejected this model without a retryable status.
 func (e *EngineError) RefusedModel() bool {
-	if containsAny(strings.ToLower(e.Detail), "data_inspection_failed") {
+	if e.Code == ErrCodeWorkError {
+		return false
+	}
+	detail := strings.ToLower(e.Detail)
+	if containsAny(detail, "data_inspection_failed", "content_filter", "model_refusal") {
 		return true
 	}
 	switch e.StatusCode {
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
+	case 0, http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return explicitModelRefusal(detail)
 	default:
 		return false
 	}
+}
+
+func explicitModelRefusal(detail string) bool {
+	return containsAny(detail, "missingsessionid", "missing_session_id", "missing x-opencode-session", "model_not_found", "model refused")
 }
 
 // ProviderFailure reports whether the workflow may fail over to another model.
@@ -169,6 +187,18 @@ func (e *EngineError) ProviderFailure() bool {
 		return true
 	default:
 		return e.RefusedModel()
+	}
+}
+
+// ModelFinishRefusal reports explicit provider refusals from a successful transport.
+func ModelFinishRefusal(finishReason string) error {
+	switch finishReason {
+	case "content_filter", "data_inspection_failed":
+		return &EngineError{Code: ErrCodeProviderError, Summary: "Content filter rejected request", Detail: finishReason}
+	case "refusal", "model_refusal":
+		return &EngineError{Code: ErrCodeProviderError, Summary: "Model refused the request", Detail: "model_refusal"}
+	default:
+		return nil
 	}
 }
 
@@ -192,8 +222,10 @@ func (e *EngineError) WithModelOutcome(model, outcome string) *EngineError {
 	}
 	reason := "provider error"
 	switch {
-	case containsAny(strings.ToLower(e.Detail), "data_inspection_failed"):
+	case containsAny(strings.ToLower(e.Detail), "data_inspection_failed", "content_filter"):
 		reason = "content filter rejected the request"
+	case e.Detail == "model_refusal":
+		reason = "model refusal"
 	case containsAny(strings.ToLower(e.Detail), "missingsessionid", "missing_session_id", "missing x-opencode-session"):
 		reason = "missing session header"
 	case e.Code == ErrCodeAuthExpired:

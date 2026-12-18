@@ -603,9 +603,8 @@ func isRunStopError(err error) bool {
 
 type stepRunner func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error)
 
-var errLegacySteerInterrupted = errors.New("steer_interrupted")
-
 type generatedBundle struct {
+	failedStep    string
 	Summary       string              `json:"summary"`
 	Files         map[string]string   `json:"files"`
 	Sensors       []brain.SensorSpec  `json:"sensors,omitempty"`
@@ -1308,9 +1307,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			if err != nil {
 				if m.consumeSteerInterrupt(in.RunID) {
 					m.finishVisibleStep(sctx, st, true, "Interrupted for immediate operator steer", nil, "", "", 0)
-					if legacyJournal {
-						return generatedBundle{}, errLegacySteerInterrupted
-					}
 					if b == nil {
 						b = &generatedBundle{}
 					}
@@ -1319,11 +1315,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				}
 				ee := classifyGenerationFailure(err)
 				if ee.ProviderFailure() {
-					outcome := "Pantheon could not generate files"
-					if !reliableJournal && m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false) != "" {
-						outcome = "Pantheon switched to the next model"
-					}
-					ee = ee.WithModelOutcome(activeModel, outcome)
+					ee = ee.WithModelOutcome(activeModel, "Pantheon could not generate files")
 				}
 				ee.Detail, ee.Summary = redact.RedactText(ee.Detail), redact.RedactText(ee.Summary)
 				if errors.Is(err, errNoChangedFiles) || errors.Is(err, errInvalidBundle) {
@@ -1374,13 +1366,13 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		} else {
 			codeSeq = nextSeq()
 			bundle, berr = runStepJSON(runStep, genName, generateBundle)
+			bundle.failedStep = genName
 		}
 		totalIn, totalCached, totalOut = totalIn+bundle.InputTokens, totalCached+bundle.CachedTokens, totalOut+bundle.OutputTokens
 		if berr != nil && (reliableJournal || isRunStopError(berr)) {
 			return nil, berr
 		}
-		interrupted := bundle.Interrupted || (legacyJournal && berr != nil && strings.Contains(berr.Error(), errLegacySteerInterrupted.Error()))
-		if interrupted && steerInterrupts < 2 {
+		if bundle.Interrupted && steerInterrupts < 2 {
 			steerInterrupts++
 			iter--
 			continue
@@ -1409,16 +1401,21 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				if !reliableJournal {
 					stepName = "refused_model"
 				}
+				atLimit := failovers >= maxModelFailovers
 				next, err := runStepJSON(runStep, fmt.Sprintf("%s_%d", stepName, attempt), func(sctx context.Context) (string, error) {
-					if failovers >= maxModelFailovers {
-						return "", nil
+					var candidate string
+					if !atLimit {
+						candidate = m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, reliableJournal)
 					}
-					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, reliableJournal), nil
+					summary := redact.RedactText(ee.WithModelOutcome(activeModel, failoverOutcome(candidate, atLimit)).Summary)
+					m.showFailoverOutcome(sctx, in.RunID, bundle.failedStep, summary)
+					return candidate, nil
 				})
 				if err != nil {
 					runSpan.End(err)
 					return nil, err
 				}
+				lastError = redact.RedactText(ee.WithModelOutcome(activeModel, failoverOutcome(next, atLimit)).Summary)
 				if next == "" {
 					break
 				}
@@ -1428,7 +1425,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				continue
 			}
 			repairFeedback = firstNonEmpty(lastDetail, lastError)
-			if err := recordWorkFailure(iter, repairFeedback, repairFeedback); err != nil {
+			if err := recordWorkFailure(iter, normalizeFailureIdentity(repairFeedback), repairFeedback); err != nil {
 				return nil, err
 			}
 			if loopBroken {
@@ -1450,7 +1447,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			lastVerdict, diffStat, diffPatch = nil, "", lastBundle.DiffPatch
 			lastError, lastDetail = "Forge cannot publish the change.", lastBundle.PublishRejection
 			repairFeedback = "Forge cannot publish the change. Fix these files in the same checkout:\n" + lastBundle.PublishRejection
-			if err := recordWorkFailure(iter, lastDetail, lastDetail); err != nil {
+			if err := recordWorkFailure(iter, normalizeFailureIdentity(lastDetail), lastDetail); err != nil {
 				return nil, err
 			}
 			if loopBroken {
@@ -1545,7 +1542,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 			lastDetail = redact.RedactText(serr.Error())
 			lastError, repairFeedback = lastDetail, lastDetail
-			if err := recordWorkFailure(iter, lastDetail, lastDetail); err != nil {
+			if err := recordWorkFailure(iter, normalizeFailureIdentity(lastDetail), lastDetail); err != nil {
 				return nil, err
 			}
 			if loopBroken {
@@ -1555,11 +1552,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
-		var errParts []string
+		var errParts, failureSignatures []string
 		var issue string
 		for _, v := range sr.Verdicts {
 			if !v.Passed {
 				errParts = append(errParts, fmt.Sprintf("%s (exit %d): %s", v.Name, v.ExitCode, v.Output))
+				failureSignatures = append(failureSignatures, sensorFailureSignature(v))
 				issue = firstNonEmpty(issue, sensorFailureIssue(v))
 			}
 		}
@@ -1580,7 +1578,8 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		agent.failedVerify++
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
 		repairFeedback = lastDetail
-		if err := recordWorkFailure(iter, lastDetail, issue); err != nil {
+		slices.Sort(failureSignatures)
+		if err := recordWorkFailure(iter, strings.Join(failureSignatures, "\n"), issue); err != nil {
 			return nil, err
 		}
 		if loopBroken {

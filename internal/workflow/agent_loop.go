@@ -305,6 +305,10 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 			if err != nil {
 				return bundle, err
 			}
+			if result.Failure.ProviderFailure() {
+				a.turns--
+				bundle.failedStep = agentSessionStepName(attempt)
+			}
 			bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens = result.Usage.InputTokens, result.Usage.CachedTokens, result.Usage.OutputTokens
 			bundle.TokensPerSec, bundle.TTFTMs = result.TokensPerSec, result.TTFTMs
 			if budget.MaxTokens > 0 && outputUsed() > budget.MaxTokens {
@@ -339,6 +343,10 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 		})
 		if err != nil {
 			return bundle, err
+		}
+		if turn.Failure.ProviderFailure() {
+			a.turns--
+			bundle.failedStep = turnName
 		}
 		bundle.InputTokens += turn.Usage.InputTokens
 		bundle.CachedTokens += turn.Usage.CachedTokens

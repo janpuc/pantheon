@@ -188,17 +188,20 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 	}
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
 	resp, err := a.chatCompletion(ctx, TurnRequest{Model: model}, msgs, false)
-	if err != nil {
-		return "", CompletionUsage{}, err
+	var usage CompletionUsage
+	if resp != nil {
+		usage = CompletionUsage{
+			InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
+		}
 	}
-	usage := CompletionUsage{
-		InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
+	if err != nil {
+		return "", usage, err
 	}
 	if len(resp.Choices) == 0 {
-		return "", usage, fmt.Errorf("empty completion choices from model %s", model)
+		return "", usage, emptyModelOutput("Model returned zero choices")
 	}
 	choice := resp.Choices[0]
-	return choice.Message.Content, usage, choice.outputLimitError()
+	return choice.Message.Content, usage, choice.responseError()
 }
 
 func (a *APIAdapter) postOnce(ctx context.Context, model, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
@@ -356,9 +359,9 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 			return res, err
 		}
 		if len(comp.Choices) == 0 {
-			return res, fmt.Errorf("model %s returned zero choices", req.Model)
+			return res, emptyModelOutput("Model returned zero choices")
 		}
-		if err := comp.Choices[0].outputLimitError(); err != nil {
+		if err := comp.Choices[0].responseError(); err != nil {
 			return res, err
 		}
 		choice := comp.Choices[0].Message.toMessage()
@@ -366,7 +369,10 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 		if req.DisableTools || len(choice.ToolCalls) == 0 {
 			res.Text, res.Thinking = choice.Content, thinkingBuf.String()
-			if choice.Content != "" && !streamedText {
+			if strings.TrimSpace(choice.Content) == "" {
+				return res, emptyModelOutput("Model returned an empty response")
+			}
+			if !streamedText {
 				emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: choice.Content})
 			}
 			return res, nil
@@ -390,16 +396,19 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 	if err != nil {
 		return res, err
 	}
-	if len(comp.Choices) > 0 {
-		if err := comp.Choices[0].outputLimitError(); err != nil {
-			return res, err
-		}
-		res.Text = comp.Choices[0].Message.Content
-		if res.Text != "" && !streamedFinal {
-			emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
-		}
+	if len(comp.Choices) == 0 {
+		return res, emptyModelOutput("Model returned zero choices")
 	}
-	res.Thinking = thinkingBuf.String()
+	if err := comp.Choices[0].responseError(); err != nil {
+		return res, err
+	}
+	res.Text, res.Thinking = comp.Choices[0].Message.Content, thinkingBuf.String()
+	if strings.TrimSpace(res.Text) == "" {
+		return res, emptyModelOutput("Model returned an empty response")
+	}
+	if !streamedFinal {
+		emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
+	}
 	return res, nil
 }
 
@@ -443,6 +452,7 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 type apiChoiceMessage struct {
 	Role             string     `json:"role"`
 	Content          string     `json:"content,omitempty"`
+	Refusal          string     `json:"refusal,omitempty"`
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	Reasoning        string     `json:"reasoning,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
@@ -471,16 +481,53 @@ type chatChoice struct {
 	FinishReason string           `json:"finish_reason"`
 }
 
-func (c chatChoice) outputLimitError() error {
+func (c chatChoice) responseError() error {
+	if c.Message.Refusal != "" {
+		return ModelFinishRefusal("refusal")
+	}
+	if err := ModelFinishRefusal(c.FinishReason); err != nil {
+		return err
+	}
 	if c.FinishReason == "length" && strings.TrimSpace(c.Message.Content) == "" {
 		return &EngineError{Code: ErrCodeOutputLimit, Summary: "Model ran out of output budget while thinking"}
 	}
 	return nil
 }
 
+func emptyModelOutput(summary string) *EngineError {
+	return &EngineError{Code: ErrCodeWorkError, Summary: summary}
+}
+
 type chatCompletionResp struct {
-	Choices []chatChoice `json:"choices"`
-	Usage   chatUsage    `json:"usage"`
+	Choices []chatChoice    `json:"choices"`
+	Usage   chatUsage       `json:"usage"`
+	Error   json.RawMessage `json:"error"`
+}
+
+func (c *chatCompletionResp) decode(raw []byte) error {
+	if err := json.Unmarshal(raw, c); err != nil {
+		if failure := chatArgumentDecodeError(err); failure != nil {
+			return failure
+		}
+		return fmt.Errorf("decode llm response: %w", err)
+	}
+	return chatResponseError(c.Error)
+}
+
+func chatArgumentDecodeError(err error) *EngineError {
+	var field *json.UnmarshalTypeError
+	if errors.As(err, &field) && strings.Contains(field.Field, ".tool_calls.") &&
+		strings.HasSuffix(field.Field, ".function.arguments") {
+		return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned invalid tool arguments", Detail: err.Error(), Cause: err}
+	}
+	return nil
+}
+
+func chatResponseError(raw json.RawMessage) error {
+	if len(raw) != 0 && string(raw) != "null" {
+		return ClassifyError(fmt.Errorf("llm response error: %s", raw), 0)
+	}
+	return nil
 }
 
 func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
@@ -641,10 +688,8 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, req TurnRequest, msgs [
 		return nil, ClassifyError(err, 0)
 	}
 	var out chatCompletionResp
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode llm response: %w", err)
-	}
-	return &out, nil
+	err = out.decode(raw)
+	return &out, err
 }
 
 func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, msgs []Message, includeTools bool, onDelta, onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
@@ -669,8 +714,8 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 			return nil, false, false, err
 		}
 		var out chatCompletionResp
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, false, false, fmt.Errorf("decode llm response: %w", err)
+		if err := out.decode(raw); err != nil {
+			return &out, false, false, err
 		}
 		if err := ctx.Err(); err != nil {
 			return &out, false, false, ClassifyError(err, 0)
@@ -679,7 +724,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	}
 
 	var textBuf, thoughtBuf strings.Builder
-	var finishReason string
+	var finishReason, refusal string
 	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
 	emittedAny, emittedThought := false, false
@@ -701,6 +746,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
 					Content          string `json:"content"`
+					Refusal          string `json:"refusal"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
@@ -714,15 +760,24 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *chatUsage `json:"usage"`
+			Usage *chatUsage      `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			return nil
-		}
+		decodeErr := json.Unmarshal([]byte(data), &chunk)
 		if chunk.Usage != nil {
 			out.Usage = *chunk.Usage
 		}
+		if decodeErr != nil {
+			if failure := chatArgumentDecodeError(decodeErr); failure != nil {
+				return failure
+			}
+			return nil
+		}
+		if err := chatResponseError(chunk.Error); err != nil {
+			return err
+		}
 		for _, ch := range chunk.Choices {
+			refusal = firstNonEmpty(refusal, ch.Delta.Refusal)
 			if ch.FinishReason != "" {
 				finishReason = ch.FinishReason
 			}
@@ -769,7 +824,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		return &out, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
 	}
 
-	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), ReasoningContent: thoughtBuf.String()}
+	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), Refusal: refusal, ReasoningContent: thoughtBuf.String()}
 	if len(toolMap) > 0 {
 		idxs := make([]int, 0, len(toolMap))
 		for idx := range toolMap {

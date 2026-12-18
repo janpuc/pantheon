@@ -223,7 +223,7 @@ func outlineLimits(tracked []forge.TrackedFile, brief string) map[string]int64 {
 
 func (m *Manager) setWorkerOutline(ctx context.Context, h runtime.SandboxHandle, repo *workerCheckout, tracked []forge.TrackedFile, files map[string]string) {
 	for _, f := range tracked {
-		if !forge.IsProcessFile(f.Path) && !isRootReadme(f.Path) {
+		if f.Size >= 0 && !forge.IsProcessFile(f.Path) && !isRootReadme(f.Path) {
 			repo.TrackedProductFiles++
 		}
 	}

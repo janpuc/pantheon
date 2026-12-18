@@ -635,6 +635,78 @@ func TestDurableProviderFailoverPreservesRepairIteration(t *testing.T) {
 	}
 }
 
+func TestProviderFailoverReportsDecision(t *testing.T) {
+	for _, tc := range []struct {
+		models, calls int
+		want          string
+	}{
+		{6, 5, "reached the model failover limit"},
+		{2, 2, "had no eligible model left"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			called := make(chan string, tc.models)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Model string }
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				select {
+				case called <- req.Model:
+				default:
+					t.Error("unexpected extra model call")
+				}
+				http.Error(w, "provider unavailable", http.StatusServiceUnavailable)
+			}))
+			defer srv.Close()
+			m := buildTestManager(t, srv)
+			m.LLM.RetryBackoffs = []time.Duration{}
+			var configs []router.ModelConfig
+			var models []string
+			for i := range tc.models {
+				model := fmt.Sprintf("openai/failover-%d", i)
+				configs = append(configs, router.ModelConfig{ID: model, Tier: router.TierWorkhorse})
+				models = append(models, model)
+			}
+			if err := m.Router.SeedConfiguredModels(t.Context(), srv.URL, "", configs); err != nil {
+				t.Fatal(err)
+			}
+			roles := m.Router.RolesConfig()
+			roles.Code.Primary, roles.Code.Fallbacks = models[0], models[1:]
+			m.Router.SetRolesConfig(roles)
+			in := testBuildInput(t, m, "Create main.go")
+			in.JournalVersion, in.Model = 0, models[0]
+			v, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || v == nil || v.Success || !strings.Contains(v.Summary, tc.want) {
+				t.Fatalf("wrong failover verdict: %+v %v", v, err)
+			}
+			close(called)
+			var attempts []string
+			for model := range called {
+				attempts = append(attempts, model)
+			}
+			if !slices.Equal(attempts, models[:tc.calls]) {
+				t.Fatalf("called %v, want %v", attempts, models[:tc.calls])
+			}
+			steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var summaries []string
+			for _, step := range steps {
+				if step.Phase == "generate" {
+					summaries = append(summaries, step.Summary)
+				}
+			}
+			if len(summaries) != tc.calls || !strings.Contains(summaries[tc.calls-1], tc.want) {
+				t.Fatalf("wrong failover step outcomes: %v", summaries)
+			}
+			for _, summary := range summaries[:tc.calls-1] {
+				if !strings.Contains(summary, "switched to the next model") {
+					t.Fatalf("switch not reported: %s", summary)
+				}
+			}
+		})
+	}
+}
+
 func TestInvalidBundleRetriesSameModelWithExactRejection(t *testing.T) {
 	for _, version := range []int{1, reliabilityJournalVersion} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
