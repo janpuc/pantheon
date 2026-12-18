@@ -218,8 +218,8 @@ Each suite writes `report.json` and `summary.md` under `--out` and exits non-zer
 - `deploy/docker/Dockerfile.worker` keeps `ENV CGO_ENABLED=0` for fast plain builds while installing `build-base` so race tests can use `CGO_ENABLED=1`.
 - The image bakes Helm v4.3.2 (`/usr/local/bin/helm`) for `helm lint charts/pantheon` and chart tests.
 - The image symlinks `/usr/local/bin/sg` to `ast-grep` when `sg` is absent.
-- The `web-deps-warm` stage runs `npm ci --no-audit --no-fund` and copies `node_modules` to `/opt/web-node-modules`.
-- Worker checkout (`installForgeTree`, clone, and pinned agent workspace setup) symlinks `/workspace/web/node_modules` to `/opt/web-node-modules` when `web/package.json` exists, the link is absent, and the warm directory exists. It adds `web/node_modules` to `.git/info/exclude`, and change collection filters that path so `npm run build` works without leaking dependencies into a change.
+- The `web-deps-warm` stage runs `npm ci --no-audit --no-fund` and copies `node_modules` to `/opt/web/node_modules`.
+- Worker checkout (`installForgeTree`, clone, and pinned agent workspace setup) symlinks `/workspace/web/node_modules` to `/opt/web/node_modules` when `web/package.json` exists, the link is absent, and the warm directory exists. It adds `web/node_modules` to `.git/info/exclude`, and change collection filters that path so `npm run build` works without leaking dependencies into a change.
 - `internal/runtime` enables `CGO_ENABLED=1` for `go test -race` sensors when `gcc` exists on the sandbox PATH, and falls back to a non-race run only when the runtime reports race unsupported.
 
 ## 5. Verification Contract

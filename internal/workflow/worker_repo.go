@@ -81,7 +81,7 @@ func (m *Manager) cloneWorkerRepo(ctx context.Context, h runtime.SandboxHandle, 
 	return repo, nil
 }
 
-var warmWebNodeModulesPath = "/opt/web-node-modules"
+var warmWebNodeModulesPath = "/opt/web/node_modules"
 
 const warmWebDepsScript = `work="$1"
 warm="$2"
