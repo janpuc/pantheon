@@ -83,11 +83,23 @@ func (m *Manager) cloneWorkerRepo(ctx context.Context, h runtime.SandboxHandle, 
 
 var warmWebNodeModulesPath = "/opt/web/node_modules"
 
+// warmWebDepsScript makes web/node_modules a real directory whose entries link into the
+// read only warm dir. A single symlink to the warm dir breaks tools that write under
+// node_modules, such as Vite's .vite-temp config bundle, with EROFS. Node follows each
+// entry to its real path, so packages still resolve their siblings in the warm dir.
 const warmWebDepsScript = `work="$1"
 warm="$2"
 web="$work/web"
+if [ -L "$web/node_modules" ] && [ "$(readlink "$web/node_modules")" = "$warm" ]; then
+  rm "$web/node_modules"
+fi
 if [ -f "$web/package.json" ] && [ ! -e "$web/node_modules" ] && [ ! -L "$web/node_modules" ] && [ -d "$warm" ]; then
-  ln -s "$warm" "$web/node_modules"
+  mkdir "$web/node_modules"
+  for entry in "$warm"/* "$warm"/.[!.]*; do
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+      ln -s "$entry" "$web/node_modules/"
+    fi
+  done
 fi
 if [ -d "$work/.git" ]; then
   mkdir -p "$work/.git/info"
