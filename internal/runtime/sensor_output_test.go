@@ -231,3 +231,54 @@ func TestGoTestDigestKilledRunListsUnfinishedTests(t *testing.T) {
 		t.Fatalf("killed run digest:\n%s", digest)
 	}
 }
+
+func TestGoTestDigestRaceReportSurvivesNoise(t *testing.T) {
+	var b strings.Builder
+	for i := range 30 {
+		name := fmt.Sprintf("TestNoisy%02d", i)
+		for j := range 20 {
+			fmt.Fprintf(&b, "{\"Action\":\"output\",\"Package\":\"fx/a\",\"Test\":%q,\"Output\":%q}\n", name, fmt.Sprintf("noise %d %s\n", j, strings.Repeat("n", 200)))
+		}
+		fmt.Fprintf(&b, "{\"Action\":\"fail\",\"Package\":\"fx/a\",\"Test\":%q}\n", name)
+	}
+	b.WriteString(`{"Action":"output","Package":"fx/a","Test":"TestQuiet","Output":"WARNING: DATA RACE\n"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"fx/a","Test":"TestQuiet","Output":"Write at 0x00c000 by goroutine 7:\n"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"fx/a","Test":"TestQuiet","Output":"  fx/a.bump()\n"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"fx/a"}` + "\n")
+	digest, _ := goTestDigest(b.String(), "", false, nil)
+	for _, want := range []string{"DATA RACE in fx/a", "WARNING: DATA RACE", "Write at 0x00c000", "fx/a.bump()"} {
+		if !strings.Contains(digest, want) {
+			t.Errorf("race report lost %q:\n%s", want, digest)
+		}
+	}
+	if len(digest) > goTestDigestLimit {
+		t.Fatalf("digest is %d bytes", len(digest))
+	}
+}
+
+func TestGoTestDigestLongNamesKeepPackageHeading(t *testing.T) {
+	var b strings.Builder
+	for i := range 20 {
+		name := fmt.Sprintf("TestTable/%s_%02d", strings.Repeat("case", 40), i)
+		fmt.Fprintf(&b, "{\"Action\":\"fail\",\"Package\":\"fx/a\",\"Test\":%q}\n", name)
+	}
+	b.WriteString(`{"Action":"fail","Package":"fx/a"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"fx/z","Output":"panic: init failed\n"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"fx/z"}` + "\n")
+	digest, _ := goTestDigest(b.String(), "", false, nil)
+	if !strings.Contains(digest, "\nFAIL fx/z\n") || !strings.Contains(digest, "panic: init failed") || len(digest) > goTestDigestLimit {
+		t.Fatalf("package only failure lost behind long names (%d bytes):\n%s", len(digest), digest)
+	}
+}
+
+func TestGoTestDigestRedactsTestNames(t *testing.T) {
+	redact := func(s string) string { return strings.ReplaceAll(s, "tok_SECRET123", "[REDACTED]") }
+	stream := `{"Action":"run","Package":"fx/a","Test":"TestAuth/tok_SECRET123"}
+{"Action":"fail","Package":"fx/a","Test":"TestAuth/tok_SECRET123"}
+{"Action":"run","Package":"fx/a","Test":"TestHang/tok_SECRET123"}
+{"Action":"fail","Package":"fx/a"}`
+	digest, _ := goTestDigest(stream, "", false, redact)
+	if strings.Contains(digest, "SECRET123") || !strings.Contains(digest, "[REDACTED]") {
+		t.Fatalf("secret in a test name survived:\n%s", digest)
+	}
+}

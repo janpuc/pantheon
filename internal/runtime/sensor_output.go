@@ -16,6 +16,9 @@ const (
 	goTestRaceLines      = 30
 	goTestBuildLineLimit = 20
 	goTestNamesLimit     = 20
+	goTestNameBytes      = 120
+	goTestNamesBytes     = 800
+	goTestRaceMinBody    = 700
 	goTestLineBytes      = 300
 	sensorStderrTail     = 15
 )
@@ -105,13 +108,16 @@ func goTestDigest(stdout, stderr string, passed bool, redact func(string) string
 	}
 	d.line(summary)
 	if names := testNames(failedTests, incomplete, packageOnlyFailures(failedPkgs, failedTests, incomplete)); len(names) > 0 {
-		d.line("Failed: " + strings.Join(names, ", "))
+		d.line(failedLine(names, redact))
 	}
 	var blocks []digestBlock
 	if lines := clipLines(nonEmptyLines(strings.Split(redact(strings.Join(build, "\n")), "\n"), goTestBuildLineLimit, false)); len(lines) > 0 {
-		blocks = append(blocks, digestBlock{"Build output:", lines, true})
+		blocks = append(blocks, digestBlock{"Build output:", lines, true, 0})
 	}
+	// Build errors, races and package crashes come before single tests, whose names
+	// are already on the Failed line.
 	pkgShown := map[string]bool{}
+	var testBlocks []digestBlock
 	for _, k := range failedTests {
 		pkgShown[k.pkg] = true
 		lines := testOutputLines(strings.Split(redact(strings.Join(outputs[k], "\n")), "\n"))
@@ -122,25 +128,26 @@ func goTestDigest(stdout, stderr string, passed bool, redact func(string) string
 				continue
 			}
 		}
-		blocks = append(blocks, digestBlock{"FAIL " + k.pkg + " " + k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines)})
+		testBlocks = append(testBlocks, digestBlock{heading("FAIL ", k.pkg+" "+k.test, redact), indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines), 0})
 	}
 	for _, k := range incomplete {
 		pkgShown[k.pkg] = true
 		lines := testOutputLines(strings.Split(redact(strings.Join(outputs[k], "\n")), "\n"))
-		blocks = append(blocks, digestBlock{"DID NOT FINISH " + k.pkg + " " + k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines)})
+		testBlocks = append(testBlocks, digestBlock{heading("DID NOT FINISH ", k.pkg+" "+k.test, redact), indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines), 0})
 	}
 	for _, pkg := range sortedFailedPkgs(failedPkgs) {
 		if report := raceReport(pkg, outputs, redact); len(report) > 0 {
-			blocks = append(blocks, digestBlock{"DATA RACE in " + pkg, indent(clipLines(report)), true})
+			blocks = append(blocks, digestBlock{heading("DATA RACE in ", pkg, redact), indent(clipLines(report)), true, goTestRaceMinBody})
 		}
 		if pkgShown[pkg] {
 			continue
 		}
 		lines := strings.Split(redact(strings.Join(outputs[goTestKey{pkg, ""}], "\n")), "\n")
-		blocks = append(blocks, digestBlock{"FAIL " + pkg, indent(clipLines(failureLines(lines, goTestLinesPerPkg))), startsWithCrash(lines)})
+		blocks = append(blocks, digestBlock{heading("FAIL ", pkg, redact), indent(clipLines(failureLines(lines, goTestLinesPerPkg))), startsWithCrash(lines), 0})
 	}
+	blocks = append(blocks, testBlocks...)
 	if lines := clipLines(nonEmptyLines(strings.Split(redact(stderr), "\n"), sensorStderrTail, true)); len(lines) > 0 {
-		blocks = append(blocks, digestBlock{"Stderr:", lines, false})
+		blocks = append(blocks, digestBlock{"Stderr:", lines, false, 0})
 	}
 	d.blocks(blocks)
 	return d.String(), true
@@ -161,23 +168,34 @@ type digestBlock struct {
 	header   string
 	lines    []string
 	keepHead bool
+	minBody  int
 }
 
-// blocks gives every section an even share of the room that is left, and a section
-// that needs less passes the rest on. Every heading fits before any body grows long.
-// A trimmed section keeps its end, where assertions land, unless it starts with what
-// matters most (a panic, a data race, the first build error).
+// blocks writes sections so that every heading fits first. The body room left after
+// all remaining headings is shared evenly, and a section that needs less passes the
+// rest on. A section with minBody gets at least that much, so a data race report keeps
+// its warning and first frames next to noisy test output.
 func (d *digestBuilder) blocks(blocks []digestBlock) {
+	headers := 0
+	for _, blk := range blocks {
+		headers += len(blk.header) + 1
+	}
 	for i, blk := range blocks {
-		room := d.limit - 64 - d.b.Len()
-		share := room/(len(blocks)-i) - len(blk.header) - 1
-		lines := fitLines(blk.lines, share, blk.keepHead)
-		d.block(blk.header, lines)
+		headers -= len(blk.header) + 1
+		bodyRoom := d.limit - 64 - d.b.Len() - headers - len(blk.header) - 1
+		share := bodyRoom / (len(blocks) - i)
+		if blk.minBody > share {
+			share = min(blk.minBody, bodyRoom)
+		}
+		d.block(blk.header, fitLines(blk.lines, share, blk.keepHead))
 	}
 }
 
 func fitLines(lines []string, share int, keepHead bool) []string {
 	const marker = 24
+	if len(lines) == 0 {
+		return nil
+	}
 	total := 0
 	for _, l := range lines {
 		total += len(l) + 1
@@ -258,6 +276,34 @@ func packageOnlyFailures(pkgs, failed, incomplete []goTestKey) []string {
 		}
 	}
 	return out
+}
+
+func heading(prefix, name string, redact func(string) string) string {
+	name = redact(name)
+	if len(name) > goTestNameBytes {
+		name = strings.ToValidUTF8(name[:goTestNameBytes], "") + " [cut]"
+	}
+	return prefix + name
+}
+
+// failedLine lists failure names within a fixed size so headings below always fit.
+func failedLine(names []string, redact func(string) string) string {
+	line := "Failed:"
+	for i, n := range names {
+		n = redact(n)
+		if len(n) > goTestNameBytes {
+			n = strings.ToValidUTF8(n[:goTestNameBytes], "") + " [cut]"
+		}
+		sep := " "
+		if i > 0 {
+			sep = ", "
+		}
+		if len(line)+len(sep)+len(n) > goTestNamesBytes {
+			return line + fmt.Sprintf(", %d more", len(names)-i)
+		}
+		line += sep + n
+	}
+	return line
 }
 
 func testNames(failed, incomplete []goTestKey, pkgOnly []string) []string {
