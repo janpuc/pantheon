@@ -42,11 +42,16 @@ import (
 
 var version = "v0.1.0"
 
-// roleLLMCaller bridges Code Mode llm.query / llm.map calls to the Tank Router + APIAdapter.
+// roleLLMCaller bridges Code Mode llm.query / llm.map calls to the Tank Router. API models go
+// through the APIAdapter and sub/ models through the subscription engine registry. After a
+// failure the next model of the role policy answers, at most three models per query.
 type roleLLMCaller struct {
-	router *router.Router
-	api    *engine.APIAdapter
+	router  *router.Router
+	api     *engine.APIAdapter
+	engines *engine.Registry
 }
+
+const roleLLMSystemPrompt = "Respond concisely and accurately based strictly on the provided input."
 
 func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (string, error) {
 	var rt router.Role
@@ -61,13 +66,64 @@ func (r *roleLLMCaller) Query(ctx context.Context, role, prompt, text string) (s
 		// RLM llm.map and fast queries default to RoleFast (cloud flash first, local fallback).
 		rt = router.RoleFast
 	}
-	dec := r.router.ResolveRole(ctx, rt, "", "", "")
-	model := dec.Model
 	userMsg := prompt
 	if strings.TrimSpace(text) != "" {
 		userMsg = prompt + "\n\nInput:\n" + text
 	}
-	return r.api.Complete(ctx, model, "Respond concisely and accurately based strictly on the provided input.", userMsg)
+	candidates := []string{r.router.ResolveRole(ctx, rt, "", "", "").Model}
+	if policies, err := r.router.EffectivePolicies(ctx, ""); err == nil {
+		for _, p := range policies {
+			if p.Role == rt && p.Enabled {
+				candidates = append(candidates, p.PrimaryModel)
+				candidates = append(candidates, p.Fallbacks...)
+			}
+		}
+	}
+	tried := map[string]bool{}
+	var lastErr error
+	for _, model := range candidates {
+		key := strings.ToLower(strings.TrimSpace(model))
+		if key == "" || tried[key] {
+			continue
+		}
+		if len(tried) == 3 {
+			break
+		}
+		tried[key] = true
+		out, err := r.complete(ctx, rt, model, userMsg)
+		if err == nil {
+			return out, nil
+		}
+		if ctx.Err() != nil {
+			return "", err
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no model is available for role %s", rt)
+	}
+	return "", lastErr
+}
+
+func (r *roleLLMCaller) complete(ctx context.Context, rt router.Role, model, userMsg string) (string, error) {
+	if strings.HasPrefix(strings.ToLower(model), "sub/") {
+		if r.engines == nil {
+			return "", fmt.Errorf("subscription engines are not ready for %s", model)
+		}
+		name, _, _ := engine.ResolveSubModel(model)
+		adapter, err := r.engines.Get(name)
+		if err != nil {
+			return "", err
+		}
+		res, err := adapter.RunTurn(ctx, engine.TurnRequest{
+			Model: model, Role: string(rt), SystemPrompt: roleLLMSystemPrompt, UserPrompt: userMsg, DisableTools: true,
+		}, func(engine.StreamEvent) {})
+		if err != nil {
+			return "", err
+		}
+		return res.Text, nil
+	}
+	return r.api.Complete(ctx, model, roleLLMSystemPrompt, userMsg)
 }
 
 type workflowRunStarter struct {
@@ -261,12 +317,14 @@ func main() {
 			}
 		}
 	}
-	cmEngine := codemode.NewEngine(brainEngine, mcpClient, &roleLLMCaller{router: tankRouter, api: apiAdapter})
+	llmCaller := &roleLLMCaller{router: tankRouter, api: apiAdapter}
+	cmEngine := codemode.NewEngine(brainEngine, mcpClient, llmCaller)
 	cmEngine.WarmPool()
 	defer cmEngine.Close()
 	apiAdapter.CodeMode = cmEngine
 
 	engines := initEngineRegistry(ctx, apiAdapter, tankRouter, subRunnerURL, subRunnerToken, logger)
+	llmCaller.engines = engines
 	imageVolumes := runtime.ParseImageVolumes(os.Getenv("PANTHEON_WORKER_IMAGE_VOLUMES"))
 	buildKitHost := envTrim("PANTHEON_BUILDKIT_HOST")
 	useLandlock := !strings.EqualFold(envTrim("PANTHEON_WORKER_LANDLOCK"), "false")
