@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -659,5 +660,14 @@ func TestAccurateOutputTokPerSecHelper(t *testing.T) {
 	got := ComputeOutputTokPerSec(120, 2000, 500)
 	if got < 79.9 || got > 80.1 {
 		t.Fatalf("expected 120 tok in 1.5s to be 80.0 t/s, got %v", got)
+	}
+}
+
+func TestForgeFailureLinesPrefersSensorDigestHeadings(t *testing.T) {
+	digest := "2 of 9 tests failed, 1 did not finish.\nFailed: TestA, TestB (did not finish)\nFAIL fx/a TestA\n  a_test.go:6: want 3 got 4\n  FAIL retry 2\n  --- FAIL: TestA (0.00s)\nDID NOT FINISH fx/b TestB\n  panic: test timed out after 3s\n  goroutine 1 [chan receive]:\nStderr:\nexit status 1"
+	got := forgeFailureLines(digest, 3)
+	want := []string{"fx/a TestA failed", "fx/b TestB did not finish"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("forgeFailureLines = %q, want %q", got, want)
 	}
 }

@@ -42,7 +42,10 @@ var (
 	}
 
 	redactBearerRe = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[A-Za-z0-9._\-]{12,}`)
-	redactTokenRe  = regexp.MustCompile(`\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z\-_]{20,})\b`)
+	// redactTokenRe also matches a token between underscores, as in a Go subtest name
+	// where spaces became underscores. Word boundaries would skip it there, and the
+	// greedy character classes already end the token. Group 2 is the token.
+	redactTokenRe  = regexp.MustCompile(`(^|[^A-Za-z0-9])((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z\-_]{20,})`)
 	redactAssignRe = regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password)["']?\s*[=:]\s*["']?)([A-Za-z0-9._\-+/=]{16,})`)
 	entropyAssign  = regexp.MustCompile(`(?i)(?:^|[\s,;({])(?:[a-z0-9_]*_)?(?:password|passwd|pwd|secret|api_key|apikey|token)\s*[:=]\s*["']?([^\s"';,]{12,128})["']?`)
 )
@@ -50,7 +53,7 @@ var (
 // RedactText scrubs credentials and bearer tokens from logs or terminal output.
 func RedactText(text string) string {
 	out := redactBearerRe.ReplaceAllString(text, "${1}[REDACTED]")
-	out = redactTokenRe.ReplaceAllString(out, "[REDACTED_TOKEN]")
+	out = redactTokenRe.ReplaceAllString(out, "${1}[REDACTED_TOKEN]")
 	out = redactAssignRe.ReplaceAllString(out, "${1}[REDACTED]")
 	return out
 }
@@ -76,8 +79,17 @@ var redactionRules = []struct {
 func FindRedaction(text string) (Redaction, bool) {
 	first, rule := -1, ""
 	for _, r := range redactionRules {
-		if loc := r.pattern.FindStringIndex(text); loc != nil && (first < 0 || loc[0] < first) {
-			first, rule = loc[0], r.name
+		loc := r.pattern.FindStringSubmatchIndex(text)
+		if loc == nil {
+			continue
+		}
+		start := loc[0]
+		if r.pattern == redactTokenRe {
+			// Group 1 is the separator before the token, which may be a newline.
+			start = loc[4]
+		}
+		if first < 0 || start < first {
+			first, rule = start, r.name
 		}
 	}
 	if first < 0 {

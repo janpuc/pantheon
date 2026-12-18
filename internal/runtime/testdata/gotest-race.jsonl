@@ -1,0 +1,67 @@
+{"Time":"2026-12-18T17:40:48.586995857+01:00","Action":"start","Package":"fx/racy"}
+{"Time":"2026-12-18T17:40:48.601097388+01:00","Action":"run","Package":"fx/racy","Test":"TestWriterA"}
+{"Time":"2026-12-18T17:40:48.601168788+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"=== RUN   TestWriterA\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.601202988+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"=== PAUSE TestWriterA\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.601206148+01:00","Action":"pause","Package":"fx/racy","Test":"TestWriterA"}
+{"Time":"2026-12-18T17:40:48.601209468+01:00","Action":"run","Package":"fx/racy","Test":"TestWriterB"}
+{"Time":"2026-12-18T17:40:48.601213108+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterB","Output":"=== RUN   TestWriterB\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.601216788+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterB","Output":"=== PAUSE TestWriterB\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.601219228+01:00","Action":"pause","Package":"fx/racy","Test":"TestWriterB"}
+{"Time":"2026-12-18T17:40:48.601232309+01:00","Action":"cont","Package":"fx/racy","Test":"TestWriterA"}
+{"Time":"2026-12-18T17:40:48.601236069+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"=== CONT  TestWriterA\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.601369269+01:00","Action":"cont","Package":"fx/racy","Test":"TestWriterB"}
+{"Time":"2026-12-18T17:40:48.601373709+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterB","Output":"=== CONT  TestWriterB\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.60137995+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"--- PASS: TestWriterA (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.602402796+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"==================\n"}
+{"Time":"2026-12-18T17:40:48.602418036+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"WARNING: DATA RACE\n"}
+{"Time":"2026-12-18T17:40:48.602421276+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"Read at 0x0000003f0ca0 by goroutine 8:\n"}
+{"Time":"2026-12-18T17:40:48.602424676+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  fx/racy.TestWriterB()\n"}
+{"Time":"2026-12-18T17:40:48.602428556+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /work/racy/racy_test.go:5 +0x40\n"}
+{"Time":"2026-12-18T17:40:48.602432476+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.tRunner()\n"}
+{"Time":"2026-12-18T17:40:48.602435476+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2195 +0x164\n"}
+{"Time":"2026-12-18T17:40:48.602443556+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*T).Run.gowrap1()\n"}
+{"Time":"2026-12-18T17:40:48.602446836+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2260 +0x34\n"}
+{"Time":"2026-12-18T17:40:48.602456676+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"\n"}
+{"Time":"2026-12-18T17:40:48.602459997+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"Previous write at 0x0000003f0ca0 by goroutine 7:\n"}
+{"Time":"2026-12-18T17:40:48.602463117+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  fx/racy.TestWriterA()\n"}
+{"Time":"2026-12-18T17:40:48.602466477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /work/racy/racy_test.go:4 +0x58\n"}
+{"Time":"2026-12-18T17:40:48.602469197+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.tRunner()\n"}
+{"Time":"2026-12-18T17:40:48.602472757+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2195 +0x164\n"}
+{"Time":"2026-12-18T17:40:48.602483637+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*T).Run.gowrap1()\n"}
+{"Time":"2026-12-18T17:40:48.602487917+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2260 +0x34\n"}
+{"Time":"2026-12-18T17:40:48.602490797+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"\n"}
+{"Time":"2026-12-18T17:40:48.602493397+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"Goroutine 8 (running) created at:\n"}
+{"Time":"2026-12-18T17:40:48.602496037+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*T).Run()\n"}
+{"Time":"2026-12-18T17:40:48.602499597+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2260 +0x7bc\n"}
+{"Time":"2026-12-18T17:40:48.602502557+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.runTests.func1()\n"}
+{"Time":"2026-12-18T17:40:48.602505597+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2744 +0x74\n"}
+{"Time":"2026-12-18T17:40:48.602508477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.tRunner()\n"}
+{"Time":"2026-12-18T17:40:48.602511477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2195 +0x164\n"}
+{"Time":"2026-12-18T17:40:48.602514317+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.runTests()\n"}
+{"Time":"2026-12-18T17:40:48.602517357+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2742 +0x7a0\n"}
+{"Time":"2026-12-18T17:40:48.602520157+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*M).Run()\n"}
+{"Time":"2026-12-18T17:40:48.602523197+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2602 +0xb38\n"}
+{"Time":"2026-12-18T17:40:48.602525837+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  main.main()\n"}
+{"Time":"2026-12-18T17:40:48.602528477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      _testmain.go:48 +0x100\n"}
+{"Time":"2026-12-18T17:40:48.602530997+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"\n"}
+{"Time":"2026-12-18T17:40:48.602533557+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"Goroutine 7 (running) created at:\n"}
+{"Time":"2026-12-18T17:40:48.602536197+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*T).Run()\n"}
+{"Time":"2026-12-18T17:40:48.602539157+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2260 +0x7bc\n"}
+{"Time":"2026-12-18T17:40:48.602546797+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.runTests.func1()\n"}
+{"Time":"2026-12-18T17:40:48.602550397+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2744 +0x74\n"}
+{"Time":"2026-12-18T17:40:48.602553197+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.tRunner()\n"}
+{"Time":"2026-12-18T17:40:48.602556357+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2195 +0x164\n"}
+{"Time":"2026-12-18T17:40:48.602561357+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.runTests()\n"}
+{"Time":"2026-12-18T17:40:48.602564677+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2742 +0x7a0\n"}
+{"Time":"2026-12-18T17:40:48.602567277+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  testing.(*M).Run()\n"}
+{"Time":"2026-12-18T17:40:48.602570197+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      /usr/local/go/src/testing/testing.go:2602 +0xb38\n"}
+{"Time":"2026-12-18T17:40:48.602572877+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"  main.main()\n"}
+{"Time":"2026-12-18T17:40:48.602575477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"      _testmain.go:48 +0x100\n"}
+{"Time":"2026-12-18T17:40:48.602577997+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterA","Output":"==================\n"}
+{"Time":"2026-12-18T17:40:48.602581637+01:00","Action":"pass","Package":"fx/racy","Test":"TestWriterA","Elapsed":0}
+{"Time":"2026-12-18T17:40:48.602588957+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterB","Output":"    testing.go:1867: race detected during execution of test\n","OutputType":"error"}
+{"Time":"2026-12-18T17:40:48.602596477+01:00","Action":"output","Package":"fx/racy","Test":"TestWriterB","Output":"--- FAIL: TestWriterB (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.602623278+01:00","Action":"fail","Package":"fx/racy","Test":"TestWriterB","Elapsed":0}
+{"Time":"2026-12-18T17:40:48.602628398+01:00","Action":"output","Package":"fx/racy","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.604346049+01:00","Action":"output","Package":"fx/racy","Output":"FAIL\tfx/racy\t0.017s\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:48.604368129+01:00","Action":"fail","Package":"fx/racy","Elapsed":0.017}

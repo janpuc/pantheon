@@ -1510,8 +1510,15 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 
 // forgeFailureLines extracts test names or human output from Go test events.
 func forgeFailureLines(raw string, limit int) []string {
-	var failed, human []string
+	var failed, human, digest []string
 	for _, line := range strings.Split(raw, "\n") {
+		// Sensor digests name each failure on an unindented heading line. Indented
+		// lines are test output and may start with FAIL too.
+		if name, ok := strings.CutPrefix(line, "FAIL "); ok {
+			digest = append(digest, strings.TrimSpace(name)+" failed")
+		} else if name, ok := strings.CutPrefix(line, "DID NOT FINISH "); ok {
+			digest = append(digest, strings.TrimSpace(name)+" did not finish")
+		}
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "{") {
 			human = append(human, line)
@@ -1528,6 +1535,9 @@ func forgeFailureLines(raw string, limit int) []string {
 	}
 	if len(failed) != 0 {
 		return cleanTailLines(strings.Join(failed, "\n"), limit)
+	}
+	if len(digest) != 0 {
+		return cleanTailLines(strings.Join(digest, "\n"), limit)
 	}
 	return cleanTailLines(strings.Join(human, "\n"), limit)
 }
