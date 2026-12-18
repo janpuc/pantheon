@@ -44,9 +44,11 @@ type Options struct {
 	// CheckPublish runs the Forge publish checks on the full new content of
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
-	Limits       Limits
-	Observe      func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
-	Session      context.Context
+	// UntrustedNonce labels external tool output for one run. Empty generates a random nonce.
+	UntrustedNonce string
+	Limits         Limits
+	Observe        func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
+	Session        context.Context
 }
 
 type Toolset struct {
@@ -73,6 +75,9 @@ func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (
 		MaxReadLines:     positiveOr(opts.Limits.MaxReadLines, 2000),
 		MaxSearchResults: positiveOr(opts.Limits.MaxSearchResults, 200),
 		MaxOutputBytes:   positiveOr(opts.Limits.MaxOutputBytes, 64*1024),
+	}
+	if opts.UntrustedNonce == "" {
+		opts.UntrustedNonce = NewUntrustedNonce()
 	}
 	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1)}, nil
 }
@@ -299,6 +304,9 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 				out = capOutput(out, 16*1024, 2*1024)
 			} else {
 				out = capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes)
+			}
+			if returnsUntrustedOutput(d.name) && (err == nil || !strings.HasPrefix(err.Error(), PolicyRefusalPrefix)) {
+				out = FrameUntrustedOutput(t.opts.UntrustedNonce, out)
 			}
 			return out, err != nil, err == nil && d.name == "finish"
 		}
