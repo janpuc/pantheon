@@ -409,7 +409,7 @@ func TestAgentProgressNudgesReplay(t *testing.T) {
 		t.Helper()
 		a := &agentConversation{}
 		for a.turns = 0; a.turns <= 15; a.turns++ {
-			if err := a.nudgeProgress(step, 60, wrapAt, 1, a.turns+1); err != nil {
+			if err := a.nudgeProgress(step, 60, wrapAt, 1, a.turns+1, true); err != nil {
 				t.Fatal(err)
 			}
 			var want []engine.Message
@@ -1006,4 +1006,32 @@ func TestAgentBudgetStopWithPublishRejectionKeepsFailedDraft(t *testing.T) {
 func jsonQuote(s string) string {
 	data, _ := json.Marshal(s)
 	return string(data)
+}
+
+func TestAgentFinishNudgeAfterChecksPass(t *testing.T) {
+	step := func(_ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		return fn(context.Background())
+	}
+	run := func(focus bool, editAt int) []engine.Message {
+		a := &agentConversation{lastEditTurn: 2, sensorsPassedTurn: 3}
+		for a.turns = 3; a.turns <= 9; a.turns++ {
+			if a.turns == editAt {
+				a.lastEditTurn = a.turns
+			}
+			if err := a.nudgeProgress(step, 60, time.Time{}, 1, a.turns+1, focus); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return a.history
+	}
+	got := run(true, 0)
+	if len(got) != 1 || !strings.Contains(got[0].Content, "The official checks passed 4 turns ago") {
+		t.Fatalf("want one finish nudge, got %+v", got)
+	}
+	if got := run(false, 0); len(got) != 0 {
+		t.Fatalf("older journals must not get the nudge: %+v", got)
+	}
+	if got := run(true, 5); len(got) != 0 {
+		t.Fatalf("an edit after the checks must cancel the nudge: %+v", got)
+	}
 }

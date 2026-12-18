@@ -46,6 +46,8 @@ const (
 	agentRecoveryJournalVersion = 4
 	agentBudgetJournalVersion   = 5
 	deliveryJournalVersion      = 6
+	// agentFocusJournalVersion adds the finish nudge after the official checks pass.
+	agentFocusJournalVersion = 7
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -383,7 +385,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = deliveryJournalVersion
+	in.JournalVersion = agentFocusJournalVersion
 	in.AutoAgentBudget = nil
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
