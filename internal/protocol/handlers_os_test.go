@@ -122,6 +122,9 @@ func TestOSRemoteWorkerJobRoutes(t *testing.T) {
 	if rec := osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs", `{"worker_name":"hermes","script_path":"../escape.sh"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid enqueue status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if rec := osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs", `{"worker_name":"hermes","agent_id":"remote-agent","space_id":"other-space","script_path":"scripts/build.sh"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("mismatched agent Space enqueue status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	rec := osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs", `{"worker_name":"hermes","agent_id":"remote-agent","space_id":"space-mac","repo":"notes","commit_rev":"abc123","script_path":"scripts/build.sh","args":["--release"]}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST remote job status=%d body=%s", rec.Code, rec.Body.String())
@@ -154,7 +157,7 @@ func TestOSRemoteWorkerJobRoutes(t *testing.T) {
 		Job     *brain.RemoteJob `json:"job"`
 		Claimed bool             `json:"claimed"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &claimed); err != nil || !claimed.Claimed || claimed.Job == nil || claimed.Job.Status != brain.RemoteJobRunning {
+	if err := json.Unmarshal(rec.Body.Bytes(), &claimed); err != nil || !claimed.Claimed || claimed.Job == nil || claimed.Job.Status != brain.RemoteJobRunning || strings.TrimSpace(claimed.Job.ClaimToken) == "" {
 		t.Fatalf("claimed = %+v body=%s err=%v", claimed, rec.Body.String(), err)
 	}
 	rec = osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/hermes/claim", "")
@@ -168,7 +171,12 @@ func TestOSRemoteWorkerJobRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &empty); err != nil || empty.Claimed || empty.Job != nil {
 		t.Fatalf("empty claim = %+v body=%s err=%v", empty, rec.Body.String(), err)
 	}
-	rec = osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs/"+created.Job.ID+"/complete", `{"exit_code":0,"output":"built archive"}`)
+	rec = osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs/"+created.Job.ID+"/complete", `{"exit_code":0,"output":"wrong","worker_name":"hermes","claim_token":"wrong-token"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST complete wrong claim status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	completeBody, _ := json.Marshal(map[string]any{"exit_code": 0, "output": "built archive", "worker_name": claimed.Job.WorkerName, "claim_token": claimed.Job.ClaimToken})
+	rec = osCall(t, handler, http.MethodPost, "/api/v1/remote-workers/jobs/"+created.Job.ID+"/complete", string(completeBody))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST complete status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -186,5 +194,44 @@ func TestOSRemoteWorkerJobRoutes(t *testing.T) {
 	storedAgent, err := store.GetAgent(ctx, "remote-agent")
 	if err != nil || storedAgent.Status != "succeeded" || storedAgent.ResultID != created.Job.ID {
 		t.Fatalf("agent after complete = %+v, %v", storedAgent, err)
+	}
+}
+
+func TestOSRemoteWorkerRoutesRequireScopedWorkerTokens(t *testing.T) {
+	srv, _, handler := newFlowTestServer(t)
+	workerToken := "worker-" + "token-" + "hermes"
+	srv.RemoteWorkersEnabled = true
+	srv.RemoteWorkerTokens = map[string]string{"hermes": workerToken}
+	call := func(method, path, body, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		var reader *bytes.Buffer
+		if body == "" {
+			reader = bytes.NewBuffer(nil)
+		} else {
+			reader = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, path, reader)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(http.MethodGet, "/api/v1/remote-workers/jobs", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing worker token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodGet, "/api/v1/remote-workers/jobs", "", "wrong-worker-token"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong worker token status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec := call(http.MethodPost, "/api/v1/remote-workers/jobs", `{"worker_name":"hermes","script_path":"scripts/build.sh"}`, workerToken)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("valid worker token enqueue status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/v1/remote-workers/other/claim", "", workerToken); rec.Code != http.StatusForbidden {
+		t.Fatalf("worker token crossed worker scope status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

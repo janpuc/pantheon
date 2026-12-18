@@ -1,13 +1,113 @@
 package protocol
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
+
+type remoteWorkerContextKey struct{}
+
+func remoteWorkerScopeFromContext(ctx context.Context) string {
+	scope, _ := ctx.Value(remoteWorkerContextKey{}).(string)
+	return scope
+}
+
+type remoteWorkerAuthConfig struct {
+	active bool
+	tokens map[string]string
+}
+
+func envRemoteWorkersEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PANTHEON_REMOTE_WORKERS_ENABLED"))) {
+	case "1", "true", "yes", "on", "enabled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) remoteWorkerAuthConfig() remoteWorkerAuthConfig {
+	cfg := remoteWorkerAuthConfig{tokens: map[string]string{}}
+	add := func(worker, token string) {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			return
+		}
+		cfg.tokens[token] = strings.TrimSpace(worker)
+	}
+	for worker, token := range s.RemoteWorkerTokens {
+		add(worker, token)
+	}
+	for _, key := range []string{"PANTHEON_REMOTE_WORKER_TOKENS", "PANTHEON_REMOTE_WORKERS_TOKENS"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		entries := strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == ' ' || r == '\t'
+		})
+		for _, entry := range entries {
+			if worker, token, ok := strings.Cut(entry, "="); ok {
+				add(worker, token)
+			} else {
+				add("hermes", entry)
+			}
+		}
+	}
+	for _, key := range []string{"PANTHEON_REMOTE_WORKER_TOKEN", "PANTHEON_REMOTE_WORKERS_TOKEN"} {
+		if token := os.Getenv(key); strings.TrimSpace(token) != "" {
+			add("hermes", token)
+		}
+	}
+	cfg.active = s.RemoteWorkersEnabled || envRemoteWorkersEnabled() || len(cfg.tokens) > 0
+	return cfg
+}
+
+func (s *Server) guardRemoteWorkers(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.remoteWorkerAuthConfig()
+		if !cfg.active {
+			next(w, r)
+			return
+		}
+		token := ""
+		if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+			if after, ok := strings.CutPrefix(auth, "Bearer "); ok {
+				token = strings.TrimSpace(after)
+			}
+		}
+		matched, scope := false, ""
+		if token != "" {
+			for expected, worker := range cfg.tokens {
+				if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+					matched, scope = true, worker
+					break
+				}
+			}
+		}
+		if !matched {
+			writeDomainError(w, http.StatusUnauthorized, errStatus(http.StatusUnauthorized, "worker bearer token is required"))
+			return
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/claim") {
+			name := strings.TrimSpace(r.PathValue("name"))
+			if scope != "" && name != "" && scope != name {
+				writeDomainError(w, http.StatusForbidden, errStatus(http.StatusForbidden, "worker token is not scoped to worker %s", name))
+				return
+			}
+		}
+		ctx := context.WithValue(r.Context(), remoteWorkerContextKey{}, scope)
+		next(w, r.WithContext(ctx))
+	}
+}
 
 func (s *Server) handleRSIMetrics() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
@@ -100,14 +200,28 @@ func (s *Server) handleClaimRemoteJob() http.HandlerFunc {
 
 func (s *Server) handleCompleteRemoteJob() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		ExitCode int    `json:"exit_code"`
-		Output   string `json:"output"`
+		ExitCode   int    `json:"exit_code"`
+		Output     string `json:"output"`
+		WorkerName string `json:"worker_name"`
+		ClaimToken string `json:"claim_token"`
 	}) (any, error) {
 		id := strings.TrimSpace(r.PathValue("id"))
 		if id == "" {
 			return nil, errStatus(http.StatusBadRequest, "job id is required")
 		}
-		if err := s.Brain.Store.CompleteRemoteJob(r.Context(), id, req.ExitCode, req.Output); err != nil {
+		workerName := firstNonEmptyStr(req.WorkerName, r.Header.Get("X-Remote-Worker"))
+		claimToken := firstNonEmptyStr(req.ClaimToken, r.Header.Get("X-Remote-Claim-Token"))
+		if scope := remoteWorkerScopeFromContext(r.Context()); scope != "" {
+			if workerName == "" {
+				workerName = scope
+			} else if workerName != scope {
+				return nil, errStatus(http.StatusForbidden, "worker token is not scoped to worker %s", workerName)
+			}
+		}
+		if err := s.Brain.Store.CompleteRemoteJob(r.Context(), id, workerName, claimToken, req.ExitCode, req.Output); err != nil {
+			if errors.Is(err, brain.ErrRemoteJobConflict) {
+				return nil, wrapErr(http.StatusConflict, err)
+			}
 			return nil, wrapNotFound(err, "remote job", id, http.StatusBadRequest)
 		}
 		saved, err := s.Brain.Store.GetRemoteJob(r.Context(), id)

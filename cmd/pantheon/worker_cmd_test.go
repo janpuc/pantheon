@@ -172,14 +172,18 @@ func TestProcessWorkerJobClaimsExecutesAndCompletes(t *testing.T) {
 	initWorkerGitRepo(t, repo)
 	writeExecutable(t, filepath.Join(repo, "scripts", "build.sh"), "#!/bin/sh\necho built \"$@\" > result.txt\ncat result.txt\n", 0o755)
 	rev := commitWorkerFiles(t, repo, "Add build script")
+	claimToken := "claim-" + "token-" + "one"
 	job := &brain.RemoteJob{
 		ID: "job-claim", AgentID: "remote-agent", SpaceID: "space-mac", WorkerName: "hermes",
 		Repo: "notes", CommitRev: rev, ScriptPath: "scripts/build.sh", ArgsJSON: json.RawMessage(`["release"]`),
+		ClaimToken: claimToken,
 	}
 	claimed := false
 	var completed struct {
-		ExitCode int    `json:"exit_code"`
-		Output   string `json:"output"`
+		ExitCode   int    `json:"exit_code"`
+		Output     string `json:"output"`
+		WorkerName string `json:"worker_name"`
+		ClaimToken string `json:"claim_token"`
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -206,7 +210,8 @@ func TestProcessWorkerJobClaimsExecutesAndCompletes(t *testing.T) {
 	if err != nil || !processed {
 		t.Fatalf("processWorkerJob processed=%v err=%v", processed, err)
 	}
-	if !claimed || completed.ExitCode != 0 || !strings.Contains(completed.Output, "built release") {
+	if !claimed || completed.ExitCode != 0 || !strings.Contains(completed.Output, "built release") ||
+		completed.WorkerName != "hermes" || completed.ClaimToken != claimToken {
 		t.Fatalf("claimed=%v completed=%+v", claimed, completed)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "result.txt")); !os.IsNotExist(err) {

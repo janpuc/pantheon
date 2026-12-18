@@ -40,9 +40,13 @@ func runWorker(cfg config.Config, client *apiClient, args []string) {
 	fs := flag.NewFlagSet("worker", flag.ExitOnError)
 	name := fs.String("name", workerDefaultName, "Remote worker name to claim jobs for")
 	buildsDir := fs.String("builds-dir", "~/Builds", "Local directory containing checked out repositories")
+	token := fs.String("token", "", "Optional worker bearer token override")
 	once := fs.Bool("once", false, "Claim and process at most one job, then exit")
 	poll := fs.Duration("poll", workerDefaultPollWait, "Polling interval while waiting for jobs")
 	_ = fs.Parse(args)
+	if workerToken := firstNonEmptyWorker(strings.TrimSpace(*token), strings.TrimSpace(os.Getenv("PANTHEON_REMOTE_WORKER_TOKEN"))); workerToken != "" {
+		client.token = workerToken
+	}
 
 	dir, err := expandWorkerBuildsDir(*buildsDir)
 	if err != nil {
@@ -499,14 +503,30 @@ func claimWorkerJob(ctx context.Context, client *apiClient, workerName string) (
 	return nil, nil
 }
 
-func completeWorkerJob(ctx context.Context, client *apiClient, jobID string, exitCode int, output string) error {
-	id := strings.TrimSpace(jobID)
+func firstNonEmptyWorker(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func completeWorkerJob(ctx context.Context, client *apiClient, job *brain.RemoteJob, exitCode int, output string) error {
+	if job == nil {
+		return fmt.Errorf("remote job is required")
+	}
+	id := strings.TrimSpace(job.ID)
 	if id == "" {
 		return fmt.Errorf("job id is required")
 	}
 	var resp map[string]any
 	path := "/api/v1/remote-workers/jobs/" + url.PathEscape(id) + "/complete"
-	return client.doJSON(http.MethodPost, path, map[string]any{"exit_code": exitCode, "output": output}, &resp)
+	return client.doJSON(http.MethodPost, path, map[string]any{
+		"exit_code": exitCode, "output": output,
+		"worker_name": strings.TrimSpace(job.WorkerName),
+		"claim_token": strings.TrimSpace(job.ClaimToken),
+	}, &resp)
 }
 
 func processWorkerJob(ctx context.Context, client *apiClient, workerName, buildsDir string) (bool, error) {
@@ -518,7 +538,7 @@ func processWorkerJob(ctx context.Context, client *apiClient, workerName, builds
 		return false, nil
 	}
 	code, output := executeWorkerJob(ctx, buildsDir, job)
-	if err := completeWorkerJob(ctx, client, job.ID, code, output); err != nil {
+	if err := completeWorkerJob(ctx, client, job, code, output); err != nil {
 		return true, err
 	}
 	return true, nil

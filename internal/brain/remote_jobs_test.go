@@ -3,6 +3,7 @@ package brain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,15 @@ func TestRemoteJobEnqueueClaimHeartbeatCompleteStreamsAgentEvents(t *testing.T) 
 	if err != nil || claimed == nil || claimed.ID != job.ID || claimed.Status != RemoteJobRunning {
 		t.Fatalf("ClaimRemoteJob = %+v, %v", claimed, err)
 	}
+	if strings.TrimSpace(claimed.ClaimToken) == "" || claimed.LeaseUntil == nil || !claimed.LeaseUntil.After(claimed.UpdatedAt) {
+		t.Fatalf("claimed job missing claim token or lease: %+v", claimed)
+	}
+	if err := s.CompleteRemoteJob(ctx, job.ID, "hermes", "wrong-claim-token", 0, "bad completion"); !errors.Is(err, ErrRemoteJobConflict) {
+		t.Fatalf("wrong claim token completion error = %v", err)
+	}
+	if err := s.CompleteRemoteJob(ctx, job.ID, "other-worker", claimed.ClaimToken, 0, "bad completion"); !errors.Is(err, ErrRemoteJobConflict) {
+		t.Fatalf("wrong worker completion error = %v", err)
+	}
 	if again, err := s.ClaimRemoteJob(ctx, "hermes"); err != nil || again != nil {
 		t.Fatalf("second claim = %+v, %v", again, err)
 	}
@@ -46,8 +56,11 @@ func TestRemoteJobEnqueueClaimHeartbeatCompleteStreamsAgentEvents(t *testing.T) 
 	if err != nil || !heartbeat.UpdatedAt.After(claimed.UpdatedAt) {
 		t.Fatalf("heartbeat did not advance updated_at: %+v before %+v %v", heartbeat, claimed, err)
 	}
-	if err := s.CompleteRemoteJob(ctx, job.ID, 0, "built Xcode archive"); err != nil {
+	if err := s.CompleteRemoteJob(ctx, job.ID, claimed.WorkerName, claimed.ClaimToken, 0, "built Xcode archive"); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.CompleteRemoteJob(ctx, job.ID, claimed.WorkerName, claimed.ClaimToken, 0, "duplicate"); !errors.Is(err, ErrRemoteJobConflict) {
+		t.Fatalf("already completed job completion error = %v", err)
 	}
 	completed, err := s.GetRemoteJob(ctx, job.ID)
 	if err != nil || completed.Status != RemoteJobSucceeded || completed.ExitCode != 0 || completed.Output != "built Xcode archive" {
@@ -69,6 +82,9 @@ func TestRemoteJobEnqueueClaimHeartbeatCompleteStreamsAgentEvents(t *testing.T) 
 		t.Fatalf("agent.step data = %+v", step)
 	}
 
+	if err := s.CreateAgent(ctx, &Agent{ID: "remote-agent-2", SpaceID: "space-mac", Name: "build-y", Purpose: "remote", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
 	fail := &RemoteJob{AgentID: "remote-agent-2", SpaceID: "space-mac", WorkerName: "hermes", ScriptPath: "scripts/fail.sh"}
 	if err := s.EnqueueRemoteJob(ctx, fail); err != nil {
 		t.Fatal(err)
@@ -77,7 +93,7 @@ func TestRemoteJobEnqueueClaimHeartbeatCompleteStreamsAgentEvents(t *testing.T) 
 	if err != nil || claimedFail == nil || claimedFail.ID != fail.ID {
 		t.Fatalf("claim failed job = %+v, %v", claimedFail, err)
 	}
-	if err := s.CompleteRemoteJob(ctx, fail.ID, 2, "compile error"); err != nil {
+	if err := s.CompleteRemoteJob(ctx, fail.ID, claimedFail.WorkerName, claimedFail.ClaimToken, 2, "compile error"); err != nil {
 		t.Fatal(err)
 	}
 	failedJob, err := s.GetRemoteJob(ctx, fail.ID)
@@ -104,5 +120,46 @@ func TestRemoteJobRejectsUnsafeScriptPathsAndBadArgs(t *testing.T) {
 	}
 	if err := s.EnqueueRemoteJob(ctx, &RemoteJob{WorkerName: "hermes", ScriptPath: "scripts/build.sh", ArgsJSON: json.RawMessage(`["ok"]`)}); err != nil {
 		t.Fatalf("valid remote job rejected: %v", err)
+	}
+}
+
+func TestRemoteJobRejectsMismatchedAgentSpaceAndReclaimsExpiredLease(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateAgent(ctx, &Agent{ID: "agent-a", SpaceID: "space-a", Name: "agent-a", Purpose: "remote", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnqueueRemoteJob(ctx, &RemoteJob{AgentID: "missing-agent", SpaceID: "space-a", WorkerName: "hermes", ScriptPath: "scripts/build.sh"}); err == nil {
+		t.Fatal("missing agent was accepted")
+	}
+	if err := s.EnqueueRemoteJob(ctx, &RemoteJob{AgentID: "agent-a", SpaceID: "space-b", WorkerName: "hermes", ScriptPath: "scripts/build.sh"}); err == nil || !strings.Contains(err.Error(), "does not belong") {
+		t.Fatalf("mismatched agent Space error = %v", err)
+	}
+	queued := &RemoteJob{AgentID: "agent-a", SpaceID: "space-a", WorkerName: "hermes", ScriptPath: "scripts/build.sh"}
+	if err := s.EnqueueRemoteJob(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteRemoteJob(ctx, queued.ID, "hermes", "anything", 0, "not claimed"); !errors.Is(err, ErrRemoteJobConflict) {
+		t.Fatalf("queued job completion error = %v", err)
+	}
+	first, err := s.ClaimRemoteJob(ctx, "hermes")
+	if err != nil || first == nil || first.ID != queued.ID {
+		t.Fatalf("first claim = %+v, %v", first, err)
+	}
+	if err := s.execErr(ctx, `UPDATE remote_jobs SET lease_until = ? WHERE id = ?`, time.Now().UTC().Add(-time.Minute), queued.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.ClaimRemoteJob(ctx, "hermes")
+	if err != nil || second == nil || second.ID != queued.ID {
+		t.Fatalf("reclaim expired lease = %+v, %v", second, err)
+	}
+	if second.ClaimToken == first.ClaimToken {
+		t.Fatal("reclaimed job reused the previous claim token")
+	}
+	if err := s.CompleteRemoteJob(ctx, queued.ID, "hermes", first.ClaimToken, 0, "stale worker"); !errors.Is(err, ErrRemoteJobConflict) {
+		t.Fatalf("stale worker completion error = %v", err)
+	}
+	if err := s.CompleteRemoteJob(ctx, queued.ID, "hermes", second.ClaimToken, 0, "fresh worker"); err != nil {
+		t.Fatalf("fresh worker completion error = %v", err)
 	}
 }

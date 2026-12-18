@@ -2,7 +2,9 @@ package brain
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +17,12 @@ const (
 	RemoteJobRunning   = "running"
 	RemoteJobSucceeded = "succeeded"
 	RemoteJobFailed    = "failed"
+
+	RemoteJobLeaseTTL = 15 * time.Minute
 )
+
+// ErrRemoteJobConflict reports a stale, wrong-worker, wrong-token, or already terminal remote job completion.
+var ErrRemoteJobConflict = errors.New("remote job claim conflict")
 
 // RemoteJob is one queued Mac or remote worker execution that streams into an Agent row.
 type RemoteJob struct {
@@ -31,17 +38,19 @@ type RemoteJob struct {
 	Status     string          `json:"status"`
 	Output     string          `json:"output,omitempty"`
 	ExitCode   int             `json:"exit_code"`
+	ClaimToken string          `json:"claim_token,omitempty"`
+	LeaseUntil *time.Time      `json:"lease_until,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
-const remoteJobCols = `id, agent_id, space_id, worker_name, repo, commit_rev, script_path, args_json, status, output, exit_code, created_at, updated_at`
+const remoteJobCols = `id, agent_id, space_id, worker_name, repo, commit_rev, script_path, args_json, status, output, exit_code, claim_token, lease_until, created_at, updated_at`
 
 func scanRemoteJob(r rowScanner) (RemoteJob, error) {
 	var job RemoteJob
 	var argsJSON string
 	if err := r.Scan(&job.ID, &job.AgentID, &job.SpaceID, &job.WorkerName, &job.Repo, &job.CommitRev, &job.ScriptPath,
-		&argsJSON, &job.Status, &job.Output, &job.ExitCode, &job.CreatedAt, &job.UpdatedAt); err != nil {
+		&argsJSON, &job.Status, &job.Output, &job.ExitCode, &job.ClaimToken, &job.LeaseUntil, &job.CreatedAt, &job.UpdatedAt); err != nil {
 		return job, err
 	}
 	if strings.TrimSpace(argsJSON) == "" {
@@ -136,6 +145,10 @@ func (s *Store) EnqueueRemoteJob(ctx context.Context, job *RemoteJob) error {
 	if strings.TrimSpace(job.Status) == "" {
 		job.Status = RemoteJobQueued
 	}
+	if job.Status == RemoteJobQueued {
+		job.ClaimToken = ""
+		job.LeaseUntil = nil
+	}
 	now := time.Now().UTC()
 	if job.CreatedAt.IsZero() {
 		job.CreatedAt = now
@@ -143,26 +156,33 @@ func (s *Store) EnqueueRemoteJob(ctx context.Context, job *RemoteJob) error {
 	job.UpdatedAt = now
 	return s.writeTx(ctx, func(tx *sql.Tx) error {
 		if job.AgentID != "" {
-			if _, err := scanAgent(tx.QueryRowContext(ctx, s.rebind(`SELECT `+agentCols+` FROM agents WHERE id = ?`), job.AgentID)); errors.Is(err, sql.ErrNoRows) {
-				ag := &Agent{
-					ID: job.AgentID, SpaceID: job.SpaceID, Name: job.WorkerName + "-remote", Purpose: "remote",
-					Intent: "Remote worker job in " + firstNonEmptyRemote(job.Repo, job.SpaceID), Status: "running",
-					Model: "remote-worker", StartedAt: now,
-				}
-				if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO agents (`+agentCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-					ag.ID, ag.SpaceID, ag.ParentID, ag.Name, ag.Purpose, ag.Intent, ag.Status, ag.WaitReason, ag.Model,
-					"{}", "{}", "{}", ag.LeaseOwner, ag.LeaseEpoch, ag.LeaseUntil, ag.Checkpoint, ag.ResultID, ag.StartedAt, ag.FinishedAt); err != nil {
-					return err
-				}
-			} else if err != nil {
+			ag, err := scanAgent(tx.QueryRowContext(ctx, s.rebind(`SELECT `+agentCols+` FROM agents WHERE id = ?`), job.AgentID))
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("Agent %s not found", job.AgentID)
+			}
+			if err != nil {
 				return err
 			}
+			if job.SpaceID == "" {
+				job.SpaceID = strings.TrimSpace(ag.SpaceID)
+			}
+			if strings.TrimSpace(ag.SpaceID) != job.SpaceID {
+				return fmt.Errorf("Agent %s does not belong to Space %s", job.AgentID, job.SpaceID)
+			}
 		}
-		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO remote_jobs (`+remoteJobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		_, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO remote_jobs (`+remoteJobCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 			job.ID, job.AgentID, job.SpaceID, job.WorkerName, job.Repo, job.CommitRev, job.ScriptPath,
-			string(argsJSON), job.Status, job.Output, job.ExitCode, job.CreatedAt, job.UpdatedAt)
+			string(argsJSON), job.Status, job.Output, job.ExitCode, job.ClaimToken, job.LeaseUntil, job.CreatedAt, job.UpdatedAt)
 		return err
 	})
+}
+
+func newRemoteClaimToken() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate remote claim token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 func firstNonEmptyRemote(vals ...string) string {
@@ -174,28 +194,34 @@ func firstNonEmptyRemote(vals ...string) string {
 	return ""
 }
 
-// ClaimRemoteJob atomically claims the oldest queued job for workerName and marks it running.
+// ClaimRemoteJob atomically claims the oldest queued or expired running job for workerName,
+// marks it running, and grants a cryptographic claim token with a bounded lease.
 func (s *Store) ClaimRemoteJob(ctx context.Context, workerName string) (*RemoteJob, error) {
 	workerName = strings.TrimSpace(workerName)
 	if workerName == "" {
 		return nil, fmt.Errorf("worker name is required")
 	}
+	token, err := newRemoteClaimToken()
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
+	leaseUntil := now.Add(RemoteJobLeaseTTL)
 	var claimed *RemoteJob
-	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		q := `SELECT ` + remoteJobCols + ` FROM remote_jobs WHERE worker_name = ? AND status = ? ORDER BY created_at ASC, id ASC LIMIT 1`
+	err = s.writeTx(ctx, func(tx *sql.Tx) error {
+		q := `SELECT ` + remoteJobCols + ` FROM remote_jobs WHERE worker_name = ? AND (status = ? OR (status = ? AND lease_until IS NOT NULL AND lease_until < ?)) ORDER BY created_at ASC, id ASC LIMIT 1`
 		if s.driver == DriverPostgres {
 			q += ` FOR UPDATE SKIP LOCKED`
 		}
-		job, err := scanRemoteJob(tx.QueryRowContext(ctx, s.rebind(q), workerName, RemoteJobQueued))
+		job, err := scanRemoteJob(tx.QueryRowContext(ctx, s.rebind(q), workerName, RemoteJobQueued, RemoteJobRunning, now))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE remote_jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?`),
-			RemoteJobRunning, now, job.ID, RemoteJobQueued)
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE remote_jobs SET status = ?, claim_token = ?, lease_until = ?, updated_at = ? WHERE id = ? AND worker_name = ? AND (status = ? OR (status = ? AND lease_until IS NOT NULL AND lease_until < ?))`),
+			RemoteJobRunning, token, leaseUntil, now, job.ID, workerName, RemoteJobQueued, RemoteJobRunning, now)
 		if err != nil {
 			return err
 		}
@@ -203,10 +229,10 @@ func (s *Store) ClaimRemoteJob(ctx context.Context, workerName string) (*RemoteJ
 		if err != nil {
 			return err
 		}
-		if n == 0 {
+		if n != 1 {
 			return nil
 		}
-		job.Status, job.UpdatedAt = RemoteJobRunning, now
+		job.Status, job.ClaimToken, job.LeaseUntil, job.UpdatedAt = RemoteJobRunning, token, &leaseUntil, now
 		claimed = &job
 		return nil
 	})
@@ -236,12 +262,18 @@ func (s *Store) UpdateRemoteJobHeartbeat(ctx context.Context, id string) error {
 	return nil
 }
 
-// CompleteRemoteJob records exit status and output, updates the Agent row, and streams
-// agent.step plus agent.finished ordered events so remote jobs appear in the same Glass Pane row.
-func (s *Store) CompleteRemoteJob(ctx context.Context, id string, exitCode int, output string) error {
+// CompleteRemoteJob records exit status and output for the worker and claim token that
+// hold the running lease, updates the Agent row, and streams agent.step plus agent.finished
+// ordered events so remote jobs appear in the same Glass Pane row.
+func (s *Store) CompleteRemoteJob(ctx context.Context, id, workerName, claimToken string, exitCode int, output string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("job id is required")
+	}
+	workerName = strings.TrimSpace(workerName)
+	claimToken = strings.TrimSpace(claimToken)
+	if workerName == "" || claimToken == "" {
+		return fmt.Errorf("%w: worker_name and claim_token are required", ErrRemoteJobConflict)
 	}
 	now := time.Now().UTC()
 	status := RemoteJobSucceeded
@@ -250,13 +282,25 @@ func (s *Store) CompleteRemoteJob(ctx context.Context, id string, exitCode int, 
 	}
 	var events []OrderedEvent
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
-		job, err := scanRemoteJob(tx.QueryRowContext(ctx, s.rebind(`SELECT `+remoteJobCols+` FROM remote_jobs WHERE id = ?`), id))
+		job, err := scanRemoteJob(tx.QueryRowContext(ctx, s.rebind(`SELECT `+remoteJobCols+` FROM remote_jobs WHERE id = ? AND status = ? AND worker_name = ? AND claim_token = ?`),
+			id, RemoteJobRunning, workerName, claimToken))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: remote job %s is not running for worker %s with this claim token", ErrRemoteJobConflict, id, workerName)
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE remote_jobs SET status = ?, output = ?, exit_code = ?, updated_at = ? WHERE id = ?`),
-			status, output, exitCode, now, id); err != nil {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE remote_jobs SET status = ?, output = ?, exit_code = ?, lease_until = NULL, updated_at = ? WHERE id = ? AND status = ? AND worker_name = ? AND claim_token = ?`),
+			status, output, exitCode, now, id, RemoteJobRunning, workerName, claimToken)
+		if err != nil {
 			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("%w: remote job %s was already finalized", ErrRemoteJobConflict, id)
 		}
 		if strings.TrimSpace(job.AgentID) != "" {
 			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE agents SET status = ?, result_id = ?, finished_at = ? WHERE id = ?`),
