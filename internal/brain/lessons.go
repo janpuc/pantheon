@@ -168,6 +168,15 @@ func (s *Store) AdmitLesson(ctx context.Context, l *Lesson, ev *LessonEvidence) 
 }
 
 func (s *Store) refreshLessonSupport(ctx context.Context, tx *sql.Tx, lessonID string, now time.Time) error {
+	if s.driver == DriverPostgres {
+		// Serialize support recounts per lesson. Without the row lock two transactions
+		// adding different evidence can each count before seeing the other's insert and
+		// write the same stale support. SQLite already serializes writers.
+		var locked string
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT id FROM lessons WHERE id = ? FOR UPDATE`), lessonID).Scan(&locked); err != nil {
+			return err
+		}
+	}
 	var live int
 	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM lesson_evidence WHERE lesson_id = ? AND withdrawn_at IS NULL`), lessonID).Scan(&live); err != nil {
 		return err
@@ -226,14 +235,23 @@ func (s *Store) SetLessonStatus(ctx context.Context, id string, status LessonSta
 		actor = "user"
 	}
 	now := time.Now().UTC()
-	res, err := s.exec(ctx, `UPDATE lessons SET status = ?, status_actor = ?, status_changed_at = ?, updated_at = ? WHERE id = ?`,
-		string(status), actor, now, now, strings.TrimSpace(id))
+	query := `UPDATE lessons SET status = ?, status_actor = ?, status_changed_at = ?, updated_at = ? WHERE id = ?`
+	if status == LessonStatusAdopted {
+		// A lesson whose evidence was all withdrawn has nothing left to stand on.
+		query += ` AND EXISTS (SELECT 1 FROM lesson_evidence e WHERE e.lesson_id = lessons.id AND e.withdrawn_at IS NULL)`
+	}
+	res, err := s.exec(ctx, query, string(status), actor, now, now, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, err
 	} else if n == 0 {
+		if status == LessonStatusAdopted {
+			if l, gerr := s.GetLesson(ctx, id); gerr == nil && l.EvidenceCount == 0 {
+				return nil, fmt.Errorf("%w: a lesson with no live evidence cannot be adopted", ErrLessonInvalid)
+			}
+		}
 		return nil, sql.ErrNoRows
 	}
 	return s.GetLesson(ctx, id)
@@ -551,7 +569,8 @@ func (s *Store) SelectLessons(ctx context.Context, spaceID string, statuses []Le
 	}
 	target := LessonLine(spaceID, 160)
 	args = append(args, target)
-	query := lessonSelect + ` WHERE l.status IN (` + strings.Join(placeholders, ", ") + `) AND (l.space_id = ? OR l.space_id = '')`
+	query := lessonSelect + ` WHERE l.status IN (` + strings.Join(placeholders, ", ") + `) AND (l.space_id = ? OR l.space_id = '')` +
+		` AND EXISTS (SELECT 1 FROM lesson_evidence le WHERE le.lesson_id = l.id AND le.withdrawn_at IS NULL)`
 	lessons, err := queryAll(ctx, s, query, scanLesson, args...)
 	if err != nil {
 		return nil, err

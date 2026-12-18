@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestAdmitLessonGateDedupeAndSupport(t *testing.T) {
@@ -114,5 +115,30 @@ func TestSetLessonStatusActorAndUsage(t *testing.T) {
 	var count int
 	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM lesson_usage WHERE lesson_id = ? AND run_id = ? AND mode = ?`, saved.ID, "run-2", "shadow").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("usage count = %d err=%v", count, err)
+	}
+}
+
+func TestLessonWithoutLiveEvidenceCannotBeAdoptedOrSelected(t *testing.T) {
+	store, ctx := forgeStateTestStore(t), t.Context()
+	l, err := store.AdmitLesson(ctx, &Lesson{SpaceID: "s1", Kind: LessonKindNegative, Cue: "space:s1 internal/usage", Action: "Do not re-propose without new evidence: x (prior discarded)"},
+		&LessonEvidence{SourceKind: "forge_change", SourceID: "chg-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetLessonStatus(ctx, l.ID, LessonStatusAdopted, "jan"); err != nil {
+		t.Fatalf("a lesson with live evidence must be adoptable: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, store.rebind(`UPDATE lesson_evidence SET withdrawn_at = ? WHERE lesson_id = ?`), time.Now().UTC(), l.ID); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := store.SelectLessons(ctx, "s1", []LessonStatus{LessonStatusAdopted}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 0 {
+		t.Fatalf("adopted lesson with no live evidence was selected: %+v", selected)
+	}
+	if _, err := store.SetLessonStatus(ctx, l.ID, LessonStatusAdopted, "jan"); !errors.Is(err, ErrLessonInvalid) {
+		t.Fatalf("adopting a lesson with no live evidence = %v, want ErrLessonInvalid", err)
 	}
 }
