@@ -83,6 +83,7 @@ type ProjectManifest struct {
 	AllowedMCP          []string      `json:"allowed_mcp,omitempty"`
 	AllowedMCPRoutes    []string      `json:"allowed_mcp_routes,omitempty"`
 	MCPRoutesConfigured bool          `json:"mcp_routes_configured,omitempty"`
+	AllowedForkTargets  []string      `json:"allowed_fork_targets,omitempty"`
 	DefaultEngine       string        `json:"default_engine,omitempty"`
 	DefaultModel        string        `json:"default_model,omitempty"`
 	WorkerImage         string        `json:"worker_image,omitempty"`
@@ -115,6 +116,52 @@ func (m ProjectManifest) AllowsMCPRoute(route string) bool {
 		}
 	}
 	return false
+}
+
+// AllowsForkTarget reports whether this Space explicitly delegates cross-Space forks into targetSpace.
+func (m ProjectManifest) AllowsForkTarget(targetSpace string) bool {
+	target := NormalizeMCPRouteName(targetSpace)
+	if target == "" {
+		return false
+	}
+	for _, allowed := range m.AllowedForkTargets {
+		if NormalizeMCPRouteName(allowed) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// IntersectMCPRoutes returns the effective route policy shared by both manifests.
+// An unconfigured manifest allows every route, so it defers to the configured manifest.
+// Configured manifests allow only the normalized intersection of their route lists.
+func (m ProjectManifest) IntersectMCPRoutes(other ProjectManifest) ProjectManifest {
+	out := ProjectManifest{}
+	switch {
+	case !m.MCPRoutesConfigured && !other.MCPRoutesConfigured:
+		return out
+	case !m.MCPRoutesConfigured:
+		out.MCPRoutesConfigured = true
+		out.AllowedMCPRoutes = CleanMCPRoutes(other.AllowedMCPRoutes)
+		return out
+	case !other.MCPRoutesConfigured:
+		out.MCPRoutesConfigured = true
+		out.AllowedMCPRoutes = CleanMCPRoutes(m.AllowedMCPRoutes)
+		return out
+	default:
+		out.MCPRoutesConfigured = true
+		allowed := make(map[string]bool, len(other.AllowedMCPRoutes))
+		for _, route := range other.AllowedMCPRoutes {
+			allowed[NormalizeMCPRouteName(route)] = true
+		}
+		for _, route := range m.AllowedMCPRoutes {
+			if allowed[NormalizeMCPRouteName(route)] {
+				out.AllowedMCPRoutes = append(out.AllowedMCPRoutes, route)
+			}
+		}
+		out.AllowedMCPRoutes = CleanMCPRoutes(out.AllowedMCPRoutes)
+		return out
+	}
 }
 
 // CleanMCPRoutes trims, deduplicates and sorts configured MCP route names while keeping aliases

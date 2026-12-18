@@ -80,7 +80,7 @@ func TestForkToolSpawnsChildInTargetSpaceWithParentAndScope(t *testing.T) {
 	ctx := context.Background()
 	if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{
 		ID: "space-a", Name: "Space A", Stage: brain.StageLive,
-		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"flux"}, MCPRoutesConfigured: true},
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"flux"}, MCPRoutesConfigured: true, AllowedForkTargets: []string{"kubernetes"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +189,90 @@ func TestAgentTelemetryRechecksRouteACLMidSession(t *testing.T) {
 	}
 	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.Contains(err.Error(), "not allowed in Space") {
 		t.Fatalf("missing Space lookup did not fail closed: %v", err)
+	}
+}
+
+func TestForkToolRefusesDenyAllParentEscalationIntoKubernetes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "Should never run", map[string]string{"pods.txt": "default/web-0 Running\n"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	ctx := context.Background()
+	if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{
+		ID: "deny-all", Name: "Deny All", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{}, MCPRoutesConfigured: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{
+		ID: "kubernetes", Name: "Kubernetes", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"kubectl"}, MCPRoutesConfigured: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parent := &brain.Agent{ID: "deny-parent", SpaceID: "deny-all", Name: "deny-parent", Purpose: "build", Status: "running"}
+	if err := m.Brain.Store.CreateAgent(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.forkAgent(ctx, RunInput{RunID: parent.ID, ProjectID: "deny-all", Role: "code"}, "kubernetes", "Run kubectl", "")
+	if err == nil || !strings.Contains(err.Error(), "share no allowed MCP routes") {
+		t.Fatalf("deny-all parent escalated into kubernetes: %v", err)
+	}
+	agents, listErr := m.Brain.Store.ListAgents(ctx, "kubernetes")
+	if listErr != nil || len(agents) != 0 {
+		t.Fatalf("refused fork still created child agents: %+v, %v", agents, listErr)
+	}
+}
+
+func TestCrossSpaceForkPolicyIntersectsRoutesWithoutGrant(t *testing.T) {
+	parent := brain.ProjectManifest{AllowedMCPRoutes: []string{"flux", "prometheus"}, MCPRoutesConfigured: true}
+	target := brain.ProjectManifest{AllowedMCPRoutes: []string{"prometheus", "kubectl"}, MCPRoutesConfigured: true}
+	policy, err := crossSpaceForkPolicy(parent, target, "space-a", "space-b")
+	if err != nil {
+		t.Fatalf("intersection fork policy: %v", err)
+	}
+	if policy == nil || !policy.MCPRoutesConfigured || len(policy.AllowedMCPRoutes) != 1 || policy.AllowedMCPRoutes[0] != "prometheus" {
+		t.Fatalf("fork intersection policy = %+v", policy)
+	}
+	explicit := parent
+	explicit.AllowedForkTargets = []string{"space-b"}
+	policy, err = crossSpaceForkPolicy(explicit, target, "space-a", "space-b")
+	if err != nil || policy != nil {
+		t.Fatalf("explicit AllowedForkTargets did not preserve target routes: policy=%+v err=%v", policy, err)
+	}
+}
+
+func TestForkToolPreservesSelfProvenanceForChild(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "Child inspected the repository.", map[string]string{"notes.txt": "child result\n"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	ctx := context.Background()
+	if err := m.Brain.Store.UpsertProject(ctx, &brain.Project{ID: "pantheon", Name: "Pantheon", Stage: brain.StageLive, Delivery: brain.DeliveryManual}); err != nil {
+		t.Fatal(err)
+	}
+	parent := &brain.Agent{ID: "self-parent", SpaceID: "pantheon", Name: "self-parent", Purpose: "self", Status: "running"}
+	if err := m.Brain.Store.CreateAgent(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = m.forkAgent(ctx, RunInput{RunID: parent.ID, ProjectID: "pantheon", Role: "code", Purpose: "self"}, "pantheon", "Inspect self evolution", "")
+	agents, err := m.Brain.Store.ListAgents(ctx, "pantheon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var child *brain.Agent
+	for i := range agents {
+		if agents[i].ID != parent.ID && agents[i].ParentID == parent.ID {
+			child = &agents[i]
+			break
+		}
+	}
+	if child == nil {
+		t.Fatalf("self parent fork created no child: %+v", agents)
+	}
+	if !strings.EqualFold(child.Purpose, "self") {
+		t.Fatalf("self parent fork child lost self provenance: %+v", child)
 	}
 }

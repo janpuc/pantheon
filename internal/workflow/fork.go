@@ -14,6 +14,46 @@ import (
 
 const forkPollInterval = 50 * time.Millisecond
 
+func (m *Manager) lineagePurposes(ctx context.Context, agentID string) map[string]bool {
+	out := map[string]bool{}
+	if m.Brain == nil || m.Brain.Store == nil {
+		return out
+	}
+	seen := map[string]bool{}
+	id := strings.TrimSpace(agentID)
+	for id != "" && !seen[id] && len(seen) < 64 {
+		seen[id] = true
+		ag, err := m.Brain.Store.GetAgent(ctx, id)
+		if err != nil || ag == nil {
+			break
+		}
+		if purpose := strings.ToLower(strings.TrimSpace(ag.Purpose)); purpose != "" {
+			out[purpose] = true
+		}
+		id = strings.TrimSpace(ag.ParentID)
+	}
+	return out
+}
+
+func (m *Manager) lineageHasPurpose(ctx context.Context, agentID, purpose string) bool {
+	purpose = strings.ToLower(strings.TrimSpace(purpose))
+	if purpose == "" || strings.TrimSpace(agentID) == "" {
+		return false
+	}
+	return m.lineagePurposes(ctx, agentID)[purpose]
+}
+
+func crossSpaceForkPolicy(parentManifest, targetManifest brain.ProjectManifest, parentSpace, targetSpace string) (*brain.ProjectManifest, error) {
+	if parentManifest.AllowsForkTarget(targetSpace) {
+		return nil, nil
+	}
+	policy := parentManifest.IntersectMCPRoutes(targetManifest)
+	if policy.MCPRoutesConfigured && len(policy.AllowedMCPRoutes) == 0 {
+		return nil, fmt.Errorf("Fork from Space %s into %s is denied because they share no allowed MCP routes", parentSpace, targetSpace)
+	}
+	return &policy, nil
+}
+
 // forkAgent spawns a child Agent in the target Space and waits for its terminal result.
 // The child run carries ParentID and is bound to the target Space's compiled Brain packet,
 // repositories, and MCP route allowlist through its normal StartRun path.
@@ -32,11 +72,34 @@ func (m *Manager) forkAgent(ctx context.Context, parent RunInput, spaceID, inten
 	if m.Brain == nil || m.Brain.Store == nil {
 		return "", fmt.Errorf("brain store is not configured")
 	}
-	if _, err := m.Brain.Store.GetProject(ctx, targetSpace); err != nil {
+	targetProject, err := m.Brain.Store.GetProject(ctx, targetSpace)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("Space %s not found", targetSpace)
 		}
 		return "", err
+	}
+	parentSpace := strings.TrimSpace(parent.ProjectID)
+	purpose := "build"
+	if strings.EqualFold(strings.TrimSpace(parent.Purpose), "self") || m.lineageHasPurpose(ctx, parent.RunID, "self") {
+		purpose = "self"
+	}
+	var routePolicy *brain.ProjectManifest
+	if targetSpace != parentSpace {
+		if parentSpace == "" {
+			return "", fmt.Errorf("A parent Space is required to fork into Space %s", targetSpace)
+		}
+		parentProject, err := m.Brain.Store.GetProject(ctx, parentSpace)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", fmt.Errorf("Space %s not found", parentSpace)
+			}
+			return "", err
+		}
+		routePolicy, err = crossSpaceForkPolicy(parentProject.Manifest, targetProject.Manifest, parentSpace, targetSpace)
+		if err != nil {
+			return "", err
+		}
 	}
 	if cc, err := m.Brain.Store.GetCompiledContext(ctx, "project:"+targetSpace); err != nil || cc == nil {
 		if _, cerr := m.CompileProjectContext(ctx, targetSpace); cerr != nil && m.Logger != nil {
@@ -47,8 +110,8 @@ func (m *Manager) forkAgent(ctx context.Context, parent RunInput, spaceID, inten
 	in := RunInput{
 		RunID: childID, ProjectID: targetSpace, Title: intent, Brief: intent,
 		Role: strings.TrimSpace(parent.Role), Model: strings.TrimSpace(model),
-		Purpose: "build", Origin: parent.Origin, Mode: parent.Mode,
-		ParentID: strings.TrimSpace(parent.RunID),
+		Purpose: purpose, Origin: parent.Origin, Mode: parent.Mode,
+		ParentID: strings.TrimSpace(parent.RunID), MCPRoutePolicy: routePolicy,
 	}
 	if in.Role == "" {
 		in.Role = string(router.RoleCode)

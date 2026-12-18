@@ -128,6 +128,16 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
+func (m *Manager) agentToolAllowsMCPRoute(ctx context.Context, in RunInput, route string) error {
+	if in.MCPRoutePolicy != nil {
+		if !in.MCPRoutePolicy.AllowsMCPRoute(route) {
+			return fmt.Errorf("MCP route %s is not allowed in Space %s", route, in.ProjectID)
+		}
+		return nil
+	}
+	return m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, route)
+}
+
 func (m *Manager) agentSpaceAllowsMCPRoute(ctx context.Context, spaceID, route string) error {
 	spaceID = strings.TrimSpace(spaceID)
 	if spaceID == "" {
@@ -168,6 +178,9 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	if m.CodeMode != nil {
 		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+			if in.MCPRoutePolicy != nil {
+				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
+			}
 			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID})
 			if err != nil {
 				return "", err
@@ -187,17 +200,17 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
-		if slices.Contains(servers, "prometheus") && m.agentSpaceAllowsMCPRoute(context.Background(), in.ProjectID, "prometheus") == nil {
+		if slices.Contains(servers, "prometheus") && m.agentToolAllowsMCPRoute(context.Background(), in, "prometheus") == nil {
 			opts.QueryMetrics = func(ctx context.Context, query string) (string, error) {
-				if err := m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, "prometheus"); err != nil {
+				if err := m.agentToolAllowsMCPRoute(ctx, in, "prometheus"); err != nil {
 					return "", err
 				}
 				return m.agentTelemetryQuery(ctx, "prometheus", []string{"execute_query", "query"}, []string{"query", "promql"}, query, 0)
 			}
 		}
-		if slices.Contains(servers, "victoria-logs") && m.agentSpaceAllowsMCPRoute(context.Background(), in.ProjectID, "victoria-logs") == nil {
+		if slices.Contains(servers, "victoria-logs") && m.agentToolAllowsMCPRoute(context.Background(), in, "victoria-logs") == nil {
 			opts.QueryLogs = func(ctx context.Context, query string, limit int) (string, error) {
-				if err := m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, "victoria-logs"); err != nil {
+				if err := m.agentToolAllowsMCPRoute(ctx, in, "victoria-logs"); err != nil {
 					return "", err
 				}
 				return m.agentTelemetryQuery(ctx, "victoria-logs", []string{"query_logs", "query"}, []string{"query", "logsql"}, query, limit)

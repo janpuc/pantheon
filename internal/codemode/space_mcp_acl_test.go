@@ -165,3 +165,59 @@ func TestCodeModeBoundSpaceMCPLookupFailsClosed(t *testing.T) {
 		t.Fatalf("errored Space lookup executed MCP calls: %v", mcp.calls)
 	}
 }
+
+type recordingForkStarter struct {
+	forkCalls int
+	last      ForkRunRequest
+}
+
+func (r *recordingForkStarter) StartRun(_ context.Context, projectID, prompt, _ string, budget brain.RunBudget) (*brain.Run, error) {
+	return &brain.Run{ID: "run-old", ProjectID: projectID, Status: "queued", Brief: prompt, Budget: budget}, nil
+}
+
+func (r *recordingForkStarter) StartForkRun(_ context.Context, req ForkRunRequest) (*brain.Run, error) {
+	r.forkCalls++
+	r.last = req
+	return &brain.Run{ID: "run-fork", ProjectID: req.ProjectID, Status: "queued", Brief: req.Prompt, Budget: req.Budget}, nil
+}
+
+func TestCodeModeStartRunBridgeRestrictsCrossSpaceRoutes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "fork.db"), filepath.Join(dir, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, project := range []*brain.Project{
+		{ID: "deny-all", Name: "Deny All", Stage: brain.StageLive, Manifest: brain.ProjectManifest{MCPRoutesConfigured: true, AllowedMCPRoutes: []string{}}},
+		{ID: "parent", Name: "Parent", Stage: brain.StageLive, Manifest: brain.ProjectManifest{MCPRoutesConfigured: true, AllowedMCPRoutes: []string{"flux", "prometheus"}}},
+		{ID: "delegator", Name: "Delegator", Stage: brain.StageLive, Manifest: brain.ProjectManifest{MCPRoutesConfigured: true, AllowedMCPRoutes: []string{"flux"}, AllowedForkTargets: []string{"kubernetes"}}},
+		{ID: "kubernetes", Name: "Kubernetes", Stage: brain.StageLive, Manifest: brain.ProjectManifest{MCPRoutesConfigured: true, AllowedMCPRoutes: []string{"prometheus", "kubectl"}}},
+	} {
+		if err := store.UpsertProject(ctx, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(brain.NewEngine(store, "", ""), &aclMCP{}, nil)
+	starter := &recordingForkStarter{}
+	engine.Runs = starter
+	if _, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "deny-all", Code: `return pantheon.startRun("kubernetes", "Run kubectl")`}); err == nil || !strings.Contains(err.Error(), "share no allowed MCP routes") {
+		t.Fatalf("deny-all parent cross-Space startRun = %v", err)
+	}
+	if starter.forkCalls != 0 {
+		t.Fatal("denied cross-Space startRun reached the run starter")
+	}
+	if _, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "parent", Code: `return pantheon.startRun("kubernetes", "Run the shared query")`}); err != nil {
+		t.Fatalf("intersection startRun failed: %v", err)
+	}
+	if starter.last.MCPRoutePolicy == nil || len(starter.last.MCPRoutePolicy.AllowedMCPRoutes) != 1 || starter.last.MCPRoutePolicy.AllowedMCPRoutes[0] != "prometheus" {
+		t.Fatalf("intersection route policy = %+v", starter.last.MCPRoutePolicy)
+	}
+	if _, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "delegator", Code: `return pantheon.startRun("kubernetes", "Use delegated target routes")`}); err != nil {
+		t.Fatalf("explicit AllowedForkTargets startRun failed: %v", err)
+	}
+	if starter.last.MCPRoutePolicy != nil {
+		t.Fatalf("explicit AllowedForkTargets should keep target routes, got %+v", starter.last.MCPRoutePolicy)
+	}
+}

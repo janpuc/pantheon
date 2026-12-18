@@ -111,6 +111,24 @@ func WithSpaceID(ctx context.Context, spaceID string) context.Context {
 	return context.WithValue(ctx, spaceIDKey{}, strings.TrimSpace(spaceID))
 }
 
+type mcpRoutePolicyKey struct{}
+
+// WithMCPRoutePolicy overrides the Space MCP route policy for one Code Mode context.
+// Forked children use it to enforce the intersection of parent and target route ACLs.
+func WithMCPRoutePolicy(ctx context.Context, policy *brain.ProjectManifest) context.Context {
+	if policy == nil {
+		return ctx
+	}
+	copy := *policy
+	copy.AllowedMCPRoutes = append([]string(nil), policy.AllowedMCPRoutes...)
+	return context.WithValue(ctx, mcpRoutePolicyKey{}, &copy)
+}
+
+func mcpRoutePolicyFromContext(ctx context.Context) *brain.ProjectManifest {
+	policy, _ := ctx.Value(mcpRoutePolicyKey{}).(*brain.ProjectManifest)
+	return policy
+}
+
 // SpaceIDFromContext resolves the active Space from WithSpaceID or a RunOrigin.
 func SpaceIDFromContext(ctx context.Context) string {
 	if id, ok := ctx.Value(spaceIDKey{}).(string); ok && strings.TrimSpace(id) != "" {
@@ -124,6 +142,9 @@ func SpaceIDFromContext(ctx context.Context) string {
 
 func (e *Engine) manifestForSpace(ctx context.Context, spaceID string) (brain.ProjectManifest, bool, error) {
 	spaceID = strings.TrimSpace(spaceID)
+	if policy := mcpRoutePolicyFromContext(ctx); policy != nil {
+		return *policy, policy.MCPRoutesConfigured, nil
+	}
 	if spaceID == "" {
 		return brain.ProjectManifest{}, false, nil
 	}
@@ -176,8 +197,73 @@ func (e *Engine) allowedMCPServers(ctx context.Context, spaceID string) []string
 	return out
 }
 
+func (e *Engine) lineageHasPurpose(ctx context.Context, agentID, purpose string) bool {
+	purpose = strings.ToLower(strings.TrimSpace(purpose))
+	if purpose == "" || strings.TrimSpace(agentID) == "" || e.Brain == nil || e.Brain.Store == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	id := strings.TrimSpace(agentID)
+	for id != "" && !seen[id] && len(seen) < 64 {
+		seen[id] = true
+		ag, err := e.Brain.Store.GetAgent(ctx, id)
+		if err != nil || ag == nil {
+			break
+		}
+		if strings.EqualFold(strings.TrimSpace(ag.Purpose), purpose) {
+			return true
+		}
+		id = strings.TrimSpace(ag.ParentID)
+	}
+	return false
+}
+
+func (e *Engine) crossSpaceRunPolicy(ctx context.Context, parentSpace, targetSpace string) (*brain.ProjectManifest, error) {
+	if parentSpace == "" {
+		return nil, fmt.Errorf("A parent Space is required to start a run in Space %s", targetSpace)
+	}
+	if e.Brain == nil || e.Brain.Store == nil {
+		return nil, fmt.Errorf("brain store is not configured for cross-Space startRun")
+	}
+	parentProject, err := e.Brain.Store.GetProject(ctx, parentSpace)
+	if err != nil {
+		return nil, fmt.Errorf("load parent Space %s: %w", parentSpace, err)
+	}
+	targetProject, err := e.Brain.Store.GetProject(ctx, targetSpace)
+	if err != nil {
+		return nil, fmt.Errorf("load target Space %s: %w", targetSpace, err)
+	}
+	if parentProject == nil || targetProject == nil {
+		return nil, fmt.Errorf("Space lookup failed for cross-Space startRun")
+	}
+	if parentProject.Manifest.AllowsForkTarget(targetSpace) {
+		return nil, nil
+	}
+	policy := parentProject.Manifest.IntersectMCPRoutes(targetProject.Manifest)
+	if policy.MCPRoutesConfigured && len(policy.AllowedMCPRoutes) == 0 {
+		return nil, fmt.Errorf("Starting a run in Space %s from Space %s is denied because they share no allowed MCP routes", targetSpace, parentSpace)
+	}
+	return &policy, nil
+}
+
 type RunStarter interface {
 	StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error)
+}
+
+// ForkRunRequest carries the parent lineage and effective route policy for a cross-Space run.
+type ForkRunRequest struct {
+	ProjectID        string
+	Prompt           string
+	RepoURL          string
+	Budget           brain.RunBudget
+	ParentRunID      string
+	InheritedPurpose string
+	MCPRoutePolicy   *brain.ProjectManifest
+}
+
+// ForkRunStarter starts a child run with parent lineage and an optional MCP route restriction.
+type ForkRunStarter interface {
+	StartForkRun(ctx context.Context, req ForkRunRequest) (*brain.Run, error)
 }
 
 type RunCanceller interface {
@@ -1225,7 +1311,34 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 					return nil, fmt.Errorf("invalid run budget: %w", err)
 				}
 			}
+			parentSpace := firstStr(req.ProjectID, SpaceIDFromContext(ctx))
+			parentRunID := strings.TrimSpace(req.RunID)
+			var routePolicy *brain.ProjectManifest
+			if pid != parentSpace {
+				var err error
+				routePolicy, err = e.crossSpaceRunPolicy(ctx, parentSpace, pid)
+				if err != nil {
+					return nil, err
+				}
+			}
+			inheritedPurpose := ""
+			if parentRunID != "" && e.lineageHasPurpose(ctx, parentRunID, "self") {
+				inheritedPurpose = "self"
+			}
 			if e.Runs != nil {
+				if fork, ok := e.Runs.(ForkRunStarter); ok && (pid != parentSpace || routePolicy != nil || inheritedPurpose != "" || parentRunID != "") {
+					run, err := fork.StartForkRun(ctx, ForkRunRequest{
+						ProjectID: pid, Prompt: prompt, RepoURL: repoURL, Budget: budget,
+						ParentRunID: parentRunID, InheritedPurpose: inheritedPurpose, MCPRoutePolicy: routePolicy,
+					})
+					if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
+						observeRunDispatch(ctx, run)
+					}
+					return run, err
+				}
+				if pid != parentSpace {
+					return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
+				}
 				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL, budget)
 				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
 					observeRunDispatch(ctx, run)
@@ -1234,6 +1347,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			}
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
+			}
+			if pid != parentSpace {
+				return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
 			}
 			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: budget, StartedAt: time.Now().UTC()}
 			return run, e.Brain.Store.UpsertRun(ctx, run)

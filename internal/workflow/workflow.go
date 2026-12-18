@@ -78,6 +78,7 @@ type RunInput struct {
 	Purpose         string                  `json:"purpose,omitempty"`
 	HardTask        bool                    `json:"hard_task,omitempty"`
 	ParentID        string                  `json:"parent_id,omitempty"`
+	MCPRoutePolicy  *brain.ProjectManifest  `json:"mcp_route_policy,omitempty"`
 }
 
 // RunStatus reports durable progress from Restate workflow state (strictly deterministic across replays).
@@ -399,6 +400,10 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	}
 	in.Budget = m.resolveRunBudget(in.Mode, in.Budget)
 	in.Role = firstNonEmpty(in.Role, string(router.RoleCode))
+	if strings.TrimSpace(in.ParentID) != "" && !strings.EqualFold(strings.TrimSpace(in.Purpose), "self") &&
+		m.lineageHasPurpose(ctx, in.ParentID, "self") {
+		in.Purpose = "self"
+	}
 	dec := m.Router.ResolveRoleWithContext(ctx, router.Role(in.Role), in.Purpose, in.ProjectID, in.Model, "")
 	if router.IsBackgroundPurpose(in.Purpose) && strings.TrimSpace(dec.Model) == "" {
 		return nil, fmt.Errorf("no background-allowed model available for purpose %s: %s", in.Purpose, dec.Reason)

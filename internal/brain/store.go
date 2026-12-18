@@ -502,6 +502,9 @@ func normalizeProject(p *Project, now time.Time) error {
 	if p.Manifest.AllowedMCPRoutes != nil {
 		p.Manifest.AllowedMCPRoutes = CleanMCPRoutes(p.Manifest.AllowedMCPRoutes)
 	}
+	if p.Manifest.AllowedForkTargets != nil {
+		p.Manifest.AllowedForkTargets = CleanMCPRoutes(p.Manifest.AllowedForkTargets)
+	}
 	return nil
 }
 
