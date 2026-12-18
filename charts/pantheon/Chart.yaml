@@ -2,8 +2,8 @@ apiVersion: v2
 name: pantheon
 description: Kubernetes-native AI operating system with Universal Code Mode, RLM, and Restate durable workflows
 type: application
-version: 2.1.1
-appVersion: "v2.1.1"
+version: 2.2.0
+appVersion: "v2.2.0"
 home: https://pantheon.is
 icon: https://raw.githubusercontent.com/janpuc/pantheon/main/web/public/icon.svg
 sources:
@@ -36,8 +36,8 @@ annotations:
       url: https://github.com/janpuc/pantheon/blob/main/docs/api.md
   artifacthub.io/images: |
     - name: pantheon
-      image: ghcr.io/janpuc/pantheon:v2.1.1
+      image: ghcr.io/janpuc/pantheon:v2.2.0
     - name: pantheon-worker
-      image: ghcr.io/janpuc/pantheon-worker:v2.1.1
+      image: ghcr.io/janpuc/pantheon-worker:v2.2.0
     - name: pantheon-sub-runner
-      image: ghcr.io/janpuc/pantheon-sub-runner:v2.1.1
+      image: ghcr.io/janpuc/pantheon-sub-runner:v2.2.0
