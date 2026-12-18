@@ -15,11 +15,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/redact"
 )
 
@@ -121,64 +121,22 @@ func (m *Manager) appendDeliveryOrderedEvent(ctx context.Context, ch *brain.Forg
 }
 
 // DefaultRSIProtectedPaths are the sealed self-evolution files that automated RSI delivery may never edit or delete.
-var DefaultRSIProtectedPaths = []string{
-	"internal/router/guard.go",
-	"internal/workflow/delivery.go",
-	"internal/workflow/advisor.go",
-	"internal/brain/friction_v2.go",
-	"tools/rsi/bench.go",
-	"tools/rsi/bench_test.go",
-}
-
-func cleanProtectedRepoPath(filePath string) string {
-	clean := strings.TrimSpace(strings.ReplaceAll(filePath, "\\", "/"))
-	clean = strings.TrimPrefix(clean, "./")
-	return path.Clean(clean)
-}
+var DefaultRSIProtectedPaths = forge.DefaultRSIProtectedPaths
 
 func matchesRSIProtectedPath(filePath string) bool {
-	clean := cleanProtectedRepoPath(filePath)
-	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return false
-	}
-	for _, protected := range DefaultRSIProtectedPaths {
-		target := cleanProtectedRepoPath(protected)
-		if clean == target || strings.HasPrefix(clean, target+"/") {
-			return true
-		}
-	}
-	return false
+	return forge.MatchesRSIProtectedPath(filePath)
 }
 
 func rsiLockedChangedPaths(ch *brain.ForgeChange) []string {
-	seen := map[string]bool{}
-	var matched []string
-	check := func(name string) {
-		clean := cleanProtectedRepoPath(name)
-		if clean == "" || seen[clean] || !matchesRSIProtectedPath(clean) {
-			return
-		}
-		seen[clean] = true
-		matched = append(matched, clean)
-	}
-	for name := range ch.Files {
-		check(name)
-	}
-	for _, name := range ch.DeletedFiles {
-		check(name)
-	}
-	slices.Sort(matched)
-	return matched
+	return forge.RSIProtectedChangedPaths(ch)
 }
 
 func (m *Manager) rsiPathLockApplies(ctx context.Context, ch *brain.ForgeChange, in RunInput) bool {
-	purpose := strings.ToLower(strings.TrimSpace(in.Purpose))
-	if purpose == "" && m.Brain != nil && m.Brain.Store != nil && strings.TrimSpace(in.RunID) != "" {
-		if ag, err := m.Brain.Store.GetAgent(ctx, in.RunID); err == nil && ag != nil {
-			purpose = strings.ToLower(strings.TrimSpace(ag.Purpose))
-		}
+	purposes := m.lineagePurposes(ctx, in.RunID)
+	if purpose := strings.ToLower(strings.TrimSpace(in.Purpose)); purpose != "" {
+		purposes[purpose] = true
 	}
-	if purpose == "self" {
+	if purposes["self"] || purposes["tend"] || purposes["cook"] {
 		return true
 	}
 	spaceID := strings.TrimSpace(ch.SpaceID)
@@ -186,7 +144,7 @@ func (m *Manager) rsiPathLockApplies(ctx context.Context, ch *brain.ForgeChange,
 		spaceID = strings.TrimSpace(in.ProjectID)
 	}
 	if spaceID == "pantheon" || strings.TrimSpace(in.ProjectID) == "pantheon" {
-		return purpose == "self" || purpose == "tend"
+		return purposes["self"] || purposes["tend"] || purposes["cook"]
 	}
 	return false
 }
@@ -200,6 +158,16 @@ func (m *Manager) enforceRSIPathLock(ctx context.Context, ch *brain.ForgeChange,
 		return false, "", nil
 	}
 	reason := "RSI protected path lock blocked delivery: " + strings.Join(matched, ", ")
+	prev := ch.Status
+	now := time.Now().UTC()
+	ch.PrevStatus = prev
+	ch.Status = brain.ForgeStatusFailed
+	ch.StatusReason = reason
+	ch.StatusActor = "rsi-lock"
+	ch.StatusChangedAt = &now
+	if err := m.Brain.Store.SaveForgeChange(ctx, ch, prev); err != nil {
+		return false, "", err
+	}
 	item := &brain.BlockedItem{
 		SpaceID: ch.SpaceID, AgentID: firstNonEmpty(in.RunID, ch.RunID), Kind: "rsi_protected_path",
 		Title: "RSI protected path lock",

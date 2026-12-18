@@ -111,6 +111,19 @@ func WithSpaceID(ctx context.Context, spaceID string) context.Context {
 	return context.WithValue(ctx, spaceIDKey{}, strings.TrimSpace(spaceID))
 }
 
+type changeActorKey struct{}
+
+// WithChangeActor binds an explicit Forge landing actor to a context.
+func WithChangeActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, changeActorKey{}, strings.TrimSpace(actor))
+}
+
+// ChangeActorFromContext returns the explicit Forge landing actor bound to ctx, if any.
+func ChangeActorFromContext(ctx context.Context) string {
+	actor, _ := ctx.Value(changeActorKey{}).(string)
+	return strings.TrimSpace(actor)
+}
+
 type mcpRoutePolicyKey struct{}
 
 // WithMCPRoutePolicy overrides the Space MCP route policy for one Code Mode context.
@@ -1426,7 +1439,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if id == "" {
 				return nil, fmt.Errorf("pantheon.landChange requires non-empty changeId")
 			}
-			return e.Forge.LandChange(ctx, brain.QualifyForgeReference(id, req.ProjectID))
+			return e.Forge.LandChange(WithChangeActor(ctx, "agent"), brain.QualifyForgeReference(id, req.ProjectID))
 		}),
 		"undoChange": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			if e.Forge == nil {
