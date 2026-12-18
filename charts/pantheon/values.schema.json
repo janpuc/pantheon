@@ -69,6 +69,7 @@
     "image": { "$ref": "#/definitions/imageSpec" },
     "replicaCount": { "type": "integer", "minimum": 1 },
     "selectorIncludesComponent": { "type": "boolean" },
+    "lessons": { "type": "string", "enum": ["off", "shadow", "inject"] },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,

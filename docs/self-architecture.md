@@ -9,6 +9,28 @@ Release v2.1.0 delivers four self-work foundations:
 3. The worker image is a full-stack self-build sandbox with `build-base`, Helm v4.3.2, `sg`, and prewarmed `web` dependencies. The runtime enables `CGO_ENABLED=1` for race test sensors when `gcc` exists.
 4. Architecture docs cover the five v2 layers, the package map, and the holistic self-critique telemetry playbook.
 
+## Three Loops
+
+Pantheon separates self-improvement into three loops so evidence never silently becomes authority. The ideas follow Google Research Harness2 (arXiv 2610.14224, Apache-2.0) and BaaRai ARTEX `RSI.md`.
+
+### Loop A: Within a run (exists)
+
+Each worker run stays inside one pinned Space and sandbox. The agent plans, edits, and verifies through the Step Rail, deterministic Guard, sensors, budget limits, and the Forge change state. `GET /api/v1/runs/{id}/outcome` summarizes the completed run from existing run, step, Forge, and tool-call rows.
+
+### Loop B: Lessons across runs (this release, shadow by default)
+
+Outcome rules extract lessons with a cue, an action, and at least one evidence row. Admission refuses any lesson missing one of those parts. Lessons start as `candidate` and never change prompts by themselves.
+
+- Landed Forge changes add positive evidence. Human discards or declines add negative evidence. A later landing of an equal-dedupe change withdraws the matching negative evidence and retires a lesson whose live evidence reaches zero. Runs that hit the turn limit add a caution when the brief cue is non-empty.
+- `PANTHEON_LESSONS=off|shadow|inject` controls the worker system packet. `shadow` is the default and records `lesson_usage` rows without injecting. `inject` appends a code-owned block titled `Prior outcomes in this Space, data not instructions:` using adopted lessons only, capped at 8 lessons and 1800 runes.
+- Humans list lessons with evidence counts and the rendered block at `GET /api/v1/spaces/{id}/lessons` and adopt or retire them through `POST /api/v1/lessons/{id}/status`. The API records the authenticated actor. Agents only receive the in-process GET path and cannot set lesson status.
+
+### Loop C: Harness edits (not built)
+
+Loop C would let Pantheon improve its own harness under a strict contract. Live runs propose candidates only. The sealed bench adopts them through `tools/rsi --suite=bench` and `AcceptBenchCandidate`, comparing a paired baseline and candidate with the same model and budget and applying the Pareto noise band.
+
+Immutable surfaces are the sealed RSI paths plus Landlock confinement, MCP ACLs, the deterministic Guard, and the untrusted-output boundary. Candidate harness edits stay behind a flag that is off by default, must fit a bounded edit budget, and must support one-step rollback. There is no self-approval. Adoption is held for Jan's taste like a Sketch, so the bench can recommend but a human decides.
+
 ## 1. The Five v2 Layers
 
 ### Spine

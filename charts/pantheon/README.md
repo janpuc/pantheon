@@ -52,6 +52,7 @@ For GitOps deployments with Flux v2, pair an `OCIRepository` pointing at `oci://
 | `ingress.enabled` | `false` | Optional Kubernetes `Ingress` |
 | `serviceMonitor.enabled` | `false` | Optional Prometheus `ServiceMonitor` |
 | `selectorIncludesComponent` | `false` | Adds `app.kubernetes.io/component: server` to the server Deployment selector. See the selector migration below |
+| `lessons` | `shadow` | Evidence-gated run lessons mode: `off`, `shadow` (measure only), or `inject` (adopted lessons) |
 
 ## Selector Migration
 

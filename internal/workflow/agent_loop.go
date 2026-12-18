@@ -94,6 +94,7 @@ When a failing test depends on live behavior, use query_metrics or query_logs if
 	if inputs != "" {
 		out.Brief += "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + inputs
 	}
+	out.System = m.applyLessonsToSystem(ctx, in, out.System)
 	return out, nil
 }
 
