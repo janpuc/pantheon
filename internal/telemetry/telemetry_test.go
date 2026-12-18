@@ -134,6 +134,8 @@ func TestPrometheusMetricsExposure(t *testing.T) {
 	m.CodeModePoolReady.Set(4)
 	m.RealtimeSubscribers.Set(3)
 	m.ObserveHTTP("GET", "/api/v1/traces/4bf92f3577b34da6a3ce929d0e0e4736", 200, 12*time.Millisecond)
+	m.ObserveAgentRepeatGuard("fail")
+	m.ObserveAgentRepeatGuard("verify")
 
 	rec := httptest.NewRecorder()
 	HandlerFor(reg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -156,6 +158,8 @@ func TestPrometheusMetricsExposure(t *testing.T) {
 		"pantheon_realtime_subscribers 3",
 		"pantheon_http_requests_total{method=\"GET\",route=\"/api/v1/traces/{id}\",status=\"200\"} 1",
 		"pantheon_http_request_duration_seconds_bucket{",
+		"pantheon_agent_repeat_guard_total{kind=\"fail\"} 1",
+		"pantheon_agent_repeat_guard_total{kind=\"verify\"} 1",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing metric %q in /metrics output", want)

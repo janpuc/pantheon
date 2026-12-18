@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -47,11 +49,20 @@ type agentConversation struct {
 	failedVerify      int
 	maxSameToolError  int
 	toolErrStreak     map[string]int
+	repeatCalls       map[string]*agentRepeatCall
+	treeVersion       int
 	hadFailover       bool
 	spine             *runAgentSpine
 	advisor           *advisorRunState
 	nudgedToEdit      bool
 	nudgedToWrap      bool
+}
+
+type agentRepeatCall struct {
+	failStreak     int
+	verified       bool
+	verifiedTree   int
+	verifiedOutput string
 }
 
 func (m *Manager) prepareAgent(ctx context.Context, h runtime.SandboxHandle, in RunInput, repo workerCheckout, inputs string) (preparedAgent, error) {
@@ -466,6 +477,121 @@ func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt
 	return result, nil
 }
 
+const agentRepeatGuardFailMessage = "Pantheon repeat guard: this identical call already failed 2 times in a row and was not executed again. Change approach, for example fix the arguments, read the target file, or use a different tool."
+
+var agentVerificationCommandPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`\bgo\s+test\b`),
+	regexp.MustCompile(`\bgo\s+vet\b`),
+	regexp.MustCompile(`\bgofmt\b`),
+	regexp.MustCompile(`\bnpm\s+run\s+build\b`),
+	regexp.MustCompile(`\bnpm\s+test\b`),
+	regexp.MustCompile(`\bhelm\s+lint\b`),
+	regexp.MustCompile(`\btools/rsi\b`),
+}
+
+func agentRepeatKey(name, rawArgs string) string {
+	normalized := strings.TrimSpace(rawArgs)
+	if normalized == "" {
+		normalized = "{}"
+	}
+	decoder := json.NewDecoder(strings.NewReader(normalized))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) == nil {
+		if data, err := json.Marshal(value); err == nil {
+			normalized = string(data)
+		}
+	}
+	return name + ":" + fmt.Sprintf("%x", sha256.Sum256([]byte(normalized)))
+}
+
+func isAgentVerificationCall(name, rawArgs string) bool {
+	if name == "run_sensors" {
+		return true
+	}
+	if name != "run" {
+		return false
+	}
+	var args struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal([]byte(rawArgs), &args) != nil {
+		return false
+	}
+	command := strings.Join(strings.Fields(args.Command), " ")
+	for _, pattern := range agentVerificationCommandPatterns {
+		if pattern.MatchString(command) {
+			return true
+		}
+	}
+	return false
+}
+
+func verificationCallPassed(name, output string) bool {
+	if name == "run_sensors" {
+		return strings.Contains(output, "All sensors passed: true")
+	}
+	return true
+}
+
+func (a *agentConversation) repeatGuardHit(name, rawArgs string) (message, kind string, blocked bool) {
+	if a == nil {
+		return "", "", false
+	}
+	if a.repeatCalls == nil {
+		a.repeatCalls = make(map[string]*agentRepeatCall)
+	}
+	entry := a.repeatCalls[agentRepeatKey(name, rawArgs)]
+	if entry == nil {
+		return "", "", false
+	}
+	if entry.failStreak >= 2 {
+		return agentRepeatGuardFailMessage, "fail", true
+	}
+	if entry.verified && entry.verifiedTree == a.treeVersion && isAgentVerificationCall(name, rawArgs) {
+		return "Pantheon repeat guard: the working tree is unchanged since the identical passing run. Not re-executing " + name + ".\n\nPrevious output:\n" + agentToolExcerpt(entry.verifiedOutput, 2000), "verify", true
+	}
+	return "", "", false
+}
+
+func (a *agentConversation) recordRepeatOutcome(name, rawArgs, output string, failed bool) {
+	if a == nil {
+		return
+	}
+	if a.repeatCalls == nil {
+		a.repeatCalls = make(map[string]*agentRepeatCall)
+	}
+	if name == "write_file" || name == "edit_file" {
+		a.treeVersion++
+	}
+	key := agentRepeatKey(name, rawArgs)
+	entry := a.repeatCalls[key]
+	if failed {
+		if entry == nil {
+			entry = &agentRepeatCall{}
+			a.repeatCalls[key] = entry
+		}
+		entry.failStreak++
+		entry.verified = false
+		entry.verifiedOutput = ""
+		return
+	}
+	if isAgentVerificationCall(name, rawArgs) && verificationCallPassed(name, output) {
+		if entry == nil {
+			entry = &agentRepeatCall{}
+			a.repeatCalls[key] = entry
+		}
+		entry.failStreak = 0
+		entry.verified = true
+		entry.verifiedTree = a.treeVersion
+		entry.verifiedOutput = output
+		return
+	}
+	if entry != nil {
+		entry.failStreak = 0
+	}
+}
+
 func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *agenttools.Toolset, calls []engine.ToolCall, seq, attempt int, name string, a *agentConversation) ([]journalAgentTool, error) {
 	batchCtx, cancel := context.WithTimeout(ctx, genAttemptTimeout)
 	defer cancel()
@@ -485,6 +611,18 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			output, failed = "Tool batch reached its time limit", true
 		case finished:
 			output, failed = "Tool skipped because finish already completed", true
+		case func() bool {
+			msg, kind, blocked := a.repeatGuardHit(call.Function.Name, call.Function.Arguments)
+			if !blocked {
+				return false
+			}
+			output, failed = msg, kind == "fail"
+			if m.Metrics != nil {
+				m.Metrics.ObserveAgentRepeatGuard(kind)
+			}
+			a.recordToolOutcome(call.Function.Name, failed)
+			return true
+		}():
 		default:
 			var durable *brain.ToolCall
 			var effect brain.ToolCallEffect
@@ -500,6 +638,7 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			if !durableBlocked {
 				output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
 				a.recordToolOutcome(call.Function.Name, failed)
+				a.recordRepeatOutcome(call.Function.Name, call.Function.Arguments, output, failed)
 				if durable != nil {
 					if ferr := a.spine.finishTool(batchCtx, durable, effect, output, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
 						m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", call.Function.Name, "err", ferr)

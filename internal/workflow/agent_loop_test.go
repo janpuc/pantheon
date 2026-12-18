@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,10 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/serverconfig"
+	"github.com/janpuc/pantheon/internal/telemetry"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
 
 func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
@@ -490,6 +497,146 @@ func TestAgentRequestShortensOnlyOlderToolOutput(t *testing.T) {
 	}
 	if a.history[0].Content != long {
 		t.Fatal("request mutated the journaled conversation")
+	}
+}
+
+func repeatGuardCount(t *testing.T, m *Manager, kind string) float64 {
+	t.Helper()
+	var metric dto.Metric
+	if err := m.Metrics.AgentRepeatGuardTotal.WithLabelValues(kind).Write(&metric); err != nil {
+		t.Fatal(err)
+	}
+	return metric.GetCounter().GetValue()
+}
+
+func newRepeatGuardTestContext(t *testing.T) (*Manager, RunInput, runtime.SandboxHandle, context.Context) {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	reg := prometheus.NewRegistry()
+	m.Metrics = telemetry.NewMetrics(reg)
+	ctx := t.Context()
+	in := testBuildInput(t, m, "Test repeat guard")
+	h, err := m.Runtime.Create(ctx, runtime.SandboxSpec{RunID: in.RunID, ProjectID: in.ProjectID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, in, h, ctx
+}
+
+func TestAgentRepeatGuardBlocksThirdIdenticalFailure(t *testing.T) {
+	m, in, h, ctx := newRepeatGuardTestContext(t)
+	tools, err := agenttools.NewToolset(m.Runtime, h, agenttools.Options{WorkDir: h.WorkDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agentConversation{}
+	call := engine.ToolCall{ID: "call-fail", Type: "function", Function: engine.ToolFunction{
+		Name: "run", Arguments: `{"command":"printf x >> hits && exit 1"}`,
+	}}
+	for i := range 3 {
+		results, err := m.runAgentToolBatch(ctx, in, tools, []engine.ToolCall{call}, i+1, 1, fmt.Sprintf("agent_tools_1_%d", i+1), a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := results[0].Message.Content
+		if i < 2 {
+			if strings.Contains(out, "Pantheon repeat guard") || !strings.Contains(out, "Exit code: 1") {
+				t.Fatalf("attempt %d output = %q", i+1, out)
+			}
+			continue
+		}
+		if !strings.Contains(out, "Pantheon repeat guard") || !strings.Contains(out, "failed 2 times") || !strings.Contains(out, "Change approach") {
+			t.Fatalf("third attempt was not blocked by the repeat guard: %q", out)
+		}
+	}
+	hits, err := os.ReadFile(filepath.Join(h.WorkDir, "hits"))
+	if err != nil || strings.Count(string(hits), "x") != 2 {
+		t.Fatalf("blocked call still executed: hits=%q err=%v", hits, err)
+	}
+	if got := repeatGuardCount(t, m, "fail"); got != 1 {
+		t.Fatalf("repeat guard fail counter = %v, want 1", got)
+	}
+	steps, err := m.Brain.Store.ListRunSteps(ctx, in.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(steps, func(st brain.RunStep) bool {
+		return st.Phase == "tool" && strings.Contains(st.Detail, "Pantheon repeat guard")
+	}) {
+		t.Fatalf("repeat guard output was not recorded on a tool step: %+v", steps)
+	}
+}
+
+func TestAgentRepeatGuardReusesPassingVerificationUntilEdit(t *testing.T) {
+	m, in, h, ctx := newRepeatGuardTestContext(t)
+	sensorCalls := 0
+	tools, err := agenttools.NewToolset(m.Runtime, h, agenttools.Options{
+		WorkDir: h.WorkDir,
+		RunSensors: func(context.Context) ([]brain.SensorVerdict, bool) {
+			sensorCalls++
+			return []brain.SensorVerdict{{Name: "go-test", Passed: true}}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agentConversation{}
+	runBatch := func(call engine.ToolCall, seq int) string {
+		t.Helper()
+		results, err := m.runAgentToolBatch(ctx, in, tools, []engine.ToolCall{call}, seq, 1, fmt.Sprintf("agent_tools_1_%d", seq), a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results[0].Message.Content
+	}
+	sensors := engine.ToolCall{ID: "call-sensors", Type: "function", Function: engine.ToolFunction{Name: "run_sensors", Arguments: "{}"}}
+	if out := runBatch(sensors, 1); sensorCalls != 1 || !strings.Contains(out, "All sensors passed: true") {
+		t.Fatalf("first sensor run output = %q calls=%d", out, sensorCalls)
+	}
+	cached := runBatch(sensors, 2)
+	if sensorCalls != 1 || !strings.Contains(cached, "unchanged since the identical passing run") || !strings.Contains(cached, "All sensors passed: true") {
+		t.Fatalf("second sensor run was not served from the guard: %q calls=%d", cached, sensorCalls)
+	}
+	if got := repeatGuardCount(t, m, "verify"); got != 1 {
+		t.Fatalf("repeat guard verify counter = %v, want 1", got)
+	}
+	write := engine.ToolCall{ID: "call-write", Type: "function", Function: engine.ToolFunction{
+		Name: "write_file", Arguments: `{"path":"main.go","content":"package main\n"}`,
+	}}
+	if out := runBatch(write, 3); !strings.Contains(out, "Wrote main.go") {
+		t.Fatalf("write_file output = %q", out)
+	}
+	if out := runBatch(sensors, 4); sensorCalls != 2 || strings.Contains(out, "Pantheon repeat guard") || !strings.Contains(out, "All sensors passed: true") {
+		t.Fatalf("sensor run after edit was not re-executed: %q calls=%d", out, sensorCalls)
+	}
+	if got := repeatGuardCount(t, m, "verify"); got != 1 {
+		t.Fatalf("repeat guard verify counter after edit = %v, want 1", got)
+	}
+}
+
+func TestAgentVerificationCallDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name, args string
+		want       bool
+	}{
+		{"run_sensors", "{}", true},
+		{"run", `{"command":"go test ./..."}`, true},
+		{"run", `{"command":"CGO_ENABLED=1 go test -race -count=1 ./internal/..."}`, true},
+		{"run", `{"command":"go vet ./..."}`, true},
+		{"run", `{"command":"gofmt -s -l ."}`, true},
+		{"run", `{"command":"cd web && npm run build"}`, true},
+		{"run", `{"command":"npm test"}`, true},
+		{"run", `{"command":"helm lint charts/pantheon"}`, true},
+		{"run", `{"command":"go run ./tools/rsi --suite=core --out=/tmp/rsi"}`, true},
+		{"run", `{"command":"ls -la"}`, false},
+		{"read_file", `{"path":"main.go"}`, false},
+	} {
+		if got := isAgentVerificationCall(tc.name, tc.args); got != tc.want {
+			t.Errorf("isAgentVerificationCall(%q, %q) = %v, want %v", tc.name, tc.args, got, tc.want)
+		}
 	}
 }
 
