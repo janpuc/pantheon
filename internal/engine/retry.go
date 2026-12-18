@@ -25,6 +25,7 @@ const (
 	ErrCodeCancelled            = "cancelled"
 	ErrCodeProviderError        = "provider_error"
 	ErrCodeWorkError            = "work_error"
+	ErrCodeCleanupFailed        = "cleanup_failed"
 
 	maxRetryAfterWait = 10 * time.Second
 )
@@ -33,6 +34,7 @@ var (
 	defaultSubRunnerBackoffs = []time.Duration{1 * time.Second, 2500 * time.Millisecond, 5 * time.Second}
 	defaultAPIBackoffs       = []time.Duration{1 * time.Second, 2500 * time.Millisecond}
 	embeddedHTTPStatusRe     = regexp.MustCompile(`(?i)\b(?:status|http)\s+(\d{3})\b`)
+	modelUnavailableRe       = regexp.MustCompile(`\bmodel(?:\s+(?:"[^"]+"|'[^']+'))?\s+(?:(?:is|was)\s+)?(?:not found|unavailable|not available)\b`)
 )
 
 // EngineError wraps provider and transport failures with a clean human summary,
@@ -43,6 +45,7 @@ type EngineError struct {
 	Detail     string        `json:"detail,omitempty"`
 	Retryable  bool          `json:"retryable"`
 	StatusCode int           `json:"status_code,omitempty"`
+	Refusal    string        `json:"refusal,omitempty"`
 	RetryAfter time.Duration `json:"-"`
 	Cause      error         `json:"-"`
 }
@@ -122,8 +125,6 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
 		statusCode == 0 && containsAny(lower, "login expired", "not logged in", "not authenticated", "unauthenticated", "unauthorized", "invalid api key", "invalid_api_key", "authentication failed", "re-authenticate", "oauth token expired", "token expired", "credential expired"):
 		return mk(ErrCodeAuthExpired, "Subscription login expired (run pantheon doctor)", false)
-	case containsAny(lower, "data_inspection_failed", "content_filter"):
-		return mk(ErrCodeProviderError, "Content filter rejected request", false)
 	case (statusCode == 0 || statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity) &&
 		(containsAny(lower, "malformed", "invalid arguments", "invalid field type", "invalid_arguments", "invalid_tool_arguments") ||
 			strings.Contains(lower, "arguments") && containsAny(lower, "invalid", "not valid json", "must be a json object")):
@@ -154,25 +155,25 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 
 // RefusedModel reports whether a provider rejected this model without a retryable status.
 func (e *EngineError) RefusedModel() bool {
-	if e.Code == ErrCodeWorkError {
+	if e.Code == ErrCodeWorkError || e.Code == ErrCodeCleanupFailed {
 		return false
 	}
-	detail := strings.ToLower(e.Detail)
-	if containsAny(detail, "data_inspection_failed", "content_filter", "model_refusal") {
+	if e.Refusal != "" {
 		return true
 	}
 	switch e.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return true
 	case 0, http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return explicitModelRefusal(detail)
+		return explicitModelRefusal(strings.ToLower(e.Detail))
 	default:
 		return false
 	}
 }
 
 func explicitModelRefusal(detail string) bool {
-	return containsAny(detail, "missingsessionid", "missing_session_id", "missing x-opencode-session", "model_not_found", "model refused")
+	return containsAny(detail, "missingsessionid", "missing_session_id", "missing x-opencode-session", "model_not_found", "model_unavailable", "model refused") ||
+		modelUnavailableRe.MatchString(detail)
 }
 
 // ProviderFailure reports whether the workflow may fail over to another model.
@@ -181,7 +182,7 @@ func (e *EngineError) ProviderFailure() bool {
 		return false
 	}
 	switch e.Code {
-	case ErrCodeCancelled, ErrCodeOutputLimit, ErrCodeWorkError:
+	case ErrCodeCancelled, ErrCodeOutputLimit, ErrCodeWorkError, ErrCodeCleanupFailed:
 		return false
 	case ErrCodeSubRunnerUnreachable, ErrCodeRateLimited, ErrCodeUpstreamUnavailable, ErrCodeTimeout, ErrCodeAuthExpired, ErrCodeProviderError:
 		return true
@@ -192,11 +193,18 @@ func (e *EngineError) ProviderFailure() bool {
 
 // ModelFinishRefusal reports explicit provider refusals from a successful transport.
 func ModelFinishRefusal(finishReason string) error {
-	switch finishReason {
-	case "content_filter", "data_inspection_failed":
-		return &EngineError{Code: ErrCodeProviderError, Summary: "Content filter rejected request", Detail: finishReason}
+	if refusal := modelRefusal(finishReason); refusal != nil {
+		return refusal
+	}
+	return nil
+}
+
+func modelRefusal(code string) *EngineError {
+	switch code {
+	case "content_filter", "data_inspection_failed", "content_policy_violation":
+		return &EngineError{Code: ErrCodeProviderError, Summary: "Content filter rejected request", Detail: code, Refusal: "content_filter"}
 	case "refusal", "model_refusal":
-		return &EngineError{Code: ErrCodeProviderError, Summary: "Model refused the request", Detail: "model_refusal"}
+		return &EngineError{Code: ErrCodeProviderError, Summary: "Model refused the request", Detail: "model_refusal", Refusal: "model_refusal"}
 	default:
 		return nil
 	}
@@ -222,9 +230,9 @@ func (e *EngineError) WithModelOutcome(model, outcome string) *EngineError {
 	}
 	reason := "provider error"
 	switch {
-	case containsAny(strings.ToLower(e.Detail), "data_inspection_failed", "content_filter"):
+	case e.Refusal == "content_filter":
 		reason = "content filter rejected the request"
-	case e.Detail == "model_refusal":
+	case e.Refusal == "model_refusal":
 		reason = "model refusal"
 	case containsAny(strings.ToLower(e.Detail), "missingsessionid", "missing_session_id", "missing x-opencode-session"):
 		reason = "missing session header"

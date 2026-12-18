@@ -635,6 +635,64 @@ func TestDurableProviderFailoverPreservesRepairIteration(t *testing.T) {
 	}
 }
 
+func TestForgeAdapterFailureRoutesNextAttempt(t *testing.T) {
+	const primary, fallback = "openai/primary-test", "openai/fallback-test"
+	for _, tc := range []struct {
+		name, body, nextModel string
+		status                int
+		stream                bool
+	}{
+		{"malformed tool output", `{"choices":[{"message":{"tool_calls":{}}}]}`, primary, http.StatusOK, false},
+		{"malformed tool request mentions filter", "Malformed tool arguments for content_filter", primary, http.StatusBadRequest, false},
+		{"completed empty stream", "data: [DONE]\n\n", primary, http.StatusOK, true},
+		{"unterminated stream", ": keepalive\n\n", fallback, http.StatusOK, true},
+		{"model not found", "Model not found", fallback, http.StatusBadRequest, false},
+		{"model unavailable", `{"error":{"message":"Model 'test-model' is unavailable"}}`, fallback, http.StatusBadRequest, false},
+		{"other bad request", `{"error":{"message":"Invalid field: messages"}}`, primary, http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			models := make(chan string, 3)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Model string }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				first := len(models) == 0
+				select {
+				case models <- req.Model:
+				default:
+					t.Error("unexpected extra model attempt")
+				}
+				if first {
+					if tc.stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+			}))
+			defer srv.Close()
+			m := buildTestManager(t, srv)
+			in := testBuildInput(t, m, "Create main.go")
+			in.JournalVersion = reliabilityJournalVersion
+			v, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || v == nil || !v.Success {
+				t.Fatalf("next attempt did not finish: %+v %v", v, err)
+			}
+			close(models)
+			var got []string
+			for model := range models {
+				got = append(got, model)
+			}
+			if !slices.Equal(got, []string{primary, tc.nextModel}) {
+				t.Fatalf("attempted models %v, want %v", got, []string{primary, tc.nextModel})
+			}
+		})
+	}
+}
+
 func TestProviderFailoverReportsDecision(t *testing.T) {
 	for _, tc := range []struct {
 		models, calls int

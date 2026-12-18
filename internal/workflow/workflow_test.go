@@ -70,14 +70,23 @@ func (rt *failingSensorRuntime) Exec(ctx context.Context, h runtime.SandboxHandl
 		i := rt.calls
 		rt.calls++
 		if i < len(rt.failures) {
-			return runtime.ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("--- FAIL: %s (0.%02ds)", rt.failures[i], i+1)}, nil
+			return runtime.ExecResult{ExitCode: 1, Stderr: sensorFailureOutput(rt.failures[i], i+1)}, nil
 		}
 	}
 	return rt.fakeRuntime.Exec(ctx, h, cmd, opts)
 }
 
+func sensorFailureOutput(failure string, attempt int) string {
+	if strings.Contains(failure, "\n") {
+		return failure
+	}
+	return fmt.Sprintf("--- FAIL: %s (0.%02ds)", failure, attempt)
+}
+
 func TestSequentialStepsAndFrontierEscalation(t *testing.T) {
 	const code, deep = "openai/primary-test", "openai/frontier-test"
+	const pkgA = "1 of 1 tests failed.\nFailed: TestConfig\nFAIL pkg/a TestConfig\n  config_test.go:42: missing config"
+	const pkgB = "1 of 1 tests failed.\nFailed: TestConfig\nFAIL pkg/b TestConfig\n  config_test.go:42: missing config"
 	for _, tc := range []struct {
 		name, mode                         string
 		productFiles, attempts, maxStrikes int
@@ -89,6 +98,7 @@ func TestSequentialStepsAndFrontierEscalation(t *testing.T) {
 		{"large gate", "gate", 40, 3, 2, []string{"TestTodo/add", "TestTodo/add"}, []string{code, code}, false, true},
 		{"large auto repeated", "auto", 40, 3, 3, []string{"TestTodo/add", "TestTodo/add"}, []string{code, code, deep}, true, false},
 		{"large auto different", "auto", 40, 4, 3, []string{"TestTodo/add", "TestTodo/delete", "TestTodo/add"}, []string{code, code, code, code}, true, false},
+		{"large auto same test different packages", "auto", 40, 3, 3, []string{pkgA, pkgB}, []string{code, code, code}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			models := make(chan string, 5)
@@ -101,7 +111,7 @@ func TestSequentialStepsAndFrontierEscalation(t *testing.T) {
 					t.Error(err)
 				}
 				if i := len(models); i > 0 && i <= len(tc.failures) {
-					want := fmt.Sprintf("--- FAIL: %s (0.%02ds)", tc.failures[i-1], i)
+					want := sensorFailureOutput(tc.failures[i-1], i)
 					if !strings.Contains(req.Messages[len(req.Messages)-1].Content, want) {
 						t.Errorf("repair feedback lost full diagnostic %q", want)
 					}
@@ -183,6 +193,23 @@ func TestSensorFailureSignatureNormalizesRejection(t *testing.T) {
 	} {
 		if got := sensorFailureSignature(different); got == want {
 			t.Fatalf("different failure shared signature %q", got)
+		}
+	}
+}
+
+func TestSensorFailureSignatureKeepsPackageAndAssertionIdentity(t *testing.T) {
+	const digest = "1 of 1 tests failed.\nFailed: TestConfig, pkg/b (package)\nFAIL pkg/b\n  compile error\nFAIL pkg/a TestConfig\n  /tmp/build123/config_test.go:42: timed out after 1s\n  --- FAIL: TestConfig (1.01s)"
+	signature := func(out string) string {
+		return sensorFailureSignature(brain.SensorVerdict{Name: "go test", ExitCode: 1, Output: out})
+	}
+	baseline := signature(digest)
+	same := strings.NewReplacer("build123", "build456", "1s", "2s", "1.01s", "2.03s").Replace(digest)
+	if got := signature(same); got != baseline {
+		t.Fatalf("timings or sandbox path changed failure identity: %q != %q", got, baseline)
+	}
+	for _, tc := range [][2]string{{"pkg/a", "pkg/c"}, {"pkg/b", "pkg/d"}, {"config_test.go", "env_test.go"}, {":42:", ":86:"}} {
+		if signature(strings.ReplaceAll(digest, tc[0], tc[1])) == baseline {
+			t.Errorf("different failure shared a signature when replacing %q with %q", tc[0], tc[1])
 		}
 	}
 }

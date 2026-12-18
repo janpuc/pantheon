@@ -24,7 +24,7 @@ func TestEngineErrorProviderFailure(t *testing.T) {
 		{"upstream", ClassifyError(errors.New("gateway unavailable"), http.StatusServiceUnavailable), true},
 		{"sub-runner", ClassifySubRunnerError(errors.New("connection refused"), 0, 0), true},
 		{"auth", ClassifyError(errors.New("login expired"), 0), true},
-		{"content filter", ClassifyError(errors.New("data_inspection_failed"), 0), true},
+		{"content filter", ClassifyError(ModelFinishRefusal("data_inspection_failed"), 0), true},
 		{"model refusal", ClassifyError(errors.New("model unavailable"), http.StatusNotFound), true},
 		{"timeout", ClassifyError(context.DeadlineExceeded, 0), true},
 		{"provider error", &EngineError{Code: ErrCodeProviderError}, true},

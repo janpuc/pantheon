@@ -115,7 +115,10 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
 			if err := tools.DrainMCP(drainCtx); err != nil {
-				return out, fmt.Errorf("Subscription agent tool did not stop after the session ended: %w", err)
+				return out, &engine.EngineError{
+					Code: engine.ErrCodeCleanupFailed, Summary: "Subscription agent cleanup failed.",
+					Detail: fmt.Sprintf("Subscription agent tool did not stop after the session ended: %v", err), Cause: err,
+				}
 			}
 			if callErr == nil {
 				callErr = engine.ModelFinishRefusal(out.FinishReason)

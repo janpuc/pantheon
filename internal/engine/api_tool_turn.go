@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -58,11 +57,6 @@ func (a *APIAdapter) CompleteToolTurn(ctx context.Context, req TurnRequest, tool
 		call := &out.Message.ToolCalls[i]
 		call.ID = firstNonEmpty(call.ID, fmt.Sprintf("call_%d", i+1))
 		call.Type = firstNonEmpty(call.Type, "function")
-		args := strings.TrimSpace(call.Function.Arguments)
-		if call.Function.Arguments != "" && (!strings.HasPrefix(args, "{") || !json.Valid([]byte(args))) {
-			detail := fmt.Sprintf("Invalid arguments for tool %q: arguments must be a JSON object", call.Function.Name)
-			return out, &EngineError{Code: ErrCodeWorkError, Summary: "Model returned invalid tool arguments", Detail: detail}
-		}
 	}
 	if !streamedThought && choice.Message.thinkingText() != "" {
 		emitEvent(onEvent, StreamEvent{Type: "thought_delta", Text: choice.Message.thinkingText()})

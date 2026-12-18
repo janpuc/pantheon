@@ -81,7 +81,7 @@ func (rt *agentDrainRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, 
 	return rt.freshLocalRuntime.Exec(ctx, h, cmd, opts)
 }
 
-func TestAgentSubscriptionDrainFailurePreservesCumulativeUsage(t *testing.T) {
+func TestAgentSubscriptionDrainFailureStopsRunWithUsage(t *testing.T) {
 	const primary = "sub/pi-rpc/test-model"
 	const fallback = "openai/fallback-test"
 	rt := &agentDrainRuntime{
@@ -91,9 +91,18 @@ func TestAgentSubscriptionDrainFailurePreservesCumulativeUsage(t *testing.T) {
 	toolDone := make(chan struct{})
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	attempted := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case attempted <- struct{}{}:
+		default:
+			t.Error("workflow started another model attempt before the tool drained")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if r.URL.Path != "/v1/turn" {
-			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"write_file","arguments":"{\"path\":\"main.go\",\"content\":\"package main\\n\"}"}}]}}],"usage":{"prompt_tokens":20,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens":10}}`)
+			t.Error("expected a subscription turn")
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		var req engine.RemoteSubRequest
@@ -164,34 +173,35 @@ func TestAgentSubscriptionDrainFailurePreservesCumulativeUsage(t *testing.T) {
 			t.Fatalf("want usage %d/%d/%d, got %+v %v", input, cached, output, run, err)
 		}
 	}
-	checkedNext := false
+	checkedFailure := false
 	v, err := m.executeRunSteps(ctx, in, func(name string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+		if strings.HasPrefix(name, "failover_model_") {
+			t.Error("cleanup failure entered failover")
+		}
 		out, err := fn(ctx)
-		switch name {
-		case "agent_session_1":
-			release()
-			select {
-			case <-toolDone:
-			case <-ctx.Done():
-				t.Fatal("MCP request did not complete")
-			}
+		if name == "agent_session_1" {
 			var step budgetedStepResult
 			var result journalAgentSession
 			if err != nil || json.Unmarshal(out, &step) != nil || json.Unmarshal(step.Output, &result) != nil || result.Failure == nil ||
+				result.Failure.Code != engine.ErrCodeCleanupFailed || result.Failure.ProviderFailure() ||
 				!strings.Contains(result.Failure.Detail, "did not stop after the session ended") {
 				t.Fatalf("expected drain failure: %s %v", out, err)
 			}
+			checkedFailure = true
 			checkUsage(80, 30, 50)
-		case "agent_turn_2_1":
-			checkedNext = true
-			checkUsage(100, 35, 60)
 		}
 		return out, err
 	})
-	if err != nil || v == nil || !v.Success || !checkedNext {
-		t.Fatalf("fallback did not verify: %+v %v", v, err)
+	if err != nil || v == nil || v.Success || !checkedFailure || v.Summary != "Subscription agent cleanup failed." {
+		t.Fatalf("workflow did not stop on cleanup failure: %+v %v", v, err)
 	}
-	checkUsage(100, 35, 60)
+	checkUsage(80, 30, 50)
+	release()
+	select {
+	case <-toolDone:
+	case <-ctx.Done():
+		t.Fatal("MCP request did not complete")
+	}
 }
 
 func TestAgentSubscriptionUsesActiveRunMCP(t *testing.T) {

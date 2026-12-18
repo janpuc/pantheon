@@ -481,15 +481,29 @@ type chatChoice struct {
 	FinishReason string           `json:"finish_reason"`
 }
 
-func (c chatChoice) responseError() error {
-	if c.Message.Refusal != "" {
+func chatChoiceRefusal(finishReason, refusal string) error {
+	if refusal != "" {
 		return ModelFinishRefusal("refusal")
 	}
-	if err := ModelFinishRefusal(c.FinishReason); err != nil {
+	return ModelFinishRefusal(finishReason)
+}
+
+func (c chatChoice) responseError() error {
+	if err := chatChoiceRefusal(c.FinishReason, c.Message.Refusal); err != nil {
 		return err
 	}
 	if c.FinishReason == "length" && strings.TrimSpace(c.Message.Content) == "" {
 		return &EngineError{Code: ErrCodeOutputLimit, Summary: "Model ran out of output budget while thinking"}
+	}
+	for _, call := range c.Message.ToolCalls {
+		if strings.TrimSpace(call.Function.Name) == "" || (call.Type != "" && call.Type != "function") {
+			return emptyModelOutput("Model returned an invalid tool call name or type")
+		}
+		args := strings.TrimSpace(call.Function.Arguments)
+		if call.Function.Arguments != "" && (!strings.HasPrefix(args, "{") || !json.Valid([]byte(args))) {
+			detail := fmt.Sprintf("Invalid arguments for tool %q: arguments must be a JSON object", call.Function.Name)
+			return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned invalid tool arguments", Detail: detail}
+		}
 	}
 	return nil
 }
@@ -506,7 +520,7 @@ type chatCompletionResp struct {
 
 func (c *chatCompletionResp) decode(raw []byte) error {
 	if err := json.Unmarshal(raw, c); err != nil {
-		if failure := chatArgumentDecodeError(err); failure != nil {
+		if failure := chatToolCallDecodeError(err); failure != nil {
 			return failure
 		}
 		return fmt.Errorf("decode llm response: %w", err)
@@ -514,20 +528,35 @@ func (c *chatCompletionResp) decode(raw []byte) error {
 	return chatResponseError(c.Error)
 }
 
-func chatArgumentDecodeError(err error) *EngineError {
+func chatToolCallDecodeError(err error) *EngineError {
 	var field *json.UnmarshalTypeError
-	if errors.As(err, &field) && strings.Contains(field.Field, ".tool_calls.") &&
-		strings.HasSuffix(field.Field, ".function.arguments") {
-		return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned invalid tool arguments", Detail: err.Error(), Cause: err}
+	if errors.As(err, &field) && strings.Contains("."+field.Field+".", ".tool_calls.") {
+		return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned malformed tool calls", Detail: err.Error(), Cause: err}
 	}
 	return nil
 }
 
 func chatResponseError(raw json.RawMessage) error {
 	if len(raw) != 0 && string(raw) != "null" {
-		return ClassifyError(fmt.Errorf("llm response error: %s", raw), 0)
+		return classifyChatError(fmt.Errorf("llm response error: %s", raw), raw, 0, 0)
 	}
 	return nil
+}
+
+func classifyChatError(err error, raw []byte, status int, retryAfter time.Duration) *EngineError {
+	type errorFields struct{ Code, Type string }
+	var body struct {
+		errorFields
+		Error errorFields `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	for _, code := range []string{body.Error.Code, body.Error.Type, body.Code, body.Type} {
+		if refusal := modelRefusal(strings.ToLower(strings.TrimSpace(code))); refusal != nil {
+			refusal.StatusCode, refusal.Detail, refusal.Cause = status, err.Error(), err
+			return refusal
+		}
+	}
+	return classifyErrorInternal(err, status, retryAfter, false)
 }
 
 func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
@@ -599,7 +628,7 @@ func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, model, endpoint
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		callErr := fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-		return nil, classifyErrorInternal(callErr, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After")), false), false
+		return nil, classifyChatError(callErr, raw, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After"))), false
 	})
 }
 
@@ -724,9 +753,10 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	}
 
 	var textBuf, thoughtBuf strings.Builder
-	var finishReason, refusal string
+	var finishReason string
 	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
+	var firstErr error
 	emittedAny, emittedThought := false, false
 	idleTimeout := a.IdleReadTimeout
 	if idleTimeout <= 0 {
@@ -738,7 +768,10 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 			return nil
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		if data == "[DONE]" {
+			return io.EOF
+		}
+		if data == "" {
 			return nil
 		}
 		var chunk struct {
@@ -767,19 +800,24 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		if chunk.Usage != nil {
 			out.Usage = *chunk.Usage
 		}
+		if firstErr != nil {
+			return nil
+		}
 		if decodeErr != nil {
-			if failure := chatArgumentDecodeError(decodeErr); failure != nil {
-				return failure
+			if failure := chatToolCallDecodeError(decodeErr); failure != nil {
+				firstErr = failure
 			}
 			return nil
 		}
-		if err := chatResponseError(chunk.Error); err != nil {
-			return err
+		if firstErr = chatResponseError(chunk.Error); firstErr != nil {
+			return nil
 		}
 		for _, ch := range chunk.Choices {
-			refusal = firstNonEmpty(refusal, ch.Delta.Refusal)
 			if ch.FinishReason != "" {
 				finishReason = ch.FinishReason
+			}
+			if firstErr = chatChoiceRefusal(ch.FinishReason, ch.Delta.Refusal); firstErr != nil {
+				return nil
 			}
 			if td := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning); td != "" {
 				thoughtBuf.WriteString(td)
@@ -814,17 +852,25 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		return nil
 	})
 	out.Choices = []chatChoice{{FinishReason: finishReason}}
+	if firstErr != nil {
+		return &out, emittedAny, emittedThought, firstErr
+	}
 	if err := ctx.Err(); err != nil {
 		return &out, emittedAny, emittedThought, ClassifyError(err, 0)
 	}
 	if timedOut {
 		return &out, emittedAny, emittedThought, fmt.Errorf("llm stream idle timeout after %s", idleTimeout)
 	}
-	if scanErr != nil {
+	if scanErr != nil && scanErr != io.EOF {
 		return &out, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
 	}
+	if finishReason == "" && scanErr != io.EOF {
+		return &out, emittedAny, emittedThought, &EngineError{
+			Code: ErrCodeUpstreamUnavailable, Summary: "Model stream ended before completion", Retryable: true,
+		}
+	}
 
-	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), Refusal: refusal, ReasoningContent: thoughtBuf.String()}
+	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), ReasoningContent: thoughtBuf.String()}
 	if len(toolMap) > 0 {
 		idxs := make([]int, 0, len(toolMap))
 		for idx := range toolMap {

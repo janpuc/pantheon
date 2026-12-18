@@ -1165,7 +1165,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		lastBundle                                 generatedBundle
 		lastVerdict                                []brain.SensorVerdict
 		sandboxWritten                             map[string]string
-		allPassed, loopBroken                      bool
+		allPassed, loopBroken, cleanupFailed       bool
 		lastTokSec                                 float64
 		lastTTFTMs                                 int64
 		budgetHit                                  string
@@ -1392,6 +1392,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				ee = classifyGenerationFailure(berr)
 			}
 			lastError, lastDetail = ee.Summary, ee.Detail
+			if ee.Code == engine.ErrCodeCleanupFailed {
+				cleanupFailed = true
+				lastBundle, lastVerdict, diffStat, diffPatch = bundle, nil, "", ""
+				break
+			}
 			if bundle.BudgetStopped || ee.Code == engine.ErrCodeCancelled {
 				break
 			}
@@ -1604,7 +1609,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		var outputArtifacts []brain.Artifact
 		if finalizedRunVerdict(run) {
 			artID, outputArtifacts = run.Verdict.ArtifactID, run.Verdict.OutputArtifacts
-		} else {
+		} else if !cleanupFailed {
 			outputArtifacts, err = m.collectSandboxOutputs(sctx, handle, in.ProjectID, in.RunID)
 			if err != nil {
 				return brain.RunVerdict{}, err
@@ -1641,7 +1646,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			verdict.Error, verdict.Detail = summary, lastDetail
 			activeSensors := in.Sensors
 			if len(verdict.Sensors) == 0 {
-				if len(activeSensors) == 0 {
+				if len(activeSensors) == 0 && !cleanupFailed {
 					activeSensors = runtime.DetectWorkspaceAutoSensors(sctx, m.Runtime, handle, lastBundle.Files)
 				}
 				for _, sensor := range activeSensors {

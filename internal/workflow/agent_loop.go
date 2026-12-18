@@ -311,6 +311,10 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 			}
 			bundle.InputTokens, bundle.CachedTokens, bundle.OutputTokens = result.Usage.InputTokens, result.Usage.CachedTokens, result.Usage.OutputTokens
 			bundle.TokensPerSec, bundle.TTFTMs = result.TokensPerSec, result.TTFTMs
+			if result.Failure != nil && result.Failure.Code == engine.ErrCodeCleanupFailed {
+				bundle.Failure = result.Failure
+				return bundle, nil
+			}
 			if budget.MaxTokens > 0 && outputUsed() > budget.MaxTokens {
 				stopOutput()
 				break
@@ -533,7 +537,7 @@ func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt
 		status = "error"
 		result.Failure = agentFailure(in, err)
 		summary, st.Detail = result.Failure.Summary, result.Failure.Detail
-		if m.consumeSteerInterrupt(in.RunID) {
+		if m.consumeSteerInterrupt(in.RunID) && result.Failure.Code != engine.ErrCodeCleanupFailed {
 			result.Interrupted = true
 			summary = "Interrupted for immediate operator steer"
 		}

@@ -185,7 +185,7 @@ func (m *Manager) showFailoverOutcome(ctx context.Context, runID, stepName, summ
 
 var (
 	failureTimestamp = regexp.MustCompile(`\b(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)\b`)
-	failureTempPath  = regexp.MustCompile(`/(?:private/)?(?:tmp|var/tmp|var/folders|dev/shm)/[^\s"'):,]+`)
+	failureTempPath  = regexp.MustCompile(`/(?:private/)?(?:(?:tmp|var/tmp|dev/shm)/|var/folders/[^/]+/[^/]+/T/)[^\s"'):,/]+`)
 	failureAddress   = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)\b|\[[0-9a-fA-F:]*:[0-9a-fA-F:]+\](?::\d+)?`)
 	failureDuration  = regexp.MustCompile(`\b(?:\d+(?:\.\d+)?[ \t]?(?:ns|us|µs|ms|s|m|h))+\b`)
 )
@@ -199,32 +199,23 @@ func normalizeFailureIdentity(text string) string {
 }
 
 func sensorFailureSignature(v brain.SensorVerdict) string {
-	var tests []string
-	header, _, _ := strings.Cut(v.Output, "\n")
+	var identity []string
 	for line := range strings.SplitSeq(v.Output, "\n") {
 		line = strings.TrimSpace(line)
-		if names, ok := strings.CutPrefix(line, "Failed: "); ok && strings.Contains(header, " tests failed") {
-			for name := range strings.SplitSeq(names, ", ") {
-				if !strings.HasSuffix(name, " (package)") {
-					tests = append(tests, name)
-				}
-			}
-			break
+		switch {
+		case strings.HasPrefix(line, "Failed: "), strings.HasPrefix(line, "FAIL "),
+			strings.HasPrefix(line, "DID NOT FINISH "), strings.HasPrefix(line, "DATA RACE in "):
+			// These digest headings carry package and test names, not timings.
+		case strings.HasPrefix(line, "--- FAIL: "):
+			line, _, _ = strings.Cut(line, " (")
+		default:
+			line = normalizeFailureIdentity(line)
 		}
-		if name, ok := strings.CutPrefix(line, "--- FAIL: "); ok {
-			if fields := strings.Fields(name); len(fields) > 0 {
-				tests = append(tests, fields[0])
-			}
+		if line != "" {
+			identity = append(identity, line)
 		}
 	}
-	identity := ""
-	if len(tests) > 0 {
-		slices.Sort(tests)
-		identity = strings.Join(slices.Compact(tests), ", ")
-	} else {
-		identity = normalizeFailureIdentity(v.Output)
-	}
-	return fmt.Sprintf("%q (exit %d): %s", v.Name, v.ExitCode, identity)
+	return fmt.Sprintf("%q (exit %d): %s", v.Name, v.ExitCode, strings.Join(identity, "\n"))
 }
 
 func sensorFailureIssue(v brain.SensorVerdict) string {

@@ -13,19 +13,22 @@ func TestAPIAdapterClassifiesWorkErrorsAndRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, code string
 		status           int
-		agentOnly        bool
 	}{
-		{"zero choices", `{"choices":[]}`, ErrCodeWorkError, http.StatusOK, false},
-		{"empty choice", `{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, ErrCodeWorkError, http.StatusOK, false},
-		{"invalid tool json", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"finish","arguments":"{"}}]}}]}`, ErrCodeWorkError, http.StatusOK, true},
-		{"invalid tool wire type", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"finish","arguments":{}}}]}}]}`, ErrCodeWorkError, http.StatusOK, false},
-		{"malformed tool request", `{"error":{"message":"Malformed tool arguments","type":"invalid_request_error"}}`, ErrCodeWorkError, http.StatusBadRequest, false},
-		{"invalid request", `{"error":{"message":"Invalid field: messages"}}`, ErrCodeInvalidRequest, http.StatusBadRequest, false},
-		{"explicit provider rejection", `{"error":{"code":"model_not_found","type":"invalid_request_error"}}`, ErrCodeProviderError, http.StatusBadRequest, false},
-		{"finish filter", `{"choices":[{"finish_reason":"content_filter","message":{"content":""}}]}`, ErrCodeProviderError, http.StatusOK, false},
-		{"refusal", `{"choices":[{"finish_reason":"stop","message":{"refusal":"I cannot help with that"}}]}`, ErrCodeProviderError, http.StatusOK, false},
-		{"data inspection success status", `{"error":{"code":"data_inspection_failed"}}`, ErrCodeProviderError, http.StatusOK, false},
-		{"data inspection error status", `{"error":{"code":"data_inspection_failed"}}`, ErrCodeProviderError, http.StatusBadRequest, false},
+		{"zero choices", `{"choices":[]}`, ErrCodeWorkError, http.StatusOK},
+		{"empty choice", `{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"invalid tool json", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"finish","arguments":"{"}}]}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"invalid tool list", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":{}}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"invalid tool name", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":17}}]}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"invalid tool type", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":[]}]}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"invalid tool wire type", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"finish","arguments":{}}}]}}]}`, ErrCodeWorkError, http.StatusOK},
+		{"malformed tool request", `{"error":{"message":"Malformed tool arguments for content_filter","type":"invalid_request_error"}}`, ErrCodeWorkError, http.StatusBadRequest},
+		{"invalid request", `{"error":{"message":"Invalid field: content_filter"}}`, ErrCodeInvalidRequest, http.StatusBadRequest},
+		{"explicit provider rejection", `{"error":{"code":"model_not_found","type":"invalid_request_error"}}`, ErrCodeProviderError, http.StatusBadRequest},
+		{"finish filter", `{"choices":[{"finish_reason":"content_filter","message":{"content":""}}]}`, ErrCodeProviderError, http.StatusOK},
+		{"refusal", `{"choices":[{"finish_reason":"stop","message":{"refusal":"I cannot help with that"}}]}`, ErrCodeProviderError, http.StatusOK},
+		{"data inspection success status", `{"error":{"code":"data_inspection_failed"}}`, ErrCodeProviderError, http.StatusOK},
+		{"data inspection error status", `{"error":{"code":"data_inspection_failed","message":"Malformed tool arguments"}}`, ErrCodeProviderError, http.StatusBadRequest},
+		{"filter type", `{"type":"content_policy_violation"}`, ErrCodeProviderError, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -48,10 +51,8 @@ func TestAPIAdapterClassifiesWorkErrorsAndRefusals(t *testing.T) {
 			for _, events := range []func(StreamEvent){nil, func(StreamEvent) {}} {
 				_, err := adapter.CompleteToolTurn(t.Context(), req, nil, 0, events)
 				check("agent", err)
-				if !tc.agentOnly {
-					_, err = adapter.RunTurn(t.Context(), req, events)
-					check("bundle", err)
-				}
+				_, err = adapter.RunTurn(t.Context(), req, events)
+				check("bundle", err)
 			}
 		})
 	}
@@ -67,8 +68,9 @@ func TestAPIAdapterClassifiesStreamedRefusals(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, strings.Join([]string{
+					"data: " + payload,
 					`data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}}`,
-					"data: " + payload, "data: [DONE]", "",
+					"data: [DONE]", "",
 				}, "\n\n"))
 			}))
 			defer srv.Close()
@@ -83,5 +85,25 @@ func TestAPIAdapterClassifiesStreamedRefusals(t *testing.T) {
 				t.Fatalf("bundle returned failure %+v and result %+v", failure, res)
 			}
 		})
+	}
+}
+
+func TestAPIAdapterStreamKeepsFirstErrorAndLaterUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, strings.Join([]string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"finish","arguments":{}}}]}}]}`,
+			`data: {"error":{"code":"data_inspection_failed"}}`,
+			`data: {"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens":4}}`,
+			"data: [DONE]", "",
+		}, "\n\n"))
+	}))
+	defer srv.Close()
+	adapter := NewAPIAdapter(srv.URL, "", nil)
+	turn, err := adapter.CompleteToolTurn(t.Context(), TurnRequest{Model: "test-model"}, nil, 0, func(StreamEvent) {})
+	var failure *EngineError
+	if !errors.As(err, &failure) || failure.Code != ErrCodeWorkError || failure.ProviderFailure() ||
+		turn.Usage != (CompletionUsage{InputTokens: 12, CachedTokens: 5, OutputTokens: 4}) {
+		t.Fatalf("lost first error or final usage: %+v %v", turn.Usage, err)
 	}
 }
