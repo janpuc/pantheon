@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/redact"
 )
 
 func TestGoTestDigestNamesFailuresInsteadOfFrames(t *testing.T) {
@@ -280,5 +281,32 @@ func TestGoTestDigestRedactsTestNames(t *testing.T) {
 	digest, _ := goTestDigest(stream, "", false, redact)
 	if strings.Contains(digest, "SECRET123") || !strings.Contains(digest, "[REDACTED]") {
 		t.Fatalf("secret in a test name survived:\n%s", digest)
+	}
+}
+
+func TestGoTestDigestRaceBeatsManyHeadings(t *testing.T) {
+	var b strings.Builder
+	for i := range 25 {
+		name := fmt.Sprintf("TestTable/%s_%02d", strings.Repeat("case", 30), i)
+		fmt.Fprintf(&b, "{\"Action\":\"fail\",\"Package\":\"fx/a\",\"Test\":%q}\n", name)
+	}
+	b.WriteString(`{"Action":"output","Package":"fx/a","Test":"TestQuiet","Output":"WARNING: DATA RACE\n"}` + "\n")
+	b.WriteString(`{"Action":"output","Package":"fx/a","Test":"TestQuiet","Output":"Write at 0x00c000 by goroutine 7:\n"}` + "\n")
+	b.WriteString(`{"Action":"fail","Package":"fx/a"}` + "\n")
+	digest, _ := goTestDigest(b.String(), "", false, nil)
+	if !strings.Contains(digest, "WARNING: DATA RACE") || !strings.Contains(digest, "Write at 0x00c000") || len(digest) > goTestDigestLimit {
+		t.Fatalf("race report lost behind headings (%d bytes):\n%s", len(digest), digest)
+	}
+}
+
+func TestGoTestDigestRealRedactorCatchesTokenInSubtestName(t *testing.T) {
+	tok := "ghp_" + strings.Repeat("Zz09", 6)
+	stream := fmt.Sprintf(`{"Action":"run","Package":"fx/a","Test":"TestAuth/with_%[1]s"}
+{"Action":"output","Package":"fx/a","Test":"TestAuth/with_%[1]s","Output":"    a_test.go:3: rejected\n"}
+{"Action":"fail","Package":"fx/a","Test":"TestAuth/with_%[1]s"}
+{"Action":"fail","Package":"fx/a"}`, tok)
+	digest, _ := goTestDigest(stream, "", false, redact.RedactText)
+	if strings.Contains(digest, tok) || !strings.Contains(digest, "[REDACTED_TOKEN]") {
+		t.Fatalf("token in a subtest name survived:\n%s", digest)
 	}
 }

@@ -185,7 +185,9 @@ func (d *digestBuilder) blocks(blocks []digestBlock) {
 		bodyRoom := d.limit - 64 - d.b.Len() - headers - len(blk.header) - 1
 		share := bodyRoom / (len(blocks) - i)
 		if blk.minBody > share {
-			share = min(blk.minBody, bodyRoom)
+			// A minimum outranks headings still to come. Their names are on the
+			// Failed line, and a race report has nowhere else to appear.
+			share = min(blk.minBody, d.limit-64-d.b.Len()-len(blk.header)-1)
 		}
 		d.block(blk.header, fitLines(blk.lines, share, blk.keepHead))
 	}
@@ -193,7 +195,7 @@ func (d *digestBuilder) blocks(blocks []digestBlock) {
 
 func fitLines(lines []string, share int, keepHead bool) []string {
 	const marker = 24
-	if len(lines) == 0 {
+	if len(lines) == 0 || share <= 0 {
 		return nil
 	}
 	total := 0
@@ -223,6 +225,10 @@ func fitLines(lines []string, share int, keepHead bool) []string {
 		slices.Reverse(kept)
 	}
 	note := fmt.Sprintf("  [%d lines omitted]", len(lines)-len(kept))
+	if share < marker {
+		// Even the marker does not fit. Leave the room to later headings.
+		return kept
+	}
 	if keepHead {
 		return append(kept, note)
 	}

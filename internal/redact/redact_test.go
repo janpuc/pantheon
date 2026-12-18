@@ -27,3 +27,19 @@ func TestFindRedactionMatchesRedactText(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactTextTokenAfterUnderscore(t *testing.T) {
+	tok := "ghp_" + strings.Repeat("A1b2", 6)
+	for _, in := range []string{"TestAuth/with_" + tok, "key_" + tok + " tail", tok, "x " + tok} {
+		out := RedactText(in)
+		if strings.Contains(out, tok) || !strings.Contains(out, "[REDACTED_TOKEN]") {
+			t.Fatalf("RedactText(%q) = %q", in, out)
+		}
+		if _, ok := FindRedaction(in); !ok {
+			t.Fatalf("FindRedaction missed %q", in)
+		}
+	}
+	if out := RedactText("risk-assessment plan"); out != "risk-assessment plan" {
+		t.Fatalf("prose changed: %q", out)
+	}
+}
