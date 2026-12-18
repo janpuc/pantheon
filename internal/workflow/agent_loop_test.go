@@ -721,6 +721,8 @@ func TestAgentVerificationCallDetection(t *testing.T) {
 		{"run", `{"command":"go test ./... || true"}`, false},
 		{"run", `{"command":"go test -coverprofile=coverage.out ./..."}`, false},
 		{"run", `{"command":"go test -c -o pkg.test ./internal/x"}`, false},
+		{"run", `{"command":"go test -c ./internal/workflow"}`, false},
+		{"run", `{"command":"go test -count=1 ./internal/workflow"}`, true},
 		{"run", `{"command":"go test ./...\ntouch x"}`, false},
 		{"read_file", `{"path":"main.go"}`, false},
 	} {
