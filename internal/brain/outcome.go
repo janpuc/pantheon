@@ -32,6 +32,7 @@ type RunOutcome struct {
 	ChangeID           string         `json:"change_id,omitempty"`
 	ChangeStatus       string         `json:"change_status,omitempty"`
 	InputTokens        int            `json:"input_tokens"`
+	CachedTokens       int            `json:"cached_tokens"`
 	OutputTokens       int            `json:"output_tokens"`
 	WallTimeSeconds    float64        `json:"wall_time_seconds"`
 	Model              string         `json:"model"`
@@ -53,6 +54,7 @@ func (s *Store) GetRunOutcome(ctx context.Context, id string) (*RunOutcome, erro
 		ToolFailuresByTool: map[string]int{},
 		ChangedFiles:       []string{},
 		InputTokens:        run.InputTokens,
+		CachedTokens:       run.CachedTokens,
 		OutputTokens:       run.OutputTokens,
 		Model:              run.Model,
 	}

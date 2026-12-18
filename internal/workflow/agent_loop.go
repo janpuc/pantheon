@@ -89,6 +89,9 @@ When a failing test depends on live behavior, use query_metrics or query_logs if
 	if wc.Rules != "" {
 		out.System += "\n\nRepository instructions (AGENTS.md / CLAUDE.md auto-synced):\n" + wc.Rules
 	}
+	if guide := wc.SkillGuide(); guide != "" {
+		out.System += "\n\n" + guide
+	}
 	if cc, err := m.Brain.Store.GetCompiledContext(ctx, "project:"+in.ProjectID); err == nil && cc != nil {
 		out.Packet = redact.RedactText(cc.PacketMarkdown)
 	}

@@ -11,7 +11,7 @@ func TestGetRunOutcomeAggregatesExistingTables(t *testing.T) {
 	finished := started.Add(90 * time.Second)
 	run := &Run{
 		ID: "run-outcome", ProjectID: "test-space", Status: "failed", Model: "test/model",
-		InputTokens: 120, OutputTokens: 45, StartedAt: started, FinishedAt: &finished,
+		InputTokens: 120, CachedTokens: 100, OutputTokens: 45, StartedAt: started, FinishedAt: &finished,
 		Verdict: &RunVerdict{
 			Success: false, Summary: "Verification failed", BudgetHit: "turns",
 			FilesCreated: []string{"web/src/App.tsx"},
@@ -67,7 +67,7 @@ func TestGetRunOutcomeAggregatesExistingTables(t *testing.T) {
 	if out.FilesChanged != 2 || out.ChangeID != "chg-outcome" || out.ChangeStatus != "ready" {
 		t.Fatalf("unexpected change outcome: %+v", out)
 	}
-	if out.InputTokens != 120 || out.OutputTokens != 45 || out.Model != "test/model" || out.WallTimeSeconds != 90 {
+	if out.InputTokens != 120 || out.CachedTokens != 100 || out.OutputTokens != 45 || out.Model != "test/model" || out.WallTimeSeconds != 90 {
 		t.Fatalf("unexpected run metrics: %+v", out)
 	}
 }
