@@ -107,7 +107,7 @@ func NormalizeLegacyPool(pool, logicalModel string) string {
 		return pool
 	}
 	switch bucket := usage.PoolForModel(logicalModel); bucket {
-	case "google-gemini", "google-claude-gpt":
+	case "google-gemini", "google-claude-gpt", "google-ai-ultra":
 		return bucket
 	}
 	return pool

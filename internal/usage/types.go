@@ -56,7 +56,9 @@ type PlanQuota struct {
 var (
 	poolLabels = map[string]string{
 		"google": "Google AI Ultra", "google-gemini": "Google AI Ultra, Gemini models",
-		"google-claude-gpt": "Google AI Ultra, Claude and GPT models", "claude": "Claude", "chatgpt": "ChatGPT",
+		"google-claude-gpt": "Google AI Ultra, Claude and GPT models",
+		"google-ai-ultra":   "Google AI Ultra (Pi per-user quota)",
+		"claude":            "Claude", "chatgpt": "ChatGPT",
 		"alibaba": "Alibaba Token Plan", "minimax": "MiniMax Token Plan", "opencode-go": "OpenCode Go",
 	}
 	quotaErrorRe    = regexp.MustCompile(`(?i)(\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota[ _-]?(exceeded|exhausted|reached)|too many requests|hit your limit|out of extra usage|weekly limit|5h limit|token plan.*(exceeded|exhausted))`)
@@ -75,7 +77,10 @@ func PoolLabel(pool string) string {
 // PoolForModel maps a logical model name to its backing quota pool, or "" for metered/local models.
 func PoolForModel(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.HasPrefix(m, "sub/agy/") || strings.HasPrefix(m, "sub/google-ai-ultra/") {
+	if strings.HasPrefix(m, "sub/google-ai-ultra/") {
+		return "google-ai-ultra"
+	}
+	if strings.HasPrefix(m, "sub/agy/") {
 		family := m[strings.LastIndex(m, "/")+1:]
 		switch agyScopeRe.FindString(family) {
 		case "gemini":
@@ -85,7 +90,7 @@ func PoolForModel(model string) string {
 		}
 	}
 	for _, entry := range [][2]string{
-		{"sub/agy/", "google"}, {"sub/google-ai-ultra/", "google"}, {"sub/claude/", "claude"},
+		{"sub/agy/", "google"}, {"sub/claude/", "claude"},
 		{"sub/codex/", "chatgpt"}, {"alibaba/", "alibaba"}, {"minimax/", "minimax"}, {"opencode-go/", "opencode-go"},
 	} {
 		if strings.HasPrefix(m, entry[0]) {

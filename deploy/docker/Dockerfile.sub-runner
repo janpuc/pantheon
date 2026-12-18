@@ -17,16 +17,28 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o /out/pantheon-sub-runner ./cmd/pantheon-sub-runner
 
 FROM node:24-bookworm-slim
+ARG TARGETARCH
+ARG PI_VERSION=1.10.0
+ARG CLAUDE_CODE_VERSION=2.1.352
+ARG CLAUDE_SDK_VERSION=0.3.352
+ARG CODEX_VERSION=0.179.0
+ARG AGY_VERSION=1.6.0
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     --mount=type=cache,target=/root/.npm \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends git ca-certificates curl jq bash && \
     npm install -g --no-audit --no-fund \
-      @earendil-works/pi-coding-agent \
-      @anthropic-ai/claude-code \
-      @anthropic-ai/claude-agent-sdk \
-      @openai/codex && \
+      "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+      "@anthropic-ai/claude-agent-sdk@${CLAUDE_SDK_VERSION}" \
+      "@openai/codex@${CODEX_VERSION}" && \
+    case "${TARGETARCH}" in amd64) AGY_ARCH=x64 ;; arm64) AGY_ARCH=arm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac && \
+    curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/agy_cli_linux_${AGY_ARCH}.tar.gz" | \
+      tar -xz -C /usr/local/bin antigravity && \
+    mv /usr/local/bin/antigravity /usr/local/bin/agy && \
+    chmod 0755 /usr/local/bin/agy && \
+    ln -sf /usr/local/bin/agy /usr/local/bin/antigravity && \
     groupmod -n pantheon node && \
     usermod -l pantheon -d /home/pantheon -m -s /bin/bash node
 
@@ -38,7 +50,7 @@ RUN chmod 0755 /usr/local/bin/pantheon-login /usr/local/bin/pantheon-sub-runner 
 
 ENV HOME=/home/pantheon \
     XDG_CONFIG_HOME=/home/pantheon/.config \
-    PATH="/home/pantheon/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    PATH="/usr/local/bin:/home/pantheon/.local/bin:/usr/bin:/bin"
 
 USER 1000:1000
 WORKDIR /home/pantheon

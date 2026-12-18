@@ -1299,8 +1299,9 @@ export default function App() {
   const ambientQuota = useMemo(() => {
     const model = (status?.foreground_model || "").toLowerCase();
     const activePool = (() => {
+      if (model.startsWith("sub/google-ai-ultra/")) return "google-ai-ultra";
       if (model.startsWith("sub/agy/claude-") || model.startsWith("sub/agy/gpt-")) return "google-claude-gpt";
-      if (model.startsWith("sub/agy/") || model.startsWith("sub/google-ai-ultra/")) return "google-gemini";
+      if (model.startsWith("sub/agy/")) return "google-gemini";
       if (model.startsWith("sub/claude/")) return "claude";
       if (model.startsWith("sub/codex/")) return "chatgpt";
       if (model.startsWith("opencode-go/")) return "opencode-go";

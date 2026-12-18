@@ -21,10 +21,11 @@ func TestGoogleQuotaBucketsAndUnknownReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := splitGoogleQuota(*parsed, now)
-	for _, model := range []string{"sub/agy/gemini-demo", "sub/google-ai-ultra/gemini-demo"} {
-		if p := q[PoolForModel(model)]; p.EffectiveRemainingPct != 84.2 || len(p.Windows) != 2 {
-			t.Errorf("%s wrongly limited: %+v", model, p)
-		}
+	if p := q[PoolForModel("sub/agy/gemini-demo")]; p.EffectiveRemainingPct != 84.2 || len(p.Windows) != 2 {
+		t.Errorf("sub/agy/gemini-demo wrongly limited: %+v", p)
+	}
+	if got := PoolForModel("sub/google-ai-ultra/gemini-demo"); got != "google-ai-ultra" {
+		t.Errorf("sub/google-ai-ultra/gemini-demo pool = %q, want google-ai-ultra (separate from agy google-gemini)", got)
 	}
 	p := q[PoolForModel("sub/agy/claude-demo")]
 	if p.EffectiveRemainingPct != 2.5 || len(p.Windows) != 2 || p.Windows[1].DisplayLabel != "5h, Claude and GPT models" {
