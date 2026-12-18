@@ -1,0 +1,43 @@
+{"Time":"2026-12-18T17:40:44.957345326+01:00","Action":"start","Package":"fx/slow"}
+{"Time":"2026-12-18T17:40:44.963077243+01:00","Action":"run","Package":"fx/slow","Test":"TestQuick"}
+{"Time":"2026-12-18T17:40:44.963141963+01:00","Action":"output","Package":"fx/slow","Test":"TestQuick","Output":"=== RUN   TestQuick\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:44.963167643+01:00","Action":"output","Package":"fx/slow","Test":"TestQuick","Output":"--- PASS: TestQuick (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:44.963172563+01:00","Action":"pass","Package":"fx/slow","Test":"TestQuick","Elapsed":0}
+{"Time":"2026-12-18T17:40:44.963178643+01:00","Action":"run","Package":"fx/slow","Test":"TestHangs"}
+{"Time":"2026-12-18T17:40:44.963181643+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"=== RUN   TestHangs\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:44.963184563+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"    slow_test.go:7: waiting on the queue\n"}
+{"Time":"2026-12-18T17:40:47.966438967+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"panic: test timed out after 3s\n"}
+{"Time":"2026-12-18T17:40:47.966482368+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\trunning tests:\n"}
+{"Time":"2026-12-18T17:40:47.966487008+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t\tTestHangs (3s)\n"}
+{"Time":"2026-12-18T17:40:47.966489888+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\n"}
+{"Time":"2026-12-18T17:40:47.966492488+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"goroutine 33 [running]:\n"}
+{"Time":"2026-12-18T17:40:47.966495248+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.(*M).startAlarm.func1()\n"}
+{"Time":"2026-12-18T17:40:47.966498248+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2961 +0x2c4\n"}
+{"Time":"2026-12-18T17:40:47.966502808+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"created by time.goFunc\n"}
+{"Time":"2026-12-18T17:40:47.966505728+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/time/sleep.go:182 +0x38\n"}
+{"Time":"2026-12-18T17:40:47.966508288+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\n"}
+{"Time":"2026-12-18T17:40:47.966510768+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"goroutine 1 [chan receive]:\n"}
+{"Time":"2026-12-18T17:40:47.966518448+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.(*T).Run(0x2ff8b2660008, {0x150f53?, 0x2ff8b25eea88?}, 0x2c3dd8)\n"}
+{"Time":"2026-12-18T17:40:47.966522968+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2268 +0x3cc\n"}
+{"Time":"2026-12-18T17:40:47.966525728+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.runTests.func1(0x2ff8b2660008)\n"}
+{"Time":"2026-12-18T17:40:47.966528728+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2744 +0x38\n"}
+{"Time":"2026-12-18T17:40:47.966531448+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.tRunner(0x2ff8b2660008, 0x2ff8b25eebb8)\n"}
+{"Time":"2026-12-18T17:40:47.966535488+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2195 +0xc4\n"}
+{"Time":"2026-12-18T17:40:47.966540088+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.runTests({0x150014, 0x2}, {0x1507ed, 0x7}, 0x2ff8b261e1b0, {0x2eab10, 0x2, 0x2}, {0x2ff8b25eec58?, 0x2ff8b2624120?, ...})\n"}
+{"Time":"2026-12-18T17:40:47.966543568+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2742 +0x400\n"}
+{"Time":"2026-12-18T17:40:47.966556368+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.(*M).Run(0x2ff8b261c3c0)\n"}
+{"Time":"2026-12-18T17:40:47.966560008+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2602 +0x578\n"}
+{"Time":"2026-12-18T17:40:47.966563328+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"main.main()\n"}
+{"Time":"2026-12-18T17:40:47.966566008+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t_testmain.go:48 +0x80\n"}
+{"Time":"2026-12-18T17:40:47.966568448+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\n"}
+{"Time":"2026-12-18T17:40:47.966571088+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"goroutine 19 [sleep]:\n"}
+{"Time":"2026-12-18T17:40:47.966574408+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"time.Sleep(0xdf8475800)\n"}
+{"Time":"2026-12-18T17:40:47.966577448+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/runtime/time.go:368 +0x150\n"}
+{"Time":"2026-12-18T17:40:47.966580528+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"fx/slow.TestHangs(0x2ff8b2660488?)\n"}
+{"Time":"2026-12-18T17:40:47.966583248+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/work/slow/slow_test.go:7 +0x50\n"}
+{"Time":"2026-12-18T17:40:47.966586088+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"testing.tRunner(0x2ff8b2660488, 0x2c3dd8)\n"}
+{"Time":"2026-12-18T17:40:47.966589168+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2195 +0xc4\n"}
+{"Time":"2026-12-18T17:40:47.966592208+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-18T17:40:47.966595288+01:00","Action":"output","Package":"fx/slow","Test":"TestHangs","Output":"\t/usr/local/go/src/testing/testing.go:2260 +0x3b8\n"}
+{"Time":"2026-12-18T17:40:47.96690533+01:00","Action":"output","Package":"fx/slow","Output":"FAIL\tfx/slow\t3.009s\n","OutputType":"frame"}
+{"Time":"2026-12-18T17:40:47.96692821+01:00","Action":"fail","Package":"fx/slow","Elapsed":3.01}

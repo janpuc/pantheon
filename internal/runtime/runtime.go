@@ -132,13 +132,13 @@ func RunSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, sensors 
 			allOK = false
 			continue
 		}
-		verdict := executeSensor(ctx, rt, h, s, sensorCommand(ctx, rt, h, s.Command, opts, &gcc), opts)
-		if !verdict.Passed && len(s.Command) > 2 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-race") && raceUnavailable(verdict.Output) {
+		verdict, noRace := executeSensor(ctx, rt, h, s, sensorCommand(ctx, rt, h, s.Command, opts, &gcc), opts)
+		if !verdict.Passed && len(s.Command) > 2 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-race") && noRace {
 			verdict.Status, verdict.Reason = "skipped", "The race detector is unavailable in this sandbox."
 			verdicts = append(verdicts, verdict)
 			s.Name = "go-test"
 			s.Command = slices.DeleteFunc(slices.Clone(s.Command), func(arg string) bool { return arg == "-race" })
-			verdict = executeSensor(ctx, rt, h, s, s.Command, opts)
+			verdict, _ = executeSensor(ctx, rt, h, s, s.Command, opts)
 			verdict.Reason = "Ran without the race detector."
 		}
 		allOK = allOK && verdict.Passed
@@ -185,14 +185,17 @@ func raceUnavailable(output string) bool {
 	return false
 }
 
-func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, cmd []string, opts ExecOpts) brain.SensorVerdict {
+// executeSensor runs one sensor. raceUnavailableHint is read from the raw streams, where
+// test output is still JSON encoded and cannot pass for a toolchain message.
+func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, cmd []string, opts ExecOpts) (v brain.SensorVerdict, raceUnavailableHint bool) {
 	start := time.Now()
 	res, err := rt.Exec(ctx, h, cmd, opts)
 	out := router.RedactSecrets(strings.TrimSpace(res.Stdout + "\n" + res.Stderr))
 	if err != nil && out == "" {
 		out = router.RedactSecrets(err.Error())
 	}
-	v := brain.SensorVerdict{Name: s.Name, ExitCode: res.ExitCode, DurationMs: res.DurationMs, Passed: err == nil && res.ExitCode == 0, Status: "failed", StartedAt: start.UTC()}
+	raceUnavailableHint = raceUnavailable(res.Stdout + "\n" + res.Stderr)
+	v = brain.SensorVerdict{Name: s.Name, ExitCode: res.ExitCode, DurationMs: res.DurationMs, Passed: err == nil && res.ExitCode == 0, Status: "failed", StartedAt: start.UTC()}
 	if v.DurationMs == 0 {
 		v.DurationMs = time.Since(start).Milliseconds()
 	}
@@ -202,7 +205,7 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 	digested := false
 	if len(s.Command) > 1 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-json") {
 		v.PassCount, v.TotalCount = goTestCounts(res.Stdout)
-		if digest, ok := goTestDigest(res.Stdout, res.Stderr, v.Passed); ok {
+		if digest, ok := goTestDigest(res.Stdout, res.Stderr, v.Passed, router.RedactSecrets); ok {
 			out, digested = router.RedactSecrets(digest), true
 		}
 	} else if v.Passed && slices.Equal(s.Command, []string{"go", "vet", "./..."}) {
@@ -217,7 +220,7 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 		out = excerptSensorOutput(out)
 	}
 	v.Output = out
-	return v
+	return v, raceUnavailableHint
 }
 
 func goTestCounts(output string) (*int, *int) {

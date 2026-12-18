@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ func TestGoTestDigestNamesFailuresInsteadOfFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest, ok := goTestDigest(string(raw), "", false)
+	digest, ok := goTestDigest(string(raw), "", false, nil)
 	if !ok {
 		t.Fatal("go test -json output was not recognized")
 	}
@@ -48,22 +49,119 @@ func TestGoTestDigestPassIsOneLine(t *testing.T) {
 {"Action":"output","Package":"fx/a","Test":"TestOK","Output":"=== RUN   TestOK\n"}
 {"Action":"pass","Package":"fx/a","Test":"TestOK"}
 {"Action":"pass","Package":"fx/a"}`
-	digest, ok := goTestDigest(stream, "", true)
+	digest, ok := goTestDigest(stream, "", true, nil)
 	if !ok || digest != "1 of 1 tests passed in 1 packages." {
 		t.Fatalf("digest = %q ok=%v", digest, ok)
 	}
-	if _, ok := goTestDigest("go: -race requires cgo\n", "", false); ok {
+	if _, ok := goTestDigest("go: -race requires cgo\n", "", false, nil); ok {
 		t.Fatal("plain text was treated as go test -json output")
 	}
 }
 
-func TestGoTestDigestKeepsRaceUnavailableSignal(t *testing.T) {
-	stream := `{"ImportPath":"runtime/cgo","Action":"build-output","Output":"go: -race requires cgo; enable cgo by setting CGO_ENABLED=1\n"}
-{"Action":"start","Package":"fx/a"}
+func TestRaceUnavailableReadsRawToolchainOutputOnly(t *testing.T) {
+	toolchain := `{"ImportPath":"runtime/cgo","Action":"build-output","Output":"go: -race requires cgo\n"}`
+	if !raceUnavailable(toolchain) {
+		t.Fatal("toolchain build output must signal that race is unavailable")
+	}
+	fromTest := `{"Action":"output","Package":"fx/a","Test":"TestPrints","Output":"go: -race requires cgo\n"}
+{"Action":"fail","Package":"fx/a","Test":"TestPrints"}`
+	if raceUnavailable(fromTest) {
+		t.Fatal("a test printing the toolchain message must not turn a race failure into a skip")
+	}
+}
+
+func readFixture(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestGoTestDigestShowsTimedOutTest(t *testing.T) {
+	digest, ok := goTestDigest(readFixture(t, "gotest-timeout.jsonl"), "", false, nil)
+	if !ok {
+		t.Fatal("not recognized")
+	}
+	for _, want := range []string{"TestHangs (did not finish)", "DID NOT FINISH fx/slow TestHangs", "panic: test timed out", "waiting on the queue"} {
+		if !strings.Contains(digest, want) {
+			t.Errorf("timeout digest is missing %q:\n%s", want, digest)
+		}
+	}
+	if strings.Contains(digest, "TestQuick") {
+		t.Errorf("a passing test leaked into the digest:\n%s", digest)
+	}
+}
+
+func TestGoTestDigestKeepsRaceReportFromAnotherTest(t *testing.T) {
+	digest, ok := goTestDigest(readFixture(t, "gotest-race.jsonl"), "", false, nil)
+	if !ok {
+		t.Fatal("not recognized")
+	}
+	for _, want := range []string{"FAIL fx/racy TestWriterB", "race detected during execution of test", "DATA RACE in fx/racy", "WARNING: DATA RACE", "TestWriter"} {
+		if !strings.Contains(digest, want) {
+			t.Errorf("race digest is missing %q:\n%s", want, digest)
+		}
+	}
+}
+
+func TestGoTestDigestKeepsParentAssertion(t *testing.T) {
+	stream := `{"Action":"run","Package":"fx/a","Test":"TestParent"}
+{"Action":"output","Package":"fx/a","Test":"TestParent","Output":"    a_test.go:4: parent setup broke\n"}
+{"Action":"run","Package":"fx/a","Test":"TestParent/child"}
+{"Action":"output","Package":"fx/a","Test":"TestParent/child","Output":"    a_test.go:6: child broke\n"}
+{"Action":"fail","Package":"fx/a","Test":"TestParent/child"}
+{"Action":"output","Package":"fx/a","Test":"TestParent","Output":"--- FAIL: TestParent (0.00s)\n"}
+{"Action":"fail","Package":"fx/a","Test":"TestParent"}
 {"Action":"fail","Package":"fx/a"}`
-	digest, ok := goTestDigest(stream, "", false)
-	if !ok || !raceUnavailable(digest) {
-		t.Fatalf("race unavailable signal lost: %q", digest)
+	digest, _ := goTestDigest(stream, "", false, nil)
+	if !strings.Contains(digest, "parent setup broke") || !strings.Contains(digest, "child broke") {
+		t.Fatalf("parent or child assertion lost:\n%s", digest)
+	}
+}
+
+func TestGoTestDigestBudgetKeepsEveryName(t *testing.T) {
+	var b strings.Builder
+	for i := range 15 {
+		name := fmt.Sprintf("TestLoud%02d", i)
+		fmt.Fprintf(&b, "{\"Action\":\"run\",\"Package\":\"fx/a\",\"Test\":%q}\n", name)
+		for j := range 40 {
+			fmt.Fprintf(&b, "{\"Action\":\"output\",\"Package\":\"fx/a\",\"Test\":%q,\"Output\":%q}\n", name, fmt.Sprintf("line %d %s\n", j, strings.Repeat("y", 400)))
+		}
+		fmt.Fprintf(&b, "{\"Action\":\"fail\",\"Package\":\"fx/a\",\"Test\":%q}\n", name)
+	}
+	b.WriteString(`{"Action":"fail","Package":"fx/a"}` + "\n")
+	stderr := strings.Repeat("stderr noise\n", 100) + "final stderr line\n"
+	digest, _ := goTestDigest(b.String(), stderr, false, nil)
+	if len(digest) > goTestDigestLimit {
+		t.Fatalf("digest is %d bytes, limit %d", len(digest), goTestDigestLimit)
+	}
+	for i := range 15 {
+		if name := fmt.Sprintf("TestLoud%02d", i); !strings.Contains(digest, name) {
+			t.Fatalf("budget dropped %s:\n%s", name, digest)
+		}
+	}
+	if !strings.Contains(digest, "sections omitted]") || !strings.Contains(digest, "[line cut]") {
+		t.Fatalf("budget markers missing:\n%s", digest)
+	}
+}
+
+func TestGoTestDigestRedactsWholeStreamsBeforeExcerpts(t *testing.T) {
+	redact := func(s string) string {
+		for {
+			i, j := strings.Index(s, "BEGIN KEY"), strings.Index(s, "END KEY")
+			if i < 0 || j < i {
+				return s
+			}
+			s = s[:i] + "[REDACTED]" + s[j+len("END KEY"):]
+		}
+	}
+	stderr := "BEGIN KEY\n" + strings.Repeat("secretmaterial\n", 30) + "END KEY\nfailed\n"
+	stream := `{"Action":"fail","Package":"fx/a"}`
+	digest, _ := goTestDigest(stream, stderr, false, redact)
+	if strings.Contains(digest, "secretmaterial") {
+		t.Fatalf("secret survived because the tail lost its opening line:\n%s", digest)
 	}
 }
 
