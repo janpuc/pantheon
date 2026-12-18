@@ -72,7 +72,7 @@ worker:
   agentBudget: {} # Agent-only overrides.
   maxInputTokens: 0 # Use 40 times the output token budget by default.
   driver: k8s-job # k8s-job | agent-sandbox | local
-  image: ghcr.io/janpuc/pantheon-worker:v2.2.0
+  image: ghcr.io/janpuc/pantheon-worker:v2.2.1
   toolCachePvc: ""
   toolCache:
     enabled: false
