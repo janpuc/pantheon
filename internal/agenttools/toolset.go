@@ -48,9 +48,11 @@ type Options struct {
 	UntrustedNonce string
 	Limits         Limits
 	Observe        func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
-	// Gate runs after Observe and before the tool on every dispatch path. A non-empty
-	// refusal replaces the call, so the tool never executes.
+	// Gate runs before Observe and the tool on every dispatch path. A non-empty refusal
+	// replaces the call, so the tool never executes.
 	Gate func(name, argsJSON string) (refusal string, isError bool)
+	// GateRefused records a refused call as a visible step without a durable record.
+	GateRefused func(ctx context.Context, name, argsJSON, refusal string, isError bool)
 	// Record sees the outcome of every executed call.
 	Record  func(name, argsJSON, output string, isError bool)
 	Session context.Context
@@ -289,6 +291,17 @@ func (t *Toolset) OpenAITools() []map[string]any {
 
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
+	// The gate runs before Observe so a refused or replayed call never opens a durable
+	// tool call record. GateRefused keeps the refusal visible as a step.
+	if t.opts.Gate != nil {
+		if refusal, refusedErr := t.opts.Gate(name, argsJSON); refusal != "" {
+			refusal = redact.RedactText(refusal)
+			if t.opts.GateRefused != nil {
+				t.opts.GateRefused(ctx, name, argsJSON, refusal, refusedErr)
+			}
+			return refusal, refusedErr, false
+		}
+	}
 	if t.opts.Observe != nil {
 		done, err := t.opts.Observe(ctx, name, argsJSON)
 		if err != nil {
@@ -296,11 +309,6 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 		}
 		if done != nil {
 			defer func() { done(output, isError, finished) }()
-		}
-	}
-	if t.opts.Gate != nil {
-		if refusal, refusedErr := t.opts.Gate(name, argsJSON); refusal != "" {
-			return redact.RedactText(refusal), refusedErr, false
 		}
 	}
 	if t.opts.Record != nil {

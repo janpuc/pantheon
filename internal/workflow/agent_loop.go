@@ -54,6 +54,7 @@ type agentConversation struct {
 	repeatMu              sync.Mutex
 	repeatCalls           map[string]*agentRepeatCall
 	treeVersion           int
+	editVersion           int
 	finishReserveActive   bool
 	untrustedNonce        string
 	hadFailover           bool
@@ -574,7 +575,7 @@ var (
 	agentVerifyCdPrefix   = regexp.MustCompile(`^cd\s+[\w./-]+\s*&&\s*`)
 	agentVerifyEnvPrefix  = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+`)
 	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint|go\s+run\s+\./tools/rsi)\b`)
-	agentVerifyMutating   = regexp.MustCompile(`(?:^|\s)(?:-w|-fix|--fix|-update|--update|--write)(?:[\s=]|$)`)
+	agentVerifyMutating   = regexp.MustCompile(`(?:^|\s)-{1,2}(?:w|fix|update|write|o|outputdir|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace|test\.\w*profile|test\.trace|test\.outputdir)(?:[\s=]|$)`)
 	agentVerifyPipeFilter = regexp.MustCompile(`^(?:head|tail|grep|sort|uniq|wc|cat)\b`)
 )
 
@@ -583,6 +584,9 @@ var (
 // prefix, env assignments, 2>&1 and pipes into text filters. Lists, redirections,
 // substitutions and write flags such as gofmt -w make it an ordinary command.
 func agentReadOnlyVerification(command string) bool {
+	if strings.ContainsAny(command, "\n\r") {
+		return false
+	}
 	cmd := strings.Join(strings.Fields(command), " ")
 	cmd = agentVerifyCdPrefix.ReplaceAllString(cmd, "")
 	cmd = strings.ReplaceAll(cmd, "2>&1", "")
@@ -649,9 +653,9 @@ func splitAgentPipeline(cmd string) ([]string, bool) {
 	return segments, true
 }
 
-// agentCallMayChangeTree reports whether a call can change the working tree. A
-// successful edit does. Any run command that is not a known read-only check may write
-// files even when it fails (sed -i, go generate, gofmt -w), and so may Code Mode.
+// agentCallMayChangeTree reports whether a call may have changed the working tree. Any
+// run command that is not a known read-only check may write files even when it fails
+// (sed -i, go generate, gofmt -w), and so may Code Mode. This invalidates replayed checks.
 func agentCallMayChangeTree(name, rawArgs string, failed bool) bool {
 	switch name {
 	case "write_file", "edit_file":
@@ -662,6 +666,12 @@ func agentCallMayChangeTree(name, rawArgs string, failed bool) bool {
 		return true
 	}
 	return false
+}
+
+// agentCallChangedTree reports a successful change. Only these reset failure streaks,
+// so an identical failing command still trips the guard on its third attempt.
+func agentCallChangedTree(name, rawArgs string, failed bool) bool {
+	return !failed && agentCallMayChangeTree(name, rawArgs, failed)
 }
 
 func verificationCallPassed(name, output string) bool {
@@ -714,7 +724,7 @@ func (a *agentConversation) repeatGuardHit(name, rawArgs string) (message, kind 
 	if entry == nil {
 		return "", "", false
 	}
-	if entry.failStreak >= 2 && entry.failTree == a.treeVersion {
+	if entry.failStreak >= 2 && entry.failTree == a.editVersion {
 		return agentRepeatGuardFailMessage, "fail", true
 	}
 	if entry.verified && entry.verifiedTree == a.treeVersion && isAgentVerificationCall(name, rawArgs) {
@@ -735,6 +745,9 @@ func (a *agentConversation) recordRepeatOutcome(name, rawArgs, output string, fa
 	if agentCallMayChangeTree(name, rawArgs, failed) {
 		a.treeVersion++
 	}
+	if agentCallChangedTree(name, rawArgs, failed) {
+		a.editVersion++
+	}
 	key := agentRepeatKey(name, rawArgs)
 	entry := a.repeatCalls[key]
 	if failed {
@@ -742,12 +755,12 @@ func (a *agentConversation) recordRepeatOutcome(name, rawArgs, output string, fa
 			entry = &agentRepeatCall{}
 			a.repeatCalls[key] = entry
 		}
-		if entry.failStreak > 0 && entry.failTree != a.treeVersion {
+		if entry.failStreak > 0 && entry.failTree != a.editVersion {
 			// The tree changed since the last failure, so this failure starts a new streak.
 			entry.failStreak = 0
 		}
 		entry.failStreak++
-		entry.failTree = a.treeVersion
+		entry.failTree = a.editVersion
 		entry.verified = false
 		entry.verifiedOutput = ""
 		return
@@ -787,6 +800,16 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			output, failed = "Tool batch reached its time limit", true
 		case finished:
 			output, failed = "Tool skipped because finish already completed", true
+		case func() bool {
+			// Gate before the durable record so a refused or replayed call never opens one.
+			refusal, refusedErr := a.toolGate(m.Metrics)(call.Function.Name, call.Function.Arguments)
+			if refusal == "" {
+				return false
+			}
+			output, failed = redact.RedactText(refusal), refusedErr
+			a.recordToolOutcome(call.Function.Name, failed)
+			return true
+		}():
 		default:
 			var durable *brain.ToolCall
 			var effect brain.ToolCallEffect

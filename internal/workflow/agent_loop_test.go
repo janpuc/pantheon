@@ -594,6 +594,16 @@ func TestAgentRepeatGuardAllowsRetryAfterTreeChange(t *testing.T) {
 	}
 }
 
+func TestAgentRepeatGuardBlocksRepeatedFailingShellCommand(t *testing.T) {
+	a := &agentConversation{}
+	cmd := `{"command":"false"}`
+	a.recordRepeatOutcome("run", cmd, "Exit code: 1", true)
+	a.recordRepeatOutcome("run", cmd, "Exit code: 1", true)
+	if _, kind, blocked := a.repeatGuardHit("run", cmd); !blocked || kind != "fail" {
+		t.Fatal("an identical failing shell command must trip the guard on its third attempt")
+	}
+}
+
 func TestAgentRepeatGuardTreatsMutatingCommandsAsChange(t *testing.T) {
 	vet := `{"command":"go vet ./..."}`
 	for _, mutating := range []string{
@@ -709,6 +719,9 @@ func TestAgentVerificationCallDetection(t *testing.T) {
 		{"run", `{"command":"go test $(go list ./...)"}`, false},
 		{"run", `{"command":"go test ./... -update"}`, false},
 		{"run", `{"command":"go test ./... || true"}`, false},
+		{"run", `{"command":"go test -coverprofile=coverage.out ./..."}`, false},
+		{"run", `{"command":"go test -c -o pkg.test ./internal/x"}`, false},
+		{"run", `{"command":"go test ./...\ntouch x"}`, false},
 		{"read_file", `{"path":"main.go"}`, false},
 	} {
 		if got := isAgentVerificationCall(tc.name, tc.args); got != tc.want {
