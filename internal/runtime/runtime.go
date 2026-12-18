@@ -199,8 +199,12 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 	if v.Passed {
 		v.Status = "passed"
 	}
+	digested := false
 	if len(s.Command) > 1 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-json") {
 		v.PassCount, v.TotalCount = goTestCounts(res.Stdout)
+		if digest, ok := goTestDigest(res.Stdout, res.Stderr, v.Passed); ok {
+			out, digested = router.RedactSecrets(digest), true
+		}
 	} else if v.Passed && slices.Equal(s.Command, []string{"go", "vet", "./..."}) {
 		// Vet is silent on success, so use the package list for the coverage count.
 		listed, err := rt.Exec(ctx, h, []string{"go", "list", "./..."}, opts)
@@ -209,13 +213,8 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 			v.PassCount, v.TotalCount = &n, &n
 		}
 	}
-	if len(out) > 2048 {
-		end := strings.LastIndexAny(out[:1024], " \t\r\n")
-		if end < 0 {
-			out = "→"
-		} else {
-			out = strings.TrimSpace(out[:end]) + " →"
-		}
+	if !digested {
+		out = excerptSensorOutput(out)
 	}
 	v.Output = out
 	return v
