@@ -544,6 +544,18 @@ func main() {
 		}
 	})
 
+	// Low-priority nightly Myth Hunter scout uses spare background quota and tucks one discovery into the next reveal.
+	runPeriodic(ctx, 24*time.Hour, 30*time.Second, 5*time.Minute, func(mctx context.Context) {
+		discovery, err := wfManager.ScoutMyth(mctx)
+		if err != nil {
+			logger.Warn("myth hunter scout failed", "err", err)
+			return
+		}
+		if discovery != nil {
+			logger.Info("myth hunter discovered a signal", "kind", discovery.Kind, "title", discovery.Title)
+		}
+	})
+
 	// Gentle 14-day momentum parks idle Building Spaces quietly every 6 hours.
 	runPeriodic(ctx, 6*time.Hour, 30*time.Second, 0, func(dctx context.Context) {
 		if n, err := wfManager.RunGentleMomentumCheck(dctx); err != nil {

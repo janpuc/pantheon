@@ -49,6 +49,7 @@ type MorningReveal struct {
 	ParkedNotes   []string       `json:"parked_notes"`
 	QuotaSpent    CookQuotaSpent `json:"quota_spent"`
 	MythDiscovery string         `json:"myth_discovery"`
+	Myth          *MythDiscovery `json:"myth,omitempty"`
 	Summary       string         `json:"summary"`
 	GeneratedAt   time.Time      `json:"generated_at"`
 }
@@ -183,7 +184,7 @@ func (m *Manager) StartOvernightCook(ctx context.Context, in CookInput) (*Mornin
 	if len(reveal.QuotaSpent.PoolUsedPct) == 0 {
 		reveal.QuotaSpent.PoolUsedPct = nil
 	}
-	reveal.MythDiscovery = m.cookMythDiscovery(ctx)
+	reveal.MythDiscovery, reveal.Myth = m.consumeMythDiscovery(ctx)
 	reveal.GeneratedAt = time.Now().UTC()
 	reveal.Summary = morningRevealSummary(reveal)
 	raw, err := json.Marshal(reveal)
