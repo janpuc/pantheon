@@ -12,6 +12,7 @@ import (
 )
 
 // PinWorkerBase advances a Space mirror only from its seed or along a fast-forward.
+// When the Space configures an upstream repository it syncs that remote before pinning main.
 func (m *Manager) PinWorkerBase(ctx context.Context, spaceID, pinned, upstream, branch string) (commit string, seed bool, err error) {
 	repo, err := m.RepoPath(spaceID)
 	if err != nil {
@@ -22,6 +23,15 @@ func (m *Manager) PinWorkerBase(ctx context.Context, spaceID, pinned, upstream, 
 
 	if _, err := m.ensureRepoUnlocked(ctx, spaceID, repo); err != nil {
 		return "", false, err
+	}
+	upstream, branch = strings.TrimSpace(upstream), strings.TrimSpace(branch)
+	if upstream == "" && pinned == "" && m.Store != nil {
+		if project, perr := m.Store.GetProject(ctx, spaceID); perr == nil && project != nil {
+			upstream = strings.TrimSpace(project.MirrorURL())
+			if branch == "" {
+				branch = strings.TrimSpace(project.DefaultBranch)
+			}
+		}
 	}
 	head := pinned
 	if head == "" {
@@ -39,15 +49,21 @@ func (m *Manager) PinWorkerBase(ctx context.Context, spaceID, pinned, upstream, 
 
 	fetchCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	fetched, err := fetchWorkerUpstream(fetchCtx, repo, upstream, branch)
+	fetched, err := m.fetchWorkerUpstream(fetchCtx, repo, upstream, branch)
 	if err != nil {
-		if seed {
-			return "", false, err
-		}
-		// The native mirror remains usable while an upstream is unavailable.
-		return head, false, nil
+		m.Logger.Warn("forge upstream sync failed; using local main", "space", spaceID, "upstream", upstream, "err", redactToken(err.Error(), m.GitToken))
+		return head, seed, nil
 	}
-	return advanceWorkerMain(ctx, repo, head, fetched, seed)
+	newHead, newSeed, err := advanceWorkerMain(ctx, repo, head, fetched, seed)
+	if err != nil {
+		return head, seed, err
+	}
+	if newHead != head && m.Store != nil {
+		if _, ierr := m.IndexSpaceSymbols(ctx, spaceID); ierr != nil {
+			m.Logger.Warn("replace space symbols after upstream sync failed", "space", spaceID, "commit", newHead, "err", ierr)
+		}
+	}
+	return newHead, newSeed, nil
 }
 
 func isSeedCommit(ctx context.Context, repo, spaceID, commit string) (bool, error) {
@@ -66,11 +82,7 @@ func isSeedCommit(ctx context.Context, repo, spaceID, commit string) (bool, erro
 	return string(data) == "# "+spaceID+"\n", err
 }
 
-func fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (string, error) {
-	u, pin, err := pinnedHTTPSRemote(ctx, upstream)
-	if err != nil {
-		return "", err
-	}
+func (m *Manager) fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (string, error) {
 	if branch == "" {
 		branch = "main"
 	}
@@ -78,8 +90,27 @@ func fetchWorkerUpstream(ctx context.Context, repo, upstream, branch string) (st
 	if _, err := runGit(ctx, "", nil, "check-ref-format", ref); err != nil {
 		return "", errors.New("Invalid upstream branch")
 	}
-	_, err = runGit(ctx, "", nil, "--git-dir", repo, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false",
-		"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--", u.String(), ref)
+	var err error
+	if m.MirrorEndpoint != nil {
+		var remote string
+		remote, err = m.MirrorEndpoint(ctx, upstream)
+		if err != nil {
+			return "", err
+		}
+		_, err = runGit(ctx, "", nil, "--git-dir", repo, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, ref)
+	} else {
+		var u *url.URL
+		var pin string
+		u, pin, err = pinnedHTTPSRemote(ctx, upstream)
+		if err != nil {
+			return "", err
+		}
+		if m.GitToken != "" && strings.EqualFold(u.Host, "github.com") {
+			u.User = url.UserPassword("x-access-token", m.GitToken)
+		}
+		_, err = runGit(ctx, "", nil, "--git-dir", repo, "-c", pin, "-c", "http.proxy=", "-c", "http.followRedirects=false",
+			"-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--", u.String(), ref)
+	}
 	if err != nil {
 		return "", errors.New("The Forge mirror could not fetch the configured upstream branch")
 	}

@@ -40,7 +40,7 @@ type Manager struct {
 	GitToken string
 	Logger   *slog.Logger
 
-	// MirrorEndpoint substitutes a local Git remote in tests.
+	// MirrorEndpoint substitutes a local Git remote for mirror push and upstream sync in tests.
 	MirrorEndpoint func(context.Context, string) (string, error)
 	repoMu         sync.Mutex
 	locks          map[string]*sync.Mutex
@@ -534,8 +534,8 @@ func readBatchBlob(reader *bufio.Reader, sha string, size, limit int64) ([]byte,
 	return buf, nil
 }
 
-// RefreshSymbols reads refs/heads/main, indexes symbols, and persists them in Store.
-func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, error) {
+// IndexSpaceSymbols reads refs/heads/main, indexes symbols, and persists them in Store.
+func (m *Manager) IndexSpaceSymbols(ctx context.Context, spaceID string) (int, error) {
 	if m.Store == nil {
 		return 0, nil
 	}
@@ -548,6 +548,11 @@ func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, erro
 		return 0, err
 	}
 	return len(symbols), nil
+}
+
+// RefreshSymbols refreshes the indexed SCIP and AST symbols for a Space.
+func (m *Manager) RefreshSymbols(ctx context.Context, spaceID string) (int, error) {
+	return m.IndexSpaceSymbols(ctx, spaceID)
 }
 
 // SmartHTTPHandler returns an http.Handler serving Git Smart HTTP endpoints:
