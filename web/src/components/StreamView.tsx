@@ -246,9 +246,10 @@ function LiveAgentRows({ agents, previews, onDive }: { agents: AgentV2[]; previe
       {rows.map(({ agent, depth }) => {
         const name = agentDisplayName(agent);
         const model = shortModelName(agent.model);
-        const action = agent.latest_step_summary || (isAgentActive(agent.status) ? "Working" : agent.status) || "Working";
-        const elapsed = formatAgentElapsed(agent.started_at, agent.finished_at, now);
         const previewReady = previewsForAgent(previews, agent).length > 0;
+        const waitingForYou = agent.status === "waiting";
+        const action = agent.latest_step_summary || (waitingForYou ? (previewReady ? "Preview ready" : "Waiting for you") : isAgentActive(agent.status) ? "Working" : agent.status) || "Working";
+        const elapsed = waitingForYou ? "" : formatAgentElapsed(agent.started_at, agent.finished_at, now);
         return (
           <button
             key={agent.id || agent.name}

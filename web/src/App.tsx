@@ -1297,14 +1297,34 @@ export default function App() {
   const groupedModelOptions = useMemo(() => buildGroupedModelOptions(distinctModels, status?.tanks), [distinctModels, status?.tanks]);
 
   const ambientQuota = useMemo(() => {
-    const windowPcts = (status?.quotas || []).flatMap((q) => q.windows || []).map((w) => w.remaining_pct).filter((pct) => typeof pct === "number" && Number.isFinite(pct));
-    if (windowPcts.length > 0) return `${Math.round(Math.min(...windowPcts))}% quota`;
-    const tankPcts = (status?.tanks || []).filter((tank) => tank.enabled && typeof tank.remaining_pct === "number").map((tank) => tank.remaining_pct);
-    if (tankPcts.length > 0) return `${Math.round(Math.min(...tankPcts))}% quota`;
-    const snapshotPcts = Object.values(v2Usage || {}).flatMap((q) => q.windows || []).map((w) => w.remaining_pct).filter((pct) => typeof pct === "number" && Number.isFinite(pct));
-    if (snapshotPcts.length > 0) return `${Math.round(Math.min(...snapshotPcts))}% quota`;
+    const model = (status?.foreground_model || "").toLowerCase();
+    const activePool = (() => {
+      if (model.startsWith("sub/agy/claude-") || model.startsWith("sub/agy/gpt-")) return "google-claude-gpt";
+      if (model.startsWith("sub/agy/") || model.startsWith("sub/google-ai-ultra/")) return "google-gemini";
+      if (model.startsWith("sub/claude/")) return "claude";
+      if (model.startsWith("sub/codex/")) return "chatgpt";
+      if (model.startsWith("opencode-go/")) return "opencode-go";
+      if (model.startsWith("minimax/")) return "minimax";
+      if (model.startsWith("alibaba/")) return "alibaba";
+      return "";
+    })();
+    const poolPct = (q: { effective_remaining_pct?: number; windows?: { remaining_pct: number }[] }): number | null => {
+      if (typeof q.effective_remaining_pct === "number" && Number.isFinite(q.effective_remaining_pct)) return q.effective_remaining_pct;
+      const w = (q.windows || []).map((x) => x.remaining_pct).filter((n) => typeof n === "number" && Number.isFinite(n));
+      return w.length > 0 ? Math.min(...w) : null;
+    };
+    const quotas = status?.quotas || [];
+    if (activePool) {
+      const match = quotas.find((q) => q.pool === activePool);
+      const pct = match ? poolPct(match) : null;
+      if (pct !== null) return `${Math.round(pct)}% left`;
+    }
+    const tankMatch = (status?.tanks || []).find((t) => t.enabled && t.logical_model === status?.foreground_model && typeof t.remaining_pct === "number");
+    if (tankMatch) return `${Math.round(tankMatch.remaining_pct)}% left`;
+    const healthyPcts = quotas.map(poolPct).filter((n): n is number => n !== null && n > 0);
+    if (healthyPcts.length > 0) return `${Math.round(Math.min(...healthyPcts))}% left`;
     return "";
-  }, [status?.quotas, status?.tanks, v2Usage]);
+  }, [status?.foreground_model, status?.quotas, status?.tanks, v2Usage]);
 
   const commandActions = useMemo(() => [
     { label: "Agent history", group: "Navigation", run: () => openAgentHistory() },
@@ -1457,7 +1477,7 @@ export default function App() {
           <span className="font-mono truncate max-w-[42vw] sm:max-w-64" title={status?.foreground_model || ""}>
             {status?.display_name || shortModelName(status?.foreground_model) || "No model"}
           </span>
-          {ambientQuota && <span className="font-mono tabular-nums text-[var(--ink-muted)] shrink-0" title="Lowest remaining quota">{ambientQuota}</span>}
+          {ambientQuota && <span className="font-mono tabular-nums text-[var(--ink-muted)] shrink-0" title="Active model pool quota remaining">{ambientQuota}</span>}
         </span>
       </footer>
 

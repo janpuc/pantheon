@@ -31,9 +31,9 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         </code>
       );
     } else if (raw.startsWith("**") && raw.endsWith("**")) {
-      nodes.push(<strong key={key} className="font-semibold text-[var(--ink-primary)]">{raw.slice(2, -2)}</strong>);
+      nodes.push(<strong key={key} className="font-semibold text-[var(--ink-primary)]">{renderInline(raw.slice(2, -2), key)}</strong>);
     } else if (raw.startsWith("*") && raw.endsWith("*")) {
-      nodes.push(<em key={key} className="italic">{raw.slice(1, -1)}</em>);
+      nodes.push(<em key={key} className="italic">{renderInline(raw.slice(1, -1), key)}</em>);
     } else if (raw.startsWith("[")) {
       const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(raw);
       if (m && isSafeHref(m[2])) {
