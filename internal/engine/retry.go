@@ -24,6 +24,7 @@ const (
 	ErrCodeInvalidRequest       = "invalid_request"
 	ErrCodeCancelled            = "cancelled"
 	ErrCodeProviderError        = "provider_error"
+	ErrCodeWorkError            = "work_error"
 
 	maxRetryAfterWait = 10 * time.Second
 )
@@ -126,7 +127,7 @@ func classifyErrorInternal(err error, statusCode int, retryAfter time.Duration, 
 	case slices.Contains([]int{http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound, http.StatusMethodNotAllowed}, statusCode):
 		return mk(ErrCodeInvalidRequest, "Request rejected by model provider", false)
 	case statusCode == http.StatusTooManyRequests ||
-		statusCode == 0 && containsAny(lower, "rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded"):
+		statusCode == 0 && containsAny(lower, "rate limit", "rate_limit", "too many requests", "resource_exhausted", "quota exceeded", "quota exhausted", "insufficient_quota"):
 		return mk(ErrCodeRateLimited, "Model rate-limited by provider", true)
 	case statusCode == http.StatusRequestTimeout || statusCode == http.StatusConflict || statusCode == http.StatusTooEarly:
 		return mk(ErrCodeUpstreamUnavailable, "Model provider temporarily unavailable", true)
@@ -153,6 +154,21 @@ func (e *EngineError) RefusedModel() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// ProviderFailure reports whether the workflow may fail over to another model.
+func (e *EngineError) ProviderFailure() bool {
+	if e == nil {
+		return false
+	}
+	switch e.Code {
+	case ErrCodeCancelled, ErrCodeOutputLimit, ErrCodeWorkError:
+		return false
+	case ErrCodeSubRunnerUnreachable, ErrCodeRateLimited, ErrCodeUpstreamUnavailable, ErrCodeTimeout, ErrCodeAuthExpired, ErrCodeProviderError:
+		return true
+	default:
+		return e.RefusedModel()
 	}
 }
 

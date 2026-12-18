@@ -32,12 +32,9 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 	var (
 		llmMu      sync.Mutex
 		llmPrompts []string
-		llmModels  []string
-		llmCalls   int
 	)
 	fakeGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Model    string `json:"model"`
 			Messages []struct {
 				Role    string `json:"role"`
 				Content string `json:"content"`
@@ -50,9 +47,6 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 			joined.WriteString("\n")
 		}
 		llmMu.Lock()
-		llmCalls++
-		callNum := llmCalls
-		llmModels = append(llmModels, req.Model)
 		llmPrompts = append(llmPrompts, joined.String())
 		llmMu.Unlock()
 
@@ -60,12 +54,7 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 		if strings.Contains(joined.String(), "blocker auditor") {
 			content = `{"clean":true,"summary":"No real blockers found.","blockers":[]}`
 		} else if strings.Contains(joined.String(), "senior Go software engineer") {
-			if callNum == 1 {
-				// First attempt intentionally fails sensor so steer + strike-2 escalation get exercised!
-				content = `{"summary":"initial draft","files":{"main.go":"package main\nfunc main(){}\n"}}`
-			} else {
-				content = `{"summary":"fixed with steer","files":{"main.go":"package main\nfunc main(){}\n"}}`
-			}
+			content = `{"summary":"Built with steer.","files":{"main.go":"package main\nfunc main(){}\n"}}`
 		} else {
 			content = "Grounded chat answer"
 		}
@@ -187,6 +176,7 @@ func TestV09PolicyScoreboardStepsSteerAndResume(t *testing.T) {
 		"run_id":     runID,
 		"project_id": "demo-v09",
 		"brief":      "Build a tiny demo",
+		"mode":       "bundle",
 		"budget":     map[string]any{"max_steps": 2, "max_wall_sec": 120},
 		"sensors": []brain.SensorSpec{
 			{Name: "true-check", Command: []string{"true"}, Timeout: 10},

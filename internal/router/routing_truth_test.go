@@ -8,9 +8,9 @@ import (
 func TestDeepPolicyDescriptionMatchesFrontierEscalationMode(t *testing.T) {
 	r, _ := newTestRouter(t)
 	for mode, want := range map[string]string{
-		"gate":  "automatically starting with the second build attempt",
+		"gate":  "never escalates",
 		"never": "never escalates",
-		"auto":  "automatically starting with the second build attempt",
+		"auto":  "same work failure twice in a row",
 	} {
 		r.SetRolesConfig(RolesConfig{EscalateToFrontier: mode})
 		policies, err := r.EffectivePolicies(t.Context(), "")

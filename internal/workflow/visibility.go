@@ -329,7 +329,7 @@ func (m *Manager) completeForWorkflowStreamLimit(ctx context.Context, model, rol
 		res = &engine.TurnResult{}
 	}
 	if err == nil && strings.TrimSpace(res.Text) == "" {
-		err = fmt.Errorf("Model returned an empty response")
+		err = workFailure(errors.New("Model returned an empty response"))
 	}
 	status, text := "ok", res.Text
 	if err != nil {

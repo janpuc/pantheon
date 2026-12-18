@@ -16,14 +16,11 @@ func isRootReadme(name string) bool {
 	return !strings.Contains(name, "/") && (name == "readme" || strings.HasPrefix(name, "readme."))
 }
 
-func selectWorkerMode(mode serverconfig.WorkerMode, repo workerCheckout) serverconfig.WorkerMode {
-	if mode == serverconfig.WorkerModeAgent || mode == serverconfig.WorkerModeBundle {
+func selectWorkerMode(mode serverconfig.WorkerMode) serverconfig.WorkerMode {
+	if mode == serverconfig.WorkerModeBundle {
 		return mode
 	}
-	if repo.HasNonReadme {
-		return serverconfig.WorkerModeAgent
-	}
-	return serverconfig.WorkerModeBundle
+	return serverconfig.WorkerModeAgent
 }
 
 func (m *Manager) prepareAgentWorkspace(ctx context.Context, h runtime.SandboxHandle, in RunInput, repo workerCheckout) (string, error) {

@@ -77,7 +77,7 @@ Inside a single database transaction, Pantheon:
 
 Every Space uses one of four explicit delivery modes. `manual` leaves a verified change ready for review, `land` lands it onto the Space main branch, `publish` lands and mirrors it to the remote repository, and `deploy` also verifies the revision-bound live check. Legacy `auto` resolves to `publish` for repo-backed Spaces and `land` for local Spaces, and `review` resolves to `manual`.
 
-Failed verification leaves a failed draft with the reason and an option to retry. It does not open a decision card. Model failover and Frontier escalation use the configured policy without asking. Pantheon asks before actions that cannot be undone. Old decision cards are still available through the Forge and Inbox APIs.
+Failed verification is retried by the same model and leaves a failed draft if the build gets stuck. It does not open a decision card. Provider failures can switch models within the same role and tier. Only `auto` can escalate a large build to Frontier after the same work failure repeats twice in a row. Pantheon asks before actions that cannot be undone. Old decision cards are still available through the Forge and Inbox APIs.
 
 Undo never rewrites a public branch. A Space with a remote gets a new revert commit and a normal push. A Space with no remote can reset its local main ref when that landing is still at its tip. If a revert conflicts or the remote rejects the push, Pantheon reports the failure instead of overwriting history.
 

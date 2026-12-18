@@ -77,10 +77,10 @@ type CostHint struct {
 
 func deepDescription(mode string) string {
 	switch mode {
-	case "never":
-		return "Explicit /deep reasoning. Forge never escalates to Frontier automatically."
+	case "auto":
+		return "Explicit /deep reasoning. Forge retries with deep only after the same model hits the same work failure twice in a row on a checkout with at least 40 tracked product files."
 	default:
-		return "Explicit /deep reasoning. Forge can use the configured deep policy automatically starting with the second build attempt after a failure."
+		return "Explicit /deep reasoning. Forge never escalates to Frontier automatically."
 	}
 }
 

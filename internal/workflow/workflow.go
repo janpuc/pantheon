@@ -1092,7 +1092,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	useAgent := false
 	if in.JournalVersion >= agentJournalVersion {
 		mode, err := runStepJSON(runStep, "select_worker_mode", func(sctx context.Context) (serverconfig.WorkerMode, error) {
-			mode := selectWorkerMode(in.Mode, repo)
+			mode := selectWorkerMode(in.Mode)
 			var err error
 			if in.JournalVersion >= agentBudgetJournalVersion {
 				err = m.Brain.Store.SetRunModeAndBudget(sctx, in.RunID, string(mode), selectedRunBudget(in, mode))
@@ -1175,9 +1175,41 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	)
 
 	const maxModelFailovers = 4
-	steerInterrupts, attempt, failovers, rotatedAt := 0, 0, 0, 0
+	steerInterrupts, attempt, failovers := 0, 0, 0
 	failedModels := make(map[string]bool)
-	var nextModel string
+	var nextModel, nextRole, nextReason string
+	recordWorkFailure := func(iter int, signature, issue string) error {
+		tripped, _ := breaker.Record(signature, "")
+		if iter < maxIter && breaker.Consecutive() == 2 && activeRole != string(router.RoleDeep) &&
+			repo.TrackedProductFiles >= frontierMinProductFiles {
+			model, err := runStepJSON(runStep, fmt.Sprintf("escalate_frontier_%d", attempt), func(sctx context.Context) (string, error) {
+				if m.Router == nil || m.Router.RolesConfig().EffectiveFrontierEscalation() != "auto" {
+					return "", nil
+				}
+				dec := m.Router.ResolveRoleWithContext(sctx, router.RoleDeep, in.Purpose, in.ProjectID, "", "")
+				if dec.Model == "" || strings.EqualFold(dec.Model, activeModel) ||
+					failedModels[strings.ToLower(dec.Model)] || !m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) {
+					return "", nil
+				}
+				return dec.Model, nil
+			})
+			if err != nil {
+				runSpan.End(err)
+				return err
+			}
+			if model != "" {
+				nextRole, nextModel, nextReason = string(router.RoleDeep), model, "Repeated work failure on a large checkout"
+				return nil
+			}
+		}
+		// If there are no attempts left, explain what stopped the build even
+		// when the failures did not repeat enough to trip the breaker.
+		if tripped || iter == maxIter {
+			loopBroken = tripped
+			lastError = stalledBuildSummary(issue)
+		}
+		return nil
+	}
 	for iter := 1; iter <= maxIter; iter++ {
 		if !reliableJournal {
 			if err := m.runStopError(ctx, in.RunID); err != nil {
@@ -1188,10 +1220,9 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		attempt++
 		previousModel := activeModel
 		if nextModel != "" {
-			activeModel, activeReason = nextModel, "Previous model refused the request"
-			if reliableJournal {
-				activeReason = "Previous model failed generation"
-			}
+			activeRole, activeModel, activeReason = nextRole, nextModel, nextReason
+			breaker = runtime.NewLoopBreaker(in.Budget.MaxStrikes)
+			agent.hadFailover = true
 		}
 		stepAttempt := attempt
 		if legacyJournal {
@@ -1230,66 +1261,6 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			}
 		}
 
-		// Strike-2 retry routing governed by declarative roles.escalateToFrontier (gate | never | auto).
-		if nextModel == "" && iter >= 2 && lastError != "" && activeRole != string(router.RoleDeep) && m.Router != nil && (!reliableJournal || rotatedAt != iter) {
-			rot, err := runStepJSON(runStep, fmt.Sprintf("rotate_workhorse_%d", iter), func(sctx context.Context) (map[string]string, error) {
-				if m.Router.RolesConfig().EffectiveFrontierEscalation() != "never" {
-					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleDeep, in.Purpose, in.ProjectID, "", "")
-					if dec.Model != "" && dec.Model != activeModel && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) && (!reliableJournal || !failedModels[strings.ToLower(dec.Model)]) {
-						return map[string]string{
-							"role":   string(router.RoleDeep),
-							"model":  dec.Model,
-							"reason": "strike-2 frontier escalation (auto)",
-						}, nil
-					}
-				}
-				var candidates []string
-				if pols, err := m.Router.EffectivePolicies(sctx, in.ProjectID); err == nil {
-					for _, p := range pols {
-						if p.Role == router.RoleCode {
-							if p.PrimaryModel != "" && !m.Router.IsFrontier(p.PrimaryModel) && m.backgroundFailoverAllowed(in.Purpose, activeModel, p.PrimaryModel) {
-								candidates = append(candidates, p.PrimaryModel)
-							}
-							for _, fb := range p.Fallbacks {
-								if !m.Router.IsFrontier(fb) && m.backgroundFailoverAllowed(in.Purpose, activeModel, fb) {
-									candidates = append(candidates, fb)
-								}
-							}
-							break
-						}
-					}
-				}
-				var blocked map[string]bool
-				if reliableJournal {
-					blocked = failedModels
-				}
-				nextModel := router.NextCrossFamilyFallback(activeModel, candidates, blocked)
-				if nextModel == "" {
-					dec := m.Router.ResolveRoleWithContext(sctx, router.RoleCode, in.Purpose, in.ProjectID, "", activeModel)
-					if dec.Model != "" && dec.Model != activeModel && !m.Router.IsFrontier(dec.Model) && m.backgroundFailoverAllowed(in.Purpose, activeModel, dec.Model) {
-						nextModel = dec.Model
-					}
-				}
-				if nextModel == "" || failedModels[strings.ToLower(nextModel)] {
-					return nil, nil
-				}
-				return map[string]string{
-					"role":   string(router.RoleCode),
-					"model":  nextModel,
-					"reason": "strike-2 cross-family workhorse retry",
-				}, nil
-			})
-			if err != nil && (reliableJournal || isRunStopError(err)) {
-				runSpan.End(err)
-				return nil, err
-			}
-			rotatedAt = iter
-			if rot["model"] != "" {
-				activeRole, activeModel, activeReason = rot["role"], rot["model"], rot["reason"]
-				agent.hadFailover = true
-			}
-		}
-
 		if in.Origin != nil && previousModel != activeModel {
 			if _, err := runStep(fmt.Sprintf("post_run_fork_%d", attempt), func(sctx context.Context) ([]byte, error) {
 				fork := in
@@ -1323,14 +1294,14 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			stopTracker := tracker.start(sctx, genCancel)
 			runCopy := in
 			runCopy.Role, runCopy.Model, runCopy.RouteReason = activeRole, activeModel, activeReason
-			feedback := lastError
-			if repairFeedback != "" {
-				feedback = strings.TrimSpace(lastError + "\n" + repairFeedback)
-			}
+			feedback := firstNonEmpty(repairFeedback, lastError)
 			b, err := m.generateProjectFilesStream(genCtx, handle, runCopy, repo, feedback, steerHistory, func(ev engine.StreamEvent) {
 				tracker.onEvent(sctx, ev)
 			})
 			stopTracker()
+			if b != nil {
+				m.saveGenerationUsage(sctx, in, totalIn+b.InputTokens, totalCached+b.CachedTokens, totalOut+b.OutputTokens)
+			}
 			if stopErr := m.runStopError(sctx, in.RunID); stopErr != nil {
 				return generatedBundle{}, stopErr
 			}
@@ -1346,23 +1317,17 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					b.Interrupted = true
 					return *b, nil
 				}
-				if legacyJournal {
-					m.finishVisibleStep(sctx, st, false, "Code generation failed", nil, "", err.Error(), 0)
-					return generatedBundle{}, err
-				}
-				ee := engine.ClassifyError(err, 0)
-				outcome := "Pantheon could not generate files"
-				if !reliableJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) && m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false) != "" {
-					outcome = "Pantheon switched to the next model"
-				}
-				ee = ee.WithModelOutcome(activeModel, outcome)
-				if errors.Is(err, errNoChangedFiles) {
-					ee.Summary = "The model did not change any product files. No verification ran."
-				} else if errors.Is(err, errInvalidBundle) {
-					ee.Summary = "Pantheon could not read the generated file bundle. No verification ran."
-					if reliableJournal {
-						ee.Summary = redact.RedactText(err.Error()) + ". No verification ran."
+				ee := classifyGenerationFailure(err)
+				if ee.ProviderFailure() {
+					outcome := "Pantheon could not generate files"
+					if !reliableJournal && m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false) != "" {
+						outcome = "Pantheon switched to the next model"
 					}
+					ee = ee.WithModelOutcome(activeModel, outcome)
+				}
+				ee.Detail, ee.Summary = redact.RedactText(ee.Detail), redact.RedactText(ee.Summary)
+				if errors.Is(err, errNoChangedFiles) || errors.Is(err, errInvalidBundle) {
+					ee.Summary = ee.Detail + ". No verification ran."
 				}
 				if b == nil {
 					b = &generatedBundle{}
@@ -1432,19 +1397,23 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				if berr == nil {
 					berr = context.Canceled
 				}
-				ee = engine.ClassifyError(berr, 0)
+				ee = classifyGenerationFailure(berr)
 			}
 			lastError, lastDetail = ee.Summary, ee.Detail
-			if bundle.BudgetStopped {
+			if bundle.BudgetStopped || ee.Code == engine.ErrCodeCancelled {
 				break
 			}
-			if reliableJournal && bundle.Failure != nil && ee.Code != engine.ErrCodeCancelled {
+			if ee.ProviderFailure() {
 				failedModels[strings.ToLower(activeModel)] = true
-				next, err := runStepJSON(runStep, fmt.Sprintf("failover_model_%d", attempt), func(sctx context.Context) (string, error) {
+				stepName := "failover_model"
+				if !reliableJournal {
+					stepName = "refused_model"
+				}
+				next, err := runStepJSON(runStep, fmt.Sprintf("%s_%d", stepName, attempt), func(sctx context.Context) (string, error) {
 					if failovers >= maxModelFailovers {
 						return "", nil
 					}
-					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, true), nil
+					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, reliableJournal), nil
 				})
 				if err != nil {
 					runSpan.End(err)
@@ -1454,29 +1423,15 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 					break
 				}
 				failovers++
-				nextModel = next
-				agent.hadFailover = true
+				nextRole, nextModel, nextReason = activeRole, next, "Previous model had a provider failure"
 				iter--
 				continue
 			}
-			if !reliableJournal && !legacyJournal && (ee.RefusedModel() || ee.Code == engine.ErrCodeTimeout) {
-				if next, _ := runStepJSON(runStep, fmt.Sprintf("refused_model_%d", attempt), func(sctx context.Context) (string, error) {
-					return m.nextConfiguredModel(sctx, in.ProjectID, in.Purpose, activeRole, activeModel, failedModels, false), nil
-				}); next != "" {
-					failedModels[strings.ToLower(activeModel)], nextModel = true, next
-					agent.hadFailover = true
-					iter--
-					continue
-				}
-				break
+			repairFeedback = firstNonEmpty(lastDetail, lastError)
+			if err := recordWorkFailure(iter, repairFeedback, repairFeedback); err != nil {
+				return nil, err
 			}
-			tripped, _ := breaker.Record(lastError, "")
-			stop := ee.Code == engine.ErrCodeCancelled
-			if legacyJournal {
-				stop = !ee.Retryable && (stop || ee.Code == engine.ErrCodeAuthExpired || ee.Code == engine.ErrCodeInvalidRequest)
-			}
-			if tripped || stop {
-				loopBroken = true
+			if loopBroken {
 				break
 			}
 			continue
@@ -1495,8 +1450,10 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 			lastVerdict, diffStat, diffPatch = nil, "", lastBundle.DiffPatch
 			lastError, lastDetail = "Forge cannot publish the change.", lastBundle.PublishRejection
 			repairFeedback = "Forge cannot publish the change. Fix these files in the same checkout:\n" + lastBundle.PublishRejection
-			if tripped, _ := breaker.Record(lastError, lastBundle.PublishRejection); tripped && iter > 1 {
-				loopBroken = true
+			if err := recordWorkFailure(iter, lastDetail, lastDetail); err != nil {
+				return nil, err
+			}
+			if loopBroken {
 				break
 			}
 			continue
@@ -1586,9 +1543,12 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 				lastDetail = redact.RedactText(serr.Error())
 				break
 			}
-			lastError = serr.Error()
-			if tripped, _ := breaker.Record(lastError, ""); tripped && (!reliableJournal || iter > 1) {
-				loopBroken = true
+			lastDetail = redact.RedactText(serr.Error())
+			lastError, repairFeedback = lastDetail, lastDetail
+			if err := recordWorkFailure(iter, lastDetail, lastDetail); err != nil {
+				return nil, err
+			}
+			if loopBroken {
 				break
 			}
 			continue
@@ -1596,9 +1556,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		sandboxWritten = lastBundle.Files
 		lastVerdict, diffStat, diffPatch = sr.Verdicts, sr.DiffStat, sr.DiffPatch
 		var errParts []string
+		var issue string
 		for _, v := range sr.Verdicts {
 			if !v.Passed {
 				errParts = append(errParts, fmt.Sprintf("%s (exit %d): %s", v.Name, v.ExitCode, v.Output))
+				issue = firstNonEmpty(issue, sensorFailureIssue(v))
 			}
 		}
 		if budgetHit != "" {
@@ -1617,13 +1579,11 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		}
 		agent.failedVerify++
 		lastError, lastDetail = "Verification sensors failed.", strings.Join(errParts, "\n")
-		if legacyJournal {
-			lastError = lastDetail
-		} else if reliableJournal {
-			repairFeedback = lastDetail
+		repairFeedback = lastDetail
+		if err := recordWorkFailure(iter, lastDetail, issue); err != nil {
+			return nil, err
 		}
-		if tripped, _ := breaker.Record(lastError, strings.Join(lastBundle.changedPaths(), ",")); tripped && (!reliableJournal || iter > 1) {
-			loopBroken = true
+		if loopBroken {
 			break
 		}
 	}
@@ -2063,6 +2023,15 @@ func (m *Manager) retainVerifiedClaim(ctx context.Context, projectID string, ver
 	_ = m.Brain.Retain(ctx, &brain.Claim{Scope: scope, Layer: brain.LayerExperience, Statement: stmt, Confidence: 0.95})
 }
 
+func (m *Manager) saveGenerationUsage(ctx context.Context, in RunInput, input, cached, output int) {
+	// An operator cancellation can arrive while a generation is returning usage.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := m.Brain.Store.SetRunTokenTotals(saveCtx, in.RunID, in.ProjectID, input, cached, output); err != nil {
+		m.Logger.Warn("could not save live run token totals", "run_id", in.RunID, "err", err)
+	}
+}
+
 func (m *Manager) generateProjectFilesStream(ctx context.Context, h runtime.SandboxHandle, in RunInput, repo workerCheckout, previousError string, steers []string, onEvent func(engine.StreamEvent)) (*generatedBundle, error) {
 	sysPrompt := `You are a senior Go software engineer inside an isolated build sandbox.
 Return only a single raw JSON object with the keys "summary" and "files". The summary describes the code changes in one sentence. The files object maps paths relative to the repository root to the complete new content of each file.
@@ -2128,7 +2097,7 @@ The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-
 	if repo.Commit != "" {
 		base, err := m.readWorkerBase(ctx, h, in.ProjectID, repo, mapKeys(bundle.Files))
 		if err != nil {
-			return &bundle, err
+			return &bundle, workFailure(err)
 		}
 		if in.JournalVersion >= reliabilityJournalVersion {
 			if err := validateProtectedPaths(in.Brief, base, bundle.Files); err != nil {

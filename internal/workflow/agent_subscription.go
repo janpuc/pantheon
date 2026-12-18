@@ -25,7 +25,7 @@ type journalAgentSession struct {
 	ToolCount int `json:"tool_count,omitempty"`
 }
 
-func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, in RunInput, h runtime.SandboxHandle, opts agenttools.Options, a *agentConversation, attempt int) (journalAgentTurn, error) {
+func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, in RunInput, h runtime.SandboxHandle, opts agenttools.Options, a *agentConversation, attempt int, priorUsage engine.CompletionUsage) (journalAgentTurn, error) {
 	name := fmt.Sprintf("agent_session_%d", attempt)
 	seq := nextSeq()
 	res, err := runStepJSON(runStep, name, func(ctx context.Context) (journalAgentSession, error) {
@@ -33,7 +33,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			return journalAgentSession{}, err
 		}
 		var count atomic.Int32
-		turn, err := m.trackAgentModel(ctx, in, seq, attempt, name, agentSubscriptionTimeout, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
+		turn, err := m.trackAgentModel(ctx, in, seq, attempt, name, agentSubscriptionTimeout, priorUsage, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
 			adapterName, _, _ := engine.ResolveSubModel(in.Model)
 			if m.Engines == nil {
 				return engine.APIToolTurn{}, fmt.Errorf("Subscription adapter %s is not configured", adapterName)

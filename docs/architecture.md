@@ -84,7 +84,7 @@ Pantheon uses two distinct execution paths depending on whether work is interact
    - **Plan and route**: resolves the `code` role (failing over across included pools when usage crosses `90%`).
    - **Provision worker**: creates a hardened non-root Kubernetes Job (`pantheon-worker`) with ephemeral emptyDir workspace and optional shared `mise` tool cache PVC.
    - **Generate, test, and iterate**: applies changes, runs auto-detected language sensors (`go test`, `npm test`, `pytest`, `cargo test`, `ruff`, `tsc`), records every step to the vertical Step Rail, and injects any live human Steer messages between turns.
-   - **Loop-Breaker**: if checks fail twice consecutively on the same error class, rotates to the next workhorse model of another family. After three failed strikes, stops safely and turns the change into a change that needs you, so you can approve an explicit Frontier pass or retry it.
+   - **Loop-Breaker**: work failures go back to the same model. At the strike limit a stuck build leaves a failed draft with the reason. Provider failures can fail over within the same role and tier without consuming a strike.
    - **Decision gate**: bundles the verified diff, files, and sensor logs into an artifact, sends an RFC 8291 Web Push notification, and suspends at `0 B` worker RAM until you answer in The Forge.
 
 ## Storage Schema (SQLite vs PostgreSQL)
@@ -154,12 +154,12 @@ Pantheon routes every turn and background job through a declarative model hierar
 
 | Model tier | Meaning | Typical use |
 | --- | --- | --- |
-| `frontier` | The strongest models. They are never picked silently | Explicit `/deep` answers, an explicit model choice, and a decision you approve in the Forge |
+| `frontier` | The strongest models | Explicit deep work and opt-in escalation for stuck large builds |
 | `workhorse` | The daily drivers of chat, code and review | Interactive work and background builds |
 | `fast` | Cheap and quick models for bulk work | Build briefs, parallel sub-queries, titles, and memory compaction |
 | `micro` | Tiny local or remote models for micro tasks | Inline ghost text, short slugs, command classification |
 
-Five work roles decide what a call is for: `chat`, `code`, `fast`, `deep` and `review`. A sixth helper role, `microTask`, serves the micro tier only. `roles.escalateToFrontier` decides whether a build may reach the `frontier` tier on its own (`gate`, the default, `never`, or `auto`). See [routing-and-quotas.md](routing-and-quotas.md).
+Five work roles decide what a call is for: `chat`, `code`, `fast`, `deep` and `review`. A sixth helper role, `microTask`, serves the micro tier only. Only `roles.escalateToFrontier: auto` allows a retry with `deep` after the same model hits the same work failure twice in a row and the checkout started with at least 40 tracked product files. The default `gate` and `never` do not escalate automatically. See [routing-and-quotas.md](routing-and-quotas.md).
 
 ## Full-Stack Observability (Logs, Traces, Metrics, and Grafana)
 

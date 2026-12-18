@@ -107,9 +107,9 @@ func (a *agentConversation) appendUser(text string) {
 	a.history = append(a.history, engine.Message{Role: "user", Content: text})
 }
 
-func (a *agentConversation) appendFeedback(feedback, verification string, steers []string) {
-	if verification != "" {
-		a.appendUser("Verification failed. Fix the issues in the same checkout and verify again:\n" + redact.RedactText(verification))
+func (a *agentConversation) appendFeedback(feedback, repair string, steers []string) {
+	if repair != "" {
+		a.appendUser("Fix the failure in the same checkout and verify again:\n" + redact.RedactText(repair))
 	} else if feedback != "" {
 		a.appendUser("The previous attempt did not finish. Continue in the same checkout.\n" + redact.RedactText(feedback))
 	}
@@ -265,6 +265,11 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 	turnLimit := agentTurnLimit(in)
 	stopTurns := func() { stop("turns", fmt.Sprintf("Pantheon reached the agent's %d-turn limit.", turnLimit)) }
 	for n := 1; ; n++ {
+		priorUsage := engine.CompletionUsage{
+			InputTokens:  used.InputTokens + bundle.InputTokens,
+			CachedTokens: used.CachedTokens + bundle.CachedTokens,
+			OutputTokens: used.OutputTokens + bundle.OutputTokens,
+		}
 		remaining := 0
 		if budget.MaxTokens > 0 {
 			remaining = budget.MaxTokens - outputUsed()
@@ -296,7 +301,7 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 		// the whole session in one call and enforces its own MaxSteps.
 		a.setFinishReserve(finishReserve && !sub)
 		if sub {
-			result, err := m.runAgentSubscription(runStep, nextSeq, in, h, opts, a, attempt)
+			result, err := m.runAgentSubscription(runStep, nextSeq, in, h, opts, a, attempt, priorUsage)
 			if err != nil {
 				return bundle, err
 			}
@@ -330,7 +335,7 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 			availableTools = restrictAgentToolsToFinishReserve(availableTools)
 		}
 		turn, err := runStepJSON(runStep, turnName, func(ctx context.Context) (journalAgentTurn, error) {
-			return m.runAgentModelTurn(ctx, in, a.request(in), availableTools, remaining, seq, attempt, turnName)
+			return m.runAgentModelTurn(ctx, in, a.request(in), availableTools, remaining, seq, attempt, turnName, priorUsage)
 		})
 		if err != nil {
 			return bundle, err
@@ -425,8 +430,8 @@ func collectAgentChange(ctx context.Context, in RunInput, tools *agenttools.Tool
 		err = errNoChangedFiles
 	}
 	if err != nil {
-		failure := agentFailure(in, err)
-		failure.Summary = redact.RedactText(err.Error()) + ". No verification ran."
+		failure := workFailure(err)
+		failure.Summary += ". No verification ran."
 		return generatedBundle{Failure: failure}
 	}
 	bundle := generatedBundle{Files: changes.Files, DeletedFiles: changes.DeletedFiles, PublishRejection: redact.RedactText(strings.Join(changes.Rejected, "\n"))}
@@ -463,14 +468,17 @@ func (b generatedBundle) changedPaths() []string {
 }
 
 func agentFailure(in RunInput, err error) *engine.EngineError {
-	failure := engine.ClassifyError(err, 0).WithModelOutcome(in.Model, "Pantheon could not finish this agent attempt")
+	failure := engine.ClassifyError(err, 0)
+	if failure.ProviderFailure() {
+		failure = failure.WithModelOutcome(in.Model, "Pantheon could not finish this agent attempt")
+	}
 	failure.Detail = redact.RedactText(failure.Detail)
 	failure.Summary = redact.RedactText(failure.Summary)
 	return failure
 }
 
-func (m *Manager) runAgentModelTurn(ctx context.Context, in RunInput, req engine.TurnRequest, tools []map[string]any, remaining, seq, attempt int, stepName string) (journalAgentTurn, error) {
-	return m.trackAgentModel(ctx, in, seq, attempt, stepName, genAttemptTimeout, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
+func (m *Manager) runAgentModelTurn(ctx context.Context, in RunInput, req engine.TurnRequest, tools []map[string]any, remaining, seq, attempt int, stepName string, priorUsage engine.CompletionUsage) (journalAgentTurn, error) {
+	return m.trackAgentModel(ctx, in, seq, attempt, stepName, genAttemptTimeout, priorUsage, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
 		if m.LLM == nil {
 			return engine.APIToolTurn{}, fmt.Errorf("LLM adapter not configured")
 		}
@@ -478,7 +486,7 @@ func (m *Manager) runAgentModelTurn(ctx context.Context, in RunInput, req engine
 	})
 }
 
-func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt int, name string, timeout time.Duration, call func(context.Context, func(engine.StreamEvent)) (engine.APIToolTurn, error)) (journalAgentTurn, error) {
+func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt int, name string, timeout time.Duration, priorUsage engine.CompletionUsage, call func(context.Context, func(engine.StreamEvent)) (engine.APIToolTurn, error)) (journalAgentTurn, error) {
 	ctx, span := telemetry.StartSpan(ctx, "model.turn", map[string]any{"role": in.Role, "model": in.Model, "attempt": attempt})
 	st := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, name, "generate", in.Role, in.Model, in.RouteReason, "Running agent model turn")
 	st.Attempt = attempt
@@ -503,6 +511,8 @@ func (m *Manager) trackAgentModel(ctx context.Context, in RunInput, seq, attempt
 	}
 	stopTrack()
 	span.End(err)
+	m.saveGenerationUsage(ctx, in, priorUsage.InputTokens+turn.Usage.InputTokens,
+		priorUsage.CachedTokens+turn.Usage.CachedTokens, priorUsage.OutputTokens+turn.Usage.OutputTokens)
 	comp := makeCompletion(turn.Message.Content, turn.Usage.InputTokens, turn.Usage.CachedTokens, turn.Usage.OutputTokens, start, firstAt)
 	result := journalAgentTurn{APIToolTurn: turn, TokensPerSec: comp.TokensPerSec, TTFTMs: comp.TTFTMs}
 	st.OutputTokens = max(st.OutputTokens, turn.Usage.OutputTokens)

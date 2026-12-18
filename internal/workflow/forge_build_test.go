@@ -129,19 +129,19 @@ func TestRepoBackedBuildUsesPinnedForgeBaseAndRejectsModuleChange(t *testing.T) 
 				t.Errorf("repository context omitted %q", want[:min(len(want), 80)])
 			}
 		}
-		if req.Model == "openai/primary-test" {
-			respondBundle(w, "Replaced the module.", map[string]string{"go.mod": "module example.org/wrong\n"})
-			return
+		if req.Model != "openai/primary-test" {
+			t.Errorf("the protected path rejection changed the model to %q", req.Model)
 		}
 		if !strings.Contains(prompt, "go.mod changes the existing module line") {
-			t.Error("next model did not receive the protected path rejection")
+			respondBundle(w, "Replaced the module.", map[string]string{"go.mod": "module example.org/wrong\n"})
+			return
 		}
 		respondBundle(w, "Added the feature.", map[string]string{path: source + "\nfunc Feature() {}\n"})
 	}))
 	defer srv.Close()
 	m := buildTestManager(t, srv)
 	in := testBuildInput(t, m, brief)
-	in.JournalVersion, in.Budget.MaxSteps = reliabilityJournalVersion, 1
+	in.JournalVersion = reliabilityJournalVersion
 	in.RepoURL = "file:///unused-external-checkout"
 	seed := &brain.ForgeChange{ID: "seed-repo", SpaceID: in.ProjectID, Status: brain.ForgeStatusReady, Files: map[string]string{"go.mod": module, path: source}}
 	if err := m.Brain.Store.UpsertForgeChange(t.Context(), seed); err != nil {
@@ -161,7 +161,7 @@ func TestRepoBackedBuildUsesPinnedForgeBaseAndRejectsModuleChange(t *testing.T) 
 		return fn(t.Context())
 	})
 	if err != nil || v == nil || !v.Success || !slices.Equal(v.FilesCreated, []string{path}) {
-		t.Fatalf("protected bundle did not fail over to a valid change: %+v %v", v, err)
+		t.Fatalf("protected bundle did not repair to a valid change: %+v %v", v, err)
 	}
 	ch, err := m.Brain.Store.GetForgeChangeByRun(t.Context(), in.RunID)
 	if err != nil || !slices.Equal(ch.ParentIDs, []string{base}) {
@@ -528,15 +528,20 @@ func (rt *repairTestRuntime) Exec(ctx context.Context, h runtime.SandboxHandle, 
 	return rt.fakeRuntime.Exec(ctx, h, cmd, opts)
 }
 
-func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
+func TestDurableProviderFailoverPreservesRepairIteration(t *testing.T) {
 	const (
 		first  = "openai/primary-test"
-		second = "anthropic/claude-test"
-		third  = "google/gemini-test"
-		fourth = "opencode-go/repair-test"
+		second = "openai/second-test"
+		third  = "sub/claude/worker-test"
+		fourth = "openai/fallback-test"
 	)
 	models := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/turn" {
+			models <- third
+			http.Error(w, "subscription runner unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		var req struct {
 			Model    string
 			Messages []engine.Message
@@ -545,30 +550,41 @@ func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
 		models <- req.Model
 		switch req.Model {
 		case first:
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":50}}\n\n")
+			http.Error(w, "quota exceeded", http.StatusTooManyRequests)
 		case second:
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		case third, fourth:
-			if req.Model == fourth && !strings.Contains(req.Messages[len(req.Messages)-1].Content, "missing main.go marker") {
+			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+		case fourth:
+			if len(models) == 5 && !strings.Contains(req.Messages[len(req.Messages)-1].Content, "missing main.go marker") {
 				t.Error("repair did not receive sensor feedback")
 			}
 			respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+		default:
+			t.Errorf("unexpected model %q", req.Model)
 		}
 	}))
 	defer srv.Close()
 	m := buildTestManager(t, srv)
-	m.LLM.IdleReadTimeout = 100 * time.Millisecond
+	m.LLM.RetryBackoffs = []time.Duration{}
+	sub := engine.NewRemoteSubAdapter("claude-cli", srv.URL, "", "")
+	sub.RetryBackoffs = []time.Duration{}
+	m.Engines = engine.NewRegistry(sub)
+	if err := m.Router.SeedConfiguredModels(t.Context(), srv.URL, "", []router.ModelConfig{
+		{ID: first, Tier: router.TierWorkhorse},
+		{ID: second, Tier: router.TierWorkhorse},
+		{ID: third, Tier: router.TierWorkhorse},
+		{ID: fourth, Tier: router.TierWorkhorse},
+		{ID: "openai/frontier-test", Tier: router.TierFrontier},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	rt := &repairTestRuntime{}
 	m.Runtime = rt
 	roles := m.Router.RolesConfig()
-	roles.Code.Fallbacks = []string{second, third, fourth}
+	roles.Code.Fallbacks = []string{"openai/frontier-test", second, third, fourth}
+	roles.EscalateToFrontier = "auto"
 	m.Router.SetRolesConfig(roles)
 	in := testBuildInput(t, m, "Create a package")
 	in.JournalVersion = reliabilityJournalVersion
-	in.Budget.MaxSteps, in.Budget.MaxStrikes = 2, 1
 	type entry struct {
 		name   string
 		output []byte
@@ -582,18 +598,29 @@ func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
 		return out, err
 	})
 	if err != nil || v == nil || !v.Success || rt.verifications != 2 {
-		t.Fatalf("expected successful repair after two model failures: %+v %v, verifications=%d", v, err, rt.verifications)
+		t.Fatalf("provider failures consumed repair attempts: %+v %v, verifications=%d", v, err, rt.verifications)
 	}
 	var got []string
 	for len(models) > 0 {
 		got = append(got, <-models)
 	}
-	if !slices.Equal(got, []string{first, second, third, fourth}) {
-		t.Fatalf("failed models were not skipped: %v", got)
+	if !slices.Equal(got, []string{first, second, third, fourth, fourth}) {
+		t.Fatalf("provider failover did not stay on the code tier: %v", got)
 	}
-	run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
-	if err != nil || run.InputTokens != 10 || run.OutputTokens <= 50 {
-		t.Fatalf("failed attempt usage was not included: %+v %v", run, err)
+	steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failures []string
+	for _, step := range steps {
+		if step.Phase == "generate" && step.Status == "failed" {
+			failures = append(failures, step.Summary)
+		}
+	}
+	for i, reason := range []string{"provider rate limit", "provider unavailable", "model runner unavailable"} {
+		if len(failures) != 3 || !strings.Contains(failures[i], reason) {
+			t.Fatalf("wrong provider failure summaries: %v", failures)
+		}
 	}
 	v, err = m.executeRunSteps(t.Context(), in, func(name string, _ func(context.Context) ([]byte, error)) ([]byte, error) {
 		if len(journal) == 0 || journal[0].name != name {
@@ -605,6 +632,73 @@ func TestDurableModelFailoverPreservesRepairIteration(t *testing.T) {
 	})
 	if err != nil || v == nil || !v.Success || len(journal) != 0 {
 		t.Fatalf("failover journal did not replay: %+v %v", v, err)
+	}
+}
+
+func TestInvalidBundleRetriesSameModelWithExactRejection(t *testing.T) {
+	for _, version := range []int{1, reliabilityJournalVersion} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			requests := make(chan string, 3)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Model    string
+					Messages []engine.Message
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				requests <- req.Model
+				if len(requests) == 1 {
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{bad json}"}}]}`)
+					return
+				}
+				const rejection = "Invalid generated file bundle: invalid character 'b' looking for beginning of object key string"
+				if body := req.Messages[len(req.Messages)-1].Content; !strings.Contains(body, rejection) {
+					t.Errorf("missing exact bundle rejection in repair prompt: %s", body)
+				}
+				respondBundle(w, "Added main.", map[string]string{"main.go": "package main"})
+			}))
+			defer srv.Close()
+			m := buildTestManager(t, srv)
+			in := testBuildInput(t, m, "Create a package")
+			in.JournalVersion = version
+			v, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || !v.Success || len(requests) != 2 {
+				t.Fatalf("expected same-model repair: %+v %v, requests=%d", v, err, len(requests))
+			}
+			if first, second := <-requests, <-requests; first != in.Model || second != in.Model {
+				t.Fatalf("bundle rejection rotated the model: %s, %s", first, second)
+			}
+		})
+	}
+}
+
+func TestClassifyGenerationFailureKeepsBundleRejectionsOnSameModel(t *testing.T) {
+	for _, cause := range []error{errInvalidBundle, errNoChangedFiles} {
+		err := fmt.Errorf("generation rejected: %w", cause)
+		if classified := engine.ClassifyError(err, 0); classified.Code != engine.ErrCodeProviderError {
+			t.Fatalf("expected generic engine classification, got %+v", classified)
+		}
+		failure := classifyGenerationFailure(err)
+		if failure.ProviderFailure() || failure.Detail != err.Error() || !errors.Is(failure, cause) {
+			t.Fatalf("expected work failure preserving rejection: %+v", failure)
+		}
+	}
+}
+
+func TestValidateProtectedPathsKeepsShortFilesEditable(t *testing.T) {
+	const seed = "# test-space\n"
+	if err := validateProtectedPaths("Describe the app", map[string]string{"README.md": seed, "short.txt": "1\n2\n3\n4\n"},
+		map[string]string{"README.md": "# Todo\n\nTrack your tasks.\n", "short.txt": "rewritten\n"}); err != nil {
+		t.Fatalf("short file rewrite rejected: %v", err)
+	}
+	for _, tc := range []struct{ path, before, after, want string }{
+		{"existing.txt", strings.Repeat("preserve this line\n", 100), "gutted\n", "remove more than half"},
+		{"existing.txt", "1\n2\n3\n4\n5\n", "rewritten\n", "remove more than half"},
+		{"go.mod", "module example.com/old\n", "module example.com/new\n", "changes the existing module line"},
+		{"README.md", seed, " \n", "replace an existing file with empty content"},
+	} {
+		if err := validateProtectedPaths("Describe the app", map[string]string{tc.path: tc.before}, map[string]string{tc.path: tc.after}); !errors.Is(err, errInvalidBundle) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("expected %q for %s, got %v", tc.want, tc.path, err)
+		}
 	}
 }
 
@@ -696,7 +790,7 @@ func TestNoProductChangesLeadVerdictAndDoNotCreateVerifyStep(t *testing.T) {
 	m := buildTestManager(t, srv)
 	in := testBuildInput(t, m, "Make a change")
 	v, err := m.executeRunSteps(t.Context(), in, nil)
-	if err != nil || v.Success || !strings.Contains(v.Summary, "did not change any product files") || len(v.FilesCreated) != 0 || len(v.Sensors) != 1 || v.Sensors[0].Status != "skipped" {
+	if err != nil || v.Success || !strings.Contains(v.Summary, "returned no changed product files") || len(v.FilesCreated) != 0 || len(v.Sensors) != 1 || v.Sensors[0].Status != "skipped" {
 		t.Fatalf("misleading verdict: %+v %v", v, err)
 	}
 	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
@@ -714,8 +808,9 @@ func TestNoProductChangesLeadVerdictAndDoNotCreateVerifyStep(t *testing.T) {
 	}
 }
 
-func TestStopLiveInvocationAndRejectLateWorkflowReplay(t *testing.T) {
+func TestCancelRunKeepsLiveUsageAndRejectsLateReplay(t *testing.T) {
 	started, killed := make(chan struct{}), make(chan struct{})
+	var sentFailure sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			if r.URL.Path != "/invocations/inv-test" || r.URL.Query().Get("mode") != "kill" {
@@ -726,6 +821,14 @@ func TestStopLiveInvocationAndRejectLateWorkflowReplay(t *testing.T) {
 			return
 		}
 		_, _ = io.Copy(io.Discard, r.Body)
+		wroteFailure := false
+		sentFailure.Do(func() {
+			wroteFailure = true
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{bad json}"}}],"usage":{"prompt_tokens":12,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":3}}}`)
+		})
+		if wroteFailure {
+			return
+		}
 		close(started)
 		<-r.Context().Done()
 	}))
@@ -749,6 +852,14 @@ func TestStopLiveInvocationAndRejectLateWorkflowReplay(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("generation did not start")
 	}
+	checkUsage := func(status string) {
+		t.Helper()
+		run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+		if err != nil || run.Status != status || run.InputTokens != 12 || run.CachedTokens != 3 || run.OutputTokens != 50 {
+			t.Fatalf("run usage was not saved before finalization: %+v %v", run, err)
+		}
+	}
+	checkUsage("running")
 	cancelCtx, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
 	m.Brain.Store.SetNotifier(func(ev brain.PulseEvent) {
@@ -775,9 +886,10 @@ func TestStopLiveInvocationAndRejectLateWorkflowReplay(t *testing.T) {
 	if _, err := m.executeRunSteps(t.Context(), in, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("late replay was not stopped: %v", err)
 	}
+	checkUsage("cancelled")
 	ch, _ = m.Brain.Store.GetForgeChange(t.Context(), ch.ID)
 	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
-	if ch.Status != brain.ForgeStatusAbandoned || ch.Gate != nil || len(ch.Files) > 0 || len(steps) != 2 {
+	if ch.Status != brain.ForgeStatusAbandoned || ch.Gate != nil || len(ch.Files) > 0 || len(steps) != 3 {
 		t.Fatalf("late work resurrected the change: %+v steps=%+v", ch, steps)
 	}
 }

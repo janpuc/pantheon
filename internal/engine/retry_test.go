@@ -13,6 +13,35 @@ import (
 	"time"
 )
 
+func TestEngineErrorProviderFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  *EngineError
+		want bool
+	}{
+		{"rate limit", ClassifyError(errors.New("too many requests"), http.StatusTooManyRequests), true},
+		{"quota", ClassifyError(errors.New("insufficient_quota"), 0), true},
+		{"upstream", ClassifyError(errors.New("gateway unavailable"), http.StatusServiceUnavailable), true},
+		{"sub-runner", ClassifySubRunnerError(errors.New("connection refused"), 0, 0), true},
+		{"auth", ClassifyError(errors.New("login expired"), 0), true},
+		{"content filter", ClassifyError(errors.New("data_inspection_failed"), 0), true},
+		{"model refusal", ClassifyError(errors.New("model unavailable"), http.StatusNotFound), true},
+		{"timeout", ClassifyError(context.DeadlineExceeded, 0), true},
+		{"provider error", &EngineError{Code: ErrCodeProviderError}, true},
+		{"output limit", &EngineError{Code: ErrCodeOutputLimit}, false},
+		{"bad tool arguments", &EngineError{Code: ErrCodeInvalidRequest, Detail: "invalid field type"}, false},
+		{"work error with provider-shaped text", &EngineError{Code: ErrCodeWorkError, Detail: "data_inspection_failed"}, false},
+		{"cancelled", ClassifyError(context.Canceled, 0), false},
+		{"nil", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.ProviderFailure(); got != tc.want {
+				t.Errorf("ProviderFailure() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestClassifyErrorCategories(t *testing.T) {
 	cases := []struct {
 		name      string
