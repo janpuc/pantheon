@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -220,5 +221,53 @@ func TestProcessWorkerJobClaimsExecutesAndCompletes(t *testing.T) {
 	processed, err = processWorkerJob(context.Background(), client, "hermes", builds)
 	if err != nil || processed {
 		t.Fatalf("empty poll processed=%v err=%v", processed, err)
+	}
+}
+
+func TestProcessWorkerJobRetriesTransientCompletionFailure(t *testing.T) {
+	builds := t.TempDir()
+	repo := filepath.Join(builds, "notes")
+	initWorkerGitRepo(t, repo)
+	writeExecutable(t, filepath.Join(repo, "scripts", "build.sh"), "#!/bin/sh\necho ok\n", 0o755)
+	rev := commitWorkerFiles(t, repo, "Add build script")
+	job := &brain.RemoteJob{
+		ID: "job-retry", WorkerName: "hermes", Repo: "notes", CommitRev: rev,
+		ScriptPath: "scripts/build.sh", ClaimToken: "claim-" + "token-" + "retry",
+	}
+	oldBase := workerCompleteRetryBase
+	workerCompleteRetryBase = time.Millisecond
+	t.Cleanup(func() { workerCompleteRetryBase = oldBase })
+	claimed := false
+	completeAttempts := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/remote-workers/hermes/claim":
+			w.Header().Set("Content-Type", "application/json")
+			if !claimed {
+				claimed = true
+				_ = json.NewEncoder(w).Encode(map[string]any{"job": job, "claimed": true})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"job": nil, "claimed": false})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/remote-workers/jobs/job-retry/complete":
+			completeAttempts++
+			if completeAttempts < 3 {
+				http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"completed": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	client := &apiClient{baseURL: ts.URL, http: ts.Client()}
+	processed, err := processWorkerJob(context.Background(), client, "hermes", builds)
+	if err != nil || !processed {
+		t.Fatalf("processWorkerJob processed=%v err=%v", processed, err)
+	}
+	if completeAttempts != 3 {
+		t.Fatalf("completion attempts = %d, want 3", completeAttempts)
 	}
 }

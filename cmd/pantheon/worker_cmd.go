@@ -512,6 +512,36 @@ func firstNonEmptyWorker(vals ...string) string {
 	return ""
 }
 
+var workerCompleteRetryBase = 50 * time.Millisecond
+
+func isTransientWorkerCompleteError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"http 429", "http 500", "http 502", "http 503", "http 504",
+		"connection refused", "connection reset", "i/o timeout", "timeout",
+		"temporary failure", "server misbehaving", "unexpected eof", "broken pipe",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func waitWorkerRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func completeWorkerJob(ctx context.Context, client *apiClient, job *brain.RemoteJob, exitCode int, output string) error {
 	if job == nil {
 		return fmt.Errorf("remote job is required")
@@ -520,13 +550,29 @@ func completeWorkerJob(ctx context.Context, client *apiClient, job *brain.Remote
 	if id == "" {
 		return fmt.Errorf("job id is required")
 	}
-	var resp map[string]any
-	path := "/api/v1/remote-workers/jobs/" + url.PathEscape(id) + "/complete"
-	return client.doJSON(http.MethodPost, path, map[string]any{
+	payload := map[string]any{
 		"exit_code": exitCode, "output": output,
 		"worker_name": strings.TrimSpace(job.WorkerName),
 		"claim_token": strings.TrimSpace(job.ClaimToken),
-	}, &resp)
+	}
+	path := "/api/v1/remote-workers/jobs/" + url.PathEscape(id) + "/complete"
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			if err := waitWorkerRetry(ctx, workerCompleteRetryBase<<uint(attempt-1)); err != nil {
+				return err
+			}
+		}
+		var resp map[string]any
+		lastErr = client.doJSON(http.MethodPost, path, payload, &resp)
+		if lastErr == nil {
+			return nil
+		}
+		if !isTransientWorkerCompleteError(lastErr) {
+			return lastErr
+		}
+	}
+	return lastErr
 }
 
 func processWorkerJob(ctx context.Context, client *apiClient, workerName, buildsDir string) (bool, error) {

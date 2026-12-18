@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRemoteJobEnqueueClaimHeartbeatCompleteStreamsAgentEvents(t *testing.T) {
@@ -161,5 +162,39 @@ func TestRemoteJobRejectsMismatchedAgentSpaceAndReclaimsExpiredLease(t *testing.
 	}
 	if err := s.CompleteRemoteJob(ctx, queued.ID, "hermes", second.ClaimToken, 0, "fresh worker"); err != nil {
 		t.Fatalf("fresh worker completion error = %v", err)
+	}
+}
+
+func TestRemoteJobCompletionSanitizesAndBoundsOutput(t *testing.T) {
+	s := newSpineTestStore(t)
+	ctx := context.Background()
+	if err := s.CreateAgent(ctx, &Agent{ID: "agent-output", SpaceID: "space-out", Name: "agent-output", Purpose: "remote", Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	job := &RemoteJob{AgentID: "agent-output", SpaceID: "space-out", WorkerName: "hermes", ScriptPath: "scripts/build.sh"}
+	if err := s.EnqueueRemoteJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimRemoteJob(ctx, "hermes")
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	token := "ghp_" + "0123456789abcdefghij"
+	payload := strings.Repeat("A", MaxRemoteJobOutputBytes+4096) + "\x00\xff" + token + " suffix-sentinel"
+	if err := s.CompleteRemoteJob(ctx, job.ID, claimed.WorkerName, claimed.ClaimToken, 0, payload); err != nil {
+		t.Fatalf("complete with NUL and oversized output: %v", err)
+	}
+	stored, err := s.GetRemoteJob(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsRune(stored.Output, 0) || !utf8.ValidString(stored.Output) {
+		t.Fatalf("stored output still has NUL or invalid UTF-8: bytes=%d", len(stored.Output))
+	}
+	if len(stored.Output) > MaxRemoteJobOutputBytes {
+		t.Fatalf("stored output was not bounded: %d > %d", len(stored.Output), MaxRemoteJobOutputBytes)
+	}
+	if !strings.Contains(stored.Output, "suffix-sentinel") || strings.Contains(stored.Output, token) || !strings.Contains(stored.Output, "[REDACTED_TOKEN]") {
+		t.Fatalf("stored output was not sanitized as expected: %q", stored.Output[len(stored.Output)-160:])
 	}
 }

@@ -10,6 +10,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/janpuc/pantheon/internal/redact"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	RemoteJobFailed    = "failed"
 
 	RemoteJobLeaseTTL = 15 * time.Minute
+
+	MaxRemoteJobOutputBytes = 128 << 10
 )
 
 // ErrRemoteJobConflict reports a stale, wrong-worker, wrong-token, or already terminal remote job completion.
@@ -262,6 +267,22 @@ func (s *Store) UpdateRemoteJobHeartbeat(ctx context.Context, id string) error {
 	return nil
 }
 
+// SanitizeRemoteJobOutput strips NUL bytes, repairs invalid UTF-8, redacts secrets,
+// and keeps the bounded tail that can safely persist in Postgres TEXT.
+func SanitizeRemoteJobOutput(text string) string {
+	text = strings.ReplaceAll(text, "\x00", "")
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	text = redact.RedactText(text)
+	if len(text) > MaxRemoteJobOutputBytes {
+		cut := len(text) - MaxRemoteJobOutputBytes
+		for cut < len(text) && !utf8.RuneStart(text[cut]) {
+			cut++
+		}
+		text = text[cut:]
+	}
+	return text
+}
+
 // CompleteRemoteJob records exit status and output for the worker and claim token that
 // hold the running lease, updates the Agent row, and streams agent.step plus agent.finished
 // ordered events so remote jobs appear in the same Glass Pane row.
@@ -275,6 +296,7 @@ func (s *Store) CompleteRemoteJob(ctx context.Context, id, workerName, claimToke
 	if workerName == "" || claimToken == "" {
 		return fmt.Errorf("%w: worker_name and claim_token are required", ErrRemoteJobConflict)
 	}
+	output = SanitizeRemoteJobOutput(output)
 	now := time.Now().UTC()
 	status := RemoteJobSucceeded
 	if exitCode != 0 {
