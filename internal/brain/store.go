@@ -1129,8 +1129,9 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 	defer stop()
 	out, err := s.GetRun(readCtx, id)
 	if err == nil {
+		// A cancellation is not a judgment on the change, and Code Mode can cancel runs,
+		// so it never records a negative Forge lesson. Only a human discard does.
 		s.recordRunLessonBestEffort(readCtx, out)
-		s.recordForgeLessonByRunBestEffort(readCtx, id)
 	}
 	return out, err
 }

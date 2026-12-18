@@ -431,6 +431,10 @@ func (s *Store) RecordForgeChangeLesson(ctx context.Context, ch *ForgeChange) er
 			return s.withdrawLessonLiveEvidence(ctx, tx, negativeID, now)
 		})
 	case ForgeStatusAbandoned, ForgeStatusDeclined:
+		if !humanLessonActor(ch.StatusActor) {
+			// Only a human discard is a judgment on the idea. A system or agent stop is not.
+			return nil
+		}
 		action := negativeLessonAction(title)
 		if action == "" {
 			return nil
@@ -641,4 +645,14 @@ func (s *Store) ListLessonUsage(ctx context.Context, runID string) ([]LessonUsag
 		out = []LessonUsage{}
 	}
 	return out, err
+}
+
+// humanLessonActor reports whether a Forge status change came from a person. Agents and
+// the system never produce negative lessons.
+func humanLessonActor(actor string) bool {
+	switch strings.ToLower(strings.TrimSpace(actor)) {
+	case "", "agent", "system", "turbo", "model":
+		return false
+	}
+	return true
 }

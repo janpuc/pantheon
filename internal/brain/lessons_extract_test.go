@@ -16,7 +16,7 @@ func TestRecordForgeChangeLessonRulesAndWithdrawal(t *testing.T) {
 	}
 	discarded := &ForgeChange{
 		ID: "chg-discarded", SpaceID: "test-space", Title: "Add usage\nlimit\tguard",
-		Status: ForgeStatusAbandoned, Files: files, Brief: "add guard",
+		Status: ForgeStatusAbandoned, StatusActor: "user", Files: files, Brief: "add guard",
 	}
 	if err := s.UpsertForgeChange(ctx, discarded); err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestRecordForgeChangeLessonRulesAndWithdrawal(t *testing.T) {
 
 	repeated := &ForgeChange{
 		ID: "chg-discarded-2", SpaceID: "test-space", Title: "Add usage limit guard",
-		Status: ForgeStatusDeclined, Files: files, Brief: "add guard",
+		Status: ForgeStatusDeclined, StatusActor: "user", Files: files, Brief: "add guard",
 	}
 	if err := s.UpsertForgeChange(ctx, repeated); err != nil {
 		t.Fatal(err)
@@ -134,5 +134,22 @@ func TestLessonActionCapPreservesNegativeSuffix(t *testing.T) {
 	}
 	if action != LessonLine(action, 0) || strings.ContainsAny(action, "\n\r\t") {
 		t.Fatalf("action was not flattened: %q", action)
+	}
+}
+
+func TestAgentOrSystemDiscardRecordsNoNegativeLesson(t *testing.T) {
+	s, ctx := forgeStateTestStore(t), t.Context()
+	for i, actor := range []string{"agent", "system", ""} {
+		ch := &ForgeChange{
+			ID: "chg-auto-" + string(rune('a'+i)), SpaceID: "auto-space", Title: "Agent stopped change",
+			Status: ForgeStatusAbandoned, StatusActor: actor, Files: map[string]string{"internal/x/x.go": "package x"},
+		}
+		if err := s.UpsertForgeChange(ctx, ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lessons, err := s.ListLessons(ctx, "auto-space")
+	if err != nil || len(lessons) != 0 {
+		t.Fatalf("non-human discards created lessons: %+v %v", lessons, err)
 	}
 }
