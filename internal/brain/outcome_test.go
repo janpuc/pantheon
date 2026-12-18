@@ -58,7 +58,7 @@ func TestGetRunOutcomeAggregatesExistingTables(t *testing.T) {
 	if out.SensorsPassed != 1 || out.SensorsFailed != 1 {
 		t.Fatalf("unexpected sensor counts: %+v", out)
 	}
-	if out.FilesChanged != 3 || out.ChangeID != "chg-outcome" || out.ChangeStatus != "ready" {
+	if out.FilesChanged != 2 || out.ChangeID != "chg-outcome" || out.ChangeStatus != "ready" {
 		t.Fatalf("unexpected change outcome: %+v", out)
 	}
 	if out.InputTokens != 120 || out.OutputTokens != 45 || out.Model != "test/model" || out.WallTimeSeconds != 90 {

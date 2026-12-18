@@ -463,7 +463,6 @@ func (s *Store) RecordRunLesson(ctx context.Context, run *Run) error {
 		if st.Phase == "generate" {
 			turns++
 		}
-		files = append(files, st.FilesTouched...)
 	}
 	brief := run.Brief
 	if change, err := s.GetForgeChangeByRun(ctx, run.ID); err == nil && change != nil {

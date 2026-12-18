@@ -91,13 +91,10 @@ func (s *Store) GetRunOutcome(ctx context.Context, id string) (*RunOutcome, erro
 			files[name] = struct{}{}
 		}
 	}
-	if run.Verdict != nil {
+	// Only the Forge diff and the verdict list real changes. Tool steps also record the
+	// paths of reads and failed writes, so they are not evidence of a change.
+	if len(files) == 0 && run.Verdict != nil {
 		for _, name := range run.Verdict.FilesCreated {
-			files[name] = struct{}{}
-		}
-	}
-	for _, st := range steps {
-		for _, name := range st.FilesTouched {
 			files[name] = struct{}{}
 		}
 	}
