@@ -188,17 +188,20 @@ func (a *APIAdapter) CompleteWithUsage(ctx context.Context, model, systemPrompt,
 	}
 	msgs = append(msgs, Message{Role: "user", Content: userPrompt})
 	resp, err := a.chatCompletion(ctx, TurnRequest{Model: model}, msgs, false)
-	if err != nil {
-		return "", CompletionUsage{}, err
+	var usage CompletionUsage
+	if resp != nil {
+		usage = CompletionUsage{
+			InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
+		}
 	}
-	usage := CompletionUsage{
-		InputTokens: resp.Usage.PromptTokens, CachedTokens: resp.Usage.PromptTokensDetails.CachedTokens, OutputTokens: resp.Usage.CompletionTokens,
+	if err != nil {
+		return "", usage, err
 	}
 	if len(resp.Choices) == 0 {
-		return "", usage, fmt.Errorf("empty completion choices from model %s", model)
+		return "", usage, emptyModelOutput("Model returned zero choices")
 	}
 	choice := resp.Choices[0]
-	return choice.Message.Content, usage, choice.outputLimitError()
+	return choice.Message.Content, usage, choice.responseError()
 }
 
 func (a *APIAdapter) postOnce(ctx context.Context, model, endpoint, apiKey string, payload any, maxBytes int64) (int, []byte, error) {
@@ -356,9 +359,9 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 			return res, err
 		}
 		if len(comp.Choices) == 0 {
-			return res, fmt.Errorf("model %s returned zero choices", req.Model)
+			return res, emptyModelOutput("Model returned zero choices")
 		}
-		if err := comp.Choices[0].outputLimitError(); err != nil {
+		if err := comp.Choices[0].responseError(); err != nil {
 			return res, err
 		}
 		choice := comp.Choices[0].Message.toMessage()
@@ -366,7 +369,10 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 
 		if req.DisableTools || len(choice.ToolCalls) == 0 {
 			res.Text, res.Thinking = choice.Content, thinkingBuf.String()
-			if choice.Content != "" && !streamedText {
+			if strings.TrimSpace(choice.Content) == "" {
+				return res, emptyModelOutput("Model returned an empty response")
+			}
+			if !streamedText {
 				emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: choice.Content})
 			}
 			return res, nil
@@ -390,16 +396,19 @@ func (a *APIAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent func(
 	if err != nil {
 		return res, err
 	}
-	if len(comp.Choices) > 0 {
-		if err := comp.Choices[0].outputLimitError(); err != nil {
-			return res, err
-		}
-		res.Text = comp.Choices[0].Message.Content
-		if res.Text != "" && !streamedFinal {
-			emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
-		}
+	if len(comp.Choices) == 0 {
+		return res, emptyModelOutput("Model returned zero choices")
 	}
-	res.Thinking = thinkingBuf.String()
+	if err := comp.Choices[0].responseError(); err != nil {
+		return res, err
+	}
+	res.Text, res.Thinking = comp.Choices[0].Message.Content, thinkingBuf.String()
+	if strings.TrimSpace(res.Text) == "" {
+		return res, emptyModelOutput("Model returned an empty response")
+	}
+	if !streamedFinal {
+		emitEvent(onEvent, StreamEvent{Type: "text_delta", Text: res.Text})
+	}
 	return res, nil
 }
 
@@ -443,6 +452,7 @@ func (a *APIAdapter) dispatchTool(ctx context.Context, req TurnRequest, tc ToolC
 type apiChoiceMessage struct {
 	Role             string     `json:"role"`
 	Content          string     `json:"content,omitempty"`
+	Refusal          string     `json:"refusal,omitempty"`
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	Reasoning        string     `json:"reasoning,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
@@ -471,16 +481,82 @@ type chatChoice struct {
 	FinishReason string           `json:"finish_reason"`
 }
 
-func (c chatChoice) outputLimitError() error {
+func chatChoiceRefusal(finishReason, refusal string) error {
+	if refusal != "" {
+		return ModelFinishRefusal("refusal")
+	}
+	return ModelFinishRefusal(finishReason)
+}
+
+func (c chatChoice) responseError() error {
+	if err := chatChoiceRefusal(c.FinishReason, c.Message.Refusal); err != nil {
+		return err
+	}
 	if c.FinishReason == "length" && strings.TrimSpace(c.Message.Content) == "" {
 		return &EngineError{Code: ErrCodeOutputLimit, Summary: "Model ran out of output budget while thinking"}
+	}
+	for _, call := range c.Message.ToolCalls {
+		if strings.TrimSpace(call.Function.Name) == "" || (call.Type != "" && call.Type != "function") {
+			return emptyModelOutput("Model returned an invalid tool call name or type")
+		}
+		args := strings.TrimSpace(call.Function.Arguments)
+		if call.Function.Arguments != "" && (!strings.HasPrefix(args, "{") || !json.Valid([]byte(args))) {
+			detail := fmt.Sprintf("Invalid arguments for tool %q: arguments must be a JSON object", call.Function.Name)
+			return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned invalid tool arguments", Detail: detail}
+		}
 	}
 	return nil
 }
 
+func emptyModelOutput(summary string) *EngineError {
+	return &EngineError{Code: ErrCodeWorkError, Summary: summary}
+}
+
 type chatCompletionResp struct {
-	Choices []chatChoice `json:"choices"`
-	Usage   chatUsage    `json:"usage"`
+	Choices []chatChoice    `json:"choices"`
+	Usage   chatUsage       `json:"usage"`
+	Error   json.RawMessage `json:"error"`
+}
+
+func (c *chatCompletionResp) decode(raw []byte) error {
+	if err := json.Unmarshal(raw, c); err != nil {
+		if failure := chatToolCallDecodeError(err); failure != nil {
+			return failure
+		}
+		return fmt.Errorf("decode llm response: %w", err)
+	}
+	return chatResponseError(c.Error)
+}
+
+func chatToolCallDecodeError(err error) *EngineError {
+	var field *json.UnmarshalTypeError
+	if errors.As(err, &field) && strings.Contains("."+field.Field+".", ".tool_calls.") {
+		return &EngineError{Code: ErrCodeWorkError, Summary: "Model returned malformed tool calls", Detail: err.Error(), Cause: err}
+	}
+	return nil
+}
+
+func chatResponseError(raw json.RawMessage) error {
+	if len(raw) != 0 && string(raw) != "null" {
+		return classifyChatError(fmt.Errorf("llm response error: %s", raw), raw, 0, 0)
+	}
+	return nil
+}
+
+func classifyChatError(err error, raw []byte, status int, retryAfter time.Duration) *EngineError {
+	type errorFields struct{ Code, Type string }
+	var body struct {
+		errorFields
+		Error errorFields `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	for _, code := range []string{body.Error.Code, body.Error.Type, body.Code, body.Type} {
+		if refusal := modelRefusal(strings.ToLower(strings.TrimSpace(code))); refusal != nil {
+			refusal.StatusCode, refusal.Detail, refusal.Cause = status, err.Error(), err
+			return refusal
+		}
+	}
+	return classifyErrorInternal(err, status, retryAfter, false)
 }
 
 func (a *APIAdapter) codeModeToolsSchema() []map[string]any {
@@ -552,7 +628,7 @@ func (a *APIAdapter) doChatRequestWithRetry(ctx context.Context, model, endpoint
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		callErr := fmt.Errorf("llm gateway status %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-		return nil, classifyErrorInternal(callErr, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After")), false), false
+		return nil, classifyChatError(callErr, raw, resp.StatusCode, ParseRetryAfter(resp.Header.Get("Retry-After"))), false
 	})
 }
 
@@ -641,10 +717,8 @@ func (a *APIAdapter) chatCompletion(ctx context.Context, req TurnRequest, msgs [
 		return nil, ClassifyError(err, 0)
 	}
 	var out chatCompletionResp
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode llm response: %w", err)
-	}
-	return &out, nil
+	err = out.decode(raw)
+	return &out, err
 }
 
 func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, msgs []Message, includeTools bool, onDelta, onThought func(string), onStatus func(phase, msg string)) (*chatCompletionResp, bool, bool, error) {
@@ -669,8 +743,8 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 			return nil, false, false, err
 		}
 		var out chatCompletionResp
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, false, false, fmt.Errorf("decode llm response: %w", err)
+		if err := out.decode(raw); err != nil {
+			return &out, false, false, err
 		}
 		if err := ctx.Err(); err != nil {
 			return &out, false, false, ClassifyError(err, 0)
@@ -682,6 +756,16 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	var finishReason string
 	toolMap := map[int]*ToolCall{}
 	var out chatCompletionResp
+	var firstErr error
+	var firstErrAt time.Time
+	// After an error, keep reading only briefly for trailing usage, so keepalives
+	// cannot hold back the fallback until the idle timeout.
+	stopAfterError := func() error {
+		if firstErrAt.IsZero() {
+			firstErrAt = time.Now()
+		}
+		return nil
+	}
 	emittedAny, emittedThought := false, false
 	idleTimeout := a.IdleReadTimeout
 	if idleTimeout <= 0 {
@@ -689,11 +773,17 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 	}
 
 	timedOut, scanErr := scanLinesWithIdleTimeout(resp.Body, idleTimeout, func(line string) error {
+		if firstErr != nil && time.Since(firstErrAt) > postErrorUsageDrain {
+			return io.EOF
+		}
 		if !strings.HasPrefix(line, "data:") {
 			return nil
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+		if data == "[DONE]" {
+			return io.EOF
+		}
+		if data == "" {
 			return nil
 		}
 		var chunk struct {
@@ -701,6 +791,7 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
 					Content          string `json:"content"`
+					Refusal          string `json:"refusal"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
 					ToolCalls        []struct {
@@ -714,17 +805,32 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *chatUsage `json:"usage"`
+			Usage *chatUsage      `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			return nil
-		}
+		decodeErr := json.Unmarshal([]byte(data), &chunk)
 		if chunk.Usage != nil {
 			out.Usage = *chunk.Usage
+		}
+		if firstErr != nil {
+			return nil
+		}
+		if decodeErr != nil {
+			if failure := chatToolCallDecodeError(decodeErr); failure != nil {
+				firstErr = failure
+				return stopAfterError()
+			}
+			return nil
+		}
+		if firstErr = chatResponseError(chunk.Error); firstErr != nil {
+			return stopAfterError()
 		}
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
 				finishReason = ch.FinishReason
+			}
+			if firstErr = chatChoiceRefusal(ch.FinishReason, ch.Delta.Refusal); firstErr != nil {
+				return stopAfterError()
 			}
 			if td := firstNonEmpty(ch.Delta.ReasoningContent, ch.Delta.Reasoning); td != "" {
 				thoughtBuf.WriteString(td)
@@ -759,14 +865,22 @@ func (a *APIAdapter) chatCompletionStream(ctx context.Context, req TurnRequest, 
 		return nil
 	})
 	out.Choices = []chatChoice{{FinishReason: finishReason}}
+	if firstErr != nil {
+		return &out, emittedAny, emittedThought, firstErr
+	}
 	if err := ctx.Err(); err != nil {
 		return &out, emittedAny, emittedThought, ClassifyError(err, 0)
 	}
 	if timedOut {
 		return &out, emittedAny, emittedThought, fmt.Errorf("llm stream idle timeout after %s", idleTimeout)
 	}
-	if scanErr != nil {
+	if scanErr != nil && scanErr != io.EOF {
 		return &out, emittedAny, emittedThought, fmt.Errorf("read llm stream: %w", scanErr)
+	}
+	if finishReason == "" && scanErr != io.EOF {
+		return &out, emittedAny, emittedThought, &EngineError{
+			Code: ErrCodeUpstreamUnavailable, Summary: "Model stream ended before completion", Retryable: true,
+		}
 	}
 
 	msg := apiChoiceMessage{Role: "assistant", Content: textBuf.String(), ReasoningContent: thoughtBuf.String()}

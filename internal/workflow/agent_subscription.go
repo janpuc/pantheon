@@ -25,15 +25,19 @@ type journalAgentSession struct {
 	ToolCount int `json:"tool_count,omitempty"`
 }
 
-func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, in RunInput, h runtime.SandboxHandle, opts agenttools.Options, a *agentConversation, attempt int) (journalAgentTurn, error) {
-	name := fmt.Sprintf("agent_session_%d", attempt)
+func agentSessionStepName(attempt int) string {
+	return fmt.Sprintf("agent_session_%d", attempt)
+}
+
+func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, in RunInput, h runtime.SandboxHandle, opts agenttools.Options, a *agentConversation, attempt int, priorUsage engine.CompletionUsage) (journalAgentTurn, error) {
+	name := agentSessionStepName(attempt)
 	seq := nextSeq()
 	res, err := runStepJSON(runStep, name, func(ctx context.Context) (journalAgentSession, error) {
 		if err := m.recordRunFork(ctx, in, "subscription", attempt, ""); err != nil {
 			return journalAgentSession{}, err
 		}
 		var count atomic.Int32
-		turn, err := m.trackAgentModel(ctx, in, seq, attempt, name, agentSubscriptionTimeout, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
+		turn, err := m.trackAgentModel(ctx, in, seq, attempt, name, agentSubscriptionTimeout, priorUsage, func(turnCtx context.Context, onEvent func(engine.StreamEvent)) (engine.APIToolTurn, error) {
 			adapterName, _, _ := engine.ResolveSubModel(in.Model)
 			if m.Engines == nil {
 				return engine.APIToolTurn{}, fmt.Errorf("Subscription adapter %s is not configured", adapterName)
@@ -101,17 +105,23 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 				ev.Text, ev.Message = forAdapter(ev.Text), forAdapter(ev.Message)
 				onEvent(ev)
 			})
-			cancel()
-			drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer stop()
-			if err := tools.DrainMCP(drainCtx); err != nil {
-				return engine.APIToolTurn{}, fmt.Errorf("Subscription agent tool did not stop after the session ended: %w", err)
-			}
 			var out engine.APIToolTurn
 			if result != nil {
 				out.Message = engine.Message{Role: "assistant", Content: forAdapter(result.Text)}
 				out.FinishReason = result.FinishReason
 				out.Usage = engine.CompletionUsage{InputTokens: result.InputTokens, CachedTokens: result.CachedTokens, OutputTokens: result.OutputTokens}
+			}
+			cancel()
+			drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if err := tools.DrainMCP(drainCtx); err != nil {
+				return out, &engine.EngineError{
+					Code: engine.ErrCodeCleanupFailed, Summary: "Subscription agent cleanup failed.",
+					Detail: fmt.Sprintf("Subscription agent tool did not stop after the session ended: %v", err), Cause: err,
+				}
+			}
+			if callErr == nil {
+				callErr = engine.ModelFinishRefusal(out.FinishReason)
 			}
 			if callErr != nil {
 				if in.JournalVersion >= agentRecoveryJournalVersion && strings.Contains(callErr.Error(), "error_max_turns") {
@@ -125,7 +135,7 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 				out.Message = engine.Message{Role: "assistant", Content: firstNonEmpty(*summary, out.Message.Content, "Agent finished")}
 			}
 			if strings.TrimSpace(out.Message.Content) == "" {
-				return out, fmt.Errorf("Subscription model returned an empty response")
+				return out, workFailure(errors.New("Subscription model returned an empty response"))
 			}
 			return out, nil
 		})

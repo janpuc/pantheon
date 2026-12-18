@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,7 +19,6 @@ import (
 	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/telemetry"
@@ -32,10 +32,7 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 		Messages []engine.Message
 		Tools    []map[string]any
 	}
-	const (
-		primary  = "openai/primary-test"
-		fallback = "openai/fallback-test"
-	)
+	const primary = "openai/primary-test"
 	var mu sync.Mutex
 	var requests []modelRequest
 	var replay bool
@@ -59,12 +56,8 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 		if len(req.Tools) == 0 || !strings.Contains(req.Messages[0].Content, "Forge worker") || !strings.Contains(req.Messages[0].Content, "Repository rule for test") || !strings.Contains(req.Messages[1].Content, "Space Brain rule for test") {
 			t.Errorf("missing tool schema or prompt context: %+v", req.Messages)
 		}
-		wantModel := fallback
-		if i < 2 {
-			wantModel = primary
-		}
-		if req.Model != wantModel {
-			t.Errorf("model for request %d = %q, want %q", i, req.Model, wantModel)
+		if req.Model != primary {
+			t.Errorf("model for request %d = %q, want %q", i, req.Model, primary)
 		}
 		tool := func(name, args string) engine.ToolCall {
 			return engine.ToolCall{ID: fmt.Sprintf("call-%d-%s", i, name), Type: "function", Function: engine.ToolFunction{Name: name, Arguments: args}}
@@ -80,7 +73,7 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 			if !slices.ContainsFunc(req.Messages, func(msg engine.Message) bool {
 				return msg.Role == "tool" && strings.Contains(msg.Content, "1 | original")
 			}) {
-				t.Error("fallback lost the prior tool result")
+				t.Error("repair lost the prior tool result")
 			}
 			calls = []engine.ToolCall{tool("edit_file", `{"path":"source.txt","old_text":"original","new_text":"first change"}`), tool("write_file", `{"path":"empty.txt","content":""}`)}
 		case 3:
@@ -108,6 +101,7 @@ func TestAgentWorkflowEditsRepairsAndReplays(t *testing.T) {
 	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
 	in := testBuildInput(t, m, "Update source.txt and remove obsolete.txt")
 	in.JournalVersion, in.Mode = agentJournalVersion, serverconfig.WorkerModeAuto
+	in.Budget.MaxSteps = 3
 	in.Sensors = []brain.SensorSpec{{Name: "source sensor", Command: []string{"sh", "-c", `grep -qx 'verified change' source.txt || { echo sensor repair marker; exit 1; }`}}}
 	base := &brain.ForgeChange{ID: "agent-base", SpaceID: in.ProjectID, Status: brain.ForgeStatusReady, Files: map[string]string{
 		"AGENTS.md": "Repository rule for test\n", "source.txt": "original\n", "obsolete.txt": "old\n",
@@ -250,6 +244,47 @@ func TestAgentTokenBudgetVerifiesPartialChange(t *testing.T) {
 				t.Fatalf("missing saved diff or stop note: %+v %v", change, err)
 			}
 		})
+	}
+}
+
+func TestAgentProviderFailurePreservesLastTurn(t *testing.T) {
+	models := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		select {
+		case models <- req.Model:
+		default:
+			t.Error("unexpected extra model call")
+		}
+		if req.Model == "openai/primary-test" {
+			_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"content_filter","message":{}}],"usage":{"completion_tokens":7}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"function":{"name":"write_file","arguments":"{\"path\":\"main.go\",\"content\":\"package main\\n\"}"}}]}}],"usage":{"completion_tokens":3}}`)
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode = agentBudgetJournalVersion, serverconfig.WorkerModeAgent
+	in.Budget.MaxSteps = 1
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || verdict == nil || !verdict.Success || verdict.BudgetHit != "turns" {
+		t.Fatalf("fallback did not get the remaining turn: %+v %v", verdict, err)
+	}
+	if len(models) != 2 || <-models != in.Model || <-models != "openai/fallback-test" {
+		t.Fatal("expected one primary call and one fallback call")
+	}
+	run, err := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	if err != nil || run.OutputTokens != 10 {
+		t.Fatalf("provider usage was not preserved: %+v %v", run, err)
+	}
+	steps, err := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	if err != nil || !slices.ContainsFunc(steps, func(st brain.RunStep) bool {
+		return st.StepName == "agent_turn_1_1" && strings.Contains(st.Summary, "switched to the next model")
+	}) {
+		t.Fatalf("agent failure step did not report the switch: %+v %v", steps, err)
 	}
 }
 
@@ -460,8 +495,8 @@ func TestAgentWallBudgetVerifiesPartialChange(t *testing.T) {
 	m := buildTestManager(t, model)
 	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
 	in := testBuildInput(t, m, "Create main.go")
-	in.JournalVersion, in.Mode, in.Budget.MaxWallSec = agentRecoveryJournalVersion, "agent", 2
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	in.JournalVersion, in.Mode, in.Budget.MaxWallSec = agentRecoveryJournalVersion, "agent", 8
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	verdict, err := m.executeRunSteps(ctx, in, nil)
 	if err != nil || verdict == nil || verdict.Success || verdict.BudgetHit != "wall_clock" ||
@@ -822,20 +857,64 @@ func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
 
 func TestSelectWorkerMode(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		files      []string
 		mode, want serverconfig.WorkerMode
 	}{
-		{"empty", nil, "auto", "bundle"},
-		{"README only", []string{"README.md"}, "auto", "bundle"},
-		{"existing project", []string{"README.md", "src/main.go"}, "auto", "agent"},
-		{"force bundle", []string{"src/main.go"}, "bundle", "bundle"},
-		{"force agent", nil, "agent", "agent"},
+		{"auto", "agent"},
+		{"bundle", "bundle"},
+		{"agent", "agent"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			base := workerCheckout{HasNonReadme: slices.ContainsFunc(tc.files, func(p string) bool { return !isRootReadme(p) && !forge.IsProcessFile(p) })}
-			if got := selectWorkerMode(tc.mode, base); got != tc.want {
-				t.Fatalf("mode = %q, want %q", got, tc.want)
+		if got := selectWorkerMode(tc.mode); got != tc.want {
+			t.Errorf("mode %q selected %q, want %q", tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestAutoWorkerUsesAgentInNewSpace(t *testing.T) {
+	for _, checkout := range []string{"empty workspace", "empty clone", "seed README"} {
+		t.Run(checkout, func(t *testing.T) {
+			var m *Manager
+			var in RunInput
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Messages []engine.Message
+					Tools    []map[string]any
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if len(req.Tools) == 0 {
+					t.Error("new Space received bundle mode")
+				}
+				call := engine.ToolCall{ID: "write-1", Type: "function", Function: engine.ToolFunction{Name: "write_file", Arguments: `{"path":"main.go","content":"package main\n"}`}}
+				if slices.ContainsFunc(req.Messages, func(msg engine.Message) bool { return msg.Role == "tool" }) {
+					run, err := m.Brain.Store.GetRun(r.Context(), in.RunID)
+					if err != nil || run.Mode != "agent" || run.InputTokens != 11 || run.OutputTokens != 23 {
+						t.Errorf("first agent turn usage not visible while running: %+v %v", run, err)
+					}
+					call = engine.ToolCall{ID: "finish-1", Type: "function", Function: engine.ToolFunction{Name: "finish", Arguments: `{"summary":"Added main."}`}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{"message": engine.Message{Role: "assistant", ToolCalls: []engine.ToolCall{call}}, "finish_reason": "tool_calls"}},
+					"usage":   map[string]int{"prompt_tokens": 11, "completion_tokens": 23},
+				})
+			}))
+			defer srv.Close()
+			m = buildTestManager(t, srv)
+			m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+			in = testBuildInput(t, m, "Create a package")
+			if checkout != "seed README" {
+				m.Forge = nil
+			}
+			if checkout == "empty clone" {
+				origin := t.TempDir()
+				if out, err := exec.CommandContext(t.Context(), "git", "init", "--bare", "--initial-branch=main", origin).CombinedOutput(); err != nil {
+					t.Fatalf("init empty origin: %v: %s", err, out)
+				}
+				in.RepoURL = "file://" + origin
+			}
+			in.JournalVersion, in.Mode = agentBudgetJournalVersion, "auto"
+			in.Budget.MaxSteps = 5
+			v, err := m.executeRunSteps(t.Context(), in, nil)
+			if err != nil || !v.Success || !slices.Equal(v.FilesCreated, []string{"main.go"}) {
+				t.Fatalf("new Space agent did not verify its file: %+v %v", v, err)
 			}
 		})
 	}

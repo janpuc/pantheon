@@ -213,7 +213,7 @@ The Helm chart mounts a generated ConfigMap at `/etc/pantheon/config.yaml` and s
 
 ### Forge Worker Mode
 
-The server config and Helm value `worker.mode` default to `auto`. Auto uses `agent` when the checkout has tracked product files beyond a root README and `bundle` otherwise. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
+The server config and Helm value `worker.mode` default to `auto`. Auto always uses `agent`, including for empty Spaces and Spaces with only a root README. Set `worker.mode: bundle` to use bundle mode by default. Set `mode` on `POST /api/v1/runs` to override the default for one run. The run API reports the resolved mode after checkout.
 
 ### Space Delivery
 
@@ -498,7 +498,7 @@ roles:
     primary: sub/claude/frontier-model
   microTask: local/micro-model
   microTaskFallback: openai/fast-model
-  escalateToFrontier: auto # Legacy gate also escalates without asking
+  escalateToFrontier: auto # Retry with deep only after two identical consecutive work failures on a large checkout
 
 brain:
   embedUrl: https://api.openai.com/v1

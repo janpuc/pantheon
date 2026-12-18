@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
 )
@@ -116,8 +118,10 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, purpose, rol
 				candidates = candidates[i+1:]
 			}
 		}
+		tier := m.Router.ModelTier(current)
 		for _, model := range candidates {
-			if model == "" || strings.EqualFold(model, current) || failed[strings.ToLower(model)] || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
+			if model == "" || strings.EqualFold(model, current) || failed[strings.ToLower(model)] ||
+				m.Router.ModelTier(model) != tier || (role != string(router.RoleDeep) && m.Router.IsFrontier(model)) {
 				continue
 			}
 			if !m.backgroundFailoverAllowed(purpose, current, model) {
@@ -134,6 +138,113 @@ func (m *Manager) nextConfiguredModel(ctx context.Context, spaceID, purpose, rol
 		}
 	}
 	return ""
+}
+
+func workFailure(err error) *engine.EngineError {
+	detail := redact.RedactText(err.Error())
+	return &engine.EngineError{Code: engine.ErrCodeWorkError, Summary: detail, Detail: detail, Cause: err}
+}
+
+func classifyGenerationFailure(err error) *engine.EngineError {
+	if errors.Is(err, errInvalidBundle) || errors.Is(err, errNoChangedFiles) {
+		return workFailure(err)
+	}
+	return engine.ClassifyError(err, 0)
+}
+
+func failoverOutcome(next string, atLimit bool) string {
+	switch {
+	case next != "":
+		return "Pantheon switched to the next model"
+	case atLimit:
+		return "Pantheon reached the model failover limit"
+	default:
+		return "Pantheon had no eligible model left"
+	}
+}
+
+func (m *Manager) showFailoverOutcome(ctx context.Context, runID, stepName, summary string) {
+	if stepName == "" {
+		return
+	}
+	steps, err := m.Brain.Store.ListRunSteps(ctx, runID)
+	if err != nil {
+		m.Logger.Warn("could not load failed generation step", "run_id", runID, "err", err)
+		return
+	}
+	for _, step := range slices.Backward(steps) {
+		if step.StepName == stepName && step.Status == "failed" {
+			if step.Summary != summary {
+				step.Summary = summary
+				m.saveAndEmitStep(ctx, "RUN_STEP_DONE", &step)
+			}
+			return
+		}
+	}
+}
+
+var (
+	failureTimestamp = regexp.MustCompile(`\b(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)\b`)
+	failureTempPath  = regexp.MustCompile(`/(?:private/)?(?:(?:tmp|var/tmp|dev/shm)/|var/folders/[^/]+/[^/]+/T/)[^\s"'):,/]+`)
+	failureAddress   = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)\b|\[[0-9a-fA-F:]*:[0-9a-fA-F:]+\](?::\d+)?`)
+	failureDuration  = regexp.MustCompile(`\b(?:\d+(?:\.\d+)?[ \t]?(?:ns|us|µs|ms|s|m|h))+\b`)
+)
+
+func normalizeFailureIdentity(text string) string {
+	text = failureTimestamp.ReplaceAllString(text, "")
+	text = failureTempPath.ReplaceAllString(text, "<temp>")
+	text = failureAddress.ReplaceAllString(text, "<address>")
+	text = failureDuration.ReplaceAllString(text, "")
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func sensorFailureSignature(v brain.SensorVerdict) string {
+	var identity []string
+	for line := range strings.SplitSeq(v.Output, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "Failed: "), strings.HasPrefix(line, "FAIL "),
+			strings.HasPrefix(line, "DID NOT FINISH "), strings.HasPrefix(line, "DATA RACE in "):
+			// These digest headings carry package and test names, not timings.
+		case strings.HasPrefix(line, "--- FAIL: "):
+			line, _, _ = strings.Cut(line, " (")
+		default:
+			line = normalizeFailureIdentity(line)
+		}
+		if line != "" {
+			identity = append(identity, line)
+		}
+	}
+	return fmt.Sprintf("%q (exit %d): %s", v.Name, v.ExitCode, strings.Join(identity, "\n"))
+}
+
+func sensorFailureIssue(v brain.SensorVerdict) string {
+	for line := range strings.SplitSeq(v.Output, "\n") {
+		if names, ok := strings.CutPrefix(line, "Failed: "); ok {
+			return names
+		}
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "--- FAIL: "); ok {
+			if test, _, _ := strings.Cut(name, " "); test != "" {
+				return test
+			}
+		}
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(v.Output), "\n")
+	if line != "" {
+		return v.Name + ": " + line
+	}
+	return fmt.Sprintf("%s (exit %d)", v.Name, v.ExitCode)
+}
+
+func stalledBuildSummary(issue string) string {
+	issue = strings.Join(strings.Fields(issue), " ")
+	if issue == "" {
+		return "The build did not pass verification."
+	}
+	if runes := []rune(issue); len(runes) > 200 {
+		issue = strings.TrimSpace(string(runes[:200]))
+	}
+	return "The build is stuck on " + strings.TrimRight(issue, ".!?") + "."
 }
 
 func verifiedBuildSummary(summary string, n int, sensors []brain.SensorVerdict) string {

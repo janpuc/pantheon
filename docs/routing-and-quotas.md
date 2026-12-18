@@ -8,7 +8,7 @@ Every configured model carries a tier. The tier says how expensive and how stron
 
 | Tier | Meaning | Typical use |
 | --- | --- | --- |
-| `frontier` | The strongest models. They are never picked silently | Explicit `/deep` answers, an explicit model choice, and a decision you approve in the Forge |
+| `frontier` | The strongest models | Explicit deep work and opt-in escalation for stuck large builds |
 | `workhorse` | The daily drivers of chat, code and review | The default for interactive work and for background builds |
 | `fast` | Cheap and quick models for bulk work | Build briefs, parallel sub-queries, titles, and memory compaction |
 | `micro` | Tiny local or remote models for micro tasks | Inline ghost text, short slugs, command classification |
@@ -76,13 +76,13 @@ Silent mid-conversation model swaps destroy trust: tone, formatting, and reasoni
 
 ### Frontier Escalation (`escalateToFrontier`)
 
-`roles.escalateToFrontier` decides when a build may reach the `frontier` tier. The default configuration value remains `gate` for compatibility, but it no longer opens a decision.
+`roles.escalateToFrontier` controls automatic retries with the `deep` role. Provider failures can switch to a configured model in the same role and tier without using a repair attempt. Work failures feed the error back to the same model.
 
 | Value | Behaviour |
 | --- | --- |
-| `gate` | Legacy spelling for `auto`. No decision is requested. |
-| `never` | A build never reaches the Frontier tier. The build stops with the workhorse models it has. |
-| `auto` | A build may use the `deep` policy automatically from the second attempt after a failure. |
+| `gate` | Default. No automatic escalation and no decision card. |
+| `never` | No automatic escalation. |
+| `auto` | A build may retry with `deep` after the same model hits the same work failure twice in a row. The starting checkout must have at least 40 tracked product files, excluding process files and the root README. |
 
 ```yaml
 roles:
@@ -190,7 +190,7 @@ Every Stream turn and durable run records structured performance metrics into Po
 - **TTFT (Time to First Token)**: measured from request dispatch to the first token in milliseconds.
 - **Throughput (`tok/s`)**: output tokens divided by streaming generation duration.
 - **Token accounting**: `input_tokens`, `cached_tokens`, `output_tokens`, `cost_usd` (actual metered spend), and `saved_usd` (equivalent API value saved on `included` and `flat` tiers).
-- **Build pass rate**: percentage of worker runs per model that passed all deterministic sensors on the first pass vs after the Loop-Breaker escalation.
+- **Build pass rate**: percentage of worker runs per model that passed all deterministic sensors on the first pass versus after repairs.
 - **Side-by-side votes**: wins and ties recorded from the **Compare** drawer (`POST /api/v1/models/compare`) and **Best-of-2 Races** (`POST /api/v1/runs/race`).
 
 Query the live scoreboard from the CLI:

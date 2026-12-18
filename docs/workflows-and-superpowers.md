@@ -23,7 +23,7 @@ Agent mode works against the pinned checkout. The model reads, edits, and tests 
 
 Subscription models use the same toolset over a run-scoped MCP endpoint. The journal stores each CLI session as one step, with a 15-minute session limit or the remaining run wall clock budget, whichever is shorter.
 
-Bundle mode requests file contents in one JSON response before verification. It remains the automatic choice for empty Spaces and Spaces with only a root README.
+Auto mode uses the agent loop even in empty Spaces and Spaces with only a root README. Explicit bundle mode requests file contents in one JSON response before verification.
 
 ## Multi-Language Auto-Sensors and Three-Strike Loop-Breaker
 
@@ -39,11 +39,9 @@ Workers never declare success on unverified code. Before a change turns ready, t
 
 ### Loop-Breaker Escalation
 
-If any sensor fails:
+Sensor failures and other work mistakes send the failure details back to the same model. The loop breaker tracks repeats of each failure and stops at the strike limit, which defaults to three. It leaves a failed draft that names the blocker.
 
-- **Strike 1**: feeds the exact failing command output back to the `code` role model for a targeted fix and re-runs sensors.
-- **Strike 2**: rotates to the next configured workhorse model of another family. Whether the build may escalate to the Frontier tier is governed by `roles.escalateToFrontier` (`gate`, `never` or `auto`, see [routing-and-quotas.md](routing-and-quotas.md)).
-- **Strike 3**: halts safely instead of burning tokens in an infinite loop, packages the partial diff and complete failure logs, and turns the change into a change that needs you.
+A provider failure can switch to another configured model of the same role and tier without consuming a strike. Only [`roles.escalateToFrontier: auto`](routing-and-quotas.md#frontier-escalation-escalatetofrontier) allows a retry with `deep`, and only after the same model hits the same work failure twice in a row on a checkout that started with at least 40 tracked product files. Process files and the root README do not count.
 
 ## Vertical Step Rail and Mid-Run Steer
 

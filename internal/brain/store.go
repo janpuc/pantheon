@@ -1024,6 +1024,21 @@ func (s *Store) UpsertRun(ctx context.Context, r *Run) error {
 	return nil
 }
 
+// SetRunTokenTotals records cumulative usage without changing run status.
+func (s *Store) SetRunTokenTotals(ctx context.Context, runID, projectID string, input, cached, output int) error {
+	res, err := s.exec(ctx, `UPDATE runs SET input_tokens=?, cached_tokens=?, output_tokens=?
+		WHERE id=? AND status IN ('queued', 'running', 'cancelled')
+		AND (input_tokens != ? OR cached_tokens != ? OR output_tokens != ?)`,
+		input, cached, output, runID, input, cached, output)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		s.notify(ctx, PulseRunUpdated, projectID, runID)
+	}
+	return nil
+}
+
 // FinalizeRun updates an active run without recreating a deleted row.
 func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {

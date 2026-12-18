@@ -15,11 +15,14 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 )
 
+// frontierMinProductFiles keeps small or newly seeded Spaces on their chosen model.
+const frontierMinProductFiles = 40
+
 type workerCheckout struct {
 	Commit, Outline, ModulePath   string
 	RepoURL, Branch, Detail       string
 	Existing, Cloned, Unavailable bool
-	HasNonReadme                  bool
+	TrackedProductFiles           int
 }
 
 func (m *Manager) checkoutForgeMain(ctx context.Context, h runtime.SandboxHandle, in RunInput) (workerCheckout, error) {
@@ -62,12 +65,18 @@ func (m *Manager) cloneWorkerRepo(ctx context.Context, h runtime.SandboxHandle, 
 		}
 	}
 	m.prepareWarmWebDeps(ctx, h)
-	out, err := m.execWorkerGit(ctx, h, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return repo, err
+	head, err := m.Runtime.Exec(ctx, h, []string{"git", "-c", "safe.directory=*", "rev-parse", "--verify", "--quiet", "HEAD"}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 30 * time.Second})
+	if head.ExitCode == 1 && head.Stderr == "" {
+		// An unborn branch has a symbolic HEAD but no commit to pin.
+		if _, headErr := m.execWorkerGit(ctx, h, "symbolic-ref", "--quiet", "HEAD"); headErr == nil {
+			return repo, nil
+		}
 	}
-	repo.Commit = strings.TrimSpace(out)
-	out, err = m.execWorkerGit(ctx, h, "ls-tree", "-r", "-l", "-z", repo.Commit)
+	if err != nil || head.ExitCode != 0 {
+		return repo, fmt.Errorf("Could not read the pinned clone HEAD (exit %d): %v", head.ExitCode, err)
+	}
+	repo.Commit = strings.TrimSpace(head.Stdout)
+	out, err := m.execWorkerGit(ctx, h, "ls-tree", "-r", "-l", "-z", repo.Commit)
 	if err != nil {
 		return repo, err
 	}
@@ -214,9 +223,8 @@ func outlineLimits(tracked []forge.TrackedFile, brief string) map[string]int64 {
 
 func (m *Manager) setWorkerOutline(ctx context.Context, h runtime.SandboxHandle, repo *workerCheckout, tracked []forge.TrackedFile, files map[string]string) {
 	for _, f := range tracked {
-		if !forge.IsProcessFile(f.Path) && !isRootReadme(f.Path) {
-			repo.HasNonReadme = true
-			break
+		if f.Size >= 0 && !forge.IsProcessFile(f.Path) && !isRootReadme(f.Path) {
+			repo.TrackedProductFiles++
 		}
 	}
 	var outline strings.Builder
@@ -319,7 +327,8 @@ func validateProtectedPaths(brief string, base, generated map[string]string) err
 }
 
 func removedMostLines(prior, next string) bool {
-	if prior == "" {
+	prior = strings.TrimSuffix(prior, "\n")
+	if strings.Count(prior, "\n") < 4 {
 		return false
 	}
 	counts := make(map[string]int)
@@ -327,7 +336,7 @@ func removedMostLines(prior, next string) bool {
 		counts[strings.TrimSuffix(line, "\r")]++
 	}
 	removed, total := 0, 0
-	for line := range strings.SplitSeq(strings.TrimSuffix(prior, "\n"), "\n") {
+	for line := range strings.SplitSeq(prior, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		total++
 		if counts[line] == 0 {

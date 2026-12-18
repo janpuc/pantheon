@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/redact"
+	kubeexec "k8s.io/client-go/util/exec"
 )
 
 func TestGoTestDigestNamesFailuresInsteadOfFrames(t *testing.T) {
@@ -216,8 +219,38 @@ func TestRunSensorsGoTestFailureShowsFailingTest(t *testing.T) {
 		t.Fatalf("want one failing verdict, got ok=%v %+v", ok, verdicts)
 	}
 	out := verdicts[0].Output
-	if !strings.Contains(out, "FAIL fx/z TestLate") || !strings.Contains(out, "late assertion broke") || strings.Contains(out, `"Action"`) {
+	if !strings.Contains(out, "FAIL fx/z TestLate") || !strings.Contains(out, "late assertion broke") ||
+		strings.Contains(out, `"Action"`) || strings.Contains(out, "Execution error:") {
 		t.Fatalf("sensor output does not name the failing test:\n%s", out)
+	}
+}
+
+type sensorExecErrorRuntime struct {
+	LocalRuntime
+	err error
+}
+
+func (rt sensorExecErrorRuntime) Exec(context.Context, SandboxHandle, []string, ExecOpts) (ExecResult, error) {
+	out := `{"Action":"fail","Package":"example.com/pkg","Test":"TestTodo"}`
+	return ExecResult{Stdout: out, ExitCode: 1}, rt.err
+}
+
+func TestExecuteSensorDistinguishesExitFromExecutionError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantMessage bool
+	}{
+		{"nonzero exit", kubeexec.CodeExitError{Code: 1, Err: errors.New("command terminated with exit code 1")}, false},
+		{"deadline", context.DeadlineExceeded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sensor := brain.SensorSpec{Name: "go-test", Command: []string{"go", "test", "-json", "./..."}}
+			v, _ := executeSensor(t.Context(), &sensorExecErrorRuntime{err: tc.err}, SandboxHandle{}, sensor, sensor.Command, ExecOpts{})
+			if v.Passed || strings.Contains(v.Output, "Execution error:") != tc.wantMessage {
+				t.Fatalf("unexpected verdict: %+v", v)
+			}
+		})
 	}
 }
 

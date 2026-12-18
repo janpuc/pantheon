@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -79,10 +79,12 @@ type PodIPResolver interface {
 	PodIP(ctx context.Context, h SandboxHandle) (string, error)
 }
 
-// LoopBreaker tracks normalized error + diff hashes to abort after N non-converging strikes.
+// LoopBreaker tracks repeated failures and the current consecutive streak.
 type LoopBreaker struct {
-	MaxStrikes int
-	strikes    map[string]int
+	MaxStrikes  int
+	strikes     map[[32]byte]int
+	last        [32]byte
+	consecutive int
 }
 
 func NewLoopBreaker(maxStrikes int) *LoopBreaker {
@@ -91,17 +93,24 @@ func NewLoopBreaker(maxStrikes int) *LoopBreaker {
 	}
 	return &LoopBreaker{
 		MaxStrikes: maxStrikes,
-		strikes:    make(map[string]int),
+		strikes:    make(map[[32]byte]int),
 	}
 }
 
 // Record hashes normalized failure output + diff and returns (tripped, count).
 func (l *LoopBreaker) Record(errText, diffText string) (bool, int) {
 	norm := strings.ToLower(strings.Join(strings.Fields(errText+"|"+diffText), " "))
-	sum := sha256.Sum256([]byte(norm))
-	key := hex.EncodeToString(sum[:16])
+	key := sha256.Sum256([]byte(norm))
+	if key != l.last {
+		l.last, l.consecutive = key, 0
+	}
+	l.consecutive++
 	l.strikes[key]++
 	return l.strikes[key] >= l.MaxStrikes, l.strikes[key]
+}
+
+func (l *LoopBreaker) Consecutive() int {
+	return l.consecutive
 }
 
 // RunSensors executes a project's deterministic verification sensors inside a sandbox.
@@ -185,6 +194,15 @@ func raceUnavailable(output string) bool {
 	return false
 }
 
+func sensorExecutionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var remoteExit interface{ ExitStatus() int }
+	var localExit *exec.ExitError
+	return !errors.As(err, &remoteExit) && (!errors.As(err, &localExit) || localExit.ExitCode() < 0)
+}
+
 // executeSensor runs one sensor. raceUnavailableHint is read from the raw streams, where
 // test output is still JSON encoded and cannot pass for a toolchain message.
 func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, cmd []string, opts ExecOpts) (v brain.SensorVerdict, raceUnavailableHint bool) {
@@ -209,8 +227,7 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 			// Streams are redacted before excerpts inside the digest. Redact the result
 			// again for anything built from names, such as dynamic subtest names.
 			out, digested = router.RedactSecrets(digest), true
-			if err != nil {
-				// A sandbox deadline kills go test without a closing event. Say so.
+			if sensorExecutionError(err) {
 				msg := router.RedactSecrets(err.Error())
 				if len(msg) > 200 {
 					msg = strings.ToValidUTF8(msg[:200], "") + " [cut]"
