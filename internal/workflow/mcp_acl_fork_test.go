@@ -149,3 +149,45 @@ func TestForkToolSpawnsChildInTargetSpaceWithParentAndScope(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{"child": child.Name, "error": err.Error()})
 	t.Logf("child run result: %s", raw)
 }
+
+func TestAgentTelemetryRechecksRouteACLMidSession(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "acl.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	project := &brain.Project{
+		ID: "metrics-only", Name: "Metrics", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"prometheus"}, MCPRoutesConfigured: true},
+	}
+	if err := store.UpsertProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Manager{
+		Brain:          brain.NewEngine(store, "", ""),
+		AgentTelemetry: &fakeTelemetryMCP{servers: []string{"prometheus", "victoria-logs"}},
+	})
+	handle := runtime.SandboxHandle{WorkDir: "/workspace"}
+	opts := m.agentToolOptions(RunInput{RunID: "run-acl", ProjectID: "metrics-only"}, handle, "", nil)
+	if opts.QueryMetrics == nil {
+		t.Fatal("expected QueryMetrics before revocation")
+	}
+	if _, err := opts.QueryMetrics(ctx, "up"); err != nil && strings.Contains(err.Error(), "not allowed in Space") {
+		t.Fatalf("allowed telemetry route rejected: %v", err)
+	}
+	project.Manifest.AllowedMCPRoutes = []string{"victoria-logs"}
+	if err := store.UpsertProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.Contains(err.Error(), "not allowed in Space metrics-only") {
+		t.Fatalf("revoked metrics route was not blocked: %v", err)
+	}
+	if err := store.DeleteProject(ctx, "metrics-only"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.Contains(err.Error(), "not allowed in Space") {
+		t.Fatalf("missing Space lookup did not fail closed: %v", err)
+	}
+}

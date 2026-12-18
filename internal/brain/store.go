@@ -534,6 +534,44 @@ func (s *Store) UpsertProject(ctx context.Context, p *Project) error {
 	return nil
 }
 
+// CreateProject inserts a new Space only when its ID does not already exist.
+// It never overwrites an existing Space manifest or MCP route ACL.
+func (s *Store) CreateProject(ctx context.Context, p *Project) error {
+	if p == nil {
+		return fmt.Errorf("project is required")
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		return fmt.Errorf("project id is required")
+	}
+	now := time.Now().UTC()
+	if err := normalizeProject(p, now); err != nil {
+		return err
+	}
+	delivery := p.Delivery
+	if strings.TrimSpace(string(delivery)) == "" {
+		delivery = "auto"
+	}
+	liveCheckJSON := ""
+	if p.LiveCheck != nil {
+		liveCheckJSON = marshalJSON(p.LiveCheck)
+	}
+	res, err := s.exec(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		p.ID, p.Name, string(p.Stage), p.RepoURL, p.DefaultBranch, marshalJSON(p.Manifest), marshalJSON(p.Resume), p.WakeCondition,
+		p.LastTouchedAt, p.CreatedAt, p.UpdatedAt, delivery, marshalStringSlice(p.DeliveryExcludePaths), liveCheckJSON)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("Space %s already exists: %w", p.ID, ErrStateChanged)
+	}
+	s.notify(ctx, PulseProjectUpdated, p.ID, p.ID)
+	return nil
+}
+
 // UpsertProjectWithOrderedEvents writes a Space and its ordered events in one transaction.
 func (s *Store) UpsertProjectWithOrderedEvents(ctx context.Context, p *Project, events []OrderedEventInput) ([]OrderedEvent, error) {
 	now := time.Now().UTC()

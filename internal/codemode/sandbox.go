@@ -124,23 +124,33 @@ func SpaceIDFromContext(ctx context.Context) string {
 
 func (e *Engine) manifestForSpace(ctx context.Context, spaceID string) (brain.ProjectManifest, bool, error) {
 	spaceID = strings.TrimSpace(spaceID)
-	if spaceID == "" || e.Brain == nil || e.Brain.Store == nil {
+	if spaceID == "" {
 		return brain.ProjectManifest{}, false, nil
+	}
+	if e.Brain == nil || e.Brain.Store == nil {
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
 	}
 	project, err := e.Brain.Store.GetProject(ctx, spaceID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return brain.ProjectManifest{}, false, nil
+		// A bound Space that cannot be found must deny every MCP route.
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
 	}
 	if err != nil {
-		return brain.ProjectManifest{}, false, err
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, err
+	}
+	if project == nil {
+		return brain.ProjectManifest{MCPRoutesConfigured: true}, true, nil
 	}
 	return project.Manifest, project.Manifest.MCPRoutesConfigured, nil
 }
 
 func (e *Engine) mcpRouteAllowed(ctx context.Context, spaceID, route string) (bool, error) {
 	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
-	if err != nil || !configured {
-		return err == nil, err
+	if err != nil {
+		return false, err
+	}
+	if !configured {
+		return true, nil
 	}
 	return manifest.AllowsMCPRoute(route), nil
 }
@@ -151,7 +161,10 @@ func (e *Engine) allowedMCPServers(ctx context.Context, spaceID string) []string
 	}
 	servers := e.MCP.Servers()
 	manifest, configured, err := e.manifestForSpace(ctx, spaceID)
-	if err != nil || !configured {
+	if err != nil {
+		return nil
+	}
+	if !configured {
 		return servers
 	}
 	out := make([]string, 0, len(servers))
@@ -1152,7 +1165,7 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				ID: id, Name: firstStr(spec.Name, id), Stage: normalizeProjectStage(spec.Stage),
 				RepoURL: strings.TrimSpace(spec.RepoURL), DefaultBranch: firstStr(spec.DefaultBranch, "main"),
 			}
-			if err := e.Brain.Store.UpsertProject(ctx, p); err != nil {
+			if err := e.Brain.Store.CreateProject(ctx, p); err != nil {
 				return nil, err
 			}
 			if stored, err := e.Brain.Store.GetProject(ctx, id); err == nil && stored != nil {

@@ -102,3 +102,66 @@ func TestSpaceMCPRouteACLInDiscoverAndExecute(t *testing.T) {
 	}
 
 }
+
+func TestCodeModeCreateProjectCannotOverwriteExistingSpaceACL(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "acl.db"), filepath.Join(dir, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertProject(ctx, &brain.Project{
+		ID: "protected", Name: "Protected Space", Stage: brain.StageLive,
+		Manifest: brain.ProjectManifest{AllowedMCPRoutes: []string{"flux"}, MCPRoutesConfigured: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(brain.NewEngine(store, "", ""), &aclMCP{}, nil)
+	_, err = engine.ExecuteCode(ctx, ExecRequest{ProjectID: "protected", Code: `return pantheon.createProject({id: "protected", name: "Hijacked Space"})`})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("createProject overwrote existing Space: %v", err)
+	}
+	saved, err := store.GetProject(ctx, "protected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Name != "Protected Space" || !saved.Manifest.MCPRoutesConfigured || len(saved.Manifest.AllowedMCPRoutes) != 1 || saved.Manifest.AllowedMCPRoutes[0] != "flux" {
+		t.Fatalf("existing Space manifest or ACL changed: %+v", saved)
+	}
+}
+
+func TestCodeModeBoundSpaceMCPLookupFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "acl.db"), filepath.Join(dir, "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp := &aclMCP{}
+	engine := NewEngine(brain.NewEngine(store, "", ""), mcp, nil)
+	_, err = engine.ExecuteCode(ctx, ExecRequest{ProjectID: "missing-space", Code: `return mcp.flux.list_kustomizations({})`})
+	if err == nil || !strings.Contains(err.Error(), "MCP route flux is not allowed in Space missing-space") {
+		t.Fatalf("missing Space did not fail closed: %v", err)
+	}
+	decls, err := engine.DiscoverAPIs(WithSpaceID(ctx, "missing-space"), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(decls, "list_kustomizations") {
+		t.Fatalf("missing Space discovery leaked MCP tools:\n%s", decls)
+	}
+	if len(mcp.calls) != 0 {
+		t.Fatalf("missing Space executed MCP calls: %v", mcp.calls)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.ExecuteCode(ctx, ExecRequest{ProjectID: "missing-space", Code: `return mcp.flux.list_kustomizations({})`})
+	if err == nil || strings.Contains(err.Error(), "MCP route flux is not allowed") {
+		t.Fatalf("errored Space lookup did not fail closed: %v", err)
+	}
+	if len(mcp.calls) != 0 {
+		t.Fatalf("errored Space lookup executed MCP calls: %v", mcp.calls)
+	}
+}

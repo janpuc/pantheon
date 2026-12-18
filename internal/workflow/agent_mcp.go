@@ -5,7 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -126,13 +128,28 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 	return u.String(), agenttools.RunEpochToken(m.agentMCP.secret, runID, epoch), nil
 }
 
-func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
-	manifest, mcpConfigured := brain.ProjectManifest{}, false
-	if m.Brain != nil && m.Brain.Store != nil && strings.TrimSpace(in.ProjectID) != "" {
-		if project, err := m.Brain.Store.GetProject(context.Background(), in.ProjectID); err == nil && project != nil {
-			manifest, mcpConfigured = project.Manifest, project.Manifest.MCPRoutesConfigured
-		}
+func (m *Manager) agentSpaceAllowsMCPRoute(ctx context.Context, spaceID, route string) error {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return nil
 	}
+	if m.Brain == nil || m.Brain.Store == nil {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	project, err := m.Brain.Store.GetProject(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) || project == nil {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	if err != nil {
+		return err
+	}
+	if !project.Manifest.AllowsMCPRoute(route) {
+		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+	}
+	return nil
+}
+
+func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
 		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
 		AuthorizeCommand: func(ctx context.Context, cmd string) (context.Context, error) {
@@ -170,16 +187,19 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 	}
 	if m.AgentTelemetry != nil {
 		servers := m.AgentTelemetry.Servers()
-		routeAllowed := func(route string) bool {
-			return !mcpConfigured || manifest.AllowsMCPRoute(route)
-		}
-		if slices.Contains(servers, "prometheus") && routeAllowed("prometheus") {
+		if slices.Contains(servers, "prometheus") && m.agentSpaceAllowsMCPRoute(context.Background(), in.ProjectID, "prometheus") == nil {
 			opts.QueryMetrics = func(ctx context.Context, query string) (string, error) {
+				if err := m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, "prometheus"); err != nil {
+					return "", err
+				}
 				return m.agentTelemetryQuery(ctx, "prometheus", []string{"execute_query", "query"}, []string{"query", "promql"}, query, 0)
 			}
 		}
-		if slices.Contains(servers, "victoria-logs") && routeAllowed("victoria-logs") {
+		if slices.Contains(servers, "victoria-logs") && m.agentSpaceAllowsMCPRoute(context.Background(), in.ProjectID, "victoria-logs") == nil {
 			opts.QueryLogs = func(ctx context.Context, query string, limit int) (string, error) {
+				if err := m.agentSpaceAllowsMCPRoute(ctx, in.ProjectID, "victoria-logs"); err != nil {
+					return "", err
+				}
 				return m.agentTelemetryQuery(ctx, "victoria-logs", []string{"query_logs", "query"}, []string{"query", "logsql"}, query, limit)
 			}
 		}
