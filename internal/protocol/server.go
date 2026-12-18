@@ -427,6 +427,13 @@ func (s *Server) Handler() http.Handler {
 		{"cook.start", "POST /api/v1/cook", "Run bounded Overnight Cook iterations and emit one Morning Reveal", s.handleStartCook(), nil, ps("space_id*|Target Space slug", "goal|Overnight cook goal", "until_at|RFC3339 stop time", "max_pool_used_pct|number|Pool used percentage ceiling, default 40", "max_runs|integer|Maximum bounded iterations, default 3")},
 		{"reveal.latest", "GET /api/v1/reveal/latest", "Read the latest Morning Reveal from the ordered event log", s.handleLatestReveal(), ps("space_id|Optional Space ID filter"), nil},
 
+		{"rsi.metrics", "GET /api/v1/rsi/metrics", "Read honest RSI friction and outcome metrics from the event log", s.handleRSIMetrics(), ps("since|RFC3339 timestamp or duration such as 24h"), nil},
+		{"myth.scout", "POST /api/v1/myth/scout", "Run one low-priority Myth Hunter scout and tuck at most one discovery into the next reveal", s.handleMythScout(), nil, nil},
+		{"remote-workers.enqueue", "POST /api/v1/remote-workers/jobs", "Enqueue a Mac or remote worker job that streams into an Agent row", s.handleEnqueueRemoteJob(), nil, ps("worker_name|Remote worker name, default hermes", "agent_id|Agent row ID to stream into", "space_id|Space ID for the job", "repo|Repository directory name under the worker builds dir", "commit_rev|Git commit revision for the checked-out repo", "script_path*|Relative executable script path inside the repo", "args|array|String arguments passed directly to the executable", "args_json|array|JSON array alias for args")},
+		{"remote-workers.list", "GET /api/v1/remote-workers/jobs", "List queued, running, and completed remote worker jobs", s.handleListRemoteJobs(), ps("worker_name|Optional worker name filter", "status|Optional status filter", "limit|integer|Maximum jobs to return"), nil},
+		{"remote-workers.claim", "POST /api/v1/remote-workers/{name}/claim", "Atomically claim the oldest queued job for a named remote worker", s.handleClaimRemoteJob(), nil, nil},
+		{"remote-workers.complete", "POST /api/v1/remote-workers/jobs/{id}/complete", "Complete a claimed remote job with exit code and output", s.handleCompleteRemoteJob(), nil, ps("exit_code|integer|Process exit code", "output|Combined command output")},
+
 		{"fabric.blob-put", "PUT /api/v1/blobs", "Upload a content-addressed BLAKE3 blob with automatic deduplication", s.handlePutBlob(), nil, nil},
 		{"fabric.blob-head", "HEAD /api/v1/blobs/{hash}", "Check existence and size of a BLAKE3 blob for instant deduplication", s.handleHeadBlob, nil, nil},
 		{"fabric.blob-get", "GET /api/v1/blobs/{hash}", "Download a BLAKE3 blob with Range, ETag, and X-Blake3 verification", s.handleGetBlob, nil, nil},
