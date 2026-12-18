@@ -55,11 +55,15 @@ type PlanQuota struct {
 
 var (
 	poolLabels = map[string]string{
-		"google": "Google AI Ultra", "google-gemini": "Google AI Ultra, Gemini models",
-		"google-claude-gpt": "Google AI Ultra, Claude and GPT models",
-		"google-ai-ultra":   "Google AI Ultra (Pi per-user quota)",
-		"claude":            "Claude", "chatgpt": "ChatGPT",
-		"alibaba": "Alibaba Token Plan", "minimax": "MiniMax Token Plan", "opencode-go": "OpenCode Go",
+		"google":            "Google AI Ultra",
+		"google-gemini":     "Google AI Ultra (agy), Gemini",
+		"google-claude-gpt": "Google AI Ultra (agy), Claude and GPT",
+		"google-ai-ultra":   "Google AI Ultra (Pi per-user)",
+		"claude":            "Claude",
+		"chatgpt":           "ChatGPT",
+		"alibaba":           "Alibaba Token Plan",
+		"minimax":           "MiniMax Token Plan",
+		"opencode-go":       "OpenCode Go",
 	}
 	quotaErrorRe    = regexp.MustCompile(`(?i)(\b429\b|rate[ _-]?limit|usage[ _-]?limit|quota[ _-]?(exceeded|exhausted|reached)|too many requests|hit your limit|out of extra usage|weekly limit|5h limit|token plan.*(exceeded|exhausted))`)
 	resetISOInErrRe = regexp.MustCompile(`(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)

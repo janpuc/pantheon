@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,7 @@ func (m *Manager) cloneWorkerRepo(ctx context.Context, h runtime.SandboxHandle, 
 			return repo, fmt.Errorf("Git clone failed (exit %d): %s", res.ExitCode, redact.RedactText(res.Stderr))
 		}
 	}
+	m.prepareWarmWebDeps(ctx, h)
 	out, err := m.execWorkerGit(ctx, h, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return repo, err
@@ -77,6 +79,38 @@ func (m *Manager) cloneWorkerRepo(ctx context.Context, h runtime.SandboxHandle, 
 	}
 	m.setWorkerOutline(ctx, h, &repo, tracked, files)
 	return repo, nil
+}
+
+var warmWebNodeModulesPath = "/opt/web-node-modules"
+
+const warmWebDepsScript = `work="$1"
+warm="$2"
+web="$work/web"
+if [ -f "$web/package.json" ] && [ ! -e "$web/node_modules" ] && [ ! -L "$web/node_modules" ] && [ -d "$warm" ]; then
+  ln -s "$warm" "$web/node_modules"
+fi
+if [ -d "$work/.git" ]; then
+  mkdir -p "$work/.git/info"
+  grep -qxF 'web/node_modules' "$work/.git/info/exclude" 2>/dev/null || printf '%s\n' 'web/node_modules' >> "$work/.git/info/exclude"
+fi
+`
+
+// prepareWarmWebDeps links prewarmed web dependencies into a checked out repo and keeps them out of git changes.
+func (m *Manager) prepareWarmWebDeps(ctx context.Context, h runtime.SandboxHandle) {
+	if m.Runtime == nil {
+		return
+	}
+	res, err := m.Runtime.Exec(ctx, h, []string{"sh", "-c", warmWebDepsScript, "_", h.WorkDir, warmWebNodeModulesPath}, runtime.ExecOpts{WorkDir: h.WorkDir, Timeout: 15 * time.Second})
+	if err != nil || res.ExitCode != 0 {
+		if m.Logger != nil {
+			m.Logger.Warn("prepare warm web deps failed", "workdir", h.WorkDir, "err", err, "stderr", res.Stderr)
+		}
+	}
+}
+
+func isWarmWebDepsPath(raw string) bool {
+	clean := path.Clean(strings.TrimPrefix(strings.ReplaceAll(raw, `\`, "/"), "./"))
+	return clean == "web/node_modules" || strings.HasPrefix(clean, "web/node_modules/")
 }
 
 func (m *Manager) execWorkerGit(ctx context.Context, h runtime.SandboxHandle, args ...string) (string, error) {

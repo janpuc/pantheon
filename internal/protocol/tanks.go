@@ -182,10 +182,13 @@ func (s *Server) describePools(snap map[string]usage.PlanQuota, policies []route
 	for _, q := range snap {
 		q.Active = fg != "" && q.Pool == s.Router.PoolForModel(fg)
 		q.Roles = []string{}
+		if q.Label == "" {
+			q.Label = usage.PoolLabel(q.Pool)
+		}
 		if w, ok := usage.LimitingWindow(q.Windows); ok {
 			q.Label = usage.PoolLabel(q.Pool) + " " + usage.WindowLabel(q.Pool, w)
-			if q.Pool == "google-gemini" || q.Pool == "google-claude-gpt" {
-				q.Label = "Google AI Ultra " + usage.WindowLabel(q.Pool, w)
+			if q.Pool == "google-gemini" || q.Pool == "google-claude-gpt" || q.Pool == "google-ai-ultra" {
+				q.Label = usage.PoolLabel(q.Pool)
 			}
 		}
 		for _, pol := range policies {

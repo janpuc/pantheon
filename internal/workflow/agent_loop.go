@@ -337,7 +337,9 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 }
 
 func collectAgentChange(ctx context.Context, in RunInput, tools *agenttools.Toolset) generatedBundle {
-	changes, err := tools.CollectChange(ctx, func(path string) bool { return !forge.IsProcessFile(path) })
+	changes, err := tools.CollectChange(ctx, func(path string) bool {
+		return !forge.IsProcessFile(path) && !isWarmWebDepsPath(path)
+	})
 	if err == nil {
 		for _, path := range append(mapKeys(changes.Files), changes.DeletedFiles...) {
 			if perr := agentPublishPathError(path); perr != nil {

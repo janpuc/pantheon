@@ -70,5 +70,6 @@ git_safe ls-files -z --deleted | git_safe update-index --skip-worktree -z --stdi
 	if err != nil || res.ExitCode != 0 || packErr != nil {
 		return "", fmt.Errorf("Could not prepare pinned Git checkout (exit %d): %v %v", res.ExitCode, err, packErr)
 	}
+	m.prepareWarmWebDeps(ctx, h)
 	return repo.Commit, nil
 }
