@@ -331,6 +331,12 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_trace ON trace_spans(trace_id, started_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_run ON trace_spans(run_id, started_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_trace_spans_started ON trace_spans(started_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, space_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, cue TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'candidate', support INTEGER NOT NULL DEFAULT 0, dedupe_key TEXT NOT NULL UNIQUE, status_actor TEXT NOT NULL DEFAULT '', status_changed_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS idx_lessons_space_status ON lessons(space_id, status)`,
+		`CREATE TABLE IF NOT EXISTS lesson_evidence (lesson_id TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE, source_kind TEXT NOT NULL, source_id TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL, withdrawn_at TIMESTAMP NULL, PRIMARY KEY (lesson_id, source_kind, source_id))`,
+		`CREATE INDEX IF NOT EXISTS idx_lesson_evidence_live ON lesson_evidence(lesson_id, withdrawn_at)`,
+		`CREATE TABLE IF NOT EXISTS lesson_usage (lesson_id TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE, run_id TEXT NOT NULL, mode TEXT NOT NULL, created_at TIMESTAMP NOT NULL, PRIMARY KEY (lesson_id, run_id, mode))`,
+		`CREATE INDEX IF NOT EXISTS idx_lesson_usage_run ON lesson_usage(run_id, created_at DESC)`,
 	} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("exec migration: %w\nSQL: %s", err, stmt)
