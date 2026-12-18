@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	genAttemptTimeout    = 420 * time.Second
-	maxAgentTurns        = 60
-	fullAgentToolOutputs = 6
-	agentNoEditTurns     = 12
+	genAttemptTimeout       = 420 * time.Second
+	maxAgentTurns           = 60
+	fullAgentToolOutputs    = 6
+	agentNoEditTurns        = 12
+	agentFinishReserveTurns = 3
 )
 
 type preparedAgent struct {
@@ -40,22 +41,23 @@ type preparedAgent struct {
 
 type agentConversation struct {
 	preparedAgent
-	history           []engine.Message
-	turns, steerCount int
-	lastEditTurn      int
-	leaseEpoch        int64
-	readsOrSearches   int
-	editCalls         int
-	failedVerify      int
-	maxSameToolError  int
-	toolErrStreak     map[string]int
-	repeatCalls       map[string]*agentRepeatCall
-	treeVersion       int
-	hadFailover       bool
-	spine             *runAgentSpine
-	advisor           *advisorRunState
-	nudgedToEdit      bool
-	nudgedToWrap      bool
+	history               []engine.Message
+	turns, steerCount     int
+	lastEditTurn          int
+	leaseEpoch            int64
+	readsOrSearches       int
+	editCalls             int
+	failedVerify          int
+	maxSameToolError      int
+	toolErrStreak         map[string]int
+	repeatCalls           map[string]*agentRepeatCall
+	treeVersion           int
+	hadFailover           bool
+	spine                 *runAgentSpine
+	advisor               *advisorRunState
+	nudgedToEdit          bool
+	nudgedToWrap          bool
+	finishReserveNotified bool
 }
 
 type agentRepeatCall struct {
@@ -148,6 +150,32 @@ type journalAgentTool struct {
 	Finished bool           `json:"finished,omitempty"`
 }
 
+var agentFinishReserveToolNames = []string{"finish", "git_diff", "read_file"}
+
+func restrictAgentToolsToFinishReserve(schema []map[string]any) []map[string]any {
+	allowed := make(map[string]bool, len(agentFinishReserveToolNames))
+	for _, name := range agentFinishReserveToolNames {
+		allowed[name] = true
+	}
+	out := make([]map[string]any, 0, len(agentFinishReserveToolNames))
+	for _, tool := range schema {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if allowed[name] {
+			out = append(out, tool)
+		}
+	}
+	return out
+}
+
+func (a *agentConversation) notifyFinishReserve() {
+	if a == nil || a.finishReserveNotified {
+		return
+	}
+	a.appendUser("Turn limit reserve: only finish, git_diff and read_file are available for the remaining turns. Call finish with your summary now.")
+	a.finishReserveNotified = true
+}
+
 func (a *agentConversation) nudgeProgress(runStep stepRunner, turnLimit int, wrapAt time.Time, attempt, nextTurn int) error {
 	if idle := a.turns - a.lastEditTurn; !a.nudgedToEdit && idle >= agentNoEditTurns {
 		a.appendUser(fmt.Sprintf("You have explored for %d turns without editing. Write a first complete draft now and iterate with tests.", idle))
@@ -238,6 +266,10 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 				return bundle, err
 			}
 		}
+		finishReserve := turnLimit-a.turns <= agentFinishReserveTurns
+		if finishReserve {
+			a.notifyFinishReserve()
+		}
 		a.turns++
 		if sub {
 			result, err := m.runAgentSubscription(runStep, nextSeq, in, h, opts, a, attempt)
@@ -269,8 +301,12 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 
 		turnName := fmt.Sprintf("agent_turn_%d_%d", attempt, n)
 		seq := nextSeq()
+		availableTools := tools.OpenAITools()
+		if finishReserve {
+			availableTools = restrictAgentToolsToFinishReserve(availableTools)
+		}
 		turn, err := runStepJSON(runStep, turnName, func(ctx context.Context) (journalAgentTurn, error) {
-			return m.runAgentModelTurn(ctx, in, a.request(in), tools.OpenAITools(), remaining, seq, attempt, turnName)
+			return m.runAgentModelTurn(ctx, in, a.request(in), availableTools, remaining, seq, attempt, turnName)
 		})
 		if err != nil {
 			return bundle, err

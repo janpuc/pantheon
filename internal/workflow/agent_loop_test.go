@@ -640,6 +640,94 @@ func TestAgentVerificationCallDetection(t *testing.T) {
 	}
 }
 
+func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
+	type modelRequest struct {
+		Tools    []map[string]any
+		Messages []engine.Message
+	}
+	var mu sync.Mutex
+	var requests []modelRequest
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req modelRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		i := len(requests)
+		requests = append(requests, req)
+		mu.Unlock()
+		tool := func(name, args string) engine.ToolCall {
+			return engine.ToolCall{ID: fmt.Sprintf("call-%d-%s", i, name), Type: "function", Function: engine.ToolFunction{Name: name, Arguments: args}}
+		}
+		var calls []engine.ToolCall
+		switch i {
+		case 0:
+			calls = []engine.ToolCall{tool("write_file", `{"path":"main.go","content":"package main\n"}`)}
+		case 1:
+			calls = []engine.ToolCall{tool("git_diff", `{}`)}
+		case 2:
+			calls = []engine.ToolCall{tool("finish", `{"summary":"Updated main.go"}`)}
+		default:
+			t.Errorf("unexpected model request %d", i)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": engine.Message{Role: "assistant", ToolCalls: calls}, "finish_reason": "tool_calls"}},
+			"usage":   map[string]int{"prompt_tokens": 30, "completion_tokens": 10},
+		})
+	}))
+	defer model.Close()
+	m := buildTestManager(t, model)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	in := testBuildInput(t, m, "Create main.go")
+	in.JournalVersion, in.Mode, in.Budget.MaxSteps = agentBudgetJournalVersion, serverconfig.WorkerModeAgent, 4
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || verdict == nil || !verdict.Success {
+		t.Fatalf("agent run with finish reserve failed: %+v %v", verdict, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 3 {
+		t.Fatalf("got %d model requests, want 3", len(requests))
+	}
+	toolNames := func(tools []map[string]any) map[string]bool {
+		names := make(map[string]bool, len(tools))
+		for _, tool := range tools {
+			if fn, ok := tool["function"].(map[string]any); ok {
+				if name, ok := fn["name"].(string); ok {
+					names[name] = true
+				}
+			}
+		}
+		return names
+	}
+	first := toolNames(requests[0].Tools)
+	if !first["write_file"] || !first["run"] || len(first) <= agentFinishReserveTurns {
+		t.Fatalf("first turn did not receive the full tool schema: %v", first)
+	}
+	countReserve := func(messages []engine.Message) int {
+		count := 0
+		for _, msg := range messages {
+			if msg.Role == "user" && strings.Contains(msg.Content, "finish, git_diff and read_file") {
+				count++
+			}
+		}
+		return count
+	}
+	if countReserve(requests[0].Messages) != 0 {
+		t.Fatalf("first turn received a premature finish reserve warning")
+	}
+	for _, i := range []int{1, 2} {
+		names := toolNames(requests[i].Tools)
+		if len(names) != 3 || !names["finish"] || !names["git_diff"] || !names["read_file"] {
+			t.Fatalf("turn %d tool schema = %v, want only finish, git_diff and read_file", i+1, names)
+		}
+		if got := countReserve(requests[i].Messages); got != 1 {
+			t.Fatalf("turn %d received %d finish reserve warnings, want 1", i+1, got)
+		}
+	}
+}
+
 func TestSelectWorkerMode(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
