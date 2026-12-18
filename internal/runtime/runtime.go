@@ -206,7 +206,15 @@ func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s bra
 	if len(s.Command) > 1 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-json") {
 		v.PassCount, v.TotalCount = goTestCounts(res.Stdout)
 		if digest, ok := goTestDigest(res.Stdout, res.Stderr, v.Passed, router.RedactSecrets); ok {
-			out, digested = router.RedactSecrets(digest), true
+			out, digested = digest, true
+			if err != nil {
+				// A sandbox deadline kills go test without a closing event. Say so.
+				msg := router.RedactSecrets(err.Error())
+				if len(msg) > 200 {
+					msg = strings.ToValidUTF8(msg[:200], "") + " [cut]"
+				}
+				out += "\nExecution error: " + msg
+			}
 		}
 	} else if v.Passed && slices.Equal(s.Command, []string{"go", "vet", "./..."}) {
 		// Vet is silent on success, so use the package list for the coverage count.

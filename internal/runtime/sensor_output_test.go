@@ -142,8 +142,11 @@ func TestGoTestDigestBudgetKeepsEveryName(t *testing.T) {
 			t.Fatalf("budget dropped %s:\n%s", name, digest)
 		}
 	}
-	if !strings.Contains(digest, "sections omitted]") || !strings.Contains(digest, "[line cut]") {
+	if !strings.Contains(digest, "lines omitted]") || !strings.Contains(digest, "[line cut]") {
 		t.Fatalf("budget markers missing:\n%s", digest)
+	}
+	if n := strings.Count(digest, "line 39 "); n != 15 {
+		t.Fatalf("every failing test must keep its last line, kept %d:\n%s", n, digest)
 	}
 }
 
@@ -214,5 +217,17 @@ func TestRunSensorsGoTestFailureShowsFailingTest(t *testing.T) {
 	out := verdicts[0].Output
 	if !strings.Contains(out, "FAIL fx/z TestLate") || !strings.Contains(out, "late assertion broke") || strings.Contains(out, `"Action"`) {
 		t.Fatalf("sensor output does not name the failing test:\n%s", out)
+	}
+}
+
+func TestGoTestDigestKilledRunListsUnfinishedTests(t *testing.T) {
+	stream := `{"Action":"start","Package":"fx/a"}
+{"Action":"run","Package":"fx/a","Test":"TestQuick"}
+{"Action":"pass","Package":"fx/a","Test":"TestQuick"}
+{"Action":"run","Package":"fx/a","Test":"TestSlow"}
+{"Action":"output","Package":"fx/a","Test":"TestSlow","Output":"    a_test.go:9: still indexing\n"}`
+	digest, ok := goTestDigest(stream, "", false, nil)
+	if !ok || !strings.Contains(digest, "DID NOT FINISH fx/a TestSlow") || !strings.Contains(digest, "still indexing") || strings.Contains(digest, "TestQuick") {
+		t.Fatalf("killed run digest:\n%s", digest)
 	}
 }

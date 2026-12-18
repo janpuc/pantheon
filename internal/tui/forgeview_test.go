@@ -664,7 +664,7 @@ func TestAccurateOutputTokPerSecHelper(t *testing.T) {
 }
 
 func TestForgeFailureLinesPrefersSensorDigestHeadings(t *testing.T) {
-	digest := "2 of 9 tests failed, 1 did not finish.\nFailed: TestA, TestB (did not finish)\nFAIL fx/a TestA\n  a_test.go:6: want 3 got 4\n  --- FAIL: TestA (0.00s)\nDID NOT FINISH fx/b TestB\n  panic: test timed out after 3s\n  goroutine 1 [chan receive]:\nStderr:\nexit status 1"
+	digest := "2 of 9 tests failed, 1 did not finish.\nFailed: TestA, TestB (did not finish)\nFAIL fx/a TestA\n  a_test.go:6: want 3 got 4\n  FAIL retry 2\n  --- FAIL: TestA (0.00s)\nDID NOT FINISH fx/b TestB\n  panic: test timed out after 3s\n  goroutine 1 [chan receive]:\nStderr:\nexit status 1"
 	got := forgeFailureLines(digest, 3)
 	want := []string{"fx/a TestA failed", "fx/b TestB did not finish"}
 	if !slices.Equal(got, want) {

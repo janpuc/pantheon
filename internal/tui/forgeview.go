@@ -1512,14 +1512,15 @@ func (m Model) renderForgeSteps(ch brain.ForgeChange, width int) []string {
 func forgeFailureLines(raw string, limit int) []string {
 	var failed, human, digest []string
 	for _, line := range strings.Split(raw, "\n") {
+		// Sensor digests name each failure on an unindented heading line. Indented
+		// lines are test output and may start with FAIL too.
+		if name, ok := strings.CutPrefix(line, "FAIL "); ok {
+			digest = append(digest, strings.TrimSpace(name)+" failed")
+		} else if name, ok := strings.CutPrefix(line, "DID NOT FINISH "); ok {
+			digest = append(digest, strings.TrimSpace(name)+" did not finish")
+		}
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "{") {
-			// Sensor digests name each failure on a heading line.
-			if name, ok := strings.CutPrefix(line, "FAIL "); ok {
-				digest = append(digest, name+" failed")
-			} else if name, ok := strings.CutPrefix(line, "DID NOT FINISH "); ok {
-				digest = append(digest, name+" did not finish")
-			}
 			human = append(human, line)
 			continue
 		}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -87,9 +88,11 @@ func goTestDigest(stdout, stderr string, passed bool, redact func(string) string
 	for _, k := range failedPkgs {
 		failedPkg[k.pkg] = true
 	}
+	// A test is unfinished when its package failed or never reported at all, which is
+	// what a sandbox deadline that kills go test looks like.
 	var incomplete []goTestKey
 	for _, k := range started {
-		if !finished[k] && failedPkg[k.pkg] {
+		if !finished[k] && (failedPkg[k.pkg] || !finished[goTestKey{k.pkg, ""}]) {
 			incomplete = append(incomplete, k)
 		}
 	}
@@ -101,11 +104,12 @@ func goTestDigest(stdout, stderr string, passed bool, redact func(string) string
 		summary = fmt.Sprintf("%d of %d tests failed, %d did not finish.", len(failedTests), testsTotal, len(incomplete))
 	}
 	d.line(summary)
-	if names := testNames(failedTests, incomplete); len(names) > 0 {
+	if names := testNames(failedTests, incomplete, packageOnlyFailures(failedPkgs, failedTests, incomplete)); len(names) > 0 {
 		d.line("Failed: " + strings.Join(names, ", "))
 	}
+	var blocks []digestBlock
 	if lines := clipLines(nonEmptyLines(strings.Split(redact(strings.Join(build, "\n")), "\n"), goTestBuildLineLimit, false)); len(lines) > 0 {
-		d.block("Build output:", lines)
+		blocks = append(blocks, digestBlock{"Build output:", lines, true})
 	}
 	pkgShown := map[string]bool{}
 	for _, k := range failedTests {
@@ -118,31 +122,31 @@ func goTestDigest(stdout, stderr string, passed bool, redact func(string) string
 				continue
 			}
 		}
-		d.block("FAIL "+k.pkg+" "+k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))))
+		blocks = append(blocks, digestBlock{"FAIL " + k.pkg + " " + k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines)})
 	}
 	for _, k := range incomplete {
 		pkgShown[k.pkg] = true
 		lines := testOutputLines(strings.Split(redact(strings.Join(outputs[k], "\n")), "\n"))
-		d.block("DID NOT FINISH "+k.pkg+" "+k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))))
+		blocks = append(blocks, digestBlock{"DID NOT FINISH " + k.pkg + " " + k.test, indent(clipLines(failureLines(lines, goTestLinesPerTest))), startsWithCrash(lines)})
 	}
 	for _, pkg := range sortedFailedPkgs(failedPkgs) {
 		if report := raceReport(pkg, outputs, redact); len(report) > 0 {
-			d.block("DATA RACE in "+pkg, indent(clipLines(report)))
+			blocks = append(blocks, digestBlock{"DATA RACE in " + pkg, indent(clipLines(report)), true})
 		}
 		if pkgShown[pkg] {
 			continue
 		}
 		lines := strings.Split(redact(strings.Join(outputs[goTestKey{pkg, ""}], "\n")), "\n")
-		d.block("FAIL "+pkg, indent(clipLines(failureLines(lines, goTestLinesPerPkg))))
+		blocks = append(blocks, digestBlock{"FAIL " + pkg, indent(clipLines(failureLines(lines, goTestLinesPerPkg))), startsWithCrash(lines)})
 	}
 	if lines := clipLines(nonEmptyLines(strings.Split(redact(stderr), "\n"), sensorStderrTail, true)); len(lines) > 0 {
-		d.block("Stderr:", lines)
+		blocks = append(blocks, digestBlock{"Stderr:", lines, false})
 	}
+	d.blocks(blocks)
 	return d.String(), true
 }
 
-// digestBuilder adds whole sections while they fit and then counts what it left out,
-// so one noisy section cannot push every later failure out of view.
+// digestBuilder writes sections up to a byte limit and counts any it could not fit.
 type digestBuilder struct {
 	b       strings.Builder
 	limit   int
@@ -153,24 +157,85 @@ func (d *digestBuilder) line(s string) {
 	d.block(s, nil)
 }
 
-func (d *digestBuilder) block(header string, lines []string) {
-	text := header
-	if len(lines) > 0 {
-		text += "\n" + strings.Join(lines, "\n")
+type digestBlock struct {
+	header   string
+	lines    []string
+	keepHead bool
+}
+
+// blocks gives every section an even share of the room that is left, and a section
+// that needs less passes the rest on. Every heading fits before any body grows long.
+// A trimmed section keeps its end, where assertions land, unless it starts with what
+// matters most (a panic, a data race, the first build error).
+func (d *digestBuilder) blocks(blocks []digestBlock) {
+	for i, blk := range blocks {
+		room := d.limit - 64 - d.b.Len()
+		share := room/(len(blocks)-i) - len(blk.header) - 1
+		lines := fitLines(blk.lines, share, blk.keepHead)
+		d.block(blk.header, lines)
 	}
-	const reserve = 64
-	if d.b.Len()+len(text)+1 > d.limit-reserve {
-		if d.b.Len() == 0 {
-			text = strings.ToValidUTF8(text[:d.limit-reserve], "")
-		} else {
-			d.omitted++
-			return
+}
+
+func fitLines(lines []string, share int, keepHead bool) []string {
+	const marker = 24
+	total := 0
+	for _, l := range lines {
+		total += len(l) + 1
+	}
+	if total <= share {
+		return lines
+	}
+	budget := share - marker
+	ordered := slices.Clone(lines)
+	if !keepHead {
+		slices.Reverse(ordered)
+	}
+	var kept []string
+	for _, l := range ordered {
+		if len(l)+1 > budget {
+			if len(kept) == 0 && budget > 40 {
+				kept = append(kept, strings.ToValidUTF8(l[:budget-12], "")+" [line cut]")
+			}
+			break
 		}
+		kept = append(kept, l)
+		budget -= len(l) + 1
+	}
+	if !keepHead {
+		slices.Reverse(kept)
+	}
+	note := fmt.Sprintf("  [%d lines omitted]", len(lines)-len(kept))
+	if keepHead {
+		return append(kept, note)
+	}
+	return append([]string{note}, kept...)
+}
+
+// block adds a heading and as many of its lines as fit. A heading always gets in while
+// any room is left, so a noisy early section cannot hide which later checks failed.
+func (d *digestBuilder) block(header string, lines []string) {
+	const reserve = 64
+	room := d.limit - reserve - d.b.Len() - 1
+	if room <= 0 {
+		d.omitted++
+		return
+	}
+	if len(header) > room {
+		header = strings.ToValidUTF8(header[:room], "")
 	}
 	if d.b.Len() > 0 {
 		d.b.WriteByte('\n')
 	}
-	d.b.WriteString(text)
+	d.b.WriteString(header)
+	room -= len(header)
+	for i, l := range lines {
+		if len(l)+1 > room {
+			fmt.Fprintf(&d.b, "\n  [%d lines omitted]", len(lines)-i)
+			return
+		}
+		d.b.WriteString("\n" + l)
+		room -= len(l) + 1
+	}
 }
 
 func (d *digestBuilder) String() string {
@@ -181,8 +246,22 @@ func (d *digestBuilder) String() string {
 	return out
 }
 
-func testNames(failed, incomplete []goTestKey) []string {
-	names := make([]string, 0, len(failed)+len(incomplete))
+func packageOnlyFailures(pkgs, failed, incomplete []goTestKey) []string {
+	has := map[string]bool{}
+	for _, k := range append(slices.Clone(failed), incomplete...) {
+		has[k.pkg] = true
+	}
+	var out []string
+	for _, pkg := range sortedFailedPkgs(pkgs) {
+		if !has[pkg] {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+func testNames(failed, incomplete []goTestKey, pkgOnly []string) []string {
+	names := make([]string, 0, len(failed)+len(incomplete)+len(pkgOnly))
 	for _, k := range failed {
 		if !hasFailedSubtest(failed, k) {
 			names = append(names, k.test)
@@ -190,6 +269,9 @@ func testNames(failed, incomplete []goTestKey) []string {
 	}
 	for _, k := range incomplete {
 		names = append(names, k.test+" (did not finish)")
+	}
+	for _, pkg := range pkgOnly {
+		names = append(names, pkg+" (package)")
 	}
 	if len(names) > goTestNamesLimit {
 		more := len(names) - goTestNamesLimit
@@ -265,6 +347,17 @@ func withoutSummaryLines(lines []string) []string {
 		out = append(out, l)
 	}
 	return out
+}
+
+// startsWithCrash reports whether failureLines will read the lines from a panic or a
+// data race forward.
+func startsWithCrash(lines []string) bool {
+	for _, l := range lines {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "panic:") || strings.Contains(t, "WARNING: DATA RACE") {
+			return true
+		}
+	}
+	return false
 }
 
 // failureLines keeps the end of a failure, where assertions land. A panic or a data
