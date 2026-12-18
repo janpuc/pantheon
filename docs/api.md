@@ -57,7 +57,7 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 | `status` | `get` | Control plane status, voice, quotas, runs, and counts |
 | `forge` | `list`, `get`, `sync`, `land`, `undo`, `abandon`, `resolve`, `decide`, `retry`, `restore`, `freeze`, `resume`, `checkpoints`, `fork`, `xray` | The changes of the Forge, their decisions, and the landing actions |
 | `inbox` | `list`, `decide`, `audit`, `ship` | Legacy decision cards of the older API. Approve, iterate, park, run a blocker audit, or ship a pull request |
-| `runs` | `list`, `start`, `race`, `get`, `steps`, `steer`, `cancel` | Manage durable worker runs, Step Rails, mid-run steering, and model races |
+| `runs` | `list`, `start`, `race`, `get`, `outcome`, `steps`, `steer`, `cancel` | Manage durable worker runs, outcome cards, Step Rails, mid-run steering, and model races |
 | `projects` | `list`, `create`, `get`, `delete`, `stage`, `compile`, `repos`, `split` | Manage project lifecycle, multi-repo links, memory compilation, and splits |
 | `sparks` | `create` | Capture an idea and optionally dispatch a build |
 | `models` | `policy`, `policy-set`, `policy-delete`, `scoreboard`, `quotas`, `select`, `refresh`, `compare`, `vote`, `evaluations`, `evaluate` | Configure 5-role routing, inspect quotas and scoreboard, and compare models |
@@ -71,3 +71,9 @@ Every registered route carries an `operationId` (`<resource>.<action>`):
 | `sandbox` | `discover`, `execute` | Inspect and invoke isolated sandbox scripts |
 | `system` | `health`, `ready`, `endpoints`, `openapi` | Health, readiness, flat endpoint catalog, and OpenAPI 3.1 spec |
 | `acp` | `call`, `ws` | Agent Client Protocol over HTTP and WebSocket |
+
+## Run Outcome Card
+
+`GET /api/v1/runs/{id}/outcome` returns a compact JSON outcome card computed from existing `runs`, `run_steps`, `forge_changes`, and `tool_calls` rows without adding a new table.
+
+Fields: `run_id`, `status`, `verdict_success`, `verdict_summary`, `budget_hit`, `turns` (count of `generate` steps), `tool_calls`, `failed_tool_calls`, `tool_failures_by_tool`, `sensors_passed`, `sensors_failed`, `files_changed`, `changed_files`, `change_id`, `change_status`, `input_tokens`, `output_tokens`, `wall_time_seconds`, and `model`. Unknown runs return HTTP 404.

@@ -92,6 +92,17 @@ func (s *Server) handleGetRun() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleGetRunOutcome() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" {
+			return nil, errStatus(http.StatusBadRequest, "run id is required")
+		}
+		out, err := s.Brain.Store.GetRunOutcome(r.Context(), id)
+		return out, wrapNotFound(err, "run", id, http.StatusInternalServerError)
+	})
+}
+
 func (s *Server) handleGetRunSteps() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		id := r.PathValue("id")
