@@ -530,3 +530,40 @@ func TestFinishAgentFencesStaleEpochAndCommitsEventAtomically(t *testing.T) {
 		t.Fatalf("finished agent events = %+v, %v", events, err)
 	}
 }
+
+func TestReconcileStaleRunsSkipsActiveLeaseAndRecentSteps(t *testing.T) {
+	ctx := context.Background()
+	s := newSpineTestStore(t)
+	oldStart := time.Now().UTC().Add(-30 * time.Minute)
+	if err := s.UpsertProject(ctx, &Project{ID: "p1", Name: "P1", Stage: StageLive}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRun(ctx, &Run{ID: "run-leased", ProjectID: "p1", Status: "running", StartedAt: oldStart}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAgent(ctx, &Agent{ID: "run-leased", SpaceID: "p1", Name: "active", Purpose: "build", Intent: "work", Status: "running", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcquireAgentLease(ctx, "run-leased", "owner-1", 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRun(ctx, &Run{ID: "run-stepped", ProjectID: "p1", Status: "running", StartedAt: oldStart}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRunStep(ctx, &RunStep{ID: "run-stepped:1", RunID: "run-stepped", ProjectID: "p1", Seq: 1, StepName: "s1", Phase: "tool", Status: "done", StartedAt: time.Now().UTC().Add(-2 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRun(ctx, &Run{ID: "run-dead", ProjectID: "p1", Status: "running", StartedAt: oldStart}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.ReconcileStaleRuns(ctx, 20*time.Minute)
+	if err != nil || n != 1 {
+		t.Fatalf("ReconcileStaleRuns = %d, %v, want 1", n, err)
+	}
+	for id, want := range map[string]string{"run-leased": "running", "run-stepped": "running", "run-dead": "timed_out"} {
+		r, err := s.GetRun(ctx, id)
+		if err != nil || r.Status != want {
+			t.Fatalf("run %s status = %q (%v), want %q", id, r.Status, err, want)
+		}
+	}
+}

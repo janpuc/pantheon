@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
@@ -236,6 +237,9 @@ func (m *Manager) agentTelemetryQuery(ctx context.Context, route string, names, 
 					continue
 				}
 				args := map[string]any{key: query}
+				if _, ok := props["start"]; ok {
+					args["start"] = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+				}
 				if _, ok := props["limit"]; ok && limit > 0 {
 					args["limit"] = limit
 				}

@@ -19,7 +19,11 @@ func agentPantheonGET(api *http.ServeMux) func(context.Context, string) (string,
 			return "", fmt.Errorf("A local Pantheon API path is required")
 		}
 		allowed := false
-		for _, prefix := range []string{"/api/v1/runs", "/api/v1/forge", "/api/v1/status", "/api/v1/projects"} {
+		for _, prefix := range []string{
+			"/api/v1/runs", "/api/v1/forge", "/api/v1/status", "/api/v1/projects",
+			"/api/v1/snapshot", "/api/v1/rsi/metrics", "/api/v1/agents", "/api/v1/incidents",
+			"/api/v1/watchers", "/api/v1/rules", "/api/v1/scoreboard", "/api/v1/spaces", "/api/v1/reveal",
+		} {
 			if u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/") {
 				allowed = true
 				break
