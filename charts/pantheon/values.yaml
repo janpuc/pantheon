@@ -10,6 +10,9 @@ replicaCount: 1
 # orphan its Deployment before it turns this on. See the chart README.
 selectorIncludesComponent: false
 
+# Evidence-gated lessons mode: off, shadow (measure only), or inject (adopted lessons).
+lessons: shadow
+
 serviceAccount:
   create: true
   name: ""

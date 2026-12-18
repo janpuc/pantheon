@@ -83,6 +83,8 @@ spec:
               value: {{ .Values.worker.image | quote }}
             - name: PANTHEON_WORKER_LANDLOCK
               value: {{ ternary "true" "false" .Values.worker.landlock | quote }}
+            - name: PANTHEON_LESSONS
+              value: {{ .Values.lessons | quote }}
             {{- if .Values.worker.imageVolumes }}
             - name: PANTHEON_WORKER_IMAGE_VOLUMES
               value: {{ .Values.worker.imageVolumes | toJson | quote }}
