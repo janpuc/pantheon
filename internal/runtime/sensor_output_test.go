@@ -301,9 +301,9 @@ func TestGoTestDigestRaceBeatsManyHeadings(t *testing.T) {
 
 func TestGoTestDigestRealRedactorCatchesTokenInSubtestName(t *testing.T) {
 	tok := "ghp_" + strings.Repeat("Zz09", 6)
-	stream := fmt.Sprintf(`{"Action":"run","Package":"fx/a","Test":"TestAuth/with_%[1]s"}
-{"Action":"output","Package":"fx/a","Test":"TestAuth/with_%[1]s","Output":"    a_test.go:3: rejected\n"}
-{"Action":"fail","Package":"fx/a","Test":"TestAuth/with_%[1]s"}
+	stream := fmt.Sprintf(`{"Action":"run","Package":"fx/a","Test":"TestAuth/with_%[1]s_case"}
+{"Action":"output","Package":"fx/a","Test":"TestAuth/with_%[1]s_case","Output":"    a_test.go:3: rejected\n"}
+{"Action":"fail","Package":"fx/a","Test":"TestAuth/with_%[1]s_case"}
 {"Action":"fail","Package":"fx/a"}`, tok)
 	digest, _ := goTestDigest(stream, "", false, redact.RedactText)
 	if strings.Contains(digest, tok) || !strings.Contains(digest, "[REDACTED_TOKEN]") {
