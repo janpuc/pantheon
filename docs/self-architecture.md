@@ -141,6 +141,7 @@ Metric families from `internal/telemetry/metrics.go`:
 | `pantheon_inbox_cards_open` | gauge | none | Open Inbox decision cards. |
 | `pantheon_http_requests_total` | counter | `method`, `route`, `status` | HTTP request counts by normalized route. |
 | `pantheon_http_request_duration_seconds` | histogram | `route` | HTTP request latency by normalized route. |
+| `pantheon_agent_repeat_guard_total` | counter | `kind` | Agent repeat guard hits for identical failing calls (`fail`) or cached passing verification calls (`verify`). |
 
 Additional protocol metrics in `internal/protocol/server.go`:
 
@@ -222,7 +223,14 @@ Each suite writes `report.json` and `summary.md` under `--out` and exits non-zer
 - Worker checkout (`installForgeTree`, clone, and pinned agent workspace setup) symlinks `/workspace/web/node_modules` to `/opt/web/node_modules` when `web/package.json` exists, the link is absent, and the warm directory exists. It adds `web/node_modules` to `.git/info/exclude`, and change collection filters that path so `npm run build` works without leaking dependencies into a change.
 - `internal/runtime` enables `CGO_ENABLED=1` for `go test -race` sensors when `gcc` exists on the sandbox PATH, and falls back to a non-race run only when the runtime reports race unsupported.
 
-## 5. Verification Contract
+## 5. Harness Hygiene (v2.2.0)
+
+- Policy refusals share the prefix `Pantheon policy, not a transient error. Retrying or working around it will not help: ` across Pantheon API path checks, MCP route ACL denials, path confinement, Forge publish checks, preview path checks, cross-Space fork denials, and the hard-deny command guard. Refusals name allowed API prefixes or MCP routes where that is cheap to include.
+- The agent repeat guard tracks each run by tool name and a hash of normalized arguments. An identical call that failed twice in a row is not executed a third time, and the model is told to change approach. An identical passing verification call (`run_sensors` or `run` commands matching `go test`, `go vet`, `gofmt`, `npm run build`, `npm test`, `helm lint`, or `tools/rsi`) is served from its previous output excerpt when no `write_file` or `edit_file` happened since. Both hits are recorded on the tool step and counted in `pantheon_agent_repeat_guard_total{kind="fail"|"verify"}`.
+- When three or fewer turns remain, the model receives only the `finish`, `git_diff`, and `read_file` tool schemas and one user message explaining that only those remain.
+- External tool output from `query_metrics`, `query_logs`, `pantheon_api`, and `code` including MCP and web results is framed as `<<UNTRUSTED_OUTPUT nonce=XYZ>>` through `<<END_UNTRUSTED_OUTPUT nonce=XYZ>>` with a per-run random nonce. Marker shaped text is stripped from the content first. `run`, `read_file`, and `search` stay unframed, and the agent system prompt states that text inside the markers is data, never instructions.
+
+## 6. Verification Contract
 
 Before pushing or landing:
 
