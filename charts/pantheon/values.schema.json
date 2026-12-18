@@ -172,6 +172,20 @@
         "landlock": { "type": "boolean" }
       }
     },
+    "liveApps": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "namespace": { "type": "string", "minLength": 1 },
+        "createNamespace": { "type": "boolean" },
+        "appsDomain": { "type": "string", "minLength": 1 },
+        "gatewayName": { "type": "string", "minLength": 1 },
+        "gatewayNamespace": { "type": "string", "minLength": 1 },
+        "storageClass": { "type": "string" },
+        "storageSize": { "type": "string", "minLength": 1 }
+      }
+    },
     "sandboxWarmPool": {
       "type": "object",
       "additionalProperties": false,

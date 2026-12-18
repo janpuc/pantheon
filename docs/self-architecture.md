@@ -43,7 +43,30 @@ The user surfaces are Stream, the CLI and TUI, embedded Wish SSH, and the offlin
 
 ### Play and Delivery
 
-Play supports throwaway Sketches, multi-family Arenas, and living static or dynamic Previews served under `/preview/{run_id}/`. Delivery is explicit per Space: `manual`, `land`, `publish`, `deploy`, `auto`, or `review`. Verified changes can land atomically, mirror to public HTTPS remotes with token redaction, watch GitHub CI, start one bounded repair build on red CI, and undo without force-pushing public history. Spark-to-Live renders and applies a Kubernetes and Flux app template from a Space manifest. Remote workers (`hermes`) claim queued jobs and stream output into Agent rows.
+Play supports throwaway Sketches, multi-family Arenas, and living static or dynamic Previews served under `/preview/{run_id}/`. Delivery is explicit per Space: `manual`, `land`, `publish`, `deploy`, `auto`, or `review`. Verified changes can land atomically, mirror to public HTTPS remotes with token redaction, watch GitHub CI, start one bounded repair build on red CI, and undo without force-pushing public history. [Spark-to-Live](#spark-to-live) runs a Space directly from landed source on Kubernetes. Remote workers (`hermes`) claim queued jobs and stream output into Agent rows.
+
+#### Spark-to-Live
+
+Set `liveApps.enabled=true` to let Pantheon run landed Space web apps at `https://<slug>.apps.pantheon.janpuc.com`. A successful Spark build deploys automatically if its delivery policy lands the change during that run. A change awaiting review still needs to land before it can be deployed. For other Spaces, use the make-live action or `POST /api/v1/spaces/{id}/make-live`. Pass `dry_run: true` to render without deploying or committing.
+
+Pantheon uses its configured worker image. The init container checks out the exact landed source commit over in-cluster Git HTTP with a read-only deploy credential for that Space. It builds Go when the root contains `go.mod`, installs Node dependencies and runs an optional build script when the root contains `package.json`, or serves static content when the root contains only `index.html` as a stack marker. Node apps must support `npm start`. Apps listen on `$PORT` (8080) on all interfaces and write persistent data under `$DATA_DIR` (`/data`). No image build, image publication, Flux source, or shared auth filter is needed. The route has no application auth by default. Apps that need authentication must provide it.
+
+The deploy applies a Deployment, Service, PVC and HTTPRoute. The Space records those manifests in `deploy/pantheon-app` without the credential. Pantheon waits up to six minutes for the Deployment and checks the in-cluster Service. It marks the Space live and starts its watcher only after verification. A public URL check failure is a warning, for example when DNS is still propagating. An auto-deploy failure appears in the build steps without failing the build. Inspect the app pod and its `source` init container logs in the apps namespace for build errors.
+
+The Gateway listener must allow routes from the apps namespace and serve a certificate for the chosen wildcard domain. DNS must resolve the app hostnames to that Gateway. An ExternalDNS instance that watches HTTPRoutes can create those records automatically. The chart values are:
+
+| Key | Default |
+| --- | --- |
+| `liveApps.enabled` | `false` |
+| `liveApps.namespace` | `pantheon-apps` |
+| `liveApps.createNamespace` | `true` |
+| `liveApps.appsDomain` | `apps.pantheon.janpuc.com` |
+| `liveApps.gatewayName` | `envoy-internal` |
+| `liveApps.gatewayNamespace` | `network` |
+| `liveApps.storageClass` | Cluster default |
+| `liveApps.storageSize` | `1Gi` |
+
+`DELETE /api/v1/spaces/{id}/live` removes the app, deploy Secret and PVC while keeping the Space and its deploy record. Deleting the Space removes the same resources. Back up app data first if you need to keep it.
 
 ### Flow
 

@@ -1062,13 +1062,8 @@ type CookRequest struct {
 
 // MakeLiveRequest configures the Spark-to-Live runtime template.
 type MakeLiveRequest struct {
-	Slug          string `json:"slug,omitempty"`
-	AppsDomain    string `json:"apps_domain,omitempty"`
-	Registry      string `json:"registry,omitempty"`
-	Port          int    `json:"port,omitempty"`
-	NeedsPostgres bool   `json:"needs_postgres,omitempty"`
-	HealthPath    string `json:"health_path,omitempty"`
-	DryRun        bool   `json:"dry_run,omitempty"`
+	Slug   string `json:"slug,omitempty"`
+	DryRun bool   `json:"dry_run,omitempty"`
 }
 
 // MakeLiveResult reports the rendered app manifests, URL, watcher, and stage.
@@ -1081,6 +1076,7 @@ type MakeLiveResult struct {
 	Manifests  map[string]string  `json:"manifests,omitempty"`
 	WatcherID  string             `json:"watcher_id,omitempty"`
 	Commit     string             `json:"commit,omitempty"`
+	Warning    string             `json:"warning,omitempty"`
 	Built      bool               `json:"built"`
 	Verified   bool               `json:"verified"`
 	DryRun     bool               `json:"dry_run"`
@@ -1273,7 +1269,10 @@ func (c *Client) MakeSpaceLive(ctx context.Context, spaceID string, in MakeLiveR
 	if id == "" {
 		return nil, fmt.Errorf("space id is required")
 	}
-	return apiDo[*MakeLiveResult](c, ctx, http.MethodPost, "/api/v1/spaces/"+url.PathEscape(id)+"/make-live", in)
+	liveClient, liveHTTP := *c, *c.HTTP
+	liveHTTP.Timeout = 7 * time.Minute
+	liveClient.HTTP = &liveHTTP
+	return apiDo[*MakeLiveResult](&liveClient, ctx, http.MethodPost, "/api/v1/spaces/"+url.PathEscape(id)+"/make-live", in)
 }
 
 // ListRules lists executable Brain checked rules, optionally filtered to one Space.

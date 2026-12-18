@@ -163,7 +163,7 @@ func (m Model) cmdStartCook(in CookRequest) tea.Cmd {
 
 func (m Model) cmdMakeSpaceLive(spaceID string, in MakeLiveRequest) tea.Cmd {
 	client := m.client
-	return withTimeoutCmd(5*time.Minute, func(ctx context.Context) tea.Msg {
+	return withTimeoutCmd(7*time.Minute, func(ctx context.Context) tea.Msg {
 		if client == nil {
 			return flowResultMsg{kind: flowKindLive, err: fmt.Errorf("not connected to Pantheon")}
 		}
@@ -2346,7 +2346,10 @@ func (m Model) handleFlowResult(msg flowResultMsg) (tea.Model, tea.Cmd) {
 	case flowKindLive:
 		if msg.live != nil && strings.TrimSpace(msg.live.URL) != "" {
 			m.notice = "Live at " + msg.live.URL
-			m.appendSystem("Live at " + msg.live.URL)
+			if msg.live.Warning != "" {
+				m.notice += ". " + msg.live.Warning
+			}
+			m.appendSystem(m.notice)
 		}
 	case flowKindRule, flowKindWatch:
 		if msg.note != "" {

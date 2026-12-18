@@ -146,6 +146,16 @@ subscriptionRunner:
     limits:
       memory: 3Gi
 
+liveApps:
+  enabled: false
+  namespace: pantheon-apps
+  createNamespace: true
+  appsDomain: apps.pantheon.janpuc.com
+  gatewayName: envoy-internal
+  gatewayNamespace: network
+  storageClass: ""
+  storageSize: 1Gi
+
 notifications:
   publicUrl: ""
   webPush:

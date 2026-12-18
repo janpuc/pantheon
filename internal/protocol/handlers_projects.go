@@ -67,6 +67,11 @@ func (s *Server) loadProjectDetail(ctx context.Context, id string, full bool) (m
 func (s *Server) handleDeleteProject() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		id := r.PathValue("id")
+		if s.Workflows != nil {
+			if err := s.Workflows.RemoveSpaceLive(r.Context(), id); err != nil {
+				return nil, wrapNotFound(err, "project", id, http.StatusBadGateway)
+			}
+		}
 		if err := s.Brain.Store.DeleteProject(r.Context(), id); err != nil {
 			return nil, wrapNotFound(err, "project", id, http.StatusInternalServerError)
 		}

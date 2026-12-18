@@ -3,403 +3,345 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
-	"os/exec"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
+	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/redact"
+	"k8s.io/client-go/dynamic"
 )
 
 const (
-	defaultAppsDomain = "apps.pantheon.janpuc.com"
-	defaultRegistry   = "ghcr.io/janpuc"
-	defaultAppPort    = 8080
-	defaultHealthPath = "/healthz"
-	liveDeployPath    = "deploy/pantheon-app"
-	sharedAuthMWName  = "pantheon-oidc-passkey"
-	appNamespace      = "pantheon-apps"
+	liveDeployPath       = "deploy/pantheon-app"
+	liveAppBuildGuidance = "Web apps listen on $PORT (default 8080) and keep data under $DATA_DIR when set."
 )
 
-var validAppSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
+var errLiveStack = errors.New("no runnable app at the repository root: add go.mod for a Go main package, package.json with an npm start command, or index.html for a static site")
 
-// MakeLiveInput configures one Spark-to-Live runtime template deployment.
+type LiveAppsConfig struct {
+	Enabled          bool
+	Namespace        string
+	AppsDomain       string
+	GatewayName      string
+	GatewayNamespace string
+	StorageClass     string
+	StorageSize      string
+	GitBaseURL       string
+	Client           dynamic.Interface
+	Credentials      *auth.DeployCredentials
+
+	httpClient  *http.Client
+	waitTimeout time.Duration
+}
+
+func (c LiveAppsConfig) withDefaults() LiveAppsConfig {
+	c.Namespace = firstNonEmpty(c.Namespace, "pantheon-apps")
+	c.AppsDomain = firstNonEmpty(c.AppsDomain, "apps.pantheon.janpuc.com")
+	c.GatewayName = firstNonEmpty(c.GatewayName, "envoy-internal")
+	c.GatewayNamespace = firstNonEmpty(c.GatewayNamespace, "network")
+	c.StorageSize = firstNonEmpty(c.StorageSize, "1Gi")
+	if c.waitTimeout == 0 {
+		c.waitTimeout = 6 * time.Minute
+	}
+	if c.httpClient == nil {
+		c.httpClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	return c
+}
+
 type MakeLiveInput struct {
-	SpaceID       string `json:"space_id"`
-	Slug          string `json:"slug,omitempty"`
-	AppsDomain    string `json:"apps_domain,omitempty"`
-	Registry      string `json:"registry,omitempty"`
-	Port          int    `json:"port,omitempty"`
-	NeedsPostgres bool   `json:"needs_postgres,omitempty"`
-	HealthPath    string `json:"health_path,omitempty"`
-	DryRun        bool   `json:"dry_run,omitempty"`
+	SpaceID string `json:"space_id"`
+	Slug    string `json:"slug,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"`
 }
 
-// MakeLiveResult reports the rendered manifests, live URL, watcher, and stage transition.
 type MakeLiveResult struct {
-	SpaceID    string             `json:"space_id"`
-	Slug       string             `json:"slug"`
-	URL        string             `json:"url"`
-	Image      string             `json:"image"`
-	DeployPath string             `json:"deploy_path"`
-	Manifests  map[string]string  `json:"manifests"`
-	WatcherID  string             `json:"watcher_id,omitempty"`
-	Commit     string             `json:"commit,omitempty"`
-	Built      bool               `json:"built"`
-	Verified   bool               `json:"verified"`
-	DryRun     bool               `json:"dry_run"`
-	Stage      brain.ProjectStage `json:"stage,omitempty"`
+	SpaceID      string             `json:"space_id"`
+	Slug         string             `json:"slug"`
+	URL          string             `json:"url"`
+	Image        string             `json:"image"`
+	DeployPath   string             `json:"deploy_path"`
+	Manifests    map[string]string  `json:"manifests"`
+	WatcherID    string             `json:"watcher_id,omitempty"`
+	Commit       string             `json:"commit,omitempty"`
+	SourceCommit string             `json:"source_commit"`
+	Built        bool               `json:"built"`
+	Verified     bool               `json:"verified"`
+	DryRun       bool               `json:"dry_run"`
+	Stage        brain.ProjectStage `json:"stage,omitempty"`
+	Warning      string             `json:"warning,omitempty"`
 }
 
-func appManifestBundle(slug, image, host, healthPath string, port int, needsPostgres bool) map[string]string {
-	resources := []string{"deployment.yaml", "service.yaml", "httproute.yaml"}
-	if needsPostgres {
-		resources = append(resources, "database.yaml")
-	}
-	files := map[string]string{
-		"deployment.yaml": fmt.Sprintf(`apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: %s
-  namespace: %s
-  labels:
-    app.kubernetes.io/name: %s
-    app.kubernetes.io/managed-by: pantheon
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: %s
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: %s
-    spec:
-      automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: app
-          image: %s
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http
-              containerPort: %d
-              protocol: TCP
-          env:
-            - name: PORT
-              value: "%d"
-            - name: APP_SLUG
-              value: %s
-          readinessProbe:
-            httpGet:
-              path: %s
-              port: http
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 3
-          livenessProbe:
-            httpGet:
-              path: %s
-              port: http
-            initialDelaySeconds: 15
-            periodSeconds: 20
-            timeoutSeconds: 3
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            runAsNonRoot: true
-            runAsUser: 10001
-            runAsGroup: 10001
-            capabilities:
-              drop:
-                - ALL
-          resources:
-            requests:
-              cpu: 25m
-              memory: 64Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-`, slug, appNamespace, slug, slug, slug, image, port, port, slug, healthPath, healthPath),
-		"service.yaml": fmt.Sprintf(`apiVersion: v1
-kind: Service
-metadata:
-  name: %s
-  namespace: %s
-  labels:
-    app.kubernetes.io/name: %s
-    app.kubernetes.io/managed-by: pantheon
-spec:
-  selector:
-    app.kubernetes.io/name: %s
-  ports:
-    - name: http
-      port: 80
-      targetPort: http
-      protocol: TCP
-`, slug, appNamespace, slug, slug),
-		"httproute.yaml": fmt.Sprintf(`apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: %s
-  namespace: %s
-  labels:
-    app.kubernetes.io/name: %s
-    app.kubernetes.io/managed-by: pantheon
-  annotations:
-    pantheon.io/auth: oidc-passkey
-    pantheon.io/auth-middleware: %s
-spec:
-  parentRefs:
-    - name: pantheon-gateway
-      namespace: envoy-gateway-system
-  hostnames:
-    - %s
-  rules:
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: gateway.envoyproxy.io
-            kind: HTTPRouteFilter
-            name: %s
-      backendRefs:
-        - name: %s
-          port: 80
-`, slug, appNamespace, slug, sharedAuthMWName, host, sharedAuthMWName, slug),
-		"kustomization.yaml": fmt.Sprintf(`apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: %s
-resources:
-%s`, appNamespace, prefixLines(resources)),
-		"flux-kustomization.yaml": fmt.Sprintf(`apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: %s
-  namespace: flux-system
-spec:
-  interval: 5m
-  path: ./%s
-  prune: true
-  targetNamespace: %s
-  sourceRef:
-    kind: GitRepository
-    name: pantheon
-`, slug, liveDeployPath, appNamespace),
-	}
-	if needsPostgres {
-		files["database.yaml"] = fmt.Sprintf(`apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: %s-db
-  namespace: %s
-  labels:
-    app.kubernetes.io/name: %s
-    app.kubernetes.io/managed-by: pantheon
-spec:
-  instances: 1
-  storage:
-    size: 5Gi
-  bootstrap:
-    initdb:
-      database: %s
-      owner: app
-`, slug, appNamespace, slug, slug)
-	}
-	return files
+type liveSource struct {
+	commit   string
+	stack    string
+	command  []string
+	build    string
+	workDir  string
+	obsolete []string
 }
 
-func prefixLines(names []string) string {
-	var b strings.Builder
-	for _, name := range names {
-		b.WriteString("  - ")
-		b.WriteString(name)
-		b.WriteByte('\n')
+func (m *Manager) detectLiveSource(ctx context.Context, spaceID string) (liveSource, error) {
+	if m.Forge == nil {
+		return liveSource{}, errors.New("Forge is not configured")
 	}
-	return b.String()
-}
-
-func normalizeLiveInput(in MakeLiveInput) (MakeLiveInput, error) {
-	in.SpaceID = strings.TrimSpace(in.SpaceID)
-	if in.SpaceID == "" {
-		return in, fmt.Errorf("space_id is required")
-	}
-	if strings.TrimSpace(in.Slug) == "" {
-		in.Slug = strings.ToLower(in.SpaceID)
-	}
-	in.Slug = strings.TrimSpace(in.Slug)
-	if !validAppSlug.MatchString(in.Slug) {
-		return in, fmt.Errorf("slug must match %s", validAppSlug.String())
-	}
-	in.AppsDomain = strings.Trim(strings.TrimSpace(in.AppsDomain), ".")
-	if in.AppsDomain == "" {
-		in.AppsDomain = defaultAppsDomain
-	}
-	in.Registry = strings.TrimRight(strings.TrimSpace(in.Registry), "/")
-	if in.Registry == "" {
-		in.Registry = defaultRegistry
-	}
-	if in.Port == 0 {
-		in.Port = defaultAppPort
-	}
-	if in.Port < 1 || in.Port > 65535 {
-		return in, fmt.Errorf("port must be between 1 and 65535")
-	}
-	in.HealthPath = strings.TrimSpace(in.HealthPath)
-	if in.HealthPath == "" {
-		in.HealthPath = defaultHealthPath
-	}
-	if !strings.HasPrefix(in.HealthPath, "/") {
-		in.HealthPath = "/" + in.HealthPath
-	}
-	return in, nil
-}
-
-// MakeSpaceLive renders the standard Kubernetes and Flux app template, builds via BuildKit when configured,
-// commits manifests into deploy/pantheon-app in the Space origin, verifies the URL, attaches a live watcher,
-// and transitions the Space stage to live.
-func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiveResult, error) {
-	if m.Brain == nil || m.Brain.Store == nil {
-		return nil, fmt.Errorf("brain store is not configured")
-	}
-	in, err := normalizeLiveInput(in)
+	commit, err := m.Forge.HeadCommit(ctx, spaceID)
 	if err != nil {
-		return nil, err
+		if path, pathErr := m.Forge.RepoPath(spaceID); pathErr == nil {
+			if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+				return liveSource{}, errLiveStack
+			}
+		}
+		return liveSource{}, err
 	}
-	tag := "latest"
-	if m.Forge != nil {
-		if head, herr := m.Forge.HeadCommit(ctx, in.SpaceID); herr == nil && strings.TrimSpace(head) != "" {
-			tag = strings.TrimSpace(head)[:min(12, len(strings.TrimSpace(head)))]
+	paths := []string{"go.mod", "package.json", "package-lock.json", "npm-shrinkwrap.json", "server.js", "index.html"}
+	legacy := []string{liveDeployPath + "/database.yaml", liveDeployPath + "/flux-kustomization.yaml", liveDeployPath + "/kustomization.yaml"}
+	limits := make(map[string]int64)
+	for _, path := range append(paths, legacy...) {
+		limits[path] = 1
+	}
+	limits["package.json"] = 256 << 10
+	files, err := m.Forge.ReadCommitPreviews(ctx, spaceID, commit, limits)
+	if err != nil {
+		return liveSource{}, err
+	}
+	source := liveSource{commit: commit, workDir: "/app"}
+	for _, path := range legacy {
+		if _, ok := files[path]; ok {
+			source.obsolete = append(source.obsolete, path)
 		}
 	}
-	image := in.Registry + "/" + in.Slug + ":" + tag
-	host := in.Slug + "." + in.AppsDomain
-	targetURL := "https://" + host
-	manifests := appManifestBundle(in.Slug, image, host, in.HealthPath, in.Port, in.NeedsPostgres)
-	result := &MakeLiveResult{
-		SpaceID: in.SpaceID, Slug: in.Slug, URL: targetURL, Image: image,
-		DeployPath: liveDeployPath, Manifests: manifests, DryRun: in.DryRun,
+	switch {
+	case hasLiveFile(files, "go.mod"):
+		source.stack = "go"
+		source.build = "mkdir -p /app/.bin\ngo build -o /app/.bin/app ."
+		source.command = []string{"/app/.bin/app"}
+		source.workDir = "/data"
+	case hasLiveFile(files, "package.json"):
+		var pkg struct{ Scripts map[string]string }
+		if err := json.Unmarshal([]byte(files["package.json"]), &pkg); err != nil {
+			return liveSource{}, fmt.Errorf("%w: package.json must be valid JSON", errLiveStack)
+		}
+		if strings.TrimSpace(pkg.Scripts["start"]) == "" && !hasLiveFile(files, "server.js") {
+			return liveSource{}, fmt.Errorf("%w: package.json needs a start script or server.js", errLiveStack)
+		}
+		source.stack = "node"
+		source.build = "npm install"
+		if hasLiveFile(files, "package-lock.json") || hasLiveFile(files, "npm-shrinkwrap.json") {
+			source.build = "npm ci"
+		}
+		if strings.TrimSpace(pkg.Scripts["build"]) != "" {
+			source.build += "\nnpm run build"
+		}
+		source.command = []string{"npm", "start"}
+	case hasLiveFile(files, "index.html"):
+		source.stack = "static"
+		source.build = "find /app -type l -delete"
+		source.command = []string{"sh", "-ec", `exec python3 -m http.server "$PORT"`}
+	default:
+		return liveSource{}, errLiveStack
 	}
-	if in.DryRun {
-		return result, nil
+	return source, nil
+}
+
+func hasLiveFile(files map[string]string, name string) bool {
+	_, ok := files[name]
+	return ok
+}
+
+// MakeSpaceLive deploys the current landed source and records the manifests in Forge.
+func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiveResult, error) {
+	in.SpaceID = strings.TrimSpace(in.SpaceID)
+	if !forge.ValidSpaceID(in.SpaceID) {
+		return nil, errors.New("a valid space_id is required")
+	}
+	in.Slug = firstNonEmpty(strings.TrimSpace(in.Slug), strings.ToLower(in.SpaceID))
+	if !validAppSlug.MatchString(in.Slug) {
+		return nil, fmt.Errorf("slug must match %s", validAppSlug)
+	}
+	if !in.DryRun && !m.LiveApps.Enabled {
+		return nil, errors.New("live apps are disabled")
 	}
 	if _, err := m.Brain.Store.GetProject(ctx, in.SpaceID); err != nil {
 		return nil, err
 	}
-	buildHost := strings.TrimSpace(m.BuildKitHost)
-	if buildHost == "" {
-		buildHost = strings.TrimSpace(os.Getenv("BUILDKIT_HOST"))
+	source, err := m.detectLiveSource(ctx, in.SpaceID)
+	if err != nil {
+		return nil, err
 	}
-	if buildHost != "" {
-		if err := m.buildAppImage(ctx, in.SpaceID, image, buildHost); err != nil {
-			return nil, err
-		}
-		result.Built = true
+	cfg := m.LiveApps.withDefaults()
+	objects, result, err := renderLiveApp(cfg, in, m.WorkerImage, source)
+	if err != nil || in.DryRun {
+		return result, err
 	}
-	if m.Forge == nil {
-		return nil, fmt.Errorf("Forge is not configured to commit app manifests")
+	if cfg.Client == nil || cfg.Credentials == nil {
+		return nil, errors.New("live apps require a Kubernetes client and deploy credentials")
 	}
-	files := make(map[string]string, len(manifests))
-	for name, content := range manifests {
+
+	files := make(map[string]string, len(result.Manifests))
+	for name, content := range result.Manifests {
 		files[liveDeployPath+"/"+name] = content
 	}
 	change, err := m.Forge.SyncChange(ctx, &brain.ForgeChange{
-		SpaceID: in.SpaceID, Title: "Make " + in.Slug + " live", Summary: "Commit standard Pantheon app runtime manifests for " + targetURL,
-		Status: brain.ForgeStatusReady, Files: files,
+		SpaceID: in.SpaceID, Title: "Make " + in.Slug + " live", Summary: "Record live app manifests for " + result.URL,
+		Status: brain.ForgeStatusReady, Files: files, DeletedFiles: source.obsolete, ParentIDs: []string{source.commit},
 	})
 	if err != nil {
-		return nil, err
+		return result, err
 	}
-	landed, err := m.Forge.LandChange(ctx, change.ID)
+	landed, err := m.Forge.AutoLandChange(ctx, change.ID, "", "")
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	result.Commit = firstNonEmpty(landed.Change.PostLandOpID, landed.Change.CommitID)
 
-	verification, verr := m.runLiveCheck(ctx, brain.LiveCheck{Kind: "http", Target: targetURL, TimeoutSec: 30}, "")
-	if verr != nil || !verification.Healthy {
-		detail := firstNonEmpty(verification.Detail, "live check failed")
-		if verr != nil {
-			detail = verr.Error()
-		}
-		return result, fmt.Errorf("live verification failed for %s: %s", targetURL, detail)
+	generation, err := cfg.applyLiveApp(ctx, in, objects)
+	if err != nil {
+		return result, err
+	}
+	if err := cfg.waitForLiveDeployment(ctx, in.Slug, generation); err != nil {
+		return result, err
+	}
+	result.Built = source.stack != "static"
+	if err := cfg.checkLiveURL(ctx, fmt.Sprintf("http://%s.%s.svc.cluster.local/", in.Slug, cfg.Namespace), 500); err != nil {
+		return result, fmt.Errorf("in-cluster verification failed: %w", err)
 	}
 	result.Verified = true
+	if err := cfg.checkLiveURL(ctx, result.URL, 400); err != nil {
+		result.Warning = "Public URL verification failed: " + err.Error()
+	}
 
-	watcherConfig, _ := json.Marshal(map[string]any{"url": targetURL, "target": targetURL, "slug": in.Slug})
+	watcherConfig, _ := json.Marshal(map[string]string{"url": result.URL, "target": result.URL, "slug": in.Slug})
 	watcher := &brain.Watcher{
-		ID: "live-" + in.Slug, SpaceID: in.SpaceID, Kind: "live", Config: watcherConfig,
+		ID: liveWatcherID(cfg.Namespace, in.Slug), SpaceID: in.SpaceID, Kind: "live", Config: watcherConfig,
 		EverySec: 300, Enabled: true, MaxAttempts: 2,
 	}
 	if err := m.Brain.Store.UpsertWatcher(ctx, watcher); err != nil {
 		return result, err
 	}
 	result.WatcherID = watcher.ID
-
-	project, err := m.Brain.Store.GetProject(ctx, in.SpaceID)
-	if err != nil {
-		return result, err
-	}
-	now := time.Now().UTC()
-	project.Stage = brain.StageLive
-	project.StageLabel = "Live"
-	project.LastTouchedAt, project.UpdatedAt = now, now
-	eventData, err := json.Marshal(map[string]any{
-		"space_id": in.SpaceID, "stage": string(brain.StageLive), "stage_label": "Live",
-		"project": project, "slug": in.Slug, "url": targetURL, "image": image,
-		"deploy_path": liveDeployPath, "watcher_id": watcher.ID, "commit": result.Commit,
-	})
-	if err != nil {
-		return result, err
-	}
-	if _, err := m.Brain.Store.UpsertProjectWithOrderedEvents(ctx, project, []brain.OrderedEventInput{{
-		SpaceID: in.SpaceID, Kind: brain.EventSpaceStage, Data: eventData,
-	}}); err != nil {
+	if err := m.setLiveAppStage(ctx, in.SpaceID, brain.StageLive, map[string]any{
+		"slug": in.Slug, "url": result.URL, "image": result.Image, "warning": result.Warning,
+		"deploy_path": liveDeployPath, "watcher_id": watcher.ID, "commit": result.Commit, "source_commit": source.commit,
+	}); err != nil {
 		return result, err
 	}
 	result.Stage = brain.StageLive
-	m.emit("STATE_DELTA", map[string]any{"entity": "spaces", "space_id": in.SpaceID, "stage": string(brain.StageLive)})
 	return result, nil
 }
 
-func (m *Manager) buildAppImage(ctx context.Context, spaceID, image, buildHost string) error {
-	if m.Forge == nil {
-		return fmt.Errorf("Forge is not configured to build app image")
-	}
-	files, err := m.Forge.ReadHeadFiles(ctx, spaceID)
+func liveWatcherID(namespace, slug string) string { return "live-app-" + namespace + "." + slug }
+
+func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage brain.ProjectStage, data map[string]any) error {
+	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if err != nil {
 		return err
 	}
-	if _, ok := files["Dockerfile"]; !ok {
-		return fmt.Errorf("Space %s has no Dockerfile for the BuildKit app build", spaceID)
+	project.Stage = stage
+	project.LastTouchedAt = time.Now().UTC()
+	project.UpdatedAt = project.LastTouchedAt
+	if stage == brain.StageLive {
+		project.StageLabel = "Live"
+	} else {
+		project.StageLabel = "Building"
 	}
-	dir, err := os.MkdirTemp("", "pantheon-buildkit-")
+	data["space_id"], data["stage"], data["stage_label"], data["project"] = spaceID, stage, project.StageLabel, project
+	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	if err := materializeRuleFiles(dir, files); err != nil {
+	if _, err := m.Brain.Store.UpsertProjectWithOrderedEvents(ctx, project, []brain.OrderedEventInput{{
+		SpaceID: spaceID, Kind: brain.EventSpaceStage, Data: raw,
+	}}); err != nil {
 		return err
 	}
-	args := []string{
-		"build", "--frontend", "dockerfile",
-		"--local", "context=" + dir, "--local", "dockerfile=" + dir,
-		"--opt", "filename=Dockerfile",
-		"--output", "type=image,name=" + image + ",push=true",
+	m.emit("STATE_DELTA", map[string]any{"entity": "spaces", "space_id": spaceID, "stage": stage, "url": data["url"], "warning": data["warning"]})
+	return nil
+}
+
+// RemoveSpaceLive deletes the app resources, including their data claims.
+func (m *Manager) RemoveSpaceLive(ctx context.Context, spaceID string) error {
+	cfg := m.LiveApps.withDefaults()
+	if !cfg.Enabled {
+		return nil
 	}
-	cmd := exec.CommandContext(ctx, "buildctl", args...)
-	cmd.Env = append(os.Environ(), "BUILDKIT_HOST="+buildHost)
-	out, err := cmd.CombinedOutput()
+	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if err != nil {
-		return fmt.Errorf("BuildKit build failed: %w: %s", err, truncateWatcherDetail(string(out), 400))
+		return err
+	}
+	if err := cfg.deleteLiveApp(ctx, spaceID); err != nil {
+		return err
+	}
+	watchers, err := m.Brain.Store.ListWatchers(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, watcher := range watchers {
+		if watcher.Kind == "live" && strings.HasPrefix(watcher.ID, "live-app-") {
+			if err := m.Brain.Store.DeleteWatcher(ctx, watcher.ID); err != nil {
+				return err
+			}
+			removed = true
+		}
+	}
+	if removed && project.Stage == brain.StageLive {
+		return m.setLiveAppStage(ctx, spaceID, brain.StageBuilding, map[string]any{})
 	}
 	return nil
+}
+
+func (m *Manager) isLiveSparkBuild(ctx context.Context, in RunInput) bool {
+	if !m.LiveApps.Enabled || m.Forge == nil || in.TaskID == "" || in.RaceArm {
+		return false
+	}
+	task, err := m.Brain.Store.GetTask(ctx, in.TaskID)
+	return err == nil && task.Kind == brain.TaskKindSpark && task.ProjectID == in.ProjectID
+}
+
+func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
+	if !m.isLiveSparkBuild(ctx, in) {
+		return
+	}
+	change, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if err != nil || change.Status != brain.ForgeStatusLanded {
+		return
+	}
+	if _, err := m.detectLiveSource(ctx, in.ProjectID); errors.Is(err, errLiveStack) {
+		return
+	}
+	steps, err := m.Brain.Store.ListRunSteps(ctx, in.RunID)
+	if err != nil {
+		return
+	}
+	seq := 1
+	for _, st := range steps {
+		if st.StepName == "spark_to_live" {
+			if st.Status == "done" {
+				return
+			}
+			seq = st.Seq
+			break
+		}
+		seq = max(seq, st.Seq+1)
+	}
+	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed Spark build")
+	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: in.ProjectID})
+	summary := "Spark-to-Live warning: "
+	switch {
+	case err != nil:
+		summary += redact.RedactText(err.Error())
+	case result.Warning != "":
+		summary = "Live at " + result.URL + ". " + result.Warning
+	default:
+		summary = "Live at " + result.URL
+	}
+	m.finishVisibleStep(ctx, step, true, summary, nil, "", "", 0)
+	m.emit("STATE_DELTA", map[string]any{"entity": "runs", "run_id": in.RunID, "space_id": in.ProjectID, "summary": summary})
 }

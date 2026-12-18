@@ -123,6 +123,9 @@ func (a *Authenticator) matchToken(tok string) bool {
 }
 
 func (a *Authenticator) resolveIdentity(r *http.Request, allowQuery bool) *Identity {
+	if _, ok := DeployGitCredential(r); ok {
+		return nil
+	}
 	if a.cfg.Mode == "none" {
 		return &Identity{Subject: "local", Name: "Operator", Method: "anonymous"}
 	}

@@ -81,6 +81,24 @@ spec:
               value: {{ .Values.worker.driver | quote }}
             - name: PANTHEON_WORKER_IMAGE
               value: {{ .Values.worker.image | quote }}
+            {{- if .Values.liveApps.enabled }}
+            - name: PANTHEON_LIVE_APPS_ENABLED
+              value: "true"
+            - name: PANTHEON_LIVE_APPS_NAMESPACE
+              value: {{ .Values.liveApps.namespace | quote }}
+            - name: PANTHEON_LIVE_APPS_DOMAIN
+              value: {{ .Values.liveApps.appsDomain | quote }}
+            - name: PANTHEON_LIVE_APPS_GATEWAY_NAME
+              value: {{ .Values.liveApps.gatewayName | quote }}
+            - name: PANTHEON_LIVE_APPS_GATEWAY_NAMESPACE
+              value: {{ .Values.liveApps.gatewayNamespace | quote }}
+            - name: PANTHEON_LIVE_APPS_STORAGE_CLASS
+              value: {{ .Values.liveApps.storageClass | quote }}
+            - name: PANTHEON_LIVE_APPS_STORAGE_SIZE
+              value: {{ .Values.liveApps.storageSize | quote }}
+            - name: PANTHEON_LIVE_APPS_GIT_URL
+              value: "http://{{ include "pantheon.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}"
+            {{- end }}
             - name: PANTHEON_WORKER_LANDLOCK
               value: {{ ternary "true" "false" .Values.worker.landlock | quote }}
             - name: PANTHEON_LESSONS

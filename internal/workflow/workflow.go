@@ -46,6 +46,7 @@ const (
 	agentRecoveryJournalVersion = 4
 	agentBudgetJournalVersion   = 5
 	deliveryJournalVersion      = 6
+	sparkLiveJournalVersion     = 7
 )
 
 var ErrInvalidWorkerMode = errors.New("mode must be auto, agent or bundle")
@@ -143,6 +144,7 @@ type Manager struct {
 	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	LiveCheck           func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error)
+	LiveApps            LiveAppsConfig
 	WatcherHook         func(context.Context, brain.Watcher) (fingerprint, finding string, fired bool, err error)
 	CIPollInterval      time.Duration
 	CIWatchTimeout      time.Duration
@@ -304,7 +306,14 @@ func (m *Manager) BuildRestateServer() *restateserver.Restate {
 			}
 			restate.Set(ctx, "status", RunStatus{RunID: in.RunID, ProjectID: in.ProjectID, Status: finalStatus, ArtifactID: artID, Verdict: verdict})
 			if err == nil && verdict != nil && verdict.Success && in.JournalVersion >= deliveryJournalVersion {
-				err = m.followDeliveryCI(in, durableRunStep(ctx), func(delay time.Duration) error { return restate.Sleep(ctx, delay) })
+				step := durableRunStep(ctx)
+				if in.JournalVersion >= sparkLiveJournalVersion && in.TaskID != "" {
+					_, _ = step("spark_to_live", func(sctx context.Context) ([]byte, error) {
+						m.autoLiveSparkBuild(sctx, in)
+						return nil, nil
+					})
+				}
+				err = m.followDeliveryCI(in, step, func(delay time.Duration) error { return restate.Sleep(ctx, delay) })
 			}
 			return verdict, durableRunError(err)
 		})).
@@ -383,7 +392,7 @@ func (m *Manager) RegisterWithRestate(ctx context.Context) {
 
 // StartRun dispatches a RunWorkflow durably via Restate (or direct goroutine fallback if Restate is disabled).
 func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error) {
-	in.JournalVersion = deliveryJournalVersion
+	in.JournalVersion = sparkLiveJournalVersion
 	in.AutoAgentBudget = nil
 	if in.Mode == "" {
 		in.Mode = m.WorkerMode
@@ -501,6 +510,7 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	go func() {
 		ctx := context.Background()
 		if verdict, err := m.executeRunSteps(ctx, in, nil); err == nil && verdict != nil && verdict.Success {
+			m.autoLiveSparkBuild(ctx, in)
 			m.followDeliveryCIInline(ctx, in)
 		}
 	}()
@@ -1892,8 +1902,10 @@ func (m *Manager) finalizeRun(ctx context.Context, in RunInput, steps int, diffS
 		return "", err
 	}
 	if verdict.Success {
-		if err := m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, ""); err != nil {
-			return "", err
+		if in.JournalVersion < sparkLiveJournalVersion || !m.isLiveSparkBuild(ctx, in) {
+			if err := m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, ""); err != nil {
+				return "", err
+			}
 		}
 		m.retainVerifiedClaim(ctx, in.ProjectID, verdict)
 	}
@@ -2049,7 +2061,8 @@ This repository already exists. Edit only what the brief needs and use the exact
 	} else {
 		sysPrompt += `
 For example, a new empty Space can use {"summary":"Add the Go entry point","files":{"go.mod":"module example.com/app\n\ngo 1.24\n","main.go":"package main\n\nfunc main() {}\n"}}.
-The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-cached. If using SQLite, require that version in go.mod and use the driver name sqlite without CGO.`
+The sandbox has Go and the pure Go SQLite module modernc.org/sqlite v1.64.0 pre-cached. If using SQLite, require that version in go.mod and use the driver name sqlite without CGO.
+` + liveAppBuildGuidance
 	}
 
 	var up strings.Builder

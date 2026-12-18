@@ -1,222 +1,357 @@
 package workflow
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/serverconfig"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic/fake"
+	kubetest "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 )
 
 func newSparkLiveManager(t *testing.T) (*Manager, *brain.Store) {
 	t.Helper()
 	models, roles := defaultWatcherRoles()
 	m, store := newWatcherTestManager(t, models, roles)
-	dir := t.TempDir()
-	m.Forge = forge.NewManager(store, filepath.Join(dir, "repos"), "", nil)
+	m.Forge = forge.NewManager(store, filepath.Join(t.TempDir(), "repos"), "", nil)
+	m.WorkerImage = "registry.example.org/worker:cached"
+	m.LiveApps = LiveAppsConfig{
+		Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080",
+		Credentials: auth.NewDeployCredentials([]byte("fixture-" + t.Name())),
+	}
+	if err := store.UpsertProject(t.Context(), &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
+		t.Fatal(err)
+	}
 	return m, store
 }
 
-func TestMakeSpaceLiveManifestRenderingAndDryRun(t *testing.T) {
-	m, store := newSparkLiveManager(t)
-	ctx := context.Background()
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
+func landLiveSource(t *testing.T, m *Manager, spaceID string, files map[string]string) string {
+	t.Helper()
+	change, err := m.Forge.SyncChange(t.Context(), &brain.ForgeChange{SpaceID: spaceID, Title: "App source", Files: files, Status: brain.ForgeStatusReady})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BUILDKIT_HOST", "tcp://buildkit.example:1234")
-	checkCalled := false
-	m.LiveCheck = func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error) {
-		checkCalled = true
-		return LiveCheckResult{Healthy: true}, nil
+	if _, err := m.Forge.AutoLandChange(t.Context(), change.ID, "", ""); err != nil {
+		t.Fatal(err)
 	}
-	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{
-		SpaceID: "space-a", Slug: "hello-app", Registry: "registry.example.com/apps",
-		Port: 3000, HealthPath: "ready", NeedsPostgres: true, DryRun: true,
-	})
+	commit, err := m.Forge.HeadCommit(t.Context(), spaceID)
 	if err != nil {
-		t.Fatalf("MakeSpaceLive dry run: %v", err)
+		t.Fatal(err)
 	}
-	if checkCalled {
-		t.Fatal("dry run should not run a live check")
-	}
-	if result.URL != "https://hello-app.apps.pantheon.janpuc.com" {
-		t.Fatalf("URL = %q", result.URL)
-	}
-	if !strings.HasPrefix(result.Image, "registry.example.com/apps/hello-app:") {
-		t.Fatalf("Image = %q", result.Image)
-	}
-	if result.Built || result.Verified || !result.DryRun {
-		t.Fatalf("dry run flags = %+v", result)
-	}
-	deploy := result.Manifests["deployment.yaml"]
-	for _, want := range []string{
-		"kind: Deployment", "image: " + result.Image, "containerPort: 3000", "path: /ready",
-		"runAsNonRoot: true", "allowPrivilegeEscalation: false", "readOnlyRootFilesystem: true",
-		"runAsUser: 10001", "drop:", "- ALL", "readinessProbe:", "livenessProbe:",
+	return commit
+}
+
+func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
+	for _, tc := range []struct {
+		name, dir, build string
+		command          []string
+		files            map[string]string
+	}{
+		{"go", "/data", "mkdir -p /app/.bin\ngo build -o /app/.bin/app .", []string{"/app/.bin/app"}, map[string]string{"go.mod": "module example.org/app\n"}},
+		{"node build", "/app", "npm ci\nnpm run build", []string{"npm", "start"}, map[string]string{"package.json": `{"scripts":{"start":"node app.js","build":"node build.js"}}`, "package-lock.json": "{}"}},
+		{"node no lock", "/app", "npm install", []string{"npm", "start"}, map[string]string{"package.json": `{"scripts":{"start":"node app.js"}}`}},
+		{"static", "/app", "find /app -type l -delete", []string{"sh", "-ec", `exec python3 -m http.server "$PORT"`}, map[string]string{"index.html": "Hello"}},
 	} {
-		if !strings.Contains(deploy, want) {
-			t.Fatalf("deployment manifest missing %q:\n%s", want, deploy)
-		}
-	}
-	if svc := result.Manifests["service.yaml"]; !strings.Contains(svc, "kind: Service") || !strings.Contains(svc, "targetPort: http") {
-		t.Fatalf("service manifest = %s", svc)
-	}
-	route := result.Manifests["httproute.yaml"]
-	for _, want := range []string{
-		"kind: HTTPRoute", "hello-app.apps.pantheon.janpuc.com", "pantheon.io/auth: oidc-passkey",
-		"pantheon.io/auth-middleware: " + sharedAuthMWName, "kind: HTTPRouteFilter", "name: " + sharedAuthMWName,
-	} {
-		if !strings.Contains(route, want) {
-			t.Fatalf("httproute missing %q:\n%s", want, route)
-		}
-	}
-	if db := result.Manifests["database.yaml"]; !strings.Contains(db, "kind: Cluster") || !strings.Contains(db, "database: hello-app") {
-		t.Fatalf("database manifest = %s", db)
-	}
-	if kust := result.Manifests["kustomization.yaml"]; !strings.Contains(kust, "database.yaml") {
-		t.Fatalf("kustomization missing database resource:\n%s", kust)
-	}
-	if flux := result.Manifests["flux-kustomization.yaml"]; !strings.Contains(flux, "path: ./deploy/pantheon-app") || !strings.Contains(flux, "kind: Kustomization") {
-		t.Fatalf("flux kustomization = %s", flux)
-	}
-	// Dry run commits nothing and attaches no watcher.
-	if watchers, err := store.ListWatchers(ctx, "space-a"); err != nil || len(watchers) != 0 {
-		t.Fatalf("dry run watchers = %+v, %v", watchers, err)
+		t.Run(tc.name, func(t *testing.T) {
+			m, store := newSparkLiveManager(t)
+			commit := landLiveSource(t, m, "space-a", tc.files)
+			result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app", DryRun: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.SourceCommit != commit || result.Image != m.WorkerImage || !result.DryRun || result.Built || result.Verified || len(result.Manifests) != 4 {
+				t.Fatalf("dry run result: %+v", result)
+			}
+			var d appsv1.Deployment
+			if err := yaml.UnmarshalStrict([]byte(result.Manifests["deployment.yaml"]), &d); err != nil {
+				t.Fatal(err)
+			}
+			p := d.Spec.Template.Spec
+			if d.Namespace != "pantheon-apps" || *d.Spec.Replicas != 1 || d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType ||
+				*p.AutomountServiceAccountToken || *p.SecurityContext.RunAsUser != 1000 || *p.SecurityContext.FSGroup != 1000 || !*p.SecurityContext.RunAsNonRoot {
+				t.Fatalf("deployment spec: %+v", d.Spec)
+			}
+			init, app := p.InitContainers[0], p.Containers[0]
+			if init.WorkingDir != "/app" || app.WorkingDir != tc.dir || !reflect.DeepEqual(app.Command, tc.command) ||
+				app.StartupProbe.TCPSocket.Port.IntVal != 8080 || app.StartupProbe.FailureThreshold*app.StartupProbe.PeriodSeconds != 300 ||
+				app.ReadinessProbe.TCPSocket == nil || app.LivenessProbe.TCPSocket == nil {
+				t.Fatalf("container commands or probes: %+v", app)
+			}
+			for _, c := range []corev1.Container{init, app} {
+				if c.Image != m.WorkerImage || !*c.SecurityContext.ReadOnlyRootFilesystem || *c.SecurityContext.AllowPrivilegeEscalation ||
+					len(c.VolumeMounts) != 3 || c.VolumeMounts[2].MountPath != "/data" || c.Resources.Limits.Memory().String() != "512Mi" {
+					t.Fatalf("container isolation: %+v", c)
+				}
+			}
+			initEnv := map[string]corev1.EnvVar{}
+			for _, env := range init.Env {
+				initEnv[env.Name] = env
+			}
+			if initEnv["LIVE_BUILD"].Value != tc.build || initEnv["LIVE_COMMIT"].Value != commit ||
+				initEnv["LIVE_GIT_URL"].Value != m.LiveApps.GitBaseURL+"/git/space-a.git" || initEnv["LIVE_GIT_CREDENTIAL"].ValueFrom.SecretKeyRef.Name != "hello-app" ||
+				initEnv["PORT"].Value != "8080" || initEnv["DATA_DIR"].Value != "/data" {
+				t.Fatalf("init env: %+v", initEnv)
+			}
+			for _, env := range app.Env {
+				if env.ValueFrom != nil {
+					t.Fatal("runtime container must not receive the deploy credential")
+				}
+			}
+			var pvc corev1.PersistentVolumeClaim
+			if err := yaml.UnmarshalStrict([]byte(result.Manifests["pvc.yaml"]), &pvc); err != nil || pvc.Spec.StorageClassName != nil || pvc.Spec.Resources.Requests.Storage().String() != "1Gi" {
+				t.Fatalf("claim: %+v, %v", pvc, err)
+			}
+			route := result.Manifests["httproute.yaml"]
+			for _, want := range []string{"hello-app.apps.pantheon.janpuc.com", "name: envoy-internal", "namespace: network", "port: 80"} {
+				if !strings.Contains(route, want) {
+					t.Fatalf("HTTPRoute missing %q", want)
+				}
+			}
+			if strings.Contains(route, "filters:") || strings.Contains(route, "sectionName:") {
+				t.Fatal("unexpected HTTPRoute filters or section")
+			}
+			if head, _ := m.Forge.HeadCommit(t.Context(), "space-a"); head != commit {
+				t.Fatal("dry run changed HEAD")
+			}
+			if watchers, _ := store.ListWatchers(t.Context(), "space-a"); len(watchers) != 0 {
+				t.Fatal("dry run attached a watcher")
+			}
+		})
 	}
 }
 
-func TestMakeSpaceLiveCustomDomainAndSlugValidation(t *testing.T) {
+func fakeLiveApps(t *testing.T, m *Manager, availableAfter int) *fake.FakeDynamicClient {
+	t.Helper()
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		liveDeployments: "DeploymentList", liveServices: "ServiceList", liveClaims: "PersistentVolumeClaimList", liveSecrets: "SecretList", liveRoutes: "HTTPRouteList",
+	})
+	m.LiveApps.Client = client
+	client.PrependReactor("patch", "*", func(action kubetest.Action) (bool, runtime.Object, error) {
+		patch := action.(kubetest.PatchActionImpl)
+		if patch.GetPatchType() != types.ApplyPatchType || patch.GetPatchOptions().FieldManager != "pantheon" || patch.GetNamespace() != m.LiveApps.withDefaults().Namespace {
+			return true, nil, errors.New("expected server-side apply in apps namespace as pantheon")
+		}
+		obj := &unstructured.Unstructured{}
+		if err := obj.UnmarshalJSON(patch.GetPatch()); err != nil {
+			return true, nil, err
+		}
+		obj.SetUID(types.UID(obj.GetKind() + "-" + obj.GetName()))
+		obj.SetGeneration(2)
+		if _, err := client.Tracker().Get(action.GetResource(), action.GetNamespace(), obj.GetName()); apierrors.IsNotFound(err) {
+			return true, obj, client.Tracker().Create(action.GetResource(), obj, action.GetNamespace())
+		}
+		return true, obj, client.Tracker().Update(action.GetResource(), obj, action.GetNamespace())
+	})
+	gets := 0
+	client.PrependReactor("get", "deployments", func(action kubetest.Action) (bool, runtime.Object, error) {
+		obj, err := client.Tracker().Get(action.GetResource(), action.GetNamespace(), action.(kubetest.GetAction).GetName())
+		if err != nil {
+			return true, nil, err
+		}
+		gets++
+		d := obj.(*unstructured.Unstructured)
+		generation := d.GetGeneration() - 1
+		if gets >= availableAfter {
+			generation = d.GetGeneration()
+		}
+		d.Object["status"] = map[string]any{
+			"observedGeneration": generation, "updatedReplicas": int64(1), "availableReplicas": int64(1),
+			"conditions": []any{map[string]any{"type": "Available", "status": "True"}},
+		}
+		return true, d, nil
+	})
+	return client
+}
+
+type liveHTTPFunc func(*http.Request) (*http.Response, error)
+
+func (f liveHTTPFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestMakeSpaceLiveAppliesWaitsAndWarnsOnPublicFailure(t *testing.T) {
 	m, store := newSparkLiveManager(t)
-	ctx := context.Background()
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
+	m.LiveApps.Namespace, m.LiveApps.AppsDomain = "app-test", "apps.example.org"
+	m.LiveApps.GatewayNamespace, m.LiveApps.GatewayName = "edge", "internal"
+	m.LiveApps.StorageClass, m.LiveApps.StorageSize = "fixture-storage", "2Gi"
+	commit := landLiveSource(t, m, "space-a", map[string]string{"index.html": "Hello", liveDeployPath + "/flux-kustomization.yaml": "old"})
+	fake := fakeLiveApps(t, m, 2)
+	var checked []string
+	m.LiveApps.httpClient = &http.Client{Transport: liveHTTPFunc(func(r *http.Request) (*http.Response, error) {
+		checked = append(checked, r.URL.String())
+		if r.URL.Scheme == "https" {
+			return nil, errors.New("DNS not ready")
+		}
+		var polls int
+		for _, action := range fake.Actions() {
+			if action.Matches("get", "deployments") {
+				polls++
+			}
+		}
+		if polls < 3 {
+			t.Error("Service was probed before the available generation was observed")
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{
-		SpaceID: "space-a", Slug: "notes", AppsDomain: "apps.example.com", DryRun: true,
-	})
-	if err != nil {
-		t.Fatalf("custom domain dry run: %v", err)
+	if !result.Verified || result.Built || result.Stage != brain.StageLive || result.Commit == "" || result.SourceCommit != commit || !strings.Contains(result.Warning, "DNS not ready") {
+		t.Fatalf("result: %+v", result)
 	}
-	if result.URL != "https://notes.apps.example.com" {
-		t.Fatalf("custom domain URL = %q", result.URL)
+	wantChecks := []string{"http://hello-app.app-test.svc.cluster.local/", "https://hello-app.apps.example.org"}
+	if !reflect.DeepEqual(checked, wantChecks) {
+		t.Fatalf("checked %v, want %v", checked, wantChecks)
 	}
-	if !strings.Contains(result.Manifests["httproute.yaml"], "notes.apps.example.com") {
-		t.Fatalf("httproute did not use custom domain:\n%s", result.Manifests["httproute.yaml"])
-	}
-	if _, ok := result.Manifests["database.yaml"]; ok {
-		t.Fatal("database manifest emitted without needs_postgres")
-	}
-	invalid := []string{"Upper", "-leading", "under_score", "a/b", "c" + strings.Repeat("d", 41)}
-	for _, slug := range invalid {
-		if _, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: "space-a", Slug: slug, DryRun: true}); err == nil {
-			t.Fatalf("slug %q was accepted, want validation error", slug)
+	for _, resource := range []schema.GroupVersionResource{liveDeployments, liveServices, liveClaims, liveRoutes, liveSecrets} {
+		obj, err := fake.Resource(resource).Namespace("app-test").Get(t.Context(), result.Slug, metav1.GetOptions{})
+		if err != nil || obj.GetLabels()[liveOwnerLabel] != liveOwner("space-a") {
+			t.Fatalf("applied %s: %v", resource, err)
 		}
 	}
-	if _, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: "space-a", Slug: "ok-1", Port: 70000, DryRun: true}); err == nil {
-		t.Fatal("invalid port was accepted")
+	if !strings.Contains(result.Manifests["pvc.yaml"], "storageClassName: fixture-storage") || !strings.Contains(result.Manifests["pvc.yaml"], "storage: 2Gi") ||
+		!strings.Contains(result.Manifests["httproute.yaml"], "namespace: edge") || !strings.Contains(result.Manifests["httproute.yaml"], "name: internal") {
+		t.Fatal("configured storage or Gateway not rendered")
+	}
+	files, err := m.Forge.ReadHeadFiles(t.Context(), "space-a")
+	if _, legacy := files[liveDeployPath+"/flux-kustomization.yaml"]; err != nil || legacy {
+		t.Fatalf("obsolete manifests not removed: %v", err)
+	}
+	for path, manifest := range result.Manifests {
+		if files[liveDeployPath+"/"+path] != manifest || strings.Contains(manifest, m.LiveApps.Credentials.ForSpace("space-a")) {
+			t.Fatalf("manifest %s was not recorded safely", path)
+		}
+	}
+	watchers, err := store.ListWatchers(t.Context(), "space-a")
+	if err != nil || len(watchers) != 1 || watchers[0].ID != result.WatcherID || !watchers[0].Enabled || watchers[0].EverySec != 300 {
+		t.Fatalf("watchers: %+v, %v", watchers, err)
+	}
+	events, err := store.ListEventsAfterSeq(t.Context(), 0, "space-a", "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, event := range events {
+		var data map[string]any
+		if event.Kind == brain.EventSpaceStage && json.Unmarshal(event.Data, &data) == nil && data["stage"] == "live" && data["warning"] == result.Warning {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("live stage event with warning is missing")
+	}
+	if err := m.RemoveSpaceLive(t.Context(), "space-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []schema.GroupVersionResource{liveDeployments, liveServices, liveClaims, liveRoutes, liveSecrets} {
+		if _, err := fake.Resource(resource).Namespace("app-test").Get(t.Context(), result.Slug, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("resource %s not removed: %v", resource, err)
+		}
+	}
+	project, _ := store.GetProject(t.Context(), "space-a")
+	watchers, _ = store.ListWatchers(t.Context(), "space-a")
+	if project.Stage != brain.StageBuilding || len(watchers) != 0 {
+		t.Fatalf("stage=%s watchers=%+v", project.Stage, watchers)
 	}
 }
 
-func TestMakeSpaceLiveCommitsAttachesWatcherAndTransitionsStage(t *testing.T) {
-	m, store := newSparkLiveManager(t)
-	ctx := context.Background()
-	t.Setenv("BUILDKIT_HOST", "")
-	m.BuildKitHost = ""
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
-		t.Fatal(err)
+func TestMakeSpaceLiveRejectsUnknownStackWithoutKubernetesWrites(t *testing.T) {
+	m, _ := newSparkLiveManager(t)
+	commit := landLiveSource(t, m, "space-a", map[string]string{"README.md": "Not an app"})
+	fake := fakeLiveApps(t, m, 1)
+	if result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a"}); result != nil || !errors.Is(err, errLiveStack) {
+		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	m.LiveCheck = func(_ context.Context, check brain.LiveCheck, _ string) (LiveCheckResult, error) {
-		if check.Target != "https://hello-app.apps.pantheon.janpuc.com" {
-			t.Fatalf("live check target = %q", check.Target)
-		}
-		return LiveCheckResult{Healthy: true, Detail: "HTTP 200"}, nil
-	}
-	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: "space-a", Slug: "hello-app", Registry: "registry.example.com/apps"})
-	if err != nil {
-		t.Fatalf("MakeSpaceLive: %v", err)
-	}
-	if !result.Verified || result.Built || result.Commit == "" || result.Stage != brain.StageLive {
-		t.Fatalf("unexpected result: %+v", result)
-	}
-	files, err := m.Forge.ReadHeadFiles(ctx, "space-a")
-	if err != nil {
-		t.Fatalf("ReadHeadFiles: %v", err)
-	}
-	deploy, ok := files["deploy/pantheon-app/deployment.yaml"]
-	if !ok || !strings.Contains(deploy, "image: registry.example.com/apps/hello-app:") {
-		t.Fatalf("committed deployment manifest = %q", deploy)
-	}
-	route, ok := files["deploy/pantheon-app/httproute.yaml"]
-	if !ok || !strings.Contains(route, "hello-app.apps.pantheon.janpuc.com") {
-		t.Fatalf("committed httproute = %q", route)
-	}
-	if _, ok := files["deploy/pantheon-app/database.yaml"]; ok {
-		t.Fatal("unexpected database manifest in committed bundle")
-	}
-	watchers, err := store.ListWatchers(ctx, "space-a")
-	if err != nil || len(watchers) != 1 {
-		t.Fatalf("watchers = %+v, %v", watchers, err)
-	}
-	if watchers[0].ID != result.WatcherID || watchers[0].Kind != "live" || !watchers[0].Enabled || watchers[0].EverySec != 300 {
-		t.Fatalf("unexpected live watcher: %+v", watchers[0])
-	}
-	var cfg map[string]any
-	if err := json.Unmarshal(watchers[0].Config, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg["url"] != "https://hello-app.apps.pantheon.janpuc.com" {
-		t.Fatalf("watcher config = %+v", cfg)
-	}
-	project, err := store.GetProject(ctx, "space-a")
-	if err != nil || project.Stage != brain.StageLive {
-		t.Fatalf("project stage = %+v, %v", project, err)
-	}
-	events, err := store.ListEventsAfterSeq(ctx, 0, "space-a", "", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stageFound := false
-	for _, ev := range events {
-		if ev.Kind != brain.EventSpaceStage {
-			continue
-		}
-		var data struct {
-			Stage string `json:"stage"`
-			URL   string `json:"url"`
-		}
-		if err := json.Unmarshal(ev.Data, &data); err != nil {
-			t.Fatal(err)
-		}
-		if data.Stage == "live" && data.URL == "https://hello-app.apps.pantheon.janpuc.com" {
-			stageFound = true
-		}
-	}
-	if !stageFound {
-		t.Fatalf("space.stage live event missing: %+v", events)
+	if head, _ := m.Forge.HeadCommit(t.Context(), "space-a"); head != commit || len(fake.Actions()) != 0 {
+		t.Fatal("unsupported app changed HEAD or touched Kubernetes")
 	}
 }
 
 func TestMakeSpaceLiveDoesNotTransitionWhenVerificationFails(t *testing.T) {
-	m, store := newSparkLiveManager(t)
-	ctx := context.Background()
-	t.Setenv("BUILDKIT_HOST", "")
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageBuilding}); err != nil {
+	for _, available := range []bool{false, true} {
+		t.Run(fmt.Sprintf("available=%t", available), func(t *testing.T) {
+			m, store := newSparkLiveManager(t)
+			landLiveSource(t, m, "space-a", map[string]string{"index.html": "Hello"})
+			after := 1000
+			if available {
+				after = 1
+			}
+			fakeLiveApps(t, m, after)
+			m.LiveApps.waitTimeout = 20 * time.Millisecond
+			checks := 0
+			m.LiveApps.httpClient = &http.Client{Transport: liveHTTPFunc(func(r *http.Request) (*http.Response, error) {
+				checks++
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(""))}, nil
+			})}
+			result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a"})
+			if err == nil || result.Verified || available != (checks == 1) {
+				t.Fatalf("result=%+v err=%v checks=%d", result, err, checks)
+			}
+			project, _ := store.GetProject(t.Context(), "space-a")
+			watchers, _ := store.ListWatchers(t.Context(), "space-a")
+			if project.Stage != brain.StageBuilding || len(watchers) != 0 {
+				t.Fatalf("stage=%s watchers=%+v", project.Stage, watchers)
+			}
+		})
+	}
+}
+
+func TestAutoLiveSparkBuildLeavesBuildSuccessfulOnDeploymentFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "Build a web app", map[string]string{"main.go": "package main\n", "index.html": "Hello"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	m.WorkerImage = "registry.example.org/worker:cached"
+	m.LiveApps = LiveAppsConfig{Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080"}
+	if _, err := m.Brain.Store.SetProjectDelivery(t.Context(), "test-space", brain.DeliveryLand); err != nil {
 		t.Fatal(err)
 	}
-	m.LiveCheck = func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error) {
-		return LiveCheckResult{Healthy: false, Detail: "HTTP 502"}, nil
+	task := &brain.Task{ProjectID: "test-space", Title: "Spark", Kind: brain.TaskKindSpark}
+	if err := m.Brain.Store.CreateTask(t.Context(), task); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"}); err == nil {
-		t.Fatal("unhealthy live verification did not return an error")
+	in := testBuildInput(t, m, "Build a web app")
+	in.JournalVersion, in.TaskID, in.Mode = sparkLiveJournalVersion, task.ID, serverconfig.WorkerModeBundle
+	if _, err := m.Forge.EnsureRepo(t.Context(), in.ProjectID); err != nil {
+		t.Fatal(err)
 	}
-	project, _ := store.GetProject(ctx, "space-a")
-	if project.Stage != brain.StageBuilding {
-		t.Fatalf("project stage changed on failed verification: %s", project.Stage)
+	base, err := m.Forge.HeadCommit(t.Context(), in.ProjectID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if watchers, _ := store.ListWatchers(ctx, "space-a"); len(watchers) != 0 {
-		t.Fatalf("watcher attached on failed verification: %+v", watchers)
+	in.BaseCommit = base
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || !verdict.Success {
+		t.Fatalf("build: %+v, %v", verdict, err)
+	}
+	m.autoLiveSparkBuild(t.Context(), in)
+	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	last := steps[len(steps)-1]
+	run, _ := m.Brain.Store.GetRun(t.Context(), in.RunID)
+	project, _ := m.Brain.Store.GetProject(t.Context(), in.ProjectID)
+	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "Spark-to-Live warning:") || run.Status != "succeeded" || project.Stage == brain.StageLive {
+		t.Fatalf("step=%+v run=%s stage=%s", last, run.Status, project.Stage)
 	}
 }
