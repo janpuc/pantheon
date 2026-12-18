@@ -42,6 +42,9 @@ func TestInstallForgeTreeLinksWarmWebNodeModulesAndExcludesIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(warm, "marker.txt"), []byte("warm"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(warm, ".bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	oldWarm := warmWebNodeModulesPath
 	warmWebNodeModulesPath = warm
 	t.Cleanup(func() { warmWebNodeModulesPath = oldWarm })
@@ -55,12 +58,20 @@ func TestInstallForgeTreeLinksWarmWebNodeModulesAndExcludesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "web", "node_modules")
-	target, err := os.Readlink(link)
-	if err != nil || target != warm {
-		t.Fatalf("web node_modules link = %q, err=%v, want %q", target, err, warm)
+	if fi, err := os.Lstat(link); err != nil || !fi.IsDir() {
+		t.Fatalf("web node_modules must be a real writable directory: %v %v", fi, err)
 	}
-	if _, err := os.Stat(filepath.Join(link, "marker.txt")); err != nil {
-		t.Fatalf("warm dependency is not reachable through the link: %v", err)
+	for _, name := range []string{"marker.txt", ".bin"} {
+		target, err := os.Readlink(filepath.Join(link, name))
+		if err != nil || target != filepath.Join(warm, name) {
+			t.Fatalf("entry %s link = %q, err=%v", name, target, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(link, ".vite-temp"), 0o750); err != nil {
+		t.Fatalf("tools must be able to write under web/node_modules: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(warm, ".vite-temp")); !os.IsNotExist(err) {
+		t.Fatalf("a write under web/node_modules reached the warm dir: %v", err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(root, ".git", "info"), 0o750); err != nil {
