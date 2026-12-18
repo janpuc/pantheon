@@ -214,10 +214,9 @@ func TestStatusRoutingTruthAndTankVisibility(t *testing.T) {
 			t.Fatalf("deep quota hint missing: %+v", deepPolicy.CostHint)
 		}
 	}
-	var warning lowPoolWarning
-	_ = json.Unmarshal(got["low_pool_warning"], &warning)
-	if warning.LeftPct != 8 || warning.Pool != "google-gemini" || warning.ResetAt != nil || warning.NextModel == nil || warning.NextModel.DisplayName != "Demo Deep" {
-		t.Fatalf("bad warning: %s", got["low_pool_warning"])
+	// second is sub/google-ai-ultra/gemini-demo (separate Pi per-user quota), so agy google-gemini at 8.9% does not warn on it.
+	if string(got["low_pool_warning"]) != "null" && string(got["low_pool_warning"]) != "" {
+		t.Fatalf("sub/google-ai-ultra should not inherit agy google-gemini warning: %s", got["low_pool_warning"])
 	}
 	if !strings.Contains(string(got["usage"]), `"saved_usd":0`) || !strings.Contains(string(got["usage"]), `"list_cost_usd":0.002`) {
 		t.Fatalf("bad rounding: %s", got["usage"])
