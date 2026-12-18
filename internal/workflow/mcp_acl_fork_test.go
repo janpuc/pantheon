@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/runtime"
@@ -181,14 +182,14 @@ func TestAgentTelemetryRechecksRouteACLMidSession(t *testing.T) {
 	if err := store.UpsertProject(ctx, project); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.Contains(err.Error(), "not allowed in Space metrics-only") {
-		t.Fatalf("revoked metrics route was not blocked: %v", err)
+	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.HasPrefix(err.Error(), agenttools.PolicyRefusalPrefix) || !strings.Contains(err.Error(), "not allowed in Space metrics-only") {
+		t.Fatalf("revoked metrics route was not blocked with the shared policy prefix: %v", err)
 	}
 	if err := store.DeleteProject(ctx, "metrics-only"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.Contains(err.Error(), "not allowed in Space") {
-		t.Fatalf("missing Space lookup did not fail closed: %v", err)
+	if _, err := opts.QueryMetrics(ctx, "up"); err == nil || !strings.HasPrefix(err.Error(), agenttools.PolicyRefusalPrefix) || !strings.Contains(err.Error(), "not allowed in Space") {
+		t.Fatalf("missing Space lookup did not fail closed with the shared policy prefix: %v", err)
 	}
 }
 
@@ -216,7 +217,7 @@ func TestForkToolRefusesDenyAllParentEscalationIntoKubernetes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := m.forkAgent(ctx, RunInput{RunID: parent.ID, ProjectID: "deny-all", Role: "code"}, "kubernetes", "Run kubectl", "")
-	if err == nil || !strings.Contains(err.Error(), "share no allowed MCP routes") {
+	if err == nil || !strings.HasPrefix(err.Error(), agenttools.PolicyRefusalPrefix) || !strings.Contains(err.Error(), "share no allowed MCP routes") {
 		t.Fatalf("deny-all parent escalated into kubernetes: %v", err)
 	}
 	agents, listErr := m.Brain.Store.ListAgents(ctx, "kubernetes")

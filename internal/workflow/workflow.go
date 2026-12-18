@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/engine"
@@ -1966,7 +1967,8 @@ func (m *Manager) finalizeForgeChange(ctx context.Context, in RunInput, diffPatc
 	if !verdict.Success {
 		ch.Status, ch.StatusReason, ch.StatusActor = brain.ForgeStatusFailed, firstNonEmpty(verdict.Error, verdict.Summary), "system"
 		if verdict.PublishRejection != "" {
-			ch.StatusReason = strings.TrimRight(verdict.Summary, ".") + " and " + verdict.PublishRejection
+			rejection := strings.ReplaceAll(verdict.PublishRejection, agenttools.PolicyRefusalPrefix, "")
+			ch.StatusReason = strings.TrimRight(verdict.Summary, ".") + " and " + rejection
 		}
 	}
 	if len(bundleFiles)+len(deletedFiles) > 0 {

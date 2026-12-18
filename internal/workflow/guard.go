@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/router"
 )
 
@@ -32,5 +33,6 @@ func (m *Manager) authorizeAgentCommand(ctx context.Context, in RunInput, cmd st
 			m.Logger.Warn("record guard refusal failed", "run_id", agentID, "err", err)
 		}
 	}
+	violation.Message = agenttools.PolicyRefusalMessage("hard-deny [%s]: %s. Use a different command or ask the operator for a single-use override", violation.Rule, violation.Reason)
 	return ctx, violation
 }

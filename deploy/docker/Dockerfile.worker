@@ -83,7 +83,8 @@ COPY --from=moby/buildkit:v0.35.2-rootless /usr/bin/buildctl /usr/local/bin/buil
 
 COPY --from=go-cache-warm --chown=1000:1000 /tmp/gomodcache /opt/gomodcache
 COPY --from=go-cache-warm --chown=1000:1000 /tmp/gocache /opt/gocache
-COPY --from=web-deps-warm --chown=1000:1000 /src/web/node_modules /opt/web-node-modules
+COPY --from=web-deps-warm --chown=1000:1000 /src/web/node_modules /opt/web/node_modules
+RUN node /opt/web/node_modules/typescript/bin/tsc --version
 
 RUN mkdir -p /workspace && \
     chown -R 1000:1000 /workspace

@@ -13,26 +13,27 @@ import (
 
 // Metrics aggregates all Pantheon Prometheus collectors for both pantheond and pantheon-sub-runner.
 type Metrics struct {
-	TurnsTotal          *prometheus.CounterVec
-	TurnDuration        *prometheus.HistogramVec
-	TurnTTFT            *prometheus.HistogramVec
-	TokensTotal         *prometheus.CounterVec
-	QuotaPoolRemaining  *prometheus.GaugeVec
-	QuotaPoolResetTS    *prometheus.GaugeVec
-	QuotaProbeOK        *prometheus.GaugeVec
-	WorkerRunsTotal     *prometheus.CounterVec
-	WorkerRunsActive    prometheus.Gauge
-	SandboxClaimSec     *prometheus.HistogramVec
-	SandboxReadySec     *prometheus.HistogramVec
-	ForgeChangesTotal   *prometheus.GaugeVec
-	ForgeLandSec        prometheus.Histogram
-	CodeModeExecSec     prometheus.Histogram
-	CodeModeExecsTotal  *prometheus.CounterVec
-	CodeModePoolReady   prometheus.Gauge
-	RealtimeSubscribers prometheus.Gauge
-	InboxOpen           prometheus.Gauge
-	HTTPRequestsTotal   *prometheus.CounterVec
-	HTTPRequestSec      *prometheus.HistogramVec
+	TurnsTotal            *prometheus.CounterVec
+	TurnDuration          *prometheus.HistogramVec
+	TurnTTFT              *prometheus.HistogramVec
+	TokensTotal           *prometheus.CounterVec
+	QuotaPoolRemaining    *prometheus.GaugeVec
+	QuotaPoolResetTS      *prometheus.GaugeVec
+	QuotaProbeOK          *prometheus.GaugeVec
+	WorkerRunsTotal       *prometheus.CounterVec
+	WorkerRunsActive      prometheus.Gauge
+	SandboxClaimSec       *prometheus.HistogramVec
+	SandboxReadySec       *prometheus.HistogramVec
+	ForgeChangesTotal     *prometheus.GaugeVec
+	ForgeLandSec          prometheus.Histogram
+	CodeModeExecSec       prometheus.Histogram
+	CodeModeExecsTotal    *prometheus.CounterVec
+	CodeModePoolReady     prometheus.Gauge
+	RealtimeSubscribers   prometheus.Gauge
+	InboxOpen             prometheus.Gauge
+	HTTPRequestsTotal     *prometheus.CounterVec
+	HTTPRequestSec        *prometheus.HistogramVec
+	AgentRepeatGuardTotal *prometheus.CounterVec
 }
 
 // NewMetrics registers all Pantheon Prometheus metrics against reg (using prometheus.DefaultRegisterer if nil).
@@ -128,6 +129,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help:    "HTTP request latency in seconds by normalized route.",
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 15, 60},
 		}, []string{"route"}),
+		AgentRepeatGuardTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pantheon_agent_repeat_guard_total",
+			Help: "Total agent calls intercepted by the repeat guard by kind (fail or verify).",
+		}, []string{"kind"}),
 	}
 
 	collectors := []prometheus.Collector{
@@ -138,6 +143,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.CodeModeExecSec, m.CodeModeExecsTotal, m.CodeModePoolReady,
 		m.RealtimeSubscribers, m.InboxOpen,
 		m.HTTPRequestsTotal, m.HTTPRequestSec,
+		m.AgentRepeatGuardTotal,
 	}
 	for _, col := range collectors {
 		if err := reg.Register(col); err != nil {
@@ -191,6 +197,9 @@ func (m *Metrics) InitRuntime(driver string, forgeStates []string) {
 	}
 	for _, status := range []string{"ok", "error"} {
 		m.CodeModeExecsTotal.WithLabelValues(status)
+	}
+	for _, kind := range []string{"fail", "verify"} {
+		m.AgentRepeatGuardTotal.WithLabelValues(kind)
 	}
 }
 
@@ -270,6 +279,14 @@ func (m *Metrics) ObserveForgeLand(dur time.Duration) {
 		return
 	}
 	m.ForgeLandSec.Observe(dur.Seconds())
+}
+
+// ObserveAgentRepeatGuard records one agent call intercepted by the repeat guard.
+func (m *Metrics) ObserveAgentRepeatGuard(kind string) {
+	if m == nil {
+		return
+	}
+	m.AgentRepeatGuardTotal.WithLabelValues(normLabel(kind, "fail")).Inc()
 }
 
 // ObserveCodeMode records QuickJS Code Mode execution latency and outcome.

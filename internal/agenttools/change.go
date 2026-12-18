@@ -27,7 +27,7 @@ func PublishContentError(path, content string) error {
 	if !ok {
 		return nil
 	}
-	return fmt.Errorf("Forge cannot publish %q because line %d contains sensitive content (rule %s). Remove the secret shaped value or build it at runtime from parts so the source has no literal secret", path, found.Line, found.Rule)
+	return PolicyRefusal("Forge cannot publish %q because line %d contains sensitive content (rule %s). Remove the secret shaped value or build it at runtime from parts so the source has no literal secret", path, found.Line, found.Rule)
 }
 
 // CollectChange exports the sandbox changes representable as Forge file contents and deletions.
@@ -66,7 +66,7 @@ func (t *Toolset) CollectChange(ctx context.Context, include func(string) bool) 
 			continue
 		}
 		if !(status == "A" && newMode == "100644" || status == "M" && isRegular(oldMode) && newMode == oldMode) {
-			out.Rejected = append(out.Rejected, fmt.Sprintf("Forge cannot publish the file type or mode change at %q. Keep regular files at their original mode and add new files as mode 644", path))
+			out.Rejected = append(out.Rejected, PolicyRefusalMessage("Forge cannot publish the file type or mode change at %q. Keep regular files at their original mode and add new files as mode 644", path))
 			continue
 		}
 		body, err := t.fileExec(ctx, path, `
@@ -81,10 +81,10 @@ exec head -c "$2" -- "$1"
 		}
 		total += len(body)
 		if total > maxChangeBytes {
-			return Change{}, fmt.Errorf("Forge agent changes exceed 2 MiB of file contents")
+			return Change{}, PolicyRefusal("Forge agent changes exceed 2 MiB of file contents")
 		}
 		if !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
-			out.Rejected = append(out.Rejected, fmt.Sprintf("Forge cannot publish the binary file %q", path))
+			out.Rejected = append(out.Rejected, PolicyRefusalMessage("Forge cannot publish the binary file %q", path))
 			continue
 		}
 		if err := PublishContentError(path, body); err != nil {

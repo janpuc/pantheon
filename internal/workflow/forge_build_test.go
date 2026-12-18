@@ -1012,6 +1012,19 @@ func TestWorkerPersistsLiveAPISSEAndSubscriptionNDJSON(t *testing.T) {
 	}
 }
 
+func TestDispatchTitleRejectsRefusalReply(t *testing.T) {
+	const refusal = "I can't complete this task as specified because I don't have access to"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, refusal)
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	in := RunInput{RunID: "title-refusal", ProjectID: "test-space", Brief: "Build a working app. Here are all the detailed requirements."}
+	if got := m.dispatchTitle(t.Context(), in); got != fallbackTitle(in) {
+		t.Fatalf("refusal title %q was accepted, want fallback %q", got, fallbackTitle(in))
+	}
+}
+
 func TestDispatchTitleUsesFastRoleAndKeepsWordBoundaries(t *testing.T) {
 	const good = "Add edit support to existing todo app"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

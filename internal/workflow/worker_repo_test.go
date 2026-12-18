@@ -35,6 +35,9 @@ func TestInstallForgeTreeLinksWarmWebNodeModulesAndExcludesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if warmWebNodeModulesPath != "/opt/web/node_modules" {
+		t.Fatalf("warm web node_modules path = %q", warmWebNodeModulesPath)
+	}
 	warm := t.TempDir()
 	if err := os.WriteFile(filepath.Join(warm, "marker.txt"), []byte("warm"), 0o644); err != nil {
 		t.Fatal(err)

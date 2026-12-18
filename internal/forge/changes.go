@@ -812,6 +812,28 @@ func SanitizeChangeTitle(raw, fallback string) string {
 	return "Untitled change"
 }
 
+// TitleIsRefusalOrChatter reports whether a model title reply reads as a refusal or chatter instead of a change title.
+func TitleIsRefusalOrChatter(raw string) bool {
+	clean := strings.ToLower(strings.Join(strings.Fields(strings.NewReplacer("’", "'").Replace(raw)), " "))
+	if clean == "" {
+		return false
+	}
+	first := clean
+	if i := strings.IndexByte(clean, ' '); i >= 0 {
+		first = clean[:i]
+	}
+	first = strings.Trim(first, "\"'`.,:!?()")
+	if first == "i" || strings.HasPrefix(first, "i'") || first == "sorry" || clean == "as an" || strings.HasPrefix(clean, "as an ") {
+		return true
+	}
+	for _, phrase := range []string{"can't", "cannot", "unable to", "don't have access", "as an ai"} {
+		if strings.Contains(clean, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 // SyncChange ensures the Space repository exists, computes a structural diff when
 // file contents are present and DiffAST is empty, and upserts the ForgeChange.
 func (m *Manager) SyncChange(ctx context.Context, ch *brain.ForgeChange) (*brain.ForgeChange, error) {

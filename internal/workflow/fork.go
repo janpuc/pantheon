@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/router"
 )
@@ -49,7 +50,7 @@ func crossSpaceForkPolicy(parentManifest, targetManifest brain.ProjectManifest, 
 	}
 	policy := parentManifest.IntersectMCPRoutes(targetManifest)
 	if policy.MCPRoutesConfigured && len(policy.AllowedMCPRoutes) == 0 {
-		return nil, fmt.Errorf("Fork from Space %s into %s is denied because they share no allowed MCP routes", parentSpace, targetSpace)
+		return nil, agenttools.PolicyRefusal("Fork from Space %s into %s is denied because they share no allowed MCP routes", parentSpace, targetSpace)
 	}
 	return &policy, nil
 }

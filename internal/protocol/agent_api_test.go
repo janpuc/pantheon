@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/janpuc/pantheon/internal/agenttools"
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
@@ -68,6 +69,8 @@ func TestAgentPantheonGETRestrictsRoutes(t *testing.T) {
 	for _, path := range []string{"/api/v1/config", "/api/v1/runs-extra", "/api/v1/runs/../config", "/api/v1/runs/%2e%2e/config", "https://example.com/api/v1/runs", "//elsewhere/api/v1/runs"} {
 		if _, err := srv.Workflows.PantheonGET(t.Context(), path); err == nil {
 			t.Errorf("in-process GET allowed %q", path)
+		} else if !strings.HasPrefix(err.Error(), agenttools.PolicyRefusalPrefix) || !strings.Contains(err.Error(), "/api/v1/runs") || !strings.Contains(err.Error(), "/api/v1/rsi/metrics") {
+			t.Errorf("in-process GET refusal for %q was not labeled with the allowed prefixes: %v", path, err)
 		}
 	}
 }

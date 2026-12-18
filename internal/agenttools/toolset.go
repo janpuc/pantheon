@@ -44,9 +44,18 @@ type Options struct {
 	// CheckPublish runs the Forge publish checks on the full new content of
 	// write_file and edit_file, so the model sees a rejection at once.
 	CheckPublish func(path, content string) error
-	Limits       Limits
-	Observe      func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
-	Session      context.Context
+	// UntrustedNonce labels external tool output for one run. Empty generates a random nonce.
+	UntrustedNonce string
+	Limits         Limits
+	Observe        func(ctx context.Context, name, argsJSON string) (func(output string, isError, finished bool), error)
+	// Gate runs before Observe and the tool on every dispatch path. A non-empty refusal
+	// replaces the call, so the tool never executes.
+	Gate func(name, argsJSON string) (refusal string, isError bool)
+	// GateRefused records a refused call as a visible step without a durable record.
+	GateRefused func(ctx context.Context, name, argsJSON, refusal string, isError bool)
+	// Record sees the outcome of every executed call.
+	Record  func(name, argsJSON, output string, isError bool)
+	Session context.Context
 }
 
 type Toolset struct {
@@ -73,6 +82,9 @@ func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (
 		MaxReadLines:     positiveOr(opts.Limits.MaxReadLines, 2000),
 		MaxSearchResults: positiveOr(opts.Limits.MaxSearchResults, 200),
 		MaxOutputBytes:   positiveOr(opts.Limits.MaxOutputBytes, 64*1024),
+	}
+	if opts.UntrustedNonce == "" {
+		opts.UntrustedNonce = NewUntrustedNonce()
 	}
 	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1)}, nil
 }
@@ -279,6 +291,17 @@ func (t *Toolset) OpenAITools() []map[string]any {
 
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
+	// The gate runs before Observe so a refused or replayed call never opens a durable
+	// tool call record. GateRefused keeps the refusal visible as a step.
+	if t.opts.Gate != nil {
+		if refusal, refusedErr := t.opts.Gate(name, argsJSON); refusal != "" {
+			refusal = redact.RedactText(refusal)
+			if t.opts.GateRefused != nil {
+				t.opts.GateRefused(ctx, name, argsJSON, refusal, refusedErr)
+			}
+			return refusal, refusedErr, false
+		}
+	}
 	if t.opts.Observe != nil {
 		done, err := t.opts.Observe(ctx, name, argsJSON)
 		if err != nil {
@@ -287,6 +310,9 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 		if done != nil {
 			defer func() { done(output, isError, finished) }()
 		}
+	}
+	if t.opts.Record != nil {
+		defer func() { t.opts.Record(name, argsJSON, output, isError) }()
 	}
 	for _, d := range t.tools() {
 		if d.name == name {
@@ -299,6 +325,9 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 				out = capOutput(out, 16*1024, 2*1024)
 			} else {
 				out = capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes)
+			}
+			if returnsUntrustedOutput(d.name) && (err == nil || !strings.HasPrefix(err.Error(), PolicyRefusalPrefix)) {
+				out = FrameUntrustedOutput(t.opts.UntrustedNonce, out)
 			}
 			return out, err != nil, err == nil && d.name == "finish"
 		}

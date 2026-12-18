@@ -132,7 +132,7 @@ func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string
 func (m *Manager) agentToolAllowsMCPRoute(ctx context.Context, in RunInput, route string) error {
 	if in.MCPRoutePolicy != nil {
 		if !in.MCPRoutePolicy.AllowsMCPRoute(route) {
-			return fmt.Errorf("MCP route %s is not allowed in Space %s", route, in.ProjectID)
+			return agenttools.PolicyRefusal("MCP route %s is not allowed in Space %s. %s", route, in.ProjectID, allowedMCPRoutesClause(*in.MCPRoutePolicy))
 		}
 		return nil
 	}
@@ -145,19 +145,29 @@ func (m *Manager) agentSpaceAllowsMCPRoute(ctx context.Context, spaceID, route s
 		return nil
 	}
 	if m.Brain == nil || m.Brain.Store == nil {
-		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+		return agenttools.PolicyRefusal("MCP route %s is not allowed in Space %s because the Space policy is unavailable", route, spaceID)
 	}
 	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if errors.Is(err, sql.ErrNoRows) || project == nil {
-		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+		return agenttools.PolicyRefusal("MCP route %s is not allowed in Space %s because the Space does not exist", route, spaceID)
 	}
 	if err != nil {
 		return err
 	}
 	if !project.Manifest.AllowsMCPRoute(route) {
-		return fmt.Errorf("MCP route %s is not allowed in Space %s", route, spaceID)
+		return agenttools.PolicyRefusal("MCP route %s is not allowed in Space %s. %s", route, spaceID, allowedMCPRoutesClause(project.Manifest))
 	}
 	return nil
+}
+
+func allowedMCPRoutesClause(manifest brain.ProjectManifest) string {
+	if !manifest.MCPRoutesConfigured {
+		return "This Space allows every connected MCP route"
+	}
+	if len(manifest.AllowedMCPRoutes) == 0 {
+		return "This Space allows no MCP routes"
+	}
+	return "Allowed MCP routes in this Space: " + strings.Join(manifest.AllowedMCPRoutes, ", ")
 }
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {

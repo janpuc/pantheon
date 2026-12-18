@@ -19,6 +19,9 @@ func (t *Toolset) output(ctx context.Context, cmd []string, opts runtime.ExecOpt
 			detail = err.Error()
 		}
 		if detail != "" {
+			if strings.HasPrefix(detail, PolicyRefusalPrefix) {
+				return "", fmt.Errorf("%s", detail)
+			}
 			return "", fmt.Errorf("sandbox command failed (exit code %d): %s", res.ExitCode, detail)
 		}
 		return "", fmt.Errorf("sandbox command failed (exit code %d)", res.ExitCode)
@@ -95,6 +98,9 @@ func (t *Toolset) run(ctx context.Context, args runArgs) (string, error) {
 		}
 		ctx = authorized
 	} else if err := router.CheckCommand(args.Command); err != nil {
+		if violation, ok := err.(*router.GuardViolation); ok && violation != nil {
+			return "", PolicyRefusal("hard-deny [%s]: %s", violation.Rule, violation.Reason)
+		}
 		return "", err
 	}
 	timeout := time.Duration(min(positiveOr(args.TimeoutSec, 120), 900)) * time.Second

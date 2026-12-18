@@ -353,3 +353,31 @@ func TestDispatchAbortsWhenObserveRejects(t *testing.T) {
 		t.Fatalf("rejected Observe ran tool: output=%q failed=%v finished=%v ran=%v", out, failed, finished, ran)
 	}
 }
+
+func TestDispatchGateRunsBeforeObserve(t *testing.T) {
+	ts, _ := localToolset(t, Options{})
+	observed, refused := 0, 0
+	ts.opts.Observe = func(context.Context, string, string) (func(string, bool, bool), error) {
+		observed++
+		return nil, nil
+	}
+	ts.opts.Gate = func(name, _ string) (string, bool) {
+		if name == "write_file" {
+			return "Pantheon repeat guard: blocked", true
+		}
+		return "", false
+	}
+	ts.opts.GateRefused = func(_ context.Context, _, _, refusal string, _ bool) {
+		refused++
+	}
+	out, failed, _ := ts.Dispatch(t.Context(), "write_file", `{"path":"a.go","content":"package a\n"}`)
+	if !failed || out != "Pantheon repeat guard: blocked" {
+		t.Fatalf("gate refusal not returned: %q", out)
+	}
+	if observed != 0 || refused != 1 {
+		t.Fatalf("refused call opened a durable record: observed=%d refused=%d", observed, refused)
+	}
+	if _, _, _ = ts.Dispatch(t.Context(), "list_files", `{"path":"."}`); observed != 1 {
+		t.Fatalf("allowed call was not observed: observed=%d", observed)
+	}
+}

@@ -51,6 +51,11 @@ func (m *Manager) runAgentSubscription(runStep stepRunner, nextSeq func() int, i
 			defer cancel()
 			opts.Session = sessionCtx
 			var finishSummary atomic.Pointer[string]
+			opts.GateRefused = func(_ context.Context, tool, args, refusal string, failed bool) {
+				i := int(count.Add(1))
+				_, done := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_tool_%d", name, i), tool, forAdapter(args))
+				done(forAdapter(refusal), failed, false)
+			}
 			opts.Observe = func(obsCtx context.Context, tool, args string) (func(string, bool, bool), error) {
 				var durable *brain.ToolCall
 				var effect brain.ToolCallEffect
