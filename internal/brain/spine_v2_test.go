@@ -541,7 +541,7 @@ func TestReconcileStaleRunsSkipsActiveLeaseAndRecentSteps(t *testing.T) {
 	if err := s.UpsertRun(ctx, &Run{ID: "run-leased", ProjectID: "p1", Status: "running", StartedAt: oldStart}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAgent(ctx, &Agent{ID: "run-leased", SpaceID: "p1", Name: "active", Purpose: "build", Intent: "work", Status: "running", Model: "m"}); err != nil {
+	if err := s.CreateAgent(ctx, &Agent{ID: "run-leased", SpaceID: "p1", Name: "active", Purpose: "build", Intent: "work", Status: "running", Model: "m"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AcquireAgentLease(ctx, "run-leased", "owner-1", 5*time.Minute); err != nil {
