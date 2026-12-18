@@ -56,10 +56,23 @@ RUN go build ./... && \
     go vet ./... && \
     { go test -count=1 -run '^$' ./... >/dev/null || echo "test compile warmup failed, continuing" >&2; }
 
+FROM node:24-alpine AS web-deps-warm
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
 FROM golang:1.27.5-alpine3.25
 
-RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont tini && \
+ARG TARGETARCH
+RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont tini build-base && \
     curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh && \
+    case "${TARGETARCH}" in amd64|arm64) ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac && \
+    curl -fsSL "https://get.helm.sh/helm-v4.3.2-linux-${TARGETARCH}.tar.gz" -o /tmp/helm.tgz && \
+    tar -xzf /tmp/helm.tgz -C /tmp && \
+    mv /tmp/linux-${TARGETARCH}/helm /usr/local/bin/helm && \
+    chmod 0755 /usr/local/bin/helm && \
+    rm -rf /tmp/linux-${TARGETARCH} /tmp/helm.tgz && \
+    if command -v ast-grep >/dev/null 2>&1 && ! command -v sg >/dev/null 2>&1; then ln -s "$(command -v ast-grep)" /usr/local/bin/sg; fi && \
     addgroup -g 1000 pantheon && \
     adduser -D -u 1000 -G pantheon pantheon
 
@@ -70,6 +83,7 @@ COPY --from=moby/buildkit:v0.35.2-rootless /usr/bin/buildctl /usr/local/bin/buil
 
 COPY --from=go-cache-warm --chown=1000:1000 /tmp/gomodcache /opt/gomodcache
 COPY --from=go-cache-warm --chown=1000:1000 /tmp/gocache /opt/gocache
+COPY --from=web-deps-warm --chown=1000:1000 /src/web/node_modules /opt/web-node-modules
 
 RUN mkdir -p /workspace && \
     chown -R 1000:1000 /workspace

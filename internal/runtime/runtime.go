@@ -108,6 +108,7 @@ func (l *LoopBreaker) Record(errText, diffText string) (bool, int) {
 func RunSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, sensors []brain.SensorSpec) ([]brain.SensorVerdict, bool) {
 	verdicts := make([]brain.SensorVerdict, 0, len(sensors))
 	allOK := true
+	var gcc gccProbe
 	for _, s := range sensors {
 		timeout := time.Duration(s.Timeout) * time.Second
 		if timeout <= 0 {
@@ -131,19 +132,39 @@ func RunSensors(ctx context.Context, rt WorkerRuntime, h SandboxHandle, sensors 
 			allOK = false
 			continue
 		}
-		verdict := executeSensor(ctx, rt, h, s, opts)
+		verdict := executeSensor(ctx, rt, h, s, sensorCommand(ctx, rt, h, s.Command, opts, &gcc), opts)
 		if !verdict.Passed && len(s.Command) > 2 && s.Command[0] == "go" && s.Command[1] == "test" && slices.Contains(s.Command, "-race") && raceUnavailable(verdict.Output) {
 			verdict.Status, verdict.Reason = "skipped", "The race detector is unavailable in this sandbox."
 			verdicts = append(verdicts, verdict)
 			s.Name = "go-test"
 			s.Command = slices.DeleteFunc(slices.Clone(s.Command), func(arg string) bool { return arg == "-race" })
-			verdict = executeSensor(ctx, rt, h, s, opts)
+			verdict = executeSensor(ctx, rt, h, s, s.Command, opts)
 			verdict.Reason = "Ran without the race detector."
 		}
 		allOK = allOK && verdict.Passed
 		verdicts = append(verdicts, verdict)
 	}
 	return verdicts, allOK
+}
+
+type gccProbe struct {
+	checked, available bool
+}
+
+// sensorCommand enables cgo for race tests when the sandbox has a C compiler.
+func sensorCommand(ctx context.Context, rt WorkerRuntime, h SandboxHandle, cmd []string, opts ExecOpts, gcc *gccProbe) []string {
+	if len(cmd) < 2 || cmd[0] != "go" || cmd[1] != "test" || !slices.Contains(cmd, "-race") {
+		return cmd
+	}
+	if !gcc.checked {
+		gcc.checked = true
+		res, err := rt.Exec(ctx, h, []string{"sh", "-c", "command -v gcc >/dev/null 2>&1"}, ExecOpts{WorkDir: opts.WorkDir, Timeout: 10 * time.Second})
+		gcc.available = err == nil && res.ExitCode == 0
+	}
+	if !gcc.available {
+		return cmd
+	}
+	return append([]string{"env", "CGO_ENABLED=1"}, cmd...)
 }
 
 func raceUnavailable(output string) bool {
@@ -164,9 +185,9 @@ func raceUnavailable(output string) bool {
 	return false
 }
 
-func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, opts ExecOpts) brain.SensorVerdict {
+func executeSensor(ctx context.Context, rt WorkerRuntime, h SandboxHandle, s brain.SensorSpec, cmd []string, opts ExecOpts) brain.SensorVerdict {
 	start := time.Now()
-	res, err := rt.Exec(ctx, h, s.Command, opts)
+	res, err := rt.Exec(ctx, h, cmd, opts)
 	out := router.RedactSecrets(strings.TrimSpace(res.Stdout + "\n" + res.Stderr))
 	if err != nil && out == "" {
 		out = router.RedactSecrets(err.Error())

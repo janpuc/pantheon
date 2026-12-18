@@ -38,7 +38,11 @@ func (m *Manager) installForgeTree(ctx context.Context, h runtime.SandboxHandle,
 	if err != nil || res.ExitCode != 0 {
 		return fmt.Errorf("Could not unpack the Forge base (exit %d): %v %s", res.ExitCode, err, res.Stderr)
 	}
-	return streamErr
+	if streamErr != nil {
+		return streamErr
+	}
+	m.prepareWarmWebDeps(ctx, h)
+	return nil
 }
 
 // restoreWorkerBase reverts paths from the previous attempt so verification matches what Land can publish.
