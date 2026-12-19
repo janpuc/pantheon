@@ -31,6 +31,7 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
+	"github.com/janpuc/pantheon/internal/spotlight"
 	"github.com/janpuc/pantheon/internal/sshserver"
 	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/tui"
@@ -357,6 +358,20 @@ func main() {
 		logger.Error("failed to initialize live apps", "err", err)
 		os.Exit(1)
 	}
+	var spotlightScorer spotlight.Scorer
+	if srvCfg.Spotlight.IsEnabled() {
+		spotlightScorer = spotlight.NewScorer(spotlight.Config{
+			Enabled:      true,
+			URL:          srvCfg.Spotlight.URL,
+			Token:        srvCfg.Spotlight.Token,
+			Thinking:     srvCfg.Spotlight.Thinking,
+			Timeout:      time.Duration(srvCfg.Spotlight.TimeoutMs) * time.Millisecond,
+			RerankURL:    srvCfg.Brain.RerankURL,
+			RerankModel:  srvCfg.Brain.RerankModel,
+			RerankAPIKey: srvCfg.Brain.RerankAPIKey,
+		})
+	}
+
 	agentMCPSecret := envOr("PANTHEON_SESSION_KEY", envOr("PANTHEON_AUTH_TOKEN", envOr("PANTHEON_OIDC_CLIENT_SECRET", subRunnerToken)))
 	wfManager := workflow.NewManager(workflow.Manager{
 		WorkerMode:          srvCfg.Worker.Mode,
@@ -366,6 +381,7 @@ func main() {
 		AgentMCPURL:         internalMCP,
 		AgentMCPSecret:      agentMCPSecret,
 		AgentTelemetry:      mcpClient,
+		Spotlight:           spotlightScorer,
 		Brain:               brainEngine,
 		Router:              tankRouter,
 		LLM:                 apiAdapter,
@@ -452,6 +468,7 @@ func main() {
 		CodeMode:        cmEngine,
 		Engines:         engines,
 		Workflows:       wfManager,
+		Spotlight:       spotlightScorer,
 		Forge:           forgeMgr,
 		Blobs:           blobStore,
 		WebAuthn:        auth.NewWebAuthnManager(),

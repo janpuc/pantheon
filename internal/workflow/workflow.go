@@ -30,6 +30,7 @@ import (
 	"github.com/janpuc/pantheon/internal/runtime"
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
+	"github.com/janpuc/pantheon/internal/spotlight"
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
@@ -125,6 +126,7 @@ type Manager struct {
 	AgentMCPURL         string
 	AgentMCPSecret      string
 	AgentTelemetry      codemode.MCPClient
+	Spotlight           spotlight.Scorer
 	AdvisorConfig       AdvisorConfig
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	LiveCheck           func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error)

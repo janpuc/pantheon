@@ -233,6 +233,12 @@ brain:
     name: ""
     key: token
 
+spotlight:
+  enabled: true
+  url: ""
+  thinking: low
+  timeoutMs: 1200
+
 auth:
   mode: token # none | token | oidc
   tokenSecretRef:

@@ -9,7 +9,16 @@ Every model in Pantheon (gateway API models, `pi`, `claude`, `codex`, and `agy`)
 1. **`discover_apis({ query })`**: searches available MCP servers, tools, and Pantheon host helpers on demand and returns compact TypeScript signatures matching the query.
 2. **`execute_code({ code })`**: executes a self-contained JavaScript snippet inside a fresh, memory-capped `wazero` QuickJS-WASM sandbox (`64 MiB` linear memory cap, bounded execution timeout, zero direct host filesystem or shell access).
 
-Agents doing work in a Space follow the same idea. They see only `code`, `tools`, `use` and `finish`, a schema that never changes inside a run so the prompt cache holds. `tools` describes the other tools by name or topic, `use` calls one, and inside `code` the read only repository tools are the `repo` namespace next to `pantheon`, `mcp`, `web`, `llm` and `artifacts`. `mcp.discover(query)` returns the same declarations as `discover_apis`, and `pantheon.get(path)` reads allowed API paths.
+Agents doing work in a Space follow the same idea. They see only `code`, `tools`, `use` and `finish`, a schema that never changes inside a run so the prompt cache holds. `tools` describes the other tools by name or topic, `use` calls one, and inside `code` the read only repository tools (`list_files`, `find_files`, `read_file`, `search`, `spot`, `git_diff`, `read_output`) are the `repo` namespace next to `pantheon`, `mcp`, `web`, `llm` and `artifacts`. `mcp.discover(query)` returns the same declarations as `discover_apis`, and `pantheon.get(path)` reads allowed API paths.
+
+## Spotlight Context Shaping
+
+Long tool outputs (`run`, `read_file`, `search`, `git_diff`, `code`) pass through `internal/spotlight` once on arrival, before entering history, so the shaped text stays immutable and never invalidates the provider prompt cache.
+
+- **Pluggable scorer**: tries an optional `POST /v1/spotlight` attention model (`spotlight.url` / `PANTHEON_SPOTLIGHT_URL`), then the cluster reranker (`brain.rerankUrl`, such as `bge-reranker-v2-m3`), and falls back to an in-memory BM25 plus structural scorer.
+- **Lossless folding**: cold line ranges fold to a `[spotlight: N lines folded]` marker naming the exact `read_file` or `read_output` range to recover them, while peak lines, surrounding context and error or failure anchors stay visible. Runs of lines already shown in earlier turns collapse automatically.
+- **Semantic find and spot**: `find_files` (`repo.find_files`) ranks repository paths in one pass with no index, and `spot` (`repo.spot` and `pantheon spot --query "<q>" [file]`) highlights matching lines in place.
+- **Cold-resume verbatim compaction**: when a chat thread resumes after more than 5 minutes idle and exceeds 12 messages, earlier turns are scored against the new message and kept verbatim in chronological order while cold detours drop. Active warm sessions are never compacted so prefix caching keeps hitting.
 
 ### Why Two Tools Instead of 60 Raw MCP Schemas
 

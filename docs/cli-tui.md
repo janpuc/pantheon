@@ -66,6 +66,7 @@ helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
 | `pantheon init` | Create `~/.config/pantheon/config.toml` and the token file once |
 | `pantheon config show\|edit` | Show effective values with their source, or open the file in `$EDITOR` |
 | `pantheon keys [--check\|--toml]` | Show the effective key map, check it, or print the defaults |
+| `pantheon spot -q "<query>" [file]` | Highlight the lines of a file or stdin most relevant to a query |
 | `pantheon doctor` | Run end-to-end diagnostics against config, server, quotas, push, intelligence, and terminal |
 | `pantheon completion <shell>` | Print a bash, zsh or fish completion script |
 

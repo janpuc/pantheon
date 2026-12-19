@@ -30,6 +30,7 @@ import (
 	"github.com/janpuc/pantheon/internal/notify"
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
+	"github.com/janpuc/pantheon/internal/spotlight"
 	"github.com/janpuc/pantheon/internal/telemetry"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
@@ -185,6 +186,7 @@ type Server struct {
 	CodeMode                                                             *codemode.Engine
 	Engines                                                              *engine.Registry
 	Workflows                                                            *workflow.Manager
+	Spotlight                                                            spotlight.Scorer
 	Forge                                                                *forge.Manager
 	Blobs                                                                *fabric.BlobStore
 	WebAuthn                                                             *auth.WebAuthnManager
@@ -372,6 +374,8 @@ func (s *Server) Handler() http.Handler {
 		}), ps("project_id|Space ID, empty for the global Stream", "limit|integer|Maximum events to return"), nil},
 		{"stream.chat", "POST /api/v1/stream/chat", "Send a Stream prompt or quick question", s.handleChat, nil, ps("message*|Prompt text", "project_id|Optional project context", "model|Optional explicit model override", "timezone|IANA time zone for this session", "fork|boolean|Run as quick question without saving to thread", "local_context|object|Optional local workspace metadata and @referenced files")},
 		{"stream.undo", "POST /api/v1/stream/undo", "Undo the last Stream turn", s.handleUndoLastTurn(), nil, ps("session_id|Session ID", "project_id|Optional project ID")},
+		{"stream.compact", "POST /api/v1/stream/compact", "Select relevant earlier Stream turns verbatim against a follow-up query", s.handleSpotlightCompact(), nil, ps("project_id|Optional Space ID", "query*|Follow-up query to rank earlier turns against", "target_tokens|integer|Target token budget for kept turns")},
+		{"spotlight.score", "POST /api/v1/spotlight/score", "Score lines or items against a query using Pantheon Spotlight", s.handleSpotlightScore(), nil, ps("query*|Query or intent", "items*|array|Lines or items to score", "source|Optional source label", "thinking|Optional depth hint")},
 		{"stream.suggest", "POST /api/v1/stream/suggest", "Suggest inline ghost-text completion for the Stream composer", s.handleSuggestStream(), nil, ps("project_id|Optional mounted project ID for hot context", "prefix*|Current composer text before the cursor", "local_dir|Optional short path or basename of pinned local workspace", "git_branch|Optional active git branch in the pinned local workspace", "recent_files|array|Optional list of up to 6 recently referenced or edited filenames", "last_local_cmd|Optional summary of the most recent local command, exit code, and output snippet", "mode|Optional composer mode: normal, question, or command")},
 		{"micro.classify_cmd", "POST /api/v1/micro/classify-cmd", "Classify shell command risk level and produce a concise human gloss", s.handleMicroClassifyCmd(), nil, ps("command*|Shell command to classify", "cwd|Optional working directory")},
 		{"micro.tab_title", "POST /api/v1/micro/tab-title", "Generate a concise 2 to 4 word semantic terminal tab title", s.handleMicroTabTitle(), nil, ps("prompt|User prompt", "reply_snippet|Assistant reply snippet", "project|Optional mounted project ID")},

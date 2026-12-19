@@ -14,6 +14,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 func localToolset(t *testing.T, opts Options) (*Toolset, string) {
@@ -427,10 +428,51 @@ func TestToolSchemaIsFixedAndUseCallsAnyTool(t *testing.T) {
 	}
 	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "ok")
 	slices.Sort(repoTools)
-	if !slices.Equal(repoTools, []string{"git_diff", "list_files", "read_file", "search"}) {
+	if !slices.Equal(repoTools, []string{"find_files", "git_diff", "list_files", "read_file", "read_output", "search", "spot"}) {
 		t.Fatalf("code gets the read only repository tools, got %v", repoTools)
 	}
 	if !strings.Contains(readOut, "hello") {
 		t.Fatalf("repo.read_file reads the work dir, got %q", readOut)
 	}
+}
+
+func TestSpotlightFindSpotAndOutputFolding(t *testing.T) {
+	state := spotlight.NewShapeState()
+	tools, dir := localToolset(t, Options{
+		Spotlight:  spotlight.LexicalScorer{},
+		ShapeState: state,
+		ShapeContext: func() spotlight.State {
+			return spotlight.State{Task: "Fix glob timeout failure", Intent: "find failing glob timeout test"}
+		},
+	})
+	for rel, body := range map[string]string{
+		"apps/auth/handoff.go": "package auth\nfunc verifyHandoffCode(c string) bool { return len(c) == 6 }\n",
+		"docs/about.md":        "# About\nGeneral project documentation.\n",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("git", "-C", dir, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+
+	found := callTool(t, tools, "find_files", map[string]any{"query": "where does handoff verify codes"}, false, "apps/auth/handoff.go")
+	if strings.Index(found, "apps/auth/handoff.go") > strings.Index(found, "docs/about.md") && strings.Contains(found, "docs/about.md") {
+		t.Fatalf("expected handoff.go ahead of about.md:\n%s", found)
+	}
+	callTool(t, tools, "spot", map[string]any{"path": "apps/auth/handoff.go", "query": "verifyHandoffCode"}, false, "verifyHandoffCode")
+
+	// Long noisy command output gets shaped and spilled; read_output recovers any folded line.
+	longCmd := `i=1; while [ $i -le 140 ]; do if [ $i -eq 75 ]; then echo "FAIL: TestGlobTimeout timed out waiting on future.result"; else echo "ok   pkg/mod$i  0.01s passing verbose unit test log entry number $i"; fi; i=$((i+1)); done`
+	shaped := callTool(t, tools, "run", map[string]any{"command": longCmd}, false, "FAIL: TestGlobTimeout")
+	if !strings.Contains(shaped, "[spotlight:") || !strings.Contains(shaped, `read_output(id="out-1"`) {
+		t.Fatalf("expected spotlight fold marker with read_output pointer:\n%s", shaped)
+	}
+	callTool(t, tools, "read_output", map[string]any{"id": "out-1", "offset_line": 20, "limit_lines": 5}, false, "pkg/mod20")
 }

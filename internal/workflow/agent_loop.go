@@ -22,6 +22,7 @@ import (
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 	"github.com/janpuc/pantheon/internal/telemetry"
 )
 
@@ -69,6 +70,24 @@ type agentConversation struct {
 	finishReserveNotified bool
 	// sensorsPassedTurn is the last turn whose run_sensors call passed. Zero means never.
 	sensorsPassedTurn int
+	shapeState        *spotlight.ShapeState
+}
+
+func (a *agentConversation) spotlightState(in RunInput) spotlight.State {
+	st := spotlight.State{Task: in.Brief, Intent: in.Brief}
+	if a == nil {
+		return st
+	}
+	for i := len(a.history) - 1; i >= 0; i-- {
+		if a.history[i].Role == "assistant" {
+			if txt := strings.TrimSpace(a.history[i].Content); txt != "" {
+				st.Said = txt
+				st.Intent = txt
+				break
+			}
+		}
+	}
+	return st
 }
 
 type agentRepeatCall struct {
@@ -85,7 +104,7 @@ func (m *Manager) prepareAgent(ctx context.Context, h runtime.SandboxHandle, in 
 		return preparedAgent{}, err
 	}
 	const guidance = `You are a Pantheon agent editing a repository in a sandbox. Plan briefly, then write. Write a first complete draft early and iterate with tests rather than exploring exhaustively.
-You have four tools. code runs one JavaScript script and is your main tool: read many files, search, check notes and call Pantheon or MCP servers in one script with Promise.all, for example const [a, b] = await Promise.all([repo.read_file({path: "go.mod"}), repo.search({pattern: "func main"})]). tools describes the other tools by name or topic, for example tools({query: "edit write run sensors preview"}). use calls one of them, for example use({name: "edit_file", args: {path, old_text, new_text}}). finish ends the work. Use code whenever a step needs more than one call. Prefer repo reads over shell sed, grep and cat. Keep changes minimal and scoped to the brief. Preserve repository history, avoid changing the module declaration, and do not write process files or secrets. Run relevant tests yourself before calling finish with a concise summary of the changes and verification.
+You have four tools. code runs one JavaScript script and is your main tool: read many files, search, rank paths semantically with repo.find_files, highlight lines with repo.spot, check notes and call Pantheon or MCP servers in one script with Promise.all, for example const [a, b] = await Promise.all([repo.read_file({path: "go.mod"}), repo.search({pattern: "func main"})]). tools describes the other tools by name or topic, for example tools({query: "edit write run sensors preview"}). use calls one of them, for example use({name: "edit_file", args: {path, old_text, new_text}}). finish ends the work. Use code whenever a step needs more than one call. Prefer repo reads over shell sed, grep and cat. Long tool outputs may fold low-relevance lines with a [spotlight: N lines folded] marker showing the exact read_file or read_output range to expand if needed. Keep changes minimal and scoped to the brief. Preserve repository history, avoid changing the module declaration, and do not write process files or secrets. Run relevant tests yourself before calling finish with a concise summary of the changes and verification.
 The context packet may hold notes other runs left on the message board, some from other Spaces. Read them first. To look up notes, call pantheon.listNotes in the code tool. When you learn something the next run needs, such as a trap, a decision or a fact that another Space shares, leave one short note with the code tool: pantheon.post(note, about?), naming those Spaces in about. Never post what the repository already says.
 The checkout is a Git repository at the work dir and Git is configured. Go, Node, npm, python3 and headless Chromium are installed. The Go module proxy is reachable. CGO_ENABLED=0 by default. To use -race, set CGO_ENABLED=1. A C toolchain may not be available.
 For scratch files outside the repository, create a private directory with mktemp -d in run. Use run to read and write there and remove it when finished. File tools only access the repository.
@@ -178,6 +197,7 @@ type journalAgentTurn struct {
 
 type journalAgentTool struct {
 	Message  engine.Message `json:"message"`
+	Tool     string         `json:"tool,omitempty"`
 	Finished bool           `json:"finished,omitempty"`
 }
 
@@ -418,10 +438,11 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 		finished := false
 		for _, result := range results {
 			a.history = append(a.history, result.Message)
-			if result.Message.Name == "write_file" || result.Message.Name == "edit_file" {
+			effectiveTool := firstNonEmpty(result.Tool, result.Message.Name)
+			if effectiveTool == "write_file" || effectiveTool == "edit_file" {
 				a.lastEditTurn = a.turns
 			}
-			if result.Message.Name == "run_sensors" && verificationCallPassed("run_sensors", result.Message.Content) {
+			if effectiveTool == "run_sensors" && verificationCallPassed("run_sensors", result.Message.Content) {
 				a.sensorsPassedTurn = a.turns
 			}
 			if result.Finished {
@@ -913,7 +934,7 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 		stopWatch()
 		finish(output, failed, done)
 		finished = finished || done
-		results = append(results, journalAgentTool{Message: engine.Message{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: firstNonEmpty(output, "(no output)")}, Finished: done})
+		results = append(results, journalAgentTool{Message: engine.Message{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: firstNonEmpty(output, "(no output)")}, Tool: toolName, Finished: done})
 	}
 	if stopErr := m.runStopError(ctx, in.RunID); stopErr != nil {
 		return nil, stopErr

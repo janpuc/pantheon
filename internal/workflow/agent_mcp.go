@@ -21,6 +21,7 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 type agentMCPRegistry struct {
@@ -174,6 +175,16 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 		ForkAgent: func(ctx context.Context, spaceID, intent, model string) (string, error) {
 			return m.forkAgent(ctx, in, spaceID, intent, model)
 		},
+	}
+	if m.Spotlight != nil {
+		if a != nil && a.shapeState == nil {
+			a.shapeState = spotlight.NewShapeState()
+		}
+		opts.Spotlight = m.Spotlight
+		if a != nil {
+			opts.ShapeState = a.shapeState
+			opts.ShapeContext = func() spotlight.State { return a.spotlightState(in) }
+		}
 	}
 	if m.CodeMode != nil {
 		opts.ExecCode = func(ctx context.Context, script string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {

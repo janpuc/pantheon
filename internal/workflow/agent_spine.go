@@ -256,7 +256,7 @@ func buildResumptionNotice(checkpoint string, ambiguous, prior []brain.ToolCall)
 
 func agentToolEffect(name string) brain.ToolCallEffect {
 	switch name {
-	case "list_files", "read_file", "search", "git_diff", "run_sensors", "query_metrics", "query_logs", "tools":
+	case "list_files", "find_files", "read_file", "search", "spot", "read_output", "git_diff", "run_sensors", "query_metrics", "query_logs", "tools":
 		return brain.ToolEffectRead
 	case "write_file", "edit_file", "run", "finish":
 		return brain.ToolEffectWorkspace

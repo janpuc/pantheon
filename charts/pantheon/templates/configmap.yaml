@@ -31,6 +31,10 @@ data:
       embedDimensions: {{ .Values.brain.embedDimensions | default 0 }}
       rerankUrl: {{ .Values.brain.rerankUrl | quote }}
       rerankModel: {{ .Values.brain.rerankModel | quote }}
+    {{- with .Values.spotlight }}
+    spotlight:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     {{- if .Values.providers }}
     providers:
       {{- range $name, $prov := .Values.providers }}

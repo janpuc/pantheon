@@ -175,6 +175,11 @@ func main() {
 				fmt.Print((config.KeyMap{}).TOML())
 				return
 			}
+		case "spot":
+			// Allow offline local scoring even without a server config.
+			cfg, _ := config.Load()
+			runSpot(cfg, cliArgs[1:])
+			return
 		case "config":
 			if len(cliArgs) == 2 && cliArgs[1] == "edit" {
 				editConfig()
@@ -379,6 +384,7 @@ func printHelp() {
   pantheon init                     Create config.toml and the token file
   pantheon config show|edit         Inspect or edit local configuration
   pantheon keys [--check|--toml]    Show or check the key map
+  pantheon spot -q "<query>" [file] Highlight relevant lines in a file or stdin
   pantheon doctor                   Verify server, auth, quotas, and push
 
 Global Flags:

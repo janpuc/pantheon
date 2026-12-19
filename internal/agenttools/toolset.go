@@ -14,6 +14,7 @@ import (
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 type Executor interface {
@@ -60,6 +61,10 @@ type Options struct {
 	// Record sees the outcome of every executed call.
 	Record  func(name, argsJSON, output string, isError bool)
 	Session context.Context
+	// Spotlight scores and shapes long tool outputs and powers semantic find_files and spot.
+	Spotlight    spotlight.Scorer
+	ShapeState   *spotlight.ShapeState
+	ShapeContext func() spotlight.State
 }
 
 type Toolset struct {
@@ -72,7 +77,7 @@ type Toolset struct {
 
 // codeToolDescription steers agents to batch work in one script instead of one tool per turn.
 const codeToolDescription = "Run one JavaScript script that does many things at once. Prefer it whenever a step needs more than one call. " +
-	"Namespaces: repo (list_files, read_file, search, git_diff with the same arguments as the tools, for example await repo.read_file({path: \"go.mod\"})), " +
+	"Namespaces: repo (list_files, find_files, read_file, search, spot, git_diff, read_output with the same arguments as the tools, for example await repo.read_file({path: \"go.mod\"}) or await repo.find_files({query: \"handoff verify\"})), " +
 	"pantheon (notes, runs, Spaces and pantheon.get(path) for read only API paths), mcp (connected servers, discover them with mcp.discover), web, llm and artifacts. " +
 	"Run independent calls in parallel with Promise.all and return only what you need."
 
@@ -83,7 +88,7 @@ var coreTools = map[string]bool{"tools": true, "use": true, "code": true, "finis
 
 // repoReadTools are the repository tools a Code Mode script may call. They only read, so a
 // script can batch them freely and replaying one after a restart changes nothing.
-var repoReadTools = []string{"list_files", "read_file", "search", "git_diff"}
+var repoReadTools = []string{"list_files", "find_files", "read_file", "search", "spot", "git_diff", "read_output"}
 
 func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (*Toolset, error) {
 	if executor == nil {
@@ -193,7 +198,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "code", "preview", "fork", "ask_user", "ask_advisor", "tools", "use", "finish"}
+	return []string{"list_files", "find_files", "read_file", "search", "spot", "read_output", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "code", "preview", "fork", "ask_user", "ask_advisor", "tools", "use", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -201,6 +206,10 @@ func (t *Toolset) tools() []tool {
 		newTool("list_files", "List tracked and non-ignored untracked paths in sorted order.", t.listFiles,
 			argument{"path", "string", "Directory or file relative to the work dir. Defaults to the work dir.", false},
 			argument{"max_depth", "integer", "Maximum depth relative to path. Omit for all depths.", false}),
+		newTool("find_files", "Rank repository file paths semantically in one pass against a natural-language query.", t.findFiles,
+			argument{"query", "string", "What you are looking for in plain words.", true},
+			argument{"path", "string", "Optional directory relative to the work dir.", false},
+			argument{"limit", "integer", "Maximum paths to return. Defaults to 15.", false}),
 		newTool("read_file", "Read a numbered slice of a file and report its total line count.", t.readFile,
 			argument{"path", "string", "File path.", true},
 			argument{"offset_line", "integer", "First line to read, starting at 1.", false},
@@ -210,6 +219,14 @@ func (t *Toolset) tools() []tool {
 			argument{"path", "string", "Directory or file to search. Defaults to the work dir.", false},
 			argument{"glob", "string", "Optional filename or path glob.", false},
 			argument{"max_results", "integer", "Maximum number of matching lines to return.", false}),
+		newTool("spot", "Highlight the lines in a file most relevant to a natural-language query.", t.spotFile,
+			argument{"path", "string", "File path.", true},
+			argument{"query", "string", "What to look for in the file.", true},
+			argument{"limit", "integer", "Maximum lines to return. Defaults to 20.", false}),
+		newTool("read_output", "Read a folded line range from an earlier spilled tool output by ID.", t.readOutput,
+			argument{"id", "string", "Output ID named in a spotlight fold marker, such as out-1.", true},
+			argument{"offset_line", "integer", "First 1-based line to read. Defaults to 1.", false},
+			argument{"limit_lines", "integer", "Number of lines to read. Defaults to 200.", false}),
 		newTool("write_file", "Write a file, creating parent directories as needed.", t.writeFile,
 			argument{"path", "string", "File path.", true},
 			argument{"content", "string", "Complete new content.", true}),
@@ -398,7 +415,7 @@ func UnwrapUse(name, argsJSON string) (string, string) {
 	return strings.TrimSpace(call.Name), args
 }
 
-// invoke runs one tool and returns its redacted, capped output. Dispatch and Code Mode
+// invoke runs one tool and returns its redacted, shaped and capped output. Dispatch and Code Mode
 // scripts share it, so a tool reads the same whichever way it is called.
 func (t *Toolset) invoke(ctx context.Context, d tool, raw []byte) (string, error) {
 	out, err := d.call(ctx, raw)
@@ -406,10 +423,55 @@ func (t *Toolset) invoke(ctx context.Context, d tool, raw []byte) (string, error
 		out = appendOutput(out, err.Error())
 	}
 	out = redact.RedactText(strings.ToValidUTF8(out, "\uFFFD"))
+	if t.opts.ShapeState != nil && (err == nil || d.name == "run") && shouldShapeTool(d.name) {
+		out = t.shapeToolOutput(ctx, d.name, raw, out)
+	}
 	if d.name == "run" {
 		return capOutput(out, 16*1024, 2*1024), err
 	}
 	return capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes), err
+}
+
+func shouldShapeTool(name string) bool {
+	switch name {
+	case "read_file", "search", "run", "git_diff", "code", "list_files":
+		return true
+	}
+	return false
+}
+
+func (t *Toolset) shapeToolOutput(ctx context.Context, name string, raw []byte, out string) string {
+	var parsed struct {
+		Path       string `json:"path"`
+		Command    string `json:"command"`
+		Pattern    string `json:"pattern"`
+		OffsetLine int    `json:"offset_line"`
+		LimitLines int    `json:"limit_lines"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	source := name
+	switch name {
+	case "read_file":
+		source = "read " + parsed.Path
+	case "run":
+		source = parsed.Command
+	case "search":
+		source = "search " + parsed.Pattern
+	}
+	var st spotlight.State
+	if t.opts.ShapeContext != nil {
+		st = t.opts.ShapeContext()
+	}
+	res := spotlight.Shape(ctx, t.opts.Spotlight, t.opts.ShapeState, spotlight.ShapeInput{
+		Tool:        name,
+		Source:      source,
+		Path:        parsed.Path,
+		BoundedRead: name == "read_file" && parsed.LimitLines > 0,
+		FirstLine:   positiveOr(parsed.OffsetLine, 1),
+		Text:        out,
+		State:       st,
+	})
+	return res.Text
 }
 
 func (t *Toolset) findTools(_ context.Context, args struct {

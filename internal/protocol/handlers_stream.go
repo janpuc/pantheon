@@ -400,6 +400,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	recalledBlock, recalledClaims := mergeRecalledMemories(packet, scope, req.ProjectID, rawClaims)
 	turnContext := strings.Join(appendNonEmptyStrings(nil, mouthLocalTime(ctx, s.DefaultTimezone), recalledBlock, symbolCtx, forgeCtx), "\n\n")
 	history := append(buildMouthHistory(pastEvents), trailHistory(req.Trail)...)
+	history = s.compactColdResumeHistory(ctx, pastEvents, history, req.Message, time.Now())
 	turnID, msgID := brain.NewID(), brain.NewID()
 	s.Broker.Publish("RUN_STARTED", map[string]any{"turn_id": turnID, "session_id": req.SessionID, "project_id": req.ProjectID, "model": model, "fork": req.Fork})
 
