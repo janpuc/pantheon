@@ -356,7 +356,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	var streamedThinking strings.Builder
 	if emit != nil {
 		startPayload := map[string]any{
-			"turn_id": turnID, "message_id": msgID, "role": string(dec.Role), "model": model,
+			"turn_id": turnID, "message_id": msgID, "role": string(dec.Role), "effort": dec.Effort, "model": model,
 			"route_reason": dec.Reason, "route_reason_code": dec.ReasonCode, "quota_warning": dec.QuotaWarning, "engine": adapter.Name(), "project_id": req.ProjectID, "fork": req.Fork,
 		}
 		if len(recalledClaims) > 0 {
@@ -625,7 +625,7 @@ func (s *Server) finalizeMouthTurn(
 	if fallbackFrom != "" {
 		res.FallbackFrom, routeReason = fallbackFrom, "fallback from "+fallbackFrom
 	}
-	res.CostUSD, res.Role, res.Model, res.RouteReason, res.QuotaWarning = costUSD, string(dec.Role), model, routeReason, dec.QuotaWarning
+	res.CostUSD, res.Role, res.Effort, res.Model, res.RouteReason, res.QuotaWarning = costUSD, string(dec.Role), dec.Effort, model, routeReason, dec.QuotaWarning
 	_ = s.Brain.Store.RecordTankUsage(ctx, model, res.InputTokens, res.CachedTokens, res.OutputTokens, costUSD)
 	_ = s.Brain.Store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
 		Role: string(dec.Role), Model: model, Passed: true, Steps: max(1, res.Steps),

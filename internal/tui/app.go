@@ -1301,7 +1301,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	ended := false
 	switch ch.Event {
 	case "start":
-		cur.WorkRole, cur.Model = defaultIfEmpty(ch.WorkRole, cur.WorkRole), defaultIfEmpty(ch.Model, cur.Model)
+		cur.WorkRole, cur.Effort, cur.Model = defaultIfEmpty(ch.WorkRole, cur.WorkRole), defaultIfEmpty(ch.Effort, cur.Effort), defaultIfEmpty(ch.Model, cur.Model)
 		cur.RouteReason, cur.QuotaWarning, cur.Engine = defaultIfEmpty(ch.RouteReason, cur.RouteReason), defaultIfEmpty(ch.QuotaWarning, cur.QuotaWarning), defaultIfEmpty(ch.Engine, cur.Engine)
 		if len(ch.RecalledClaims) > 0 {
 			cur.RecalledClaims = ch.RecalledClaims
@@ -1379,7 +1379,7 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 					cur.ThinkDurationMs = f.DurationMs
 				}
 			}
-			cur.WorkRole, cur.Model, cur.RouteReason, cur.QuotaWarning, cur.Engine = f.Role, f.Model, f.RouteReason, f.QuotaWarning, f.Engine
+			cur.WorkRole, cur.Effort, cur.Model, cur.RouteReason, cur.QuotaWarning, cur.Engine = f.Role, defaultIfEmpty(f.Effort, cur.Effort), f.Model, f.RouteReason, f.QuotaWarning, f.Engine
 			cur.InputTokens, cur.CachedTokens, cur.OutputTokens, cur.CostUSD = f.InputTokens, f.CachedTokens, f.OutputTokens, f.CostUSD
 			rate := ComputeTurnTokPerSec(f.OutputTokens, f.InputTokens, f.CachedTokens, f.DurationMs, f.TTFTMs, f.TokensPerSec)
 			cur.TTFTMs, cur.DurationMs, cur.TokensPerSec = f.TTFTMs, f.DurationMs, rate
@@ -2149,7 +2149,7 @@ func (m Model) mapEventsToChatItems(events []StreamEventPayload) []ChatItem {
 			out = append(out, ChatItem{ID: ev.ID, Role: "local_cmd", Command: p.Command, Cwd: p.Cwd, ExitCode: p.ExitCode, DurationMs: p.DurationMs, Text: p.Output, Truncated: p.Truncated, ProjectID: ev.ProjectID, CreatedAt: ev.CreatedAt})
 		case "user_msg", "assistant_msg":
 			item := ChatItem{
-				ID: ev.ID, Role: pick(ev.Kind == "assistant_msg", "assistant", "user"), WorkRole: p.Role, Text: p.Text, Thinking: p.Thinking, RecalledClaims: p.RecalledClaims,
+				ID: ev.ID, Role: pick(ev.Kind == "assistant_msg", "assistant", "user"), WorkRole: p.Role, Effort: p.Effort, Text: p.Text, Thinking: p.Thinking, RecalledClaims: p.RecalledClaims,
 				Model: p.Model, RouteReason: p.RouteReason, QuotaWarning: p.QuotaWarning, Engine: p.Engine, ProjectID: ev.ProjectID,
 				InputTokens: p.InputTokens, CachedTokens: p.CachedTokens, OutputTokens: p.OutputTokens, CostUSD: p.CostUSD,
 				TTFTMs: p.TTFTMs, DurationMs: p.DurationMs, TokensPerSec: p.TokensPerSec, ToolTraces: p.ToolTraces, Attachments: p.Attachments, CreatedAt: ev.CreatedAt,

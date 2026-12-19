@@ -20,7 +20,7 @@ import (
 // ChatItem represents one message, tool-trace turn, local command, or inline A/B comparison in Stream.
 type ChatItem struct {
 	ID, Role, WorkRole, Text, Thinking, Command, Cwd, TriageSummary string
-	Model, RouteReason, QuotaWarning, Engine, ProjectID             string
+	Model, RouteReason, QuotaWarning, Engine, ProjectID, Effort     string
 	ErrCode, ErrDetail                                              string
 	ThinkDurationMs, TTFTMs, DurationMs                             int64
 	ExitCode, InputTokens, CachedTokens, OutputTokens               int
