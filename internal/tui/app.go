@@ -1602,24 +1602,6 @@ func (m *Model) removeComposerAttachmentByID(id int) {
 	}
 }
 
-func (m *Model) detachPending(target string) {
-	switch {
-	case len(m.pendingAttachments) == 0:
-		m.notice = "No pending attachments"
-	case target == "":
-		m.notice, m.pendingAttachments = fmt.Sprintf("Removed %d pending attachments", len(m.pendingAttachments)), nil
-		m.resizeLayout()
-	default:
-		for i, a := range m.pendingAttachments {
-			if strings.EqualFold(a.Filename, target) || fmt.Sprintf("%d", i+1) == target {
-				m.removePendingAttachment(i)
-				return
-			}
-		}
-		m.notice = "Attachment not found: " + target
-	}
-}
-
 func (m *Model) removePendingAttachment(idx int) {
 	if idx >= 0 && idx < len(m.pendingAttachments) {
 		m.notice = "Removed " + m.pendingAttachments[idx].Filename
@@ -1798,16 +1780,6 @@ func (m Model) launchStreamTurn(text, projectID, modelName string, fork bool, at
 	return m, batchNonNil(readNextStreamChunk(ch, false), m.ensureAnimTick(), m.cmdFetchInlineImagesForArtifacts(attached))
 }
 
-func listNavDir(key string) int {
-	switch key {
-	case "j", "down":
-		return 1
-	case "k", "up":
-		return -1
-	}
-	return 0
-}
-
 func readNextStreamChunk(ch <-chan SSEChunk, peek bool) tea.Cmd {
 	return func() tea.Msg {
 		if chunk, ok := <-ch; ok {
@@ -1896,7 +1868,6 @@ func waitBridgeEvent(ch <-chan LocalBridgeEvent) tea.Cmd {
 }
 
 func (m *Model) appendSystem(text string) { m.pushItem(ChatItem{Role: "system", Text: text}) }
-func (m *Model) appendError(text string)  { m.pushItem(ChatItem{Role: "error", Text: text}) }
 
 func (m *Model) setPinnedDir(absDir string) {
 	cleaned := strings.TrimSpace(absDir)

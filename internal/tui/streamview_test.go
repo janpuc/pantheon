@@ -487,7 +487,7 @@ func TestStreamMicroCraftHeaderQuietMetaSlashNavAndOSC52(t *testing.T) {
 	if len(strings.Split(v, "\n")) != 30 {
 		t.Fatalf("expected exact height 30 during slash nav")
 	}
-	matches := MatchingSlashCommands("/")
+	matches := m.matchingSlashCommands("/")
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
 	if m.composer.Value() != matches[1].Cmd+" " {

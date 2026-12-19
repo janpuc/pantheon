@@ -69,8 +69,6 @@ func (m *Model) interruptTurn() tea.Cmd {
 	return m.setNotice("Interrupted at "+formatLiveTimer(elapsed), noticeTTL)
 }
 
-func (m *Model) cancelActiveStream() { _ = m.interruptTurn() }
-
 // restoreQueueToComposer puts queued messages back in front of the current draft.
 func (m *Model) restoreQueueToComposer() {
 	if len(m.queued) == 0 {

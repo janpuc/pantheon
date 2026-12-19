@@ -307,13 +307,6 @@ func UniqueDownloadDest(filename string) string {
 	return uniqueDestInDir(dir, filename)
 }
 
-func UniqueCwdDownloadDest(filename string) string {
-	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
-		return uniqueDestInDir(wd, filename)
-	}
-	return UniqueDownloadDest(filename)
-}
-
 var openLocalTargetFn = func(target string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -806,23 +799,6 @@ func resolveUserPath(raw, baseDir string) string {
 		}
 	}
 	return ""
-}
-
-func ExpandAndValidateDir(raw, baseDir string) (string, error) {
-	resolved := resolveUserPath(raw, baseDir)
-	if resolved == "" {
-		return "", fmt.Errorf("empty directory path")
-	}
-	abs, err := filepath.Abs(resolved)
-	if err != nil {
-		return "", err
-	}
-	if st, err := os.Stat(abs); err != nil {
-		return "", err
-	} else if !st.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
-	}
-	return abs, nil
 }
 
 func ShortenLocalPath(absPath string) string {

@@ -524,22 +524,6 @@ func ComputeTurnTokPerSec(outputTokens, inputTokens, cachedTokens int, durationM
 	return SanitizeTokPerSec(reported)
 }
 
-func FormatLiveSpeed(start time.Time, ttftMs int64, tokSec float64, approxTok int) string {
-	elapsed := time.Since(start).Seconds()
-	genSec := elapsed
-	if ttftMs > 0 {
-		if ttftSec := float64(ttftMs) / 1000.0; elapsed > ttftSec {
-			genSec = elapsed - ttftSec
-		}
-	}
-	rateVal := SanitizeTokPerSec(tokSec)
-	if rateVal == 0 && approxTok > 0 && genSec >= minGenSeconds {
-		rateVal = SanitizeTokPerSec(float64(approxTok) / genSec)
-	}
-	rate := pick(rateVal > 0, fmt.Sprintf("%.1f t/s", rateVal), "")
-	return strings.Join(appendNonEmpty(nil, rate, pick(ttftMs > 0, fmt.Sprintf("%.2fs TTFT", float64(ttftMs)/1000.0), ""), fmt.Sprintf("%.1fs", elapsed)), "  ")
-}
-
 func singleLine(s string, maxLen int) string {
 	return clipText(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", " ")), maxLen)
 }

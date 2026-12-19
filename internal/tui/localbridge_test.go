@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/janpuc/pantheon/internal/codemode"
 )
 
@@ -217,45 +216,5 @@ func TestBatchReadBatchWriteAndFastAgentExec(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("expected fast non-interactive agent exec, took %s", elapsed)
-	}
-}
-
-// TestLocalBridgeNeedsTheLocalOptIn checks that the local bridge only starts after /local.
-func TestLocalBridgeNeedsTheLocalOptIn(t *testing.T) {
-	m := NewModel(NewClient("http://127.0.0.1:18080", "test-tok"), "")
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
-	m = updated.(Model)
-
-	if cmd := m.ensureBridgeStarted(); cmd != nil {
-		t.Fatalf("expected ensureBridgeStarted() to return nil when unpinned")
-	}
-	if m.bridge != nil || m.pinnedDir != "" {
-		t.Fatalf("expected a pure cluster-first unpinned state, got bridge=%v pinnedDir=%q", m.bridge != nil, m.pinnedDir)
-	}
-
-	// A bare /local opts in to the current directory and starts the bridge.
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	absCwd, _ := filepath.Abs(cwd)
-	updated, pinCmd := m.handleLocalCommand("")
-	m = updated.(Model)
-	defer m.stopBridge()
-	if m.pinnedDir != absCwd {
-		t.Fatalf("expected bare /local to attach abs cwd %q, got %q", absCwd, m.pinnedDir)
-	}
-	if m.bridge == nil || pinCmd == nil {
-		t.Fatalf("expected /local to opt in and start the LocalBridgeClient")
-	}
-	if !strings.Contains(m.notice, "Local: "+ShortenLocalPath(absCwd)) {
-		t.Fatalf("expected the notice to name the local directory, got %q", m.notice)
-	}
-
-	// /local off stops the bridge and returns to the pure remote mode.
-	updated, _ = m.handleLocalCommand("off")
-	m = updated.(Model)
-	if m.bridge != nil || m.pinnedDir != "" {
-		t.Fatalf("expected a clean remote state after /local off")
 	}
 }

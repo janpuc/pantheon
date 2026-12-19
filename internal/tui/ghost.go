@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -62,20 +61,6 @@ func (c *ghostLRU) Put(key, suffix string, now time.Time) {
 	if len(c.entries) > ghostLRUMaxEntries {
 		c.entries = c.entries[len(c.entries)-ghostLRUMaxEntries:]
 	}
-}
-
-func nextWordFromSuffix(suffix string) (accepted, rest string) {
-	runes, i := []rune(suffix), 0
-	for i < len(runes) && unicode.IsSpace(runes[i]) {
-		i++
-	}
-	for i < len(runes) && !unicode.IsSpace(runes[i]) {
-		i++
-	}
-	if i == 0 {
-		return "", suffix
-	}
-	return string(runes[:i]), string(runes[i:])
 }
 
 func localGhostMatch(prefix string, history []string, projects []brain.Project) string {

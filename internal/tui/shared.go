@@ -17,15 +17,6 @@ var (
 	rawULIDRe        = regexp.MustCompile(`\b01[0-9A-HJKMNP-TV-Z]{24}\b`)
 )
 
-func sanitizeHumanText(s string) string {
-	if s = strings.TrimSpace(s); s == "" {
-		return ""
-	}
-	s = rawULIDRe.ReplaceAllString(rawArtifactURIRe.ReplaceAllString(s, "verified bundle"), "latest run")
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "Run latest run", "Latest run"), "produced artifact verified bundle", "produced a verified bundle")
-	return strings.TrimSpace(s)
-}
-
 func formatHumanDuration(ms int64) string {
 	return pick(ms < 1000, fmt.Sprintf("%dms", ms), fmt.Sprintf("%.1fs", float64(ms)/1000.0))
 }
@@ -62,28 +53,6 @@ func sentenceCase(s string) string {
 		return s
 	}
 	return strings.ToUpper(string(r[0])) + string(r[1:])
-}
-
-func cleanTailLines(raw string, maxLines int) []string {
-	var nonEmpty []string
-	for _, ln := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			nonEmpty = append(nonEmpty, sanitizeForgeDisplayText(t))
-		}
-	}
-	if len(nonEmpty) > maxLines && maxLines > 0 {
-		return nonEmpty[len(nonEmpty)-maxLines:]
-	}
-	return nonEmpty
-}
-
-func firstCleanLine(raw string) string {
-	for _, ln := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n") {
-		if t := strings.TrimSpace(ln); t != "" {
-			return sanitizeForgeDisplayText(t)
-		}
-	}
-	return ""
 }
 
 func (m Model) now() time.Time {

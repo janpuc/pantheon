@@ -1392,14 +1392,3 @@ func (m *Model) offerUndo(label string, run func(Model) (tea.Model, tea.Cmd)) te
 	m.undo = &undoOffer{seq: m.noticeSeq, label: label, run: run}
 	return cmd
 }
-
-// takeUndo runs the pending undo when its notice is still showing.
-func (m Model) takeUndo() (tea.Model, tea.Cmd, bool) {
-	if m.undo == nil || m.undo.seq != m.noticeSeq || m.notice == "" {
-		return m, nil, false
-	}
-	run := m.undo.run
-	m.undo, m.notice = nil, ""
-	next, cmd := run(m)
-	return next, cmd, true
-}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -150,122 +149,6 @@ func (m Model) cmdFetchWhereWeAre(spaceID string) tea.Cmd {
 	})
 }
 
-func (m Model) cmdStartCook(in CookRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(5*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindCook, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		reveal, err := client.StartCook(ctx, in)
-		return flowResultMsg{kind: flowKindCook, reveal: reveal, err: err}
-	})
-}
-
-func (m Model) cmdMakeSpaceLive(spaceID string, in MakeLiveRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(7*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindLive, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		live, err := client.MakeSpaceLive(ctx, spaceID, in)
-		return flowResultMsg{kind: flowKindLive, live: live, err: err}
-	})
-}
-
-func (m Model) cmdAddRule(spaceID, title, pattern string) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindRule, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		rule, err := client.CreateRule(ctx, RuleRequest{SpaceID: spaceID, Title: title, Kind: brain.CheckedRuleRegexForbid, Spec: map[string]any{"pattern": pattern}})
-		if err != nil {
-			return flowResultMsg{kind: flowKindRule, err: err}
-		}
-		return flowResultMsg{kind: flowKindRule, note: "Rule added: " + rule.Title}
-	})
-}
-
-func (m Model) cmdManageRules(spaceID, target string, enabled *bool) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		rules, err := client.ListRules(ctx, spaceID)
-		if err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		if enabled == nil {
-			return flowResultMsg{kind: flowKindRules, rules: rules}
-		}
-		ref := resolveRuleRef(rules, target)
-		if ref == "" {
-			return flowResultMsg{kind: flowKindRules, err: fmt.Errorf("Rule not found: %s", target)}
-		}
-		if _, err := client.SetRuleEnabled(ctx, ref, *enabled); err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		rules, err = client.ListRules(ctx, spaceID)
-		if err != nil {
-			return flowResultMsg{kind: flowKindRules, err: err}
-		}
-		return flowResultMsg{kind: flowKindRules, rules: rules, note: pick(*enabled, "Rule enabled", "Rule disabled")}
-	})
-}
-
-func resolveRuleRef(rules []brain.CheckedRule, target string) string {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return ""
-	}
-	if n, err := strconv.Atoi(target); err == nil && n >= 1 && n <= len(rules) {
-		return rules[n-1].ID
-	}
-	for _, rule := range rules {
-		if strings.EqualFold(rule.ID, target) || strings.EqualFold(strings.TrimSpace(rule.Title), target) {
-			return rule.ID
-		}
-	}
-	return ""
-}
-
-func (m Model) cmdAddWatcher(spaceID string, in WatcherRequest) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindWatch, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		watcher, err := client.CreateWatcher(ctx, in)
-		if err != nil {
-			return flowResultMsg{kind: flowKindWatch, err: err}
-		}
-		return flowResultMsg{kind: flowKindWatch, note: "Watcher added: " + watcher.Kind}
-	})
-}
-
-func (m Model) cmdFetchLatestReveal(spaceID string) tea.Cmd {
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return flowResultMsg{kind: flowKindReveal, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		reveal, err := client.LatestReveal(ctx, spaceID)
-		return flowResultMsg{kind: flowKindReveal, reveal: reveal, err: err}
-	})
-}
-
-func (m Model) cmdFetchAgentsV2(spaceID string) tea.Cmd {
-	if !m.v2Available() {
-		return nil
-	}
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		agents, err := client.ListAgents(ctx, spaceID, 200)
-		return v2AgentsMsg{agents: agents, err: err}
-	})
-}
-
 func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	if !m.v2Available() || strings.TrimSpace(ref) == "" {
 		return nil
@@ -285,122 +168,6 @@ func (m Model) cmdSteerAgent(id, message string) tea.Cmd {
 			return v2SteerMsg{id: id, message: message}
 		}
 		return v2SteerMsg{id: id, message: message, err: client.SteerAgent(ctx, id, message)}
-	})
-}
-
-func (m Model) cmdAnswerBlocked(id, text string) tea.Cmd {
-	id, text = strings.TrimSpace(id), strings.TrimSpace(text)
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return v2AnswerMsg{id: id, text: text}
-		}
-		return v2AnswerMsg{id: id, text: text, err: client.AnswerBlocked(ctx, id, text)}
-	})
-}
-
-func (m Model) cmdStartSketch(prompt string) tea.Cmd {
-	prompt = strings.TrimSpace(prompt)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindSketch, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		sk, err := client.StartSketch(ctx, SketchInput{Prompt: prompt})
-		return playResultMsg{kind: playKindSketch, sketch: sk, err: err}
-	})
-}
-
-func (m Model) cmdPromoteSketch(sketchID, spaceName string) tea.Cmd {
-	sketchID, spaceName = strings.TrimSpace(sketchID), strings.TrimSpace(spaceName)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		id := sketchID
-		if id == "" {
-			sketches, err := client.ListSketches(ctx)
-			if err != nil {
-				return playResultMsg{kind: playKindPromote, err: err}
-			}
-			for _, sk := range sketches {
-				if strings.EqualFold(strings.TrimSpace(sk.Status), "active") {
-					id = sk.ID
-					break
-				}
-			}
-			if id == "" && len(sketches) > 0 {
-				id = sketches[0].ID
-			}
-		}
-		if id == "" {
-			return playResultMsg{kind: playKindPromote, err: fmt.Errorf("no Sketch to promote. Start one with /sketch <idea>.")}
-		}
-		in := PromoteSketchInput{}
-		if spaceName != "" {
-			in.Name = spaceName
-			in.SpaceID = sanitizeSpaceSlug(spaceName)
-		}
-		sk, err := client.PromoteSketch(ctx, id, in)
-		return playResultMsg{kind: playKindPromote, sketch: sk, err: err}
-	})
-}
-
-func (m Model) cmdStartArena(prompt string) tea.Cmd {
-	prompt = strings.TrimSpace(prompt)
-	spaceID := strings.TrimSpace(m.project)
-	client := m.client
-	return withTimeoutCmd(3*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindArena, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		space := spaceID
-		if space == "" {
-			space = "play"
-			_, _ = client.CreateProject(ctx, brain.Project{ID: space, Name: "Play", Stage: brain.StageBuilding, DefaultBranch: "main"})
-		}
-		arena, err := client.StartArena(ctx, ArenaInput{SpaceID: space, Prompt: prompt})
-		return playResultMsg{kind: playKindArena, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdPickArena(arenaID, winner string) tea.Cmd {
-	arenaID, winner = strings.TrimSpace(arenaID), strings.TrimSpace(winner)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindPick, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{WinnerAgentID: winner})
-		return playResultMsg{kind: playKindPick, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdRemixArena(arenaID, instruction string) tea.Cmd {
-	arenaID, instruction = strings.TrimSpace(arenaID), strings.TrimSpace(instruction)
-	client := m.client
-	return withTimeoutCmd(2*time.Minute, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindRemix, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		arena, err := client.PickArena(ctx, arenaID, ArenaPickInput{RemixPrompt: instruction})
-		return playResultMsg{kind: playKindRemix, arena: arena, err: err}
-	})
-}
-
-func (m Model) cmdGuardOverride(item brain.BlockedItem, reason string) tea.Cmd {
-	client := m.client
-	in := GuardOverrideInput{
-		SpaceID: item.SpaceID, AgentID: item.AgentID, BlockedID: item.ID,
-		Command: item.Command, Rule: item.Rule, Reason: strings.TrimSpace(reason),
-	}
-	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: fmt.Errorf("not connected to Pantheon")}
-		}
-		_, err := client.GuardOverride(ctx, in)
-		return playResultMsg{kind: playKindOverride, blockedID: item.ID, err: err}
 	})
 }
 
@@ -615,10 +382,6 @@ func (m *Model) upsertV2Agent(ag V2Agent) {
 		ag.Name = agentDisplayName(ag)
 	}
 	m.agents = append(m.agents, ag)
-}
-
-func (m *Model) removeV2Agent(id string) {
-	m.agents = slices.DeleteFunc(m.agents, func(ag V2Agent) bool { return ag.ID == id })
 }
 
 func previewKey(p brain.Preview) string {
@@ -2048,13 +1811,6 @@ func (m Model) agentHistoryItems() []PaletteItem {
 	return items
 }
 
-func (m Model) openAgentHistory() (tea.Model, tea.Cmd) {
-	m.closeAllOverlays()
-	m.palette = PaletteState{Open: true, Scope: pickerScopeAll, History: true}
-	m.refreshPaletteItems()
-	return m, m.cmdFetchAgentsV2(m.project)
-}
-
 func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if strings.TrimSpace(ag.Name) == "" {
 		ag.Name = agentDisplayName(ag)
@@ -2301,22 +2057,6 @@ func arenaVariantName(arena *Arena, ref string) string {
 			if n := firstNonEmptyString(v.Name, v.AgentID); n != "" {
 				return n
 			}
-		}
-	}
-	return ref
-}
-
-func arenaVariantRef(arena *Arena, ref string) string {
-	ref = strings.TrimSpace(ref)
-	if arena == nil || ref == "" {
-		return ref
-	}
-	for _, v := range append(append([]ArenaVariant(nil), arena.Variants...), arena.Remixes...) {
-		if strings.EqualFold(v.AgentID, ref) || strings.EqualFold(v.Name, ref) || strings.EqualFold(v.Label, ref) {
-			if v.AgentID != "" {
-				return v.AgentID
-			}
-			return firstNonEmptyString(v.Name, ref)
 		}
 	}
 	return ref

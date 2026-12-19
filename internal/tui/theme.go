@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/muesli/termenv"
 
@@ -410,24 +409,6 @@ func (t Theme) RenderQuotaBar(remPct float64, width int) string {
 	return t.renderGauge(r, 100-r, pick(width < 4, 8, width))
 }
 
-func FormatCountdown(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	d := time.Until(*t)
-	if d <= time.Minute {
-		return "soon"
-	}
-	mins := int(d.Minutes())
-	if days := mins / 1440; days > 0 {
-		return fmt.Sprintf("%dd%dh", days, (mins%1440)/60)
-	}
-	if hours := mins / 60; hours > 0 {
-		return fmt.Sprintf("%dh%dm", hours, mins%60)
-	}
-	return fmt.Sprintf("%dm", mins)
-}
-
 func (t Theme) fgStyleForColor(col lipgloss.Color) lipgloss.Style {
 	switch col {
 	case t.Warning:
@@ -483,18 +464,6 @@ func (t Theme) RenderUploadingToken(index int, filename string, frame int) strin
 	return t.LuminousStyle.Render(fmt.Sprintf("[#%d ", max(1, index))) +
 		t.LuminousBold.Render(ChevronPulse(frame)) +
 		t.LuminousStyle.Render(" "+defaultIfEmpty(filename, "file")+"]")
-}
-
-func FormatCompactElapsed(d time.Duration) string {
-	d = max(0, d)
-	if secs := d.Seconds(); secs < 10 {
-		return fmt.Sprintf("%.1fs", secs)
-	}
-	if totalSecs := int(d.Seconds()); totalSecs < 60 {
-		return fmt.Sprintf("%ds", totalSecs)
-	} else {
-		return fmt.Sprintf("%dm %02ds", totalSecs/60, totalSecs%60)
-	}
 }
 
 func (t Theme) RenderSpecularSweep(label string, frame int, accentCol lipgloss.Color) string {
@@ -727,11 +696,6 @@ func RenderSovereignBasilica(light bool, t float64, boost, amber bool) []string 
 
 func RenderCompactBasilica(light bool, t float64, boost, amber bool) []string {
 	return renderBasilica(true, light, t, boost, amber)
-}
-
-// RenderCompactEmblem renders the compact 9-line Monolithic Temple Basilica emblem.
-func RenderCompactEmblem(light bool, t float64, boost, amber bool) []string {
-	return RenderCompactBasilica(light, t, boost, amber)
 }
 
 func renderBasilica(compact, light bool, t float64, boost, amber bool) []string {

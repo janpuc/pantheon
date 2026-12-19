@@ -110,9 +110,10 @@ func TestProgressReporterDedupAndModelStates(t *testing.T) {
 
 	// Cancel stream -> cleared (state=0).
 	buf.Reset()
-	m.cancelActiveStream()
+	m.streaming = false
+	m.syncProgramStatus()
 	if buf.String() != "\x1b]9;4;0;0\x07" {
-		t.Fatalf("cancelActiveStream should clear progress, got %q", buf.String())
+		t.Fatalf("a stopped stream should clear progress, got %q", buf.String())
 	}
 
 	// Local ! command -> indeterminate (state=3).
@@ -324,13 +325,9 @@ func TestNewSSHModelPureRemoteFirst(t *testing.T) {
 	if m.progressReporter == nil || m.progressReporter.enabled {
 		t.Fatal("expected NewSSHModel progressReporter to be disabled/safe for SSH")
 	}
-	// /local and ! commands must be blocked cleanly in SSH mode.
-	next, _ := m.handleLocalCommand("/tmp")
-	nm := next.(Model)
-	if nm.pinnedDir != "" || len(nm.items) == 0 || !strings.Contains(nm.items[len(nm.items)-1].Text, "disabled in SSH") {
-		t.Fatalf("expected /local to be disabled in SSH sessions, got items=%+v", nm.items)
-	}
-	next, _ = nm.startLocalCommand("ls")
+	// ! commands must be blocked cleanly in SSH mode.
+	nm := m
+	next, _ := nm.startLocalCommand("ls")
 	nm = next.(Model)
 	if nm.localCmdRunning || !strings.Contains(nm.items[len(nm.items)-1].Text, "disabled in SSH") {
 		t.Fatalf("expected ! command to be disabled in SSH sessions, got items=%+v", nm.items)

@@ -176,9 +176,6 @@ func (m Model) runCardItemIdx(runID string) int {
 	return -1
 }
 
-// hasRunCard reports whether a run already has a card in the conversation.
-func (m Model) hasRunCard(runID string) bool { return runID != "" && m.runCardItemIdx(runID) >= 0 }
-
 // hasLiveRunCard reports whether a card in the conversation still works, so its timer ticks.
 func (m Model) hasLiveRunCard() bool {
 	for _, it := range m.items {
