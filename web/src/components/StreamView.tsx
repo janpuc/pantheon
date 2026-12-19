@@ -195,7 +195,6 @@ interface StreamViewProps {
   forgeChanges: ForgeChange[];
   activeSteps: Record<string, RunStep>;
   agents: AgentV2[];
-  onDismissReveal: () => void;
   question?: BlockedItemV2;
   firstQuestion?: BlockedItemV2;
   onQuestion: (id: string) => void;
