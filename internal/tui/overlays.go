@@ -172,9 +172,9 @@ func (m Model) buildPaletteItems() []PaletteItem {
 			}
 			note := ""
 			if active {
-				note = "the Mouth now"
+				note = "in use"
 			}
-			items = append(items, PaletteItem{Section: "Models for the Mouth", Label: defaultIfEmpty(t.DisplayName, shortName(t.LogicalModel)), Detail: strings.Join(parts, "   "), Note: note, Kind: "select_model", Payload: t.LogicalModel, Warn: strings.EqualFold(t.Tier, "frontier"), Active: active})
+			items = append(items, PaletteItem{Section: "Chat models", Label: defaultIfEmpty(t.DisplayName, shortName(t.LogicalModel)), Detail: strings.Join(parts, "   "), Note: note, Kind: "select_model", Payload: t.LogicalModel, Warn: strings.EqualFold(t.Tier, "frontier"), Active: active})
 		}
 	}
 	act := func(label, action, kind string) PaletteItem {
@@ -245,7 +245,7 @@ func formatAgo(t, now time.Time) string {
 // Filtered returns the rows of the current scope that match the query. A query that
 // matches no Space adds a row that creates one.
 func (p *PaletteState) Filtered() []PaletteItem {
-	section := map[int]string{pickerScopeSpaces: "Spaces", pickerScopeModels: "Models for the Mouth", pickerScopeActions: "Actions"}[p.Scope]
+	section := map[int]string{pickerScopeSpaces: "Spaces", pickerScopeModels: "Chat models", pickerScopeActions: "Actions"}[p.Scope]
 	q := strings.ToLower(strings.TrimSpace(p.Query))
 	terms := strings.Fields(q)
 	var out []PaletteItem

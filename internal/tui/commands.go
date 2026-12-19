@@ -56,8 +56,8 @@ func init() {
 			}
 			return m.mountProject("")
 		}},
-		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let the Mouth and ! shell touch files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
-		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before the Mouth edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/local", group: "Space", arg: "[path|off]", aliases: []string{"/pin"}, hint: "let chat and ! shell use files on this machine", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) { return m.handleLocalCommand(rest) }},
+		{cmd: "/revert", group: "Space", arg: "[path]", hint: "restore a local file from before chat edited it", zeroArg: true, when: func(m Model) bool { return m.bridge != nil }, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if m.bridge == nil {
 				return m.usageErr("No local edits to revert.")
 			}
@@ -70,7 +70,7 @@ func init() {
 			return m, nil
 		}},
 
-		{cmd: "/model", group: "Model", arg: "<model>", hint: "change the model of the Mouth", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
+		{cmd: "/model", group: "Model", arg: "<model>", hint: "change the chat model", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
 			if rest == "" {
 				return m.openPickerScoped(pickerScopeModels), nil
 			}

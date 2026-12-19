@@ -542,7 +542,7 @@ func TestForgeChangeGraphShowsEveryChangeAndTheInspectorTabs(t *testing.T) {
 	m.forgeLoadedOnce = true
 
 	empty := ansi.Strip(m.View())
-	if !strings.Contains(empty, "Nothing in the Forge yet") {
+	if !strings.Contains(empty, "No changes yet") {
 		t.Fatalf("expected the empty Forge to say so, got:\n%s", empty)
 	}
 

@@ -291,10 +291,10 @@ func TestAnimTickDeduplicationStaleGenCalmBeamAndPickerDamper(t *testing.T) {
 	m.palette = PaletteState{
 		Open: true,
 		Items: []PaletteItem{
-			{Section: "Models for the Mouth", Label: "m1"},
-			{Section: "Models for the Mouth", Label: "m2"},
-			{Section: "Models for the Mouth", Label: "m3"},
-			{Section: "Models for the Mouth", Label: "m4"},
+			{Section: "Chat models", Label: "m1"},
+			{Section: "Chat models", Label: "m2"},
+			{Section: "Chat models", Label: "m3"},
+			{Section: "Chat models", Label: "m4"},
 		},
 	}
 	updated, _ = m.Update(tea.MouseMsg{X: 40, Y: 10, Button: tea.MouseButtonWheelDown})

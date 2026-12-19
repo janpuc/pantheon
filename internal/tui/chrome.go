@@ -736,7 +736,7 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		var parts []string
 		for _, ch := range live[:min(len(live), 3)] {
 			if ch.Status == brain.ForgeStatusForging {
-				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" "+formatLiveTimer(m.now().Sub(ch.CreatedAt))))
+				parts = append(parts, m.theme.CyanPill.Render(m.pulse()+" "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(pick(ch.CreatedAt.IsZero(), "", " "+formatLiveTimer(m.now().Sub(ch.CreatedAt)))))
 			} else {
 				parts = append(parts, m.theme.AmberPill.Render("◆ "+m.forgeChangeLabel(ch))+m.theme.MetaText.Render(" needs you"))
 			}
@@ -753,10 +753,10 @@ func (m Model) runStripRows(width int) (rows []string, ids []string) {
 		if ch.Status == brain.ForgeStatusForging {
 			glyph = m.theme.CyanPill.Render(m.pulse())
 			mid = m.runCardNow(RunCardView{RunID: ch.RunID}, &ch)
-			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), formatLiveTimer(m.now().Sub(ch.CreatedAt))), "  ")
+			tail = strings.Join(appendNonEmpty(nil, m.displayModelName(m.forgeChangeModel(ch)), pick(ch.CreatedAt.IsZero(), "", formatLiveTimer(m.now().Sub(ch.CreatedAt)))), "  ")
 		} else {
 			glyph = m.theme.AmberPill.Render("◆")
-			mid = "needs you  " + m.forgeGateAsk(ch)
+			mid = m.forgeGateAsk(ch)
 			tail = "/changes"
 		}
 		label := m.forgeChangeLabel(ch)

@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 )
 
@@ -63,6 +64,32 @@ func TestDumpScreens(t *testing.T) {
 		dump("keys"+suffix, next.(Model))
 		next, _ = testModel(t, w, h).Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 		dump("picker"+suffix, next.(Model))
+		done := conversation(testModel(t, w, h))
+		done.items = done.items[:2]
+		done.streaming = false
+		done.refreshViewportContent()
+		dump("done"+suffix, done)
+		next, _ = done.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+		dump("unfolded"+suffix, next.(Model))
+		slash := testModel(t, w, h)
+		slash.composer.SetValue("/")
+		slash.syncComposerHeight()
+		slash.resizeLayout()
+		dump("slash"+suffix, slash)
+		work := conversation(testModel(t, w, h))
+		work.streaming = false
+		work.items = work.items[:2]
+		started := testClock.Add(-90 * time.Second)
+		work.forgeChanges = []brain.ForgeChange{
+			{ID: "c1", SpaceID: "todo", DisplayID: "#3", Number: 3, Title: "Answer 404 for a missing todo", Status: brain.ForgeStatusForging, StatusChangedAt: &started, Additions: 12, Deletions: 4},
+			{ID: "c2", SpaceID: "todo", DisplayID: "#2", Number: 2, Title: "Add a due date to todos", Status: brain.ForgeStatusGate},
+			{ID: "c3", SpaceID: "todo", DisplayID: "#1", Number: 1, Title: "First version of the todo API", Status: brain.ForgeStatusLanded, Additions: 240},
+		}
+		work.refreshViewportContent()
+		work.resizeLayout()
+		dump("work"+suffix, work)
+		work.activeTab = TabChanges
+		dump("changes"+suffix, work)
 	}
 }
 

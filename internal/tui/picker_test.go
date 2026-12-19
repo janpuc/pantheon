@@ -17,7 +17,7 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 	var items []PaletteItem
 	for i := 0; i < 24; i++ {
 		items = append(items, PaletteItem{
-			Section: "Models for the Mouth",
+			Section: "Chat models",
 			Label:   "model-item-" + string(rune('a'+i)),
 			Detail:  "included",
 			Kind:    "select_model",
@@ -33,7 +33,7 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 		}
 	}
 	m.palette.Cursor = 0
-	if !strings.Contains(stripOSCAndCSI(m.renderPicker(110, 30)), "Models for the Mouth") {
+	if !strings.Contains(stripOSCAndCSI(m.renderPicker(110, 30)), "Chat models") {
 		t.Fatal("expected the Picker to name the section of the rows")
 	}
 
@@ -118,7 +118,7 @@ func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
 	}
 	m.openOverlay("picker")
 	rendered := stripOSCAndCSI(m.renderPicker(110, 30))
-	for _, want := range []string{"Models for the Mouth", "gemini-4-neon", "the Mouth now"} {
+	for _, want := range []string{"Chat models", "gemini-4-neon", "in use"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected the Picker to carry %q, got:\n%s", want, rendered)
 		}
@@ -132,7 +132,7 @@ func TestNarrowPickerKeepsLabelsAndEscape(t *testing.T) {
 	for _, size := range [][2]int{{60, 18}, {50, 15}, {40, 10}} {
 		m := testModel(t, size[0], size[1])
 		m.palette = PaletteState{Open: true, Scope: pickerScopeModels, Items: []PaletteItem{{
-			Label: "Full model name", Section: "Models for the Mouth", Detail: "Fast   A very long pool name with multiple windows and a long reset time", Kind: "select_model",
+			Label: "Full model name", Section: "Chat models", Detail: "Fast   A very long pool name with multiple windows and a long reset time", Kind: "select_model",
 		}}}
 		view := stripOSCAndCSI(m.renderPicker(size[0], size[1]-2))
 		for _, want := range []string{"Models", "Tab scope", "Esc", "Full model name"} {

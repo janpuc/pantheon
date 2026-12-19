@@ -666,7 +666,7 @@ func RenderForgeView(theme Theme, m *Model, width, height int) (string, forgeVie
 	}
 	rows := m.forgeRows()
 	if len(m.forgeChanges) == 0 && m.forgeFilterText == "" {
-		msg := pick(m.forgeLoadedOnce, "Nothing in the Forge yet. Ask the Mouth to build something, or use /build in a Space.", "Loading the Forge")
+		msg := pick(m.forgeLoadedOnce, "No changes yet. Ask for something to be built, or use /build in a Space.", "Loading changes")
 		lines := padLinesTo([]string{"", " " + theme.MetaText.Render(clipText(msg, width-2))}, bodyH, "")
 		return strings.Join(append(lines, promptRows...), "\n"), meta
 	}

@@ -21,7 +21,7 @@ func TestPickerNeverCutsThePoolTextOfAModel(t *testing.T) {
 	if !strings.Contains(rendered, "Claude Subscription") || !strings.Contains(rendered, "88% left") {
 		t.Fatalf("expected the pool of the model in full, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "the Mouth now") {
+	if strings.Contains(rendered, "in use") {
 		t.Fatalf("expected no note of the active model in a narrow row, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "●") {
@@ -42,7 +42,7 @@ func TestPickerShowsTheNoteOfTheActiveModelWhenTheRowHasRoom(t *testing.T) {
 	}
 	m.openOverlay("picker")
 	rendered := stripOSCAndCSI(m.renderPicker(160, 30))
-	if !strings.Contains(rendered, "the Mouth now") {
+	if !strings.Contains(rendered, "in use") {
 		t.Fatalf("expected the note of the active model, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "●") {
