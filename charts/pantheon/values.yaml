@@ -234,7 +234,7 @@ brain:
     key: token
 
 spotlight:
-  enabled: true
+  enabled: false
   url: ""
   thinking: low
   timeoutMs: 1200

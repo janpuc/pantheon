@@ -78,7 +78,7 @@ type SpotlightConfig struct {
 }
 
 func (s SpotlightConfig) IsEnabled() bool {
-	return s.Enabled == nil || *s.Enabled
+	return s.Enabled != nil && *s.Enabled
 }
 
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
