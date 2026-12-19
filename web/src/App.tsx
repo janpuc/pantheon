@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
 import { MoreHorizontal } from "lucide-react";
-import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
+import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
 import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, isAgentActive } from "./agents";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import AgentDiveView from "./components/AgentDiveView";

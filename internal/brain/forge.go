@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -438,4 +440,294 @@ func isForgeReviewCard(taskID string, card *InboxCard) bool {
 	opts := card.Options
 	return len(opts) == 2 && opts[0].Label == "Retry Run" && opts[1].Label == "Park" ||
 		len(opts) == 3 && opts[0].Label == "Approve & Ship" && opts[1].Label == "Request Changes" && opts[2].Label == "Park Project"
+}
+
+func forgeFileCount(files map[string]string, diffText, diffAST string) int {
+	if len(files) > 0 {
+		return len(files)
+	}
+	if n := diffFileCount(diffText); n > 0 {
+		return n
+	}
+	return diffFileCount(diffAST)
+}
+
+// diffFileCount counts the file headers of a unified diff.
+func diffFileCount(diff string) int {
+	return strings.Count("\n"+diff, "\ndiff --git ")
+}
+
+// countJSONKeys counts the keys of a JSON object without decoding the values.
+func countJSONKeys(raw string) int {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return 0
+	}
+	count := 0
+	for dec.More() {
+		if _, err := dec.Token(); err != nil {
+			return count
+		}
+		count++
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return count
+		}
+	}
+	return count
+}
+
+// BackfillForgeFileCounts fills the file count of the changes written before the column
+// existed. It runs at start up and in the periodic reconcile.
+func (s *Store) BackfillForgeFileCounts(ctx context.Context) error {
+	type row struct {
+		id, filesJSON, diffText, diffAST string
+	}
+	rows, err := queryAll(ctx, s, `SELECT id, files_json, diff_text, diff_ast FROM forge_changes WHERE file_count=0`, func(r rowScanner) (row, error) {
+		var out row
+		err := r.Scan(&out.id, &out.filesJSON, &out.diffText, &out.diffAST)
+		return out, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		count := 0
+		if filesJSON := strings.TrimSpace(r.filesJSON); filesJSON != "" && filesJSON != "{}" && filesJSON != "null" {
+			count = countJSONKeys(filesJSON)
+		}
+		if count == 0 {
+			count = diffFileCount(r.diffText)
+		}
+		if count == 0 {
+			count = diffFileCount(r.diffAST)
+		}
+		if count == 0 {
+			continue
+		}
+		if err := s.execErr(ctx, `UPDATE forge_changes SET file_count=? WHERE id=? AND file_count=0`, count, r.id); err != nil {
+			return fmt.Errorf("fill the file count of %s: %w", r.id, err)
+		}
+	}
+	return nil
+}
+
+// addColumn adds a column once and ignores only the error of a column that already exists.
+func (s *Store) addColumn(ctx context.Context, table, column, definition string) error {
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
+		if isDuplicateColumn(err) {
+			return nil
+		}
+		return fmt.Errorf("add the column %s.%s: %w", table, column, err)
+	}
+	return nil
+}
+
+// isDuplicateColumn reports whether the error says that the column already exists.
+func isDuplicateColumn(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate column") || strings.Contains(msg, "already exists")
+}
+
+type ForgeChangeSummary struct {
+	ForgeChange
+	FileCount   int
+	Model       string
+	RouteReason string
+	StepDone    int
+	CurrentStep string
+	RunStarted  *time.Time
+	RunFinished *time.Time
+	Tokens      int
+	Checks      []CheckFact
+}
+
+// CheckFact is one verification result of a change, short enough for a card line.
+type CheckFact struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// checkFacts turns a run verdict into card facts. Outputs stay in the agent view.
+func checkFacts(v *RunVerdict) []CheckFact {
+	if v == nil {
+		return nil
+	}
+	out := make([]CheckFact, 0, len(v.Sensors))
+	for _, sv := range v.Sensors {
+		st := "passed"
+		switch {
+		case sv.Status == "skipped":
+			st = "skipped"
+		case !sv.Passed:
+			st = "failed"
+		}
+		reason := strings.Join(strings.Fields(sv.Reason), " ")
+		if len(reason) > 160 {
+			reason = reason[:160]
+		}
+		out = append(out, CheckFact{Name: sv.Name, Status: st, Reason: reason})
+	}
+	return out
+}
+
+// ListForgeChangeSummaries loads change and rail metadata without transferring file bodies or diffs.
+func (s *Store) ListForgeChangeSummaries(ctx context.Context, spaceID string, status ForgeChangeStatus, limit int) ([]ForgeChangeSummary, error) {
+	if limit <= 0 {
+		limit = 80
+	}
+	spaceID = strings.TrimSpace(spaceID)
+	status = ForgeChangeStatus(strings.TrimSpace(string(status)))
+	return queryAll(ctx, s, forgeChangeSummaryQuery(), func(r rowScanner) (ForgeChangeSummary, error) {
+		var out ForgeChangeSummary
+		var verdict string
+		var err error
+		out.ForgeChange, err = scanForgeChangeWith(r, &out.FileCount, &out.Model, &out.RouteReason, &out.StepDone, &out.CurrentStep, &out.RunStarted, &out.RunFinished, &out.Tokens, &verdict)
+		out.Checks = checkFacts(unmarshalPtr[RunVerdict](verdict))
+		return out, err
+	}, spaceID, spaceID, status, status, limit)
+}
+
+// forgeChangeSummaryQuery builds the list query. The stored file bodies are never parsed
+// by it: Postgres rejects a NUL character when it converts them to jsonb, and one such
+// change would fail the whole list. The file count comes from the column filled on write.
+func forgeChangeSummaryQuery() string {
+	cols := strings.NewReplacer("diff_ast", "'' AS diff_ast", "diff_text", "'' AS diff_text", ", files_json,", ", '{}' AS files_json,", ", brief,", ", '' AS brief,").Replace(forgeChangeCols)
+	return `WITH selected AS (
+		SELECT ` + cols + `, file_count
+		FROM forge_changes WHERE (?='' OR space_id=?) AND (?='' OR status=?)
+		ORDER BY updated_at DESC, id LIMIT ?
+	), steps AS (
+		SELECT run_id, phase, finished_at, status, step_name, model, route_reason,
+		ROW_NUMBER() OVER (PARTITION BY run_id, status ORDER BY seq DESC, started_at DESC, id DESC) AS step_rank
+		FROM run_steps WHERE run_id IN (SELECT run_id FROM selected WHERE run_id<>'')
+	), rail AS (
+		SELECT run_id, COUNT(DISTINCT CASE WHEN finished_at IS NOT NULL AND phase IN ('sandbox','generate','verify','finish') THEN phase END) AS step_done
+		FROM steps GROUP BY run_id
+	)
+	SELECT selected.*, COALESCE(NULLIF(st.model,''), r.model, ''),
+		CASE WHEN st.model<>'' THEN st.route_reason ELSE COALESCE(r.route_reason,'') END,
+		COALESCE(rail.step_done,0), COALESCE(st.step_name,''), r.started_at, r.finished_at,
+		COALESCE(r.input_tokens+r.output_tokens,0), COALESCE(r.verdict_json,'')
+	FROM selected LEFT JOIN runs r ON r.id=selected.run_id
+	LEFT JOIN rail ON rail.run_id=r.id
+	LEFT JOIN steps st ON r.status IN ('queued','running') AND st.run_id=r.id AND st.step_rank=1 AND st.status='running'
+	ORDER BY selected.updated_at DESC, selected.id`
+}
+
+func ForgeDisplayID(number int64) string {
+	if number <= 0 {
+		return ""
+	}
+	return "#" + strconv.FormatInt(number, 10)
+}
+
+func (c ForgeChange) QualifiedDisplayID() string {
+	if c.Number <= 0 {
+		return c.ID
+	}
+	return c.SpaceID + " " + ForgeDisplayID(c.Number)
+}
+
+// ParseForgeNumber separates a numbered reference from its Space or uses the supplied context.
+func ParseForgeNumber(ref, space string) (string, int64, bool) {
+	ref = strings.TrimSpace(ref)
+	if prefix, suffix, ok := strings.Cut(ref, "#"); ok {
+		if prefix != "" {
+			space = strings.TrimSpace(prefix)
+		}
+		ref = suffix
+	}
+	if ref == "" || strings.Trim(ref, "0123456789") != "" {
+		return "", 0, false
+	}
+	number, err := strconv.ParseInt(ref, 10, 64)
+	return space, number, err == nil && number > 0
+}
+
+// QualifyForgeReference adds Space context to a number without changing other references.
+func QualifyForgeReference(ref, space string) string {
+	ref = strings.TrimSpace(ref)
+	if space, number, ok := ParseForgeNumber(ref, strings.TrimSpace(space)); ok && space != "" {
+		return space + ForgeDisplayID(number)
+	}
+	return ref
+}
+
+func (s *Store) migrateForgeNumbers(ctx context.Context) error {
+	if err := s.addColumn(ctx, "forge_changes", "number", "BIGINT CHECK (number > 0)"); err != nil {
+		return err
+	}
+	if err := s.execErr(ctx, `CREATE TABLE IF NOT EXISTS forge_change_numbers (space_id TEXT PRIMARY KEY, last_number BIGINT NOT NULL)`); err != nil {
+		return err
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Lock allocation before ranking unnumbered rows. SQLite takes a write lock on UPDATE.
+		lock := `UPDATE forge_change_numbers SET last_number=last_number WHERE 1=0`
+		if s.driver == DriverPostgres {
+			lock = `LOCK TABLE forge_change_numbers IN SHARE ROW EXCLUSIVE MODE`
+		}
+		for _, stmt := range []string{
+			lock,
+			`WITH ranked AS (
+				SELECT c.id, COALESCE(n.last_number, 0) + ROW_NUMBER() OVER (PARTITION BY c.space_id ORDER BY c.created_at, c.id) AS assigned
+				FROM forge_changes c LEFT JOIN forge_change_numbers n ON n.space_id=c.space_id WHERE c.number IS NULL
+			)
+			UPDATE forge_changes SET number=ranked.assigned FROM ranked WHERE forge_changes.id=ranked.id`,
+			`INSERT INTO forge_change_numbers (space_id, last_number)
+			SELECT space_id, MAX(number) FROM forge_changes WHERE number IS NOT NULL GROUP BY space_id
+			ON CONFLICT(space_id) DO UPDATE SET last_number=excluded.last_number WHERE excluded.last_number > forge_change_numbers.last_number`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_forge_changes_space_number ON forge_changes(space_id, number)`,
+		} {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migrate Forge change numbers: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// lockForgeNumber serializes allocation within a Space until the change write commits.
+func (s *Store) lockForgeNumber(ctx context.Context, tx *sql.Tx, space string) (int64, error) {
+	var last int64
+	err := tx.QueryRowContext(ctx, s.rebind(`INSERT INTO forge_change_numbers (space_id, last_number) VALUES (?, 0)
+		ON CONFLICT(space_id) DO UPDATE SET last_number=forge_change_numbers.last_number RETURNING last_number`), space).Scan(&last)
+	return last, err
+}
+
+type DeliveryEvent struct {
+	ChangeID     string    `json:"change_id"`
+	Kind         string    `json:"kind"`
+	CommitID     string    `json:"commit_id,omitempty"`
+	Mirrored     bool      `json:"mirrored,omitempty"`
+	RelatedRunID string    `json:"related_run_id,omitempty"`
+	Detail       string    `json:"detail,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+const deliveryEventCols = `change_id, kind, commit_id, mirrored, related_run_id, detail, created_at`
+
+func scanDeliveryEvent(r rowScanner) (DeliveryEvent, error) {
+	var e DeliveryEvent
+	err := r.Scan(&e.ChangeID, &e.Kind, &e.CommitID, &e.Mirrored, &e.RelatedRunID, &e.Detail, &e.CreatedAt)
+	return e, err
+}
+
+func (s *Store) RecordDeliveryEvent(ctx context.Context, e DeliveryEvent) error {
+	if err := s.execErr(ctx, `INSERT INTO forge_delivery_events (`+deliveryEventCols+`) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(change_id, kind) DO NOTHING`,
+		e.ChangeID, e.Kind, e.CommitID, e.Mirrored, e.RelatedRunID, e.Detail, time.Now().UTC()); err != nil {
+		return err
+	}
+	s.notify(ctx, PulseForgeUpdated, "", e.ChangeID)
+	return nil
+}
+
+func (s *Store) GetDeliveryEvent(ctx context.Context, changeID, kind string) (*DeliveryEvent, error) {
+	return scanOne(s.queryRow(ctx, `SELECT `+deliveryEventCols+` FROM forge_delivery_events WHERE change_id=? AND kind=?`, changeID, kind), scanDeliveryEvent)
+}
+
+func (s *Store) ListDeliveryEvents(ctx context.Context, changeID string) ([]DeliveryEvent, error) {
+	return queryAll(ctx, s, `SELECT `+deliveryEventCols+` FROM forge_delivery_events WHERE change_id=? ORDER BY created_at, kind`, scanDeliveryEvent, changeID)
 }

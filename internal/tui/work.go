@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +14,176 @@ import (
 	"github.com/janpuc/pantheon/internal/forge"
 )
 
-// ForgeRow is one change as the server lists it: the change plus what its card shows.
+func formatHumanDuration(ms int64) string {
+	return pick(ms < 1000, fmt.Sprintf("%dms", ms), fmt.Sprintf("%.1fs", float64(ms)/1000.0))
+}
+
+func listWindowBounds(total, cursor, maxRows int) (start, end int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if maxRows <= 0 || total <= maxRows {
+		return 0, total
+	}
+	if cur := clampSlashIdx(cursor, total); cur >= maxRows {
+		start = cur - maxRows + 1
+	}
+	return start, min(total, start+maxRows)
+}
+
+func isRunActiveStatus(status string) bool {
+	return slices.Contains([]string{"running", "queued", "pending", "in_progress"}, strings.ToLower(strings.TrimSpace(status)))
+}
+
+func defaultIfEmpty(s, fallback string) string {
+	if t := strings.TrimSpace(s); t != "" {
+		return t
+	}
+	return fallback
+}
+
+// sentenceCase starts a notice with a capital letter, so every notice reads as one
+// sentence.
+func sentenceCase(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	return strings.ToUpper(string(r[0])) + string(r[1:])
+}
+
+func (m Model) now() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
+}
+
+func (m *Model) startBootSplash() { m.bootSplashActive, m.bootSplashStart = true, m.now() }
+
+const bootSplashDuration = 1150 * time.Millisecond
+
+func (m Model) clearStreamCanvas() (tea.Model, tea.Cmd) {
+	m.closeAllOverlays()
+	m.items, m.selection = nil, TextSelection{}
+	m.resetExpandedStates()
+	if m.inlineImagesEnabled {
+		m.statusReporter.ClearKittyImages()
+	}
+	m.composer.Focus()
+	m.refreshViewportContent()
+	return m, batchNonNil(m.ensureAnimTick(), m.setNotice("Canvas cleared, history preserved", 3*time.Second))
+}
+
+func (m Model) activeWorkerRuns() []brain.Run {
+	seen := make(map[string]bool)
+	var active []brain.Run
+	for _, list := range [][]brain.Run{m.runs, m.recentRuns()} {
+		for _, r := range list {
+			if r.ID != "" && !seen[r.ID] && isRunActiveStatus(r.Status) {
+				seen[r.ID], active = true, append(active, r)
+			}
+		}
+	}
+	return active
+}
+
+func (m *Model) scheduleWorkerPoll() tea.Cmd {
+	if m.realtimeConnected {
+		return nil
+	}
+	m.workerPollGen++
+	return tickSeqAfter("worker_poll", m.workerPollGen, 60*time.Second)
+}
+
+func (m Model) cmdFetchWorkerRuns() tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	return apiKeyCmd[[]brain.Run](m.client, 15*time.Second, http.MethodGet, "/api/v1/runs", nil, "runs")
+}
+
+func (m Model) focusableItems() []int {
+	var out []int
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if card := m.items[i].RunCard; card != nil && card.RunID != "" && card.State != "live" {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (m *Model) selectCard(index int) {
+	m.cardSelected, m.cardIdx = index >= 0, index
+	m.refreshViewportContent()
+	m.scrollCardIntoView()
+}
+
+func (m *Model) scrollCardIntoView() {
+	if !m.cardSelected || m.cardIdx < 0 || m.cardIdx >= len(m.streamTurnStarts) {
+		return
+	}
+	line := m.streamTurnStarts[m.cardIdx]
+	if line < m.viewport.YOffset || line >= m.viewport.YOffset+m.viewport.Height {
+		m.viewport.SetYOffset(max(0, line-1))
+		m.autoScroll = m.viewport.AtBottom()
+	}
+}
+
+func (m *Model) moveCard(delta int, wrap bool) {
+	items := m.focusableItems()
+	pos := slices.Index(items, m.cardIdx)
+	if !m.cardSelected {
+		pos = -1
+	}
+	if pos < 0 && delta < 0 {
+		pos = len(items)
+	}
+	pos += delta
+	if pos >= 0 && pos < len(items) {
+		m.selectCard(items[pos])
+		return
+	}
+	if wrap {
+		m.selectCard(-1)
+	}
+}
+
+func (m Model) focusedRunCard() *RunCardView {
+	if !m.cardSelected || m.cardIdx < 0 || m.cardIdx >= len(m.items) {
+		return nil
+	}
+	return m.items[m.cardIdx].RunCard
+}
+
+func (m *Model) stepQuestionOrCard(delta int) {
+	if m.composerMode != modeNormal || m.q.textMode {
+		return
+	}
+	if m.cardSelected {
+		m.moveCard(delta, true)
+		return
+	}
+	questions := m.openQuestions()
+	if m.q.focus != "" {
+		pos := slices.IndexFunc(questions, func(q dockQuestion) bool { return q.ID == m.q.focus })
+		if pos += delta; pos >= 0 && pos < len(questions) {
+			m.focusQuestion(pos)
+			return
+		}
+		m.leaveQuestion()
+		if delta > 0 {
+			m.moveCard(1, true)
+		}
+		return
+	}
+	if delta > 0 && len(questions) > 0 {
+		m.focusQuestion(0)
+		return
+	}
+	m.moveCard(delta, true)
+}
+
 type ForgeRow struct {
 	brain.ForgeChange
 	FileCount   int               `json:"file_count"`
