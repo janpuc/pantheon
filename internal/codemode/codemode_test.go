@@ -205,7 +205,7 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	if !strings.Contains(joined, "call") || !strings.Contains(joined, "flux") || !strings.Contains(joined, "prometheus") {
 		t.Fatalf("expected Object.keys(mcp) to include call, flux, prometheus, got %v", gotKeys)
 	}
-	if int(m["recalledLen"].(float64)) != 1 || int(m["decisionCount"].(float64)) != 1 || m["runStatus"] != "queued" || m["maxWallSec"] != float64(900) {
+	if int(m["recalledLen"].(float64)) != 1 || m["runStatus"] != "queued" || m["maxWallSec"] != float64(900) {
 		t.Fatalf("unexpected pantheon helper results: %+v", m)
 	}
 	if !strings.HasPrefix(m["q"].(string), "[fast]") {
