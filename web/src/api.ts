@@ -832,50 +832,6 @@ export function answerBlockedV2(id: string, answer: unknown): Promise<BlockedIte
   });
 }
 
-// Play surfaces: throwaway Sketches, N-way Creative Arenas, and single-use guard overrides.
-export function createSketch(input: SketchInput): Promise<Sketch> {
-  return apiFetch<Sketch>("/api/v1/sketches", { method: "POST", json: input });
-}
-
-export async function listSketches(): Promise<Sketch[]> {
-  const res = await apiFetch<{ sketches?: Sketch[] }>("/api/v1/sketches");
-  return res.sketches || [];
-}
-
-export function iterateSketch(id: string, message: string): Promise<Sketch> {
-  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}/iterate`, {
-    method: "POST",
-    json: { message },
-  });
-}
-
-export function promoteSketch(id: string, input: PromoteSketchInput = {}): Promise<Sketch> {
-  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}/promote`, {
-    method: "POST",
-    json: input,
-  });
-}
-
-export function discardSketch(id: string): Promise<Sketch> {
-  return apiFetch<Sketch>(`/api/v1/sketches/${encodeURIComponent(id.trim())}`, { method: "DELETE" });
-}
-
-export function startArena(input: ArenaInput): Promise<Arena> {
-  return apiFetch<Arena>("/api/v1/arenas", { method: "POST", json: input });
-}
-
-export function getArena(id: string): Promise<Arena> {
-  return apiFetch<Arena>(`/api/v1/arenas/${encodeURIComponent(id.trim())}`);
-}
-
-export function pickArena(id: string, input: ArenaPickInput): Promise<Arena> {
-  return apiFetch<Arena>(`/api/v1/arenas/${encodeURIComponent(id.trim())}/pick`, { method: "POST", json: input });
-}
-
-export function remixArena(id: string, remixPrompt: string, sourceAgentIDs?: string[]): Promise<Arena> {
-  return pickArena(id, { remix_prompt: remixPrompt, source_agent_ids: sourceAgentIDs });
-}
-
 export function guardOverride(input: GuardOverrideInput): Promise<GuardOverrideResult> {
   return apiFetch<GuardOverrideResult>("/api/v1/guard/override", { method: "POST", json: input });
 }
