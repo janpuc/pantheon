@@ -323,13 +323,14 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 		t.Fatalf("expected composer top divider shimmer to move between animFrame 4 and 14")
 	}
 
-	// 3. Monumental empty state (Sovereign Basilica + Φ  P A N T H E O N + single spare hint line) and zero (0) Inbox clutter.
+	// 3. Quiet empty state: one brand line and one hint line, no emblem, zero Inbox clutter.
 	m.streaming = false
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "/ commands   ? peek   ! shell   @ file   ^P picker   F1 keys") {
-		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
+	if !strings.Contains(emptyView, "Φ pantheon") || strings.Contains(emptyView, "P A N T H E O N") ||
+		!strings.Contains(emptyView, "/ commands · ? peek · ! shell · @ file · ^P picker · F1 keys") {
+		t.Fatalf("expected a quiet empty state with the brand line and a single hint line, got:\n%s", emptyView)
 	}
 	headerLine, _ := m.headerLayout(110)
 	if !strings.Contains(stripOSCAndCSI(headerLine), "Stream") || strings.Contains(stripOSCAndCSI(headerLine), "⇧Tab") {

@@ -40,9 +40,10 @@ const (
 	maxCapture        = 8 << 20
 
 	// A redraw after a key or a resize covers at least this many lines. A
-	// cursor blink or a clock tick covers fewer.
+	// cursor blink or a clock tick covers fewer. The quiet home screen paints
+	// seven lines (header, rule, brand, hints, rule, composer, footer).
 	keyRedrawLines    = 3
-	resizeRedrawLines = 8
+	resizeRedrawLines = 6
 	// resizeSlack is how far the widest line may stay below the new width.
 	resizeSlack = 16
 
