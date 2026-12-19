@@ -284,7 +284,7 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 	}
 	rep.SetNotifyModes(false, true)
 	notifyBuf.Reset()
-	m.sanctuaryActive = true
+	m.focused = false
 	m.hadActiveRun = true
 	updated, _ = m.handleStatusMsg(statusMsg{status: &StatusPayload{
 		ActiveRuns: 0,
@@ -299,14 +299,13 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 func TestNewSSHModelPureRemoteFirst(t *testing.T) {
 	var out bytes.Buffer
 	renderer := lipgloss.NewRenderer(&out)
-	enabled := true
 	opts := RunOptions{
 		BaseURL:        "http://pantheond.example:8080",
 		Token:          "ssh-tok",
 		InitialProject: "alpha",
 		PinnedDir:      "/should/be/ignored",
 		Theme:          "dark",
-		UI:             config.UIConfig{InlineImages: &enabled},
+		UI:             config.UIConfig{Images: true},
 		Autocomplete:   true,
 	}
 	m := NewSSHModel(opts, renderer)
@@ -329,7 +328,7 @@ func TestNewSSHModelPureRemoteFirst(t *testing.T) {
 	nm := m
 	next, _ := nm.startLocalCommand("ls")
 	nm = next.(Model)
-	if nm.localCmdRunning || !strings.Contains(nm.items[len(nm.items)-1].Text, "disabled in SSH") {
-		t.Fatalf("expected ! command to be disabled in SSH sessions, got items=%+v", nm.items)
+	if nm.localCmdRunning || !strings.Contains(nm.notice, "off in SSH") {
+		t.Fatalf("expected ! command to be disabled in SSH sessions, got notice=%q", nm.notice)
 	}
 }

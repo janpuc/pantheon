@@ -67,6 +67,20 @@ type WorkerBudget struct {
 	MaxCostUSD     float64 `yaml:"maxCostUSD,omitempty" json:"maxCostUSD,omitempty"`
 }
 
+// SpotlightConfig configures optional Spotlight attention-model scoring for tool-output
+// shaping, semantic file search and verbatim cold-resume compaction.
+type SpotlightConfig struct {
+	Enabled   *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	URL       string `yaml:"url,omitempty" json:"url,omitempty"`
+	Token     string `yaml:"token,omitempty" json:"-"`
+	Thinking  string `yaml:"thinking,omitempty" json:"thinking,omitempty"`
+	TimeoutMs int    `yaml:"timeoutMs,omitempty" json:"timeoutMs,omitempty"`
+}
+
+func (s SpotlightConfig) IsEnabled() bool {
+	return s.Enabled != nil && *s.Enabled
+}
+
 // Config is the declarative server configuration loaded from /etc/pantheon/config.yaml
 // and optionally overridden by environment variables.
 type Config struct {
@@ -75,6 +89,7 @@ type Config struct {
 	Models          []router.ModelConfig      `yaml:"models,omitempty" json:"models,omitempty"`
 	Roles           router.RolesConfig        `yaml:"roles" json:"roles"`
 	Brain           BrainConfig               `yaml:"brain" json:"brain"`
+	Spotlight       SpotlightConfig           `yaml:"spotlight,omitempty" json:"spotlight,omitempty"`
 	Providers       map[string]ProviderConfig `yaml:"providers,omitempty" json:"providers,omitempty"`
 	Git             GitConfig                 `yaml:"git,omitempty" json:"git,omitempty"`
 }
@@ -141,6 +156,9 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 		{"PANTHEON_GIT_PROVIDER", &cfg.Git.Provider, true},
 		{"PANTHEON_GIT_HOST", &cfg.Git.Host, true},
 		{"PANTHEON_GIT_API_BASE", &cfg.Git.APIBase, true},
+		{"PANTHEON_SPOTLIGHT_URL", &cfg.Spotlight.URL, true},
+		{"PANTHEON_SPOTLIGHT_TOKEN", &cfg.Spotlight.Token, true},
+		{"PANTHEON_SPOTLIGHT_THINKING", &cfg.Spotlight.Thinking, true},
 	} {
 		v := getenv(ov.env)
 		if ov.trim {
@@ -148,6 +166,16 @@ func ApplyEnv(cfg Config, getenv func(string) string) Config {
 		}
 		if v != "" {
 			*ov.dst = v
+		}
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_SPOTLIGHT_ENABLED")); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Spotlight.Enabled = &b
+		}
+	}
+	if v := strings.TrimSpace(getenv("PANTHEON_SPOTLIGHT_TIMEOUT_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Spotlight.TimeoutMs = n
 		}
 	}
 	if v := strings.TrimSpace(getenv("PANTHEON_EMBED_DIMENSIONS")); v != "" {
@@ -190,6 +218,7 @@ func sanitizeConfig(cfg Config) Config {
 	}
 	cfg.Models = router.SanitizeModelsConfig(cfg.Models)
 	cfg.Brain = sanitizeBrain(cfg.Brain)
+	cfg.Spotlight = sanitizeSpotlight(cfg.Spotlight)
 	cfg.Providers = sanitizeProviders(cfg.Providers)
 	cfg.Git = sanitizeGit(cfg.Git)
 	return cfg
@@ -208,6 +237,16 @@ func sanitizeBrain(b BrainConfig) BrainConfig {
 	b.RerankModel = strings.TrimSpace(b.RerankModel)
 	b.RerankAPIKey = strings.TrimSpace(b.RerankAPIKey)
 	return b
+}
+
+func sanitizeSpotlight(s SpotlightConfig) SpotlightConfig {
+	s.URL = trimURL(s.URL)
+	s.Token = strings.TrimSpace(s.Token)
+	s.Thinking = strings.TrimSpace(s.Thinking)
+	if s.TimeoutMs < 0 {
+		s.TimeoutMs = 0
+	}
+	return s
 }
 
 func sanitizeProviders(in map[string]ProviderConfig) map[string]ProviderConfig {

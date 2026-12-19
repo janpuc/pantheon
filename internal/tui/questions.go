@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/janpuc/pantheon/internal/config"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,6 +20,11 @@ import (
 
 type answeredQuestion struct {
 	ID, AgentID, Label, Answer string
+}
+
+type dockQuestion struct {
+	brain.BlockedItem
+	secret bool
 }
 
 type questionState struct {
@@ -39,18 +45,23 @@ type questionAnsweredMsg struct {
 
 // openQuestions lists the open questions in arrival order. One that is being sent or has
 // failed to send stays in the list, so it keeps its line.
-func (m Model) openQuestions() []brain.BlockedItem {
-	var out []brain.BlockedItem
+func (m Model) openQuestions() []dockQuestion {
+	var out []dockQuestion
 	for _, b := range m.blocked {
 		if b.IsQuestion() && b.ClosedAt == nil {
-			out = append(out, b)
+			out = append(out, dockQuestion{BlockedItem: b})
 		}
 	}
-	slices.SortStableFunc(out, func(a, b brain.BlockedItem) int { return a.OpenedAt.Compare(b.OpenedAt) })
+	slices.SortStableFunc(out, func(a, b dockQuestion) int { return a.OpenedAt.Compare(b.OpenedAt) })
+	if p := m.pendingSecret; p != nil {
+		out = append(out, dockQuestion{BlockedItem: brain.BlockedItem{
+			ID: "local:attachment", Title: "Possible secret in " + p.Filename + ". Attach anyway?", Options: []string{"Yes", "No"}, Default: "No",
+		}, secret: true})
+	}
 	return out
 }
 
-func (m Model) questionByID(id string) *brain.BlockedItem {
+func (m Model) questionByID(id string) *dockQuestion {
 	for _, q := range m.openQuestions() {
 		if q.ID == id {
 			return &q
@@ -81,62 +92,59 @@ func (m Model) defaultCursor(q brain.BlockedItem) int {
 	return 0
 }
 
-// renderQuestion draws one question. first marks the one that shows the Tab hint, so the
-// hint appears once per screen.
-func (m Model) renderQuestion(q brain.BlockedItem, width int, first bool) []string {
-	theme := m.theme
-	label := m.questionLabel(q)
-	head := q.Title
-	if label != "" {
-		head = label + " · " + head
+// questionDock is one line until the user opens a question.
+func (m Model) questionDock(width int) []string {
+	qs := m.openQuestions()
+	if len(qs) == 0 {
+		return nil
 	}
-	row := func(gutter, left, right string) string {
-		return rowWithRight(gutter+left, pick(right != "", right+" ", ""), width)
+	q := qs[0]
+	focused := false
+	if current := m.questionByID(m.q.focus); current != nil {
+		q, focused = *current, true
 	}
-	titleW := max(12, width-8)
-	if ans, sending := m.q.sending[q.ID]; sending {
-		return []string{row(" ", theme.AmberPill.Render("◆ ")+theme.TextStyle.Render(clipText(head, titleW-16)), theme.MetaText.Render("Sending answer")), "   " + theme.MetaText.Render(clipText(ans, titleW))}
+	head := strings.Join(appendNonEmpty(nil, m.questionLabel(q.BlockedItem), q.Title), " · ")
+	if _, sending := m.q.sending[q.ID]; sending {
+		head = "Sending answer · " + head
 	}
-	if ans, failed := m.q.failed[q.ID]; failed {
-		return []string{
-			row(" ", theme.AmberPill.Render("◆ ")+theme.TextStyle.Render(clipText(head, titleW-12)), ""),
-			row("   ", theme.BadgeErr.Render("× could not send ")+theme.MetaText.Render(clipText(ans, max(8, titleW-30))), theme.KeyCap.Render("r")+theme.MetaText.Render(" retry   Esc later")),
-		}
+	if answer, failed := m.q.failed[q.ID]; failed {
+		head = "Could not send · " + answer
 	}
-	focused := m.q.focus == q.ID
-	gutter := pick(focused, theme.CyanPill.Render(">"), " ")
-	lines := []string{}
-	for i, tl := range wrapPlainLines(head, titleW) {
-		pre := pick(i == 0, theme.AmberPill.Render("◆ "), "  ")
-		hint := ""
-		if i == 0 && !focused && first {
-			hint = theme.MetaText.Render("Tab answer")
-		}
-		lines = append(lines, row(pick(i == 0, gutter, " "), pre+pick(focused, theme.AsstLabel, theme.TextStyle).Render(tl), hint))
-	}
+	lines := []string{" " + m.theme.AmberPill.Render("◆ ") + m.theme.TextStyle.Render(clipText(head, max(8, width-4)))}
 	if !focused {
 		return lines
 	}
-	indent := "     "
-	keyed := func(k, text string) string { return theme.KeyCap.Render("["+k+"]") + " " + text }
-	switch {
-	case m.q.textMode:
-		lines = append(lines, row(indent, theme.CyanPill.Render("› ")+theme.TextStyle.Render(m.q.text)+theme.CyanPill.Render("▌"), theme.MetaText.Render("Enter send   Esc options")))
-	case yesNo(q.Options):
-		yn := keyed("y", "Yes") + "   " + keyed("n", "No") + "   " + keyed("t", "Write an answer")
-		lines = append(lines, row(indent, yn, theme.MetaText.Render("Esc later")))
-	default:
-		for i, o := range q.Options {
-			text := o + pick(o == q.Default, "  default", "")
-			opt := "[" + fmt.Sprint(i+1) + "] " + text
-			if i == m.q.cursor {
-				opt = lipgloss.NewStyle().Reverse(true).Render(opt)
-			} else {
-				opt = theme.KeyCap.Render("["+fmt.Sprint(i+1)+"]") + " " + theme.TextStyle.Render(o) + pick(o == q.Default, theme.MetaText.Render("  default"), "")
-			}
-			lines = append(lines, row(indent, opt, ""))
+	if m.q.textMode {
+		return append(lines, " "+m.theme.TextStyle.Render("› "+clipText(m.q.text, max(6, width-5)))+m.theme.MetaText.Render("▏"))
+	}
+	_, height := m.dims()
+	start, end := listWindowBounds(len(q.Options), m.q.cursor, max(1, min(9, height/3)))
+	for i := start; i < end; i++ {
+		o := q.Options[i]
+		label := fmt.Sprint(i + 1)
+		if yesNo(q.Options) {
+			label = []string{"y", "n"}[i]
 		}
-		lines = append(lines, row(indent, keyed("t", "Write an answer"), theme.MetaText.Render("Esc later")))
+		opt := label + "  " + o
+		if o == q.Default {
+			opt += "   default"
+		}
+		st := m.theme.TextStyle
+		if i == m.q.cursor {
+			st = lipgloss.NewStyle().Reverse(true)
+		}
+		lines = append(lines, "   "+st.Render(clipText(opt, max(8, width-4))))
+	}
+	// The last row is labeled like the options: retry after a failed send, else a free answer.
+	action, label := "write", "Write an answer"
+	if _, failed := m.q.failed[q.ID]; failed {
+		action, label = "retry", "Send again"
+	}
+	if !q.secret || action == "retry" {
+		if chord := m.keys.First(config.Question, action); chord != "" {
+			label = displayKey(chord) + "  " + label
+		}
+		lines = append(lines, "   "+m.theme.MetaText.Render(label))
 	}
 	return lines
 }
@@ -153,146 +161,105 @@ func (m Model) renderAnsweredQuestions(agentID string, width int) []string {
 	return out
 }
 
-// questionsOf returns the open questions of one agent, which show under its card.
 func (m Model) questionsOf(agentID string) []brain.BlockedItem {
 	var out []brain.BlockedItem
 	for _, q := range m.openQuestions() {
 		if q.AgentID == agentID && agentID != "" {
-			out = append(out, q)
+			out = append(out, q.BlockedItem)
 		}
 	}
 	return out
 }
 
-// orphanQuestionLines draws the questions that sit under no card of this conversation. Those
-// of this place always show. A question of another Space shows only once Tab focused it.
-func (m Model) orphanQuestionLines(width int) []string {
-	var lines []string
-	for i, q := range m.openQuestions() {
-		if q.AgentID != "" && m.runCardItemIdx(q.AgentID) >= 0 {
-			continue
-		}
-		if q.SpaceID != m.project && m.q.focus != q.ID {
-			continue
-		}
-		lines = append(lines, m.renderQuestion(q, width, i == 0)...)
-	}
-	return lines
-}
-
-// focusQuestion gives the keys to the question at index i of the open questions.
 func (m *Model) focusQuestion(i int) {
 	qs := m.openQuestions()
 	if i < 0 || i >= len(qs) {
 		return
 	}
 	m.q.focus, m.q.textMode, m.q.text = qs[i].ID, false, ""
-	m.q.cursor = m.defaultCursor(qs[i])
+	m.q.cursor = m.defaultCursor(qs[i].BlockedItem)
 	m.composer.Blur()
+	m.resizeLayout()
 	m.refreshViewportContent()
 }
 
 func (m *Model) leaveQuestion() {
 	m.q.focus, m.q.textMode, m.q.text = "", false, ""
-	if !m.transcriptFocus {
-		m.composer.Focus()
-	}
+	m.composer.Focus()
+	m.resizeLayout()
 	m.refreshViewportContent()
 }
 
-// handleQuestionKey gives a focused question the keys it uses. Other chords pass through.
-func (m Model) handleQuestionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+func (m Model) questionAction(action string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	q := m.questionByID(m.q.focus)
 	if q == nil {
 		m.leaveQuestion()
-		return m, nil, false
+		return m, nil
 	}
-	key := msg.String()
 	if ans, failed := m.q.failed[q.ID]; failed {
-		switch key {
-		case "r":
+		if action == "retry" {
 			delete(m.q.failed, q.ID)
-			return m, m.sendAnswer(*q, ans), true
-		case "esc":
-			m.leaveQuestion()
-			return m, nil, true
+			return m, m.sendAnswer(q.BlockedItem, ans)
 		}
+		return m, nil
 	}
 	if _, sending := m.q.sending[q.ID]; sending {
-		if key == "esc" {
-			m.leaveQuestion()
-		}
-		return m, nil, true
+		return m, nil
 	}
 	if m.q.textMode {
-		switch {
-		case key == "esc":
-			m.q.textMode = false
-		case key == "enter":
+		if action == "choose" {
 			if ans := strings.TrimSpace(m.q.text); ans != "" {
 				m.q.textMode = false
-				return m, m.sendAnswer(*q, ans), true
+				return m, m.sendAnswer(q.BlockedItem, ans)
 			}
-		case key == "backspace":
-			if r := []rune(m.q.text); len(r) > 0 {
-				m.q.text = string(r[:len(r)-1])
-			}
-		case key == " ":
-			m.q.text += " "
-		case len(msg.Runes) > 0 && !msg.Alt:
-			m.q.text += string(msg.Runes)
-		default:
-			return m, nil, false
-		}
-		m.refreshViewportContent()
-		return m, nil, true
-	}
-	switch key {
-	case "esc":
-		m.leaveQuestion()
-		return m, nil, true
-	case "tab", "shift+tab":
-		qs := m.openQuestions()
-		idx := slices.IndexFunc(qs, func(b brain.BlockedItem) bool { return b.ID == q.ID })
-		next := idx + pick(key == "tab", 1, -1)
-		if next >= 0 && next < len(qs) {
-			m.focusQuestion(next)
-			return m, nil, true
-		}
-		m.q.focus = ""
-		if key == "tab" && len(m.focusableItems()) > 0 {
-			m.setTranscriptFocus(true)
 		} else {
-			m.composer.Focus()
+			editLineInput(&m.q.text, msg)
 		}
-		m.refreshViewportContent()
-		return m, nil, true
-	case "up", "k":
-		m.q.cursor = max(0, m.q.cursor-1)
-	case "down", "j":
-		m.q.cursor = min(len(q.Options)-1, m.q.cursor+1)
-	case "enter":
-		if m.q.cursor >= 0 && m.q.cursor < len(q.Options) {
-			return m, m.sendAnswer(*q, q.Options[m.q.cursor]), true
-		}
-	case "t":
-		m.q.textMode = true
-	case "y", "n":
-		if yesNo(q.Options) {
-			return m, m.sendAnswer(*q, pick(key == "y", q.Options[0], q.Options[1])), true
-		}
-		return m, nil, true
-	default:
-		if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
-			if i := int(key[0] - '1'); i < len(q.Options) {
-				return m, m.sendAnswer(*q, q.Options[i]), true
-			}
-			return m, nil, true
-		}
-		return m, nil, false
+		return m, nil
 	}
-	m.refreshViewportContent()
-	return m, nil, true
+	switch action {
+	case "up":
+		m.q.cursor = max(0, m.q.cursor-1)
+	case "down":
+		m.q.cursor = min(len(q.Options)-1, m.q.cursor+1)
+	case "choose":
+		return m.chooseAnswer(*q, m.q.cursor)
+	case "write":
+		if !q.secret {
+			m.q.textMode = true
+			m.resizeLayout()
+		}
+	}
+	return m, nil
+}
+
+func (m Model) chooseAnswer(q dockQuestion, i int) (tea.Model, tea.Cmd) {
+	if i < 0 || i >= len(q.Options) {
+		return m, nil
+	}
+	if _, sending := m.q.sending[q.ID]; sending {
+		return m, nil
+	}
+	if !q.secret {
+		return m, m.sendAnswer(q.BlockedItem, q.Options[i])
+	}
+	p := m.pendingSecret
+	m.pendingSecret = nil
+	m.leaveQuestion()
+	if i != 0 {
+		return m, batchNonNil(m.startFileUpload(p.Remaining), m.setNotice("Dropped "+p.Filename, noticeTTL))
+	}
+	m.appendOCRContext(p.OCRText)
+	m.beginUploadBatch(append([]string{p.Filename}, p.Remaining...), "Attaching "+p.Filename)
+	proj, client := m.project, m.client
+	upload := withTimeoutCmd(90*time.Second, func(ctx context.Context) tea.Msg {
+		art, err := client.UploadArtifact(ctx, p.Path, proj)
+		if err != nil {
+			return filesUploadedMsg{err: err}
+		}
+		return filesUploadedMsg{artifacts: []brain.Artifact{*art}}
+	})
+	return m, batchNonNil(upload, m.ensureAnimTick(), m.launchUploadScan(p.Remaining))
 }
 
 // sendAnswer posts the answer. The question shows Sending answer until the server acknowledges.
@@ -345,15 +312,4 @@ func (m Model) handleQuestionAnswered(msg questionAnsweredMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	return m.submitComposerText(reply)
-}
-
-// cardQuestionLines are the lines under the card of an agent: its answered questions folded
-// to one line each, then its open ones. Only the first open question of the screen shows Tab.
-func (m Model) cardQuestionLines(agentID string, width int) []string {
-	lines := m.renderAnsweredQuestions(agentID, width)
-	open := m.openQuestions()
-	for _, q := range m.questionsOf(agentID) {
-		lines = append(lines, m.renderQuestion(q, width, len(open) > 0 && open[0].ID == q.ID)...)
-	}
-	return lines
 }

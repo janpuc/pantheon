@@ -80,7 +80,7 @@ func TestLessonsEndpointsHumanStatusAndAgentRejection(t *testing.T) {
 		t.Fatalf("missing lesson status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	if _, err := srv.Workflows.PantheonGET(ctx, "/api/v1/lessons/"+saved.ID+"/status"); err == nil {
+	if _, err := srv.CodeMode.APIGet(ctx, "/api/v1/lessons/"+saved.ID+"/status"); err == nil {
 		t.Fatal("in-process agent GET path accepted a lesson status route")
 	}
 	check, err := srv.Brain.Store.GetLesson(ctx, saved.ID)

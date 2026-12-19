@@ -35,7 +35,7 @@ func (s *Server) handleSpaceMakeLive() http.HandlerFunc {
 			return nil, wrapErr(http.StatusBadRequest, err)
 		}
 		if err != nil {
-			return map[string]any{"result": result, "error": err.Error()}, errStatus(http.StatusBadGateway, "%v", err)
+			return nil, wrapErr(http.StatusBadGateway, err)
 		}
 		return result, nil
 	})

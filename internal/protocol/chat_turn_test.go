@@ -78,7 +78,7 @@ func TestChatPeekUsesFastRoleAndSlimContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.Engines = engine.NewRegistry(&stubFallbackEngine{name: "api", fn: func(_ context.Context, req engine.TurnRequest, _ func(engine.StreamEvent)) (*engine.TurnResult, error) {
-		if req.Model != fast || req.MaxSteps != 3 || len(req.History) != 0 || strings.Contains(req.CompiledPacket, "compiled packet sentinel") || strings.Count(req.CompiledPacket, "| `Widgets") != 5 || strings.Count(req.CompiledPacket, "- Widgets support case") != 3 {
+		if req.Model != fast || req.MaxSteps != 3 || len(req.History) != 0 || strings.Contains(req.CompiledPacket, "compiled packet sentinel") || strings.Count(req.TurnContext, "| `Widgets") != 5 || strings.Count(req.TurnContext, "- Widgets support case") != 3 {
 			t.Errorf("unexpected peek request: %+v", req)
 		}
 		return &engine.TurnResult{Engine: "api", Model: req.Model, Text: "Done"}, nil

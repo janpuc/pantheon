@@ -7,7 +7,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 // TestFixedHeightPickerAndOverlayDiscreteScrollHaptics checks that the Picker keeps its
@@ -41,7 +40,7 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 	// strong pulse at the edge and silence while the cursor stays at the edge.
 	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
 	var fired []int
-	he := NewHapticsEngine(config.DefaultHapticsConfig())
+	he := NewHapticsEngine(true)
 	he.nowFn = func() time.Time { return now }
 	he.performFn = func(pattern int) bool {
 		fired = append(fired, pattern)
@@ -52,7 +51,7 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = updated.(Model)
-	if len(fired) != 1 || fired[0] != config.HapticPatternLight {
+	if len(fired) != 1 || fired[0] != hapticLight {
 		t.Fatalf("expected one light pulse moving the Picker down, got %v", fired)
 	}
 	now = now.Add(20 * time.Millisecond)
@@ -69,7 +68,7 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 	if len(fired) != 2 {
 		t.Fatalf("expected a pulse for every move that changes the cursor, got %v", fired)
 	}
-	if fired[len(fired)-1] != config.HapticPatternStrong {
+	if fired[len(fired)-1] != hapticStrong {
 		t.Fatalf("expected a strong pulse at the bottom edge, got %v", fired)
 	}
 	now = now.Add(500 * time.Millisecond)
@@ -84,31 +83,31 @@ func TestFixedHeightPickerAndOverlayDiscreteScrollHaptics(t *testing.T) {
 func TestShortcutsOverlayScrollIsDiscrete(t *testing.T) {
 	m := testModel(t, 100, 22)
 	m.openOverlay("keys")
-	before := m.keysCursor
+	before := m.shortcutsScroll
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = updated.(Model)
-	if m.keysCursor != before+1 {
-		t.Fatalf("expected the Shortcuts cursor to move down, got %d", m.keysCursor)
+	if m.shortcutsScroll != before+1 {
+		t.Fatalf("expected the Shortcuts cursor to move down, got %d", m.shortcutsScroll)
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	m = updated.(Model)
-	if m.keysCursor != before {
-		t.Fatalf("expected the Shortcuts cursor to move back up, got %d", m.keysCursor)
+	if m.shortcutsScroll != before {
+		t.Fatalf("expected the Shortcuts cursor to move back up, got %d", m.shortcutsScroll)
 	}
 }
 
-// TestPickerShowsTheScopeAndTheActiveModel checks the rows of the Picker.
-func TestPickerEmptyModelScope(t *testing.T) {
+// TestModelPickerShowsTheActiveModel checks the rows of the Picker.
+func TestPickerEmptyModelSearch(t *testing.T) {
 	m := testModel(t, 120, 36)
-	m.openOverlay("palette")
-	m.palette.Scope, m.palette.Query = pickerScopeModels, "no model here"
+	m = m.openPicker(true)
+	m.palette.Query = "no model here"
 	view := m.renderPicker(120, 30)
 	if !strings.Contains(view, "No models match") || strings.Contains(view, "create a Space") {
 		t.Errorf("unexpected Models empty state: %s", view)
 	}
 }
 
-func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
+func TestModelPickerShowsTheActiveModel(t *testing.T) {
 	m := testModel(t, 110, 32)
 	m.status = &StatusPayload{
 		ForegroundModel: "sub/agy/gemini-4-neon",
@@ -116,9 +115,9 @@ func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
 			LogicalModel: "sub/agy/gemini-4-neon", CostTier: "included", Enabled: true, RemainingPct: 88,
 		}},
 	}
-	m.openOverlay("picker")
+	m = m.openPicker(true)
 	rendered := stripOSCAndCSI(m.renderPicker(110, 30))
-	for _, want := range []string{"Chat models", "gemini-4-neon", "in use"} {
+	for _, want := range []string{"Chat model", "gemini-4-neon", "in use"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("expected the Picker to carry %q, got:\n%s", want, rendered)
 		}
@@ -131,11 +130,11 @@ func TestPickerShowsTheScopeAndTheActiveModel(t *testing.T) {
 func TestNarrowPickerKeepsLabelsAndEscape(t *testing.T) {
 	for _, size := range [][2]int{{60, 18}, {50, 15}, {40, 10}} {
 		m := testModel(t, size[0], size[1])
-		m.palette = PaletteState{Open: true, Scope: pickerScopeModels, Items: []PaletteItem{{
+		m.palette = PaletteState{Open: true, Models: true, Items: []PaletteItem{{
 			Label: "Full model name", Section: "Chat models", Detail: "Fast   A very long pool name with multiple windows and a long reset time", Kind: "select_model",
 		}}}
 		view := stripOSCAndCSI(m.renderPicker(size[0], size[1]-2))
-		for _, want := range []string{"Models", "Tab scope", "Esc", "Full model name"} {
+		for _, want := range []string{"Chat model", "Full model name"} {
 			if !strings.Contains(view, want) {
 				t.Errorf("%v: missing %q in %s", size, want, view)
 			}
@@ -151,7 +150,7 @@ func TestNarrowSlashDescriptionsClipAtWordBoundaries(t *testing.T) {
 	m.setComposerValue("/")
 	lines, _, _ := m.renderSlashMenu([]SlashCommand{{Cmd: "/in", Group: "Space", Arg: "<space>", Hint: "mount or create a Space with a long descriptive label", Key: "ctrl+p"}}, 40)
 	plain := stripOSCAndCSI(strings.Join(lines, "\n"))
-	if !strings.Contains(plain, "Esc") || !strings.Contains(plain, "create a→") {
+	if !strings.Contains(plain, "create a→") {
 		t.Errorf("word boundary and Esc not visible in %s", plain)
 	}
 }

@@ -9,55 +9,7 @@ import (
 	"time"
 
 	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/config"
 )
-
-func TestLocalExecAllowlistStrictness(t *testing.T) {
-	allow := config.DefaultLocalAutoAllowCommands()
-
-	allowed := []string{
-		"git status",
-		"git status -sb",
-		"git diff internal/tui/app.go",
-		"git log -n 5 --oneline",
-		"ls -la",
-		"rg TODO internal/",
-		"find . -maxdepth 2 -name '*.go'",
-		"cat README.md",
-		"head -n 20 main.go",
-		"tail -n 10 main.go",
-		"wc -l README.md",
-		"pwd",
-		"which go",
-	}
-	for _, cmd := range allowed {
-		if !IsCommandAutoAllowed(cmd, allow) {
-			t.Fatalf("expected safe read-only command to be auto-allowed: %q", cmd)
-		}
-	}
-
-	blocked := []string{
-		"",
-		"rm -rf /",
-		"git status && rm -rf /",
-		"git status; echo pwned",
-		"git status || id",
-		"cat foo | sh",
-		"ls > out.txt",
-		"cat < /etc/passwd",
-		"echo $(whoami)",
-		"echo `whoami`",
-		"git status\nrm -rf /",
-		"find . -delete",
-		"find . -exec rm {} +",
-		"go test ./...",
-	}
-	for _, cmd := range blocked {
-		if IsCommandAutoAllowed(cmd, allow) {
-			t.Fatalf("expected unsafe or non-allowlisted command to be blocked: %q", cmd)
-		}
-	}
-}
 
 func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 	root := t.TempDir()
@@ -66,7 +18,7 @@ func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root)
 
 	// 1. Auto-approved local.readFile inside pinned dir records SHA-256.
 	readResp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
@@ -138,60 +90,10 @@ func TestLocalWriteFileAutoSHA256ConflictAndRevert(t *testing.T) {
 	}
 }
 
-func TestLocalExecApprovalGateForNonAllowlistedCommand(t *testing.T) {
-	root := t.TempDir()
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
-	br.SetGuardMode("prompt")
-
-	// Non-allowlisted command in explicit guard_mode="prompt" pauses on inline approval event.
-	doneCh := make(chan codemode.LocalToolResponse, 1)
-	go func() {
-		doneCh <- br.HandleCall(context.Background(), codemode.LocalToolRequest{
-			CallID: "c-exec-1",
-			Method: "exec",
-			Args:   map[string]any{"cmd": "echo APPROVED_EXEC"},
-		})
-	}()
-
-	select {
-	case ev := <-br.Events:
-		if ev.Approval == nil || ev.Approval.Kind != "exec" || ev.Approval.Command != "echo APPROVED_EXEC" {
-			t.Fatalf("unexpected approval event: %+v", ev)
-		}
-		ev.Approval.Decision <- true
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for exec approval prompt")
-	}
-
-	resp := <-doneCh
-	if !resp.OK {
-		t.Fatalf("expected approved exec to succeed, got error: %s", resp.Error)
-	}
-	resMap, _ := resp.Result.(map[string]any)
-	if !strings.Contains(resMap["stdout"].(string), "APPROVED_EXEC") {
-		t.Fatalf("expected stdout to contain APPROVED_EXEC, got %+v", resMap)
-	}
-
-	// Denied non-allowlisted command returns "denied by user" cleanly without executing.
-	go func() {
-		doneCh <- br.HandleCall(context.Background(), codemode.LocalToolRequest{
-			CallID: "c-exec-2",
-			Method: "exec",
-			Args:   map[string]any{"cmd": "echo SHOULD_NOT_RUN"},
-		})
-	}()
-	ev := <-br.Events
-	ev.Approval.Decision <- false
-	denyResp := <-doneCh
-	if denyResp.OK || !strings.Contains(denyResp.Error, "denied by user") {
-		t.Fatalf("expected denied by user error, got ok=%v err=%q", denyResp.OK, denyResp.Error)
-	}
-}
-
 func TestLocalExecIntentGuardAutoAllowsAndHardBlocksWithoutPopups(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root, config.DefaultLocalAutoAllowCommands())
+	br := NewLocalBridgeClient("http://127.0.0.1:1", "", root)
 	// Default guard_mode must be "intent" (zero y/n popups).
 
 	// 1. Compound read-only command auto-allows immediately without any approval event.
@@ -231,9 +133,6 @@ func TestLocalExecIntentGuardAutoAllowsAndHardBlocksWithoutPopups(t *testing.T) 
 		}
 		select {
 		case ev := <-br.Events:
-			if ev.Approval != nil {
-				t.Fatalf("intent mode must NEVER emit y/n approval popup for %q", badCmd)
-			}
 			if ev.BlockedNotice == "" {
 				t.Fatalf("expected BlockedNotice for %q, got %+v", badCmd, ev)
 			}

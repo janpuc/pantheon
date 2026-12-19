@@ -85,20 +85,12 @@ func TestScanSecretsAndAttachmentGuard(t *testing.T) {
 	}
 }
 
-func TestSanitizersAndDeterministicTriage(t *testing.T) {
+func TestSanitizeTabTitle(t *testing.T) {
 	if got := SanitizeTabTitle(`"Fix SQLite · Lock — Now..."`); got != "Fix SQLite Lock Now" {
 		t.Fatalf("SanitizeTabTitle = %q, want %q", got, "Fix SQLite Lock Now")
 	}
 	if got := SanitizeTabTitle("One"); got != "" {
 		t.Fatalf("single-word title should be rejected, got %q", got)
-	}
-	if got := SanitizeNextStep("`run go test now.`"); got != "run go test now" {
-		t.Fatalf("SanitizeNextStep = %q", got)
-	}
-	out := "=== RUN TestAuth\npanic: runtime error: invalid memory address or nil pointer dereference\nFAIL\tpkg/auth\n"
-	triage := DeterministicTriageOutput(out)
-	if !strings.Contains(strings.ToLower(triage), "panic:") {
-		t.Fatalf("expected deterministic triage to capture panic line, got %q", triage)
 	}
 }
 

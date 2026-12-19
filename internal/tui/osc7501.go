@@ -18,7 +18,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/localai"
 )
 
@@ -304,7 +303,7 @@ func ApplySelectionHighlight(viewContent string, scrollOffset int, sel TextSelec
 	selStyle, lines := pick(light, lightSelStyle, darkSelStyle), strings.Split(viewContent, "\n")
 	for i, line := range lines {
 		docRow := scrollOffset + i
-		if docRow < startRow || docRow > endRow {
+		if docRow < startRow || docRow > endRow || strings.ContainsRune(line, kittyPlaceholder) {
 			continue
 		}
 		lineW := ansi.StringWidth(line)
@@ -328,6 +327,9 @@ func ExtractSelectionText(renderedLines []string, sel TextSelection) string {
 	raw := make([]string, 0, endRow-startRow+1)
 	for r := startRow; r <= endRow; r++ {
 		line := renderedLines[r]
+		if strings.ContainsRune(line, kittyPlaceholder) {
+			continue
+		}
 		slice := ansi.Strip(line)
 		if r == startRow || r == endRow {
 			c1, c2 := selectionRowCols(r, startRow, startCol, endRow, endCol, ansi.StringWidth(line))
@@ -428,36 +430,30 @@ func formatCopiedNotice(text string) string {
 // HapticsEngine manages calibrated macOS Force Touch tactile feedback with per-event patterns,
 // hover target deduplication, scroll-step cadence, boundary/edge detection, and cooldown gating.
 type HapticsEngine struct {
-	mu                                      sync.Mutex
-	cfg                                     config.HapticsConfig
-	nowFn                                   func() time.Time
-	performFn                               func(pattern int) bool
-	lastHoverTarget                         string
-	lastHoverAt, lastScrollAt, lastEdgeAt   time.Time
-	scrollSteps, lastScrollDir, lastEdgeDir int
-	atEdgeLatched                           bool
+	mu                                    sync.Mutex
+	enabled                               bool
+	nowFn                                 func() time.Time
+	performFn                             func(pattern int) bool
+	lastHoverTarget                       string
+	lastHoverAt, lastScrollAt, lastEdgeAt time.Time
+	lastEdgeDir                           int
+	atEdgeLatched                         bool
 }
 
-// NewHapticsEngine constructs a HapticsEngine initialized with merged defaults from cfg.
-func NewHapticsEngine(cfg config.HapticsConfig) *HapticsEngine {
-	return &HapticsEngine{cfg: cfg.Merge(), nowFn: time.Now, performFn: localai.PerformHaptic}
+const (
+	hapticLight  = 0
+	hapticMedium = 1
+	hapticStrong = 2
+)
+
+func NewHapticsEngine(enabled bool) *HapticsEngine {
+	return &HapticsEngine{enabled: enabled, nowFn: time.Now, performFn: localai.PerformHaptic}
 }
 
-func (h *HapticsEngine) Config() config.HapticsConfig {
-	if h == nil {
-		return config.DefaultHapticsConfig()
-	}
+func (h *HapticsEngine) setEnabled(enabled bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.cfg.Merge()
-}
-
-func (h *HapticsEngine) SetConfig(cfg config.HapticsConfig) {
-	if h != nil {
-		h.mu.Lock()
-		h.cfg, h.scrollSteps, h.lastScrollDir, h.atEdgeLatched, h.lastEdgeDir = cfg.Merge(), 0, 0, false, 0
-		h.mu.Unlock()
-	}
+	h.enabled = enabled
 }
 
 func (h *HapticsEngine) now() time.Time {
@@ -467,17 +463,11 @@ func (h *HapticsEngine) now() time.Time {
 	return time.Now()
 }
 
-func (h *HapticsEngine) emitLocked(patternName string) bool {
-	if !h.cfg.IsEnabled() || h.performFn == nil {
-		return false
-	}
-	if code := config.HapticPatternCode(patternName); code >= 0 {
-		return h.performFn(code)
-	}
-	return false
+func (h *HapticsEngine) emitLocked(pattern int) bool {
+	return h.enabled && h.performFn != nil && h.performFn(pattern)
 }
 
-func (h *HapticsEngine) emitWithCooldownLocked(last *time.Time, now time.Time, cdMs int, pattern string) bool {
+func (h *HapticsEngine) emitWithCooldownLocked(last *time.Time, now time.Time, cdMs, pattern int) bool {
 	if (!last.IsZero() && now.Sub(*last) < time.Duration(cdMs)*time.Millisecond) || !h.emitLocked(pattern) {
 		return false
 	}
@@ -485,30 +475,17 @@ func (h *HapticsEngine) emitWithCooldownLocked(last *time.Time, now time.Time, c
 	return true
 }
 
-func (h *HapticsEngine) triggerLocked(pattern func(config.HapticsConfig) string) bool {
+func (h *HapticsEngine) triggerLocked(pattern int) bool {
 	if h == nil {
 		return false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.emitLocked(pattern(h.cfg))
+	return h.emitLocked(pattern)
 }
 
-func (h *HapticsEngine) TriggerClick() bool {
-	return h.triggerLocked(func(c config.HapticsConfig) string { return c.Click })
-}
-func (h *HapticsEngine) TriggerTabAccept() bool {
-	return h.triggerLocked(func(c config.HapticsConfig) string { return c.TabAccept })
-}
-func (h *HapticsEngine) TriggerModeSwitch() bool {
-	return h.triggerLocked(func(c config.HapticsConfig) string { return c.ModeSwitch })
-}
-func (h *HapticsEngine) TriggerAlert() bool {
-	return h.triggerLocked(func(c config.HapticsConfig) string { return c.Alert })
-}
-func (h *HapticsEngine) PreviewPattern(n string) bool {
-	return h.triggerLocked(func(config.HapticsConfig) string { return n })
-}
+func (h *HapticsEngine) TriggerClick() bool { return h.triggerLocked(hapticMedium) }
+func (h *HapticsEngine) TriggerAlert() bool { return h.triggerLocked(hapticMedium) }
 
 func (h *HapticsEngine) TriggerHover(targetID string) bool {
 	if h == nil {
@@ -523,7 +500,7 @@ func (h *HapticsEngine) TriggerHover(targetID string) bool {
 		return false
 	}
 	h.lastHoverTarget = targetID
-	return h.emitWithCooldownLocked(&h.lastHoverAt, h.now(), h.cfg.EffectiveHoverCooldownMs(), h.cfg.Hover)
+	return h.emitWithCooldownLocked(&h.lastHoverAt, h.now(), 80, hapticLight)
 }
 
 func (h *HapticsEngine) triggerScroll(dir int, atEdge bool, nonEdge func(now time.Time) bool) bool {
@@ -534,12 +511,11 @@ func (h *HapticsEngine) triggerScroll(dir int, atEdge bool, nonEdge func(now tim
 	defer h.mu.Unlock()
 	now := h.now()
 	if atEdge {
-		h.scrollSteps = 0
 		if h.atEdgeLatched && (dir == 0 || dir == h.lastEdgeDir) {
 			return false
 		}
 		h.atEdgeLatched, h.lastEdgeDir = true, dir
-		return h.emitWithCooldownLocked(&h.lastEdgeAt, now, h.cfg.EffectiveEdgeCooldownMs(), h.cfg.ScrollEdge)
+		return h.emitWithCooldownLocked(&h.lastEdgeAt, now, 160, hapticStrong)
 	}
 	h.atEdgeLatched, h.lastEdgeDir = false, 0
 	return nonEdge(now)
@@ -547,22 +523,13 @@ func (h *HapticsEngine) triggerScroll(dir int, atEdge bool, nonEdge func(now tim
 
 func (h *HapticsEngine) TriggerScrollWheel(dir int, atEdge, crossedBoundary bool) bool {
 	return h.triggerScroll(dir, atEdge, func(now time.Time) bool {
-		if crossedBoundary {
-			h.scrollSteps = 0
-			cdMs := h.cfg.EffectiveScrollCooldownMs()
-			return h.emitWithCooldownLocked(&h.lastScrollAt, now, pick(cdMs > 0 && cdMs < 110, 110, cdMs), h.cfg.ScrollBoundary)
-		}
-		if dir != 0 && dir != h.lastScrollDir {
-			h.scrollSteps, h.lastScrollDir = 0, dir
-		}
-		h.scrollSteps++
-		return h.scrollSteps%h.cfg.EffectiveScrollEverySteps() == 0 && h.emitWithCooldownLocked(&h.lastScrollAt, now, h.cfg.EffectiveScrollCooldownMs(), h.cfg.ScrollWheel)
+		return crossedBoundary && h.emitWithCooldownLocked(&h.lastScrollAt, now, 110, hapticLight)
 	})
 }
 
 func (h *HapticsEngine) TriggerOverlayScroll(dir int, atEdge bool) bool {
 	return h.triggerScroll(dir, atEdge, func(now time.Time) bool {
-		return h.emitWithCooldownLocked(&h.lastScrollAt, now, max(60, h.cfg.EffectiveScrollCooldownMs()), h.cfg.ScrollBoundary)
+		return h.emitWithCooldownLocked(&h.lastScrollAt, now, 90, hapticLight)
 	})
 }
 

@@ -28,17 +28,17 @@ func questionModel(t *testing.T) Model {
 
 func (m *Model) draftForTest(text string) { m.setComposerValue(text) }
 
-// A question shows under its card, carries the one Tab hint, and never blocks anything.
-func TestQuestionsShowUnderTheirCardWithOneTabHint(t *testing.T) {
+// The oldest question stays docked and never steals the composer.
+func TestOldestQuestionStaysDocked(t *testing.T) {
 	m := questionModel(t)
-	plain := renderedStream(m)
-	for _, want := range []string{"◆ clock #2 · Where should the choice be saved?", "◆ clock #2 · Follow the system theme?"} {
+	plain := stripOSCAndCSI(m.View())
+	for _, want := range []string{"◆ clock #2 · Where should the choice be saved?", "keep this draft"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q, got:\n%s", want, plain)
 		}
 	}
-	if n := strings.Count(plain, "Tab answer"); n != 1 {
-		t.Fatalf("expected the Tab hint once, got %d:\n%s", n, plain)
+	if strings.Contains(plain, "Tab answer") || strings.Contains(plain, "Follow the system theme?") {
+		t.Fatalf("unexpected hint or second docked question:\n%s", plain)
 	}
 	if banner := m.renderBlockedBanner(90); banner != "" {
 		t.Fatalf("a question must not look like a Blocked item, got %q", banner)
@@ -54,7 +54,7 @@ func TestTabAnswersAQuestionWithOneKeyAndKeepsTheDraft(t *testing.T) {
 	if m.q.focus != "q1" {
 		t.Fatalf("expected Tab to focus the oldest question, got %q", m.q.focus)
 	}
-	if plain := renderedStream(m); !strings.Contains(plain, "[1] In this browser") || !strings.Contains(plain, "[t] Write an answer") || !strings.Contains(plain, "Esc later") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "1  In this browser") || !strings.Contains(plain, "t  Write an answer") || strings.Contains(plain, "keep this draft") {
 		t.Fatalf("expected the options with their keys, got:\n%s", plain)
 	}
 	next, cmd := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
@@ -62,7 +62,7 @@ func TestTabAnswersAQuestionWithOneKeyAndKeepsTheDraft(t *testing.T) {
 	if cmd == nil || m.q.sending["q1"] != "In the account" {
 		t.Fatalf("expected 2 to send the second option, sending=%v", m.q.sending)
 	}
-	if plain := renderedStream(m); !strings.Contains(plain, "Sending answer") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "Sending answer") {
 		t.Fatalf("expected Sending answer until acknowledged, got:\n%s", plain)
 	}
 	next, _ = m.Update(questionAnsweredMsg{item: m.blocked[0], answer: "In the account"})
@@ -83,7 +83,7 @@ func TestTabAnswersAQuestionWithOneKeyAndKeepsTheDraft(t *testing.T) {
 func TestYesNoTextAnswerAndEscape(t *testing.T) {
 	m := questionModel(t)
 	m.focusQuestion(1)
-	if plain := renderedStream(m); !strings.Contains(plain, "[y] Yes") || !strings.Contains(plain, "[n] No") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "y  Yes") || !strings.Contains(plain, "n  No") {
 		t.Fatalf("expected yes and no keys, got:\n%s", plain)
 	}
 	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
@@ -118,7 +118,7 @@ func TestAFailedAnswerKeepsTheAnswerAndOffersRetry(t *testing.T) {
 	m = next.(Model)
 	next, _ = m.Update(questionAnsweredMsg{item: m.blocked[0], answer: "Just for this visit", err: errors.New("offline")})
 	m = next.(Model)
-	if plain := renderedStream(m); !strings.Contains(plain, "could not send") || !strings.Contains(plain, "Just for this visit") || !strings.Contains(plain, "retry") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "Could not send") || !strings.Contains(plain, "Just for this visit") || !strings.Contains(plain, "r  Send again") {
 		t.Fatalf("expected a retry offer that keeps the answer, got:\n%s", plain)
 	}
 	if len(m.openQuestions()) != 2 {

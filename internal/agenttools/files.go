@@ -9,6 +9,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/redact"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 func (t *Toolset) confinedPath(path string) (string, error) {
@@ -93,6 +94,99 @@ exec git --literal-pathspecs ls-files -z --cached --others --exclude-standard --
 		return strings.Join(files[:limit], "\n") + "\n[file list truncated]", nil
 	}
 	return strings.Join(files, "\n"), nil
+}
+
+func (t *Toolset) findFiles(ctx context.Context, args struct {
+	Query string `json:"query"`
+	Path  string `json:"path"`
+	Limit int    `json:"limit"`
+}) (string, error) {
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		return "", fmt.Errorf("query is required")
+	}
+	path, err := t.confinedPath(args.Path)
+	if err != nil {
+		return "", err
+	}
+	out, err := t.fileExec(ctx, path, `
+exec git --literal-pathspecs ls-files -z --cached --others --exclude-standard -- "$1"
+`, runtime.ExecOpts{})
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	for file := range strings.SplitSeq(out, "\x00") {
+		if file != "" {
+			files = append(files, file)
+		}
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	limit := positiveOr(args.Limit, 15)
+	if limit > 50 {
+		limit = 50
+	}
+	ranked, backend, err := spotlight.RankPaths(ctx, t.opts.Spotlight, query, files, limit)
+	if err != nil {
+		return "", err
+	}
+	if len(ranked) == 0 {
+		return "No matching files.", nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Ranked %d files (%s):\n", len(files), backend)
+	for _, item := range ranked {
+		fmt.Fprintf(&b, "%.2f  %s\n", item.Score, item.Text)
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+func (t *Toolset) spotFile(ctx context.Context, args struct {
+	Path  string `json:"path"`
+	Query string `json:"query"`
+	Limit int    `json:"limit"`
+}) (string, error) {
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		return "", fmt.Errorf("query is required")
+	}
+	path, err := t.requiredFilePath(args.Path)
+	if err != nil {
+		return "", err
+	}
+	data, _, err := t.readExistingFile(ctx, path, false)
+	if err != nil {
+		return "", err
+	}
+	limit := positiveOr(args.Limit, 20)
+	if limit > 80 {
+		limit = 80
+	}
+	scored, backend, err := spotlight.SpotLines(ctx, t.opts.Spotlight, query, "spot "+path, redact.RedactText(strings.ToValidUTF8(data, "\uFFFD")), limit)
+	if err != nil {
+		return "", err
+	}
+	if len(scored) == 0 {
+		return "No lines to score.", nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Top lines in %s (%s):\n", path, backend)
+	for _, sl := range scored {
+		fmt.Fprintf(&b, "%5d  %.2f  %s\n", sl.Line, sl.Score, sl.Text)
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+func (t *Toolset) readOutput(_ context.Context, args struct {
+	ID         string `json:"id"`
+	OffsetLine int    `json:"offset_line"`
+	LimitLines int    `json:"limit_lines"`
+}) (string, error) {
+	if t.opts.ShapeState == nil {
+		return "", fmt.Errorf("no spilled outputs in this run")
+	}
+	return t.opts.ShapeState.ReadSpill(args.ID, args.OffsetLine, args.LimitLines)
 }
 
 type readFileArgs struct {

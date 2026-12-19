@@ -7,13 +7,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 // streamOpts returns the render options of a deterministic transcript render.
 func streamOpts() StreamRenderOptions {
 	return StreamRenderOptions{
-		Width: 100, Height: 36, Now: testClock, Keys: config.DefaultKeyMap(),
+		Width: 100, Height: 36, Now: testClock,
 		ModelName: func(model string) string { return model },
 	}
 }
@@ -109,7 +108,7 @@ func TestErrorItemRendersWhatHappenedWhatSurvivedAndWhatToDo(t *testing.T) {
 	}}
 	doc, _, _, _ := renderStreamDocument(ThemeByName("dark"), items, streamOpts())
 	out := ansi.Strip(doc)
-	for _, want := range []string{"The reply was lost", "Your draft is safe", "Try again in a moment", "retry"} {
+	for _, want := range []string{"The reply was lost", "Your draft is safe", "Try again in a moment", "technical details"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected the error to carry %q, got:\n%s", want, out)
 		}
@@ -135,21 +134,6 @@ func TestCodeBlockHasACopyZoneWithTheCleanCode(t *testing.T) {
 	want := "package main\n\nfunc main() {}"
 	if codeZone.Ref != want {
 		t.Fatalf("expected the clean code %q, got %q", want, codeZone.Ref)
-	}
-}
-
-// TestTranscriptFocusMarksTheFocusedBlock checks the block cursor.
-func TestTranscriptFocusMarksTheFocusedBlock(t *testing.T) {
-	items := []ChatItem{
-		{Role: "user", Text: "first"},
-		{Role: "assistant", Text: "second", Model: "test/model"},
-	}
-	opts := streamOpts()
-	opts.FocusedIdx = 1
-	doc, _, _, _ := renderStreamDocument(ThemeByName("dark"), items, opts)
-	out := ansi.Strip(doc)
-	if !strings.Contains(out, "┃") {
-		t.Fatalf("expected the focused block to carry the cursor, got:\n%s", out)
 	}
 }
 

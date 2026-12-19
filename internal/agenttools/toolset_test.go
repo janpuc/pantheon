@@ -14,6 +14,7 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 func localToolset(t *testing.T, opts Options) (*Toolset, string) {
@@ -224,15 +225,10 @@ func TestDispatchOptionalToolsAndFinish(t *testing.T) {
 		QueryMetrics: func(_ context.Context, promql string) (string, error) {
 			return promql, nil
 		},
-		PantheonGET: func(_ context.Context, path string) (string, error) {
-			return path, nil
-		},
 	})
 	callTool(t, tools, "run_sensors", nil, false, "go-test: passed")
 	callTool(t, tools, "query_metrics", map[string]any{"promql": "up"}, false, "up")
 	callTool(t, tools, "query_logs", map[string]any{"logsql": "query"}, true, "unavailable")
-	callTool(t, tools, "pantheon_api", map[string]any{"path": "https://example.com"}, true, "local Pantheon API path")
-	callTool(t, tools, "pantheon_api", map[string]any{"path": "/api/v1/status"}, false, "/api/v1/status")
 	callTool(t, tools, "finish", map[string]any{"summary": "done"}, false, "done")
 }
 
@@ -240,8 +236,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 	tools, _ := localToolset(t, Options{
 		QueryMetrics: func(context.Context, string) (string, error) { return "", nil },
 		QueryLogs:    func(context.Context, string, int) (string, error) { return "", nil },
-		PantheonGET:  func(context.Context, string) (string, error) { return "", nil },
-		ExecCode:     func(_ context.Context, script string) (string, error) { return "ran " + script, nil },
+		ExecCode: func(_ context.Context, script string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			return "ran " + script, nil
+		},
 		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
 			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
 		},
@@ -251,6 +248,7 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
 			return kind + " " + question + " " + evidence, nil
 		},
+		AskUser: func(context.Context, string, []string, string) (string, error) { return "", nil },
 	})
 	var got []string
 	for _, d := range tools.tools() {
@@ -263,7 +261,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 
 func TestDispatchCodeAndAskAdvisor(t *testing.T) {
 	tools, _ := localToolset(t, Options{
-		ExecCode: func(_ context.Context, script string) (string, error) { return "script:" + script, nil },
+		ExecCode: func(_ context.Context, script string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			return "script:" + script, nil
+		},
 		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
 			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
 		},
@@ -340,7 +340,7 @@ func TestCollectChangeKeepsWorkAndReportsPublishRejections(t *testing.T) {
 func TestDispatchAbortsWhenObserveRejects(t *testing.T) {
 	ran := false
 	tools, _ := localToolset(t, Options{
-		ExecCode: func(context.Context, string) (string, error) {
+		ExecCode: func(context.Context, string, map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			ran = true
 			return "ran", nil
 		},
@@ -380,4 +380,99 @@ func TestDispatchGateRunsBeforeObserve(t *testing.T) {
 	if _, _, _ = ts.Dispatch(t.Context(), "list_files", `{"path":"."}`); observed != 1 {
 		t.Fatalf("allowed call was not observed: observed=%d", observed)
 	}
+}
+
+func visibleToolNames(tools *Toolset) []string {
+	var names []string
+	for _, raw := range tools.OpenAITools() {
+		names = append(names, raw["function"].(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+func TestToolSchemaIsFixedAndUseCallsAnyTool(t *testing.T) {
+	var repoTools []string
+	var readOut string
+	tools, dir := localToolset(t, Options{
+		ExecCode: func(ctx context.Context, _ string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			for name := range repo {
+				repoTools = append(repoTools, name)
+			}
+			out, err := repo["read_file"](ctx, json.RawMessage(`{"path":"a.txt"}`))
+			readOut = out
+			return "ok", err
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal(tools.OpenAITools())
+	if got := visibleToolNames(tools); !slices.Equal(got, []string{"code", "tools", "use", "finish"}) {
+		t.Fatalf("an agent sees code, tools, use and finish only, got %v", got)
+	}
+	callTool(t, tools, "tools", nil, false, "edit_file(")
+	callTool(t, tools, "tools", map[string]any{"query": "edit run"}, false, "use({name, args})")
+	callTool(t, tools, "use", map[string]any{"name": "write_file", "args": map[string]any{"path": "b.txt", "content": "x"}}, false, "")
+	if b, err := os.ReadFile(filepath.Join(dir, "b.txt")); err != nil || string(b) != "x" {
+		t.Fatalf("use write_file wrote %q, %v", b, err)
+	}
+	if out, failed, finished := tools.Dispatch(t.Context(), "use", `{"name":"finish","args":{"summary":"done"}}`); out != "done" || failed || !finished {
+		t.Fatalf("use finish must finish, got %q %v %v", out, failed, finished)
+	}
+	after, _ := json.Marshal(tools.OpenAITools())
+	if string(before) != string(after) {
+		t.Fatal("the tool schema must not change inside a run, or the prompt cache misses")
+	}
+	if name, args := UnwrapUse("use", `{"name":"use","args":{}}`); name != "use" || args == "{}" {
+		t.Fatalf("use cannot call use, got %s %s", name, args)
+	}
+	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "ok")
+	slices.Sort(repoTools)
+	if !slices.Equal(repoTools, []string{"find_files", "git_diff", "list_files", "read_file", "read_output", "search", "spot"}) {
+		t.Fatalf("code gets the read only repository tools, got %v", repoTools)
+	}
+	if !strings.Contains(readOut, "hello") {
+		t.Fatalf("repo.read_file reads the work dir, got %q", readOut)
+	}
+}
+
+func TestSpotlightFindSpotAndOutputFolding(t *testing.T) {
+	state := spotlight.NewShapeState()
+	tools, dir := localToolset(t, Options{
+		Spotlight:  spotlight.LexicalScorer{},
+		ShapeState: state,
+		ShapeContext: func() spotlight.State {
+			return spotlight.State{Task: "Fix glob timeout failure", Intent: "find failing glob timeout test"}
+		},
+	})
+	for rel, body := range map[string]string{
+		"apps/auth/handoff.go": "package auth\nfunc verifyHandoffCode(c string) bool { return len(c) == 6 }\n",
+		"docs/about.md":        "# About\nGeneral project documentation.\n",
+	} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("git", "-C", dir, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+
+	found := callTool(t, tools, "find_files", map[string]any{"query": "where does handoff verify codes"}, false, "apps/auth/handoff.go")
+	if strings.Index(found, "apps/auth/handoff.go") > strings.Index(found, "docs/about.md") && strings.Contains(found, "docs/about.md") {
+		t.Fatalf("expected handoff.go ahead of about.md:\n%s", found)
+	}
+	callTool(t, tools, "spot", map[string]any{"path": "apps/auth/handoff.go", "query": "verifyHandoffCode"}, false, "verifyHandoffCode")
+
+	// Long noisy command output gets shaped and spilled; read_output recovers any folded line.
+	longCmd := `i=1; while [ $i -le 140 ]; do if [ $i -eq 75 ]; then echo "FAIL: TestGlobTimeout timed out waiting on future.result"; else echo "ok   pkg/mod$i  0.01s passing verbose unit test log entry number $i"; fi; i=$((i+1)); done`
+	shaped := callTool(t, tools, "run", map[string]any{"command": longCmd}, false, "FAIL: TestGlobTimeout")
+	if !strings.Contains(shaped, "[spotlight:") || !strings.Contains(shaped, `read_output(id="out-1"`) {
+		t.Fatalf("expected spotlight fold marker with read_output pointer:\n%s", shaped)
+	}
+	callTool(t, tools, "read_output", map[string]any{"id": "out-1", "offset_line": 20, "limit_lines": 5}, false, "pkg/mod20")
 }

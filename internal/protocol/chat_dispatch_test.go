@@ -23,8 +23,8 @@ import (
 
 type chatTestRunStarter func(context.Context, string, string, string) (*brain.Run, error)
 
-func (f chatTestRunStarter) StartRun(ctx context.Context, space, prompt, repo string, _ brain.RunBudget) (*brain.Run, error) {
-	return f(ctx, space, prompt, repo)
+func (f chatTestRunStarter) StartRun(ctx context.Context, req codemode.StartRunRequest) (*brain.Run, error) {
+	return f(ctx, req.ProjectID, req.Prompt, req.RepoURL)
 }
 
 func mcpStartRun(h http.Handler, rawURL, name string) error {

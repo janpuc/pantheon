@@ -262,23 +262,19 @@ func (e *Engine) crossSpaceRunPolicy(ctx context.Context, parentSpace, targetSpa
 }
 
 type RunStarter interface {
-	StartRun(ctx context.Context, projectID, prompt, repoURL string, budget brain.RunBudget) (*brain.Run, error)
+	StartRun(context.Context, StartRunRequest) (*brain.Run, error)
 }
 
-// ForkRunRequest carries the parent lineage and effective route policy for a cross-Space run.
-type ForkRunRequest struct {
+// StartRunRequest includes the parent lineage and route policy for child runs.
+type StartRunRequest struct {
 	ProjectID        string
 	Prompt           string
 	RepoURL          string
 	Budget           brain.RunBudget
+	Live             bool
 	ParentRunID      string
 	InheritedPurpose string
 	MCPRoutePolicy   *brain.ProjectManifest
-}
-
-// ForkRunStarter starts a child run with parent lineage and an optional MCP route restriction.
-type ForkRunStarter interface {
-	StartForkRun(ctx context.Context, req ForkRunRequest) (*brain.Run, error)
 }
 
 type RunCanceller interface {
@@ -367,6 +363,9 @@ type ExecRequest struct {
 	RunID     string `json:"run_id,omitempty"`
 	// Model is the exact model that is running this code. Notes it leaves carry it.
 	Model string `json:"model,omitempty"`
+	// Repo holds the read only repository tools of the Agent running this code. They become
+	// the repo namespace, so one script can read many files and searches in parallel.
+	Repo map[string]func(context.Context, json.RawMessage) (string, error) `json:"-"`
 }
 
 type ExecResult struct {
@@ -398,7 +397,13 @@ type Engine struct {
 	poolCtx      context.Context
 	poolCancel   context.CancelFunc
 	poolWG       sync.WaitGroup
+	// APIGet backs pantheon.get with read only Pantheon API paths.
+	APIGet APIGetter
 }
+
+// APIGetter reads one local Pantheon API path for pantheon.get. The server sets it and keeps
+// the list of readable paths.
+type APIGetter func(ctx context.Context, path string) (string, error)
 
 func NewEngine(b *brain.Engine, mcpClient MCPClient, llm LLMCaller) *Engine {
 	return &Engine{Brain: b, MCP: mcpClient, LLM: llm, Web: NewWebClient(""), poolSize: DefaultIsolatePoolSize}
@@ -558,11 +563,13 @@ declare const pantheon: {
   listNotes(opts?: { scope?: string; author?: string; model?: string; limit?: number; all?: boolean }): Array<{ id: string; scope: string; layer: string; statement: string; author?: string; model?: string; about?: string[] }>;
   recallAcrossProjects(query: string, limit?: number): Array<{ id: string; scope: string; layer: string; statement: string; score: number }>;
   // Start a worker only when the user asks to change files in a Space. Answer questions, planning, reviews and research in the conversation.
-  startRun(projectId: string, prompt: string, repoUrl?: string, budget?: { max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
+  startRun(projectId: string, prompt: string, repoUrl?: string, opts?: { live?: boolean; max_steps?: number; max_wall_sec?: number; max_tokens?: number; max_input_tokens?: number; max_cost_usd?: number }): { id: string; project_id: string; status: string; model?: string; budget: any };
   cancelRun(runId: string, reason?: string): { id: string; status: string; status_reason?: string };
   // Send a note to a running agent. It is read at the next step, or at once when immediate is true.
   steerRun(runId: string, note: string, immediate?: boolean): any;
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
+  /** Read only GET of a local API path such as /api/v1/runs/<id>/trace. */
+  get(path: string): any;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
   // List open Blocked items and Questions waiting for the user (optional Space filter).
   listBlocked(spaceId?: string): Array<{ id: string; space_id: string; agent_id?: string; kind: string; title: string; command?: string; options?: string[]; default_answer?: string; resume?: string }>;
@@ -586,7 +593,9 @@ declare const pantheon: {
   pickArena(id: string, opts?: { winner_agent_id?: string; remix_prompt?: string; source_agent_ids?: string[] }): any;
   // Flow helpers for Overnight Cook, Spark-to-Live, checked rules, watchers, and resume.
   startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
-  makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): any;
+  makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): { space_id: string; stage: string; url: string; warning: string };
+  // Open the user's requested Space or Agent in the current Stream client.
+  navigate(target: { space_id: string } | { run_id: string }): { space_id?: string; run_id?: string };
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
   // Ask the user a preference question with options. The conversation goes on with the default.
   ask(question: string, options: string[], defaultOption: string): { id: string };
@@ -699,7 +708,7 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 			byServer[m.tool.Server] = append(byServer[m.tool.Server], m.tool)
 		}
 		sort.Strings(servers)
-		b.WriteString("declare const mcp: {\n  call(server: string, tool: string, args?: Record<string, any>): any;\n")
+		b.WriteString("declare const mcp: {\n  call(server: string, tool: string, args?: Record<string, any>): any;\n  discover(query?: string): string;\n")
 		for _, srv := range servers {
 			fmt.Fprintf(&b, "  %q: {\n", srv)
 			for _, t := range byServer[srv] {
@@ -1253,7 +1262,34 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 	listDecisions := hostMethod{softBrain: true, emptyList: true, fn: func(_ hostArgs) (any, error) {
 		return e.Brain.Store.ListInboxTasks(ctx, false)
 	}}
+	if len(req.Repo) > 0 {
+		repo := map[string]hostMethod{}
+		for name, call := range req.Repo {
+			repo[name] = hostMethod{fn: func(a hostArgs) (any, error) {
+				raw := a.rawJSON(0)
+				if raw == nil {
+					raw = json.RawMessage(`{}`)
+				}
+				return call(ctx, raw)
+			}}
+		}
+		reg("repo", repo)
+	}
 	reg("pantheon", map[string]hostMethod{
+		"get": {minArgs: 1, fn: func(a hostArgs) (any, error) {
+			if e.APIGet == nil {
+				return nil, fmt.Errorf("pantheon.get is not available here")
+			}
+			out, err := e.APIGet(ctx, a.trimStr(0, ""))
+			if err != nil {
+				return nil, err
+			}
+			var v any
+			if json.Unmarshal([]byte(out), &v) == nil {
+				return v, nil
+			}
+			return out, nil
+		}},
 		"readState": bindHostMethod(0, false, func(a hostArgs) (any, error) {
 			state := map[string]any{}
 			if !hasBrain {
@@ -1452,10 +1488,13 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if pureRunQuestion(prompt) {
 				return nil, fmt.Errorf("This brief is a question, not a file change. Answer it directly in the conversation.")
 			}
-			var budget brain.RunBudget
+			var opts struct {
+				brain.RunBudget
+				Live bool `json:"live"`
+			}
 			if a.has(3) {
-				if err := a.jsonInto(3, &budget); err != nil {
-					return nil, fmt.Errorf("invalid run budget: %w", err)
+				if err := a.jsonInto(3, &opts); err != nil {
+					return nil, fmt.Errorf("invalid run options: %w", err)
 				}
 			}
 			parentSpace := firstStr(req.ProjectID, SpaceIDFromContext(ctx))
@@ -1474,20 +1513,10 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 				inheritedPurpose = "self"
 			}
 			if e.Runs != nil {
-				if fork, ok := e.Runs.(ForkRunStarter); ok && (crossSpace || routePolicy != nil || inheritedPurpose != "" || parentRunID != "") {
-					run, err := fork.StartForkRun(ctx, ForkRunRequest{
-						ProjectID: pid, Prompt: prompt, RepoURL: repoURL, Budget: budget,
-						ParentRunID: parentRunID, InheritedPurpose: inheritedPurpose, MCPRoutePolicy: routePolicy,
-					})
-					if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
-						observeRunDispatch(ctx, run)
-					}
-					return run, err
-				}
-				if crossSpace {
-					return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
-				}
-				run, err := e.Runs.StartRun(ctx, pid, prompt, repoURL, budget)
+				run, err := e.Runs.StartRun(ctx, StartRunRequest{
+					ProjectID: pid, Prompt: prompt, RepoURL: repoURL, Budget: opts.RunBudget, Live: opts.Live,
+					ParentRunID: parentRunID, InheritedPurpose: inheritedPurpose, MCPRoutePolicy: routePolicy,
+				})
 				if err == nil && run != nil && (run.Status == "running" || run.Status == "succeeded") {
 					observeRunDispatch(ctx, run)
 				}
@@ -1496,11 +1525,26 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			if !hasBrain {
 				return nil, fmt.Errorf("run starter not configured")
 			}
-			if crossSpace {
-				return nil, fmt.Errorf("run starter does not support restricted cross-Space forks")
+			if crossSpace || opts.Live {
+				return nil, fmt.Errorf("workflow run starter is not configured")
 			}
-			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: budget, StartedAt: time.Now().UTC()}
+			run := &brain.Run{ID: brain.NewID(), ProjectID: pid, Status: "queued", Budget: opts.RunBudget, StartedAt: time.Now().UTC()}
 			return run, e.Brain.Store.UpsertRun(ctx, run)
+		}),
+		"navigate": bindHostMethod(1, false, func(a hostArgs) (any, error) {
+			var target NavigationTarget
+			if err := a.jsonInto(0, &target); err != nil {
+				return nil, fmt.Errorf("invalid navigation target: %w", err)
+			}
+			target.SpaceID, target.RunID = strings.TrimSpace(target.SpaceID), strings.TrimSpace(target.RunID)
+			if (target.SpaceID == "") == (target.RunID == "") {
+				return nil, fmt.Errorf("specify one space_id or run_id")
+			}
+			navigate, _ := ctx.Value(navigationKey{}).(func(NavigationTarget) error)
+			if navigate == nil {
+				return nil, fmt.Errorf("navigation requires an open Stream")
+			}
+			return target, navigate(target)
 		}),
 		"cancelRun": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			id := a.trimStr(0, "")
@@ -1885,6 +1929,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		effectiveSpaceID = SpaceIDFromContext(ctx)
 	}
 	_ = registerNamespace(jsCtx, "mcp_host", hasBrain, map[string]hostMethod{
+		"discover": {fn: func(a hostArgs) (any, error) {
+			return e.DiscoverAPIs(ctx, a.str(0, ""), nil)
+		}},
 		"call": {minArgs: 2, redact: true, fn: func(a hostArgs) (any, error) {
 			if e.MCP == nil {
 				return nil, fmt.Errorf("mcp client not configured")
@@ -1927,7 +1974,7 @@ globalThis.console = {
 };
 %s
 const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}]))) : undefined });
-const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])) };
+const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])), discover: q => __bridge_mcp_host("discover", JSON.stringify([q || ""])) };
 for (const s of %s) { if (s && !(s in __mcpTarget)) __mcpTarget[s] = __makeMCP(s); }
 globalThis.mcp = new Proxy(__mcpTarget, { get: (t, p) => p in t ? t[p] : (typeof p === "string" ? __makeMCP(p) : undefined) });
 globalThis.recipes = {};

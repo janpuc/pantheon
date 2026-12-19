@@ -24,9 +24,8 @@ export interface TaskItem { id: string; project_id: string; title: string; brief
 export interface ProjectResume { current_state: string; last_verified_artifact?: string; next_suggested_action: string; }
 export interface ProjectRepo { name: string; url: string; default_branch?: string; role?: string; }
 export type SpaceStage = "idea" | "building" | "live" | "parked";
-export type LegacySpaceStage = "spark" | "shaping" | "shipping" | "maintaining" | "archived";
 export interface Project {
-  id: string; name: string; stage: SpaceStage | LegacySpaceStage; stage_label?: string;
+  id: string; name: string; stage: SpaceStage; stage_label?: string; live_url: string;
   default_branch: string; manifest?: { repos?: ProjectRepo[] }; resume?: ProjectResume; wake_condition?: string;
   repo_url?: string; delivery?: "auto" | "review" | string; last_touched_at?: string; created_at?: string; updated_at?: string;
 }
@@ -66,7 +65,7 @@ export interface StreamEventRecord {
     text?: string; thinking?: string; role?: string; model?: string; route_reason?: string; quota_warning?: string;
     engine?: string; input_tokens?: number; cached_tokens?: number; output_tokens?: number; cost_usd?: number;
     ttft_ms?: number; duration_ms?: number; tokens_per_sec?: number; tool_traces?: ToolTrace[]; attachments?: ArtifactMeta[];
-    dispatches?: DispatchRef[];
+    state?: string; url?: string;
   };
 }
 // DispatchRef is work the Mouth started in a turn, sent at once as the dispatch event.
@@ -102,6 +101,8 @@ export interface BlockedItemV2 {
   opened_at: string;
   closed_at?: string;
   answer_json?: unknown;
+  options?: string[];
+  default?: string;
 }
 
 export interface PreviewV2 {
@@ -119,7 +120,7 @@ export interface PreviewV2 {
 
 export interface WhereWeAreCard {
   space_id: string;
-  stage: SpaceStage | LegacySpaceStage | string;
+  stage: SpaceStage;
   last_landed?: string;
   active_agents: string[];
   open_blocked: number;
@@ -164,19 +165,9 @@ export interface MakeLiveInput {
 
 export interface MakeLiveResult {
   space_id: string;
-  slug: string;
+  stage: SpaceStage;
   url: string;
-  image: string;
-  deploy_path: string;
-  manifests?: Record<string, string>;
-  watcher_id?: string;
-  commit?: string;
-  source_commit: string;
-  warning?: string;
-  built: boolean;
-  verified: boolean;
-  dry_run: boolean;
-  stage?: SpaceStage | LegacySpaceStage | string;
+  warning: string;
 }
 
 export interface CheckedRule {

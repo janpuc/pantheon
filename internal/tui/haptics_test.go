@@ -8,7 +8,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/muesli/termenv"
 )
@@ -17,7 +16,7 @@ func TestHapticsEngineCadenceCooldownsAndHoverDedupe(t *testing.T) {
 	now := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
 	var fired []int
 
-	eng := NewHapticsEngine(config.DefaultHapticsConfig())
+	eng := NewHapticsEngine(true)
 	eng.nowFn = func() time.Time { return now }
 	eng.performFn = func(pattern int) bool {
 		fired = append(fired, pattern)
@@ -39,44 +38,16 @@ func TestHapticsEngineCadenceCooldownsAndHoverDedupe(t *testing.T) {
 	if !eng.TriggerHover("tab:projects") {
 		t.Fatalf("expected hover after 80ms cooldown on new target to fire")
 	}
-	if len(fired) != 2 || fired[0] != config.HapticPatternLight || fired[1] != config.HapticPatternLight {
+	if len(fired) != 2 || fired[0] != hapticLight || fired[1] != hapticLight {
 		t.Fatalf("expected 2 light hover pulses, got %v", fired)
 	}
 
-	// 2. Scroll wheel defaults to "off" (quiet out of the box), opt-in via config respects scroll_every_steps=6 and scroll_cooldown_ms=90ms.
-	fired = nil
-	now = now.Add(200 * time.Millisecond)
 	for i := 0; i < 12; i++ {
 		now = now.Add(100 * time.Millisecond)
 		if eng.TriggerScrollWheel(1, false, false) {
-			t.Fatalf("default scroll_wheel=off must not fire wheel ticks")
+			t.Fatal("a wheel move inside a turn must stay quiet")
 		}
 	}
-	cfg := config.DefaultHapticsConfig()
-	cfg.ScrollWheel = "light"
-	eng.SetConfig(cfg)
-	for i := 1; i <= 5; i++ {
-		now = now.Add(100 * time.Millisecond)
-		if eng.TriggerScrollWheel(1, false, false) {
-			t.Fatalf("step %d of 6 should not fire", i)
-		}
-	}
-	now = now.Add(100 * time.Millisecond)
-	if !eng.TriggerScrollWheel(1, false, false) {
-		t.Fatalf("step 6 of 6 should fire scroll_wheel when enabled")
-	}
-	// Immediate next 6 steps within 90ms cooldown must be gated.
-	now = now.Add(20 * time.Millisecond)
-	for i := 0; i < 5; i++ {
-		eng.TriggerScrollWheel(1, false, false)
-	}
-	if eng.TriggerScrollWheel(1, false, false) {
-		t.Fatalf("scroll_wheel inside 90ms cooldown should be suppressed")
-	}
-	if len(fired) != 1 || fired[0] != config.HapticPatternLight {
-		t.Fatalf("expected 1 light scroll_wheel pulse, got %v", fired)
-	}
-
 	// 3. Scroll boundary (110ms cooldown) vs one-shot strong scroll_edge (latched until scrolling away).
 	fired = nil
 	now = now.Add(200 * time.Millisecond)
@@ -102,19 +73,15 @@ func TestHapticsEngineCadenceCooldownsAndHoverDedupe(t *testing.T) {
 	if !eng.TriggerScrollWheel(1, true, false) {
 		t.Fatalf("expected scroll_edge to fire again after scrolling away and re-arriving")
 	}
-	if len(fired) != 3 || fired[0] != config.HapticPatternLight || fired[1] != config.HapticPatternStrong || fired[2] != config.HapticPatternStrong {
+	if len(fired) != 3 || fired[0] != hapticLight || fired[1] != hapticStrong || fired[2] != hapticStrong {
 		t.Fatalf("unexpected boundary/edge pulse sequence: %v", fired)
 	}
 
-	// 4. tab_accept and mode_switch default to "off".
 	fired = nil
-	if eng.TriggerTabAccept() || eng.TriggerModeSwitch() {
-		t.Fatalf("expected tab_accept and mode_switch to default to off")
-	}
 	if !eng.TriggerClick() || !eng.TriggerAlert() {
 		t.Fatalf("expected click and alert to fire by default")
 	}
-	if len(fired) != 2 || fired[0] != config.HapticPatternMedium || fired[1] != config.HapticPatternMedium {
+	if len(fired) != 2 || fired[0] != hapticMedium || fired[1] != hapticMedium {
 		t.Fatalf("expected medium pulses for click and alert, got %v", fired)
 	}
 }
@@ -218,7 +185,7 @@ func TestScrollEdgeOneShotAndZeroStationaryBuzz(t *testing.T) {
 		t.Fatalf("expected viewport to reach top edge, got YOffset=%d", m.viewport.YOffset)
 	}
 	for _, p := range fired {
-		if p == config.HapticPatternStrong {
+		if p == hapticStrong {
 			strongCount++
 		}
 	}
@@ -311,7 +278,7 @@ func TestHoverHapticsStrictlyPairedWithVisibleHeaderHighlight(t *testing.T) {
 	now = now.Add(200 * time.Millisecond)
 	updated, _ = m.Update(tea.MouseMsg{X: 12, Y: headerScreenY, Action: tea.MouseActionMotion})
 	m = updated.(Model)
-	if len(fired) != 1 || fired[0] != config.HapticPatternLight {
+	if len(fired) != 1 || fired[0] != hapticLight {
 		t.Fatalf("expected 1 light hover tick on tool header, got %v", fired)
 	}
 	if m.hoveredTarget != "stream:tools:1" {

@@ -4,10 +4,10 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
-	"slices"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -17,20 +17,17 @@ import (
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
-func saveConfigMsg(path string, cfg config.Config, format string, args ...any) {
-	if err := config.SaveTOML(path, cfg); err != nil {
-		fatal(err)
-	}
-	fmt.Printf(format+"\n", args...)
-}
-
 func runInit(cur config.Config, args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
-	urlFlag, tokenFlag, themeFlag := fs.String("url", "", "Pantheon server URL"), fs.String("token", "", "API token"), fs.String("theme", "", "Theme (dark or light)")
+	urlFlag := fs.String("url", "", "Pantheon server URL")
+	tokenFlag := fs.String("token", "", "API token")
+	themeFlag := fs.String("theme", "", "Theme (dark or light)")
 	_ = fs.Parse(args)
-
-	cfg, reader := cur, bufio.NewReader(os.Stdin)
-	prompt := func(label, fallback string) string {
+	reader := bufio.NewReader(os.Stdin)
+	prompt := func(flagValue, label, fallback string) string {
+		if flagValue != "" {
+			return strings.TrimSpace(flagValue)
+		}
 		if fallback != "" {
 			fmt.Printf("%s [%s]: ", label, fallback)
 		} else {
@@ -42,30 +39,24 @@ func runInit(cur config.Config, args []string) {
 		}
 		return fallback
 	}
-	pick := func(flagVal, label, fallback string) string {
-		if flagVal != "" {
-			return strings.TrimSpace(flagVal)
-		}
-		return prompt(label, fallback)
+	serverURL, theme := cur.ServerURL, cur.Theme
+	if !cur.ConfigExists {
+		serverURL = strings.TrimRight(prompt(*urlFlag, "Pantheon URL", serverURL), "/")
+		theme = prompt(*themeFlag, "Theme", theme)
+	} else if *urlFlag != "" || *themeFlag != "" {
+		fatal(usageErr("config.toml already exists. Use pantheon config edit"))
 	}
-
-	cfg.ServerURL = strings.TrimRight(pick(*urlFlag, "Pantheon URL", cfg.ServerURL), "/")
-	if *tokenFlag != "" {
-		cfg.Token = strings.TrimSpace(*tokenFlag)
-	} else {
-		masked := ""
-		if cfg.Token != "" {
-			masked = "keep existing"
-		}
-		if entered := prompt("API token (leave blank to keep/skip)", masked); entered != "" && entered != "keep existing" {
-			cfg.Token = entered
-		}
+	if theme != "dark" && theme != "light" {
+		fatal(usageErr("theme must be dark or light"))
 	}
-	if cfg.Theme = strings.ToLower(pick(*themeFlag, "Theme (dark|light)", cfg.Theme)); cfg.Theme != "light" {
-		cfg.Theme = "dark"
+	token := prompt(*tokenFlag, "API token (leave blank to keep or skip)", "")
+	if err := config.InitFiles(config.ConfigDir(), serverURL, theme, token); err != nil {
+		fatal(err)
 	}
-	path := config.DefaultTOMLPath()
-	saveConfigMsg(path, cfg, "Saved %s\nRun 'pantheon doctor' to verify connectivity and probes.", path)
+	fmt.Println("Config:", config.DefaultTOMLPath())
+	if token != "" {
+		fmt.Println("Token:", filepath.Join(config.ConfigDir(), "token"))
+	}
 }
 
 func runDoctor(cfg config.Config, client *apiClient) {
@@ -100,7 +91,7 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		defer wg.Done()
 		vapidErr = client.doJSON(http.MethodGet, "/api/v1/push/vapid-public-key", nil, &vapid)
 	}()
-	go func() { defer wg.Done(); intelSt = localai.InspectStatus(cfg.Intelligence.EffectiveProvider()) }()
+	go func() { defer wg.Done(); intelSt = localai.InspectStatus(cfg.Provider) }()
 	wg.Wait()
 
 	printLocalChecks := func() {
@@ -108,7 +99,10 @@ func runDoctor(cfg config.Config, client *apiClient) {
 		if oscEnv == "" {
 			oscEnv = "auto"
 		}
-		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s palette=%s help=%s", os.Getenv("TERM"), oscEnv, cfg.KeyBindings.Key("palette"), cfg.KeyBindings.Key("help")))
+		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s", os.Getenv("TERM"), oscEnv))
+		for _, notice := range cfg.KeyNotices {
+			check("keys", false, notice)
+		}
 		detail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
 		if intelSt.FallbackReason != "" {
 			detail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)
@@ -177,128 +171,85 @@ func runDoctor(cfg config.Config, client *apiClient) {
 	}
 }
 
-func runFirstTimeOnboarding(cur config.Config) config.Config {
-	fmt.Print("Φ Welcome to Pantheon. No config file found at " + config.DefaultTOMLPath() + "\nRun interactive setup now? [Y/n]: ")
-	ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if ans = strings.ToLower(strings.TrimSpace(ans)); ans == "n" || ans == "no" {
-		return cur
+func editConfig() {
+	editor := strings.Fields(os.Getenv("VISUAL"))
+	if len(editor) == 0 {
+		editor = strings.Fields(os.Getenv("EDITOR"))
 	}
-	runInit(cur, nil)
-	loaded := config.Load()
-	fmt.Println("Running quick connection check")
-	var hz struct{ Status, Version string }
-	if err := newClient(loaded).doJSON(http.MethodGet, "/healthz", nil, &hz); err != nil {
-		fmt.Printf("  [WARN] Could not reach %s yet (%v). Opening TUI anyway.\n", loaded.ServerURL, err)
-	} else {
-		fmt.Printf("  [  OK] Connected to Pantheon %s at %s\n", hz.Version, loaded.ServerURL)
+	if len(editor) == 0 {
+		editor = []string{"vi"}
 	}
-	return loaded
-}
-
-func runProfile(cur config.Config, args []string) {
 	path := config.DefaultTOMLPath()
-	if len(args) == 0 || strings.EqualFold(args[0], "list") {
-		if len(cur.Profiles) == 0 {
-			fmt.Println("No named profiles configured. Add one with: pantheon config profile add <name> --url <url>")
-			return
-		}
-		for _, n := range slices.Sorted(maps.Keys(cur.Profiles)) {
-			p, mark := cur.Profiles[n], " "
-			if n == cur.DefaultProfile {
-				mark = "*"
-			}
-			fmt.Printf("%s %-16s %s (theme=%s, token=%v)\n", mark, n, p.ServerURL, p.Theme, p.Token != "")
-		}
-		return
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		fatal(err)
 	}
-	switch strings.ToLower(args[0]) {
-	case "use":
-		if len(args) < 2 {
-			fatal(usageErr("usage: pantheon config profile use <name>"))
-		}
-		name := strings.TrimSpace(args[1])
-		if _, ok := cur.Profiles[name]; !ok {
-			fatal(fmt.Errorf("profile %q not found", name))
-		}
-		cur.DefaultProfile = name
-		saveConfigMsg(path, cur, "Default profile set to %s in %s", name, path)
-	case "add":
-		if len(args) < 2 {
-			fatal(usageErr("usage: pantheon config profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
-		}
-		name := strings.TrimSpace(args[1])
-		fs := flag.NewFlagSet("profile add", flag.ExitOnError)
-		u, tok, th, useNow := fs.String("url", "", "Server URL"), fs.String("token", "", "API token"), fs.String("theme", "dark", "Theme"), fs.Bool("use", false, "Set as default")
-		_ = fs.Parse(args[2:])
-		if *u == "" {
-			fatal(fmt.Errorf("--url is required"))
-		}
-		if cur.Profiles == nil {
-			cur.Profiles = make(map[string]config.Profile)
-		}
-		cur.Profiles[name] = config.Profile{ServerURL: strings.TrimRight(strings.TrimSpace(*u), "/"), Token: strings.TrimSpace(*tok), Theme: strings.ToLower(strings.TrimSpace(*th))}
-		if *useNow || cur.DefaultProfile == "" {
-			cur.DefaultProfile = name
-		}
-		saveConfigMsg(path, cur, "Saved profile %s (%s) in %s", name, *u, path)
-	default:
-		fatal(usageErr("usage: pantheon config profile [list | use <name> | add <name> --url <url>]"))
+	cmd := exec.Command(editor[0], append(editor[1:], path)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fatal(err)
 	}
 }
 
 func runConfig(cur config.Config, args []string) {
-	path := config.DefaultTOMLPath()
-	if len(args) == 0 || strings.EqualFold(args[0], "show") {
-		ui, hp, intelSt := cur.UI.Merge(), cur.Haptics.Merge(), localai.InspectStatus(cur.Intelligence.EffectiveProvider())
-		fmt.Printf("Config file: %s\nserver_url   = %s\ntoken        = %v\ntheme        = %s\nautocomplete = %v\n\n",
-			path, cur.ServerURL, cur.Token != "", cur.Theme, cur.AutocompleteEnabled())
-		fmt.Printf("[ui]\n  boot_splash            = %v\n  boot_splash_ms         = %d\n  sanctuary_idle_seconds = %d\n  inline_images          = %v\n\n",
-			ui.BootSplashEnabled(), ui.EffectiveBootSplashMs(), ui.EffectiveSanctuaryIdleSeconds(), ui.InlineImagesEnabled())
-		fmt.Printf("[intelligence]\n  provider           = %s (active=%s, apple_ane=%v, vision=%v)\n",
-			cur.Intelligence.EffectiveProvider(), intelSt.Active, intelSt.AppleAvailable, intelSt.VisionAvailable)
-		if intelSt.AppleReason != "" && !intelSt.AppleAvailable {
-			fmt.Printf("  apple_ane_status   = %s\n", intelSt.AppleReason)
-		}
-		fmt.Printf("  autocomplete       = %v\n  next_step_chip     = %v\n  command_risk       = %v\n  command_triage     = %v\n  semantic_tab_title = %v\n  screenshot_ocr     = %v\n\n",
-			cur.AutocompleteEnabled(), cur.Intelligence.NextStepChipEnabled(), cur.Intelligence.CommandRiskEnabled(),
-			cur.Intelligence.CommandTriageEnabled(), cur.Intelligence.SemanticTabTitleEnabled(), cur.Intelligence.ScreenshotOCREnabled())
-		fmt.Printf("[haptics]\n  enabled            = %v (native_supported=%v)\n  hover              = %s\n  click              = %s\n  scroll_wheel       = %s\n  scroll_boundary    = %s\n  scroll_edge        = %s\n  tab_accept         = %s\n  mode_switch        = %s\n  alert              = %s\n  scroll_every_steps = %d\n  hover_cooldown_ms  = %d\n  scroll_cooldown_ms = %d\n  edge_cooldown_ms   = %d\n\n",
-			hp.IsEnabled(), localai.HapticsSupported(), hp.Hover, hp.Click, hp.ScrollWheel, hp.ScrollBoundary, hp.ScrollEdge,
-			hp.TabAccept, hp.ModeSwitch, hp.Alert, hp.EffectiveScrollEverySteps(), hp.EffectiveHoverCooldownMs(), hp.EffectiveScrollCooldownMs(), hp.EffectiveEdgeCooldownMs())
-		fmt.Println("[keybindings]")
-		for _, spec := range cur.KeyBindings.AllActions() {
-			mark := ""
-			if spec.Customized {
-				mark = " [custom]"
+	if len(args) > 1 || (len(args) == 1 && args[0] != "show") {
+		fatal(usageErr("usage: pantheon config show|edit"))
+	}
+	fmt.Println("Config:", config.DefaultTOMLPath())
+	for _, field := range []struct {
+		key   string
+		value any
+	}{
+		{"server_url", cur.ServerURL}, {"theme", cur.Theme}, {"token", map[bool]string{true: "set", false: "not set"}[cur.Token != ""]},
+		{"ui.boot_splash", cur.UI.BootSplash}, {"ui.images", cur.UI.Images}, {"ui.ghost_text", cur.UI.GhostText}, {"ui.haptics", cur.UI.Haptics},
+		{"local.shell", cur.Local.Shell}, {"local.hard_deny", cur.Local.HardDeny}, {"intelligence_provider", cur.Provider},
+	} {
+		fmt.Printf("%-23s = %v (%s)\n", field.key, field.value, cur.Source(field.key))
+	}
+	fmt.Println("Use pantheon keys to see active bindings.")
+}
+
+func runKeys(cfg config.Config, args []string) {
+	if len(args) > 1 {
+		fatal(usageErr("usage: pantheon keys [--check|--toml]"))
+	}
+	for _, notice := range cfg.KeyNotices {
+		fmt.Fprintln(os.Stderr, notice)
+	}
+	if len(args) == 1 {
+		switch args[0] {
+		case "--check":
+			if len(cfg.KeyNotices) > 0 {
+				os.Exit(1)
 			}
-			fmt.Printf("  %-14s = %-16s (%s)%s\n", spec.Action, spec.Key, config.FormatKeyDisplay(spec.Key), mark)
+			fmt.Println("Keys OK")
+		case "--toml":
+			fmt.Print((config.KeyMap{}).TOML())
+		default:
+			fatal(usageErr("usage: pantheon keys [--check|--toml]"))
 		}
 		return
 	}
-	switch strings.ToLower(args[0]) {
-	case "help", "--help", "-h":
-		fmt.Println("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>")
-	case "set":
-		if len(args) < 3 {
-			fatal(usageErr("usage: pantheon config set <key|keybindings.action> <value>"))
+	context := "-"
+	for _, b := range cfg.Keys.Bindings() {
+		if sec := b.Context.Section(); sec != context {
+			context = sec
+			fmt.Printf("[%s]\n", context)
 		}
-		if err := cur.SetField(args[1], args[2]); err != nil {
-			fatal(err)
+		chords := strings.Join(b.Chords, ", ")
+		tag := ""
+		if b.Custom {
+			tag += " (custom)"
 		}
-		shown := args[2]
-		if strings.EqualFold(strings.TrimSpace(args[1]), "token") {
-			shown = "(hidden)"
+		for _, chord := range b.Chords {
+			if config.EnhancedChord(chord) {
+				tag += " (enhanced reporting)"
+				break
+			}
 		}
-		saveConfigMsg(path, cur, "Updated %s = %s in %s", args[1], shown, path)
-	case "reset-keybindings":
-		cur.KeyBindings = config.DefaultKeyMap()
-		saveConfigMsg(path, cur, "Reset all [keybindings] to defaults in %s", path)
-	case "profile":
-		runProfile(cur, args[1:])
-	case "completion":
-		printCompletion(args[1:])
-	default:
-		fatal(usageErr("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>"))
+		if chords == "" && b.Command {
+			chords = "/" + b.Action
+		}
+		fmt.Printf("  %-12s  %s%s\n", b.Action, chords, tag)
 	}
 }
 
@@ -306,18 +257,18 @@ func printCompletion(args []string) {
 	if len(args) < 1 {
 		fatal(usageErr("usage: pantheon config completion <bash|zsh|fish>"))
 	}
-	const cmds = "in spark push pull api mcp init config doctor"
+	const cmds = "in spark push pull api mcp init config keys doctor completion"
 	switch strings.ToLower(args[0]) {
 	case "bash":
-		fmt.Printf("_pantheon_completions() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n  if [[ ${COMP_CWORD} -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W \"%s\" -- \"${cur}\") )\n  elif [[ ${COMP_CWORD} -eq 2 && \"${COMP_WORDS[1]}\" == \"config\" ]]; then\n    COMPREPLY=( $(compgen -W \"show set reset-keybindings profile completion\" -- \"${cur}\") )\n  fi\n}\ncomplete -F _pantheon_completions pantheon\n", cmds)
+		fmt.Printf("_pantheon_completions() {\n  local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n  if [[ ${COMP_CWORD} -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W \"%s\" -- \"${cur}\") )\n  elif [[ ${COMP_CWORD} -eq 2 && \"${COMP_WORDS[1]}\" == \"config\" ]]; then\n    COMPREPLY=( $(compgen -W \"show edit\" -- \"${cur}\") )\n  fi\n}\ncomplete -F _pantheon_completions pantheon\n", cmds)
 	case "zsh":
-		fmt.Print("#compdef pantheon\n_pantheon() {\n  local -a commands\n  commands=(\n    'in:Open a project in TUI or run one prompt'\n    'spark:Capture a spark from the terminal'\n    'push:Upload a local file as an artifact'\n    'pull:Download an artifact to local disk'\n    'api:Call any Pantheon API endpoint (--list to browse)'\n    'mcp:Bridge stdio MCP to remote /mcp/workspace or /mcp'\n    'init:Interactive XDG config.toml setup'\n    'config:Manage local config, profiles, keybindings, and completions'\n    'doctor:Verify local config, server, auth, quotas, and push'\n  )\n  _describe 'command' commands\n}\ncompdef _pantheon pantheon\n")
+		fmt.Print("#compdef pantheon\n_pantheon() {\n  local -a commands\n  commands=(\n    'in:Open a project in TUI or run one prompt'\n    'spark:Capture a spark from the terminal'\n    'push:Upload a local file as an artifact'\n    'pull:Download an artifact to local disk'\n    'api:Call any Pantheon API endpoint (--list to browse)'\n    'mcp:Bridge stdio MCP to remote /mcp/workspace or /mcp'\n    'init:Interactive XDG config.toml setup'\n    'config:Show or edit local configuration'\n    'keys:Show or check key bindings'\n    'doctor:Verify local config, server, auth, quotas, and push'\n  )\n  _describe 'command' commands\n}\ncompdef _pantheon pantheon\n")
 	case "fish":
 		fmt.Println("# Fish completions for pantheon")
 		for _, c := range strings.Fields(cmds) {
 			fmt.Printf("complete -c pantheon -f -n '__fish_use_subcommand' -a '%s'\n", c)
 		}
-		for _, sub := range []string{"show", "set", "reset-keybindings", "profile", "completion"} {
+		for _, sub := range []string{"show", "edit"} {
 			fmt.Printf("complete -c pantheon -f -n '__fish_seen_subcommand_from config' -a '%s'\n", sub)
 		}
 	default:

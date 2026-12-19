@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -514,24 +515,33 @@ func TestAgentWallBudgetVerifiesPartialChange(t *testing.T) {
 	}
 }
 
-func TestAgentRequestShortensOnlyOlderToolOutput(t *testing.T) {
-	a := agentConversation{}
+func TestAgentRequestShortensOldOutputInStableSteps(t *testing.T) {
 	long := strings.Repeat("x", 1800)
-	for range 8 {
-		a.history = append(a.history, engine.Message{Role: "tool", Content: long})
-	}
-	req := a.request(RunInput{})
-	for i, msg := range req.History {
-		if i < 2 {
-			if !strings.Contains(msg.Content, "[older tool output truncated]") || len(msg.Content) >= len(long) {
-				t.Fatalf("old tool output %d was not shortened", i)
-			}
-		} else if msg.Content != long {
-			t.Fatalf("recent tool output %d was shortened", i)
+	shortened := func(n int) int {
+		a := agentConversation{}
+		for range n {
+			a.history = append(a.history, engine.Message{Role: "tool", Content: long})
 		}
+		req := a.request(RunInput{})
+		count := 0
+		for i, msg := range req.History {
+			if msg.Content != long {
+				if !strings.Contains(msg.Content, "[older tool output truncated]") || i >= count+1 && count != i {
+					t.Fatalf("%d outputs: output %d shortened out of order", n, i)
+				}
+				count++
+			}
+		}
+		if a.history[0].Content != long {
+			t.Fatal("request mutated the journaled conversation")
+		}
+		return count
 	}
-	if a.history[0].Content != long {
-		t.Fatal("request mutated the journaled conversation")
+	// The cached prefix may change only when a whole step of outputs is shortened.
+	for n, want := range map[int]int{3: 0, 7: 0, 8: 4, 11: 4, 12: 8} {
+		if got := shortened(n); got != want {
+			t.Fatalf("%d outputs: %d shortened, want %d", n, got, want)
+		}
 	}
 }
 
@@ -829,8 +839,8 @@ func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
 		return names
 	}
 	first := toolNames(requests[0].Tools)
-	if !first["write_file"] || !first["run"] || len(first) <= agentFinishReserveTurns {
-		t.Fatalf("first turn did not receive the full tool schema: %v", first)
+	if !first["tools"] || !first["finish"] || first["write_file"] || first["run"] {
+		t.Fatalf("first turn must start with the core tools only: %v", first)
 	}
 	countReserve := func(messages []engine.Message) int {
 		count := 0
@@ -845,9 +855,9 @@ func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
 		t.Fatalf("first turn received a premature finish reserve warning")
 	}
 	for _, i := range []int{1, 2} {
-		names := toolNames(requests[i].Tools)
-		if len(names) != 3 || !names["finish"] || !names["git_diff"] || !names["read_file"] {
-			t.Fatalf("turn %d tool schema = %v, want only finish, git_diff and read_file", i+1, names)
+		// The schema stays the same so the prompt cache holds. The gate enforces the reserve.
+		if names := toolNames(requests[i].Tools); !maps.Equal(names, first) {
+			t.Fatalf("turn %d tool schema = %v, want the unchanged %v", i+1, names, first)
 		}
 		if got := countReserve(requests[i].Messages); got != 1 {
 			t.Fatalf("turn %d received %d finish reserve warnings, want 1", i+1, got)

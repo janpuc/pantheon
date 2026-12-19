@@ -63,6 +63,11 @@ func (s *Store) CompleteRunDispatch(ctx context.Context, runID string) error {
 	return s.execErr(ctx, `UPDATE run_dispatches SET completed_at = ? WHERE run_id = ? AND completed_at IS NULL`, time.Now().UTC(), runID)
 }
 
+// WaitRunDispatchForLand sets aside a go-live intent until its review is resolved.
+func (s *Store) WaitRunDispatchForLand(ctx context.Context, runID string) error {
+	return s.execErr(ctx, `UPDATE run_dispatches SET awaiting_land = TRUE WHERE run_id = ? AND completed_at IS NULL`, runID)
+}
+
 // DeleteRunJournal drops the journal of a run that has finished.
 func (s *Store) DeleteRunJournal(ctx context.Context, runID string) error {
 	return s.execErr(ctx, `DELETE FROM run_journal WHERE run_id=?`, runID)
@@ -77,7 +82,10 @@ type ResumableRun struct {
 // runs that saved a verdict right before crashing during delivery or cleanup).
 func (s *Store) ListResumableRuns(ctx context.Context, newerThan time.Time, limit int) ([]ResumableRun, error) {
 	return queryAll(ctx, s, `SELECT r.id, d.input_json FROM runs r JOIN run_dispatches d ON d.run_id = r.id
-		WHERE d.completed_at IS NULL AND r.status NOT IN ('cancelled', 'timed_out') AND r.started_at > ? ORDER BY r.started_at LIMIT ?`, func(rs rowScanner) (ResumableRun, error) {
+		WHERE d.completed_at IS NULL AND r.status NOT IN ('cancelled', 'timed_out')
+			AND ((NOT d.awaiting_land AND r.started_at > ?) OR (d.awaiting_land AND EXISTS (
+				SELECT 1 FROM forge_changes ch WHERE ch.run_id = r.id AND ch.status IN ('landed', 'abandoned', 'failed', 'declined')
+			))) ORDER BY r.started_at LIMIT ?`, func(rs rowScanner) (ResumableRun, error) {
 		var rr ResumableRun
 		err := rs.Scan(&rr.RunID, &rr.Input)
 		return rr, err

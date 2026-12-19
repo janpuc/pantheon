@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -71,26 +73,30 @@ func (c LiveAppsConfig) withDefaults() LiveAppsConfig {
 }
 
 type MakeLiveInput struct {
-	SpaceID string `json:"space_id"`
-	Slug    string `json:"slug,omitempty"`
-	DryRun  bool   `json:"dry_run,omitempty"`
+	SpaceID string           `json:"space_id"`
+	Slug    string           `json:"slug,omitempty"`
+	DryRun  bool             `json:"dry_run,omitempty"`
+	Origin  *brain.RunOrigin `json:"-"`
+
+	redeployOnly bool
 }
 
 type MakeLiveResult struct {
-	SpaceID      string             `json:"space_id"`
-	Slug         string             `json:"slug"`
-	URL          string             `json:"url"`
-	Image        string             `json:"image"`
-	DeployPath   string             `json:"deploy_path"`
-	Manifests    map[string]string  `json:"manifests"`
-	WatcherID    string             `json:"watcher_id,omitempty"`
-	Commit       string             `json:"commit,omitempty"`
-	SourceCommit string             `json:"source_commit"`
-	Built        bool               `json:"built"`
-	Verified     bool               `json:"verified"`
-	DryRun       bool               `json:"dry_run"`
-	Stage        brain.ProjectStage `json:"stage,omitempty"`
-	Warning      string             `json:"warning,omitempty"`
+	SpaceID string             `json:"space_id"`
+	Stage   brain.ProjectStage `json:"stage"`
+	URL     string             `json:"url"`
+	Warning string             `json:"warning"`
+
+	Slug         string            `json:"-"`
+	Image        string            `json:"-"`
+	DeployPath   string            `json:"-"`
+	Manifests    map[string]string `json:"-"`
+	WatcherID    string            `json:"-"`
+	Commit       string            `json:"-"`
+	SourceCommit string            `json:"-"`
+	Built        bool              `json:"-"`
+	Verified     bool              `json:"-"`
+	DryRun       bool              `json:"-"`
 }
 
 type liveSource struct {
@@ -234,15 +240,26 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 	if !forge.ValidSpaceID(in.SpaceID) {
 		return nil, errors.New("a valid space_id is required")
 	}
-	in.Slug = firstNonEmpty(strings.TrimSpace(in.Slug), strings.ToLower(in.SpaceID))
-	if !validAppSlug.MatchString(in.Slug) {
-		return nil, fmt.Errorf("slug must match %s", validAppSlug)
-	}
 	if !in.DryRun && !m.LiveApps.Enabled {
 		return nil, errors.New("live apps are disabled")
 	}
-	if _, err := m.Brain.Store.GetProject(ctx, in.SpaceID); err != nil {
+	if !in.DryRun {
+		unlock, err := m.lockLiveDeploy(ctx, in.SpaceID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+	project, err := m.Brain.Store.GetProject(ctx, in.SpaceID)
+	if err != nil {
 		return nil, err
+	}
+	if in.redeployOnly && project.LiveURL == "" {
+		return &MakeLiveResult{SpaceID: project.ID, Stage: project.Stage}, nil
+	}
+	in.Slug = firstNonEmpty(strings.TrimSpace(in.Slug), liveAppSlug(project))
+	if !validAppSlug.MatchString(in.Slug) {
+		return nil, fmt.Errorf("slug must match %s", validAppSlug)
 	}
 	source, err := m.detectLiveSource(ctx, in.SpaceID)
 	if err != nil {
@@ -250,8 +267,12 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 	}
 	cfg := m.LiveApps.withDefaults()
 	objects, result, err := renderLiveApp(cfg, in, m.WorkerImage, source)
-	if err != nil || in.DryRun {
-		return result, err
+	if err != nil {
+		return nil, err
+	}
+	result.Stage = project.Stage
+	if in.DryRun {
+		return result, nil
 	}
 	if cfg.Client == nil || cfg.Credentials == nil {
 		return nil, errors.New("live apps require a Kubernetes client and deploy credentials")
@@ -293,11 +314,13 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 		result.Warning = "Public URL verification failed: " + err.Error()
 	}
 
-	watcherConfig, _ := json.Marshal(map[string]string{"url": result.URL, "target": result.URL, "slug": in.Slug})
+	watchData, _ := json.Marshal(watcherConfig{URL: result.URL, Target: result.URL, Commit: source.commit})
 	watcher := &brain.Watcher{
-		ID: liveWatcherID(cfg.Namespace, in.Slug), SpaceID: in.SpaceID, Kind: "live", Config: watcherConfig,
-		EverySec: 300, Enabled: true, MaxAttempts: 2,
+		ID: liveWatcherID(cfg.Namespace, in.Slug), SpaceID: in.SpaceID, Kind: "live", Config: watchData,
+		EverySec: defaultWatcherEverySec, Enabled: true, MaxAttempts: 2,
 	}
+	nextCheck := nextWatcherTime(*watcher, time.Now())
+	watcher.NextAt = &nextCheck
 	if err := m.Brain.Store.UpsertWatcher(ctx, watcher); err != nil {
 		return result, err
 	}
@@ -305,16 +328,37 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 	if err := m.setLiveAppStage(ctx, in.SpaceID, brain.StageLive, map[string]any{
 		"slug": in.Slug, "url": result.URL, "image": result.Image, "warning": result.Warning,
 		"deploy_path": liveDeployPath, "watcher_id": watcher.ID, "commit": result.Commit, "source_commit": source.commit,
-	}); err != nil {
+	}, in.Origin); err != nil {
 		return result, err
 	}
 	result.Stage = brain.StageLive
 	return result, nil
 }
 
-func liveWatcherID(namespace, slug string) string { return "live-app-" + namespace + "." + slug }
+const liveWatcherPrefix = "live-app-"
 
-func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage brain.ProjectStage, data map[string]any) error {
+func liveWatcherID(namespace, slug string) string { return liveWatcherPrefix + namespace + "." + slug }
+
+func liveAppSlug(project *brain.Project) string {
+	if u, err := url.Parse(project.LiveURL); err == nil && u.Hostname() != "" {
+		slug, _, _ := strings.Cut(u.Hostname(), ".")
+		return slug
+	}
+	return strings.ToLower(project.ID)
+}
+
+func (m *Manager) lockLiveDeploy(ctx context.Context, spaceID string) (func(), error) {
+	entry, _ := m.liveDeploys.LoadOrStore(spaceID, make(chan struct{}, 1))
+	lock := entry.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage brain.ProjectStage, data map[string]any, origin *brain.RunOrigin) error {
 	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if err != nil {
 		return err
@@ -322,19 +366,20 @@ func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage bra
 	project.Stage = stage
 	project.LastTouchedAt = time.Now().UTC()
 	project.UpdatedAt = project.LastTouchedAt
-	if stage == brain.StageLive {
+	project.LiveURL, _ = data["url"].(string)
+	project.StageLabel = "Building"
+	if project.LiveURL != "" {
 		project.StageLabel = "Live"
-	} else {
-		project.StageLabel = "Building"
 	}
 	data["space_id"], data["stage"], data["stage_label"], data["project"] = spaceID, stage, project.StageLabel, project
+	data["url"] = project.LiveURL
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	if _, err := m.Brain.Store.UpsertProjectWithOrderedEvents(ctx, project, []brain.OrderedEventInput{{
+	if err := m.Brain.Store.SaveLiveApp(ctx, project, brain.OrderedEventInput{
 		SpaceID: spaceID, Kind: brain.EventSpaceStage, Data: raw,
-	}}); err != nil {
+	}, origin); err != nil {
 		return err
 	}
 	m.emit("STATE_DELTA", map[string]any{"entity": "spaces", "space_id": spaceID, "stage": stage, "url": data["url"], "warning": data["warning"]})
@@ -343,13 +388,25 @@ func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage bra
 
 // RemoveSpaceLive deletes the app resources, including their data claims.
 func (m *Manager) RemoveSpaceLive(ctx context.Context, spaceID string) error {
+	return m.removeSpaceLive(ctx, spaceID, false)
+}
+
+func (m *Manager) removeSpaceLive(ctx context.Context, spaceID string, failedFirstDeploy bool) error {
 	cfg := m.LiveApps.withDefaults()
 	if !cfg.Enabled {
 		return nil
 	}
+	unlock, err := m.lockLiveDeploy(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if err != nil {
 		return err
+	}
+	if failedFirstDeploy && project.LiveURL != "" {
+		return errors.New("the app is now live")
 	}
 	if err := cfg.deleteLiveApp(ctx, spaceID); err != nil {
 		return err
@@ -358,17 +415,15 @@ func (m *Manager) RemoveSpaceLive(ctx context.Context, spaceID string) error {
 	if err != nil {
 		return err
 	}
-	removed := false
 	for _, watcher := range watchers {
-		if watcher.Kind == "live" && strings.HasPrefix(watcher.ID, "live-app-") {
+		if watcher.Kind == "live" && strings.HasPrefix(watcher.ID, liveWatcherPrefix) {
 			if err := m.Brain.Store.DeleteWatcher(ctx, watcher.ID); err != nil {
 				return err
 			}
-			removed = true
 		}
 	}
-	if removed && project.Stage == brain.StageLive {
-		return m.setLiveAppStage(ctx, spaceID, brain.StageBuilding, map[string]any{})
+	if project.LiveURL != "" {
+		return m.setLiveAppStage(ctx, spaceID, brain.StageBuilding, map[string]any{}, nil)
 	}
 	return nil
 }
@@ -381,69 +436,87 @@ func (m *Manager) isLiveSparkBuild(ctx context.Context, in RunInput) bool {
 	return err == nil && task.Kind == brain.TaskKindSpark && task.ProjectID == in.ProjectID
 }
 
-// sparkToLiveStep runs the durable spark_to_live step for runs journaled at
-// sparkLiveJournalVersion or later. Older runs replay without the step.
-func (m *Manager) sparkToLiveStep(in RunInput, step stepRunner) {
-	if in.JournalVersion < sparkLiveJournalVersion || in.TaskID == "" {
-		return
+// The older journal placed this step only on runs with tasks. New runs reserve
+// the same slot regardless of deployment eligibility, which can change after landing.
+func (m *Manager) sparkToLiveStep(in RunInput, step stepRunner) error {
+	if in.JournalVersion < sparkLiveJournalVersion || (in.JournalVersion < liveIntentJournalVersion && in.TaskID == "") {
+		return nil
 	}
-	_, _ = step("spark_to_live", func(sctx context.Context) ([]byte, error) {
-		m.autoLiveSparkBuild(sctx, in)
-		return nil, nil
+	_, err := step("spark_to_live", func(sctx context.Context) ([]byte, error) {
+		return nil, m.deployLandedRun(sctx, in)
 	})
+	return err
 }
 
-// autoLiveSparkBuild deploys a landed Spark build. recordRunOutcome skips the
-// Shipping stage for these runs, so every exit that does not end Live sets it.
-func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
-	if !m.isLiveSparkBuild(ctx, in) {
-		return
+var errLiveAwaitingLand = errors.New("the change is waiting to land before going live")
+
+func (m *Manager) deployLandedRun(ctx context.Context, in RunInput) error {
+	if (!m.LiveApps.Enabled && !in.Live) || m.Forge == nil || in.RaceArm {
+		return nil
 	}
-	live := false
-	defer func() {
-		if !live {
-			_ = m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, "")
+	project, err := m.Brain.Store.GetProject(ctx, in.ProjectID)
+	if err != nil {
+		return err
+	}
+	spark := m.isLiveSparkBuild(ctx, in)
+	if !spark && (in.JournalVersion < liveIntentJournalVersion || (!in.Live && project.LiveURL == "")) {
+		return nil
+	}
+	if spark && project.LiveURL == "" {
+		if err := m.Brain.Store.UpdateProjectStage(ctx, in.ProjectID, brain.StageShipping, ""); err != nil {
+			return err
 		}
-	}()
-	change, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
-	if err != nil || change.Status != brain.ForgeStatusLanded {
-		return
 	}
-	if _, err := m.detectLiveSource(ctx, in.ProjectID); errors.Is(err, errLiveStack) {
-		return
+	change, err := m.Brain.Store.GetForgeChangeByRun(ctx, in.RunID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch change.Status {
+	case brain.ForgeStatusLanded:
+	case brain.ForgeStatusReady, brain.ForgeStatusGate, brain.ForgeStatusConflict, brain.ForgeStatusFrozen:
+		if in.Live {
+			return errLiveAwaitingLand
+		}
+		return nil
+	default:
+		return nil
+	}
+	if spark && !in.Live && project.LiveURL == "" {
+		if _, err := m.detectLiveSource(ctx, in.ProjectID); errors.Is(err, errLiveStack) {
+			return nil
+		}
 	}
 	steps, err := m.Brain.Store.ListRunSteps(ctx, in.RunID)
 	if err != nil {
-		return
+		return err
 	}
 	seq := 1
 	for _, st := range steps {
 		if st.StepName == "spark_to_live" {
 			if st.Status == "done" {
-				project, err := m.Brain.Store.GetProject(ctx, in.ProjectID)
-				live = err == nil && project.Stage == brain.StageLive
-				return
+				return nil
 			}
 			seq = st.Seq
 			break
 		}
 		seq = max(seq, st.Seq+1)
 	}
-	wasLive := false
-	if project, err := m.Brain.Store.GetProject(ctx, in.ProjectID); err == nil {
-		wasLive = project.Stage == brain.StageLive
-	}
-	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed Spark build")
-	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: in.ProjectID})
-	live = err == nil && result.Stage == brain.StageLive
-	summary := "Spark-to-Live warning: "
+	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed build")
+	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{
+		SpaceID: in.ProjectID, Origin: in.Origin,
+		redeployOnly: !in.Live && !spark,
+	})
+	summary := "Could not go live: "
 	switch {
 	case err != nil:
 		summary += redact.RedactText(err.Error())
 		// A first deploy that never became healthy would keep crash looping in the
 		// cluster. Remove it. An app that was live before keeps running for a retry.
-		if !wasLive {
-			if rmErr := m.RemoveSpaceLive(ctx, in.ProjectID); rmErr == nil {
+		if m.LiveApps.Enabled && project.LiveURL == "" {
+			if rmErr := m.removeSpaceLive(ctx, in.ProjectID, true); rmErr == nil {
 				summary += ". The failed app was removed from the cluster"
 			}
 		}
@@ -452,6 +525,7 @@ func (m *Manager) autoLiveSparkBuild(ctx context.Context, in RunInput) {
 	default:
 		summary = "Live at " + result.URL
 	}
-	m.finishVisibleStep(ctx, step, true, summary, nil, "", "", 0)
+	m.finishVisibleStep(ctx, step, err == nil, summary, nil, "", "", 0)
 	m.emit("STATE_DELTA", map[string]any{"entity": "runs", "run_id": in.RunID, "space_id": in.ProjectID, "summary": summary})
+	return nil
 }

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 func TestSovereignAndCompactBasilicaExactGeometryAndZeroBackgroundANSI(t *testing.T) {
@@ -68,10 +67,9 @@ func TestSovereignAndCompactBasilicaExactGeometryAndZeroBackgroundANSI(t *testin
 }
 
 func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
-	kb := config.DefaultKeyMap()
 	for _, th := range []Theme{DefaultTheme(), LightTheme()} {
 		// 1. 120x36 -> full 14-line Sovereign Basilica + Φ  P A N T H E O N
-		full := RenderEmptyCanvasEmblemWithForge(th, 120, 30, 5, "", false, kb, "", 0)
+		full := renderEmptyCanvasEmblem(th, 120, 30, 5, false, "", 0)
 		if strings.Contains(full, "\x1b[48;") {
 			t.Fatalf("120x30 empty canvas must emit zero background ANSI codes")
 		}
@@ -86,7 +84,7 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 		}
 
 		// 2. 80x18 -> 9-line Compact Monolithic Temple (viewport height < 20)
-		compact := RenderEmptyCanvasEmblemWithForge(th, 80, 16, 5, "", false, kb, "", 0)
+		compact := renderEmptyCanvasEmblem(th, 80, 16, 5, false, "", 0)
 		if strings.Contains(compact, "\x1b[48;") {
 			t.Fatalf("80x16 compact canvas must emit zero background ANSI codes")
 		}
@@ -99,7 +97,7 @@ func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
 		}
 
 		// 3. 50x12 -> minimal Φ  P A N T H E O N wordmark with zero overflow
-		tiny := RenderEmptyCanvasEmblemWithForge(th, 50, 10, 5, "", false, kb, "", 0)
+		tiny := renderEmptyCanvasEmblem(th, 50, 10, 5, false, "", 0)
 		plainTiny := stripOSCAndCSI(tiny)
 		if !strings.Contains(plainTiny, "Φ  P A N T H E O N") {
 			t.Fatalf("expected minimal wordmark at 50x10, got:\n%s", plainTiny)

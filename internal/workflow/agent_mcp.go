@@ -21,6 +21,7 @@ import (
 	"github.com/janpuc/pantheon/internal/codemode"
 	"github.com/janpuc/pantheon/internal/forge"
 	"github.com/janpuc/pantheon/internal/runtime"
+	"github.com/janpuc/pantheon/internal/spotlight"
 )
 
 type agentMCPRegistry struct {
@@ -159,7 +160,7 @@ func allowedMCPRoutesClause(manifest brain.ProjectManifest) string {
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
-		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
+		WorkDir: h.WorkDir, BaseCommit: base, CheckPublish: agentPublishCheck,
 		AuthorizeCommand: func(ctx context.Context, cmd string) (context.Context, error) {
 			return m.authorizeAgentCommand(ctx, in, cmd)
 		},
@@ -175,12 +176,22 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 			return m.forkAgent(ctx, in, spaceID, intent, model)
 		},
 	}
+	if m.Spotlight != nil {
+		if a != nil && a.shapeState == nil {
+			a.shapeState = spotlight.NewShapeState()
+		}
+		opts.Spotlight = m.Spotlight
+		if a != nil {
+			opts.ShapeState = a.shapeState
+			opts.ShapeContext = func() spotlight.State { return a.spotlightState(in) }
+		}
+	}
 	if m.CodeMode != nil {
-		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+		opts.ExecCode = func(ctx context.Context, script string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			if in.MCPRoutePolicy != nil {
 				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
 			}
-			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model})
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model, Repo: repo})
 			if err != nil {
 				return "", err
 			}

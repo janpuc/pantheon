@@ -162,36 +162,6 @@ func TestV125SevenPolishItems(t *testing.T) {
 		t.Fatalf("expanded tool block should unwrap code and result cleanly, got:\n%s", expanded)
 	}
 
-	// 5. Compact key-cap formatting + top-bar next-tab trigger dynamically reflects [keybindings].
-	if got := compactKeyCapForOS("alt+1", "darwin"); got != "⌥1" {
-		t.Fatalf("expected ⌥1 on darwin, got %q", got)
-	}
-	if got := compactKeyCapForOS("alt+1", "linux"); got != "Alt+1" {
-		t.Fatalf("expected Alt+1 on linux, got %q", got)
-	}
-	if got := compactKeyCapForOS("shift+tab", "linux"); got != "⇧Tab" {
-		t.Fatalf("expected ⇧Tab for shift+tab, got %q", got)
-	}
-	if err := m.keys.Set("palette", "ctrl+b"); err != nil {
-		t.Fatalf("expected the palette to be remappable, got %v", err)
-	}
-	header, zones := m.headerLayout(110)
-	if strings.Contains(ansi.Strip(header), "⇧Tab") {
-		t.Fatalf("the header must omit the ⇧Tab hint, got %q", ansi.Strip(header))
-	}
-	if len(zones) < 1 {
-		t.Fatalf("expected the header to carry hitzones, got %d", len(zones))
-	}
-	m.width, m.height = 110, 30
-	m.ghostSuffix = ""
-	m.composer.Reset()
-	m.resizeLayout()
-	m.items = nil
-	m.refreshViewportContent()
-	if view := ansi.Strip(m.View()); !strings.Contains(view, "^B switch") {
-		t.Fatalf("the empty Stream line must reflect the remapped key, got %q", view)
-	}
-
 	// 6. Inline atomic attachment 2-step double-Backspace delete + positional LLM expansion.
 	m2 := NewModel(nil, "")
 	m2.width = 100
@@ -212,14 +182,14 @@ func TestV125SevenPolishItems(t *testing.T) {
 	}
 
 	// 1st Backspace arms deletion without deleting characters from the token.
-	u1, _ := m2.handleStreamKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	u1, _ := m2.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyBackspace})
 	m2 = u1.(Model)
 	if m2.armedDeleteAttID != 1 || !strings.Contains(m2.composer.Value(), "[#1 dolomiti.webp]") {
 		t.Fatalf("1st Backspace should arm delete without altering token, armed=%d val=%q", m2.armedDeleteAttID, m2.composer.Value())
 	}
 
 	// 2nd Backspace atomically deletes the entire token and attachment.
-	u2, _ := m2.handleStreamKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	u2, _ := m2.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyBackspace})
 	m2 = u2.(Model)
 	if m2.armedDeleteAttID != 0 || len(m2.composerAttachments) != 0 || strings.Contains(m2.composer.Value(), "dolomiti.webp") {
 		t.Fatalf("2nd Backspace should delete token atomically, armed=%d atts=%d val=%q", m2.armedDeleteAttID, len(m2.composerAttachments), m2.composer.Value())

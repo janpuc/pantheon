@@ -1,388 +1,276 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
+	"unicode"
 )
 
-// Key table surfaces. A key keeps one intent per surface.
+type KeyContext string
+
 const (
-	SurfaceGlobal     = "global"
-	SurfaceStream     = "stream"
-	SurfaceTranscript = "transcript"
-	SurfacePeek       = "peek"
-	SurfaceOverlay    = "overlay"
+	Global   KeyContext = ""
+	Composer KeyContext = "composer"
+	Select   KeyContext = "select"
+	Question KeyContext = "question"
+	Agent    KeyContext = "agent"
+	List     KeyContext = "list"
+	Side     KeyContext = "side"
 )
 
-// KeyMap holds the user's [keybindings] overrides in config.toml, keyed by action id.
-// Actions without an entry use the default from the key table. A binding may list
-// several keys separated by commas, for example "ctrl+/".
-type KeyMap map[string]string
+var contexts = []KeyContext{Global, Composer, Select, Question, Agent, List, Side}
 
-// KeyBindings is a backward-compatible alias for KeyMap.
-type KeyBindings = KeyMap
-
-// KeyBindingSpec describes one action of the key table for the Shortcuts overlay, hint rows and the CLI.
-type KeyBindingSpec struct {
-	Surface    string
-	Category   string
-	Action     string
-	Label      string
-	Hint       string
-	Key        string
-	DefaultKey string
-	Customized bool
-	Fixed      bool
-	Guarded    bool
-}
-
-type keyFieldDesc struct {
-	surface    string
-	category   string
-	action     string
-	alias      string
-	hint       string
-	label      string
-	defaultKey string
-	fixed      bool
-	guarded    bool
-}
-
-// keyDescriptors is the single key table. Handlers dispatch from it, hint rows and the
-// Shortcuts overlay render from it, so help can not drift from behaviour.
-// Fixed rows are shown but can not be remapped. Guarded rows move main or end work
-// and therefore sit on a capital letter with an undo offer instead of a confirm prompt.
-var keyDescriptors = []keyFieldDesc{
-	{SurfaceGlobal, "Overlays", "palette", "picker", "Picker", "Open the Picker", "ctrl+p", false, false},
-	{SurfaceGlobal, "Overlays", "models", "", "models", "Pick the chat model", "ctrl+l", false, false},
-	{SurfaceGlobal, "Overlays", "usage", "quotas", "Quotas", "Show quotas", "alt+u,ctrl+g", false, false},
-	{SurfaceGlobal, "Overlays", "help", "shortcuts", "keys", "Show these keyboard shortcuts", "ctrl+/", false, false},
-	{SurfaceGlobal, "Overlays", "side_peek", "fork_mode", "peek", "Ask a side question", "alt+/", false, false},
-	{SurfaceGlobal, "Session", "toggle_tools", "", "fold", "Fold or unfold the blocks", "ctrl+o", false, false},
-	{SurfaceGlobal, "Session", "close", "", "close", "Go back one level", "esc", true, false},
-	{SurfaceGlobal, "Session", "interrupt", "", "interrupt", "Stop the turn, then the app", "ctrl+c", true, false},
-	{SurfaceGlobal, "Session", "quit", "", "quit", "Quit with an empty composer", "ctrl+d", false, false},
-
-	{SurfaceStream, "Composer", "send", "", "send", "Send the message or queue it", "enter", true, false},
-	{SurfaceStream, "Composer", "send_now", "", "send now", "Interrupt and send now", "alt+enter,ctrl+enter", false, false},
-	{SurfaceStream, "Composer", "newline", "", "new line", "Insert a new line", "shift+enter,ctrl+j", false, false},
-	{SurfaceStream, "Composer", "queue_edit", "", "edit queued", "Pull the queued message back", "alt+up,ctrl+n", false, false},
-	{SurfaceStream, "Composer", "history", "", "history", "Previous and next prompt", "up,down", true, false},
-	{SurfaceStream, "Composer", "complete", "", "complete", "Accept the suggestion", "right", true, false},
-	{SurfaceStream, "Composer", "peek_char", "", "peek", "Side question on an empty draft", "?", true, false},
-	{SurfaceStream, "Composer", "shell_char", "", "shell", "Local shell on an empty draft", "!", true, false},
-	{SurfaceStream, "Composer", "line_edit", "", "edit", "Readline editing", "ctrl+a,ctrl+e,ctrl+k,ctrl+u,ctrl+w,ctrl+y", true, false},
-	{SurfaceStream, "Composer", "word_jump", "", "word", "Jump by word", "alt+b,alt+f,alt+left,alt+right,ctrl+left,ctrl+right", true, false},
-	{SurfaceStream, "Transcript", "scroll_page", "", "scroll", "Scroll the transcript", "pgup,pgdown", true, false},
-	{SurfaceStream, "Transcript", "scroll_top", "", "top", "Jump to the start", "ctrl+home", false, false},
-	{SurfaceStream, "Transcript", "scroll_bottom", "", "latest", "Jump to the latest output", "ctrl+end", false, false},
-	{SurfaceStream, "Transcript", "focus_blocks", "", "blocks", "Move to the items", "tab,alt+k", false, false},
-	{SurfaceStream, "Transcript", "copy_reply", "copy", "copy", "Copy the latest reply", "alt+y,ctrl+t", false, false},
-	{SurfaceStream, "Transcript", "undo", "", "undo turn", "Undo the last turn", "alt+z,ctrl+x", false, false},
-	{SurfaceStream, "Transcript", "retry", "", "retry", "Undo and resend the last turn", "alt+r,ctrl+r", false, false},
-
-	{SurfaceTranscript, "Blocks", "block_move", "", "move", "Move between blocks", "j,k,up,down", true, false},
-	{SurfaceTranscript, "Blocks", "block_copy", "", "copy", "Copy the focused block", "y", false, false},
-	{SurfaceTranscript, "Blocks", "block_fold", "", "open", "Open the focused item", "enter", false, false},
-	{SurfaceTranscript, "Blocks", "block_open", "", "watch", "Watch the agent of this work", "o", false, false},
-	{SurfaceTranscript, "Blocks", "block_undo", "", "undo", "Undo the delivered change", "u", false, false},
-	{SurfaceTranscript, "Blocks", "block_deliver", "", "Deliver", "Deliver the ready change", "D", false, true},
-	{SurfaceTranscript, "Blocks", "block_back", "", "back", "Return to the composer", "esc,tab,i", true, false},
-
-	{SurfacePeek, "Side question", "peek_promote", "", "promote", "Promote into Stream", "alt+p,ctrl+f", false, false},
-	{SurfacePeek, "Side question", "peek_save", "", "save", "Save to the Brain", "alt+s,ctrl+s", false, false},
-	{SurfacePeek, "Side question", "peek_discard", "", "discard", "Discard the side question", "esc", true, false},
-
-	{SurfaceOverlay, "Overlays", "overlay_close", "", "close", "Close the overlay", "esc", true, false},
-	{SurfaceOverlay, "Overlays", "overlay_move", "", "move", "Move or scroll", "up,down,pgup,pgdown", true, false},
-	{SurfaceOverlay, "Overlays", "overlay_tab", "", "tab", "Next tab or scope", "tab", true, false},
-	{SurfaceOverlay, "Overlays", "overlay_select", "", "select", "Select the highlighted row", "enter", true, false},
-	{SurfaceOverlay, "Overlays", "overlay_refresh", "", "refresh", "Refresh the quotas", "r", true, false},
-}
-
-// legacyKeyDefaults lists defaults shipped before the readline safe key map. A config file
-// that still carries one of them for that action is following the old default, not a user
-// choice, so the new default applies.
-var legacyKeyDefaults = map[string][]string{
-	"palette": {"ctrl+k"}, "usage": {"ctrl+u"}, "help": {"ctrl+/"}, "side_peek": {"alt+f"},
-	"scroll_top": {"home"}, "scroll_bottom": {"end"},
-}
-
-// removedKeyActions are actions of deleted surfaces. They load without an error and are dropped.
-var removedKeyActions = map[string]bool{
-	"view_inbox": true, "view_projects": true, "approve": true, "iterate": true, "park": true,
-	"audit": true, "cancel_run": true, "prev_tab": true, "next_tab": true, "view_stream": true, "view_forge": true,
-}
-
-func findKeyDesc(action string) (keyFieldDesc, bool) {
-	a := strings.ToLower(strings.TrimSpace(action))
-	for _, d := range keyDescriptors {
-		if d.action == a || (d.alias != "" && d.alias == a) {
-			return d, true
-		}
+func (c KeyContext) Section() string {
+	if c == Global {
+		return "keys"
 	}
-	return keyFieldDesc{}, false
+	return "keys." + string(c)
 }
 
-// DefaultKeyMap returns an empty override set, which means every action uses its default.
-func DefaultKeyMap() KeyMap { return KeyMap{} }
-
-// Merge returns a copy with every action of the key table present, overrides applied.
-func (k KeyMap) Merge() KeyMap {
-	out := make(KeyMap, len(keyDescriptors))
-	for _, d := range keyDescriptors {
-		out[d.action] = d.defaultKey
-	}
-	for action, key := range k {
-		if d, ok := findKeyDesc(action); ok && !d.fixed && strings.TrimSpace(key) != "" {
-			out[d.action] = normalizeBinding(key)
-		}
-	}
-	return out
+type Binding struct {
+	Context       KeyContext
+	Action, Label string
+	Chords        []string
+	Command       bool
+	Custom        bool
 }
 
-// Overrides returns only the bindings that differ from the key table defaults.
-func (k KeyMap) Overrides() KeyMap {
-	out := KeyMap{}
-	for action, key := range k {
-		if d, ok := findKeyDesc(action); ok && !d.fixed && strings.TrimSpace(key) != "" && normalizeBinding(key) != normalizeBinding(d.defaultKey) {
-			out[d.action] = normalizeBinding(key)
-		}
-	}
-	return out
+var bindings = []Binding{
+	{Global, "in", "Go into", []string{"ctrl+p"}, true, false},
+	{Global, "next", "Next question or card", []string{"tab"}, false, false},
+	{Global, "prev", "Previous question or card", []string{"shift+tab"}, false, false},
+	{Global, "details", "Toggle tool details", []string{"ctrl+o"}, false, false},
+	{Global, "scroll_up", "Scroll up", []string{"pgup", "shift+up"}, false, false},
+	{Global, "scroll_down", "Scroll down", []string{"pgdown", "shift+down"}, false, false},
+	{Global, "latest", "Latest message", []string{"ctrl+end"}, false, false},
+	{Global, "quit", "Quit with an empty draft", []string{"ctrl+d"}, true, false},
+	{Global, "out", "Return to the Stream", nil, true, false},
+	{Global, "model", "Choose the chat model", nil, true, false},
+	{Global, "quotas", "Show quotas", nil, true, false},
+	{Global, "keys", "Show keys", nil, true, false},
+	{Global, "back", "Close one layer", []string{"esc"}, false, false},
+	{Global, "stop", "Stop the current turn", []string{"ctrl+c"}, false, false},
+	{Composer, "send", "Send or queue the draft", []string{"enter"}, false, false},
+	{Composer, "newline", "Insert a new line", []string{"ctrl+j", "shift+enter"}, false, false},
+	{Composer, "send_now", "Stop and send now", []string{"ctrl+s"}, false, false},
+	{Composer, "history_prev", "Previous draft or queued message", []string{"up"}, false, false},
+	{Composer, "history_next", "Next draft", []string{"down"}, false, false},
+	{Composer, "accept", "Accept ghost text", []string{"right"}, false, false},
+	{Composer, "copy_reply", "Copy the latest reply", []string{"ctrl+t"}, false, false},
+	{Composer, "retry", "Undo and retry the turn", nil, false, false},
+	{Composer, "undo_turn", "Undo the last turn", nil, false, false},
+	{Select, "open", "Open the Agent", []string{"enter"}, false, false},
+	{Select, "older", "Highlight an older card", []string{"up"}, false, false},
+	{Select, "newer", "Highlight a newer card", []string{"down"}, false, false},
+	{Question, "choose", "Choose the answer", []string{"enter"}, false, false},
+	{Question, "up", "Previous answer", []string{"up"}, false, false},
+	{Question, "down", "Next answer", []string{"down"}, false, false},
+	{Question, "write", "Write an answer", []string{"t"}, false, false},
+	{Question, "retry", "Retry sending the answer", []string{"r"}, false, false},
+	{Agent, "open", "Open the helper", []string{"enter"}, false, false},
+	{Agent, "open_url", "Open the preview or live site", []string{"o"}, false, false},
+	{Agent, "undo", "Undo the change", []string{"u"}, false, false},
+	{Agent, "land", "Land the change", []string{"l"}, false, false},
+	{Agent, "line_up", "Scroll up", []string{"up", "k"}, false, false},
+	{Agent, "line_down", "Scroll down", []string{"down", "j"}, false, false},
+	{Agent, "page_down", "Scroll down a page", []string{"pgdown", "space"}, false, false},
+	{Agent, "top", "Go to the top", []string{"g"}, false, false},
+	{Agent, "follow", "Follow the latest step", []string{"G"}, false, false},
+	{List, "up", "Previous row", []string{"up"}, false, false},
+	{List, "down", "Next row", []string{"down"}, false, false},
+	{List, "choose", "Open the selected row", []string{"enter"}, false, false},
+	{List, "complete", "Complete the selected row", []string{"tab"}, false, false},
+	{Side, "keep", "Move the answer into the chat", []string{"ctrl+s"}, false, false},
 }
 
-// Clone returns an independent copy.
-func (k KeyMap) Clone() KeyMap { return maps.Clone(k) }
+type KeyMap struct{ effective []Binding }
 
-// Key returns the effective binding of an action, which may list several keys.
-func (k KeyMap) Key(action string) string {
-	d, ok := findKeyDesc(action)
-	if !ok {
-		return ""
+func (k KeyMap) Bindings() []Binding {
+	if k.effective == nil {
+		return bindings
 	}
-	if v := strings.TrimSpace(k[d.action]); v != "" && !d.fixed {
-		return normalizeBinding(v)
-	}
-	return d.defaultKey
+	return k.effective
 }
 
-// First returns the first key of an action's binding, for hints.
-func (k KeyMap) First(action string) string {
-	first, _, _ := strings.Cut(k.Key(action), ",")
-	return first
-}
-
-// Is reports whether the pressed key triggers the action.
-func (k KeyMap) Is(pressed, action string) bool { return MatchesKey(pressed, k.Key(action)) }
-
-// ActionFor resolves a pressed key to the first matching action of the given surfaces, in order.
-func (k KeyMap) ActionFor(pressed string, surfaces ...string) string {
-	for _, surface := range surfaces {
-		for _, d := range keyDescriptors {
-			if d.surface == surface && MatchesKey(pressed, k.Key(d.action)) {
-				return d.action
-			}
+func (k KeyMap) First(c KeyContext, action string) string {
+	for _, b := range k.Bindings() {
+		if b.Context == c && b.Action == action && len(b.Chords) > 0 {
+			return b.Chords[0]
 		}
 	}
 	return ""
 }
 
-// GuardedHint returns the guarded action whose capital key is the upper case of the pressed
-// lower case key on that surface, so the UI can say that the action needs Shift.
-func (k KeyMap) GuardedHint(pressed, surface string) (KeyBindingSpec, bool) {
-	if len(pressed) != 1 || pressed[0] < 'a' || pressed[0] > 'z' {
-		return KeyBindingSpec{}, false
+func (k KeyMap) Resolve(c KeyContext, chord string) string {
+	switch chord {
+	case "esc":
+		return "back"
+	case "ctrl+c":
+		return "stop"
 	}
-	upper := strings.ToUpper(pressed)
-	for _, spec := range k.AllActions() {
-		if spec.Surface == surface && spec.Guarded && spec.Key == upper {
-			return spec, true
+	global := ""
+	for _, b := range k.Bindings() {
+		if !slices.Contains(b.Chords, chord) {
+			continue
+		}
+		if b.Context == c {
+			return b.Action
+		}
+		if b.Context == Global {
+			global = b.Action
 		}
 	}
-	return KeyBindingSpec{}, false
+	return global
 }
 
-func normalizeBinding(raw string) string {
-	parts := strings.Split(raw, ",")
-	out := parts[:0]
-	for _, p := range parts {
-		if n := NormalizeKey(p); n != "" {
-			out = append(out, n)
+func (k KeyMap) TOML() string {
+	var out strings.Builder
+	for _, c := range contexts {
+		if c != Global {
+			out.WriteByte('\n')
 		}
-	}
-	return strings.Join(out, ",")
-}
-
-// NormalizeKey canonicalizes user keybinding notation for Bubble Tea KeyMsg matching.
-// Single letters keep their case because capitals guard destructive actions.
-func NormalizeKey(raw string) string {
-	s := strings.TrimSpace(raw)
-	if len([]rune(s)) == 1 {
-		switch s {
-		case "\x1f":
-			return "ctrl+/"
-		case "ω", "Ω":
-			return "alt+z"
-		case "®":
-			return "alt+r"
-		case "¥":
-			return "alt+y"
-		}
-		return s
-	}
-	if s = strings.ToLower(s); s == "ctrl+_" {
-		return "ctrl+/"
-	}
-	return s
-}
-
-// MatchesKey reports whether a Bubble Tea KeyMsg string matches a binding, which may list several keys.
-func MatchesKey(pressed, binding string) bool {
-	p := NormalizeKey(pressed)
-	if p == "" {
-		return false
-	}
-	for _, b := range strings.Split(binding, ",") {
-		if NormalizeKey(b) == p {
-			return true
-		}
-	}
-	return false
-}
-
-var keyDisplayNames = map[string]string{
-	"": "-", "ctrl+_": "Ctrl+/", "ctrl+/": "Ctrl+/",
-	"ctrl+tab": "Ctrl+Tab", "ctrl+shift+tab": "Ctrl+Shift+Tab", "shift+tab": "⇧Tab",
-	"tab": "Tab", "home": "Home", "end": "End", "pgup": "PgUp", "pgdown": "PgDn",
-	"esc": "Esc", "enter": "⏎", "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
-	"up": "↑", "down": "↓", "left": "←", "right": "→", " ": "Space",
-}
-
-// FormatKeyDisplay renders one key or a comma separated binding for UI hints, for example
-// "f1" as "F1" and "ctrl+p" as "Ctrl+P". Several keys are joined with a space.
-func FormatKeyDisplay(raw string) string {
-	if strings.Contains(raw, ",") {
-		parts := strings.Split(raw, ",")
-		for i, p := range parts {
-			parts[i] = FormatKeyDisplay(p)
-		}
-		return strings.Join(parts, " ")
-	}
-	if t := strings.TrimSpace(raw); len([]rune(t)) == 1 {
-		return t
-	}
-	k := strings.ToLower(strings.TrimSpace(raw))
-	if name, ok := keyDisplayNames[k]; ok {
-		return name
-	}
-	if len(k) >= 2 && k[0] == 'f' && k[1] >= '1' && k[1] <= '9' {
-		return strings.ToUpper(k)
-	}
-	if strings.Contains(k, "+") {
-		parts := strings.Split(k, "+")
-		for i, p := range parts {
-			if name, ok := keyDisplayNames[p]; ok {
-				parts[i] = name
-			} else if len(p) == 1 {
-				parts[i] = strings.ToUpper(p)
+		fmt.Fprintf(&out, "[%s]\n", c.Section())
+		for _, b := range k.Bindings() {
+			if b.Context != c {
+				continue
 			}
+			if b.Action == "stop" || (b.Action == "back" && !b.Custom) {
+				fmt.Fprintf(&out, "# %s always %s\n", b.Chords[0], b.Label)
+				continue
+			}
+			chords := b.Chords
+			if chords == nil {
+				chords = []string{}
+			}
+			raw, _ := json.Marshal(chords)
+			fmt.Fprintf(&out, "%s = %s\n", b.Action, raw)
 		}
-		return strings.Join(parts, "+")
 	}
-	return k
+	return out.String()
 }
 
-// Set updates one named action. It returns an error when the action is unknown, fixed or the key is empty.
-func (k *KeyMap) Set(action, key string) error {
-	val := normalizeBinding(key)
-	if val == "" {
-		return fmt.Errorf("key cannot be empty")
-	}
-	d, ok := findKeyDesc(action)
-	if !ok {
-		return fmt.Errorf("unknown keybinding action %q (valid: %s)", action, strings.Join(ValidKeyActions(), ", "))
-	}
-	if d.fixed {
-		return fmt.Errorf("keybinding action %q is fixed and cannot be remapped", d.action)
-	}
-	if *k == nil {
-		*k = KeyMap{}
-	}
-	if val == normalizeBinding(d.defaultKey) {
-		delete(*k, d.action)
-		return nil
-	}
-	(*k)[d.action] = val
-	return nil
+func EnhancedChord(chord string) bool {
+	return chord == "shift+enter" || chord == "ctrl+enter" || chord == "ctrl+tab"
 }
 
-// LoadBinding applies one binding read from a config file. Removed actions and values that
-// only repeat a default of an older release are dropped without an error.
-func (k *KeyMap) LoadBinding(action, key string) error {
-	a := strings.ToLower(strings.TrimSpace(action))
-	if removedKeyActions[a] || strings.HasPrefix(a, "forge_") {
-		return nil
+func barePrintable(chord string) bool {
+	r := []rune(chord)
+	return chord == "space" || len(r) == 1 && unicode.IsPrint(r[0])
+}
+
+func validateChord(b Binding, chord string) error {
+	for alias, actual := range map[string]string{"ctrl+i": "Tab", "ctrl+m": "Enter", "ctrl+[": "Esc", "ctrl+h": "Backspace"} {
+		if chord == alias {
+			return fmt.Errorf("%s is %s in the terminal", chord, actual)
+		}
 	}
-	d, ok := findKeyDesc(a)
-	if !ok || d.fixed {
-		return nil
+	if (chord == "esc" && b.Action != "back") || chord == "ctrl+c" {
+		return fmt.Errorf("%s is fixed", chord)
 	}
-	val := normalizeBinding(key)
-	for _, legacy := range legacyKeyDefaults[d.action] {
-		if val == legacy {
+	if b.Context == Question && slices.Contains([]string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "y", "n"}, chord) {
+		return fmt.Errorf("%s is a question option label", chord)
+	}
+	if barePrintable(chord) {
+		if b.Context == Agent || b.Context == Question {
 			return nil
 		}
+		return fmt.Errorf("%s would intercept text input", chord)
 	}
-	return k.Set(d.action, val)
-}
-
-// Get returns the configured binding for a named action.
-func (k KeyMap) Get(action string) (string, bool) {
-	if _, ok := findKeyDesc(action); !ok {
-		return "", false
+	key := chord
+	for _, mod := range []string{"ctrl+", "alt+", "shift+"} {
+		key = strings.TrimPrefix(key, mod)
 	}
-	return k.Key(action), true
+	if key != chord && (barePrintable(key) && key == strings.ToLower(key)) {
+		return nil
+	}
+	if slices.Contains([]string{"tab", "enter", "esc", "backspace", "delete", "insert", "left", "right", "up", "down", "home", "end", "pgup", "pgdown"}, key) {
+		return nil
+	}
+	return fmt.Errorf("invalid chord %q", chord)
 }
 
-// IsCustomized reports whether the given action differs from the key table default.
-func (k KeyMap) IsCustomized(action string) bool {
-	d, ok := findKeyDesc(action)
-	return ok && normalizeBinding(k.Key(action)) != normalizeBinding(d.defaultKey)
-}
-
-// ValidKeyActions lists the remappable [keybindings] action names in display order.
-func ValidKeyActions() []string {
-	out := make([]string, 0, len(keyDescriptors))
-	for _, d := range keyDescriptors {
-		if !d.fixed {
-			out = append(out, d.action)
+func resolveKeys(overrides map[string][]string) (KeyMap, []string) {
+	effective := slices.Clone(bindings)
+	var notices []string
+	for i, b := range effective {
+		name := b.Context.Section() + "." + b.Action
+		v, ok := overrides[name]
+		if !ok {
+			continue
+		}
+		if b.Action == "stop" {
+			notices = append(notices, name+" is fixed")
+			continue
+		}
+		valid := true
+		for _, chord := range v {
+			if err := validateChord(b, chord); err != nil {
+				notices = append(notices, name+": "+err.Error())
+				valid = false
+			}
+		}
+		if !valid {
+			continue
+		}
+		if b.Action == "back" && !slices.Contains(v, "esc") {
+			v = append([]string{"esc"}, v...)
+		}
+		effective[i].Chords, effective[i].Custom = v, true
+	}
+	for {
+		changed := false
+		for i, b := range effective {
+			for j := i + 1; j < len(effective); j++ {
+				other := effective[j]
+				if b.Context != other.Context || (!b.Custom && !other.Custom) {
+					continue
+				}
+				for _, chord := range b.Chords {
+					if !slices.Contains(other.Chords, chord) {
+						continue
+					}
+					notices = append(notices, fmt.Sprintf("[%s] %s conflicts with %s on %s", b.Context.Section(), b.Action, other.Action, chord))
+					effective[i], effective[j] = bindings[i], bindings[j]
+					changed = true
+					break
+				}
+				if changed {
+					break
+				}
+			}
+			if changed {
+				break
+			}
+		}
+		if !changed {
+			break
 		}
 	}
-	return out
+	return KeyMap{effective}, notices
 }
 
-// AllActions returns the full key table with live and default values.
-func (k KeyMap) AllActions() []KeyBindingSpec {
-	out := make([]KeyBindingSpec, len(keyDescriptors))
-	for i, d := range keyDescriptors {
-		cur := k.Key(d.action)
-		out[i] = KeyBindingSpec{
-			Surface: d.surface, Category: d.category, Action: d.action, Label: d.label, Hint: d.hint,
-			Key: cur, DefaultKey: d.defaultKey, Customized: normalizeBinding(cur) != normalizeBinding(d.defaultKey),
-			Fixed: d.fixed, Guarded: d.guarded,
-		}
+func FormatKeyDisplay(chord string) string {
+	if tail, ok := strings.CutPrefix(chord, "ctrl+"); ok {
+		return "^" + strings.ToUpper(tail)
 	}
-	return out
-}
-
-// Spec returns the key table row of one action.
-func (k KeyMap) Spec(action string) (KeyBindingSpec, bool) {
-	for _, spec := range k.AllActions() {
-		if spec.Action == action {
-			return spec, true
-		}
+	switch chord {
+	case "enter":
+		return "Enter"
+	case "esc":
+		return "Esc"
+	case "tab":
+		return "Tab"
+	case "up":
+		return "↑"
+	case "down":
+		return "↓"
+	case "left":
+		return "←"
+	case "right":
+		return "→"
+	default:
+		return chord
 	}
-	return KeyBindingSpec{}, false
 }

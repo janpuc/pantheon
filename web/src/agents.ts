@@ -484,6 +484,8 @@ export function blockedItemFromEvent(event: V2Event): BlockedItemV2 | null {
     opened_at: fieldString(data, "opened_at") || event.created_at || new Date().toISOString(),
     closed_at: undefined,
     answer_json: undefined,
+    options: Array.isArray(data.options) ? data.options.filter((option): option is string => typeof option === "string") : undefined,
+    default: fieldString(data, "default") || undefined,
   };
 }
 
@@ -512,12 +514,13 @@ export function applyProjectEvent(projects: Project[], event: V2Event): Project[
   if (!id) return projects;
   const index = projects.findIndex((project) => project.id === id);
   const base = index >= 0 ? projects[index] : null;
-  const incoming = data as unknown as Partial<Project>;
+  const incoming = (isRecord(data.project) ? data.project : data) as Partial<Project>;
   const fallback: Project = {
     id,
     name: id,
     stage: "idea",
     stage_label: "Idea",
+    live_url: "",
     default_branch: "main",
     delivery: "auto",
     manifest: {},
@@ -531,6 +534,7 @@ export function applyProjectEvent(projects: Project[], event: V2Event): Project[
     ...(incoming.name ? { name: incoming.name } : {}),
     ...(incoming.stage ? { stage: incoming.stage } : {}),
     ...(incoming.stage_label ? { stage_label: incoming.stage_label } : {}),
+    ...(incoming.live_url !== undefined ? { live_url: incoming.live_url } : {}),
     ...(incoming.default_branch ? { default_branch: incoming.default_branch } : {}),
     ...(incoming.repo_url !== undefined ? { repo_url: incoming.repo_url } : {}),
     ...(incoming.wake_condition !== undefined ? { wake_condition: incoming.wake_condition } : {}),

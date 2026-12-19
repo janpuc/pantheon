@@ -142,9 +142,9 @@ func TestAtTokenExtractionSkipsEmailsAndPopupKeepsComposerVisible(t *testing.T) 
 	}
 
 	// Arrow Down moves selection, Tab inserts chosen entry.
-	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyDown})
 	m = updated.(Model)
-	updated, _ = m.handleStreamKey(tea.KeyMsg{Type: tea.KeyTab})
+	updated, _ = m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyTab})
 	m = updated.(Model)
 	if !strings.Contains(m.composer.Value(), "@") || m.composer.Value() == "check @" {
 		t.Fatalf("expected Tab to complete @ candidate, got %q", m.composer.Value())

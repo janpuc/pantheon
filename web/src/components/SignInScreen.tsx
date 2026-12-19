@@ -5,7 +5,7 @@ import { isPasskeySupported, loginWithPasskey } from "../auth/passkey";
 
 const SIGN_IN_MOTIF_PHRASES = [
   "every mind, one roof.",
-  "a brain that endures.",
+  "notes that endure.",
   "hands that outlast the night.",
   "one voice, nothing hidden.",
   "yours, on your metal.",

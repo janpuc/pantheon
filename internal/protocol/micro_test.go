@@ -16,7 +16,7 @@ import (
 	"github.com/janpuc/pantheon/internal/router"
 )
 
-func TestMicroEndpointsAndNextStepSuggest(t *testing.T) {
+func TestMicroEndpoints(t *testing.T) {
 	ctx := context.Background()
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -96,16 +96,6 @@ func TestMicroEndpointsAndNextStepSuggest(t *testing.T) {
 		t.Fatalf("unexpected custom classify-cmd: %+v", r2)
 	}
 
-	// 3. Triage output summarizes failure cleanly.
-	r3 := post("/api/v1/micro/triage-output", map[string]any{
-		"command":   "go test ./...",
-		"exit_code": 1,
-		"output":    "panic: nil pointer in auth.go:42\ngoroutine 1 [running]",
-	})
-	if r3["summary"] != "nil pointer dereference in auth.go:42" {
-		t.Fatalf("unexpected triage summary: %+v", r3)
-	}
-
 	// 4. Tab title returns sanitized 2-4 word title.
 	r4 := post("/api/v1/micro/tab-title", map[string]any{
 		"prompt":        "Fix the sqlite busy error",
@@ -116,13 +106,26 @@ func TestMicroEndpointsAndNextStepSuggest(t *testing.T) {
 		t.Fatalf("unexpected tab title: %+v", r4)
 	}
 
-	// 5. Next-step suggest works cleanly with empty prefix.
-	r5 := post("/api/v1/stream/suggest", map[string]any{
-		"mode":           "next_step",
-		"prefix":         "Fixed auth.go handler",
-		"last_local_cmd": "git status (exit 0)",
-	})
-	if r5["suffix"] != "run go test" {
-		t.Fatalf("unexpected next_step suffix: %+v", r5)
+}
+
+func TestStreamSuggestRejectsRemovedNextStepMode(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", strings.NewReader(`{"mode":"next_step"}`))
+	w := httptest.NewRecorder()
+	(&Server{}).handleSuggestStream()(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("next step mode status = %d, body = %s", w.Code, w.Body)
+	}
+
+	r = httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", strings.NewReader(`{"prefix":""}`))
+	w = httptest.NewRecorder()
+	(&Server{}).handleSuggestStream()(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"suffix":""`) {
+		t.Fatalf("empty composer status = %d, body = %s", w.Code, w.Body)
+	}
+	for _, mode := range []string{"normal", "command", "question"} {
+		prompt := buildSuggestChatSystemPrompt(suggestHotContext{mode: mode})
+		if strings.Contains(prompt, "Examples:") || strings.Contains(prompt, "Output:") {
+			t.Fatalf("suggestion prompt for %s contains examples: %s", mode, prompt)
+		}
 	}
 }

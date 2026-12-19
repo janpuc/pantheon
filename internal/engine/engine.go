@@ -78,11 +78,14 @@ type StreamEvent struct {
 }
 
 type TurnRequest struct {
-	Model             string
-	Role              string
-	Effort            string
-	SystemPrompt      string
-	CompiledPacket    string
+	Model          string
+	Role           string
+	Effort         string
+	SystemPrompt   string
+	CompiledPacket string
+	// TurnContext is what changes every turn, such as the time and recalled notes. It rides
+	// in front of the user message, never in the system prompt, so the cached prefix holds.
+	TurnContext       string
 	LocalSystemPrompt string
 	History           []Message
 	UserPrompt        string
@@ -186,6 +189,14 @@ Local files:
 
 Style: short and plain. No labels for who is speaking, no apologies for being an AI, no claims of work you did not check.`
 
+// PromptWithContext is the user message as the model sees it, with the turn context first.
+func (r TurnRequest) PromptWithContext() string {
+	if tc := strings.TrimSpace(r.TurnContext); tc != "" {
+		return "<turn_context>\n" + tc + "\n</turn_context>\n\n" + r.UserPrompt
+	}
+	return r.UserPrompt
+}
+
 // BuildCLIPrompt assembles a continuity-preserving prompt for all subscription CLI adapters.
 func BuildCLIPrompt(req TurnRequest) string {
 	sections := []string{firstNonEmpty(strings.TrimSpace(req.SystemPrompt), DefaultMouthCLIGuidance)}
@@ -221,7 +232,7 @@ func BuildCLIPrompt(req TurnRequest) string {
 			sections = append(sections, "<recent_conversation>\n"+strings.Join(histLines, "\n")+"\n</recent_conversation>")
 		}
 	}
-	return strings.Join(append(sections, strings.TrimSpace(req.UserPrompt)), "\n\n---\n\n")
+	return strings.Join(append(sections, strings.TrimSpace(req.PromptWithContext())), "\n\n---\n\n")
 }
 
 // AssembleMessages builds the strict prompt-cache-stable message layout.
@@ -237,7 +248,7 @@ func AssembleMessages(req TurnRequest) []Message {
 	}
 	msgs = append(msgs, req.History...)
 	if strings.TrimSpace(req.UserPrompt) != "" || len(req.Images) > 0 {
-		msgs = append(msgs, Message{Role: "user", Content: req.UserPrompt, Images: req.Images})
+		msgs = append(msgs, Message{Role: "user", Content: req.PromptWithContext(), Images: req.Images})
 	}
 	return msgs
 }

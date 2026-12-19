@@ -114,15 +114,16 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST make-live status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var live workflow.MakeLiveResult
+	var live map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
 		t.Fatal(err)
 	}
-	if live.URL != "https://hello-app.apps.example.org" || live.Manifests["deployment.yaml"] == "" || live.Manifests["httproute.yaml"] == "" || live.Manifests["pvc.yaml"] == "" {
+	if len(live) != 4 || live["space_id"] != "space-a" || live["stage"] != "building" ||
+		live["url"] != "https://hello-app.apps.example.org" || live["warning"] != "" {
 		t.Fatalf("make-live result = %+v", live)
 	}
-	if !strings.Contains(live.Manifests["deployment.yaml"], "readOnlyRootFilesystem: true") {
-		t.Fatalf("make-live deployment is not hardened:\n%s", live.Manifests["deployment.yaml"])
+	if _, ok := live["warning"]; !ok {
+		t.Fatal("make-live omitted warning")
 	}
 	if rec := call(http.MethodPost, "/api/v1/spaces/space-a/make-live", `{"slug":"Bad Slug","dry_run":true}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("POST invalid make-live status=%d body=%s", rec.Code, rec.Body.String())

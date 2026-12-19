@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -418,7 +419,7 @@ func TestCrashRecoveryExternalToolBatchDoesNotReplayOnResume(t *testing.T) {
 
 	dispatched := 0
 	opts := agenttools.Options{
-		ExecCode: func(_ context.Context, _ string) (string, error) {
+		ExecCode: func(_ context.Context, _ string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			dispatched++
 			return "should-never-run", nil
 		},

@@ -143,28 +143,6 @@ func (s *Server) handleMicroClassifyCmd() http.HandlerFunc {
 	})
 }
 
-func (s *Server) handleMicroTriageOutput() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		Command  string `json:"command"`
-		ExitCode int    `json:"exit_code"`
-		Output   string `json:"output"`
-	}) (any, error) {
-		out := strings.TrimSpace(req.Output)
-		if out == "" {
-			return map[string]any{"summary": ""}, nil
-		}
-		if runes := []rune(out); len(runes) > 2000 {
-			out = string(runes[len(runes)-2000:])
-		}
-		const sys = `/no_think Summarize the exact root cause of this failed shell command in 12 words or fewer. Cite file:line or error symbol if present. Output ONLY the plain single-line summary with no quotes or markdown.`
-		raw, model := s.runMicroCompletion(r.Context(), sys, "Command: "+cleanLine(req.Command, 160)+"\nOutput:\n"+out, 36, 0.0, microTriageTimeout)
-		if clean := localai.SanitizeTriageSummary(raw); clean != "" {
-			return map[string]any{"summary": clean, "model": model}, nil
-		}
-		return map[string]any{"summary": localai.DeterministicTriageOutput(out)}, nil
-	})
-}
-
 func (s *Server) handleMicroTabTitle() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
 		Prompt       string `json:"prompt"`
@@ -201,26 +179,17 @@ type suggestHotContext struct {
 	turns                                                                 []suggestTurn
 }
 
-func normalizeSuggestMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "question", "?":
-		return "question"
-	case "command", "!":
-		return "command"
-	case "next_step", "next-step", "nextstep":
-		return "next_step"
-	default:
-		return "normal"
-	}
-}
-
 func (s *Server) handleSuggestStream() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req suggestRequest) (any, error) {
+		switch req.Mode {
+		case "":
+			req.Mode = "normal"
+		case "normal", "command", "question":
+		default:
+			return nil, errStatus(http.StatusBadRequest, "mode must be normal, command or question")
+		}
 		hotCtx, hotCancel := context.WithTimeout(r.Context(), suggestTimeout)
 		defer hotCancel()
-		if normalizeSuggestMode(req.Mode) == "next_step" {
-			return s.suggestNextStep(r.Context(), s.collectSuggestContext(hotCtx, req), req.Prefix), nil
-		}
 		prefix := req.Prefix
 		if pr := []rune(prefix); len(pr) > suggestMaxPrefixChars {
 			prefix = string(pr[len(pr)-suggestMaxPrefixChars:])
@@ -239,28 +208,6 @@ func (s *Server) handleSuggestStream() http.HandlerFunc {
 		}
 		return map[string]any{"suffix": ""}, nil
 	})
-}
-
-func (s *Server) suggestNextStep(ctx context.Context, hot suggestHotContext, prefix string) map[string]any {
-	var parts []string
-	for _, kv := range [][2]string{{"Project", hot.projectID}, {"Workspace", hot.localDir}, {"Last command", hot.lastLocalCmd}} {
-		if kv[1] != "" {
-			parts = append(parts, kv[0]+": "+kv[1])
-		}
-	}
-	if len(hot.turns) > 0 {
-		last := hot.turns[len(hot.turns)-1]
-		parts = append(parts, "Latest "+last.role+": "+last.text)
-	}
-	if c := cleanLine(prefix, 300); c != "" {
-		parts = append(parts, "Context: "+c)
-	}
-	if len(parts) == 0 {
-		return map[string]any{"suffix": ""}
-	}
-	const sys = `/no_think Suggest ONE concise 2 to 5 word follow-up action the developer will likely type next (such as "run go test", "commit and push", or "check pod logs"). Output ONLY the short lowercase action with no quotes, punctuation, or explanation.`
-	raw, model := s.runMicroCompletion(ctx, sys, strings.Join(parts, "\n"), 16, 0.1, suggestTimeout)
-	return map[string]any{"suffix": localai.SanitizeNextStep(raw), "model": model}
 }
 
 func (s *Server) runSuggestCandidate(ctx context.Context, apiAdapter *engine.APIAdapter, model string, hot suggestHotContext, prefix, sendPrefix string, hadTrailingSpace bool) (string, error) {
@@ -286,7 +233,7 @@ func (s *Server) runSuggestCandidate(ctx context.Context, apiAdapter *engine.API
 func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) suggestHotContext {
 	projectID := strings.TrimSpace(req.ProjectID)
 	hot := suggestHotContext{
-		projectID: projectID, mode: normalizeSuggestMode(req.Mode),
+		projectID: projectID, mode: req.Mode,
 		localDir: cleanLine(req.LocalDir, 64), gitBranch: cleanLine(req.GitBranch, 48), lastLocalCmd: cleanLine(req.LastLocalCmd, 220),
 		recentFiles: collectClean(req.RecentFiles, 6, 64, func(f string) string { return f }),
 	}
@@ -439,7 +386,7 @@ func cleanRawSuggestSuffixForMode(text, finishReason, mode string, hadTrailingSp
 			return ""
 		}
 	}
-	isCmd := normalizeSuggestMode(mode) == "command"
+	isCmd := mode == "command"
 	if !isCmd {
 		s = trimAfterFirstSentence(s, 12)
 	}
@@ -504,14 +451,13 @@ func trimDanglingStopwords(s string) string {
 
 func buildSuggestChatSystemPrompt(hot suggestHotContext) string {
 	var b strings.Builder
-	const proseExamples = "Examples:\nInput: T\nOutput: ell me what changed on this branch\nInput: c\nOutput: heck the pod logs in the ai namespace\nInput: why is the ingress \nOutput: returning 502\n"
 	switch hot.mode {
 	case "command":
-		b.WriteString("/no_think Inline autocomplete for a local shell command composer. Continue the unfinished shell command Input from its exact final character with the most common runnable command continuation. Output ONLY the missing continuation (single line, no <placeholder> tokens, no quotes, no explanation).\nExamples:\nInput: g\nOutput: it status -sb\nInput: c\nOutput: hezmoi diff\nInput: kubectl get p\nOutput: ods -A\n")
+		b.WriteString("/no_think Continue the unfinished shell command. Output only its missing suffix on one line with no placeholders or explanation.\n")
 	case "question":
-		b.WriteString("/no_think Inline autocomplete for a quick side question about the recent reply. Continue the unfinished Input from its exact final character. Never answer the question, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n" + proseExamples)
+		b.WriteString("/no_think Continue the unfinished question about the recent reply. Output only its missing suffix on one line. Do not answer it.\n")
 	default:
-		b.WriteString("/no_think Inline autocomplete for a chat composer. Continue the unfinished Input from its exact final character. Never answer the prompt, never repeat Input, and output ONLY the missing continuation (3 to 12 words, single line, no quotes).\n" + proseExamples)
+		b.WriteString("/no_think Continue the unfinished chat input. Output only its missing suffix on one line. Do not answer it.\n")
 	}
 	b.WriteString("Word-boundary rule: if Input ends mid-word, return only the remaining letters of that word plus next words. If Input ends on a complete word with no trailing space, start Output with a single leading space when continuing with a new word, or start directly with punctuation when continuing with punctuation.\n")
 	for _, line := range formatHotContextFields(hot, hot.mode != "command", false) {

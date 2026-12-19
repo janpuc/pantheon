@@ -4,65 +4,50 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
-type slashCommandDef struct {
-	cmd, group, arg, hint, usage string
-	keyAction                    string
-	aliases                      []string
-	minArgs                      int
-	zeroArg, hidden              bool
-	when                         func(m Model) bool
-	run                          func(m Model, rest string) (tea.Model, tea.Cmd)
-}
-
-// slashGroups is the display order of the grouped slash menu.
-var slashGroups = []string{"Go", "App"}
-
-var slashCommandRegistry []slashCommandDef
-
-func (m Model) usageErr(usageText string) (tea.Model, tea.Cmd) {
-	m.appendSystem(usageText)
+func (m Model) runAppAction(action, rest string) (tea.Model, tea.Cmd) {
+	switch action {
+	case "in":
+		if rest == "" {
+			return m.openPicker(false), nil
+		}
+		if ag := m.agentByRef(rest); ag != nil {
+			return m.diveAgent(*ag)
+		}
+		return m.mountProject(rest)
+	case "out":
+		return m.mountProject("")
+	case "model":
+		if rest == "" {
+			return m.openPicker(true), nil
+		}
+		return m.setPaneModel(rest)
+	case "quotas":
+		m.openOverlay("usage")
+	case "keys":
+		m.keysContext = m.keyContext()
+		m.openOverlay("keys")
+	case "quit":
+		return m, tea.Quit
+	}
 	return m, nil
 }
 
-func init() {
-	// Six commands. Everything else is said in words and the chat model acts on it.
-	slashCommandRegistry = []slashCommandDef{
-		{cmd: "/in", group: "Go", arg: "<space|agent>", hint: "go into a Space or watch an agent", keyAction: "palette", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			if rest == "" {
-				return m.openPickerScoped(pickerScopeSpaces), nil
-			}
-			if ag := m.agentByRef(rest); ag != nil {
-				return m.diveAgent(*ag)
-			}
-			return m.mountProject(rest)
-		}},
-		{cmd: "/out", group: "Go", hint: "step back out", zeroArg: true, when: func(m Model) bool { return m.project != "" || m.focusedAgentID != "" }, run: func(m Model, _ string) (tea.Model, tea.Cmd) {
-			if m.focusedAgentID != "" {
-				return m.stepOutAgent()
-			}
-			return m.mountProject("")
-		}},
-		{cmd: "/model", group: "App", arg: "<model>", hint: "chat model for this pane", keyAction: "models", zeroArg: true, run: func(m Model, rest string) (tea.Model, tea.Cmd) {
-			if rest == "" {
-				return m.openPickerScoped(pickerScopeModels), nil
-			}
-			return m.setPaneModel(rest)
-		}},
-		{cmd: "/quotas", group: "App", aliases: []string{"/usage"}, hint: "show quotas", keyAction: "usage", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("usage"); return m, nil }},
-		{cmd: "/keys", group: "App", aliases: []string{"/help"}, hint: "keys and settings", keyAction: "help", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { m.openOverlay("keys"); return m, nil }},
-		{cmd: "/quit", group: "App", aliases: []string{"/exit"}, hint: "leave Pantheon", keyAction: "quit", zeroArg: true, run: func(m Model, _ string) (tea.Model, tea.Cmd) { return m, tea.Quit }},
+func slashAction(name string) string {
+	name = strings.TrimPrefix(name, "/")
+	for _, b := range (config.KeyMap{}).Bindings() {
+		if b.Command && b.Action == name {
+			return name
+		}
 	}
+	return ""
 }
 
 // setPaneModel picks the chat model for this pane only. Other panes and devices keep theirs.
@@ -70,13 +55,6 @@ func (m Model) setPaneModel(model string) (tea.Model, tea.Cmd) {
 	m.paneModel = strings.TrimSpace(model)
 	m.syncProgramStatus()
 	return m, m.setNotice("This pane talks to "+m.displayModelName(m.paneModel), noticeTTL)
-}
-
-func lookupSlashCommand(cmd string) *slashCommandDef {
-	if i := slices.IndexFunc(slashCommandRegistry, func(d slashCommandDef) bool { return d.cmd == cmd || slices.Contains(d.aliases, cmd) }); i >= 0 {
-		return &slashCommandRegistry[i]
-	}
-	return nil
 }
 
 // fuzzyMatchPositions reports the rune positions of query inside text when query is a
@@ -99,41 +77,42 @@ func fuzzyMatchPositions(text, query string) ([]int, bool) {
 // prefix matches first, then fuzzy matches, each in menu order.
 func (m Model) matchingSlashCommands(input string) []SlashCommand {
 	s := strings.TrimSpace(input)
-	if !strings.HasPrefix(s, "/") || strings.Contains(s, "\n") || strings.Contains(s, " ") {
+	if !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "\n ") {
 		return nil
 	}
 	query := strings.ToLower(strings.TrimPrefix(s, "/"))
 	var prefix, fuzzy []SlashCommand
-	for _, group := range slashGroups {
-		for _, sc := range slashCommandRegistry {
-			if sc.hidden || sc.group != group || (sc.when != nil && !sc.when(m)) {
+	for _, action := range []string{"in", "out", "model", "quotas", "keys", "quit"} {
+		if action == "out" && m.project == "" {
+			continue
+		}
+		pos, ok := fuzzyMatchPositions(action, query)
+		if !ok {
+			continue
+		}
+		for _, b := range m.keys.Bindings() {
+			if !b.Command || b.Action != action {
 				continue
 			}
-			pos, ok := fuzzyMatchPositions(strings.TrimPrefix(sc.cmd, "/"), query)
-			if !ok {
-				continue
+			group, arg := "App", ""
+			switch action {
+			case "in":
+				group, arg = "Go", "<space|agent>"
+			case "out":
+				group = "Go"
+			case "model":
+				arg = "<model>"
 			}
-			item := SlashCommand{Cmd: sc.cmd, Hint: sc.hint, Group: sc.group, Arg: sc.arg, Key: pick(sc.keyAction != "", m.keys.First(sc.keyAction), ""), Match: pos}
-			if strings.HasPrefix(strings.TrimPrefix(sc.cmd, "/"), query) {
-				prefix = append(prefix, item)
+			cmd := SlashCommand{Cmd: "/" + action, Hint: b.Label, Group: group, Arg: arg, Key: m.keys.First(config.Global, action), Match: pos}
+			if strings.HasPrefix(action, query) {
+				prefix = append(prefix, cmd)
 			} else {
-				fuzzy = append(fuzzy, item)
+				fuzzy = append(fuzzy, cmd)
 			}
+			break
 		}
 	}
 	return append(prefix, fuzzy...)
-}
-
-func (m *Model) updateConfig(mutate func(*config.Config) error) (path, saveNote string, err error) {
-	path = defaultIfEmpty(m.configPath, config.DefaultTOMLPath())
-	cfg := config.LoadFromDir(filepath.Dir(path))
-	if err = mutate(&cfg); err != nil {
-		return path, "", err
-	}
-	if serr := config.SaveTOML(path, cfg); serr != nil {
-		return path, "save error: " + serr.Error(), nil
-	}
-	return path, "saved", nil
 }
 
 func withTimeoutCmd(d time.Duration, fn func(context.Context) tea.Msg) tea.Cmd {
@@ -156,11 +135,18 @@ func (m Model) cmdFetchStatus() tea.Cmd {
 	})
 }
 func (m Model) cmdFetchEvents() tea.Cmd {
-	return apiKeyCmd[[]StreamEventPayload](m.client, 15*time.Second, http.MethodGet, withQueryParam("/api/v1/stream/events", "project_id", m.project), nil, "events")
+	project, client := m.project, m.client
+	if client == nil {
+		return nil
+	}
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		events, err := apiKey[[]StreamEventPayload](client, ctx, http.MethodGet, withQueryParam("/api/v1/stream/events", "project_id", project), nil, "events")
+		return chatEventsMsg{project, events, err}
+	})
 }
 func (m Model) cmdFetchProjects() tea.Cmd {
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		projs, err := apiKey[[]brain.Project](m.client, ctx, http.MethodGet, "/api/v1/projects", nil, "projects")
+		projs, err := apiKey[[]Space](m.client, ctx, http.MethodGet, "/api/v1/projects", nil, "projects")
 		return projectsMsg{projs, err}
 	})
 }

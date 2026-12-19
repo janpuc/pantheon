@@ -143,9 +143,19 @@ func (m *Manager) RunDueWatchers(ctx context.Context, now time.Time) ([]WatcherT
 	}
 	results := make([]WatcherTickResult, 0, len(due))
 	for _, w := range due {
+		if ctx.Err() != nil {
+			break
+		}
 		result, runErr := m.runWatcher(ctx, w, now)
-		if advanceErr := m.Brain.Store.AdvanceWatcherNextAt(ctx, w.ID, nextWatcherTime(w, now)); advanceErr != nil && runErr == nil {
-			runErr = advanceErr
+		if result.Action != "redeployed" {
+			// A live rollout can outlast the watcher tick. Save its next check
+			// before leaving so one slow app does not block the rest every tick.
+			advanceCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			advanceErr := m.Brain.Store.AdvanceWatcherNextAt(advanceCtx, w.ID, nextWatcherTime(w, now))
+			stop()
+			if runErr == nil {
+				runErr = advanceErr
+			}
 		}
 		if runErr != nil {
 			result.Action = "error"
@@ -172,8 +182,10 @@ func (m *Manager) RunWatcherByID(ctx context.Context, id string) (WatcherTickRes
 		}
 		now := time.Now().UTC()
 		result, runErr := m.runWatcher(ctx, w, now)
-		if advanceErr := m.Brain.Store.AdvanceWatcherNextAt(ctx, w.ID, nextWatcherTime(w, now)); advanceErr != nil && runErr == nil {
-			runErr = advanceErr
+		if result.Action != "redeployed" {
+			if advanceErr := m.Brain.Store.AdvanceWatcherNextAt(ctx, w.ID, nextWatcherTime(w, now)); advanceErr != nil && runErr == nil {
+				runErr = advanceErr
+			}
 		}
 		return result, runErr
 	}
@@ -197,6 +209,29 @@ func (m *Manager) runWatcher(ctx context.Context, w brain.Watcher, now time.Time
 		}
 		return m.handleWatcherFinding(ctx, w, cfg, fingerprint, finding)
 	case "live":
+		if m.LiveApps.Enabled && strings.HasPrefix(w.ID, liveWatcherPrefix) {
+			project, err := m.Brain.Store.GetProject(ctx, w.SpaceID)
+			if err != nil {
+				return result, err
+			}
+			if project.LiveURL != "" {
+				source, err := m.detectLiveSource(ctx, w.SpaceID)
+				if err != nil {
+					return result, err
+				}
+				if source.commit != cfg.Commit {
+					live, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: w.SpaceID, redeployOnly: true})
+					if err != nil {
+						return result, err
+					}
+					if live.URL != "" {
+						result.Action = "redeployed"
+						result.Detail = live.Warning
+					}
+					return result, nil
+				}
+			}
+		}
 		return m.runCheckWatcher(ctx, w, cfg)
 	case "schedule":
 		slot := scheduleSlot(w, now)

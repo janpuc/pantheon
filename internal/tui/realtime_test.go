@@ -154,7 +154,7 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 		t.Fatalf("expected project_updated to refresh projects, got %d", projectsHits.Load())
 	}
 
-	// 5. stream_event reloads Stream only when idle and matching active scope.
+	// 5. stream_event reloads Stream for the matching scope.
 	// Mismatched project scope -> skipped.
 	updated, cmd = m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "stream_event", ProjectID: "other"}})
 	m = updated.(Model)
@@ -162,20 +162,20 @@ func TestRealtimePulseDispatchAndZeroPoll(t *testing.T) {
 	if eventsHits.Load() != 0 {
 		t.Fatalf("expected stream_event for other project to be ignored, got %d", eventsHits.Load())
 	}
-	// Streaming active -> skipped.
+	// While streaming, fetch cards without replacing the active reply.
 	m.streaming = true
 	updated, cmd = m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "stream_event", ProjectID: "demo"}})
 	m = updated.(Model)
 	runBatchCmds(cmd)
-	if eventsHits.Load() != 0 {
-		t.Fatalf("expected stream_event while streaming to be ignored, got %d", eventsHits.Load())
+	if eventsHits.Load() != 1 {
+		t.Fatalf("expected a fetch while streaming, got %d", eventsHits.Load())
 	}
 	// Idle + matching scope -> reloads Stream!
 	m.streaming = false
 	updated, cmd = m.Update(realtimePulseMsg{pulse: RealtimePulse{Kind: "stream_event", ProjectID: "demo"}})
 	m = updated.(Model)
 	runBatchCmds(cmd)
-	if eventsHits.Load() != 1 {
+	if eventsHits.Load() != 2 {
 		t.Fatalf("expected stream_event when idle in matching scope to reload events, got %d", eventsHits.Load())
 	}
 

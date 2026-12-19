@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ type RunCardView struct {
 
 	// Resolved from the live change before every render.
 	Title, Now, Facts, PreviewURL string
+	ThumbnailID                   string
 	Failed, Passed                []brain.CheckFact
 	Steps, Tokens                 int
 	EndedAt                       time.Time
@@ -107,7 +109,15 @@ func newRunCardFolder(events []StreamEventPayload) *runCardFolder {
 // add folds the event into out and returns the new list.
 func (f *runCardFolder) add(out []ChatItem, ev StreamEventPayload) []ChatItem {
 	c := ev.RunCard
-	if c == nil || c.RunID == "" {
+	if c == nil {
+		return out
+	}
+	if c.State == "live" && c.SpaceID != "" {
+		out = append(out, ChatItem{ID: ev.ID, Role: "run_card", ProjectID: ev.ProjectID, CreatedAt: ev.CreatedAt,
+			RunCard: &RunCardView{State: "live", SpaceID: c.SpaceID, PreviewURL: ev.Payload.URL}})
+		return out
+	}
+	if c.RunID == "" {
 		return out
 	}
 	owner := c.RunID
@@ -169,17 +179,30 @@ func orderRunCards(events []StreamEventPayload) []StreamEventPayload {
 // runCardItemIdx finds the item of a run card by run ID.
 func (m Model) runCardItemIdx(runID string) int {
 	for i, it := range m.items {
-		if it.RunCard != nil && it.RunCard.RunID == runID {
+		if runID != "" && it.RunCard != nil && it.RunCard.RunID == runID {
 			return i
 		}
 	}
 	return -1
 }
 
+func newestFinishedCard(items []ChatItem, resolve func(RunCardView) RunCardView) RunCardView {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].RunCard == nil {
+			continue
+		}
+		v := resolve(*items[i].RunCard)
+		if v.RunID != "" && runCardEnded(v.State) {
+			return v
+		}
+	}
+	return RunCardView{}
+}
+
 // hasLiveRunCard reports whether a card in the conversation still works, so its timer ticks.
 func (m Model) hasLiveRunCard() bool {
 	for _, it := range m.items {
-		if it.RunCard != nil && !runCardEnded(it.RunCard.State) {
+		if it.RunCard != nil && it.RunCard.State != "live" && !runCardEnded(it.RunCard.State) {
 			return true
 		}
 	}
@@ -212,8 +235,78 @@ func runPhaseWords(phase string) string {
 	return "Working on it"
 }
 
-// runCardNow is the current step of a live card: the latest step summary when the agent
-// reported one, else the phase in plain words, and a plain note when updates stopped.
+func (m *Model) mergeLiveCards(events []StreamEventPayload) {
+	for _, it := range m.mapEventsToChatItems(events) {
+		if it.RunCard == nil {
+			continue
+		}
+		if idx := m.runCardItemIdx(it.RunCard.RunID); idx >= 0 {
+			m.items[idx] = it
+		} else {
+			if it.ID != "" {
+				found := false
+				for _, old := range m.items {
+					if old.ID == it.ID {
+						found = true
+						break
+					}
+				}
+				if found {
+					continue
+				}
+			}
+			m.items = append(m.items, it)
+		}
+	}
+}
+
+func (m *Model) addDispatchCards(dispatches []DispatchRef) {
+	for _, d := range dispatches {
+		if d.RunID == "" || m.runCardItemIdx(d.RunID) >= 0 {
+			continue
+		}
+		v := dispatchCard(d)
+		v.StartedAt = m.now()
+		m.items = append(m.items, ChatItem{Role: "run_card", ProjectID: m.project, RunCard: &v})
+	}
+}
+
+func cardStepText(tool, arg, phase string) string {
+	name := strings.ToLower(cleanToolDisplayName(tool))
+	file := func(verb string) string {
+		base := path.Base(strings.TrimSpace(arg))
+		if !cardFilename.MatchString(base) {
+			return verb + " files"
+		}
+		return verb + " " + base
+	}
+	switch name {
+	case "write_file", "edit_file", "write", "edit", "apply_patch":
+		return file("Editing")
+	case "read_file", "read":
+		return file("Reading")
+	case "search", "rg", "glob", "list_files", "ls":
+		return "Looking through files"
+	case "run_sensors", "test", "tests", "go test":
+		return "Running tests"
+	case "shell", "run", "bash", "exec", "run_command":
+		if cardTestCommand.MatchString(strings.TrimSpace(arg)) {
+			return "Running tests"
+		}
+		return "Running a command"
+	case "browser", "browser_check", "publish_preview", "preview", "page", "check_page":
+		return "Checking the page"
+	case "ask_user":
+		return "Asking a question"
+	case "code":
+		return "Running a tool"
+	}
+	return runPhaseWords(phase)
+}
+
+var cardFilename = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,72}$`)
+var cardTestCommand = regexp.MustCompile(`^(go test|npm test|pytest|cargo test|make test)( |$)`)
+
 func (m Model) runCardNow(v RunCardView, ch *brain.ForgeChange) string {
 	if ch != nil && ch.Status == brain.ForgeStatusFrozen {
 		return "Paused"
@@ -222,23 +315,21 @@ func (m Model) runCardNow(v RunCardView, ch *brain.ForgeChange) string {
 	if m.status != nil {
 		step = m.status.ActiveRunSteps[v.RunID]
 	}
-	now := ""
-	if ag := m.agentByRef(v.RunID); ag != nil {
-		now = ag.LatestStepSummary
+	phase := step.Phase
+	if phase == "" && ch != nil {
+		phase = m.forgeMeta[ch.ID].CurrentStep
 	}
-	if now == "" && step.WaitReason != "" {
-		now = waitWords(step.WaitReason)
+	if step.WaitReason != "" {
+		return waitWords(step.WaitReason)
 	}
-	if now == "" {
-		phase := step.Phase
-		if phase == "" && ch != nil {
-			phase = m.forgeMeta[ch.ID].CurrentStep
-		}
-		now = runPhaseWords(phase)
+	tool, arg := agentTool(step)
+	if len(step.FilesTouched) > 0 {
+		arg = step.FilesTouched[0]
 	}
-	if !step.StartedAt.IsZero() && step.Status == "running" && step.WaitReason == "" {
+	now := cardStepText(tool, arg, phase)
+	if !step.StartedAt.IsZero() && step.Status == "running" {
 		if quiet := m.now().Sub(step.StartedAt); quiet > 45*time.Second {
-			return now + " · no update for " + formatDurationMs(quiet.Milliseconds())
+			now += " · no update for " + formatDurationMs(quiet.Milliseconds())
 		}
 	}
 	return now
@@ -254,7 +345,7 @@ func waitWords(reason string) string {
 	case strings.Contains(r, "disconnect") || strings.Contains(r, "lease"):
 		return "Disconnected, reconnecting"
 	}
-	return "Waiting: " + reason
+	return "Waiting"
 }
 
 // checkWord names a check the way a card reads it.
@@ -275,6 +366,16 @@ func checkWord(name string) string {
 // resolveRunCard fills a card from the live change before it is drawn. The live change wins
 // over the stored milestone, so a card never shows an older state than the work has.
 func (m Model) resolveRunCard(v RunCardView) RunCardView {
+	if v.State == "live" {
+		return v
+	}
+	if ag := m.agentByRef(v.RunID); ag != nil {
+		v.ThumbnailID = ag.ScreenshotArtifactID
+		v.PreviewURL = resolvePreviewURL(m.baseURL(), ag.PreviewURL)
+	}
+	if ps := m.activePreviewsForAgent(v.RunID); len(ps) > 0 {
+		v.ThumbnailID = defaultIfEmpty(v.ThumbnailID, ps[0].ArtifactID)
+	}
 	ch := m.forgeChangeByID(v.ChangeID)
 	if ch == nil {
 		ch = m.forgeChangeForRun(v.RunID)
@@ -286,7 +387,7 @@ func (m Model) resolveRunCard(v RunCardView) RunCardView {
 		v.DisplayID = defaultIfEmpty(v.DisplayID, brain.ForgeDisplayID(ch.Number))
 		v.Title = forgeDisplayTitle(*ch)
 		v.Model = defaultIfEmpty(m.forgeChangeModel(*ch), v.Model)
-		v.PreviewURL = resolvePreviewURL(m.baseURL(), ch.PreviewURL)
+		v.PreviewURL = defaultIfEmpty(resolvePreviewURL(m.baseURL(), ch.PreviewURL), v.PreviewURL)
 		v.Tokens = row.Tokens
 		switch ch.Status {
 		case brain.ForgeStatusLanded:
@@ -410,16 +511,30 @@ func cardState(theme Theme, v RunCardView, opts StreamRenderOptions) (glyph stri
 // now or what came out, then the evidence. Failed checks stay visible. Keys show only on
 // the focused card, so each hint appears once.
 func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, opts StreamRenderOptions) (string, []LineRange) {
+	if v.State == "live" {
+		left := " " + theme.TextStyle.Render("● "+clipText(v.SpaceID, max(8, docW/3))+" is live")
+		if v.PreviewURL != "" {
+			room := docW - ansi.StringWidth(left) - 4
+			if room > 12 {
+				left += "  " + FormatOSC8Link(v.PreviewURL, theme.MetaText.Render(clipText(v.PreviewURL, room)))
+			}
+		}
+		return clampPaneLine(left, docW), nil
+	}
 	narrow := docW < 70
 	inner := max(20, docW-2)
 	glyph, word := cardState(theme, v, opts)
 	label := v.DisplayID
-	if !narrow && v.SpaceID != "" {
+	if !narrow && v.SpaceID != "" && v.SpaceID != opts.Project {
 		label = strings.TrimSpace(v.SpaceID + " " + v.DisplayID)
 	}
 	right := theme.MetaText.Render(strings.Join(appendNonEmpty(nil, label, word), pick(narrow, " ", " · ")))
 	titleW := max(8, inner-ansi.StringWidth(right)-4)
-	title := pick(hovered, theme.HoverBold, theme.AsstLabel).Render(clipText(v.Title, titleW))
+	titleStyle := pick(hovered, theme.HoverBold, theme.AsstLabel)
+	if focused {
+		titleStyle = titleStyle.Reverse(true)
+	}
+	title := titleStyle.Render(clipText(v.Title, titleW))
 	lines := []string{rowWithRight(" "+glyph+" "+title, right+" ", docW)}
 	row := func(left, right string) {
 		lines = append(lines, rowWithRight("   "+left, pick(right != "", right+" ", ""), docW))
@@ -469,22 +584,20 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 			row(theme.CyanPill.Render(pref)+FormatOSC8Link(v.PreviewURL, theme.CyanPill.Render(part)), "")
 		}
 	}
-	if focused && opts.HereDir != "" && v.DiffStat != "" && (v.State == "ready" || v.State == "delivered") {
-		row(theme.CyanPill.Render(clipText("⇄ ready, say \"put it here\"", textW(""))), "")
+	if v.ThumbnailID != "" && ended {
+		preview := previewImage(v.ThumbnailID)
+		img := ""
+		if opts.thumbnailRun == v.RunID {
+			img = renderAttachmentImages(theme, []brain.Artifact{preview}, docW, opts.InlineImagesEnabled, opts.KittyCache)
+		}
+		if img == "" {
+			img = theme.MetaText.Render("preview.png")
+		}
+		lines = append(lines, strings.Split(indentBlock(img, "   "), "\n")...)
 	}
 	var tail []string
 	if n := len(v.Forks); n > 0 {
 		tail = append(tail, pluralize(n, "helper", "helpers"))
-	}
-	if focused {
-		keys := []string{"Enter watch"}
-		switch {
-		case v.CanUndo:
-			keys = append(keys, displayKey(opts.Keys.First("block_undo"))+" undo")
-		case v.CanDeliver:
-			keys = append(keys, displayKey(opts.Keys.First("block_deliver"))+" land")
-		}
-		tail = append(tail, theme.KeyCap.Render(strings.Join(keys, "   ")))
 	}
 	if len(tail) > 0 {
 		last := len(lines) - 1
@@ -507,15 +620,18 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 // runCardAction runs undo or land on the card of a run.
 func (m Model) runCardAction(runID, action string) (tea.Model, tea.Cmd) {
 	idx := m.runCardItemIdx(runID)
-	if idx < 0 {
-		return m, nil
+	var card RunCardView
+	if idx >= 0 {
+		card = *m.items[idx].RunCard
+	} else {
+		card = RunCardView{RunID: runID}
 	}
-	v := m.resolveRunCard(*m.items[idx].RunCard)
+	v := m.resolveRunCard(card)
 	switch {
 	case action == "undo" && v.CanUndo:
 		m.forgeActionPending = "Undoing " + v.DisplayID
 		return m, batchNonNil(m.cmdUndoForgeChange(v.ChangeID), m.ensureAnimTick())
-	case action == "deliver" && v.CanDeliver:
+	case action == "land" && v.CanDeliver:
 		m.forgeActionPending = "Landing " + v.DisplayID
 		return m, batchNonNil(m.cmdLandForgeChange(v.ChangeID), m.ensureAnimTick())
 	case action == "undo":

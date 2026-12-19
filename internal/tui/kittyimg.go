@@ -92,15 +92,15 @@ func FormatInlineImageCaption(filename string, origW, origH int) string {
 func kittyImageIDForArtifact(artifactID string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.TrimSpace(artifactID)))
-	if v := h.Sum32(); v != 0 {
+	if v := h.Sum32() & 0x00ffffff; v != 0 {
 		return v
 	}
 	return 1
 }
 
 type kittyImgCacheKey struct {
-	artifactID string
-	maxCols    int
+	artifactID       string
+	maxCols, maxRows int
 }
 
 type kittyImgEntry struct {
@@ -299,7 +299,7 @@ func RenderKittyThumbnail(imgData []byte, imgID uint32, maxCols, maxRows int) (s
 
 func formatKittyChunks(b64 string, imgID uint32, cols, rows int) string {
 	if len(b64) <= kittyChunkSize {
-		return fmt.Sprintf("\x1b_Ga=T,f=100,t=d,i=%d,c=%d,r=%d,q=2;%s\x1b\\", imgID, cols, rows, b64)
+		return fmt.Sprintf("\x1b_Ga=T,U=1,f=100,t=d,i=%d,c=%d,r=%d,q=2;%s\x1b\\", imgID, cols, rows, b64)
 	}
 	var b strings.Builder
 	b.Grow(len(b64) + (len(b64)/kittyChunkSize+2)*48)
@@ -308,7 +308,7 @@ func formatKittyChunks(b64 string, imgID uint32, cols, rows int) string {
 		chunk := b64[off:end]
 		more := pick(end < len(b64), 1, 0)
 		if idx == 0 {
-			fmt.Fprintf(&b, "\x1b_Ga=T,f=100,t=d,i=%d,c=%d,r=%d,q=2,m=%d;%s\x1b\\", imgID, cols, rows, more, chunk)
+			fmt.Fprintf(&b, "\x1b_Ga=T,U=1,f=100,t=d,i=%d,c=%d,r=%d,q=2,m=%d;%s\x1b\\", imgID, cols, rows, more, chunk)
 		} else {
 			fmt.Fprintf(&b, "\x1b_Gm=%d,q=2;%s\x1b\\", more, chunk)
 		}
@@ -316,15 +316,31 @@ func formatKittyChunks(b64 string, imgID uint32, cols, rows int) string {
 	return b.String()
 }
 
-// RenderInlineImageBlock renders a cached Kitty Graphics thumbnail, reserving entry.rows
-// terminal rows so multi-row placements never overlap subsequent lines, followed by a caption.
+const kittyPlaceholder = '\U0010EEEE'
+
+// Kitty indexes rows and columns by position in this combining mark table.
+var kittyDiacritics = []rune("\u0305\u030d\u030e\u0310\u0312\u033d\u033e\u033f\u0346\u034a\u034b\u034c\u0350\u0351\u0352\u0357\u035b\u0363\u0364\u0365\u0366\u0367\u0368\u0369\u036a\u036b\u036c\u036d\u036e\u036f\u0483\u0484\u0485\u0486\u0487\u0592\u0593\u0594\u0595\u0597\u0598\u0599\u059c\u059d\u059e\u059f\u05a0\u05a1")
+
 func RenderInlineImageBlock(theme Theme, entry kittyImgEntry) string {
-	caption := theme.MetaText.Render(FormatInlineImageCaption(entry.filename, entry.origW, entry.origH))
-	if entry.seq == "" {
-		return caption
+	var b strings.Builder
+	if entry.imgID != 0 {
+		for row := range min(entry.rows, len(kittyDiacritics)) {
+			// Rex needs a default background. The foreground encodes the image ID.
+			fmt.Fprintf(&b, "\x1b[49;38;2;%d;%d;%dm", entry.imgID>>16&255, entry.imgID>>8&255, entry.imgID&255)
+			for col := range min(entry.cols, len(kittyDiacritics)) {
+				b.WriteRune(kittyPlaceholder)
+				b.WriteRune(kittyDiacritics[row])
+				b.WriteRune(kittyDiacritics[col])
+			}
+			b.WriteString("\x1b[39m\n")
+		}
 	}
-	reserve := max(1, entry.rows)
-	return entry.seq + strings.Repeat("\n", reserve) + caption
+	b.WriteString(theme.MetaText.Render(FormatInlineImageCaption(entry.filename, entry.origW, entry.origH)))
+	return b.String()
+}
+
+func previewImage(id string) brain.Artifact {
+	return brain.Artifact{ID: strings.TrimPrefix(strings.TrimSpace(id), "artifact://"), Filename: "preview.png", MimeType: "image/png"}
 }
 
 func kittyThumbDimensions(origW, origH, cols, rows int) (int, int) {
@@ -350,17 +366,20 @@ func inlineImageMaxRows(availWidth int) int {
 	return pick(availWidth <= 70, kittyNarrowMaxRows, kittyMaxRows)
 }
 
+func inlineImageKey(id string, width int) kittyImgCacheKey {
+	return kittyImgCacheKey{id, inlineImageMaxCols(width), inlineImageMaxRows(width)}
+}
+
 func renderAttachmentImages(theme Theme, arts []brain.Artifact, availWidth int, enabled bool, cache *kittyImgCache) string {
 	if !enabled || cache == nil || len(arts) == 0 {
 		return ""
 	}
-	maxCols := inlineImageMaxCols(availWidth)
 	var blocks []string
 	for _, a := range arts {
 		if a.ID == "" || !IsImageArtifact(a) {
 			continue
 		}
-		if ent, ok := cache.Get(kittyImgCacheKey{artifactID: a.ID, maxCols: maxCols}); ok {
+		if ent, ok := cache.Get(inlineImageKey(a.ID, availWidth)); ok {
 			blocks = append(blocks, RenderInlineImageBlock(theme, ent))
 		}
 	}

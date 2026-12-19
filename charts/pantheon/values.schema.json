@@ -393,6 +393,16 @@
         "rerankApiKeySecretRef": { "$ref": "#/definitions/secretKeyRef" }
       }
     },
+    "spotlight": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "url": { "type": "string" },
+        "thinking": { "type": "string", "enum": ["low", "med", "high", "max"] },
+        "timeoutMs": { "type": "integer", "minimum": 50 }
+      }
+    },
     "auth": {
       "type": "object",
       "additionalProperties": false,
