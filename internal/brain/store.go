@@ -319,7 +319,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS forge_xray_events (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'worker', kind TEXT NOT NULL DEFAULT 'exec', bin_name TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_change_created ON forge_xray_events(change_id, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_xray_run_created ON forge_xray_events(run_id, created_at ASC)`,
-		`CREATE TABLE IF NOT EXISTS forge_checkpoints (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', step_num INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'workspace', blake3_hash TEXT NOT NULL DEFAULT '', jj_op_id TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', state_json TEXT NOT NULL DEFAULT '{}', size_bytes BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS forge_checkpoints (id TEXT PRIMARY KEY, change_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', step_num INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'workspace', blake3_hash TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '', state_json TEXT NOT NULL DEFAULT '{}', size_bytes BIGINT NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_forge_checkpoints_change_created ON forge_checkpoints(change_id, created_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS passkey_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, credential_id TEXT NOT NULL UNIQUE, public_key_cose BYTEA NOT NULL, sign_count BIGINT NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', prf_supported BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL, last_used_at TIMESTAMP NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_passkey_user ON passkey_credentials(user_id)`,
@@ -2099,11 +2099,11 @@ func (s *Store) ListXRayEvents(ctx context.Context, changeID, runID string, limi
 
 // --- Forge Checkpoints ---
 
-const forgeCheckpointCols = `id, change_id, run_id, step_num, kind, blake3_hash, jj_op_id, commit_id, state_json, size_bytes, created_at`
+const forgeCheckpointCols = `id, change_id, run_id, step_num, kind, blake3_hash, commit_id, state_json, size_bytes, created_at`
 
 func scanForgeCheckpoint(r rowScanner) (ForgeCheckpoint, error) {
 	var cp ForgeCheckpoint
-	return cp, r.Scan(&cp.ID, &cp.ChangeID, &cp.RunID, &cp.StepNum, &cp.Kind, &cp.Blake3Hash, &cp.JJOpID, &cp.CommitID, &cp.StateJSON, &cp.SizeBytes, &cp.CreatedAt)
+	return cp, r.Scan(&cp.ID, &cp.ChangeID, &cp.RunID, &cp.StepNum, &cp.Kind, &cp.Blake3Hash, &cp.CommitID, &cp.StateJSON, &cp.SizeBytes, &cp.CreatedAt)
 }
 
 func (s *Store) CreateForgeCheckpoint(ctx context.Context, cp *ForgeCheckpoint) error {
@@ -2116,8 +2116,8 @@ func (s *Store) CreateForgeCheckpoint(ctx context.Context, cp *ForgeCheckpoint) 
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = time.Now().UTC()
 	}
-	if err := s.execErr(ctx, `INSERT INTO forge_checkpoints (`+forgeCheckpointCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		cp.ID, cp.ChangeID, cp.RunID, cp.StepNum, cp.Kind, cp.Blake3Hash, cp.JJOpID, cp.CommitID, cp.StateJSON, cp.SizeBytes, cp.CreatedAt); err != nil {
+	if err := s.execErr(ctx, `INSERT INTO forge_checkpoints (`+forgeCheckpointCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cp.ID, cp.ChangeID, cp.RunID, cp.StepNum, cp.Kind, cp.Blake3Hash, cp.CommitID, cp.StateJSON, cp.SizeBytes, cp.CreatedAt); err != nil {
 		return err
 	}
 	spaceID := ""

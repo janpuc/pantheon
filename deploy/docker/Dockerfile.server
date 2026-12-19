@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o /out/pantheond ./cmd/pantheond
 
 FROM alpine:3.25
-RUN apk add --no-cache git ca-certificates jujutsu difftastic && \
+RUN apk add --no-cache git ca-certificates difftastic && \
     addgroup -g 65532 nonroot && \
     adduser -D -u 65532 -G nonroot -h /tmp nonroot
 COPY --from=go-builder /out/pantheond /usr/local/bin/pantheond

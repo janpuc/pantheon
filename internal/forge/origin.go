@@ -1,4 +1,4 @@
-// Package forge implements Pantheon's built-in Space Git/jj repository origin,
+// Package forge implements Pantheon's built-in Space Git repository origin,
 // Smart-HTTP and SSH Git exec servers, living change graph operations,
 // difftastic structural diffing, and SCIP/AST zero-grep symbol indexing.
 package forge

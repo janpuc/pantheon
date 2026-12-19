@@ -64,7 +64,7 @@ RUN npm ci --no-audit --no-fund
 FROM golang:1.27.5-alpine3.25
 
 ARG TARGETARCH
-RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils jujutsu ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont tini build-base && \
+RUN apk add --no-cache git ripgrep fd jq curl ca-certificates bash coreutils ast-grep difftastic nodejs npm python3 chromium nss freetype harfbuzz ttf-freefont tini build-base && \
     curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh && \
     case "${TARGETARCH}" in amd64|arm64) ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac && \
     curl -fsSL "https://get.helm.sh/helm-v4.3.2-linux-${TARGETARCH}.tar.gz" -o /tmp/helm.tgz && \

@@ -719,7 +719,7 @@ func ProductPath(rawPath string) (string, bool) {
 func IsProcessFile(rawPath string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(rawPath, `\`, "/"))), "/") {
 		switch strings.ToLower(part) {
-		case ".git", ".jj", ".pantheon", "forge_change.md", "forge_review.md":
+		case ".git", ".pantheon", "forge_change.md", "forge_review.md":
 			return true
 		}
 	}

@@ -680,7 +680,7 @@ type SplitProjectRequest struct {
 	ClaimIDs     []string `json:"claim_ids,omitempty"`
 }
 
-// ForgeChangeStatus tracks the lifecycle state of a living Jujutsu/Git change in The Forge.
+// ForgeChangeStatus tracks the lifecycle state of a living Git change in The Forge.
 type ForgeChangeStatus string
 
 const (
@@ -695,7 +695,7 @@ const (
 	ForgeStatusDeclined  ForgeChangeStatus = "declined"
 )
 
-// ForgeChange represents one node in a Space's living Jujutsu change graph.
+// ForgeChange represents one node in a Space's living change graph.
 type ForgeChange struct {
 	ID                   string            `json:"id"`
 	SpaceID              string            `json:"space_id"`
@@ -782,7 +782,7 @@ type ForgeXRayEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// ForgeCheckpoint captures a durable freeze-time snapshot (CRIU archive or jj/workspace state) for a Forge Change.
+// ForgeCheckpoint captures a durable freeze-time snapshot (CRIU archive or workspace state) for a Forge Change.
 type ForgeCheckpoint struct {
 	ID         string    `json:"id"`
 	ChangeID   string    `json:"change_id"`
@@ -790,7 +790,6 @@ type ForgeCheckpoint struct {
 	StepNum    int       `json:"step_num"`
 	Kind       string    `json:"kind"` // criu | workspace
 	Blake3Hash string    `json:"blake3_hash,omitempty"`
-	JJOpID     string    `json:"jj_op_id,omitempty"`
 	CommitID   string    `json:"commit_id,omitempty"`
 	StateJSON  string    `json:"state_json,omitempty"`
 	SizeBytes  int64     `json:"size_bytes"`

@@ -41,7 +41,7 @@ Mouth (Stream, The Forge, TUI, SSH) -> Brain (Policy, RRF Memory, Restate) -> Ha
 | LLM & MCP  |   | pantheon-sub-     |   | Isolated Worker Sandboxes|
 | Gateway    |   | runner (optional) |   | (non-root + Landlock LSM)|
 |            |   | - pi / claude /   |   | - ImageVolume toolchains |
-| - API LLMs |   |   codex / agy     |   | - jj + ast-grep + difft  |
+| - API LLMs |   |   codex / agy     |   | - ast-grep + difft  |
 | - Local    |   | - 1Gi auth PVC    |   | - Workspace Freeze / Fork |
 |   micro    |   | - quota probes    |   | - optional BuildKit cache|
 | - MCP      |   +-------------------+   +--------------------------+
@@ -108,7 +108,7 @@ Core tables maintained by `pantheond`:
 - `events`: append-only conversation and commit-ordered event log per Space or session scope supporting deterministic replay and Undo.
 - `artifacts`: uploaded files and verified worker bundles (metadata in DB, payload bytes on persistent `/data/artifacts` or content-addressed `/data/blobs`).
 - `passkey_credentials`: registered WebAuthn `ES256` and `RS256` Passkey credentials with `prf_supported` flags for client-side E2EE key derivation.
-- `forge_changes`, `forge_xray_events`, `space_symbols`: living `jj` Change Graph nodes, workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
+- `forge_changes`, `forge_xray_events`, `space_symbols`: living change graph nodes, workspace checkpoint digests, live Landlock and Tetragon kernel telemetry, and SCIP code symbols.
 - `model_policies`, `tank_usage`, `scoreboard_stats`: runtime policy overrides, spend vs savings accounting, and per-model telemetry.
 - `push_subscriptions`, `pantheon_meta`: Web Push endpoints and auto-generated VAPID keys.
 
@@ -177,11 +177,11 @@ Pantheon ships unified structured logging, W3C distributed tracing, Prometheus m
 
 ## The Forge (Change Graph and Native Origin)
 
-Pantheon replaces pull-request ceremony with **The Forge**, a native Jujutsu (`jj`) and Git change graph built directly into `pantheond`:
+Pantheon replaces pull-request ceremony with **The Forge**, a native Git change graph built directly into `pantheond`:
 
 1. **Built-in Space Git Origin:** creating a Space automatically initializes a bare Git repository under `<dataDir>/repos/<space>.git` with a seeded `main` branch. `pantheond` serves authenticated Git Smart HTTP at `/git/<space>.git` (supporting both Bearer tokens and HTTP Basic auth) and non-PTY SSH Git exec (`git-upload-pack` and `git-receive-pack`) over the embedded Wish SSH server alongside interactive PTY TUI sessions. Optional bidirectional remote mirroring pushes `main` to `repo_url` on Land whenever configured.
 2. **Living Change Graph, Inspector Tabs, and Atomic Land / Undo:** every worker run creates a linked `forging` node in `forge_changes` and emits `forge_updated` pulses over PostgreSQL `LISTEN / NOTIFY`. The Forge inspector separates review into `Diff` (AST via `difftastic` or Raw), `Steps` (live Step Rail with queued and immediate steering), and `X-Ray` (kernel telemetry) tabs. Operators can Land (`POST /api/v1/forge/changes/{id}/land`), roll back atomically via Undo (`POST /api/v1/forge/changes/{id}/undo`), Fork, Freeze, Export to a safe directory, or copy the Space `git clone` command.
-3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `jj` (Jujutsu), `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
+3. **Structural Code Loop and Zero-Grep SCIP Symbol Index:** worker containers bundle `ast-grep` (`sg`), and `difftastic` (`difft`). Each change computes a syntax-aware structural diff and `behavior_changed` flag (distinguishing real logic edits from formatting-only churn). Every Land refreshes `space_symbols` using SCIP JSON and built-in Go AST plus multi-language extractors, hydrating relevant definitions and callers directly into Stream and worker turn pre-flight context in under 30ms.
 4. **Portable Previews:** `/preview/<change-id>/` serves sandboxed static previews directly from `pantheond` with zero external ingress lock-in, automatically expiring after 15 minutes or immediately on Land or Abandon.
 
 ## Modular Cluster Runtime and Kernel Shield
@@ -203,8 +203,8 @@ Pantheon stores immutable payloads once and streams them reliably across intermi
 
 Every Forge change supports deterministic workspace suspension and branching without wasting cluster memory:
 
-1. **Freeze (`POST /api/v1/forge/changes/{id}/freeze`):** captures the current `jj` operation ID and workspace snapshot into the BLAKE3 blob store, then terminates the active worker pod so idle state holds `0 B` of compute RAM. Trigger with `z` in the TUI or the **Freeze** button in the PWA Forge inspector.
-2. **Resume (`POST /api/v1/forge/changes/{id}/resume`):** claims a fresh `SandboxWarmPool` pod, hydrates the BLAKE3 checkpoint and `jj` operation state, and continues work seamlessly from the exact stopped point.
+1. **Freeze (`POST /api/v1/forge/changes/{id}/freeze`):** captures the current commit and workspace snapshot into the BLAKE3 blob store, then terminates the active worker pod so idle state holds `0 B` of compute RAM. Trigger with `z` in the TUI or the **Freeze** button in the PWA Forge inspector.
+2. **Resume (`POST /api/v1/forge/changes/{id}/resume`):** claims a fresh `SandboxWarmPool` pod, hydrates the BLAKE3 checkpoint, and continues work seamlessly from the exact stopped point.
 3. **Fork Here (`POST /api/v1/forge/changes/{id}/fork`):** creates a parallel sibling node (`◇`) in the Forge Change Graph from any active, frozen, or historical change so you can explore an alternative fix or race two models without touching the original branch. Trigger with `f` in the TUI or **Fork Here** in the PWA.
 
 ## Brain RRF Hybrid Search Engine

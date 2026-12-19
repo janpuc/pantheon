@@ -462,7 +462,6 @@ export interface ForgeCheckpoint {
   step_num: number;
   kind: "criu" | "workspace" | string;
   blake3_hash?: string;
-  jj_op_id?: string;
   commit_id?: string;
   state_json?: string;
   size_bytes: number;
