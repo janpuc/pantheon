@@ -41,8 +41,6 @@ func (m Model) composerChip() (string, lipgloss.Color) {
 		return "! shell", m.theme.Command
 	case strings.HasPrefix(strings.TrimSpace(m.composer.Value()), "/deep"):
 		return "Frontier", m.theme.Warning
-	case m.project != "":
-		return clipText(m.project, 20), m.theme.Accent
 	default:
 		return "", m.theme.Accent
 	}

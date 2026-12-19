@@ -186,8 +186,8 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	if gotLightBg := LightTheme().UserBand.GetBackground(); gotLightBg != lipgloss.Color("#e6ebf1") {
 		t.Fatalf("expected light #e6ebf1 UserBand background, got %v", gotLightBg)
 	}
-	if !strings.Contains(docClean, "▌") {
-		t.Fatalf("expected crisp ▌ Oculus accent edge on user band, got:\n%s", docClean)
+	if !strings.Contains(docClean, "┃") {
+		t.Fatalf("expected crisp ┃ Oculus accent edge on user band, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "\nyou\n") || strings.Contains(docClean, "pantheon") {
 		t.Fatalf("expected zero 'you' or 'pantheon' labels in Platinum Stream, got:\n%s", docClean)
@@ -215,7 +215,7 @@ func TestPlatinumStreamUserBandMemoriesItalicThinkingJumpPillAndFooter(t *testin
 	}
 
 	// 3. Ultra-quiet clickable "✓ 2 memories" line (no redundant "recalled") expands ONLY when clicked.
-	if !strings.Contains(docClean, "recalled 2 memories") || strings.Contains(docClean, "memories recalled") {
+	if !strings.Contains(docClean, "recalled 2 notes") || strings.Contains(docClean, "notes recalled") {
 		t.Fatalf("expected ultra-quiet '✓ 2 memories' line without redundant word, got:\n%s", docClean)
 	}
 	if strings.Contains(docClean, "Cluster uses Flux GitOps") {

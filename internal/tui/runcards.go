@@ -23,7 +23,7 @@ type RunCardView struct {
 
 	// Resolved from the live change before every render.
 	Title, Now, Facts, PreviewURL string
-	Failed                        []brain.CheckFact
+	Failed, Passed                []brain.CheckFact
 	Steps, Tokens                 int
 	EndedAt                       time.Time
 	CanUndo, CanDeliver           bool
@@ -344,13 +344,11 @@ func (m Model) resolveRunCard(v RunCardView) RunCardView {
 	for _, c := range row.Checks {
 		switch c.Status {
 		case "passed":
+			v.Passed = append(v.Passed, c)
 			facts = append(facts, checkWord(c.Name)+" ✓")
 		case "failed":
 			v.Failed = append(v.Failed, c)
 		}
-	}
-	if len(v.Failed) > 0 && !runCardEnded(v.State) {
-		facts = append(facts, fmt.Sprintf("%d of %d checks failed", len(v.Failed), len(row.Checks)))
 	}
 	if row.ElapsedMs != nil && runCardEnded(v.State) {
 		facts = append(facts, formatDurationMs(*row.ElapsedMs))
@@ -405,7 +403,7 @@ func cardState(theme Theme, v RunCardView, opts StreamRenderOptions) (glyph stri
 	if !v.StartedAt.IsZero() && !opts.Now.IsZero() {
 		word += " " + formatLiveTimer(opts.Now.Sub(v.StartedAt))
 	}
-	return theme.CyanPill.Render(defaultIfEmpty(opts.Pulse, "○")), word
+	return theme.CyanPill.Render(pick(opts.Frame/4%2 == 0, "○", "◌")), word
 }
 
 // renderRunCard draws a work card: the title with the change and its state, what happens
@@ -440,8 +438,15 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 			now += fmt.Sprintf(" · step %d", v.Steps)
 		}
 		row(theme.TextStyle.Render(clipText(now, textW(model))), model)
-		if v.Facts != "" {
-			row(theme.MetaText.Render(clipText(v.Facts, textW(""))), "")
+		var seen []string
+		for _, c := range v.Passed {
+			seen = append(seen, theme.TextStyle.Render("✓ "+checkWord(c.Name)+" passed"))
+		}
+		for _, c := range v.Failed {
+			seen = append(seen, theme.BadgeErr.Render("× ")+theme.TextStyle.Render(clipText(defaultIfEmpty(c.Reason, checkWord(c.Name)+" failed"), max(12, textW("")/2))))
+		}
+		if len(seen) > 0 {
+			row(strings.Join(seen, "   "), "")
 		}
 	case v.State == "waiting":
 		row(theme.AmberPill.Render(clipText(v.Now, textW(""))), "")
@@ -452,9 +457,11 @@ func renderRunCard(theme Theme, v RunCardView, docW int, focused, hovered bool, 
 	default:
 		row(theme.MetaText.Render(clipText(runCardEndLine(v), textW(""))), "")
 	}
-	for _, c := range v.Failed {
-		why := strings.Join(appendNonEmpty(nil, checkWord(c.Name), c.Reason), ": ")
-		row(theme.BadgeErr.Render("× ")+theme.TextStyle.Render(clipText(why, textW("")-2)), "")
+	if v.State != "started" {
+		for _, c := range v.Failed {
+			why := strings.Join(appendNonEmpty(nil, checkWord(c.Name), c.Reason), ": ")
+			row(theme.BadgeErr.Render("× ")+theme.TextStyle.Render(clipText(why, textW("")-2)), "")
+		}
 	}
 	if v.PreviewURL != "" && (ended || v.State == "ready") {
 		for _, l := range wrapPlainLines("→ "+v.PreviewURL, inner-3) {

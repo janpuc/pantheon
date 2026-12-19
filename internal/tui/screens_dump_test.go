@@ -53,6 +53,42 @@ func TestDumpScreens(t *testing.T) {
 		m.viewport.GotoBottom()
 		return m
 	}
+	// The design mocks of plans/tui-v26-design.md, at their exact sizes.
+	clock := func(w, h int, stage string) Model {
+		m := testModel(t, w, h)
+		m.project = "clock"
+		m.status = &StatusPayload{ForegroundModel: "test/chat-model"}
+		ask := "A one-page web app showing the current time in Kraków, New York and Tokyo, served by a tiny Go server on port 8080, with a test"
+		card := func(key, state string) ChatItem {
+			return ChatItem{Role: "run_card", RunCard: &RunCardView{RunID: "run-1", SpaceID: "clock", ChangeID: "ch-1", DisplayID: "#1", State: state, StartedAt: testClock.Add(-72 * time.Second), Model: "test/worker-model"}}
+		}
+		m.items = []ChatItem{{Role: "user", Text: ask, CreatedAt: testClock}, {Role: "assistant", Text: "A Go server with an html/template page and a test. Starting it now.", CreatedAt: testClock}}
+		started := testClock.Add(-72 * time.Second)
+		ch := brain.ForgeChange{ID: "ch-1", RunID: "run-1", SpaceID: "clock", Number: 1, Title: "Go world clock web app", StatusChangedAt: &started, Additions: 505}
+		switch stage {
+		case "working":
+			ch.Status = brain.ForgeStatusForging
+			m.items = append(m.items, card("a", "started"))
+			m.applyForgeRows([]ForgeRow{{ForgeChange: ch, FileCount: 5, Model: "test/worker-model", Tokens: 8400, Checks: []brain.CheckFact{{Name: "tests", Status: "passed"}, {Name: "page preview", Status: "failed", Reason: "preview shows template text"}}}})
+		case "landed":
+			ch.Status, ch.PreviewURL = brain.ForgeStatusLanded, "https://pantheon.example.com/preview/chg-01MA6W2B"
+			ms := int64(125000)
+			m.items = append(m.items, card("a", "delivered"))
+			m.applyForgeRows([]ForgeRow{{ForgeChange: ch, FileCount: 5, ElapsedMs: &ms, Checks: []brain.CheckFact{{Name: "tests", Status: "passed"}, {Name: "page preview", Status: "passed"}}}})
+		}
+		m.refreshViewportContent()
+		m.viewport.GotoBottom()
+		return m
+	}
+	dump("mock-empty-90x30", testModel(t, 90, 30))
+	dump("mock-working-90x30", clock(90, 30, "working"))
+	dump("mock-landed-90x60", clock(90, 60, "landed"))
+	dump("mock-landed-60x24", clock(60, 24, "landed"))
+	dump("mock-working-60x24", clock(60, 24, "working"))
+	focused := clock(90, 30, "landed")
+	focused.setTranscriptFocus(true)
+	dump("mock-focused-90x30", focused)
+
 	for _, size := range [][2]int{{120, 36}, {80, 24}} {
 		w, h := size[0], size[1]
 		suffix := "-" + strings.Join([]string{itoa(w), itoa(h)}, "x")
@@ -60,7 +96,7 @@ func TestDumpScreens(t *testing.T) {
 		dump("home"+suffix, m)
 		m = conversation(testModel(t, w, h))
 		dump("conversation"+suffix, m)
-		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyF1})
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlUnderscore})
 		dump("keys"+suffix, next.(Model))
 		next, _ = testModel(t, w, h).Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 		dump("picker"+suffix, next.(Model))

@@ -22,7 +22,7 @@ import (
 func TestDragToSelectAutoCopyAndClickPassthrough(t *testing.T) {
 	// 1. Unit test gutter & right-padding stripping in ExtractSelectionText.
 	rendered := []string{
-		"▌  Deploy the updated service                    ",
+		"┃  Deploy the updated service                    ",
 		"  ▎ first code line                              ",
 		"  ▎ second code line                             ",
 		"  plain markdown paragraph                       ",

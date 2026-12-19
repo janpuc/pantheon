@@ -25,6 +25,7 @@ type StreamRenderOptions struct {
 	SpinnerView, LiveStats, Project, Pulse            string
 	BaseURL, PinnedDir, HoveredTarget, DefaultModel   string
 	Now                                               time.Time
+	Frame                                             int
 	Keys                                              config.KeyMap
 	Cache                                             *streamItemCache
 	KittyCache                                        *kittyImgCache
@@ -219,13 +220,10 @@ func markFocus(theme Theme, blk string, focused bool) string {
 	if !focused {
 		return blk
 	}
+	// Focus is a cyan > in the reserved left column of the first row. Only that row marks it.
 	lines := strings.Split(blk, "\n")
-	for i, ln := range lines {
-		rest := ln
-		if strings.HasPrefix(ln, " ") {
-			rest = ln[1:]
-		}
-		lines[i] = theme.BadgeInfo.Render("┃") + rest
+	if strings.HasPrefix(lines[0], " ") {
+		lines[0] = theme.CyanPill.Render(">") + lines[0][1:]
 	}
 	return strings.Join(lines, "\n")
 }
@@ -390,7 +388,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	hasThought := hasThoughtText || it.ThinkTokens > 0
 	if it.Streaming {
 		if n := len(it.RecalledClaims); n > 0 {
-			add(renderActivityRow(theme, theme.BadgeOK.Render("✓"), "Recalled", pluralize(n, "memory", "memories")+pick(it.ProjectID != "", " in "+it.ProjectID, ""), "", docW, hoverMask&(1<<0) != 0), "memories", "")
+			add(renderActivityRow(theme, theme.BadgeOK.Render("✓"), "Recalled", pluralize(n, "note", "notes")+pick(it.ProjectID != "", " in "+it.ProjectID, ""), "", docW, hoverMask&(1<<0) != 0), "memories", "")
 		}
 		if hasThought {
 			thinkingNow := strings.TrimSpace(it.Text) == "" && (len(visible) == 0 || strings.TrimSpace(visible[len(visible)-1].Output) != "" || visible[len(visible)-1].DurationMs > 0)
@@ -448,7 +446,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 		}
 	} else if n := len(it.RecalledClaims); n > 0 {
 		hov := hoverMask&(1<<0) != 0
-		label := "recalled " + pluralize(n, "memory", "memories")
+		label := "recalled " + pluralize(n, "note", "notes")
 		add("   "+pick(hov, theme.HoverBold, theme.MetaText).Render(pick(memExp, "▾ ", "▸ ")+label), "memories", "")
 		if memExp {
 			for _, c := range it.RecalledClaims {

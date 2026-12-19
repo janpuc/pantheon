@@ -305,8 +305,6 @@ func (m Model) currentRail() railState {
 		}
 	default:
 		switch {
-		case m.transcriptFocus:
-			rs.label = "blocks"
 		case m.composerMode == modeQuestion:
 			rs.label, rs.accent = "? side question", m.theme.Warning
 		case m.composerMode == modeCommand:

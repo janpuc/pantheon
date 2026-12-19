@@ -134,7 +134,7 @@ func buildTheme(p paletteSpec, r *lipgloss.Renderer) Theme {
 		ShoulderCyan: hov, ShoulderDanger: fg(p.shoulderRed), ShoulderWarn: fg(p.shoulderWarn),
 		CodeBlockLine: bgFg(p.toolBg, p.cbF).Padding(0, 1), CodeBlockLang: bgFg(p.toolBg, p.muted).Padding(0, 1),
 		SubtlePill: bgFg(p.accentSoft, p.text).Padding(0, 1), FaintItalic: fg(p.muted).Faint(true).Italic(true), ModalDimText: fg(p.muted).Faint(true),
-		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("▌"), UserEdgeWarn: warn.Render("▌"),
+		HoverRail: hov.Render("▏"), UserEdgeAccent: acc.Render("┃"), UserEdgeWarn: warn.Render("┃"),
 		CodeRail: acc.Render("▎"), DividerDash2: div.Render("──"),
 		MicroDim: div.Render("┄"), MicroBeamCyan: acc.Render("┄"), MicroBeamWarn: warn.Render("┄"),
 		MicroPeakCyanStr: fgB(p.microPeakCyan).Render("━"), MicroPeakWarnStr: fgB(p.microPeakWarn).Render("━"),
