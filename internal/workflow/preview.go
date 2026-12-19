@@ -38,6 +38,7 @@ type previewState struct {
 	blobsOnce sync.Once
 	blobsErr  error
 	holds     sync.Map
+	pages     pageChecks
 }
 
 var previewStateInitMu sync.Mutex
@@ -136,7 +137,7 @@ func (m *Manager) publishAgentPreview(ctx context.Context, in RunInput, h runtim
 	if existing, err := m.Brain.Store.GetActivePreviewForAgent(ctx, agentID, ""); err == nil && existing != nil {
 		p.ID, p.CreatedAt = existing.ID, existing.CreatedAt
 	}
-	var pageURL string
+	var pageURL, checkURL string
 	switch kind {
 	case "static":
 		files, entryRel, err := m.collectStaticPreviewFiles(ctx, h, req)
@@ -156,8 +157,11 @@ func (m *Manager) publishAgentPreview(ctx context.Context, in RunInput, h runtim
 			return agenttools.PreviewResult{}, fmt.Errorf("store static preview blob: %w", err)
 		}
 		p.BlobHash = meta.Hash
-		if entryRel != "" && previewScreenshotEnabled(req) {
-			pageURL = (&url.URL{Scheme: "file", Path: path.Join(h.WorkDir, entryRel)}).String()
+		if entryRel != "" {
+			checkURL = (&url.URL{Scheme: "file", Path: path.Join(h.WorkDir, entryRel)}).String()
+			if previewScreenshotEnabled(req) {
+				pageURL = checkURL
+			}
 		}
 	case "dynamic":
 		if req.Port <= 0 || req.Port > 65535 {
@@ -176,9 +180,13 @@ func (m *Manager) publishAgentPreview(ctx context.Context, in RunInput, h runtim
 		expires := time.Now().UTC().Add(brain.DefaultPreviewTTL)
 		p.TargetURL, p.SandboxJSON, p.ExpiresAt = targetURL, sandboxJSON, &expires
 		m.ensurePreviewState().holds.Store(agentID, held)
+		checkURL = targetURL
 		if previewScreenshotEnabled(req) {
 			pageURL = targetURL
 		}
+	}
+	if checkURL != "" {
+		m.ensurePreviewState().pages.byAgent.Store(agentID, checkURL)
 	}
 	if pageURL != "" {
 		if artID := m.capturePreviewScreenshot(ctx, in, h, pageURL); artID != "" {

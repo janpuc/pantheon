@@ -225,7 +225,7 @@ func (t *Toolset) tools() []tool {
 			argument{"script", "string", "JavaScript or TypeScript body to execute.", true}))
 	}
 	if t.opts.PublishPreview != nil {
-		tools = append(tools, newTool("preview", "Publish a living static or dynamic Preview behind /preview/{agentID}/ and optionally capture a Chromium screenshot.", t.preview,
+		tools = append(tools, newTool("preview", "Publish the page the user will open, behind /preview/{agentID}/. Use kind static only for plain files that need no server. When your app has its own server or renders templates (Go html/template, Node, Python), start it, then publish kind dynamic with its port. A static preview of a template shows raw template text. A browser opens the page you publish and the page check in run_sensors fails if it is blank or shows template text.", t.preview,
 			argument{"kind", "string", "Preview kind: static or dynamic.", true},
 			argument{"path", "string", "Static preview directory or entry file relative to the work dir. Defaults to the work dir.", false},
 			argument{"files", "array", "Optional static file paths relative to the work dir.", false},

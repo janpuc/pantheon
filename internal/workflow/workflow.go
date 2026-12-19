@@ -1738,12 +1738,7 @@ func (m *Manager) verifyWorkerChange(sctx context.Context, in RunInput, handle r
 		}
 		m.progressVisibleStep(sctx, st, fmt.Sprintf("Finished sensor %d/%d: %s", idx+1, len(activeSensors), sensor.Name), files, liveOut.String(), "")
 	}
-	if rv, ran := m.checkedRulesVerdict(sctx, in.ProjectID, handle, files); ran {
-		verdicts = append(verdicts, rv)
-		if !rv.Passed {
-			ok = false
-		}
-	}
+	verdicts, ok = m.extraVerdicts(sctx, in, handle, files, verdicts, ok)
 	var outParts []string
 	for _, v := range verdicts {
 		outParts = append(outParts, fmt.Sprintf("[%s] %s (%dms)\n%s", formatSensorStatus(v), v.Name, v.DurationMs, strings.TrimSpace(v.Output)))
