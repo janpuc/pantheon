@@ -178,10 +178,15 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 		},
 		RunSensors: func(ctx context.Context) ([]brain.SensorVerdict, bool) {
 			sensors := m.agentSensors(ctx, in.Sensors, h, base)
-			if len(sensors) == 0 {
-				return skippedWorkerSensors(), true
+			verdicts, ok := skippedWorkerSensors(), true
+			if len(sensors) > 0 {
+				verdicts, ok = runtime.RunSensors(ctx, m.Runtime, h, sensors)
 			}
-			return runtime.RunSensors(ctx, m.Runtime, h, sensors)
+			if rv, ran := m.checkedRulesVerdict(ctx, in.ProjectID, h, m.sandboxChangedPaths(ctx, h, base)); ran {
+				verdicts = append(verdicts, rv)
+				ok = ok && rv.Passed
+			}
+			return verdicts, ok
 		},
 		ForkAgent: func(ctx context.Context, spaceID, intent, model string) (string, error) {
 			return m.forkAgent(ctx, in, spaceID, intent, model)

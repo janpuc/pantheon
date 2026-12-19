@@ -336,10 +336,11 @@ func evaluateCheckedRule(kind, title string, spec checkedRuleSpec, files map[str
 		}
 		if kind == CheckedRuleRegexForbid {
 			for _, name := range selected {
-				if re.MatchString(files[name]) {
-					detail := fmt.Sprintf("pattern matched %s", name)
+				if loc := re.FindStringIndex(files[name]); loc != nil {
+					where := name + matchedLine(files[name], loc[0])
+					detail := fmt.Sprintf("pattern matched %s", where)
 					if msg := strings.TrimSpace(spec.Message); msg != "" {
-						detail = msg + " (" + name + ")"
+						detail = msg + " (" + where + ")"
 					}
 					return false, detail
 				}
@@ -425,4 +426,21 @@ func EvaluateCheckedRules(rules []CheckedRule, files map[string]string, runCmd f
 		})
 	}
 	return out
+}
+
+// matchedLine names the line of a match and quotes it, so a repair prompt can find it.
+func matchedLine(content string, offset int) string {
+	line := strings.Count(content[:offset], "\n") + 1
+	start := strings.LastIndex(content[:offset], "\n") + 1
+	end := strings.IndexByte(content[offset:], '\n')
+	if end < 0 {
+		end = len(content)
+	} else {
+		end += offset
+	}
+	text := []rune(strings.TrimSpace(content[start:end]))
+	if len(text) > 160 {
+		text = text[:160]
+	}
+	return fmt.Sprintf(" line %d: %s", line, string(text))
 }

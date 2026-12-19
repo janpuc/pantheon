@@ -55,3 +55,25 @@ func TestExtractWorkspaceContextAndBrainSync(t *testing.T) {
 		t.Fatalf("expected rules hash %q in meta, got %q", wc.RulesHash, gotHash)
 	}
 }
+
+func TestSkillGuideListsDescriptionsAndPaths(t *testing.T) {
+	raw := "===SKILL:/opt/pantheon/skills/design-taste-frontend===\n---\nname: design-taste-frontend\ndescription: >-\n  Design or critique websites\n  and dashboards.\nhooks: {}\n---\n# Body\n" +
+		"===SKILL:.agents/skills/deploy===\n---\ndescription: \"Deploy safely\"\n---\n" +
+		"===SKILL:/opt/pantheon/skills/deploy===\n---\ndescription: baked copy\n---\n"
+	wc := ParseWorkspaceExtract(raw)
+	guide := wc.SkillGuide()
+	for _, want := range []string{
+		"- deploy: Deploy safely (.agents/skills/deploy/SKILL.md)",
+		"- design-taste-frontend: Design or critique websites and dashboards. (/opt/pantheon/skills/design-taste-frontend/SKILL.md)",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Fatalf("guide misses %q:\n%s", want, guide)
+		}
+	}
+	if strings.Contains(guide, "baked copy") {
+		t.Fatalf("a repository skill must shadow the baked one:\n%s", guide)
+	}
+	if (WorkspaceContext{}).SkillGuide() != "" {
+		t.Fatal("empty context must give an empty guide")
+	}
+}

@@ -338,14 +338,9 @@ type CookInput struct {
 
 // MakeLiveInput renders the Spark-to-Live template from Code Mode.
 type MakeLiveInput struct {
-	SpaceID       string `json:"space_id"`
-	Slug          string `json:"slug,omitempty"`
-	AppsDomain    string `json:"apps_domain,omitempty"`
-	Registry      string `json:"registry,omitempty"`
-	Port          int    `json:"port,omitempty"`
-	NeedsPostgres bool   `json:"needs_postgres,omitempty"`
-	HealthPath    string `json:"health_path,omitempty"`
-	DryRun        bool   `json:"dry_run,omitempty"`
+	SpaceID string `json:"space_id"`
+	Slug    string `json:"slug,omitempty"`
+	DryRun  bool   `json:"dry_run,omitempty"`
 }
 
 type FlowController interface {
@@ -567,7 +562,7 @@ declare const pantheon: {
   pickArena(id: string, opts?: { winner_agent_id?: string; remix_prompt?: string; source_agent_ids?: string[] }): any;
   // Flow helpers for Overnight Cook, Spark-to-Live, checked rules, watchers, and resume.
   startCook(spaceId: string, goal: string, opts?: { until_at?: string; max_pool_used_pct?: number; max_runs?: number }): any;
-  makeSpaceLive(spaceId: string, opts?: { slug?: string; apps_domain?: string; registry?: string; port?: number; needs_postgres?: boolean; health_path?: string; dry_run?: boolean }): any;
+  makeSpaceLive(spaceId: string, opts?: { slug?: string; dry_run?: boolean }): any;
   addCheckedRule(spaceId: string, title: string, kind: 'regex_forbid' | 'regex_require' | 'path_forbid' | 'command', spec: { pattern?: string; patterns?: string[]; paths?: string[]; command?: string; message?: string }): { rule: any };
   listWatchers(spaceId?: string): Array<any>;
   addWatcher(spaceId: string, kind: 'ci' | 'live' | 'schedule' | 'deps' | 'logs' | 'upstream', opts?: { config?: any; every_sec?: number; next_at?: string; cooldown_sec?: number; max_attempts?: number; enabled?: boolean }): { watcher: any };

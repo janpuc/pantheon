@@ -299,7 +299,7 @@ func (s *Server) Handler() http.Handler {
 	previewMux.HandleFunc("/preview/{runID}/{path...}", s.handlePreviewRun)
 	mux.Handle("/preview/", s.Auth.Middleware(previewMux))
 	if fm := s.forge(); fm != nil {
-		mux.Handle("/git/", s.Auth.Middleware(fm.SmartHTTPHandler()))
+		mux.Handle("/git/", s.deployGitHandler(fm.SmartHTTPHandler()))
 	}
 	api.HandleFunc("GET /api/v1/local/bridge", s.handleLocalBridge)
 
@@ -416,7 +416,8 @@ func (s *Server) Handler() http.Handler {
 		{"lessons.space", "GET /api/v1/spaces/{id}/lessons", "List evidence-gated lessons with evidence counts and the rendered block", s.handleListSpaceLessons(), nil, nil},
 		{"lessons.status", "POST /api/v1/lessons/{id}/status", "Adopt or retire a lesson as a human action", s.handleSetLessonStatus(), nil, ps("status*|Lesson status (adopted or retired)")},
 		{"spaces.resume", "GET /api/v1/spaces/{id}/resume", "Get the deterministic Where-We-Are resume card for a Space", s.handleSpaceResume(), nil, nil},
-		{"spaces.make-live", "POST /api/v1/spaces/{id}/make-live", "Render and apply the Spark-to-Live Kubernetes and Flux app template", s.handleSpaceMakeLive(), nil, ps("slug|DNS label slug matching [a-z0-9][a-z0-9-]{0,40}", "apps_domain|Wildcard apps domain, default apps.pantheon.janpuc.com", "registry|Container image registry prefix", "port|integer|Container HTTP port", "needs_postgres|boolean|Include a Postgres database spec", "health_path|Health probe path", "dry_run|boolean|Render manifests without committing or deploying")},
+		{"spaces.make-live", "POST /api/v1/spaces/{id}/make-live", "Deploy and verify the landed app from Space source", s.handleSpaceMakeLive(), nil, ps("slug|DNS label starting with a letter, up to 41 characters", "dry_run|boolean|Render manifests without committing or applying")},
+		{"spaces.unlive", "DELETE /api/v1/spaces/{id}/live", "Remove the Space app and its persistent data", s.handleSpaceUnlive(), nil, nil},
 
 		{"rules.list", "GET /api/v1/rules", "List executable Brain checked rules", s.handleListRules(), ps("space_id|Optional Space ID filter"), nil},
 		{"rules.create", "POST /api/v1/rules", "Create one executable Brain checked rule", s.handleCreateRule(), nil, ps("space_id|Space ID scope or empty for global", "title*|Rule title", "kind*|regex_forbid, regex_require, path_forbid, or command", "spec*|object|Executable rule spec with pattern, patterns, paths, or command")},

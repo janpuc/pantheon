@@ -41,6 +41,19 @@ func (s *Server) handleSpaceMakeLive() http.HandlerFunc {
 	})
 }
 
+func (s *Server) handleSpaceUnlive() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		if s.Workflows == nil || !s.Workflows.LiveApps.Enabled {
+			return nil, errStatus(http.StatusServiceUnavailable, "live apps are disabled")
+		}
+		id := r.PathValue("id")
+		if err := s.Workflows.RemoveSpaceLive(r.Context(), id); err != nil {
+			return nil, wrapNotFound(err, "space", id, http.StatusBadGateway)
+		}
+		return map[string]any{"space_id": id, "removed": true}, nil
+	})
+}
+
 func (s *Server) handleListRules() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		rules, err := s.Brain.Store.ListCheckedRules(r.Context(), strings.TrimSpace(r.URL.Query().Get("space_id")))

@@ -22,6 +22,69 @@ type WorkspaceContext struct {
 	Rules     string            `json:"rules,omitempty"`
 	RulesHash string            `json:"rules_hash,omitempty"`
 	Skills    map[string]string `json:"skills,omitempty"`
+	// SkillPaths maps a skill name to its SKILL.md path inside the sandbox.
+	SkillPaths map[string]string `json:"skill_paths,omitempty"`
+}
+
+// SkillGuide lists discovered skills with their descriptions and the path to read, for
+// agents that can run commands in the sandbox. Empty when no skill was found.
+func (w WorkspaceContext) SkillGuide() string {
+	if len(w.Skills) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Skills in the sandbox. Before work a skill covers, read its SKILL.md with run (cat <path>) and follow it. Skip skills that do not fit the brief.")
+	for _, name := range slices.Sorted(maps.Keys(w.Skills)) {
+		path := w.SkillPaths[name]
+		if path == "" {
+			continue
+		}
+		line := "\n- " + name
+		if desc := skillDescription(w.Skills[name]); desc != "" {
+			line += ": " + desc
+		}
+		b.WriteString(line + " (" + path + ")")
+	}
+	return b.String()
+}
+
+// skillDescription reads the description field of SKILL.md front matter, including folded values.
+func skillDescription(body string) string {
+	lines := strings.Split(body, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return ""
+	}
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "---" {
+			return ""
+		}
+		value, ok := strings.CutPrefix(line, "description:")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value != "" && value != ">" && value != ">-" && value != "|" && value != "|-" {
+			return truncateSkillDescription(strings.Trim(value, `"'`))
+		}
+		var parts []string
+		for _, next := range lines[i+1:] {
+			if next == "" || (next[0] != ' ' && next[0] != '\t') {
+				break
+			}
+			parts = append(parts, strings.TrimSpace(next))
+		}
+		return truncateSkillDescription(strings.Join(parts, " "))
+	}
+	return ""
+}
+
+func truncateSkillDescription(s string) string {
+	runes := []rune(s)
+	if len(runes) <= 320 {
+		return s
+	}
+	return string(runes[:320])
 }
 
 // SkillIndex returns a compact 1-line index of discovered skill names for zero-bloat prompt injection.
@@ -36,16 +99,16 @@ const extractScript = `
 for f in AGENTS.md CLAUDE.md .github/AGENTS.md; do
   [ -f "$f" ] && { echo "===RULE:$f==="; head -c 2500 "$f"; echo ""; }
 done
-for dir in .agents/skills skills /data/skills; do
+for dir in .agents/skills skills /data/skills /opt/pantheon/skills; do
   [ -d "$dir" ] || continue
   for f in "$dir"/*/SKILL.md; do
-    [ -f "$f" ] && { echo "===SKILL:$(basename "$(dirname "$f")")==="; head -c 4096 "$f"; echo ""; }
+    [ -f "$f" ] && { echo "===SKILL:$(dirname "$f")==="; head -c 4096 "$f"; echo ""; }
   done
 done
 `
 
 // ExtractWorkspaceContext detects AGENTS.md, CLAUDE.md, .github/AGENTS.md, and SKILL.md files
-// under skills/*, .agents/skills/*, and /data/skills/* inside a worker sandbox.
+// under skills/*, .agents/skills/*, /data/skills/* and /opt/pantheon/skills/* inside a worker sandbox.
 func ExtractWorkspaceContext(ctx context.Context, rt runtime.WorkerRuntime, h runtime.SandboxHandle) WorkspaceContext {
 	if rt == nil {
 		return WorkspaceContext{}
@@ -64,6 +127,7 @@ func ExtractWorkspaceContext(ctx context.Context, rt runtime.WorkerRuntime, h ru
 func ParseWorkspaceExtract(raw string) WorkspaceContext {
 	var ruleBuf, curBody strings.Builder
 	skills := make(map[string]string)
+	paths := make(map[string]string)
 	var mode, curName string
 
 	flush := func() {
@@ -78,8 +142,16 @@ func ParseWorkspaceExtract(raw string) WorkspaceContext {
 			}
 			ruleBuf.WriteString("===FILE:" + curName + "===\n" + body)
 		} else if mode == "skill" {
-			if name := filepath.Base(strings.TrimSpace(curName)); name != "" && name != "." && name != "/" {
+			dir := strings.TrimSpace(curName)
+			if name := filepath.Base(dir); name != "" && name != "." && name != "/" {
+				if _, seen := skills[name]; seen {
+					// The first directory in search order wins, so a repository skill shadows a baked one.
+					return
+				}
 				skills[name] = body
+				if strings.Contains(dir, "/") {
+					paths[name] = dir + "/SKILL.md"
+				}
 			}
 		}
 	}
@@ -111,7 +183,10 @@ func ParseWorkspaceExtract(raw string) WorkspaceContext {
 		sum := sha256.Sum256([]byte(rules))
 		hash = hex.EncodeToString(sum[:8])
 	}
-	return WorkspaceContext{Rules: rules, RulesHash: hash, Skills: skills}
+	if len(paths) == 0 {
+		paths = nil
+	}
+	return WorkspaceContext{Rules: rules, RulesHash: hash, Skills: skills, SkillPaths: paths}
 }
 
 // SyncToBrain stores a hashed reference for AGENTS.md/CLAUDE.md in the project Brain when changed,

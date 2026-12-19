@@ -159,11 +159,6 @@ export interface CookInput {
 
 export interface MakeLiveInput {
   slug?: string;
-  apps_domain?: string;
-  registry?: string;
-  port?: number;
-  needs_postgres?: boolean;
-  health_path?: string;
   dry_run?: boolean;
 }
 
@@ -176,6 +171,8 @@ export interface MakeLiveResult {
   manifests?: Record<string, string>;
   watcher_id?: string;
   commit?: string;
+  source_commit: string;
+  warning?: string;
   built: boolean;
   verified: boolean;
   dry_run: boolean;

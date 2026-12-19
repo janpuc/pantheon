@@ -1544,6 +1544,11 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 	return s.execErr(ctx, `INSERT INTO pantheon_meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, key, value, time.Now().UTC())
 }
 
+// InitMeta stores the value only if the key does not exist.
+func (s *Store) InitMeta(ctx context.Context, key, value string) error {
+	return s.execErr(ctx, `INSERT INTO pantheon_meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING`, key, value, time.Now().UTC())
+}
+
 // ListMetaPrefix returns every metadata entry whose key starts with prefix in key order.
 func (s *Store) ListMetaPrefix(ctx context.Context, prefix string) (map[string]string, error) {
 	rows, err := s.query(ctx, `SELECT key, value FROM pantheon_meta WHERE key LIKE ? ORDER BY key ASC`, prefix+"%")

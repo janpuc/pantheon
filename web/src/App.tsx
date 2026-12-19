@@ -823,7 +823,7 @@ export default function App() {
         void (async () => {
           try {
             const result = await makeSpaceLive(space, slug ? { slug } : {});
-            showToast(`Live at ${result.url}`);
+            showToast(result.warning ? `Live at ${result.url}. ${result.warning}` : `Live at ${result.url}`);
             void refreshV2Snapshot();
             void refreshProjects();
           } catch (err) {

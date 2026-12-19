@@ -100,7 +100,17 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	}
 
 	// 2. Spark-to-Live make-live dry run and validation.
-	rec = call(http.MethodPost, "/api/v1/spaces/space-a/make-live", `{"slug":"hello-app","registry":"registry.example.com/apps","dry_run":true,"needs_postgres":true}`)
+	srv.Workflows.WorkerImage = "registry.example.org/worker:cached"
+	srv.Workflows.LiveApps.GitBaseURL = "http://pantheon.example.svc.cluster.local:8080"
+	srv.Workflows.LiveApps.AppsDomain = "apps.example.org"
+	change, err := srv.Forge.SyncChange(ctx, &brain.ForgeChange{SpaceID: "space-a", Title: "App source", Files: map[string]string{"index.html": "Hello"}, Status: brain.ForgeStatusReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Forge.AutoLandChange(ctx, change.ID, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	rec = call(http.MethodPost, "/api/v1/spaces/space-a/make-live", `{"slug":"hello-app","dry_run":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST make-live status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -108,7 +118,7 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
 		t.Fatal(err)
 	}
-	if live.URL != "https://hello-app.apps.pantheon.janpuc.com" || live.Manifests["deployment.yaml"] == "" || live.Manifests["httproute.yaml"] == "" || live.Manifests["database.yaml"] == "" {
+	if live.URL != "https://hello-app.apps.example.org" || live.Manifests["deployment.yaml"] == "" || live.Manifests["httproute.yaml"] == "" || live.Manifests["pvc.yaml"] == "" {
 		t.Fatalf("make-live result = %+v", live)
 	}
 	if !strings.Contains(live.Manifests["deployment.yaml"], "readOnlyRootFilesystem: true") {
@@ -255,7 +265,7 @@ func TestFlowRoutesResumeMakeLiveRulesWatchersIncidentsCookRevealSnapshot(t *tes
 	spec := srv.BuildOpenAPISpec()
 	paths, _ := spec["paths"].(map[string]map[string]any)
 	for path, method := range map[string]string{
-		"/api/v1/spaces/{id}/resume": "get", "/api/v1/spaces/{id}/make-live": "post",
+		"/api/v1/spaces/{id}/resume": "get", "/api/v1/spaces/{id}/make-live": "post", "/api/v1/spaces/{id}/live": "delete",
 		"/api/v1/rules": "get", "/api/v1/rules/{id}": "patch",
 		"/api/v1/watchers": "post", "/api/v1/watchers/{id}/run": "post",
 		"/api/v1/incidents": "get", "/api/v1/cook": "post", "/api/v1/reveal/latest": "get",

@@ -23,12 +23,14 @@ ARG CLAUDE_CODE_VERSION=2.1.352
 ARG CLAUDE_SDK_VERSION=0.3.352
 ARG CODEX_VERSION=0.179.0
 ARG AGY_VERSION=1.6.0
+# --before skips packages published in the last six hours. A fresh transitive release 404ed
+# on the registry during a release build. Pins newer than six hours fail the build on purpose.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     --mount=type=cache,target=/root/.npm \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends git ca-certificates curl jq bash && \
-    npm install -g --no-audit --no-fund \
+    npm install -g --no-audit --no-fund --before="$(date -u -d '-6 hours' +%Y-%m-%dT%H:%M:%SZ)" \
       "@earendil-works/pi-coding-agent@${PI_VERSION}" \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
       "@anthropic-ai/claude-agent-sdk@${CLAUDE_SDK_VERSION}" \

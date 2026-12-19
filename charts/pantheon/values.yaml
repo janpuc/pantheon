@@ -146,6 +146,21 @@ subscriptionRunner:
     limits:
       memory: 3Gi
 
+liveApps:
+  enabled: false
+  namespace: pantheon-apps
+  createNamespace: true
+  # Wildcard domain for app hostnames, for example apps.example.org. Required when enabled.
+  appsDomain: ""
+  gatewayName: envoy-internal
+  gatewayNamespace: network
+  # Gateway listener name for the HTTPRoute parentRef. Empty attaches to every listener.
+  gatewaySectionName: ""
+  storageClass: ""
+  storageSize: 1Gi
+  networkPolicy:
+    enabled: true
+
 notifications:
   publicUrl: ""
   webPush:
