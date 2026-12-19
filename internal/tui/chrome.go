@@ -349,7 +349,7 @@ func (m Model) currentRail() railState {
 	case len(m.queued) > 0 && m.layout().h < 18:
 		rs.right = fmt.Sprintf("%d queued", len(m.queued))
 	case m.layout().statusH == 0 && m.status != nil:
-		rs.right = m.displayModelName(m.status.ForegroundModel)
+		rs.right = m.displayModelName(m.foregroundModel())
 		if tank, _, _ := m.activePool(); tank != nil {
 			rs.right += fmt.Sprintf(" %d%% left", int(tank.RemainingPct+0.5))
 		}
@@ -441,7 +441,7 @@ func (m Model) lowPoolWarning() string {
 	if m.status == nil {
 		return ""
 	}
-	if w := m.status.LowPoolWarning; w != nil {
+	if w := m.status.LowPoolWarning; w != nil && (m.paneModel == "" || m.paneModel == m.status.ForegroundModel) {
 		next := ""
 		if w.NextModel != nil {
 			next = ", next " + defaultIfEmpty(w.NextModel.DisplayName, shortName(w.NextModel.Model))
@@ -455,12 +455,13 @@ func (m Model) lowPoolWarning() string {
 	return fmt.Sprintf("%s %s %d%% left", pool, window, int(tank.RemainingPct+0.5))
 }
 
-// activePool resolves the tank behind the Mouth, a short pool name and its limiting window.
+// activePool resolves the tank behind the active chat model, a short pool name and its limiting window.
 func (m Model) activePool() (tank *EnrichedTank, pool, window string) {
 	if m.status == nil {
 		return nil, "", ""
 	}
-	i := slices.IndexFunc(m.status.Tanks, func(t EnrichedTank) bool { return t.LogicalModel == m.status.ForegroundModel })
+	activeModel := m.foregroundModel()
+	i := slices.IndexFunc(m.status.Tanks, func(t EnrichedTank) bool { return t.LogicalModel == activeModel })
 	if i < 0 || m.status.Tanks[i].Pool == "" {
 		return nil, "", ""
 	}
@@ -509,7 +510,8 @@ func (m Model) statusIdentity(maxW int) string {
 	if m.status == nil {
 		return m.theme.MetaText.Render(pick(m.client != nil && m.client.BaseURL != "", "connecting", "offline"))
 	}
-	model := defaultIfEmpty(m.displayModelName(m.status.ForegroundModel), "no model set")
+	activeModel := m.foregroundModel()
+	model := defaultIfEmpty(m.displayModelName(activeModel), "no model set")
 	tank, pool, window := m.activePool()
 	var poolPlain, resetPlain string
 	poolStyle := m.theme.MetaText
@@ -520,7 +522,7 @@ func (m Model) statusIdentity(maxW int) string {
 		if tank.ResetAt != nil && !tank.ResetAt.IsZero() {
 			resetPlain = "↻" + formatLocalClock(*tank.ResetAt, m.now())
 		}
-	} else if i := slices.IndexFunc(m.status.Tanks, func(t EnrichedTank) bool { return t.LogicalModel == m.status.ForegroundModel }); i >= 0 && m.status.Tanks[i].CostTier == "metered" {
+	} else if i := slices.IndexFunc(m.status.Tanks, func(t EnrichedTank) bool { return t.LogicalModel == activeModel }); i >= 0 && m.status.Tanks[i].CostTier == "metered" {
 		poolPlain = "metered"
 	}
 	ctxPlain, ctxStyle := "", m.theme.MetaText

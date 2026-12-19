@@ -2,6 +2,7 @@ package codemode
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -52,6 +53,7 @@ func TestScriptsWrittenWithAwaitStillRun(t *testing.T) {
 	defer engine.Close()
 	for name, code := range map[string]string{
 		"top level await":   `const r = await 1; return r + 1;`,
+		"await Promise.all": `const [a, b] = await Promise.all([Promise.resolve(1), 1]); return a + b;`,
 		"await in a helper": `const f = async () => { const v = await 2; return v; }; return await f() + 0;`,
 		"plain script":      `return 1 + 1;`,
 		"await as a word":   `const note = "we will await the result"; return note.length > 0 ? 2 : 0;`,
@@ -61,10 +63,24 @@ func TestScriptsWrittenWithAwaitStillRun(t *testing.T) {
 			t.Errorf("%s: want 2, got %v %+v", name, err, res)
 		}
 	}
-	// String literal containing "await " must survive verbatim even when top-level await is stripped.
+	// String literal containing "await " must survive verbatim in async evaluation.
 	res, err := engine.ExecuteCode(context.Background(), ExecRequest{Code: `const s = await "please await approval"; return s;`})
 	if err != nil || res == nil || res.Result != "please await approval" {
-		t.Fatalf("dropAwait corrupted string literal: %+v, %v", res, err)
+		t.Fatalf("async eval corrupted string literal: %+v, %v", res, err)
+	}
+	// Parallel repo reads via await Promise.all must succeed on the first try.
+	repoRes, err := engine.ExecuteCode(context.Background(), ExecRequest{
+		Code: `const [a, b] = await Promise.all([repo.read_file({path:"a"}), repo.read_file({path:"b"})]); return a + "+" + b;`,
+		Repo: map[string]func(context.Context, json.RawMessage) (string, error){
+			"read_file": func(_ context.Context, raw json.RawMessage) (string, error) {
+				var in struct{ Path string }
+				_ = json.Unmarshal(raw, &in)
+				return "content:" + in.Path, nil
+			},
+		},
+	})
+	if err != nil || repoRes == nil || repoRes.Result != "content:a+content:b" {
+		t.Fatalf("await Promise.all over repo tools failed: %+v, %v", repoRes, err)
 	}
 }
 

@@ -830,27 +830,23 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 	}
 
 	stripped := StripTypeScript(req.Code)
-	// Every host call answers at once, so a script written with await runs the same without it.
-	// Models write await out of habit and it is a syntax error here, so it is tried last.
-	run := func(src string) (*qjs.Value, error) {
-		val, err := jsCtx.Eval("codemode.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(function(){\n%s\n})();\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
+	// Evaluate inside an async IIFE and await the returned Promise via QuickJS so scripts
+	// using await and Promise.all(...) work on the first try alongside synchronous code.
+	evalAsync := func(src string) (*qjs.Value, error) {
+		val, err := jsCtx.Eval("codemode.js", qjs.Code(fmt.Sprintf("(async function(){\nconst __r=await (async function(){\n%s\n})();\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
 		if err != nil {
-			if val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(fmt.Sprintf("(function(){\nconst __r=(%s);\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src))); err2 == nil {
-				return val2, nil
+			val2, err2 := jsCtx.Eval("codemode-expr.js", qjs.Code(fmt.Sprintf("(async function(){\nconst __r=await (%s);\nreturn __r===undefined?\"\":JSON.stringify(__r);\n})()", src)))
+			if err2 != nil {
+				return nil, err
 			}
+			val = val2
 		}
-		return val, err
-	}
-	val, err := run(stripped)
-	if err != nil && strings.Contains(err.Error(), "SyntaxError") {
-		// Only retry on SyntaxError (which fails during parsing before any host call executes),
-		// and strip await/async only outside strings and comments.
-		if bare := dropAwait(stripped); bare != stripped {
-			if val2, err2 := run(bare); err2 == nil {
-				val, err = val2, nil
-			}
+		if val != nil && val.IsPromise() {
+			return val.Await()
 		}
+		return val, nil
 	}
+	val, err := evalAsync(stripped)
 	if err != nil {
 		return nil, fmt.Errorf("execute_code failed: %w", err)
 	}
@@ -2026,80 +2022,4 @@ func defaultOr(s, fallback string) string {
 		return s
 	}
 	return fallback
-}
-
-// dropAwait removes await and async keywords only in code positions (skipping strings and
-// comments), so scripts written with await run on synchronous host calls without altering data.
-func dropAwait(src string) string {
-	var out strings.Builder
-	out.Grow(len(src))
-	isIdent := func(b byte) bool {
-		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
-	}
-	isSpace := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
-	for i := 0; i < len(src); {
-		c := src[i]
-		if c == '\'' || c == '"' || c == '`' {
-			quote := c
-			out.WriteByte(c)
-			i++
-			for i < len(src) {
-				ch := src[i]
-				out.WriteByte(ch)
-				i++
-				if ch == '\\' && i < len(src) {
-					out.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == quote {
-					break
-				}
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
-			for i < len(src) && src[i] != '\n' {
-				out.WriteByte(src[i])
-				i++
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
-			out.WriteString("/*")
-			i += 2
-			for i < len(src) {
-				if src[i] == '*' && i+1 < len(src) && src[i+1] == '/' {
-					out.WriteString("*/")
-					i += 2
-					break
-				}
-				out.WriteByte(src[i])
-				i++
-			}
-			continue
-		}
-		prevOK := i == 0 || !isIdent(src[i-1])
-		if prevOK && strings.HasPrefix(src[i:], "await") && i+5 < len(src) && isSpace(src[i+5]) {
-			j := i + 5
-			for j < len(src) && isSpace(src[j]) {
-				j++
-			}
-			i = j
-			continue
-		}
-		if prevOK && strings.HasPrefix(src[i:], "async") && i+5 < len(src) && isSpace(src[i+5]) {
-			j := i + 5
-			for j < len(src) && isSpace(src[j]) {
-				j++
-			}
-			if j < len(src) && (src[j] == '(' || (strings.HasPrefix(src[j:], "function") && (j+8 == len(src) || !isIdent(src[j+8])))) {
-				i = j
-				continue
-			}
-		}
-		out.WriteByte(c)
-		i++
-	}
-	return out.String()
 }

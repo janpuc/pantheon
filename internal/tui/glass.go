@@ -242,13 +242,26 @@ func (m Model) agentByRef(ref string) *V2Agent {
 	if ref == "" {
 		return nil
 	}
+	// Match exact run ID first so two agents sharing a readable name across Spaces never collide.
 	for i := range m.agents {
-		ag := &m.agents[i]
-		if strings.EqualFold(ag.ID, ref) || strings.EqualFold(ag.Name, ref) {
-			return ag
+		if strings.EqualFold(m.agents[i].ID, ref) {
+			return &m.agents[i]
 		}
 	}
-	if m.focusedAgent != nil && (strings.EqualFold(m.focusedAgent.ID, ref) || strings.EqualFold(m.focusedAgent.Name, ref)) {
+	if m.focusedAgent != nil && strings.EqualFold(m.focusedAgent.ID, ref) {
+		return m.focusedAgent
+	}
+	for i := range m.agents {
+		if strings.EqualFold(m.agents[i].Name, ref) && (m.project == "" || m.agents[i].SpaceID == m.project) {
+			return &m.agents[i]
+		}
+	}
+	for i := range m.agents {
+		if strings.EqualFold(m.agents[i].Name, ref) {
+			return &m.agents[i]
+		}
+	}
+	if m.focusedAgent != nil && strings.EqualFold(m.focusedAgent.Name, ref) {
 		return m.focusedAgent
 	}
 	return nil
@@ -324,16 +337,34 @@ func (m *Model) upsertV2Agent(ag V2Agent) {
 	if ag.ID == "" && ag.Name == "" {
 		return
 	}
-	for i := range m.agents {
-		if (ag.ID != "" && m.agents[i].ID == ag.ID) || (ag.Name != "" && strings.EqualFold(m.agents[i].Name, ag.Name)) {
-			m.agents[i] = mergeV2Agent(m.agents[i], ag)
-			if m.focusedAgentID != "" && strings.EqualFold(m.focusedAgentID, m.agents[i].ID) {
-				copy := m.agents[i]
-				m.focusedAgent = &copy
-				m.focusedAgentName = agentDisplayName(copy)
+	matchIdx := -1
+	if ag.ID != "" {
+		for i := range m.agents {
+			if m.agents[i].ID == ag.ID {
+				matchIdx = i
+				break
 			}
-			return
 		}
+	}
+	// Only match by readable name when at least one side has no ID yet, so two distinct runs
+	// sharing a readable name (for example "mvp-build-dogfood") never merge previews or state.
+	if matchIdx < 0 && ag.Name != "" {
+		for i := range m.agents {
+			if (ag.ID == "" || m.agents[i].ID == "") && strings.EqualFold(m.agents[i].Name, ag.Name) &&
+				(ag.SpaceID == "" || m.agents[i].SpaceID == "" || m.agents[i].SpaceID == ag.SpaceID) {
+				matchIdx = i
+				break
+			}
+		}
+	}
+	if matchIdx >= 0 {
+		m.agents[matchIdx] = mergeV2Agent(m.agents[matchIdx], ag)
+		if m.focusedAgentID != "" && strings.EqualFold(m.focusedAgentID, m.agents[matchIdx].ID) {
+			copy := m.agents[matchIdx]
+			m.focusedAgent = &copy
+			m.focusedAgentName = agentDisplayName(copy)
+		}
+		return
 	}
 	if ag.StartedAt.IsZero() {
 		ag.StartedAt = m.now()
@@ -1233,6 +1264,8 @@ func (m Model) focusedAgentPreviews() []brain.Preview {
 			p = normalizeV2Preview(p)
 			if strings.TrimSpace(p.AgentID) == "" {
 				p.AgentID = m.focusedAgentID
+			} else if !strings.EqualFold(p.AgentID, m.focusedAgentID) {
+				continue
 			}
 			if !p.IsActive(now) {
 				continue
@@ -1443,8 +1476,13 @@ func (m Model) handleV2AgentDetail(msg v2AgentDetailMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	ref := msg.ref
-	matches := ref == "" || strings.EqualFold(ref, m.focusedAgentID) || strings.EqualFold(ref, m.focusedAgentName) ||
-		strings.EqualFold(msg.detail.Agent.ID, m.focusedAgentID) || strings.EqualFold(msg.detail.Agent.Name, m.focusedAgentName)
+	matches := false
+	if msg.detail.Agent.ID != "" && m.focusedAgentID != "" {
+		matches = strings.EqualFold(msg.detail.Agent.ID, m.focusedAgentID) || strings.EqualFold(ref, m.focusedAgentID)
+	} else {
+		matches = ref == "" || strings.EqualFold(ref, m.focusedAgentID) || strings.EqualFold(ref, m.focusedAgentName) ||
+			strings.EqualFold(msg.detail.Agent.Name, m.focusedAgentName)
+	}
 	if !matches {
 		return m, nil
 	}
@@ -1466,6 +1504,8 @@ func (m Model) handleV2AgentDetail(msg v2AgentDetailMsg) (tea.Model, tea.Cmd) {
 		p = normalizeV2Preview(p)
 		if strings.TrimSpace(p.AgentID) == "" {
 			p.AgentID = m.focusedAgentID
+		} else if !strings.EqualFold(p.AgentID, m.focusedAgentID) {
+			continue
 		}
 		if p.IsActive(m.now()) {
 			m.putV2Preview(p)

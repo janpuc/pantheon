@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/janpuc/pantheon/internal/usage"
 	"strings"
 	"testing"
 
@@ -191,5 +192,31 @@ func TestTooSmallTerminalShowsTheSizeMessage(t *testing.T) {
 		if !strings.Contains(out, "Pantheon needs 40x10") {
 			t.Fatalf("%dx%d: expected the size message, got %q", sz[0], sz[1], out)
 		}
+	}
+}
+
+func TestFooterFollowsPaneModelAndActivePool(t *testing.T) {
+	m := testModel(t, 120, 36)
+	m.status = &StatusPayload{
+		ForegroundModel: "sub/agy/claude-opus-5-5",
+		Tanks: []EnrichedTank{
+			{LogicalModel: "sub/agy/claude-opus-5-5", DisplayName: "opus-5.5 ultra", Pool: "google-claude-gpt", RemainingPct: 19, Windows: []usage.QuotaWindow{{Label: "week", RemainingPct: 19}}},
+			{LogicalModel: "sub/claude/claude-opus-5-5", DisplayName: "opus-5.5", Pool: "claude", RemainingPct: 58, Windows: []usage.QuotaWindow{{Label: "week", RemainingPct: 58}}},
+		},
+		Quotas: []usage.PlanQuota{
+			{Pool: "google-claude-gpt", Label: "Google AI Ultra", Status: usage.StatusOK},
+			{Pool: "claude", Label: "Claude", Status: usage.StatusOK},
+		},
+	}
+	if id := ansi.Strip(m.statusIdentity(100)); !strings.Contains(id, "opus-5.5 ultra") || !strings.Contains(id, "Google week 19% left") {
+		t.Fatalf("default footer = %q", id)
+	}
+	m.paneModel = "sub/claude/claude-opus-5-5"
+	id := ansi.Strip(m.statusIdentity(100))
+	if strings.Contains(id, "opus-5.5 ultra") || strings.Contains(id, "Google") {
+		t.Fatalf("pane model switch left stale server default in footer: %q", id)
+	}
+	if !strings.Contains(id, "opus-5.5") || !strings.Contains(id, "Claude week 58% left") {
+		t.Fatalf("expected switched pane model and Claude pool in footer, got %q", id)
 	}
 }

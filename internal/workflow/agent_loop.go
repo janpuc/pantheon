@@ -65,6 +65,7 @@ type agentConversation struct {
 	spine                 *runAgentSpine
 	advisor               *advisorRunState
 	nudgedToEdit          bool
+	lastNoEditNudgeTurn   int
 	nudgedToWrap          bool
 	nudgedToFinish        bool
 	finishReserveNotified bool
@@ -222,9 +223,14 @@ func (a *agentConversation) notifyFinishReserve() {
 }
 
 func (a *agentConversation) nudgeProgress(runStep stepRunner, turnLimit int, wrapAt time.Time, attempt, nextTurn int, focus bool) error {
-	if idle := a.turns - a.lastEditTurn; !a.nudgedToEdit && idle >= agentNoEditTurns {
-		a.appendUser(fmt.Sprintf("You have explored for %d turns without editing. Write a first complete draft now and iterate with tests.", idle))
+	if idle := a.turns - a.lastEditTurn; idle >= agentNoEditTurns && a.turns-a.lastNoEditNudgeTurn >= agentNoEditTurns {
+		if a.editCalls == 0 && a.nudgedToEdit {
+			a.appendUser(fmt.Sprintf("You have spent %d turns reading with zero edits. Stop exploring and apply your first edit now using use({name: \"edit_file\", ...}) or use({name: \"write_file\", ...}), then run tests.", idle))
+		} else {
+			a.appendUser(fmt.Sprintf("You have explored for %d turns without editing. Write a first complete draft now and iterate with tests.", idle))
+		}
 		a.nudgedToEdit = true
+		a.lastNoEditNudgeTurn = a.turns
 	}
 	if focus && !a.nudgedToFinish && a.sensorsPassedTurn > 0 && a.lastEditTurn <= a.sensorsPassedTurn &&
 		a.turns-a.sensorsPassedTurn >= agentVerifiedIdleTurns {

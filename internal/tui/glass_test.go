@@ -381,3 +381,36 @@ func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 		assertCopyLaw(t, fmt.Sprintf("glass trace %dx%d", size[0], size[1]), fm.View())
 	}
 }
+
+func TestSameNamedAgentsAcrossSpacesDoNotBleedPreviews(t *testing.T) {
+	m := testModel(t, 120, 36)
+	m.agents = []V2Agent{
+		{
+			Agent:                brain.Agent{ID: "run-spark", SpaceID: "space-spark", Name: "mvp-build-dogfood", Status: "done"},
+			PreviewURL:           "/preview/run-spark/",
+			ScreenshotArtifactID: "art-spark",
+		},
+	}
+	m.previews = map[string]brain.Preview{
+		"p-spark": {ID: "p-spark", AgentID: "run-spark", SpaceID: "space-spark", URL: "/preview/run-spark/", ArtifactID: "art-spark", Status: "ready"},
+	}
+	m.project = "space-provider"
+	next, _ := m.diveAgent(V2Agent{Agent: brain.Agent{ID: "run-provider", SpaceID: "space-provider", Name: "mvp-build-dogfood", Status: "done"}})
+	m = next.(Model)
+	next, _ = m.handleV2AgentDetail(v2AgentDetailMsg{
+		ref: "run-provider",
+		detail: &V2AgentDetail{
+			Agent: V2Agent{Agent: brain.Agent{ID: "run-provider", SpaceID: "space-provider", Name: "mvp-build-dogfood", Status: "done"}},
+		},
+	})
+	m = next.(Model)
+	if ag := m.agentByRef("run-provider"); ag == nil || ag.PreviewURL != "" || ag.ScreenshotArtifactID != "" {
+		t.Fatalf("run-provider inherited spark preview: %+v", ag)
+	}
+	if ag := m.agentByRef("run-spark"); ag == nil || ag.PreviewURL != "/preview/run-spark/" {
+		t.Fatalf("run-spark lost its preview: %+v", ag)
+	}
+	if ps := m.focusedAgentPreviews(); len(ps) != 0 {
+		t.Fatalf("focused run-provider must not show run-spark previews: %+v", ps)
+	}
+}

@@ -300,6 +300,20 @@ func (a *appleProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest)
 	return "", nil
 }
 
-func (a *appleProvider) OCRImage(_ context.Context, imagePath string) (string, error) {
-	return ocrImageAppleNative(imagePath)
+func (a *appleProvider) OCRImage(ctx context.Context, imagePath string) (string, error) {
+	type res struct {
+		text string
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		t, err := ocrImageAppleNative(imagePath)
+		ch <- res{t, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.text, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 }

@@ -717,7 +717,9 @@ func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) 
 			if ctx.Err() != nil {
 				return attachmentScanDoneMsg{uploaded, strings.Join(ocrSnippets, " "), nil, ctx.Err(), len(paths)}
 			}
-			scan := localai.ScanAttachment(ctx, prov, p, true)
+			scanCtx, scanCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			scan := localai.ScanAttachment(scanCtx, prov, p, true)
+			scanCancel()
 			if len(scan.Findings) > 0 {
 				kinds := make([]string, len(scan.Findings))
 				for fi, f := range scan.Findings {
