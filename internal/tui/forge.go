@@ -676,7 +676,7 @@ func (m Model) cmdForgeCancelRun(runID string) tea.Cmd {
 	}
 	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
 		err := client.post(ctx, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", map[string]any{"reason": "cancelled from Forge"})
-		return forgeActionDoneMsg{action: "cancel", changeID: runID, note: "✓ Forging run cancelled", err: err}
+		return forgeActionDoneMsg{action: "cancel", changeID: runID, note: "✓ Run cancelled", err: err}
 	})
 }
 
