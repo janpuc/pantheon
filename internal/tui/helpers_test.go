@@ -226,22 +226,3 @@ func testForgeRows() []ForgeRow {
 	}
 	return rows
 }
-
-// testGateChange returns a change that waits for a decision.
-func testGateChange() brain.ForgeChange {
-	ch := testForgeChanges()[0]
-	ch.Gate = &brain.ForgeGate{
-		Question: "Should the change land on main?",
-		Causes: []brain.ForgeGateCause{
-			{Model: "claude", Reason: "the diff touches the router", Attempts: 2},
-			{Model: "gpt", Reason: "the tests fail", Attempts: 1},
-		},
-		Options: []brain.ForgeGateOption{
-			{Key: "approve", Model: "claude"},
-			{Key: "retry"},
-			{Key: "decline"},
-		},
-		AtStake: "The router keeps its current behaviour",
-	}
-	return ch
-}

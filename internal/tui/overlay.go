@@ -46,11 +46,6 @@ func selectableRowParts(theme Theme, selected, hovered bool, baseText lipgloss.S
 	}
 }
 
-type splitPaneGeo struct {
-	listW, start, end, vis, listStartY                  int
-	clickListW, detailX, detailStartY, detailW, detailH int
-}
-
 func editLineInput(buf *string, msg tea.KeyMsg) bool {
 	switch msg.Type {
 	case tea.KeyBackspace:

@@ -160,11 +160,3 @@ func requireEventKind(t *testing.T, events []brain.OrderedEvent, kind string) {
 	}
 	t.Fatalf("missing ordered event %q in %+v", kind, events)
 }
-
-func eventKinds(events []brain.OrderedEvent) []string {
-	out := make([]string, 0, len(events))
-	for _, ev := range events {
-		out = append(out, ev.Kind)
-	}
-	return out
-}

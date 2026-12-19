@@ -110,7 +110,6 @@ func hashNums(h hash.Hash64, vals ...int64) {
 func b2i(b bool) int64 { return pick(b, int64(1), int64(0)) }
 
 var (
-	rlmCallRe    = regexp.MustCompile(`llm\.(query|map)\s*\(`)
 	localReadRe  = regexp.MustCompile(`local\.readFile\(\s*["']([^"']+)["']`)
 	localListRe  = regexp.MustCompile(`local\.listDir\(\s*["']([^"']*)["']`)
 	localWriteRe = regexp.MustCompile(`local\.writeFile\(\s*["']([^"']+)["']`)

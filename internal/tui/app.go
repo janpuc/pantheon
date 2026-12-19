@@ -161,7 +161,7 @@ type Model struct {
 	localFiles, streamDocLines, uploadingNames        []string
 	historyIdx, ghostSeq, streamApproxTk              int
 	animFrame, tickGen, atIdx, idleCheckGen           int
-	workerPollGen, workerStepsPollGen                 int
+	workerPollGen                                     int
 	realtimeFallbackGen, progressErrClearSeq          int
 	nextStepSeq, cmdRiskSeq, slashIdx, noticeSeq      int
 	usageScroll, shortcutsScroll, bgFetching          int
@@ -210,8 +210,6 @@ type Model struct {
 	forgeMeta                                         map[string]ForgeRow
 	forgeActionPending                                string
 	q                                                 questionState
-	forgeDetail                                       map[string]*brain.ForgeChange
-	forgeLastMoveAt                                   time.Time
 	queued                                            []string
 	transcriptFocus, keysRemapping                    bool
 	blockIdx, cockpitTab, keysCursor, keysTab         int
