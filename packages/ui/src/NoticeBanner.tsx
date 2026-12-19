@@ -30,7 +30,7 @@ export function NoticeBanner({ message, detail, tone = "info", onRetry, classNam
       {isError && detail && (
         <details className="text-xs text-[var(--ink-secondary)]">
           <summary className="cursor-pointer select-none hover:text-[var(--ink-primary)]">Technical details</summary>
-          <pre className="mt-1.5 max-h-36 overflow-auto bg-[var(--stone-1)] border border-[var(--hairline)] p-2 whitespace-pre-wrap break-all">
+          <pre className="font-mono mt-1.5 max-h-36 overflow-auto bg-[var(--stone-1)] border border-[var(--hairline)] p-2 whitespace-pre-wrap break-all">
             {detail}
           </pre>
         </details>

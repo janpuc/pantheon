@@ -243,23 +243,23 @@ func (m Model) forgeGlyph(status brain.ForgeChangeStatus) string {
 func (m Model) forgeBadge(status brain.ForgeChangeStatus) string {
 	switch status {
 	case brain.ForgeStatusForging:
-		return m.theme.CyanPill.Render(m.pulse() + " RUNNING")
+		return m.theme.CyanPill.Render(m.pulse() + " Running")
 	case brain.ForgeStatusFrozen:
-		return m.theme.HoverBold.Render("❄ FROZEN")
+		return m.theme.HoverBold.Render("❄ Frozen")
 	case brain.ForgeStatusGate:
-		return m.theme.AmberPill.Render("◆ NEEDS YOU")
+		return m.theme.AmberPill.Render("◆ Needs you")
 	case brain.ForgeStatusConflict:
-		return m.theme.AmberPill.Render("◆ CONFLICT")
+		return m.theme.AmberPill.Render("◆ Conflict")
 	case brain.ForgeStatusReady:
-		return m.theme.BadgeOK.Render("◇ READY")
+		return m.theme.BadgeOK.Render("◇ Ready")
 	case brain.ForgeStatusLanded:
-		return m.theme.MetaText.Render("○ LANDED")
+		return m.theme.MetaText.Render("○ Landed")
 	case brain.ForgeStatusFailed:
-		return m.theme.BadgeErr.Render("✕ FAILED")
+		return m.theme.BadgeErr.Render("✕ Failed")
 	case brain.ForgeStatusDeclined:
-		return m.theme.BadgeErr.Render("⊘ DECLINED")
+		return m.theme.BadgeErr.Render("⊘ Declined")
 	default:
-		return m.theme.BadgeErr.Render("⊘ ABANDONED")
+		return m.theme.BadgeErr.Render("⊘ Abandoned")
 	}
 }
 

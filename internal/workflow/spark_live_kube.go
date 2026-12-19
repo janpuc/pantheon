@@ -313,6 +313,33 @@ func (cfg LiveAppsConfig) waitForLiveDeployment(ctx context.Context, slug string
 	return nil
 }
 
+// checkLiveURLSettled checks the in-cluster URL of an app that just became Available. The
+// Service endpoints can lag the ready pod by a few seconds, so a connection error is tried
+// again within the settle window. An HTTP answer is final, whatever its status.
+func (cfg LiveAppsConfig) checkLiveURLSettled(ctx context.Context, target string, rejectStatus int) error {
+	deadline := time.Now().Add(cfg.settleWindow)
+	for {
+		err := cfg.checkLiveURL(ctx, target, rejectStatus)
+		var status liveStatusError
+		if err == nil || errors.As(err, &status) || time.Now().Add(cfg.settleEvery).After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(cfg.settleEvery):
+		}
+	}
+}
+
+// liveStatusError is an HTTP answer the check rejects, as opposed to no answer at all.
+type liveStatusError struct {
+	target string
+	code   int
+}
+
+func (e liveStatusError) Error() string { return fmt.Sprintf("%s returned HTTP %d", e.target, e.code) }
+
 func (cfg LiveAppsConfig) checkLiveURL(ctx context.Context, target string, rejectStatus int) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -324,7 +351,7 @@ func (cfg LiveAppsConfig) checkLiveURL(ctx context.Context, target string, rejec
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= rejectStatus {
-		return fmt.Errorf("%s returned HTTP %d", target, resp.StatusCode)
+		return liveStatusError{target: target, code: resp.StatusCode}
 	}
 	return nil
 }

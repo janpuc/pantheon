@@ -61,6 +61,11 @@ func setProjectStage(p *Project, stage ProjectStage) {
 	}
 	label := string(p.Stage)
 	p.StageLabel = strings.ToUpper(label[:1]) + label[1:]
+	// A working result is Built. Live is kept for a Space whose app answers at a URL, which
+	// the server knows from its live watcher and sets on top of this label.
+	if p.Stage == StageLive {
+		p.StageLabel = "Built"
+	}
 }
 
 type SensorSpec struct {

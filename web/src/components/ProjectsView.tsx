@@ -15,7 +15,7 @@ interface ProjectsViewProps {
 const STAGE_GROUPS: Array<{ stage: "idea" | "building" | "live" | "parked"; title: string; dot: string }> = [
   { stage: "idea", title: "Ideas", dot: "bg-zinc-400" },
   { stage: "building", title: "Building", dot: "bg-[var(--oculus)]" },
-  { stage: "live", title: "Live", dot: "bg-[#059669] dark:bg-[#34d399]" },
+  { stage: "live", title: "Built", dot: "bg-[#059669] dark:bg-[#34d399]" },
   { stage: "parked", title: "Parked", dot: "bg-[var(--amber)]" },
 ];
 

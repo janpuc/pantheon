@@ -297,7 +297,7 @@ export default function AgentDiveView({
               <div className="flex items-center gap-2 flex-wrap text-xs tabular-nums text-[var(--ink-secondary)]">
                 <span className="text-xs text-[var(--oculus)]">Agent</span>
                 <span>{displayName}</span>
-                {modelLabel && <span>{modelLabel}</span>}
+                {modelLabel && <span className="font-mono">{modelLabel}</span>}
                 {elapsed && <span className="tabular-nums">{elapsed}</span>}
               </div>
               {(agent.intent || agent.purpose) && (
@@ -334,7 +334,7 @@ export default function AgentDiveView({
                     {allEvents.map((event, index) => (
                       <li
                         key={event.seq > 0 ? `trace-${event.seq}` : `trace-${index}`}
-                        className="border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1.5 tabular-nums text-xs break-all"
+                        className="border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1.5 font-mono text-xs break-all"
                       >
                         <span className="text-[var(--oculus)]">
                           {event.seq > 0 ? `#${event.seq} ` : ""}

@@ -6,7 +6,7 @@ export function DiffLines({ content }: { content: string }) {
 
   return (
     <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
-      <div className="min-w-max py-2 tabular-nums text-xs leading-5">
+      <div className="min-w-max py-2 font-mono text-xs leading-5">
         {lines.map((line, i) => {
           const isAdd = line.startsWith("+") && !line.startsWith("+++");
           const isDel = line.startsWith("-") && !line.startsWith("---");
