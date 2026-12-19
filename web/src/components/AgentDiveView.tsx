@@ -463,7 +463,7 @@ export function AgentHistoryView({ agents, previews, onDive, onBack }: AgentHist
         </button>
         <h3 className="font-display text-sm font-semibold">History</h3>
         <span className="shrink-0 tabular-nums text-xs text-[var(--ink-muted)]">
-          {list.length} {list.length === 1 ? "Agent" : "Agents"}
+          {list.length > 0 ? `${list.length} ${list.length === 1 ? "Agent" : "Agents"}` : ""}
         </span>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-3 space-y-1.5">

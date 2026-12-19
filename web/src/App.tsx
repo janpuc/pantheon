@@ -1478,7 +1478,7 @@ export default function App() {
           <span className="font-mono truncate max-w-[42vw] sm:max-w-64" title={status?.foreground_model || ""}>
             {status?.display_name || shortModelName(status?.foreground_model) || "No model set"}
           </span>
-          {ambientQuota && <span className="tabular-nums text-[var(--ink-muted)] shrink-0" title="Quota left in the active model pool">{ambientQuota}</span>}
+          {ambientQuota && (status?.display_name || status?.foreground_model) && <span className="tabular-nums text-[var(--ink-muted)] shrink-0" title="Quota left in the active model pool">{ambientQuota}</span>}
         </span>
       </footer>
 
