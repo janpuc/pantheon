@@ -86,7 +86,8 @@ func TestChatPeekUsesFastRoleAndSlimContext(t *testing.T) {
 	w := forgeRequest(h, http.MethodPost, "/api/v1/stream/chat", `{"session_id":"peek-session","project_id":"demo","message":"Widgets","role":"deep","model":"test/other","peek":true,"stream":true}`)
 	body := w.Body.String()
 	start, _, _ := strings.Cut(body, "\n\n")
-	if w.Code != http.StatusOK || !strings.Contains(start, "event: start") || !strings.Contains(start, `"role":"fast"`) || !strings.Contains(start, `"model":"test/fast"`) {
+	if w.Code != http.StatusOK || !strings.Contains(start, "event: start") || !strings.Contains(start, `"role":"fast"`) || !strings.Contains(start, `"model":"test/fast"`) ||
+		!strings.Contains(start, `"effort":"low"`) || strings.Count(body, `"effort":"low"`) < 2 {
 		t.Fatalf("bad peek SSE: %s", body)
 	}
 	if events, err := store.ListEvents(ctx, session, space, 10); err != nil || len(events) != 1 {

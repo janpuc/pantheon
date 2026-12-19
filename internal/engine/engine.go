@@ -120,6 +120,7 @@ type ToolTrace struct {
 type TurnResult struct {
 	Engine         string      `json:"engine"`
 	Role           string      `json:"role,omitempty"`
+	Effort         string      `json:"effort,omitempty"`
 	Model          string      `json:"model"`
 	RouteReason    string      `json:"route_reason,omitempty"`
 	FallbackFrom   string      `json:"fallback_from,omitempty"`

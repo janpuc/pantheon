@@ -274,7 +274,7 @@ func (c *acpTurnClient) applyToolEventLocked(id, name string, rawIn json.RawMess
 	}
 
 	argsUpdated := false
-	if cleaned := cleanACPRawJSON(rawIn); len(cleaned) > 0 && string(c.traces[idx].Arguments) != string(cleaned) {
+	if cleaned := stripHarnessToolArgs(cleanACPRawJSON(rawIn)); len(cleaned) > 0 && string(c.traces[idx].Arguments) != string(cleaned) {
 		c.traces[idx].Arguments = cleaned
 		argsUpdated = true
 	}

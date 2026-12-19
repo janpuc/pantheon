@@ -234,6 +234,7 @@ type SSEChunk struct {
 	Text           string             `json:"text"`
 	RecalledClaims []string           `json:"recalled_claims"`
 	WorkRole       string             `json:"role"`
+	Effort         string             `json:"effort"`
 	Model          string             `json:"model"`
 	RouteReason    string             `json:"route_reason"`
 	QuotaWarning   string             `json:"quota_warning"`
