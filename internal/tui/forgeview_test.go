@@ -383,7 +383,7 @@ func TestForgeEmptyFilterClearsInspector(t *testing.T) {
 			t.Errorf("missing %q in %s", want, view)
 		}
 	}
-	if strings.Contains(view, "READY") {
+	if strings.Contains(view, "◇ Ready") {
 		t.Error("old inspector is still present")
 	}
 }
