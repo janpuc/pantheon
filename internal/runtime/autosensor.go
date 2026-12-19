@@ -39,7 +39,7 @@ func DetectAutoSensors(workDir string, files map[string]string) []brain.SensorSp
 
 	if has("go.mod") || hasSuffix(".go") {
 		add("go-vet", 120, "go", "vet", "./...")
-		add("go-test-race", 120, "go", "test", "-race", "-json", "./...")
+		add("go-test", 120, "go", "test", "-json", "./...")
 	}
 	if pkgRaw, ok := findFile(files, "package.json"); ok {
 		var pkg struct {
@@ -221,14 +221,14 @@ func ScopeGoSensors(sensors []brain.SensorSpec, changed, workspace []string) []b
 	}
 	goSensors = append(goSensors,
 		brain.SensorSpec{Name: "go-vet", Command: []string{"go", "vet", "-p", scopedGoParallelism, "./..."}, Workdir: workDir, Timeout: scopedGoTimeout},
-		brain.SensorSpec{Name: "go-test-race", Command: append([]string{"go", "test", "-race", "-json", "-p", scopedGoParallelism}, pkgs...), Workdir: workDir, Timeout: scopedGoTimeout},
+		brain.SensorSpec{Name: "go-test", Command: append([]string{"go", "test", "-json", "-p", scopedGoParallelism}, pkgs...), Workdir: workDir, Timeout: scopedGoTimeout},
 	)
 	out := make([]brain.SensorSpec, 0, len(sensors)+1)
 	for i, s := range sensors {
 		switch {
 		case i == vetAt:
 			out = append(out, goSensors...)
-		case s.Name == "go-test-race":
+		case s.Name == "go-test" || s.Name == "go-test-race":
 		default:
 			out = append(out, s)
 		}

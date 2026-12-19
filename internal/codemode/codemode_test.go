@@ -101,9 +101,9 @@ func TestCodeModeSandboxMCPAndRLMAndOverflow(t *testing.T) {
 		t.Fatalf("unexpected result: %#v", res.Result)
 	}
 
-	// Verify 4 KiB cap overflows to artifact://.
+	// Verify 24 KiB cap overflows to artifact://.
 	bigRes, err := cm.ExecuteCode(ctx, ExecRequest{
-		Code: `return "X".repeat(9000);`,
+		Code: `return "X".repeat(30000);`,
 	})
 	if err != nil {
 		t.Fatalf("ExecuteCode overflow: %v", err)

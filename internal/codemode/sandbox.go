@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	MaxInlineOutputBytes    = 4096
+	MaxInlineOutputBytes    = 24576
 	MaxModelToolResultBytes = 24 << 10
 	DefaultTimeoutMs        = 30000
 	IsolateMemoryLimitBytes = 64 * 1024 * 1024
@@ -879,7 +879,7 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 		if artID != "" {
 			notice = "\n[Tool result truncated. Read the saved artifact or narrow the query.]"
 		}
-		preview := capToolText(fullPayload, 2048, notice)
+		preview := capToolText(fullPayload, 8192, notice)
 		res = &ExecResult{Stdout: preview, ArtifactID: artID, Truncated: true, DurationMs: time.Since(start).Milliseconds()}
 	}
 	return res, nil

@@ -80,7 +80,7 @@ func registerCodeModeTools(srv *mcp.Server, cm *codemode.Engine) {
 		})
 
 	registerTool(srv, "execute_code",
-		"Execute JavaScript/TypeScript inside a QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs. Inline output is capped at 4 KiB with automatic artifact:// overflow.",
+		"Execute JavaScript/TypeScript inside a QuickJS-WASM sandbox with mcp.<server>.<tool>(args), llm.query, llm.map, artifacts.read/write, recipes.*, and pantheon.* APIs. Inline output is capped at 24 KiB with automatic artifact:// overflow.",
 		func(ctx context.Context, args executeArgs) (any, error) {
 			if cm == nil {
 				return nil, fmt.Errorf("code mode engine not configured")

@@ -48,36 +48,32 @@ func (r *raceSensorRuntime) Exec(_ context.Context, _ SandboxHandle, cmd []strin
 	return ExecResult{}, fmt.Errorf("unexpected command %v", cmd)
 }
 
-func TestGoAutoSensorsRunVetAndFallBackFromUnavailableRaceDetector(t *testing.T) {
+func TestGoAutoSensorsRunVetAndFastTest(t *testing.T) {
 	sensors := DetectAutoSensors("/workspace", map[string]string{"go.mod": "module example.com/demo"})
 	rt := &raceSensorRuntime{}
 	verdicts, ok := RunSensors(t.Context(), rt, SandboxHandle{}, sensors)
-	if !ok || len(verdicts) != 3 || verdicts[0].Name != "go-vet" || verdicts[1].Status != "skipped" || verdicts[2].Name != "go-test" {
+	if !ok || len(verdicts) != 2 || verdicts[0].Name != "go-vet" || verdicts[1].Name != "go-test" {
 		t.Fatalf("bad verdicts: %+v", verdicts)
 	}
-	test := verdicts[2]
-	if test.PassCount == nil || *test.PassCount != 2 || test.TotalCount == nil || *test.TotalCount != 3 || test.DurationMs != 12 || !strings.Contains(test.Reason, "without the race detector") {
-		t.Fatalf("bad test counts or missing fallback explanation: %+v", test)
+	test := verdicts[1]
+	if test.PassCount == nil || *test.PassCount != 2 || test.TotalCount == nil || *test.TotalCount != 3 || test.DurationMs != 12 {
+		t.Fatalf("bad test counts: %+v", test)
 	}
 	vet := verdicts[0]
 	if vet.PassCount == nil || *vet.PassCount != 2 || vet.TotalCount == nil || *vet.TotalCount != 2 {
 		t.Fatalf("bad vet counts: %+v", vet)
 	}
-	if !slices.Contains(rt.commands, "go vet ./...") || !slices.Contains(rt.commands, "go test -race -json ./...") || !slices.Contains(rt.commands, "go test -json ./...") {
+	if !slices.Contains(rt.commands, "go vet ./...") || !slices.Contains(rt.commands, "go test -json ./...") {
 		t.Fatalf("bad sensor commands: %v", rt.commands)
 	}
 }
 
-func TestGoRaceFailureIsNotRetriedWithoutRaceWhenTestPrintsDiagnostic(t *testing.T) {
-	sensors := DetectAutoSensors("/workspace", map[string]string{"go.mod": "module example.com/demo"})
-	rt := &raceSensorRuntime{raceFailure: true}
+func TestExplicitRaceSensorFallsBackWhenRaceDetectorUnavailable(t *testing.T) {
+	sensors := []brain.SensorSpec{{Name: "go-test-race", Command: []string{"go", "test", "-race", "-json", "./..."}, Workdir: "/workspace", Timeout: 120}}
+	rt := &raceSensorRuntime{}
 	verdicts, ok := RunSensors(t.Context(), rt, SandboxHandle{}, sensors)
-	if ok || len(verdicts) != 2 || verdicts[1].Status != "failed" || slices.Contains(rt.commands, "go test -json ./...") {
-		t.Fatalf("test output incorrectly disabled the race detector: %+v %v", verdicts, rt.commands)
-	}
-	v := verdicts[1]
-	if v.PassCount == nil || *v.PassCount != 1 || v.TotalCount == nil || *v.TotalCount != 2 {
-		t.Fatalf("incorrect race failure counts: %+v", v)
+	if !ok || len(verdicts) != 2 || verdicts[0].Status != "skipped" || verdicts[1].Name != "go-test" {
+		t.Fatalf("bad fallback verdicts: %+v", verdicts)
 	}
 }
 
@@ -156,7 +152,7 @@ func TestScopeGoSensorsTestsOnlyChangedPackages(t *testing.T) {
 	for i, s := range got {
 		names[i] = s.Name
 	}
-	if !slices.Equal(names, []string{"go-fmt", "go-vet", "go-test-race", "helm-lint"}) {
+	if !slices.Equal(names, []string{"go-fmt", "go-vet", "go-test", "helm-lint"}) {
 		t.Fatalf("sensor names = %v", names)
 	}
 	if want := []string{"internal/a/a_test.go", "internal/b/b.go"}; !slices.Equal(got[0].Command[4:], want) {
@@ -165,7 +161,7 @@ func TestScopeGoSensorsTestsOnlyChangedPackages(t *testing.T) {
 	if want := "go vet -p 2 ./..."; strings.Join(got[1].Command, " ") != want || got[1].Timeout != 300 {
 		t.Fatalf("go-vet = %v timeout %d", got[1].Command, got[1].Timeout)
 	}
-	if want := "go test -race -json -p 2 ./internal/a ./internal/b"; strings.Join(got[2].Command, " ") != want || got[2].Timeout != 300 {
+	if want := "go test -json -p 2 ./internal/a ./internal/b"; strings.Join(got[2].Command, " ") != want || got[2].Timeout != 300 {
 		t.Fatalf("go-test = %v timeout %d", got[2].Command, got[2].Timeout)
 	}
 	for _, s := range got {
@@ -186,8 +182,8 @@ func TestScopeGoSensorsFallsBackToWholeModule(t *testing.T) {
 		"testdata source": {"internal/a/testdata/gen.go"},
 	} {
 		got := ScopeGoSensors(detected, changed, workspace)
-		test := got[slices.IndexFunc(got, func(s brain.SensorSpec) bool { return s.Name == "go-test-race" })]
-		if want := "go test -race -json -p 2 ./..."; strings.Join(test.Command, " ") != want {
+		test := got[slices.IndexFunc(got, func(s brain.SensorSpec) bool { return s.Name == "go-test" })]
+		if want := "go test -json -p 2 ./..."; strings.Join(test.Command, " ") != want {
 			t.Errorf("%s: go-test = %v, want %s", name, test.Command, want)
 		}
 	}

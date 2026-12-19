@@ -516,7 +516,7 @@ func TestAgentWallBudgetVerifiesPartialChange(t *testing.T) {
 }
 
 func TestAgentRequestShortensOldOutputInStableSteps(t *testing.T) {
-	long := strings.Repeat("x", 1800)
+	long := strings.Repeat("x", 4500)
 	shortened := func(n int) int {
 		a := agentConversation{}
 		for range n {
@@ -538,7 +538,7 @@ func TestAgentRequestShortensOldOutputInStableSteps(t *testing.T) {
 		return count
 	}
 	// The cached prefix may change only when a whole step of outputs is shortened.
-	for n, want := range map[int]int{3: 0, 7: 0, 8: 4, 11: 4, 12: 8} {
+	for n, want := range map[int]int{10: 0, 47: 0, 48: 24, 71: 24, 72: 48} {
 		if got := shortened(n); got != want {
 			t.Fatalf("%d outputs: %d shortened, want %d", n, got, want)
 		}
