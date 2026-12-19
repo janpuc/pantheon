@@ -169,6 +169,12 @@ func main() {
 		case "completion":
 			printCompletion(cliArgs[1:])
 			return
+		case "keys":
+			// The default map needs no config, so it still prints when config.toml is broken.
+			if len(cliArgs) == 2 && cliArgs[1] == "--toml" {
+				fmt.Print((config.KeyMap{}).TOML())
+				return
+			}
 		case "config":
 			if len(cliArgs) == 2 && cliArgs[1] == "edit" {
 				editConfig()

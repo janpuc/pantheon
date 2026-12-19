@@ -45,7 +45,7 @@ func TestAgentViewIsAReadOnlyTranscript(t *testing.T) {
 	plain := stripOSCAndCSI(m.View())
 	for _, want := range []string{"‹ clock #1 · Go world clock web app", "working 1:12", "fix-preview", "worker-model",
 		"The app works on its own server", "✓ write  main.go", "✓ run    go test ./...", "× check  preview shows template text",
-		"3 of 4 passed", "https://pantheon.example.com/preview/chg-1/", "↳ preview-review · helper-model", "o open site"} {
+		"3 of 4 passed", "https://pantheon.example.com/preview/chg-1/", "↳ preview-review · helper-model"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in:\n%s", want, plain)
 		}
@@ -53,8 +53,8 @@ func TestAgentViewIsAReadOnlyTranscript(t *testing.T) {
 	if strings.Contains(plain, "Message Pantheon") {
 		t.Fatalf("the agent view has no composer:\n%s", plain)
 	}
-	if n := strings.Count(plain, "o open site"); n != 1 {
-		t.Fatalf("The Agent hint must show once, got %d", n)
+	if strings.Contains(plain, "open site") || strings.Contains(plain, "Esc back") {
+		t.Fatalf("the agent view carries no key hints:\n%s", plain)
 	}
 }
 

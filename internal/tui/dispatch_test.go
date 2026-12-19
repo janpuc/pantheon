@@ -65,7 +65,9 @@ func TestErrorEventCarriesWhatSurvived(t *testing.T) {
 		t.Fatal("expected an error item")
 	}
 	idx := slices.IndexFunc(m.items, func(it ChatItem) bool { return it.Role == "error" })
-	if idx < 0 { t.Fatal("expected a stored error") }
+	if idx < 0 {
+		t.Fatal("expected a stored error")
+	}
 	errItem := m.items[idx]
 	if errItem.Survived == "" {
 		t.Fatal("expected the error item to say what survived")

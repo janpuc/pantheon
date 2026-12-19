@@ -408,7 +408,6 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 		lines = append(lines, "", m.theme.MetaText.Render("Recent work"))
 		lines = append(lines, changes...)
 	}
-	lines = append(lines, "", m.theme.MetaText.Render(clipText(forgeCloneCommand(m.baseURL(), id), width)))
 	return lines
 }
 

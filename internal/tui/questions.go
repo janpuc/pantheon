@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/janpuc/pantheon/internal/config"
 	"net/url"
 	"slices"
 	"strings"
@@ -134,10 +135,16 @@ func (m Model) questionDock(width int) []string {
 		}
 		lines = append(lines, "   "+st.Render(clipText(opt, max(8, width-4))))
 	}
-	if !q.secret {
-		if _, failed := m.q.failed[q.ID]; !failed {
-			lines = append(lines, "   "+m.theme.MetaText.Render("Write an answer"))
+	// The last row is labeled like the options: retry after a failed send, else a free answer.
+	action, label := "write", "Write an answer"
+	if _, failed := m.q.failed[q.ID]; failed {
+		action, label = "retry", "Send again"
+	}
+	if !q.secret || action == "retry" {
+		if chord := m.keys.First(config.Question, action); chord != "" {
+			label = displayKey(chord) + "  " + label
 		}
+		lines = append(lines, "   "+m.theme.MetaText.Render(label))
 	}
 	return lines
 }

@@ -301,8 +301,3 @@ func changeCardState(st brain.ForgeChangeStatus) string {
 	return "started"
 }
 
-// forgeCloneCommand is the git command that clones a Space over HTTPS.
-func forgeCloneCommand(baseURL, spaceID string) string {
-	base := defaultIfEmpty(strings.TrimRight(strings.TrimSpace(baseURL), "/"), "http://localhost:8080")
-	return "git clone " + base + "/git/" + defaultIfEmpty(sanitizeSpaceSlug(spaceID), "space") + ".git"
-}

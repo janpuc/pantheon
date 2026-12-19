@@ -55,17 +55,17 @@ The server listens on `http://127.0.0.1:8080` by default. Open that URL in a bro
 
 ### 3. Configure the CLI with `pantheon init`
 
-Run the interactive onboarding wizard once to write `~/.config/pantheon/config.toml` with `0600` permissions:
+Run setup once. It writes `~/.config/pantheon/config.toml` and the token file `~/.config/pantheon/token` with `0600` permissions:
 
 ```bash
 pantheon init
 ```
 
-You can also configure a profile non-interactively:
+You can also skip the file and set the environment:
 
 ```bash
-pantheon config set url http://127.0.0.1:8080
-pantheon config set token dev-local-token
+export PANTHEON_URL=http://127.0.0.1:8080
+export PANTHEON_TOKEN=dev-local-token
 ```
 
 ### 4. Verify Health with `pantheon doctor`
@@ -261,7 +261,7 @@ Once `pantheon doctor` is green, walk through the one pane **Stream** workflow f
 - **Zero-Install Wish SSH:** when `ssh.enabled: true`, connect from any machine without installing the CLI: `ssh -p 2222 user@pantheon.example.com`.
 - **0ms Offline-First PWA:** open `https://pantheon.example.com` in your browser or phone, register a WebAuthn `PRF` Passkey for passwordless login and optional client-side E2EE, and browse instantly from local IndexedDB even while offline.
 
-Ask a question in **Stream**, or press `?` (or `Alt+/`) to open a side question that does not modify your main thread history.
+Ask a question in **Stream**, or type `?` on an empty draft to open a side question that does not modify your main thread history.
 
 ### 2. Create a Space with a Native `/git` Origin (Zero GitHub Needed)
 

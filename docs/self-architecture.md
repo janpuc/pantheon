@@ -104,7 +104,7 @@ Pantheon improves itself through its own Forge on the `pantheon` Space. Self-wor
 | `internal/auth` | Token and OIDC modes, browser sessions, middleware, WebAuthn Passkeys with PRF capability tracking, and credential storage. |
 | `internal/brain` | Unified SQLite and PostgreSQL store plus engine: Spaces, runs, steps, Forge changes, events, spine v2, Agents, Previews, Blocked items, claims, tanks, model policies, friction metrics, checked rules, watchers, incidents, remote jobs, artifacts, blobs metadata, hybrid search, and resume cards. |
 | `internal/codemode` | QuickJS-WASM Code Mode engine on wazero, tool namespaces (`pantheon`, `mcp`, `web`, `llm`, `artifacts`), discovery and execution APIs, Space MCP ACL enforcement, Flow and Play adapters, run dispatch, and web fetch policy. |
-| `internal/config` | CLI user configuration, profile selection, keybindings, and haptics settings. |
+| `internal/config` | Read only CLI configuration, the token file and the one key map with contexts and conflict checks. |
 | `internal/engine` | Model adapters and providers: OpenAI-compatible API, ACP, Claude CLI, Codex CLI, Pi RPC (`sub/google-ai-ultra/*`), remote subscription runner transport, retry and error classification, provider session, and multimodal turns. |
 | `internal/fabric` | BLAKE3 content-addressed blob store for artifacts, checkpoints, and previews. |
 | `internal/forge` | Native bare Git origin and Space repos, Smart HTTP and SSH Git transport, living changes, atomic land, undo, freeze and fork, structural diffs, upstream sync (`upstream.go`), worker tree archive and pack, symbol indexing, and read-only Git tools. |

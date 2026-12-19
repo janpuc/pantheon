@@ -867,11 +867,7 @@ func (m Model) blockedBannerLines(width int) []string {
 	if resume == "" {
 		resume = "Waiting for your answer"
 	}
-	hint := "say your answer"
 	irreversible := strings.EqualFold(strings.TrimSpace(item.Kind), "irreversible")
-	if irreversible {
-		hint = "say yes and why, or no"
-	}
 	line1 := " " + m.theme.AmberPill.Render("◆ Blocked") + "  " + m.theme.AsstLabel.Render(clipText(singleLine(title, 120), max(12, width-30)))
 	if extra := len(m.blockedItems()) - 1; extra > 0 {
 		line1 += m.theme.MetaText.Render(fmt.Sprintf("  +%d more", extra))
@@ -882,8 +878,7 @@ func (m Model) blockedBannerLines(width int) []string {
 			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(clipText(singleLine(details, 200), max(10, width-4))), width))
 		}
 	}
-	resumeW := max(10, width-len(hint)-10)
-	line2 := "   " + m.theme.MetaText.Render(clipText(singleLine(resume, 200), resumeW)) + "  " + m.theme.BadgeInfo.Render(hint)
+	line2 := "   " + m.theme.MetaText.Render(clipText(singleLine(resume, 200), max(10, width-4)))
 	lines = append(lines, clampPaneLine(line2, width))
 	return lines
 }
@@ -1039,21 +1034,14 @@ func (m Model) currentSpace() Space {
 }
 
 func (m Model) spaceBannerLines(width int) []string {
-	p := m.currentSpace()
-	stage := strings.TrimSpace(string(p.Stage))
-	if url := m.liveURL(m.project); url != "" {
-		stage = "live"
-	}
 	var lines []string
-	if stage != "" {
-		icon := "· "
-		if stage == "live" {
-			icon = "● "
-		}
-		lines = append(lines, " "+m.theme.MetaText.Render(clipText(icon+stage, width-2)))
-	}
 	if url := m.liveURL(m.project); url != "" {
-		lines = append(lines, " "+m.theme.MetaText.Render("→ ")+FormatOSC8Link(url, m.theme.TextStyle.Render(clipText(url, width-4))))
+		lines = append(lines, " "+m.theme.MetaText.Render("● ")+FormatOSC8Link(url, m.theme.TextStyle.Render(clipText(url, width-4))))
+	} else if stage := strings.TrimSpace(string(m.currentSpace().Stage)); stage != "" {
+		lines = append(lines, " "+m.theme.MetaText.Render(clipText("· "+stage, width-2)))
+	}
+	if banner := m.blockedBannerLines(width); len(banner) > 0 {
+		lines = append(append(lines, ""), banner...)
 	}
 	return lines
 }

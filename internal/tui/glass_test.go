@@ -179,8 +179,8 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ := m.Update(v2SnapshotMsg{snap: glassSnapshot()})
 	m = next.(Model)
 	plain := stripOSCAndCSI(m.View())
-	if strings.Contains(plain, "say your answer") {
-		t.Fatalf("unexpected approval popup:\n%s", plain)
+	if strings.Contains(plain, "say your answer") || !strings.Contains(plain, "Need permission for the deploy") {
+		t.Fatalf("a Blocked item shows in its Space without a hint:\n%s", plain)
 	}
 	// Agents are told by work cards and the header count, never by rows above the composer.
 	if strings.Contains(plain, "preview-b") || strings.Contains(plain, "Wrote index.html") {
@@ -233,8 +233,8 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 13, Kind: brain.EventBlockedOpened, Data: json.RawMessage(`{"id":"b2","agent_id":"run-fix","title":"Confirm the deploy","resume":"Reply with go to deploy"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "1 question") || len(m.blocked) != 2 {
-		t.Fatalf("expected the new question counted in the header, got:\n%s", plain)
+	if !strings.Contains(plain, "+1 more") || len(m.blocked) != 2 {
+		t.Fatalf("expected the Blocked item shown in its Space, got:\n%s", plain)
 	}
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 14, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b1"}`)}})
 	m = next.(Model)
@@ -316,7 +316,7 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		m = next.(Model)
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/", "o open site"} {
+	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the focused Agent pane, got:\n%s", want, plain)
 		}

@@ -493,36 +493,14 @@ func shortPoolName(label string) string {
 	return label
 }
 
+// transientHint is the one hint the user cannot guess: how to keep a side answer. Everything
+// else is either labeled where it sits or works like every other terminal app.
 func (m Model) transientHint() string {
-	ctx, action, label := config.Global, "back", "back"
-	switch {
-	case m.anyOverlayOpen():
-		return ""
-	case m.focusedAgentID != "":
-		if m.agentURL() != "" {
-			ctx, action, label = config.Agent, "open_url", "open site"
-		} else if len(m.agentHelpers()) > 0 {
-			ctx, action, label = config.Agent, "open", "open helper"
-		}
-	case m.q.focus != "":
-		if m.q.textMode {
-			label = "options"
-		} else if _, failed := m.q.failed[m.q.focus]; failed {
-			ctx, action, label = config.Question, "retry", "retry"
-		} else if q := m.questionByID(m.q.focus); q != nil && !q.secret {
-			ctx, action, label = config.Question, "write", "write an answer"
-		} else {
-			label = "later"
-		}
-	case m.peek.Open:
-		if m.peek.HasCompletedTurn() {
-			ctx, action, label = config.Side, "keep", "keep answer"
-		}
-	default:
+	if m.anyOverlayOpen() || !m.peek.Open || !m.peek.HasCompletedTurn() {
 		return ""
 	}
-	if chord := m.keys.First(ctx, action); chord != "" {
-		return displayKey(chord) + " " + label
+	if chord := m.keys.First(config.Side, "keep"); chord != "" {
+		return displayKey(chord) + " keep answer"
 	}
 	return ""
 }

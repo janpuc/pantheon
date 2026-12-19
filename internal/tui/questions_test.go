@@ -54,7 +54,7 @@ func TestTabAnswersAQuestionWithOneKeyAndKeepsTheDraft(t *testing.T) {
 	if m.q.focus != "q1" {
 		t.Fatalf("expected Tab to focus the oldest question, got %q", m.q.focus)
 	}
-	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "1  In this browser") || !strings.Contains(plain, "t write an answer") || strings.Contains(plain, "keep this draft") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "1  In this browser") || !strings.Contains(plain, "t  Write an answer") || strings.Contains(plain, "keep this draft") {
 		t.Fatalf("expected the options with their keys, got:\n%s", plain)
 	}
 	next, cmd := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
@@ -118,7 +118,7 @@ func TestAFailedAnswerKeepsTheAnswerAndOffersRetry(t *testing.T) {
 	m = next.(Model)
 	next, _ = m.Update(questionAnsweredMsg{item: m.blocked[0], answer: "Just for this visit", err: errors.New("offline")})
 	m = next.(Model)
-	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "Could not send") || !strings.Contains(plain, "Just for this visit") || !strings.Contains(plain, "retry") {
+	if plain := stripOSCAndCSI(m.View()); !strings.Contains(plain, "Could not send") || !strings.Contains(plain, "Just for this visit") || !strings.Contains(plain, "r  Send again") {
 		t.Fatalf("expected a retry offer that keeps the answer, got:\n%s", plain)
 	}
 	if len(m.openQuestions()) != 2 {
