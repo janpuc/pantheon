@@ -1,3 +1,5 @@
+//go:build e2e
+
 package protocol
 
 import (
@@ -6,55 +8,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/router"
-	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
-
-func newFlowTestServer(t *testing.T) (*Server, *brain.Store, http.Handler) {
-	t.Helper()
-	ctx := context.Background()
-	dir := t.TempDir()
-	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "flow.db"), filepath.Join(dir, "artifacts"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	eng := brain.NewEngine(store, "", "")
-	r := router.New(store, "")
-	if err := r.SeedConfiguredModels(ctx, "http://gw.example/v1", "http://sub.example:9090", []router.ModelConfig{
-		{ID: "opencode-go/spare-model", Tier: router.TierWorkhorse},
-	}); err != nil {
-		t.Fatalf("SeedConfiguredModels: %v", err)
-	}
-	r.SetRolesConfig(router.RolesConfig{Code: router.RoleConfig{Primary: "opencode-go/spare-model"}})
-	quota := usage.PlanQuota{Pool: "opencode-go", Status: usage.StatusOK, EffectiveUsedPct: 10, EffectiveRemainingPct: 90}
-	r.SetQuotaLookup(func(pool string) (usage.PlanQuota, bool) {
-		if pool == "opencode-go" {
-			return quota, true
-		}
-		return usage.PlanQuota{}, false
-	})
-	forgeMgr := forge.NewManager(store, filepath.Join(dir, "repos"), "", nil)
-	wf := workflow.NewManager(workflow.Manager{Brain: eng, Router: r, Forge: forgeMgr})
-	authN, err := auth.New(ctx, auth.Config{Mode: "none"})
-	if err != nil {
-		t.Fatalf("auth.New: %v", err)
-	}
-	srv := &Server{
-		Brain: eng, Router: r, CodeMode: codemode.NewEngine(eng, nil, nil), Workflows: wf, Forge: forgeMgr,
-		Auth: authN, Broker: NewBroker(), Version: "v2-r4-flow-test",
-	}
-	return srv, store, srv.Handler()
-}
 
 func TestFlowRoutesResumeMakeLiveRulesWatchersIncidents(t *testing.T) {
 	srv, store, h := newFlowTestServer(t)

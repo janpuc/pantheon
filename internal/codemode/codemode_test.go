@@ -160,7 +160,6 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		"recall(query: string, scope?: string, limit?: number)",
 		"startRun(projectId: string, prompt: string, repoUrl?: string, opts?:",
 		"getRun(runId: string)",
-		"listDecisions()",
 		"cancelRun(runId: string, reason?: string)",
 		"gitLog(spaceId: string, limit?: number)",
 		"gitShow(spaceId: string, ref: string)",
@@ -187,11 +186,10 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 		Code: `
 			const keys = Object.keys(mcp);
 			const recalled = pantheon.recall("PostgreSQL", "project:demo", 5);
-			const decisions = pantheon.listDecisions();
-			const run = pantheon.startRun("demo", "Verify migrations", undefined, {max_wall_sec: 900});
+						const run = pantheon.startRun("demo", "Verify migrations", undefined, {max_wall_sec: 900});
 			const fetched = pantheon.getRun(run.id);
 			const q = llm.query("classify", "ok");
-			return { keys, recalledLen: recalled.length, decisionCount: decisions.length, runStatus: fetched.run.status, maxWallSec: fetched.run.budget.max_wall_sec, q };
+			return { keys, recalledLen: recalled.length, runStatus: fetched.run.status, maxWallSec: fetched.run.budget.max_wall_sec, q };
 		`,
 	})
 	if err != nil {

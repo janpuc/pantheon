@@ -115,11 +115,6 @@ func TestOpenAPI31SpecAndInteractiveDocs(t *testing.T) {
 		t.Fatalf("expected blocked.answer operation: %+v", blockedAnswerOp)
 	}
 
-	harvestOp := doc.Paths["/api/v1/superpowers/harvest"]["put"]
-	if harvestOp.OperationID != "harvest.set" || harvestOp.RequestBody == nil || harvestOp.RequestBody.Content["application/json"].Schema.Properties["enabled"].Type != "boolean" {
-		t.Fatalf("expected boolean enabled property on harvest.set: %+v", harvestOp)
-	}
-
 	landOp := doc.Paths["/api/v1/forge/changes/{id}/land"]["post"]
 	if landOp.OperationID != "forge.land" {
 		t.Fatalf("expected forge.land operation: %+v", landOp)

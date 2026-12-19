@@ -513,4 +513,3 @@ func (m *Manager) consumeParkNotices(ctx context.Context) ([]ParkNotice, error) 
 	}
 	return notices, nil
 }
-

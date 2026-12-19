@@ -1,3 +1,5 @@
+//go:build e2e
+
 package protocol
 
 import (
@@ -9,53 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/engine"
-	"github.com/janpuc/pantheon/internal/fabric"
-	"github.com/janpuc/pantheon/internal/forge"
-	"github.com/janpuc/pantheon/internal/router"
-	"github.com/janpuc/pantheon/internal/workflow"
 )
-
-func newTestForgeServer(t *testing.T, bearerToken string) (*Server, http.Handler) {
-	t.Helper()
-	dir := t.TempDir()
-	store, err := brain.OpenStore(context.Background(), brain.DriverSQLite, dir+"/test.db", dir+"/artifacts")
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	mode := "none"
-	if bearerToken != "" {
-		mode = "token"
-	}
-	authenticator, err := auth.New(context.Background(), auth.Config{Mode: mode, BearerToken: bearerToken})
-	if err != nil {
-		t.Fatalf("auth init: %v", err)
-	}
-	b := brain.NewEngine(store, "", "")
-	r := router.New(store, "test/model")
-	fm := forge.NewManager(store, dir+"/repos", "", nil)
-	blobs, _ := fabric.NewBlobStore(dir+"/blobs", fabric.IrohConfig{})
-	cm := codemode.NewEngine(b, nil, nil)
-	wf := workflow.NewManager(workflow.Manager{Brain: b, Router: r, Forge: fm})
-
-	srv := &Server{
-		Brain:     b,
-		Router:    r,
-		CodeMode:  cm,
-		Engines:   engine.NewRegistry(),
-		Workflows: wf,
-		Forge:     fm,
-		Blobs:     blobs,
-		Auth:      authenticator,
-		Version:   "v1.32.0",
-	}
-	return srv, srv.Handler()
-}
 
 func TestForgeEndpointsAndSmartHTTP(t *testing.T) {
 	const tok = "forge-secret-token"

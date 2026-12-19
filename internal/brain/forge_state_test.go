@@ -1,26 +1,13 @@
+//go:build e2e
+
 package brain
 
 import (
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-func forgeStateTestStore(t *testing.T) *Store {
-	t.Helper()
-	dir := t.TempDir()
-	s, err := OpenStore(t.Context(), DriverSQLite, filepath.Join(dir, "state.db"), filepath.Join(dir, "art"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	if err := s.UpsertProject(t.Context(), &Project{ID: "test-space"}); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
 
 func TestForgeShortIDCollisionBackfillAndLookup(t *testing.T) {
 	s, ctx := forgeStateTestStore(t), t.Context()

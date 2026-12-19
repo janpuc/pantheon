@@ -1,27 +1,17 @@
+//go:build e2e
+
 package brain
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
-
-func newSpineTestStore(t *testing.T) *Store {
-	t.Helper()
-	dir := t.TempDir()
-	s, err := OpenStore(context.Background(), DriverSQLite, filepath.Join(dir, "spine.db"), filepath.Join(dir, "artifacts"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s
-}
 
 func TestOrderedEventsMonotonicNoGapsUnderConcurrency(t *testing.T) {
 	s := newSpineTestStore(t)

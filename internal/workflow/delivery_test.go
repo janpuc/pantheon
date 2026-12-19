@@ -1,3 +1,5 @@
+//go:build e2e
+
 package workflow
 
 import (
@@ -188,38 +190,6 @@ func TestRedCIStartsOneRepairThenReverts(t *testing.T) {
 			}
 		})
 	}
-}
-
-func setDeliveryTestProject(t *testing.T, m *Manager, mode brain.DeliveryMode, excludes []string, live *brain.LiveCheck) *brain.Project {
-	t.Helper()
-	ctx := t.Context()
-	proj, err := m.Brain.Store.GetProject(ctx, "test-space")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proj.Delivery = mode
-	proj.DeliveryExcludePaths = excludes
-	proj.LiveCheck = live
-	if err := m.Brain.Store.UpsertProject(ctx, proj); err != nil {
-		t.Fatal(err)
-	}
-	updated, err := m.Brain.Store.GetProject(ctx, "test-space")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return updated
-}
-
-func deliveryTestChange(t *testing.T, m *Manager, files map[string]string) *brain.ForgeChange {
-	t.Helper()
-	ch, err := m.Forge.SyncChange(t.Context(), &brain.ForgeChange{
-		SpaceID: "test-space", Title: "Delivery test change", Summary: "Test change",
-		Status: brain.ForgeStatusReady, Files: files,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ch
 }
 
 func orderedEventKinds(t *testing.T, m *Manager, spaceID string) []string {

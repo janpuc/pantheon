@@ -1201,6 +1201,19 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 
 	reg("web", map[string]hostMethod{"fetch": webFetchFn, "search": webSearchFn})
 
+	if len(req.Repo) > 0 {
+		repo := map[string]hostMethod{}
+		for name, call := range req.Repo {
+			repo[name] = hostMethod{fn: func(a hostArgs) (any, error) {
+				raw := a.rawJSON(0)
+				if raw == nil {
+					raw = json.RawMessage(`{}`)
+				}
+				return call(ctx, raw)
+			}}
+		}
+		reg("repo", repo)
+	}
 	reg("pantheon", map[string]hostMethod{
 		"get": {minArgs: 1, fn: func(a hostArgs) (any, error) {
 			if e.APIGet == nil {

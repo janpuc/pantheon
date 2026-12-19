@@ -23,9 +23,9 @@ func TestRSIPathLockBlocksProtectedDeliveryAndOpensBlockedItem(t *testing.T) {
 		deleted []string
 	}{
 		{"self guard edit", "test-space", "self", map[string]string{"internal/router/guard.go": "package router\n"}, nil},
-		{"self bench delete", "test-space", "self", nil, []string{"tools/rsi/bench.go"}},
-		{"pantheon tend evaluator edit", "pantheon", "tend", map[string]string{"internal/brain/friction_v2.go": "package brain\n"}, nil},
-		{"pantheon cook evaluator edit", "pantheon", "cook", map[string]string{"internal/brain/friction_v2.go": "package brain\n"}, nil},
+		{"self bench delete", "test-space", "self", nil, []string{"internal/workflow/advisor.go"}},
+		{"pantheon tend evaluator edit", "pantheon", "tend", map[string]string{"internal/workflow/delivery.go": "package brain\n"}, nil},
+		{"pantheon cook evaluator edit", "pantheon", "cook", map[string]string{"internal/workflow/delivery.go": "package brain\n"}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

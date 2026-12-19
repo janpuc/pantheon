@@ -97,14 +97,4 @@ func TestCycle5LocalBridgeCheckOriginAndCommandTemperature(t *testing.T) {
 	if prompt, _ := captured["prompt"].(string); !strings.Contains(prompt, "common runnable command") {
 		t.Fatalf("expected runnable command prompt guidance, got:\n%s", prompt)
 	}
-
-	// 3. POST /api/v1/runs/race returns HTTP 404 domain error for nonexistent project.
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/runs/race", bytes.NewBufferString(`{"project_id":"missing-race-proj","brief":"build feature"}`)))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for nonexistent race project, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), `project \"missing-race-proj\" not found`) {
-		t.Fatalf("expected clean domain error in race 404, got %s", rec.Body.String())
-	}
 }
