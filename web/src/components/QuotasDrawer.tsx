@@ -44,7 +44,7 @@ export default function QuotasDrawer({
       closeOnEscape={false}
       loading={refreshingQuotas}
       loadingTone="oculus"
-      title="Quotas & Workers"
+      title="Quotas and workers"
       headerActions={
         <Button variant="secondary" size="sm" onClick={onRefreshQuotas} disabled={refreshingQuotas}>
           {refreshingQuotas ? (
@@ -72,21 +72,21 @@ export default function QuotasDrawer({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-semibold truncate">{q.label || q.pool}</span>
-                      {q.plan && <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)]">{q.plan}</span>}
+                      {q.plan && <span className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)]">{q.plan}</span>}
                     </div>
-                    {showPill && <span title={q.error || ""} className={`font-mono text-[10px] px-2 py-0.5 rounded-[2px] shrink-0 ${pillCls}`}>{pillText}</span>}
+                    {showPill && <span title={q.error || ""} className={`tabular-nums text-xs px-2 py-0.5 rounded-[2px] shrink-0 ${pillCls}`}>{pillText}</span>}
                   </div>
-                  {q.limited_until && <div className="text-[11px] font-mono text-[var(--crimson)]">Rate limited ({formatResetCountdown(q.limited_until)})</div>}
+                  {q.limited_until && <div className="text-xs tabular-nums text-[var(--crimson)]">Rate limited ({formatResetCountdown(q.limited_until)})</div>}
                   {(q.windows || []).length > 0 ? (
                     <div className="space-y-2">
                       {(q.windows || []).map((w, idx) => {
                         const barColor = w.remaining_pct <= 15 ? "bg-[var(--crimson)]" : w.remaining_pct <= 30 ? "bg-[var(--amber)]" : "bg-[var(--oculus)]/80";
                         return (
                           <div key={`${q.pool}-${w.label}-${w.model_scope || idx}`} className="space-y-1">
-                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                            <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
                               <span className="flex items-center gap-1.5 min-w-0">
                                 <span className="text-[var(--ink-primary)]">{w.label}</span>
-                                {w.model_scope && <span className="text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)] truncate">{w.model_scope}</span>}
+                                {w.model_scope && <span className="text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] border border-[var(--hairline)] text-[var(--ink-secondary)] truncate">{w.model_scope}</span>}
                               </span>
                               <span className="text-[var(--ink-muted)] shrink-0">
                                 {Math.round(w.remaining_pct)}% left{w.reset_at ? `  ${formatResetCountdown(w.reset_at)}` : ""}
@@ -100,7 +100,7 @@ export default function QuotasDrawer({
                       })}
                     </div>
                   ) : (
-                    <div className="text-[11px] font-mono text-[var(--ink-muted)]">{q.status === "ok" ? "Live 429 tracked (no provider quota API)" : q.error || "No quota windows reported"}</div>
+                    <div className="text-xs tabular-nums text-[var(--ink-muted)]">{q.status === "ok" ? "Live 429 tracked (no provider quota API)" : q.error || "No quota windows reported"}</div>
                   )}
                 </div>
               );
@@ -116,15 +116,15 @@ export default function QuotasDrawer({
             <div className="grid grid-cols-2 gap-2.5">
               {[["Included Saved", saved, "$0.00 actual spend"], ["Usage Cost", metered, "direct API spend"]].map(([label, amount, sub]) => (
                 <div key={String(label)} className="rounded-none border border-[var(--hairline)] bg-[var(--stone-1)] p-2.5">
-                  <div className="text-[11px] text-[var(--ink-secondary)]">{label}</div>
-                  <div className="font-mono font-semibold text-[var(--ink-primary)] mt-0.5">${Number(amount).toFixed(4)}</div>
-                  <div className="text-[10px] text-[var(--ink-muted)]">{sub}</div>
+                  <div className="text-xs text-[var(--ink-secondary)]">{label}</div>
+                  <div className="tabular-nums font-semibold text-[var(--ink-primary)] mt-0.5">${Number(amount).toFixed(4)}</div>
+                  <div className="text-xs text-[var(--ink-muted)]">{sub}</div>
                 </div>
               ))}
             </div>
             <div className="divide-y divide-[var(--hairline)] max-h-36 overflow-y-auto">
               {ledger.slice(0, 6).map((u) => (
-                <div key={u.logical_model} className="py-1.5 flex items-center justify-between text-[11px] font-mono">
+                <div key={u.logical_model} className="py-1.5 flex items-center justify-between text-xs font-mono">
                   <span className="truncate pr-2 text-[var(--ink-primary)]/85" title={u.logical_model}>{u.display_name || shortModelName(u.logical_model)}</span>
                   <span className="shrink-0 text-[var(--ink-muted)]">
                     {u.cost_usd > 0 ? `$${u.cost_usd.toFixed(4)}` : u.saved_usd > 0 ? `$0 (saved $${u.saved_usd.toFixed(4)})` : `${u.requests} req`}
@@ -140,7 +140,7 @@ export default function QuotasDrawer({
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Subscription CLIs</h4>
-            {!status.subscription_runner.reachable && <span className="text-[10px] font-mono px-2 py-0.5 rounded-[2px] bg-amber-500/15 text-[var(--amber)]">offline</span>}
+            {!status.subscription_runner.reachable && <span className="text-xs tabular-nums px-2 py-0.5 rounded-[2px] bg-amber-500/15 text-[var(--amber)]">offline</span>}
           </div>
           <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
             {(status.subscription_runner.clis || []).map((cli) => {
@@ -149,15 +149,15 @@ export default function QuotasDrawer({
                 <div key={cli.name} className="p-3 text-xs space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono font-semibold text-[var(--ink-primary)]">{cli.name}</span>
-                      {cli.version && <span className="font-mono text-[10px] text-[var(--ink-muted)] truncate">{cli.version}</span>}
+                      <span className="tabular-nums font-semibold text-[var(--ink-primary)]">{cli.name}</span>
+                      {cli.version && <span className="tabular-nums text-xs text-[var(--ink-muted)] truncate">{cli.version}</span>}
                     </div>
-                    <span className={`font-mono text-[10px] px-2 py-0.5 rounded-[2px] shrink-0 ${cli.authenticated ? "text-[var(--ink-muted)]" : cli.installed ? "bg-amber-500/15 text-[var(--amber)]" : "bg-[var(--stone-2)] text-[var(--ink-muted)]"}`}>
+                    <span className={`tabular-nums text-xs px-2 py-0.5 rounded-[2px] shrink-0 ${cli.authenticated ? "text-[var(--ink-muted)]" : cli.installed ? "bg-amber-500/15 text-[var(--amber)]" : "bg-[var(--stone-2)] text-[var(--ink-muted)]"}`}>
                       {cli.authenticated ? "logged in" : cli.installed ? "login needed" : "not installed"}
                     </span>
                   </div>
                   {!cli.authenticated && (
-                    <button type="button" onClick={() => void copyCommand(execCmd)} className="w-full flex items-center justify-between gap-2 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)] px-2.5 py-1.5 font-mono text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer">
+                    <button type="button" onClick={() => void copyCommand(execCmd)} className="w-full flex items-center justify-between gap-2 rounded-[2px] bg-[var(--stone-1)] border border-[var(--hairline-strong)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer">
                       <span className="truncate">{copiedCmd === execCmd ? "Copied login command" : execCmd}</span>
                       <Copy className="w-3 h-3 shrink-0" />
                     </button>
@@ -176,19 +176,19 @@ export default function QuotasDrawer({
             {(status?.recent_runs || []).map((run) => (
               <div key={run.id} className="p-3.5 space-y-1.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-semibold">{run.project_id}</span>
-                  <span className={`font-mono px-2 py-0.5 rounded-[2px] text-[10px] ${run.status === "succeeded" ? "text-[var(--ink-muted)]" : run.status === "running" ? "bg-[var(--oculus-dim)] text-[var(--oculus)]" : "bg-red-500/15 text-[var(--crimson)]"}`}>{run.status}</span>
+                  <span className="tabular-nums font-semibold">{run.project_id}</span>
+                  <span className={`tabular-nums px-2 py-0.5 rounded-[2px] text-xs ${run.status === "succeeded" ? "text-[var(--ink-muted)]" : run.status === "running" ? "bg-[var(--oculus-dim)] text-[var(--oculus)]" : "bg-red-500/15 text-[var(--crimson)]"}`}>{run.status}</span>
                 </div>
-                <div className="font-mono text-[11px] text-[var(--ink-secondary)] flex flex-wrap items-center gap-2.5">
+                <div className="tabular-nums text-xs text-[var(--ink-secondary)] flex flex-wrap items-center gap-2.5">
                   <span>{formatRouteBadge(run.role || "code", run.model, run.route_reason)}</span>
                   <span>{formatRelativeTime(run.started_at)}</span>
                   <span>{run.steps} {run.steps === 1 ? "step" : "steps"}</span>
                 </div>
                 {run.verdict?.summary && <p className="text-[var(--ink-primary)]/85">{sanitizeHumanText(run.verdict.summary)}</p>}
                 <div className="flex items-center gap-3 pt-0.5">
-                  <button type="button" onClick={() => onOpenStepRail(run)} className="text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer">Open Step Rail</button>
+                  <button type="button" onClick={() => onOpenStepRail(run)} className="text-xs tabular-nums text-[var(--oculus)] hover:underline cursor-pointer">Open Step Rail</button>
                   {run.verdict?.artifact_id && (
-                    <button type="button" onClick={() => onOpenArtifact(run.verdict!.artifact_id!)} className="text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer">Inspect bundle</button>
+                    <button type="button" onClick={() => onOpenArtifact(run.verdict!.artifact_id!)} className="text-xs tabular-nums text-[var(--oculus)] hover:underline cursor-pointer">Inspect bundle</button>
                   )}
                 </div>
               </div>

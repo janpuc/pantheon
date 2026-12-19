@@ -125,32 +125,32 @@ export default function PolicyDrawer({
                 <div key={pol.role} className="p-4 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <span className="font-mono font-semibold text-[var(--oculus)]">{pol.role}</span>
-                      {pol.is_override && <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[var(--amber)]/10 border border-[var(--amber)]/35 text-[var(--amber)]">override</span>}
+                      <span className="tabular-nums font-semibold text-[var(--oculus)]">{pol.role}</span>
+                      {pol.is_override && <span className="text-xs tabular-nums px-1.5 py-0.5 bg-[var(--amber)]/10 border border-[var(--amber)]/35 text-[var(--amber)]">override</span>}
                       {pol.role === "review" && <Switch checked={pol.enabled} disabled={savingRole === pol.role} onChange={(c) => void handleUpdatePolicy(pol, pol.primary_model, c)} label={pol.enabled ? "enabled" : "opt-in only"} />}
                     </div>
-                    {pol.is_override && scopeProject && <Button variant="ghost" size="sm" onClick={() => void handleResetOverride(pol.role)} className="h-7 px-2 text-[11px] font-mono hover:text-[var(--crimson)]">Reset</Button>}
+                    {pol.is_override && scopeProject && <Button variant="ghost" size="sm" onClick={() => void handleResetOverride(pol.role)} className="h-7 px-2 text-xs tabular-nums hover:text-[var(--crimson)]">Reset</Button>}
                   </div>
-                  <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">{pol.description}</p>
+                  <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{pol.description}</p>
                   <div className="flex items-center gap-2.5">
-                    <span className="text-[11px] text-[var(--ink-secondary)] shrink-0">Primary</span>
+                    <span className="text-xs text-[var(--ink-secondary)] shrink-0">Primary</span>
                     <Select value={pol.primary_model} disabled={savingRole === pol.role} onChange={(v) => void handleUpdatePolicy(pol, v, pol.enabled)} options={modelOptions} size="sm" className="flex-1 min-w-0" ariaLabel={`${pol.role} primary model`} />
                   </div>
                   {fbCount > 0 && (
                     <div className="pt-0.5">
                       {fbCount <= 2 ? (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-mono text-[var(--ink-muted)]">Fallbacks</span>
-                          {pol.fallbacks.map((fb) => <span key={fb} title={fb} className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{shortModelName(fb)}</span>)}
+                          <span className="text-xs tabular-nums text-[var(--ink-muted)]">Fallbacks</span>
+                          {pol.fallbacks.map((fb) => <span key={fb} title={fb} className="font-mono text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]">{shortModelName(fb)}</span>)}
                         </div>
                       ) : (
                         <>
-                          <button type="button" onClick={() => setExpandedFallbacks((p) => ({ ...p, [pol.role]: !p[pol.role] }))} className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer">
+                          <button type="button" onClick={() => setExpandedFallbacks((p) => ({ ...p, [pol.role]: !p[pol.role] }))} className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer">
                             {fbOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}<span>Fallbacks ({fbCount})</span>
                           </button>
                           {fbOpen && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
-                              {pol.fallbacks.map((fb, idx) => <span key={fb} title={fb} className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"><span className="text-[var(--ink-muted)]">{idx + 1}.</span><span>{shortModelName(fb)}</span></span>)}
+                              {pol.fallbacks.map((fb, idx) => <span key={fb} title={fb} className="inline-flex items-center gap-1 font-mono text-xs px-2 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"><span className="text-[var(--ink-muted)]">{idx + 1}.</span><span>{shortModelName(fb)}</span></span>)}
                             </div>
                           )}
                         </>
@@ -163,11 +163,11 @@ export default function PolicyDrawer({
           </div>
           <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-4 space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--ink-primary)]">Spare-Quota Harvesting</span>
+              <span className="font-medium text-[var(--ink-primary)]">Use spare quota</span>
               <Switch checked={harvestEnabled} disabled={harvestBusy} onChange={(c) => void handleToggleHarvest(c)} label={harvestEnabled ? "enabled" : "off"} />
             </div>
-            <p className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">Use expiring subscription quota near reset for background memory compaction without touching chat headroom.</p>
-            <Button variant="secondary" size="sm" loading={harvestBusy} onClick={() => void handleRunHarvestCheck()}>Run Harvest Check</Button>
+            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">Before a subscription quota resets, spend what is left on memory upkeep. Chat quota is never touched.</p>
+            <Button variant="secondary" size="sm" loading={harvestBusy} onClick={() => void handleRunHarvestCheck()}>Check now</Button>
           </div>
         </>
       ) : (
@@ -176,15 +176,15 @@ export default function PolicyDrawer({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               {[["Actual Spend", scoreboard.totals.actual_spend_usd], ["List Value", scoreboard.totals.list_value_usd], ["Sub Savings", scoreboard.totals.savings_usd]].map(([label, val]) => (
                 <div key={String(label)} className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3.5">
-                  <div className="text-[11px] text-[var(--ink-secondary)]">{label}</div>
-                  <div className="text-sm font-mono font-semibold tabular-nums mt-1 text-[var(--ink-primary)]">${Number(val).toFixed(4)}</div>
+                  <div className="text-xs text-[var(--ink-secondary)]">{label}</div>
+                  <div className="text-sm tabular-nums font-semibold mt-1 text-[var(--ink-primary)]">${Number(val).toFixed(4)}</div>
                 </div>
               ))}
             </div>
           )}
-          {!scoreboard || scoreboard.rows.length === 0 ? <p className="text-xs text-[var(--ink-secondary)] font-mono">No runs or turns recorded yet.</p> : (
+          {!scoreboard || scoreboard.rows.length === 0 ? <p className="text-xs text-[var(--ink-secondary)] tabular-nums">No runs or turns recorded yet.</p> : (
             <div className="overflow-x-auto border border-[var(--hairline)]">
-              <table className="w-full text-left text-[11px] font-mono">
+              <table className="w-full text-left text-xs tabular-nums">
                 <thead className="bg-[var(--stone-0)] text-[var(--ink-secondary)] border-b border-[var(--hairline)]">
                   <tr>{["Role", "Model", "Runs", "Pass", "Steps", "tok/s", "TTFT", "Wins", "Spend"].map((h, i) => <th key={h} className={`${i < 2 || i === 8 ? "px-3" : "px-2.5"} py-2.5 font-medium ${i >= 2 ? "text-right" : ""}`}>{h}</th>)}</tr>
                 </thead>

@@ -60,17 +60,17 @@ export function NowRunningBar({ runs, activeSteps, onInspect, onSteer, onCancel 
           <OculusBeamText tone={beamTone} className="font-semibold shrink-0">
             {isWaitingGate ? "Waiting for approval" : "Now Running"}
           </OculusBeamText>
-          <span className="font-mono truncate text-[var(--ink-primary)]">{primary.project_id}</span>
+          <span className="tabular-nums truncate text-[var(--ink-primary)]">{primary.project_id}</span>
           {step?.phase && (
-            <span className="font-mono text-[10px] px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)] shrink-0">
+            <span className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)] shrink-0">
               {step.phase}
             </span>
           )}
-          {badge && <span className="hidden md:inline font-mono text-[11px] text-[var(--ink-secondary)] truncate">{badge}</span>}
-          <span className="font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums shrink-0">
+          {badge && <span className="hidden md:inline tabular-nums text-xs text-[var(--ink-secondary)] truncate">{badge}</span>}
+          <span className="tabular-nums text-xs text-[var(--ink-secondary)] shrink-0">
             {formatElapsed(step?.elapsed_ms, step?.started_at || primary.started_at)}
           </span>
-          {active.length > 1 && <span className="font-mono text-[10px] text-[var(--ink-secondary)] shrink-0">+{active.length - 1} more</span>}
+          {active.length > 1 && <span className="tabular-nums text-xs text-[var(--ink-secondary)] shrink-0">+{active.length - 1} more</span>}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <Button variant="secondary" size="sm" onClick={() => onInspect(primary)} className="h-7 px-2.5">Inspect</Button>

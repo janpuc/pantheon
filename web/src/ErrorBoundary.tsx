@@ -54,7 +54,7 @@ export class ErrorBoundary extends React.Component<
             Pantheon hit an unexpected display error. Your server state, active runs, and memory remain safe.
           </p>
 
-          <div className="text-xs font-mono text-[#fca5a5] bg-[#161923] border border-white/8 px-3 py-2 break-words">
+          <div className="text-xs tabular-nums text-[#fca5a5] bg-[#161923] border border-white/8 px-3 py-2 break-words">
             {message}
           </div>
 
@@ -62,7 +62,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleReload}
-              className="rounded-[2px] bg-[#22d3ee] text-[#061318] px-4 py-2 text-xs font-semibold hover:opacity-90 transition cursor-pointer"
+              className="rounded-[2px] bg-[#9cc3e0] text-[#07080b] px-4 py-2 text-xs font-semibold hover:opacity-90 transition cursor-pointer"
             >
               Reload workspace
             </button>
@@ -70,10 +70,10 @@ export class ErrorBoundary extends React.Component<
 
           {details && (
             <details className="pt-2 border-t border-white/8">
-              <summary className="text-[11px] font-mono text-[#7c8496] hover:text-[#cbd2df] cursor-pointer select-none">
+              <summary className="text-xs tabular-nums text-[#7c8496] hover:text-[#cbd2df] cursor-pointer select-none">
                 Technical details
               </summary>
-              <pre className="mt-2 max-h-56 overflow-auto bg-[#07080b] border border-white/8 p-3 text-[11px] font-mono text-[#9ba3b4] whitespace-pre-wrap break-all">
+              <pre className="mt-2 max-h-56 overflow-auto bg-[#07080b] border border-white/8 p-3 text-xs font-mono text-[#9ba3b4] whitespace-pre-wrap break-all">
                 {details}
               </pre>
             </details>

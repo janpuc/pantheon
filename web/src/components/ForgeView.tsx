@@ -118,34 +118,34 @@ function StatusGlyph({ status }: { status: ForgeChangeStatus }) {
   }
   if (status === "frozen") {
     return (
-      <span aria-hidden="true" className="font-mono text-xs leading-none text-sky-600 dark:text-sky-300 shrink-0">
+      <span aria-hidden="true" className="tabular-nums text-xs leading-none text-[var(--oculus)] shrink-0">
         ⏸
       </span>
     );
   }
   if (status === "gate" || status === "ready") {
     return (
-      <span aria-hidden="true" className="font-mono text-xs leading-none text-[var(--amber)] shrink-0">
+      <span aria-hidden="true" className="tabular-nums text-xs leading-none text-[var(--amber)] shrink-0">
         ◆
       </span>
     );
   }
   if (status === "landed") {
     return (
-      <span aria-hidden="true" className="font-mono text-xs leading-none text-emerald-600 dark:text-emerald-400 shrink-0">
+      <span aria-hidden="true" className="tabular-nums text-xs leading-none text-emerald-600 dark:text-emerald-400 shrink-0">
         ✓
       </span>
     );
   }
   if (status === "failed" || status === "declined") {
     return (
-      <span aria-hidden="true" className="font-mono text-xs leading-none text-[var(--crimson)] shrink-0">
+      <span aria-hidden="true" className="tabular-nums text-xs leading-none text-[var(--crimson)] shrink-0">
         ✕
       </span>
     );
   }
   return (
-    <span aria-hidden="true" className="font-mono text-xs leading-none text-[var(--crimson)] shrink-0">
+    <span aria-hidden="true" className="tabular-nums text-xs leading-none text-[var(--crimson)] shrink-0">
       ⊘
     </span>
   );
@@ -156,7 +156,7 @@ function StatusBadge({ status }: { status: ForgeChangeStatus }) {
     status === "forging"
       ? "border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)]"
       : status === "frozen"
-        ? "border-sky-400/45 bg-sky-400/12 text-sky-700 dark:text-sky-300"
+        ? "border-[var(--oculus)]/45 bg-[var(--oculus-dim)] text-[var(--oculus)] "
         : status === "gate" || status === "ready"
           ? "border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)]"
           : status === "landed"
@@ -164,7 +164,7 @@ function StatusBadge({ status }: { status: ForgeChangeStatus }) {
             : "border-[var(--crimson)]/40 bg-[var(--crimson)]/10 text-[var(--crimson)]";
 
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 border font-mono text-[11px] uppercase tracking-wider ${tone}`}>
+    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 border tabular-nums text-xs ${tone}`}>
       <StatusGlyph status={status} />
       <span>{STATUS_LABELS[status]}</span>
     </span>
@@ -178,11 +178,11 @@ function CheckpointBadge({ checkpoint }: { checkpoint: ForgeCheckpoint }) {
   return (
     <span
       title={`Checkpoint ${checkpoint.id}${checkpoint.blake3_hash ? ` blake3:${checkpoint.blake3_hash}` : ""}`}
-      className="inline-flex items-center gap-1.5 px-2 py-0.5 border border-sky-400/40 bg-sky-400/10 text-sky-700 dark:text-sky-300 font-mono text-[11px] tabular-nums"
+      className="inline-flex items-center gap-1.5 px-2 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] tabular-nums text-xs"
     >
-      <span className="uppercase tracking-wider font-semibold">{kindLabel}</span>
-      {shortHash && <span className="text-[var(--ink-secondary)] dark:text-sky-200/80">{shortHash}</span>}
-      {sizeLabel && <span className="text-[10px] text-[var(--ink-muted)]">{sizeLabel}</span>}
+      <span className="font-semibold">{kindLabel}</span>
+      {shortHash && <span className="text-[var(--ink-secondary)] ">{shortHash}</span>}
+      {sizeLabel && <span className="text-xs text-[var(--ink-muted)]">{sizeLabel}</span>}
     </span>
   );
 }
@@ -199,7 +199,7 @@ function formatXRayTimestamp(ts: string): string {
 function XRayKindPill({ kind }: { kind: ForgeXRayKind }) {
   if (kind === "blocked") {
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] font-mono text-[10px] font-semibold uppercase tracking-wider shrink-0">
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] tabular-nums text-xs font-semibold shrink-0">
         <ShieldAlert className="w-3 h-3 shrink-0" />
         <span>Blocked</span>
       </span>
@@ -207,20 +207,20 @@ function XRayKindPill({ kind }: { kind: ForgeXRayKind }) {
   }
   if (kind === "net") {
     return (
-      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--amber)]/40 bg-[var(--amber)]/12 text-[var(--amber)] tabular-nums text-xs shrink-0">
         Net
       </span>
     );
   }
   if (kind === "exec") {
     return (
-      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+      <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] tabular-nums text-xs shrink-0">
         Exec
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-secondary)] font-mono text-[10px] uppercase tracking-wider shrink-0">
+    <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-secondary)] tabular-nums text-xs shrink-0">
       File
     </span>
   );
@@ -239,20 +239,20 @@ function XRayTelemetryPanel({
     return (
       <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
         <OculusBeam variant="hairline" tone="oculus" thickness={2} />
-        <div className="font-mono text-xs text-[var(--ink-muted)]">Loading kernel X-Ray telemetry</div>
+        <div className="tabular-nums text-xs text-[var(--ink-muted)]">Loading kernel X-Ray telemetry</div>
       </div>
     );
   }
   if (error) {
     return (
-      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 font-mono text-xs text-[var(--crimson)]">
+      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 tabular-nums text-xs text-[var(--crimson)]">
         {error}
       </div>
     );
   }
   if (events.length === 0) {
     return (
-      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center font-mono text-xs text-[var(--ink-muted)]">
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center tabular-nums text-xs text-[var(--ink-muted)]">
         No kernel X-Ray events recorded for this change
       </div>
     );
@@ -260,19 +260,19 @@ function XRayTelemetryPanel({
   const blockedCount = events.filter((ev) => ev.kind === "blocked").length;
   return (
     <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] font-mono text-[11px]">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] tabular-nums text-xs">
         <span className="text-[var(--ink-secondary)] tabular-nums">
           {events.length} {events.length === 1 ? "event" : "events"}
         </span>
         {blockedCount > 0 && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] text-[10px] font-semibold uppercase tracking-wider tabular-nums">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 border border-[var(--crimson)]/50 bg-[var(--crimson)]/15 text-[var(--crimson)] text-xs font-semibold tabular-nums">
             <ShieldAlert className="w-3 h-3 shrink-0" />
             <span>{blockedCount} blocked</span>
           </span>
         )}
       </div>
-      <div className="min-w-[560px] divide-y divide-[var(--hairline)] font-mono text-xs">
-        <div className="grid grid-cols-[72px_92px_76px_minmax(110px,1fr)_minmax(140px,1.4fr)_minmax(120px,1.4fr)] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+      <div className="min-w-[560px] divide-y divide-[var(--hairline)] tabular-nums text-xs">
+        <div className="grid grid-cols-[72px_92px_76px_minmax(110px,1fr)_minmax(140px,1.4fr)_minmax(120px,1.4fr)] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-xs text-[var(--ink-muted)]">
           <span>Time</span>
           <span>Kind</span>
           <span>Source</span>
@@ -287,13 +287,13 @@ function XRayTelemetryPanel({
               ev.kind === "blocked" ? "bg-[var(--crimson)]/8" : "hover:bg-[var(--stone-1)]/60"
             }`}
           >
-            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+            <span className="text-xs text-[var(--ink-muted)] tabular-nums">
               {formatXRayTimestamp(ev.created_at)}
             </span>
             <div>
               <XRayKindPill kind={ev.kind} />
             </div>
-            <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[10px] text-[var(--ink-muted)] truncate">
+            <span className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-xs text-[var(--ink-muted)] truncate">
               {ev.source || "kernel"}
             </span>
             <span className="text-[var(--ink-primary)] font-medium truncate" title={ev.binary || ""}>
@@ -458,7 +458,7 @@ function TraceWaterfallPanel({
 
   if (!hasRun) {
     return (
-      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center tabular-nums text-xs text-[var(--ink-muted)]">
         No run trace linked to this change
       </div>
     );
@@ -467,20 +467,20 @@ function TraceWaterfallPanel({
     return (
       <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
         <OculusBeam variant="hairline" tone="oculus" thickness={2} />
-        <div className="font-mono text-xs text-[var(--ink-muted)]">Loading distributed trace waterfall</div>
+        <div className="tabular-nums text-xs text-[var(--ink-muted)]">Loading distributed trace waterfall</div>
       </div>
     );
   }
   if (error) {
     return (
-      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 font-mono text-xs text-[var(--crimson)]">
+      <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-4 tabular-nums text-xs text-[var(--crimson)]">
         {error}
       </div>
     );
   }
   if (spans.length === 0) {
     return (
-      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+      <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center tabular-nums text-xs text-[var(--ink-muted)]">
         No distributed trace spans recorded for this run
       </div>
     );
@@ -488,17 +488,17 @@ function TraceWaterfallPanel({
 
   return (
     <div className="border border-[var(--hairline)] bg-[var(--stone-0)] overflow-x-auto">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] font-mono text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] bg-[var(--stone-1)] tabular-nums text-xs">
         <div className="flex items-center gap-2">
           <Layers className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
-          <span className="font-semibold text-[var(--ink-primary)] uppercase tracking-wider text-[10px]">
+          <span className="font-semibold text-[var(--ink-primary)] text-xs">
             Trace Waterfall
           </span>
           <span className="text-[var(--ink-secondary)] tabular-nums">
             {spans.length} {spans.length === 1 ? "span" : "spans"}
           </span>
           {traceId && (
-            <span className="text-[10px] text-[var(--ink-muted)] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-0)]">
+            <span className="text-xs text-[var(--ink-muted)] px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-0)]">
               {traceId.slice(0, 12)}
             </span>
           )}
@@ -508,8 +508,8 @@ function TraceWaterfallPanel({
         </span>
       </div>
 
-      <div className="min-w-[600px] divide-y divide-[var(--hairline)] font-mono text-xs">
-        <div className="grid grid-cols-[minmax(170px,1.5fr)_96px_78px_minmax(150px,1.6fr)_68px] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+      <div className="min-w-[600px] divide-y divide-[var(--hairline)] tabular-nums text-xs">
+        <div className="grid grid-cols-[minmax(170px,1.5fr)_96px_78px_minmax(150px,1.6fr)_68px] gap-2 px-3 py-1.5 bg-[var(--stone-1)]/60 text-xs text-[var(--ink-muted)]">
           <span>Operation</span>
           <span>Service</span>
           <span>Status</span>
@@ -549,7 +549,7 @@ function TraceWaterfallPanel({
                 </div>
 
                 <span
-                  className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[10px] text-[var(--ink-secondary)] truncate"
+                  className="inline-flex items-center px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-xs text-[var(--ink-secondary)] truncate"
                   title={span.service}
                 >
                   {span.service || "core"}
@@ -557,7 +557,7 @@ function TraceWaterfallPanel({
 
                 <div>
                   <span
-                    className={`inline-flex items-center px-1.5 py-0.5 border text-[10px] uppercase tracking-wider ${spanStatusTone(
+                    className={`inline-flex items-center px-1.5 py-0.5 border text-xs ${spanStatusTone(
                       span.status
                     )}`}
                   >
@@ -573,17 +573,17 @@ function TraceWaterfallPanel({
                   />
                 </div>
 
-                <span className="text-right text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                <span className="text-right text-xs text-[var(--ink-secondary)] tabular-nums">
                   {Math.round(span.duration_ms)}ms
                 </span>
               </div>
 
               {hasAttrs && isExpanded && (
                 <div className="px-4 py-2.5 border-t border-[var(--hairline)] bg-[var(--stone-1)]/60">
-                  <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] mb-1.5">
+                  <div className="text-xs text-[var(--ink-muted)] mb-1.5">
                     Span Attributes
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs">
                     {attrEntries.map(([k, v]) => (
                       <div key={k} className="flex items-baseline gap-2 min-w-0">
                         <span className="text-[var(--oculus)] shrink-0">{k}:</span>
@@ -649,7 +649,7 @@ function GlassCockpitStepsPanel({
       {isRunActive && (
         <div className="border border-[var(--oculus)]/35 bg-[var(--stone-0)] p-3.5 space-y-2">
           <OculusBeam variant="hairline" tone="oculus" thickness={2} />
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
             <span className="flex items-center gap-2 min-w-0">
               <ChevronPulse tone="oculus" />
               <OculusBeamText tone="oculus">
@@ -660,14 +660,14 @@ function GlassCockpitStepsPanel({
                     : "Worker active"}
               </OculusBeamText>
             </span>
-            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+            <span className="text-xs text-[var(--ink-muted)] tabular-nums shrink-0">
               {activeStep
                 ? formatElapsed(activeStep.elapsed_ms, activeStep.started_at)
                 : formatRelativeTime(change.updated_at || change.created_at)}
             </span>
           </div>
           {(activeStep?.role || activeStep?.model || activeRun?.model) && (
-            <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+            <div className="text-xs tabular-nums text-[var(--ink-muted)]">
               {formatRouteBadge(
                 activeStep?.role || activeRun?.role,
                 activeStep?.model || activeRun?.model,
@@ -679,7 +679,7 @@ function GlassCockpitStepsPanel({
       )}
 
       {error && (
-        <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-3 font-mono text-xs text-[var(--crimson)]">
+        <div className="border border-[var(--crimson)]/40 bg-[var(--crimson)]/10 p-3 tabular-nums text-xs text-[var(--crimson)]">
           {error}
         </div>
       )}
@@ -687,10 +687,10 @@ function GlassCockpitStepsPanel({
       {loading && mergedSteps.length === 0 ? (
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-5 space-y-2">
           <OculusBeam variant="hairline" tone="oculus" thickness={2} />
-          <div className="font-mono text-xs text-[var(--ink-muted)]">Loading live execution steps</div>
+          <div className="tabular-nums text-xs text-[var(--ink-muted)]">Loading live execution steps</div>
         </div>
       ) : mergedSteps.length === 0 ? (
-        <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center font-mono text-xs text-[var(--ink-muted)]">
+        <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-5 text-center tabular-nums text-xs text-[var(--ink-muted)]">
           {isRunActive ? "Waiting for worker step telemetry" : "No execution steps recorded for this change"}
         </div>
       ) : (
@@ -732,14 +732,14 @@ function GlassCockpitStepsPanel({
                     ) : (
                       <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     )}
-                    <span className="font-mono text-[10px] uppercase tracking-wider px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)] shrink-0">
+                    <span className="tabular-nums text-xs px-1.5 py-0.5 border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)] shrink-0">
                       {st.phase || "step"}
                     </span>
                     <span className="font-medium text-[var(--ink-primary)] truncate">{st.step_name}</span>
                     {st.status === "cancelled" && <span className="sr-only">Cancelled</span>}
                   </div>
 
-                  <div className="flex items-center gap-2.5 font-mono text-[10px] text-[var(--ink-secondary)] tabular-nums shrink-0">
+                  <div className="flex items-center gap-2.5 tabular-nums text-xs text-[var(--ink-secondary)] shrink-0">
                     {typeof st.output_tokens === "number" && st.output_tokens > 0 && (
                       <span className="text-[var(--ink-primary)]">{st.output_tokens} tok</span>
                     )}
@@ -750,14 +750,14 @@ function GlassCockpitStepsPanel({
                   </div>
                 </div>
 
-                {stBadge && <div className="font-mono text-[10px] text-[var(--ink-muted)]">{stBadge}</div>}
+                {stBadge && <div className="tabular-nums text-xs text-[var(--ink-muted)]">{stBadge}</div>}
 
                 {thinkingText && (
                   <div className="border-l-2 border-[var(--hairline-strong)] bg-[var(--stone-1)]/55 px-2.5 py-1.5 space-y-1">
-                    <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]/80">
+                    <div className="tabular-nums text-xs text-[var(--ink-muted)]/80">
                       Thinking
                     </div>
-                    <pre className="font-mono text-[11px] leading-relaxed text-[var(--ink-muted)] whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
+                    <pre className="font-mono text-xs leading-relaxed text-[var(--ink-muted)] whitespace-pre-wrap break-words max-h-28 overflow-y-auto">
                       {thinkingText}
                     </pre>
                   </div>
@@ -772,7 +772,7 @@ function GlassCockpitStepsPanel({
                     {st.files_touched.map((f) => (
                       <span
                         key={f}
-                        className="px-2 py-0.5 text-[10px] font-mono border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
+                        className="px-2 py-0.5 text-xs tabular-nums border border-[var(--hairline)] bg-[var(--stone-1)] text-[var(--ink-secondary)]"
                       >
                         {f}
                       </span>
@@ -786,7 +786,7 @@ function GlassCockpitStepsPanel({
                       <button
                         type="button"
                         onClick={() => setExpandedTails((prev) => ({ ...prev, [st.id]: !prev[st.id] }))}
-                        className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--oculus)] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--oculus)] hover:underline cursor-pointer"
                       >
                         {showTail ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                         <span>{showTail ? "Hide" : "Show"} {detail ? "tool details" : "output tail"}</span>
@@ -795,12 +795,12 @@ function GlassCockpitStepsPanel({
                     {showTail && (
                       <div className="space-y-1.5">
                         {(detail || st.stdout_tail?.trim()) && (
-                          <pre className="text-[11px] font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-40 overflow-y-auto text-[var(--ink-primary)]/90">
+                          <pre className="text-xs font-mono whitespace-pre-wrap break-words bg-[var(--stone-1)] border border-[var(--hairline)] p-2.5 max-h-40 overflow-y-auto text-[var(--ink-primary)]/90">
                             {detail || st.stdout_tail}
                           </pre>
                         )}
                         {st.stderr_tail && st.stderr_tail.trim() && (
-                          <pre className="text-[11px] font-mono whitespace-pre-wrap break-words bg-[var(--crimson)]/6 border border-[var(--crimson)]/35 p-2.5 max-h-40 overflow-y-auto text-[var(--crimson)]">
+                          <pre className="text-xs font-mono whitespace-pre-wrap break-words bg-[var(--crimson)]/6 border border-[var(--crimson)]/35 p-2.5 max-h-40 overflow-y-auto text-[var(--crimson)]">
                             {st.stderr_tail}
                           </pre>
                         )}
@@ -816,7 +816,7 @@ function GlassCockpitStepsPanel({
 
       {steers.length > 0 && (
         <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3 space-y-2">
-          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+          <div className="tabular-nums text-xs text-[var(--ink-muted)]">
             Steering Notes
           </div>
           <div className="space-y-1.5">
@@ -832,14 +832,14 @@ function GlassCockpitStepsPanel({
                   }`}
                 >
                   <span className="text-[var(--ink-primary)] min-w-0 flex-1 break-words">{st.message}</span>
-                  <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                  <div className="flex items-center gap-1.5 shrink-0 tabular-nums text-xs">
                     {st.immediate && !applied && (
-                      <span className="px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] uppercase tracking-wider">
+                      <span className="px-1.5 py-0.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] ">
                         Immediate
                       </span>
                     )}
                     <span
-                      className={`px-1.5 py-0.5 border uppercase tracking-wider ${
+                      className={`px-1.5 py-0.5 border ${
                         applied
                           ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
                           : "border-[var(--amber)]/45 bg-[var(--amber)]/15 text-[var(--amber)]"
@@ -863,10 +863,10 @@ function GlassCockpitStepsPanel({
           className="border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3 space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+            <span className="tabular-nums text-xs text-[var(--ink-muted)]">
               Live Run Steering
             </span>
-            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+            <span className="tabular-nums text-xs text-[var(--ink-muted)]">
               Queue for next step or interrupt in-flight generation
             </span>
           </div>
@@ -1637,11 +1637,11 @@ export function ForgeView({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <GitBranch className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
-              <span className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+              <span className="font-display text-xs font-semibold text-[var(--ink-secondary)]">
                 Change Graph
               </span>
             </div>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+            <span className="tabular-nums text-xs text-[var(--ink-muted)]">
               {filteredChanges.length}
             </span>
           </div>
@@ -1668,8 +1668,8 @@ export function ForgeView({
             <div className="p-8 text-center space-y-3">
               <GitBranch className="w-7 h-7 mx-auto text-[var(--ink-muted)]" />
               <div className="space-y-1">
-                <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">No changes yet</p>
-                <p className="text-xs text-[var(--ink-secondary)]">No changes in flight</p>
+                <p className="font-display text-sm font-semibold text-[var(--ink-primary)]">{hasFilters ? "No changes match these filters" : "No changes yet"}</p>
+                <p className="text-xs text-[var(--ink-secondary)]">{hasFilters ? "Clear the filters to see every change." : "A change appears here when Pantheon builds something you asked for."}</p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-1">
                 <Button variant="primary" size="sm" onClick={() => onGoToStream(spaceFilter || undefined)}>
@@ -1727,7 +1727,7 @@ export function ForgeView({
                       aria-hidden="true"
                       className={`absolute inset-x-0 top-0 h-[2px] ${
                         ch.status === "frozen"
-                          ? "bg-sky-400/70"
+                          ? "bg-[var(--oculus)]"
                           : ch.status === "ready" || ch.status === "gate"
                             ? "bg-[var(--amber)]/75"
                             : ch.status === "landed"
@@ -1737,7 +1737,7 @@ export function ForgeView({
                     />
                   )}
                   <div className="flex items-start gap-2.5">
-                    <div className="flex flex-col items-center shrink-0 pt-0.5 w-4 font-mono text-xs select-none">
+                    <div className="flex flex-col items-center shrink-0 pt-0.5 w-4 tabular-nums text-xs select-none">
                       <span
                         title={isFork ? "Forked sibling change" : "Change graph rail"}
                         className={isFork ? "text-[var(--oculus)] font-semibold" : "text-[var(--ink-muted)]"}
@@ -1749,11 +1749,11 @@ export function ForgeView({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <StatusGlyph status={ch.status} />
-                          <span className="px-1.5 py-0.5 text-[10px] font-mono border border-[var(--oculus)]/30 bg-[var(--oculus-dim)] text-[var(--oculus)] truncate max-w-[110px]">
+                          <span className="px-1.5 py-0.5 text-xs tabular-nums border border-[var(--oculus)]/30 bg-[var(--oculus-dim)] text-[var(--oculus)] truncate max-w-[110px]">
                             {changeLabel(ch, spaceFilter)}
                           </span>
                           <span
-                            className={`px-1.5 py-0.5 text-[10px] font-mono border ${
+                            className={`px-1.5 py-0.5 text-xs tabular-nums border ${
                               ch.behavior_changed
                                 ? "border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[var(--amber)]"
                                 : "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]"
@@ -1762,7 +1762,7 @@ export function ForgeView({
                             {ch.behavior_changed ? "AST" : "fmt-only"}
                           </span>
                         </div>
-                        <span className="font-mono text-[10px] text-[var(--ink-muted)] shrink-0 tabular-nums">
+                        <span className="tabular-nums text-xs text-[var(--ink-muted)] shrink-0">
                           {formatRelativeTime(ch.updated_at || ch.created_at)}
                         </span>
                       </div>
@@ -1771,8 +1771,8 @@ export function ForgeView({
                         {sanitizeChangeTitle(ch.title, ch.space_id)}
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
-                        <span className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)] truncate">
+                      <div className="flex items-center justify-between gap-2 tabular-nums text-xs">
+                        <span className="text-xs text-[var(--ink-muted)] truncate">
                           {STATUS_LABELS[ch.status]}
                         </span>
                         <span className="flex items-center gap-2 shrink-0">
@@ -1782,7 +1782,7 @@ export function ForgeView({
                       </div>
 
                       {(ch.model || (ch.step_total || 0) > 0) && (
-                        <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--ink-muted)]">
+                        <div className="flex items-center gap-2 tabular-nums text-xs text-[var(--ink-muted)]">
                           {ch.model && <span className="truncate">{modelLabel(ch.model)}</span>}
                           {(ch.step_total || 0) > 0 && (
                             <span className="shrink-0">step {Math.min((ch.step_done || 0) + 1, ch.step_total || 1)} of {ch.step_total}</span>
@@ -1807,18 +1807,7 @@ export function ForgeView({
       >
         {!selectedChange ? (
           <div className="flex-1 flex items-center justify-center p-8">
-            <div className="max-w-sm w-full border border-dashed border-[var(--hairline-strong)] bg-[var(--stone-1)] p-10 text-center space-y-3">
-              <GitBranch className="w-8 h-8 mx-auto text-[var(--oculus)]" />
-              <div className="space-y-1">
-                <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">No changes yet</h2>
-                <p className="text-xs text-[var(--ink-secondary)]">No changes in flight</p>
-              </div>
-              <div className="pt-1">
-                <Button variant="primary" size="sm" onClick={() => onGoToStream(spaceFilter || undefined)}>
-                  <MessageSquare className="w-3.5 h-3.5" /> Open Stream
-                </Button>
-              </div>
-            </div>
+            <p className="text-sm text-[var(--ink-muted)]">{filteredChanges.length ? "Pick a change to see what it did." : ""}</p>
           </div>
         ) : (
           <div className="max-w-4xl w-full mx-auto p-4 sm:p-6 space-y-5">
@@ -1835,7 +1824,7 @@ export function ForgeView({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+                      <span className="px-2 py-0.5 text-xs tabular-nums border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                         {changeLabel(selectedChange, spaceFilter)}
                       </span>
                       <StatusBadge status={selectedChange.status} />
@@ -1851,11 +1840,11 @@ export function ForgeView({
                     )}
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0">
-                    <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                    <div className="flex items-center gap-2 tabular-nums text-xs">
                       <span className="text-emerald-600 dark:text-emerald-400">+{selectedChange.additions}</span>
                       <span className="text-[var(--crimson)]">-{selectedChange.deletions}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                    <span className="tabular-nums text-xs text-[var(--ink-muted)]">
                       {formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
                     </span>
                   </div>
@@ -1870,7 +1859,7 @@ export function ForgeView({
                     ) : (
                       <Activity className="w-4 h-4 text-[var(--oculus)]" />
                     )}
-                    <span className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                    <span className="font-display text-xs font-semibold text-[var(--ink-secondary)]">
                       {forgingMode === "xray" ? "X-Ray and Trace Waterfall" : "Glass-Cockpit Steps"}
                     </span>
                   </div>
@@ -1970,7 +1959,7 @@ export function ForgeView({
                 {forkOpen && (
                   <div className="border border-[var(--oculus)]/40 bg-[var(--stone-0)] p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--oculus)] font-semibold">
+                      <span className="tabular-nums text-xs text-[var(--oculus)] font-semibold">
                         Time-Travel Fork
                       </span>
                       <button
@@ -1984,7 +1973,7 @@ export function ForgeView({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Step number
                         </span>
                         <input
@@ -1992,11 +1981,11 @@ export function ForgeView({
                           min={0}
                           value={forkStepInput}
                           onChange={(e) => setForkStepInput(e.target.value)}
-                          className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                          className="w-full h-8 px-2.5 text-xs tabular-nums border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                         />
                       </label>
                       <div className="sm:col-span-2 space-y-1">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Model
                         </span>
                         {availableModels.length > 0 ? (
@@ -2012,14 +2001,14 @@ export function ForgeView({
                             value={forkModel}
                             onChange={(e) => setForkModel(e.target.value)}
                             placeholder="Model override (optional)"
-                            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                            className="w-full h-8 px-2.5 text-xs tabular-nums border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                           />
                         )}
                       </div>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Fork title
                         </span>
                         <input
@@ -2030,7 +2019,7 @@ export function ForgeView({
                         />
                       </label>
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Steering note
                         </span>
                         <input
@@ -2064,7 +2053,7 @@ export function ForgeView({
                   <OculusBeam variant="hairline" tone="amber" thickness={1} className="absolute inset-x-0 top-0" />
                 )}
                 {selectedChange.status === "frozen" && (
-                  <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-sky-400/75" />
+                  <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[2px] bg-[var(--oculus)]" />
                 )}
                 {selectedChange.status === "conflict" && (
                   <OculusBeam variant="hairline" tone="crimson" thickness={2} className="absolute inset-x-0 top-0" />
@@ -2073,18 +2062,18 @@ export function ForgeView({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
+                      <span className="px-2 py-0.5 text-xs tabular-nums border border-[var(--oculus)]/35 bg-[var(--oculus-dim)] text-[var(--oculus)]">
                         {changeLabel(selectedChange, spaceFilter)}
                       </span>
                       {selectedChange.commit_id && (
-                        <span className="px-2 py-0.5 text-[11px] font-mono border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">
+                        <span className="px-2 py-0.5 text-xs tabular-nums border border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]">
                           {selectedChange.commit_id.slice(0, 8)}
                         </span>
                       )}
                       <StatusBadge status={selectedChange.status} />
                       {latestCheckpoint && <CheckpointBadge checkpoint={latestCheckpoint} />}
                       <span
-                        className={`px-2 py-0.5 text-[11px] font-mono border ${
+                        className={`px-2 py-0.5 text-xs tabular-nums border ${
                           selectedChange.behavior_changed
                             ? "border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[var(--amber)]"
                             : "border-[var(--hairline)] bg-[var(--stone-0)] text-[var(--ink-muted)]"
@@ -2104,11 +2093,11 @@ export function ForgeView({
                   </div>
 
                   <div className="flex flex-col items-end gap-1 shrink-0">
-                    <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
+                    <div className="flex items-center gap-2 tabular-nums text-xs">
                       <span className="text-emerald-600 dark:text-emerald-400">+{selectedChange.additions}</span>
                       <span className="text-[var(--crimson)]">-{selectedChange.deletions}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                    <span className="tabular-nums text-xs text-[var(--ink-muted)]">
                       {formatRelativeTime(selectedChange.updated_at || selectedChange.created_at)}
                     </span>
                   </div>
@@ -2118,7 +2107,7 @@ export function ForgeView({
                   <div className="border border-[var(--amber)]/40 bg-[var(--amber)]/8 p-4 space-y-3">
                     <div className="flex items-center gap-2">
                       <ShieldAlert className="w-4 h-4 text-[var(--amber)] shrink-0" />
-                      <span className="font-mono text-[11px] uppercase tracking-wider font-semibold text-[var(--amber)]">
+                      <span className="tabular-nums text-xs font-semibold text-[var(--amber)]">
                         This change needs you
                       </span>
                     </div>
@@ -2129,7 +2118,7 @@ export function ForgeView({
                       <p className="text-xs text-[var(--ink-secondary)]">{gate.at_stake}</p>
                     )}
                     {gate?.causes && gate.causes.length > 0 && (
-                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] font-mono">
+                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] tabular-nums">
                         {gate.causes.map((cause, ci) => (
                           <li key={`${cause.model}-${ci}`}>
                             {modelLabel(cause.model)} · {cause.attempts} attempt{cause.attempts === 1 ? "" : "s"}: {cause.reason}
@@ -2138,7 +2127,7 @@ export function ForgeView({
                       </ul>
                     )}
                     {gate?.options && gate.options.length > 0 && (
-                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] font-mono">
+                      <ul className="space-y-1 text-xs text-[var(--ink-secondary)] tabular-nums">
                         {gate.options.map((opt) => (
                           <li key={opt.key}>
                             {opt.label}
@@ -2175,7 +2164,7 @@ export function ForgeView({
                         <X className="w-3.5 h-3.5" /> Decline
                       </Button>
                     </div>
-                    <p className="text-[11px] text-[var(--ink-muted)]">
+                    <p className="text-xs text-[var(--ink-muted)]">
                       A change that needs you is never landed. Land is offered once it is ready.
                     </p>
                   </div>
@@ -2184,9 +2173,9 @@ export function ForgeView({
                 {renderExportUtilityBar(selectedChange)}
 
                 {selectedChange.status === "frozen" && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-sky-400/40 bg-sky-400/10 text-xs text-sky-700 dark:text-sky-300">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-xs text-[var(--oculus)] ">
                     <div className="flex items-start gap-2.5">
-                      <span aria-hidden="true" className="font-mono text-sm leading-none mt-0.5">⏸</span>
+                      <span aria-hidden="true" className="tabular-nums text-sm leading-none mt-0.5">⏸</span>
                       <div className="space-y-0.5">
                         <div className="font-semibold">Paused 0 MB RAM</div>
                         <div className="text-[var(--ink-secondary)]">
@@ -2216,7 +2205,7 @@ export function ForgeView({
                 {(previewHref || selectedChange.screenshot_artifact_id) && (
                   <div className="border border-[var(--hairline)] bg-[var(--stone-0)] p-3 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--ink-secondary)]">
+                      <span className="tabular-nums text-xs text-[var(--ink-secondary)]">
                         Preview
                       </span>
                       {previewHref && (
@@ -2224,7 +2213,7 @@ export function ForgeView({
                           href={previewHref}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] hover:opacity-90"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs tabular-nums border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] text-[var(--oculus)] hover:opacity-90"
                         >
                           <span>{previewHref}</span>
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -2382,7 +2371,7 @@ export function ForgeView({
                 {forkOpen && (
                   <div className="border border-[var(--oculus)]/40 bg-[var(--stone-0)] p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--oculus)] font-semibold">
+                      <span className="tabular-nums text-xs text-[var(--oculus)] font-semibold">
                         Time-Travel Fork
                       </span>
                       <button
@@ -2396,7 +2385,7 @@ export function ForgeView({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Step number
                         </span>
                         <input
@@ -2404,11 +2393,11 @@ export function ForgeView({
                           min={0}
                           value={forkStepInput}
                           onChange={(e) => setForkStepInput(e.target.value)}
-                          className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                          className="w-full h-8 px-2.5 text-xs tabular-nums border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                         />
                       </label>
                       <div className="sm:col-span-2 space-y-1">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Model
                         </span>
                         {availableModels.length > 0 ? (
@@ -2424,14 +2413,14 @@ export function ForgeView({
                             value={forkModel}
                             onChange={(e) => setForkModel(e.target.value)}
                             placeholder="Model override (optional)"
-                            className="w-full h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                            className="w-full h-8 px-2.5 text-xs tabular-nums border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                           />
                         )}
                       </div>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Fork title
                         </span>
                         <input
@@ -2442,7 +2431,7 @@ export function ForgeView({
                         />
                       </label>
                       <label className="space-y-1 block">
-                        <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
+                        <span className="block tabular-nums text-xs text-[var(--ink-muted)]">
                           Steering note
                         </span>
                         <input
@@ -2552,7 +2541,7 @@ export function ForgeView({
               ) : activeDiffText ? (
                 <DiffLines content={activeDiffText} />
               ) : (
-                <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center font-mono text-xs text-[var(--ink-muted)]">
+                <div className="border border-dashed border-[var(--hairline)] bg-[var(--stone-0)] p-6 text-center tabular-nums text-xs text-[var(--ink-muted)]">
                   {detailLoading ? "Loading the change detail" : "No diff captured for this change"}
                 </div>
               )}
@@ -2564,11 +2553,11 @@ export function ForgeView({
                 onClick={() => setSymbolsOpen((open) => !open)}
                 className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--stone-2)]/50 cursor-pointer"
               >
-                <span className="flex items-center gap-2 font-mono">
+                <span className="flex items-center gap-2 tabular-nums">
                   <Search className="w-3.5 h-3.5 text-[var(--oculus)]" />
                   <span>Space symbols ({selectedChange.space_id})</span>
                 </span>
-                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                <span className="tabular-nums text-xs text-[var(--ink-muted)]">
                   {symbolsOpen ? "Hide" : "Search"}
                 </span>
               </button>
@@ -2579,7 +2568,7 @@ export function ForgeView({
                       value={symbolQuery}
                       onChange={(e) => setSymbolQuery(e.target.value)}
                       placeholder="Filter symbols by name or file"
-                      className="flex-1 h-8 px-2.5 text-xs font-mono border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
+                      className="flex-1 h-8 px-2.5 text-xs tabular-nums border border-[var(--hairline-strong)] bg-[var(--stone-0)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--oculus)]"
                     />
                     <Button
                       variant="secondary"
@@ -2592,26 +2581,26 @@ export function ForgeView({
                   {symbolsLoading ? (
                     <OculusBeam variant="hairline" tone="oculus" thickness={2} />
                   ) : symbols.length === 0 ? (
-                    <div className="text-xs font-mono text-[var(--ink-muted)] py-2">
+                    <div className="text-xs tabular-nums text-[var(--ink-muted)] py-2">
                       No indexed symbols matched
                     </div>
                   ) : (
                     <div className="divide-y divide-[var(--hairline)] border border-[var(--hairline)] bg-[var(--stone-0)] max-h-60 overflow-y-auto">
                       {symbols.map((sym) => (
-                        <div key={sym.id} className="px-3 py-2 text-xs font-mono space-y-0.5">
+                        <div key={sym.id} className="px-3 py-2 text-xs tabular-nums space-y-0.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[var(--ink-primary)] font-medium truncate">
                               {sym.symbol_name}
                             </span>
-                            <span className="text-[10px] text-[var(--oculus)] uppercase shrink-0">
+                            <span className="text-xs text-[var(--oculus)] shrink-0">
                               {sym.kind}
                             </span>
                           </div>
-                          <div className="text-[11px] text-[var(--ink-muted)] truncate tabular-nums">
+                          <div className="text-xs text-[var(--ink-muted)] truncate tabular-nums">
                             {sym.file_path}:{sym.line}
                           </div>
                           {sym.signature && (
-                            <div className="text-[11px] text-[var(--ink-secondary)] truncate">
+                            <div className="text-xs text-[var(--ink-secondary)] truncate">
                               {sym.signature}
                             </div>
                           )}

@@ -115,7 +115,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
       closeOnEscape={false}
       loading={refreshing}
       loadingTone="oculus"
-      title={<><Brain className="w-4 h-4 text-[var(--oculus)]" /><span>Brain Inspector</span></>}
+      title={<><Brain className="w-4 h-4 text-[var(--oculus)]" /><span>Brain</span></>}
       headerActions={
         <>
           <Button
@@ -189,7 +189,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                 key={layer}
                 type="button"
                 onClick={() => setLayerFilter(layer)}
-                className={`rounded-[2px] px-2.5 py-1 text-[11px] font-medium border transition-colors cursor-pointer ${
+                className={`rounded-[2px] px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer ${
                   layerFilter === layer ? "border-[var(--oculus)]/50 bg-[var(--stone-2)] text-[var(--ink-primary)]" : "border-[var(--hairline)] bg-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -197,7 +197,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
               </button>
             ))}
           </div>
-          <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+          <span className="text-xs tabular-nums text-[var(--ink-muted)]">
             {filtered.length} {filtered.length === 1 ? "memory" : "memories"}
           </span>
         </div>
@@ -225,12 +225,12 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                       type="button"
                       onClick={() => setProjectFilter((cur) => (cur === c.scope ? "" : c.scope))}
                       title={projectFilter === c.scope ? "Click to clear scope filter" : `Filter by ${c.scope}`}
-                      className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--oculus)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
+                      className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] text-[var(--oculus)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                     >
                       {c.scope.replace(/^project:/, "")}
                     </button>
-                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">{c.layer}</span>
-                    {c.score ? <span className="font-mono text-[10px] text-[var(--ink-muted)]">{c.score.toFixed(2)}</span> : null}
+                    <span className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">{c.layer}</span>
+                    {c.score ? <span className="tabular-nums text-xs text-[var(--ink-muted)]">{c.score.toFixed(2)}</span> : null}
                   </div>
                   <button type="button" onClick={() => handlePrune(c.id)} title="Remove memory" className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer">
                     <Trash2 className="w-3.5 h-3.5" />
@@ -239,7 +239,7 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                 <p className="text-[var(--ink-primary)]/90 leading-relaxed">{sanitizeHumanText(c.statement)}</p>
                 {related.length > 0 && (
                   <div className="pt-0.5">
-                    <button type="button" onClick={() => setExpandedRelated((p) => ({ ...p, [c.id]: !p[c.id] }))} className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--oculus)] transition-colors cursor-pointer">
+                    <button type="button" onClick={() => setExpandedRelated((p) => ({ ...p, [c.id]: !p[c.id] }))} className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--ink-secondary)] hover:text-[var(--oculus)] transition-colors cursor-pointer">
                       {relOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                       <span>Related ({related.length})</span>
                     </button>
@@ -257,11 +257,11 @@ export default function BrainDrawer({ open, onClose, projects, mountedProject, s
                             }}
                             className="w-full text-left rounded-[2px] px-2.5 py-1.5 bg-[var(--stone-1)] border border-[var(--hairline)] hover:border-[var(--oculus)]/60 transition-colors cursor-pointer"
                           >
-                            <div className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                            <div className="flex items-center gap-1.5 tabular-nums text-xs text-[var(--ink-secondary)]">
                               <span className="text-[var(--oculus)]">{rc.scope.replace(/^project:/, "")}</span>
                               <span>{rc.layer}</span>
                             </div>
-                            <p className="text-[11px] text-[var(--ink-primary)]/85 line-clamp-2 mt-0.5">{sanitizeHumanText(rc.statement)}</p>
+                            <p className="text-xs text-[var(--ink-primary)]/85 line-clamp-2 mt-0.5">{sanitizeHumanText(rc.statement)}</p>
                           </button>
                         ))}
                       </div>

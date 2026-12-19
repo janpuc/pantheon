@@ -8,7 +8,7 @@ export interface KbdProps {
 export function Kbd({ children, className = "" }: KbdProps) {
   return (
     <kbd
-      className={`inline-flex items-center justify-center font-mono text-[10px] leading-none min-w-[22px] px-1.5 py-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-primary)] ${className}`}
+      className={`inline-flex items-center justify-center tabular-nums text-xs leading-none min-w-[22px] px-1.5 py-1 rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-2)] text-[var(--ink-primary)] ${className}`}
     >
       {children}
     </kbd>

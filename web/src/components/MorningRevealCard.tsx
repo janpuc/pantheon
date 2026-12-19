@@ -25,7 +25,7 @@ export function MorningRevealCard({ reveal, onDismiss }: MorningRevealCardProps)
     >
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--oculus)]">Morning Reveal</span>
+          <span className="shrink-0 tabular-nums text-xs font-semibold text-[var(--oculus)]">Morning Reveal</span>
           {reveal.goal ? <span className="truncate text-xs font-medium" title={reveal.goal}>{reveal.goal}</span> : null}
         </div>
         <button
@@ -39,7 +39,7 @@ export function MorningRevealCard({ reveal, onDismiss }: MorningRevealCardProps)
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-[var(--ink-secondary)]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[var(--ink-secondary)]">
         {shipped.length > 0 ? <span>{shipped.length} shipped</span> : null}
         {previews.length > 0 ? <span>{previews.length} previews</span> : null}
         {rolledBack.length > 0 ? <span>{rolledBack.length} rolled back</span> : null}
@@ -74,7 +74,7 @@ export function MorningRevealCard({ reveal, onDismiss }: MorningRevealCardProps)
                 className="cr-press flex items-center justify-between gap-2 border border-[var(--hairline-strong)] bg-[var(--stone-0)] px-2.5 py-2 text-xs text-[var(--oculus)] hover:bg-[var(--oculus-dim)] min-w-0"
                 title={display}
               >
-                <span className="font-mono truncate">{display}</span>
+                <span className="tabular-nums truncate">{display}</span>
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               </a>
             );
@@ -96,7 +96,7 @@ export function MorningRevealCard({ reveal, onDismiss }: MorningRevealCardProps)
       {parked.length > 0 ? (
         <div className="space-y-1" data-reveal-parked>
           {parked.map((note, index) => (
-            <p key={`${note}-${index}`} className="text-[11px] text-[var(--ink-secondary)] break-words">Parked  {note}</p>
+            <p key={`${note}-${index}`} className="text-xs text-[var(--ink-secondary)] break-words">Parked  {note}</p>
           ))}
         </div>
       ) : null}

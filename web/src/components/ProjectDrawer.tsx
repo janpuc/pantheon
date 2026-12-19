@@ -4,7 +4,7 @@ import { apiFetch, ProjectDetail, RunItem } from "../api";
 import { Button, SlideDrawer } from "../ui";
 import { canonicalSpaceStage, formatRelativeTime, formatRouteBadge, runWithToast, sanitizeHumanText, spaceStageLabel } from "../utils";
 
-const INPUT_CLS = "rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs font-mono focus:outline-none focus:border-[var(--oculus)]";
+const INPUT_CLS = "rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs tabular-nums focus:outline-none focus:border-[var(--oculus)]";
 
 function DisclosureSection({ title, badge, toggleLabel, onToggle, children }: { title: string; badge?: string; toggleLabel: ReactNode; onToggle: () => void; children: ReactNode }) {
   return (
@@ -12,9 +12,9 @@ function DisclosureSection({ title, badge, toggleLabel, onToggle, children }: { 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{title}</h4>
-          {badge && <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">{badge}</span>}
+          {badge && <span className="tabular-nums text-xs px-1.5 py-0.5 rounded-[2px] bg-[var(--stone-2)] text-[var(--ink-secondary)]">{badge}</span>}
         </div>
-        <Button variant="ghost" size="sm" onClick={onToggle} className="h-7 px-2 text-[11px]">{toggleLabel}</Button>
+        <Button variant="ghost" size="sm" onClick={onToggle} className="h-7 px-2 text-xs">{toggleLabel}</Button>
       </div>
       {children}
     </section>
@@ -147,8 +147,8 @@ export default function ProjectDrawer({
                 {project.runs.slice(0, 6).map((r) => (
                   <div key={r.id} className="p-3 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
-                      <div className="font-mono text-[11px] truncate">{formatRouteBadge(r.role || "code", r.model, r.route_reason)}</div>
-                      <div className="text-[11px] font-mono text-[var(--ink-muted)] flex flex-wrap items-center gap-2.5">
+                      <div className="font-mono text-xs truncate">{formatRouteBadge(r.role || "code", r.model, r.route_reason)}</div>
+                      <div className="text-xs tabular-nums text-[var(--ink-muted)] flex flex-wrap items-center gap-2.5">
                         <span>{r.status}</span><span>{formatRelativeTime(r.started_at)}</span><span>{r.steps} {r.steps === 1 ? "step" : "steps"}</span>
                       </div>
                     </div>
@@ -170,7 +170,7 @@ export default function ProjectDrawer({
             <section className="space-y-2">
               <h4 className="text-xs font-semibold text-[var(--ink-secondary)] flex items-center gap-1.5"><GitBranch className="w-3.5 h-3.5" /> Tasks ({project.tasks.length})</h4>
               <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
-                {project.tasks.map((t) => <div key={t.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"><span className="truncate font-medium">{t.title}</span><span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">{t.status}</span></div>)}
+                {project.tasks.map((t) => <div key={t.id} className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"><span className="truncate font-medium">{t.title}</span><span className="tabular-nums text-xs text-[var(--ink-muted)] shrink-0">{t.status}</span></div>)}
               </div>
             </section>
           )}
@@ -179,7 +179,7 @@ export default function ProjectDrawer({
             <section className="space-y-2">
               <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">Active memories ({project.claims.length})</h4>
               <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
-                {project.claims.map((c) => <div key={c.id} className="p-3 text-xs space-y-1"><span className="font-mono text-[10px] text-[var(--oculus)]">{c.layer}</span><p className="text-[var(--ink-primary)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p></div>)}
+                {project.claims.map((c) => <div key={c.id} className="p-3 text-xs space-y-1"><span className="tabular-nums text-xs text-[var(--oculus)]">{c.layer}</span><p className="text-[var(--ink-primary)]/85 leading-relaxed">{sanitizeHumanText(c.statement)}</p></div>)}
               </div>
             </section>
           )}
@@ -189,9 +189,9 @@ export default function ProjectDrawer({
               <div className="divide-y divide-[var(--hairline)] rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)]">
                 {repos.map((r) => (
                   <div key={r.name} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0 font-mono">
+                    <div className="min-w-0 tabular-nums">
                       <span className="text-[var(--oculus)]">{r.name}</span><span className="text-[var(--ink-muted)]"> / {r.default_branch || "main"}</span>
-                      <div className="text-[11px] text-[var(--ink-muted)] truncate">{r.url}</div>
+                      <div className="text-xs text-[var(--ink-muted)] truncate">{r.url}</div>
                     </div>
                     <button type="button" disabled={busy} onClick={() => handleRemoveRepo(r.name)} className="p-1 text-[var(--ink-muted)] hover:text-[var(--crimson)] cursor-pointer" title="Remove repo"><Trash2 className="w-3.5 h-3.5" /></button>
                   </div>
@@ -222,7 +222,7 @@ export default function ProjectDrawer({
             {openSec.manage && (
               <div className="rounded-none border border-[var(--hairline-strong)] bg-[var(--stone-0)] p-3.5 space-y-4">
                 <form onSubmit={handleSplit} className="space-y-2">
-                  <div className="text-[11px] font-medium text-[var(--ink-secondary)]">Split into a new project</div>
+                  <div className="text-xs font-medium text-[var(--ink-secondary)]">Split into a new project</div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input value={splitDraft.id} onChange={(e) => setSplitDraft((d) => ({ ...d, id: e.target.value }))} placeholder="new-project-id" className={INPUT_CLS} />
                     <input value={splitDraft.name} onChange={(e) => setSplitDraft((d) => ({ ...d, name: e.target.value }))} placeholder="New project name" className="rounded-[2px] border border-[var(--hairline-strong)] bg-[var(--stone-1)] px-2.5 py-1.5 text-base sm:text-xs focus:outline-none focus:border-[var(--oculus)]" />
@@ -230,7 +230,7 @@ export default function ProjectDrawer({
                   </div>
                 </form>
                 <div className="pt-3 border-t border-[var(--hairline)] flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                  <div className="text-xs text-[var(--ink-secondary)]">
                     {confirmDeleteId === project.project.id ? `Confirm permanent deletion of "${project.project.id}", its runs, artifacts, and project memories.` : "Permanently remove this project, its runs, and project memories."}
                   </div>
                   {confirmDeleteId === project.project.id ? (

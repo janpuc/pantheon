@@ -26,7 +26,7 @@ export function OculusBeam({
           <div className="oculus-shaft-pulse" />
         </div>
         {label && (
-          <OculusBeamText tone={tone} className="mt-4 text-xs font-mono tracking-wide">
+          <OculusBeamText tone={tone} className="mt-4 text-xs tabular-nums ">
             {label}
           </OculusBeamText>
         )}

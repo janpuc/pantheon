@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, Brain, Command, FolderKanban, History, MessageSquare, MoreHorizontal, RefreshCw, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, Brain, Command, FolderKanban, GitBranch, History, Keyboard, MessageSquare, MoreHorizontal, Scale, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { answerBlockedV2, ApiError, apiFetch, ArtifactBundle, AuthInfo, createRule, createSketch, createWatcher, fetchSnapshotV2, ForgeChange, formatApiError, getLatestReveal, getRunSteps, getSavedToken, guardOverride, listAgentsV2, listForgeChanges, listRules, listSketches, makeSpaceLive, onConnectivityChange, onUnauthorized, pickArena, Project, ProjectDetail, promoteSketch, remixArena, resumeSpace, RunItem, RunSteer, RunStep, setConnectivityReconnecting, setRuleEnabled, setSavedToken, startArena, startCook, StatusResponse, steerRun, StreamEventRecord, subscribeEventsV2, subscribeRealtime, undoForgeChange, type AgentV2, type Arena, type BlockedItemV2, type MorningReveal, type PreviewV2, type PromoteSketchInput, type Sketch, type V2Event, type V2Snapshot, type WhereWeAreCard } from "./api";
 import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, previewFromEvent } from "./agents";
 import { foldRunCards, orderRunCards } from "./runCards";
@@ -1339,7 +1339,7 @@ export default function App() {
     { label: "Open Quotas", group: "Actions", run: () => setPanel("runs") },
     { label: "Open Settings", group: "Actions", run: () => setPanel("settings") },
     { label: "Refresh Subscription and Flat-Rate Quotas", group: "Actions", run: () => void handleRefreshQuotas() },
-    { label: "Toggle Light / Dark Theme", group: "Actions", run: () => setDark((d) => !d) },
+    { label: "Switch light or dark theme", group: "Actions", run: () => setDark((d) => !d) },
     { label: `Toggle Autocomplete (${autocompleteEnabled ? "on" : "off"})`, group: "Actions", run: toggleAutocomplete },
     { label: "Refresh project memory", group: "Brain", run: () => void apiFetch("/api/v1/brain/reflect", { method: "POST", json: { project_id: mountedProject } }) },
     ...distinctModels.map((m) => ({ label: `Switch Foreground Model -> ${m}`, group: "Models", run: () => handleSelectModel(m) })),
@@ -1385,7 +1385,7 @@ export default function App() {
             <h2 className="font-display text-sm font-semibold truncate">Stream</h2>
           </nav>
           <div className="flex items-center gap-2 shrink-0">
-            {!liveConnected && <span className="text-[10px] font-mono text-[var(--amber)]">Reconnecting</span>}
+            {!liveConnected && <span className="text-xs tabular-nums text-[var(--amber)]">Reconnecting</span>}
             <button
               type="button"
               onClick={() => setPanel("mobileMenu")}
@@ -1403,9 +1403,9 @@ export default function App() {
         <div className="shrink-0 bg-[var(--stone-1)] border-b border-[var(--hairline)] min-w-0">
           <OculusBeam variant="hairline" tone={browserOffline ? "amber" : "oculus"} thickness={1} />
           {(browserOffline || apiReconnecting) && (
-            <div className="px-3 sm:px-4 py-1 flex items-center justify-between gap-2 text-[11px] font-mono text-[var(--amber)] min-w-0">
+            <div className="px-3 sm:px-4 py-1 flex items-center justify-between gap-2 text-xs tabular-nums text-[var(--amber)] min-w-0">
               <span className="truncate">{browserOffline ? "Offline replica active" : "Reconnecting live sync"}</span>
-              <button type="button" onClick={() => { void syncReplicaSnapshot(); void refreshAll(); }} className="shrink-0 min-h-[32px] text-[11px] underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
+              <button type="button" onClick={() => { void syncReplicaSnapshot(); void refreshAll(); }} className="shrink-0 min-h-[32px] text-xs underline underline-offset-2 hover:opacity-80 cursor-pointer">Retry now</button>
             </div>
           )}
         </div>
@@ -1470,15 +1470,15 @@ export default function App() {
         )}
       </main>
 
-      <footer className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] px-3 py-1.5 cr-safe-bottom flex items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)] min-w-0">
-        <span className="truncate min-w-0" title={mountedProject || "Global Stream"}>
-          {mountedProject ? `/in ${projects.find((p) => p.id === mountedProject)?.name || mountedProject}` : "Global Stream"}
+      <footer className="shrink-0 border-t border-[var(--hairline)] bg-[var(--stone-1)] px-3 py-1.5 cr-safe-bottom flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)] min-w-0">
+        <span className="truncate min-w-0" title={mountedProject || "Stream"}>
+          {mountedProject ? `/in ${projects.find((p) => p.id === mountedProject)?.name || mountedProject}` : "Stream"}
         </span>
         <span className="flex items-center gap-2 shrink-0 min-w-0">
           <span className="font-mono truncate max-w-[42vw] sm:max-w-64" title={status?.foreground_model || ""}>
             {status?.display_name || shortModelName(status?.foreground_model) || "No model"}
           </span>
-          {ambientQuota && <span className="font-mono tabular-nums text-[var(--ink-muted)] shrink-0" title="Active model pool quota remaining">{ambientQuota}</span>}
+          {ambientQuota && <span className="tabular-nums text-[var(--ink-muted)] shrink-0" title="Quota left in the active model pool">{ambientQuota}</span>}
         </span>
       </footer>
 
@@ -1491,18 +1491,17 @@ export default function App() {
             open
             onClose={closePanel}
             items={[
-              { label: "Agent history", icon: <History className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openAgentHistory() },
-              { label: "Changes", icon: <History className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openChanges() },
-              { label: "Spaces", icon: <FolderKanban className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spaces") },
-              { label: "Commands", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("cmd") },
-              { label: "Quotas", icon: <Activity className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("runs") },
-              { label: "Brain", icon: <Brain className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("brain") },
-              { label: "Policy", icon: <SlidersHorizontal className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("policy") },
-              { label: "Compare", icon: <Scale className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("compare") },
-              { label: "New Spark", icon: <Sparkles className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spark") },
-              { label: "Settings", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
-              { label: "Shortcuts", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("shortcuts") },
-              { label: "Refresh", icon: <RefreshCw className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => void refreshAll() },
+              { label: "Spaces", group: "Work", icon: <FolderKanban className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spaces") },
+              { label: "New idea", group: "Work", icon: <Sparkles className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("spark") },
+              { label: "Changes", group: "Work", icon: <GitBranch className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openChanges() },
+              { label: "Agent history", group: "Work", icon: <History className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => openAgentHistory() },
+              { label: "Brain", group: "Setup", icon: <Brain className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("brain") },
+              { label: "Models", group: "Setup", icon: <SlidersHorizontal className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("policy") },
+              { label: "Quotas", group: "Setup", icon: <Activity className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("runs") },
+              { label: "Compare models", group: "Setup", icon: <Scale className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("compare") },
+              { label: "Settings", group: "Setup", icon: <Settings className="w-4 h-4 text-[var(--ink-secondary)]" />, run: () => setPanel("settings") },
+              { label: "Commands", group: "Help", icon: <Command className="w-4 h-4 text-[var(--ink-secondary)]" />, hint: "Ctrl K", run: () => setPanel("cmd") },
+              { label: "Keyboard shortcuts", group: "Help", icon: <Keyboard className="w-4 h-4 text-[var(--ink-secondary)]" />, hint: "Ctrl /", run: () => setPanel("shortcuts") },
             ]}
           />
         )}
@@ -1513,7 +1512,7 @@ export default function App() {
           <div role="dialog" aria-modal="true" aria-label="Change history" className="fixed inset-0 z-40 flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] cr-safe-top">
             <div className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--hairline)] bg-[var(--stone-1)] flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold flex items-center gap-2"><History className="w-4 h-4 text-[var(--oculus)]" />Changes</h3>
-              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline font-mono text-[10px]">Esc</span><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline tabular-nums text-xs">Esc</span><X className="w-4 h-4" /></button>
             </div>
             <div className="flex-1 min-h-0 overflow-hidden">
               <ForgeView

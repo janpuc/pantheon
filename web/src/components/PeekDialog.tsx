@@ -166,8 +166,8 @@ export default function PeekDialog({
       loadingTone="amber"
       title={
         <span className="flex items-center gap-2 min-w-0">
-          <span className="font-mono text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
-          <span className="text-[11px] font-normal text-[var(--ink-secondary)] truncate">
+          <span className="tabular-nums text-xs font-semibold text-[var(--amber)]">? Side-Peek</span>
+          <span className="text-xs font-normal text-[var(--ink-secondary)] truncate">
             {mountedProject ? `/in ${mountedProject} (ephemeral)` : "ephemeral, not saved to Stream"}
           </span>
         </span>
@@ -182,11 +182,11 @@ export default function PeekDialog({
           turns.map((t) => (
             <div key={t.id} className="space-y-2">
               <div className="text-xs font-medium text-[var(--ink-primary)] flex items-start gap-2">
-                <span className="font-mono text-[var(--amber)] shrink-0">?</span>
+                <span className="tabular-nums text-[var(--amber)] shrink-0">?</span>
                 <span className="whitespace-pre-wrap">{t.question}</span>
               </div>
               <div className="pl-4 border-l border-[var(--hairline)] text-sm leading-relaxed text-[var(--ink-primary)]">
-                {t.streaming && !t.answer ? <OculusBeamText tone="amber" className="text-xs font-mono">Quick answer</OculusBeamText> : <Markdown content={t.answer} streaming={t.streaming} />}
+                {t.streaming && !t.answer ? <OculusBeamText tone="amber" className="text-xs tabular-nums">Quick answer</OculusBeamText> : <Markdown content={t.answer} streaming={t.streaming} />}
               </div>
             </div>
           ))
@@ -199,7 +199,7 @@ export default function PeekDialog({
             <Button variant="primary" size="sm" onClick={handlePromote} disabled={sending}>Promote to Stream</Button>
             <Button variant="secondary" size="sm" onClick={handleSaveToBrain} disabled={sending}>Save to Brain</Button>
           </div>
-          <button type="button" onClick={resetAndClose} className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-mono text-[11px] cursor-pointer">
+          <button type="button" onClick={resetAndClose} className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] tabular-nums text-xs cursor-pointer">
             Esc dismiss
           </button>
         </div>

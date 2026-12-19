@@ -245,15 +245,15 @@ export default function AgentDiveView({
           <span>Stream</span>
         </button>
         <div className="flex items-center gap-2 min-w-0 flex-1 justify-end">
-          <span className="font-mono text-xs font-medium truncate">{displayName}</span>
-          {modelLabel && <span className="hidden sm:inline font-mono text-[10px] text-[var(--ink-muted)] truncate max-w-28">{modelLabel}</span>}
-          <span className={`shrink-0 font-mono text-[10px] ${agentStatusTone(agent?.status)}`}>{agentOutcome(agent?.status)}</span>
+          <span className="tabular-nums text-xs font-medium truncate">{displayName}</span>
+          {modelLabel && <span className="hidden sm:inline font-mono text-xs text-[var(--ink-muted)] truncate max-w-28">{modelLabel}</span>}
+          <span className={`shrink-0 tabular-nums text-xs ${agentStatusTone(agent?.status)}`}>{agentOutcome(agent?.status)}</span>
           <button
             type="button"
             onClick={() => setTraceOpen((open) => !open)}
             aria-pressed={traceOpen}
             title="Toggle raw trace (x)"
-            className={`cr-press min-h-[40px] px-2 inline-flex items-center gap-1 text-[11px] font-mono border cursor-pointer ${
+            className={`cr-press min-h-[40px] px-2 inline-flex items-center gap-1 text-xs tabular-nums border cursor-pointer ${
               traceOpen
                 ? "border-[var(--amber)]/50 text-[var(--amber)] bg-[var(--amber)]/10"
                 : "border-[var(--hairline-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -267,7 +267,7 @@ export default function AgentDiveView({
               type="button"
               onClick={() => void handleStop()}
               disabled={stopping}
-              className="cr-press min-h-[40px] px-2.5 inline-flex items-center gap-1 text-[11px] font-medium border border-[var(--crimson)]/40 text-[var(--crimson)] hover:bg-[var(--crimson)]/10 disabled:opacity-50 cursor-pointer shrink-0"
+              className="cr-press min-h-[40px] px-2.5 inline-flex items-center gap-1 text-xs font-medium border border-[var(--crimson)]/40 text-[var(--crimson)] hover:bg-[var(--crimson)]/10 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Square className="w-3 h-3" />
               <span>{stopping ? "Stopping" : "Stop"}</span>
@@ -286,7 +286,7 @@ export default function AgentDiveView({
           </div>
         )}
         {!agent && loading && (
-          <div className="py-10 flex items-center justify-center gap-2 text-xs font-mono text-[var(--ink-secondary)]">
+          <div className="py-10 flex items-center justify-center gap-2 text-xs tabular-nums text-[var(--ink-secondary)]">
             <ChevronPulse tone="oculus" />
             <span>Loading Agent</span>
           </div>
@@ -294,8 +294,8 @@ export default function AgentDiveView({
         {agent && (
           <>
             <section className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono text-[var(--ink-secondary)]">
-                <span className="uppercase tracking-wider text-[10px] text-[var(--oculus)]">Agent</span>
+              <div className="flex items-center gap-2 flex-wrap text-xs tabular-nums text-[var(--ink-secondary)]">
+                <span className="text-xs text-[var(--oculus)]">Agent</span>
                 <span>{displayName}</span>
                 {modelLabel && <span>{modelLabel}</span>}
                 {elapsed && <span className="tabular-nums">{elapsed}</span>}
@@ -304,7 +304,7 @@ export default function AgentDiveView({
                 <p className="text-sm text-[var(--ink-primary)] break-words">{agent.intent || agent.purpose}</p>
               )}
               {agent.latest_step_summary && active && (
-                <p className="text-xs font-mono text-[var(--ink-secondary)] break-words">{agent.latest_step_summary}</p>
+                <p className="text-xs tabular-nums text-[var(--ink-secondary)] break-words">{agent.latest_step_summary}</p>
               )}
             </section>
 
@@ -326,7 +326,7 @@ export default function AgentDiveView({
 
             {traceOpen ? (
               <section className="space-y-2" data-agent-trace>
-                <h4 className="text-[11px] font-mono uppercase tracking-wider text-[var(--ink-secondary)]">Raw trace</h4>
+                <h4 className="text-xs tabular-nums text-[var(--ink-secondary)]">Raw trace</h4>
                 {allEvents.length === 0 ? (
                   <p className="text-xs text-[var(--ink-muted)]">No trace events yet.</p>
                 ) : (
@@ -334,7 +334,7 @@ export default function AgentDiveView({
                     {allEvents.map((event, index) => (
                       <li
                         key={event.seq > 0 ? `trace-${event.seq}` : `trace-${index}`}
-                        className="border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1.5 font-mono text-[10px] break-all"
+                        className="border border-[var(--hairline)] bg-[var(--stone-1)] px-2.5 py-1.5 tabular-nums text-xs break-all"
                       >
                         <span className="text-[var(--oculus)]">
                           {event.seq > 0 ? `#${event.seq} ` : ""}
@@ -350,7 +350,7 @@ export default function AgentDiveView({
               <>
                 {steps.length > 0 && (
                   <section className="space-y-1.5">
-                    <h4 className="text-[11px] font-mono uppercase tracking-wider text-[var(--ink-secondary)]">Steps</h4>
+                    <h4 className="text-xs tabular-nums text-[var(--ink-secondary)]">Steps</h4>
                     <ol className="space-y-1.5">
                       {steps.map((step, index) => (
                         <li
@@ -360,9 +360,9 @@ export default function AgentDiveView({
                           <div className="flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5 min-w-0">
                               <StepGlyph status={step.status} />
-                              <span className="font-mono text-[11px] font-medium truncate">{step.step_name || step.phase || "Step"}</span>
+                              <span className="tabular-nums text-xs font-medium truncate">{step.step_name || step.phase || "Step"}</span>
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-[var(--ink-secondary)] tabular-nums">
+                            <span className="shrink-0 tabular-nums text-xs text-[var(--ink-secondary)]">
                               {formatElapsed(step.elapsed_ms, step.started_at)}
                             </span>
                           </div>
@@ -376,7 +376,7 @@ export default function AgentDiveView({
                 )}
 
                 <section className="space-y-1.5">
-                  <h4 className="text-[11px] font-mono uppercase tracking-wider text-[var(--ink-secondary)]">Narration</h4>
+                  <h4 className="text-xs tabular-nums text-[var(--ink-secondary)]">Narration</h4>
                   {allEvents.length === 0 ? (
                     <p className="text-xs text-[var(--ink-muted)]">
                       {active ? "Waiting for the Agent to report steps." : "No events recorded."}
@@ -399,8 +399,8 @@ export default function AgentDiveView({
 
             {detail?.result && (
               <section className="border border-[var(--hairline)] border-l-2 border-l-[var(--oculus)] bg-[var(--stone-1)] px-3 py-2 text-xs space-y-1">
-                <div className="flex items-center gap-2 font-mono text-[11px]">
-                  <span className="uppercase tracking-wider text-[10px] text-[var(--oculus)]">Result</span>
+                <div className="flex items-center gap-2 tabular-nums text-xs">
+                  <span className="text-xs text-[var(--oculus)]">Result</span>
                   <span className={agentStatusTone(detail.result.status)}>{agentOutcome(detail.result.status)}</span>
                 </div>
                 {detail.result.verdict?.summary && (
@@ -462,7 +462,7 @@ export function AgentHistoryView({ agents, previews, onDive, onBack }: AgentHist
           <span>Stream</span>
         </button>
         <h3 className="font-display text-sm font-semibold">History</h3>
-        <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+        <span className="shrink-0 tabular-nums text-xs text-[var(--ink-muted)]">
           {list.length} {list.length === 1 ? "Agent" : "Agents"}
         </span>
       </div>
@@ -488,15 +488,15 @@ export function AgentHistoryView({ agents, previews, onDive, onBack }: AgentHist
               >
                 <span className="block flex-1 min-w-0">
                   <span className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-xs font-medium truncate">{name}</span>
-                    {model && <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)] truncate max-w-24">{model}</span>}
-                    <span className={`shrink-0 font-mono text-[10px] ${agentStatusTone(agent.status)}`}>{outcome}</span>
+                    <span className="tabular-nums text-xs font-medium truncate">{name}</span>
+                    {model && <span className="shrink-0 font-mono text-xs text-[var(--ink-muted)] truncate max-w-24">{model}</span>}
+                    <span className={`shrink-0 tabular-nums text-xs ${agentStatusTone(agent.status)}`}>{outcome}</span>
                   </span>
                   {summary && <span className="block text-xs text-[var(--ink-secondary)] truncate">{summary}</span>}
-                  <span className="block font-mono text-[10px] text-[var(--ink-muted)]">{formatRelativeTime(agent.started_at)}</span>
+                  <span className="block tabular-nums text-xs text-[var(--ink-muted)]">{formatRelativeTime(agent.started_at)}</span>
                 </span>
                 {hasPreview && (
-                  <span className="shrink-0 inline-flex items-center gap-1 font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                  <span className="shrink-0 inline-flex items-center gap-1 tabular-nums text-xs text-emerald-600 dark:text-emerald-400">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>Preview</span>
                   </span>

@@ -11,7 +11,7 @@ export function Toast({ message, onDismiss }: ToastProps) {
     <div
       role="status"
       aria-live="polite"
-      className="basalt-toast basalt-rim fixed bottom-20 md:bottom-5 right-4 md:right-5 z-50 max-w-sm rounded-none border border-[var(--hairline-strong)] border-l-2 border-l-[var(--oculus)] bg-[var(--stone-1)] px-3.5 py-2.5 text-xs font-mono text-[var(--ink-primary)] shadow-2xl flex items-center gap-3"
+      className="basalt-toast basalt-rim fixed bottom-20 md:bottom-5 right-4 md:right-5 z-50 max-w-sm rounded-none border border-[var(--hairline-strong)] border-l-2 border-l-[var(--oculus)] bg-[var(--stone-1)] px-3.5 py-2.5 text-sm text-[var(--ink-primary)] shadow-lg flex items-center gap-3"
     >
       <span className="truncate">{message}</span>
       {onDismiss && (

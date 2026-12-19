@@ -41,8 +41,7 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
     <div className="cr-view-enter max-w-5xl mx-auto p-4 sm:p-6 space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-display text-lg font-semibold tracking-tight">Spaces</h1>
-          <p className="text-xs text-[var(--ink-secondary)]">Spaces organized by stage.</p>
+          <p className="text-sm text-[var(--ink-secondary)]">{projects.length ? `${projects.length} ${projects.length === 1 ? "Space" : "Spaces"} by stage` : "No Spaces yet"}</p>
         </div>
         <Button variant="primary" onClick={onOpenSpark}>
           <Sparkles className="w-3.5 h-3.5" /> New idea
@@ -56,7 +55,7 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
               <span className="flex items-center gap-2 text-xs font-semibold">
                 <span className={`w-2 h-2 ${col.dot}`} /> {col.title}
               </span>
-              {col.items.length > 0 && <span className="text-[11px] font-mono text-[var(--ink-secondary)]">{col.items.length}</span>}
+              {col.items.length > 0 && <span className="text-xs tabular-nums text-[var(--ink-secondary)]">{col.items.length}</span>}
             </div>
             {col.items.length === 0 ? (
               <p className="text-xs text-[var(--ink-secondary)] py-3">None</p>
@@ -71,7 +70,7 @@ export default function ProjectsView({ projects, changes, onOpenSpark, onOpenPro
                     <span className="text-sm font-medium truncate">{p.name}</span>
                     <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" />
                   </div>
-                  <div className="flex items-center gap-2 mt-1.5 text-[11px] font-mono text-[var(--ink-secondary)]">
+                  <div className="flex items-center gap-2 mt-1.5 text-xs tabular-nums text-[var(--ink-secondary)]">
                     <span>{spaceStageLabel(p)}</span>
                     <span>{p.id}</span>
                     {needsYou.has(p.id) && (

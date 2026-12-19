@@ -30,7 +30,7 @@ function PreviewLink({ variant, className = "" }: { variant: ArenaVariant; class
       href={href}
       target="_blank"
       rel="noreferrer"
-      className={`cr-press inline-flex min-h-[40px] items-center gap-1.5 border border-[var(--oculus)]/35 px-2.5 text-[11px] font-mono text-[var(--oculus)] hover:bg-[var(--oculus-dim)] min-w-0 ${className}`}
+      className={`cr-press inline-flex min-h-[40px] items-center gap-1.5 border border-[var(--oculus)]/35 px-2.5 text-xs tabular-nums text-[var(--oculus)] hover:bg-[var(--oculus-dim)] min-w-0 ${className}`}
       title={display}
     >
       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
@@ -49,12 +49,12 @@ function VariantBody({ variant }: { variant: ArenaVariant }) {
     <article className="border border-[var(--hairline)] bg-[var(--stone-1)] flex flex-col min-w-0" data-arena-variant={variant.agent_id || name}>
       <div className="flex items-center gap-2 px-2.5 py-2 border-b border-[var(--hairline)] min-w-0">
         {label && (
-          <span className="shrink-0 inline-flex items-center justify-center min-w-5 h-5 px-1 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] font-mono text-[10px] font-semibold text-[var(--oculus)]">
+          <span className="shrink-0 inline-flex items-center justify-center min-w-5 h-5 px-1 border border-[var(--oculus)]/40 bg-[var(--oculus-dim)] tabular-nums text-xs font-semibold text-[var(--oculus)]">
             {label}
           </span>
         )}
         <span className="flex-1 min-w-0 truncate text-xs font-medium">{name}</span>
-        {model && <span className="shrink-0 max-w-[42%] truncate font-mono text-[10px] text-[var(--ink-secondary)]" title={variant.model || ""}>{model}</span>}
+        {model && <span className="shrink-0 max-w-[42%] truncate font-mono text-xs text-[var(--ink-secondary)]" title={variant.model || ""}>{model}</span>}
       </div>
       {shot && (
         <a href={authenticatedPreviewUrl(variant.preview_url, variant.agent_id)} target="_blank" rel="noreferrer" className="block border-b border-[var(--hairline)] bg-[var(--stone-0)]" title={`Open preview for ${name}`}>
@@ -64,7 +64,7 @@ function VariantBody({ variant }: { variant: ArenaVariant }) {
       <div className="flex-1 px-2.5 py-2 space-y-1.5 min-w-0">
         {variant.summary && <p className="text-xs leading-snug text-[var(--ink-secondary)] line-clamp-2">{variant.summary}</p>}
         <div className="flex items-center gap-2 min-w-0">
-          <span className={`shrink-0 font-mono text-[10px] ${status === "failed" ? "text-[var(--crimson)]" : "text-emerald-600 dark:text-emerald-400"}`}>{status}</span>
+          <span className={`shrink-0 tabular-nums text-xs ${status === "failed" ? "text-[var(--crimson)]" : "text-emerald-600 dark:text-emerald-400"}`}>{status}</span>
           <PreviewLink variant={variant} className="flex-1 min-w-0" />
         </div>
       </div>
@@ -114,13 +114,13 @@ export function ArenaCard({ arena, onPick, onRemix }: ArenaCardProps) {
     <section className="border border-[var(--hairline)] bg-[var(--stone-1)]/95 min-w-0" data-arena-card aria-label="Creative Arena">
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--hairline)] min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="shrink-0 inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--oculus)]">
+          <span className="shrink-0 inline-flex items-center gap-1 tabular-nums text-xs font-semibold text-[var(--oculus)]">
             <Sparkles className="w-3.5 h-3.5" />
             <span>Arena</span>
           </span>
           <span className="truncate text-xs text-[var(--ink-secondary)]">{arena.prompt || "Compare variants"}</span>
         </div>
-        <span className="shrink-0 font-mono text-[10px] text-[var(--ink-secondary)]">{variants.length} variants</span>
+        <span className="shrink-0 tabular-nums text-xs text-[var(--ink-secondary)]">{variants.length} variants</span>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 p-2 min-w-0">
@@ -142,7 +142,7 @@ export function ArenaCard({ arena, onPick, onRemix }: ArenaCardProps) {
 
       {remixes.length > 0 && (
         <div className="border-t border-[var(--hairline)] px-2 py-2 space-y-1.5 min-w-0" data-arena-remix>
-          <div className="px-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--amber)]">Remix</div>
+          <div className="px-0.5 tabular-nums text-xs text-[var(--amber)]">Remix</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
             {remixes.map((variant) => (
               <VariantBody key={variant.agent_id || variant.name || "remix"} variant={variant} />
@@ -167,7 +167,7 @@ export function ArenaCard({ arena, onPick, onRemix }: ArenaCardProps) {
           {busy === "remix" ? "Remixing" : "Remix"}
         </button>
       </form>
-      {error && <p className="px-3 pb-2 text-[11px] font-mono text-[var(--crimson)]">{error}</p>}
+      {error && <p className="px-3 pb-2 text-xs tabular-nums text-[var(--crimson)]">{error}</p>}
     </section>
   );
 }
