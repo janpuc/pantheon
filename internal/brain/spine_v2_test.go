@@ -324,6 +324,9 @@ func TestBlockedItemsAndPreviewsEmitOrderedEvents(t *testing.T) {
 func TestSpineTablesExist(t *testing.T) {
 	s := newSpineTestStore(t)
 	ctx := context.Background()
+	if s.Driver() == DriverPostgres {
+		t.Skip("SQLite schema introspection")
+	}
 	for _, table := range []string{"agents", "tool_calls", "previews", "blocked_items", "checked_rules", "watchers", "incidents"} {
 		var name string
 		if err := s.queryRow(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); err != nil {

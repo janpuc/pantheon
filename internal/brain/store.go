@@ -153,7 +153,17 @@ func unmarshalPtr[T any](raw string) *T {
 }
 
 // OpenStore initializes the dual-driver store and applies embedded migrations.
+// dsnRewrite lets tests run the same suites on another database. See package testdb.
+var dsnRewrite func(driver, dsn string) (string, string)
+
+// SetTestDSNRewrite installs the rewrite. Only tests call it.
+func SetTestDSNRewrite(fn func(driver, dsn string) (string, string)) { dsnRewrite = fn }
+
 func OpenStore(ctx context.Context, driver Driver, dsn, artifactDir string) (*Store, error) {
+	if dsnRewrite != nil {
+		d, newDSN := dsnRewrite(string(driver), dsn)
+		driver, dsn = Driver(d), newDSN
+	}
 	artifactDir = defaultStr(artifactDir, filepath.Join(os.TempDir(), "pantheon-artifacts"))
 	if err := os.MkdirAll(artifactDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create artifact dir: %w", err)

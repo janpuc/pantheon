@@ -377,6 +377,7 @@ func TestRunWorkflowReplaysV135Journal(t *testing.T) {
 }
 
 func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
+	skipOnPostgres(t)
 	dir := t.TempDir()
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -430,6 +431,7 @@ func TestRunStoppedCancelsGenerationWhenRunDisappears(t *testing.T) {
 }
 
 func TestRunFinalizationResumesAfterEachWrite(t *testing.T) {
+	skipOnPostgres(t)
 	for _, tc := range []struct{ name, trigger string }{
 		{"after_artifact", "BEFORE UPDATE OF status ON runs WHEN NEW.status='succeeded'"},
 		{"after_run", "BEFORE UPDATE OF status ON forge_changes WHEN NEW.status='ready'"},
@@ -1316,5 +1318,13 @@ func TestDispatchTitleUsesFastRoleAndKeepsWordBoundaries(t *testing.T) {
 	m.Router = nil
 	if got := m.dispatchTitle(t.Context(), in); got != "Build a working app" {
 		t.Fatalf("unbounded fallback %q", got)
+	}
+}
+
+// skipOnPostgres skips tests that open the SQLite file of the store directly to inject faults.
+func skipOnPostgres(t *testing.T) {
+	t.Helper()
+	if os.Getenv("PANTHEON_TEST_PG_DSN") != "" {
+		t.Skip("injects faults into the SQLite file of the store")
 	}
 }
