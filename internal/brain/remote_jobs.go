@@ -190,15 +190,6 @@ func newRemoteClaimToken() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-func firstNonEmptyRemote(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
 // ClaimRemoteJob atomically claims the oldest queued or expired running job for workerName,
 // marks it running, and grants a cryptographic claim token with a bounded lease.
 func (s *Store) ClaimRemoteJob(ctx context.Context, workerName string) (*RemoteJob, error) {

@@ -359,37 +359,6 @@ func (r *Router) SeedDefaultTanks(ctx context.Context, llmEndpoint string, model
 	})
 }
 
-// PoolForModel maps a logical model name to its inferred quota pool using provider/subscription prefixes.
-func PoolForModel(model string) string {
-	_, _, pool, _ := InferModelDefaults(model)
-	return pool
-}
-
-// NextCrossFamilyFallback returns the first candidate from a different provider or model family
-// than currentModel, skipping failed models by lowercase model ID.
-func NextCrossFamilyFallback(currentModel string, candidates []string, failed map[string]bool) string {
-	cur := strings.TrimSpace(currentModel)
-	curFam := providerOrModelFamily(cur)
-	for _, raw := range candidates {
-		c := strings.TrimSpace(raw)
-		if c == "" || strings.EqualFold(c, cur) || failed[strings.ToLower(c)] {
-			continue
-		}
-		if cur == "" {
-			return c
-		}
-		cFam := providerOrModelFamily(c)
-		if curFam != "" && cFam != "" {
-			if cFam != curFam {
-				return c
-			}
-			continue
-		}
-		return c
-	}
-	return ""
-}
-
 // SeedSubscriptionTanks upserts included-tier tanks for caller-provided sub/* models,
 // inferring adapter/cost/pool from logical model prefixes or declarative ModelConfig.
 func (r *Router) SeedSubscriptionTanks(ctx context.Context, subEndpoint string, models []string) error {
@@ -599,24 +568,6 @@ func tierRank(tier string) int {
 
 func modelFamily(m string) string { return modelinfo.Family(m) }
 
-func providerOrModelFamily(m string) string {
-	if fam := modelFamily(m); fam != "" {
-		return fam
-	}
-	lower := strings.ToLower(strings.TrimSpace(m))
-	if lower == "" {
-		return ""
-	}
-	parts := strings.Split(lower, "/")
-	if len(parts) >= 3 && parts[0] == "sub" {
-		return parts[1]
-	}
-	if len(parts) >= 2 {
-		return parts[0]
-	}
-	return lower
-}
-
 func shortModelName(m string) string {
 	if idx := strings.LastIndex(m, "/"); idx >= 0 {
 		return m[idx+1:]
@@ -630,8 +581,4 @@ func sanitizeID(s string) string { return strings.ToLower(idReplacer.Replace(s))
 
 func hasAnyPrefix(s string, prefixes ...string) bool {
 	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
-}
-
-func containsAny(s string, subs ...string) bool {
-	return slices.ContainsFunc(subs, func(sub string) bool { return strings.Contains(s, sub) })
 }

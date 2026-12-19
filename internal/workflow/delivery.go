@@ -123,10 +123,6 @@ func (m *Manager) appendDeliveryOrderedEvent(ctx context.Context, ch *brain.Forg
 // DefaultRSIProtectedPaths are the sealed self-evolution files that automated RSI delivery may never edit or delete.
 var DefaultRSIProtectedPaths = forge.DefaultRSIProtectedPaths
 
-func matchesRSIProtectedPath(filePath string) bool {
-	return forge.MatchesRSIProtectedPath(filePath)
-}
-
 func rsiLockedChangedPaths(ch *brain.ForgeChange) []string {
 	return forge.RSIProtectedChangedPaths(ch)
 }

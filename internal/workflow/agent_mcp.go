@@ -107,19 +107,6 @@ func (m *Manager) verifyAgentMCPSessionToken(ctx context.Context, id string, sel
 	return true
 }
 
-// verifyAgentMCPToken binds every MCP request to the active session epoch and, when a
-// durable Agent row exists, to its current lease_epoch so reclaimed workers get 401.
-func (m *Manager) verifyAgentMCPToken(ctx context.Context, id, token string) bool {
-	if m.agentMCP == nil {
-		return false
-	}
-	val, ok := m.agentMCP.active.Load(id)
-	if !ok {
-		return false
-	}
-	return m.verifyAgentMCPSessionToken(ctx, id, val.(agentMCPSession), token)
-}
-
 func (m *Manager) agentMCPCredentials(runID string, epoch int64) (string, string, error) {
 	u, err := url.Parse(m.AgentMCPURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {

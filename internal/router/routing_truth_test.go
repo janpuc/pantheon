@@ -1,9 +1,10 @@
 package router
 
 import (
-	"github.com/janpuc/pantheon/internal/modelinfo"
 	"strings"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/modelinfo"
 )
 
 func TestDeepPolicyDescriptionMatchesFrontierEscalationMode(t *testing.T) {

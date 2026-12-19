@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/janpuc/pantheon/internal/modelinfo"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/janpuc/pantheon/internal/modelinfo"
 
 	"github.com/janpuc/pantheon/internal/codemode"
 )

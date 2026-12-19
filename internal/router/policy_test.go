@@ -2,9 +2,10 @@ package router
 
 import (
 	"context"
-	"github.com/janpuc/pantheon/internal/modelinfo"
 	"strings"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/modelinfo"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )

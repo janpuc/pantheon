@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"github.com/janpuc/pantheon/internal/modelinfo"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -181,51 +180,6 @@ models:
 		}
 		if tk.EngineAdapter != want.adapter || tk.CostTier != want.cost || !tk.Enabled {
 			t.Fatalf("unexpected seeded tank for %s: %+v", want.model, tk)
-		}
-	}
-}
-
-func TestNextCrossFamilyFallback(t *testing.T) {
-	t.Cleanup(func() { modelinfo.Load(nil) })
-	modelinfo.Load(map[string]modelinfo.Info{
-		"sub/codex/worker-a": {Family: "fam-o"}, "sub/codex/worker-b": {Family: "fam-o"}, "openai/worker-c": {Family: "fam-o"},
-		"sub/claude/worker-a": {Family: "fam-a"}, "sub/claude/worker-b": {Family: "fam-a"}, "anthropic/claude-c": {Family: "fam-a"},
-		"sub/codex/worker-x": {Family: "fam-o"},
-	})
-	cases := []struct {
-		name       string
-		current    string
-		candidates []string
-		want       string
-	}{
-		{
-			name:       "skips same openai family and picks custom provider",
-			current:    "sub/codex/worker-a",
-			candidates: []string{"sub/codex/worker-b", "openai/worker-c", "acme/model-fast", "sub/agy/model-g"},
-			want:       "acme/model-fast",
-		},
-		{
-			name:       "skips same anthropic family across prefixes",
-			current:    "sub/claude/worker-a",
-			candidates: []string{"sub/claude/worker-b", "anthropic/claude-c", "sub/codex/worker-x"},
-			want:       "sub/codex/worker-x",
-		},
-		{
-			name:       "handles custom unknown provider prefixes",
-			current:    "acme/model-a",
-			candidates: []string{"acme/model-b", "zephyr/model-z"},
-			want:       "zephyr/model-z",
-		},
-		{
-			name:       "empty current returns first non-empty candidate",
-			current:    "",
-			candidates: []string{"", "sub/codex/custom-worker-y"},
-			want:       "sub/codex/custom-worker-y",
-		},
-	}
-	for _, tc := range cases {
-		if got := NextCrossFamilyFallback(tc.current, tc.candidates, nil); got != tc.want {
-			t.Errorf("%s: NextCrossFamilyFallback(%q, %v) = %q, want %q", tc.name, tc.current, tc.candidates, got, tc.want)
 		}
 	}
 }

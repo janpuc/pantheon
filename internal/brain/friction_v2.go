@@ -421,10 +421,6 @@ func isStuckLivenessQuestion(text string) bool {
 	return false
 }
 
-func isLivenessQuestion(text string) bool {
-	return isStuckLivenessQuestion(text)
-}
-
 func isRelayPaste(text string) bool {
 	trimmed := strings.ToLower(strings.Join(strings.Fields(text), " "))
 	if trimmed == "" {

@@ -3,10 +3,11 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"github.com/janpuc/pantheon/internal/modelinfo"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/janpuc/pantheon/internal/modelinfo"
 )
 
 func TestAPIAdapterMultiProviderDirectRoutingAndClaudeNoTemperature(t *testing.T) {

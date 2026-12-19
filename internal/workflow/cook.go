@@ -302,14 +302,6 @@ func (m *Manager) cookOutcomeFromRun(ctx context.Context, run *brain.Run) cookIt
 	return outcome
 }
 
-func (m *Manager) cookMythDiscovery(ctx context.Context) string {
-	raw, err := m.Brain.Store.GetMeta(ctx, "myth_discovery_latest")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(raw)
-}
-
 func morningRevealSummary(reveal *MorningReveal) string {
 	summary := fmt.Sprintf("Morning Reveal for %s: %d shipped, %d previews, %d rolled back.",
 		firstNonEmpty(reveal.SpaceID, "Space"), len(reveal.Shipped), len(reveal.Previews), len(reveal.RolledBack))

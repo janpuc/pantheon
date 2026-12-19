@@ -160,17 +160,6 @@ func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	})
 }
 
-func (m Model) cmdSteerAgent(id, message string) tea.Cmd {
-	id, message = strings.TrimSpace(id), strings.TrimSpace(message)
-	client := m.client
-	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
-		if client == nil {
-			return v2SteerMsg{id: id, message: message}
-		}
-		return v2SteerMsg{id: id, message: message, err: client.SteerAgent(ctx, id, message)}
-	})
-}
-
 func decodeStringField(fields map[string]json.RawMessage, key string) string {
 	raw, ok := fields[key]
 	if !ok {
@@ -263,18 +252,6 @@ func isAgentActiveStatus(status string) bool {
 		return true
 	}
 	return false
-}
-
-func agentStatusBadge(theme Theme, status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "running", "queued", "waiting", "pending", "claimed", "active":
-		return theme.BadgeInfo.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "running"))
-	case "succeeded", "done", "completed", "ready":
-		return theme.BadgeOK.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "done"))
-	case "failed", "cancelled", "error", "timed_out":
-		return theme.BadgeErr.Render("● " + defaultIfEmpty(strings.TrimSpace(status), "failed"))
-	}
-	return theme.MetaText.Render(pick(status != "", "● "+status, "● idle"))
 }
 
 func (m Model) agentByRef(ref string) *V2Agent {
@@ -1486,75 +1463,6 @@ func (m Model) renderStreamPreviews(width int) string {
 		return ""
 	}
 	return strings.Join(lines, "\n")
-}
-
-func (m Model) focusedAgentEvents() []V2Event {
-	var events []V2Event
-	seen := map[int64]bool{}
-	if m.focusedAgentDetail != nil {
-		for _, oe := range m.focusedAgentDetail.Events {
-			ev := V2Event{Seq: oe.Seq, ID: oe.ID, Kind: oe.Kind, Event: oe.Kind, SpaceID: oe.SpaceID, AgentID: oe.AgentID, Data: oe.Data}
-			populateV2Event(&ev)
-			if ev.Seq > 0 {
-				seen[ev.Seq] = true
-			}
-			events = append(events, ev)
-		}
-	}
-	for _, ev := range m.focusedEvents {
-		if ev.Seq > 0 && seen[ev.Seq] {
-			continue
-		}
-		events = append(events, ev)
-	}
-	slices.SortStableFunc(events, func(a, b V2Event) int {
-		if a.Seq == b.Seq {
-			return 0
-		}
-		if a.Seq < b.Seq {
-			return -1
-		}
-		return 1
-	})
-	return events
-}
-
-func summarizeV2EventForStream(ev V2Event) string {
-	fields := v2EventFields(ev)
-	switch ev.Kind {
-	case brain.EventAgentStarted:
-		name := firstNonEmptyString(decodeStringField(fields, "name"), "Agent")
-		rest := firstNonEmptyString(decodeStringField(fields, "intent"), decodeStringField(fields, "purpose"))
-		return strings.TrimSpace("Started " + name + pick(rest != "", "  "+rest, ""))
-	case brain.EventAgentStep:
-		return "Step  " + stepSummaryFromEvent(ev, fields)
-	case brain.EventAgentWaiting:
-		return "Waiting  " + firstNonEmptyString(decodeStringField(fields, "wait_reason"), decodeStringField(fields, "reason"), stepSummaryFromEvent(ev, fields))
-	case brain.EventAgentStalled:
-		return "Stalled  " + firstNonEmptyString(decodeStringField(fields, "reason"), stepSummaryFromEvent(ev, fields))
-	case brain.EventAgentSteered:
-		msg := firstNonEmptyString(decodeStringField(fields, "message"), decodeStringField(fields, "steer"))
-		return strings.TrimSpace("Steered  " + msg)
-	case brain.EventAgentFinished:
-		return "Finished  " + firstNonEmptyString(decodeStringField(fields, "status"), "done")
-	case brain.EventPreviewReady, brain.EventPreviewUpdated, brain.EventPreviewExpired:
-		url := decodeStringField(fields, "url")
-		status := firstNonEmptyString(decodeStringField(fields, "status"), strings.TrimPrefix(ev.Kind, "preview."))
-		return strings.TrimSpace("Preview  " + status + pick(url != "", "  "+url, ""))
-	case brain.EventBlockedOpened:
-		return "Blocked  " + firstNonEmptyString(decodeStringField(fields, "title"), "Needs your answer")
-	case brain.EventBlockedClosed:
-		return "Unblocked  " + firstNonEmptyString(decodeStringField(fields, "title"), "Answered")
-	case brain.EventResultLanded:
-		return "Result  landed"
-	case brain.EventResultUndone:
-		return "Result  undone"
-	case brain.EventResultReady, brain.EventResultPublished, brain.EventResultDeployed:
-		return "Result  " + strings.TrimPrefix(ev.Kind, "result.")
-	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
-		return "Space  " + strings.TrimPrefix(ev.Kind, "space.")
-	}
-	return ev.Kind
 }
 
 func (m Model) focusedScreenshotArtifactID() string {
