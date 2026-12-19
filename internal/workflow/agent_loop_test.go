@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -845,9 +846,9 @@ func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
 		t.Fatalf("first turn received a premature finish reserve warning")
 	}
 	for _, i := range []int{1, 2} {
-		names := toolNames(requests[i].Tools)
-		if len(names) != 3 || !names["finish"] || !names["git_diff"] || !names["read_file"] {
-			t.Fatalf("turn %d tool schema = %v, want only finish, git_diff and read_file", i+1, names)
+		// The schema stays the same so the prompt cache holds. The gate enforces the reserve.
+		if names := toolNames(requests[i].Tools); !maps.Equal(names, first) {
+			t.Fatalf("turn %d tool schema = %v, want the unchanged %v", i+1, names, first)
 		}
 		if got := countReserve(requests[i].Messages); got != 1 {
 			t.Fatalf("turn %d received %d finish reserve warnings, want 1", i+1, got)

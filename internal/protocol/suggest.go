@@ -143,28 +143,6 @@ func (s *Server) handleMicroClassifyCmd() http.HandlerFunc {
 	})
 }
 
-func (s *Server) handleMicroTriageOutput() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
-		Command  string `json:"command"`
-		ExitCode int    `json:"exit_code"`
-		Output   string `json:"output"`
-	}) (any, error) {
-		out := strings.TrimSpace(req.Output)
-		if out == "" {
-			return map[string]any{"summary": ""}, nil
-		}
-		if runes := []rune(out); len(runes) > 2000 {
-			out = string(runes[len(runes)-2000:])
-		}
-		const sys = `/no_think Summarize the exact root cause of this failed shell command in 12 words or fewer. Cite file:line or error symbol if present. Output ONLY the plain single-line summary with no quotes or markdown.`
-		raw, model := s.runMicroCompletion(r.Context(), sys, "Command: "+cleanLine(req.Command, 160)+"\nOutput:\n"+out, 36, 0.0, microTriageTimeout)
-		if clean := localai.SanitizeTriageSummary(raw); clean != "" {
-			return map[string]any{"summary": clean, "model": model}, nil
-		}
-		return map[string]any{"summary": localai.DeterministicTriageOutput(out)}, nil
-	})
-}
-
 func (s *Server) handleMicroTabTitle() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req struct {
 		Prompt       string `json:"prompt"`

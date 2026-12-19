@@ -96,16 +96,6 @@ func TestMicroEndpoints(t *testing.T) {
 		t.Fatalf("unexpected custom classify-cmd: %+v", r2)
 	}
 
-	// 3. Triage output summarizes failure cleanly.
-	r3 := post("/api/v1/micro/triage-output", map[string]any{
-		"command":   "go test ./...",
-		"exit_code": 1,
-		"output":    "panic: nil pointer in auth.go:42\ngoroutine 1 [running]",
-	})
-	if r3["summary"] != "nil pointer dereference in auth.go:42" {
-		t.Fatalf("unexpected triage summary: %+v", r3)
-	}
-
 	// 4. Tab title returns sanitized 2-4 word title.
 	r4 := post("/api/v1/micro/tab-title", map[string]any{
 		"prompt":        "Fix the sqlite busy error",

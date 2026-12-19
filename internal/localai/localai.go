@@ -51,17 +51,6 @@ type CompleteRequest struct {
 	OCRContext   string   `json:"ocr_context,omitempty"`
 }
 
-// NextStepRequest asks for a 2-5 word empty-composer follow-up chip after a reply completes.
-type NextStepRequest struct {
-	ProjectID    string   `json:"project_id,omitempty"`
-	LastPrompt   string   `json:"last_prompt,omitempty"`
-	LastReply    string   `json:"last_reply,omitempty"`
-	LocalDir     string   `json:"local_dir,omitempty"`
-	GitBranch    string   `json:"git_branch,omitempty"`
-	RecentFiles  []string `json:"recent_files,omitempty"`
-	LastLocalCmd string   `json:"last_local_cmd,omitempty"`
-}
-
 // ClassifyCommandRequest asks for a risk tier and concise human gloss for a shell command.
 type ClassifyCommandRequest struct {
 	Command string `json:"command"`
@@ -73,13 +62,6 @@ type CommandRisk struct {
 	Risk          RiskLevel `json:"risk"`
 	Gloss         string    `json:"gloss"`
 	Authoritative bool      `json:"-"`
-}
-
-// TriageOutputRequest asks for a <=12 word root cause summary for a failed shell command.
-type TriageOutputRequest struct {
-	Command  string `json:"command"`
-	ExitCode int    `json:"exit_code"`
-	Output   string `json:"output"`
 }
 
 // TabTitleRequest asks for a concise 2-4 word terminal tab title summarizing the active thread.
@@ -95,9 +77,7 @@ type Provider interface {
 	Status() ProviderStatus
 	Prewarm(ctx context.Context, req PrewarmRequest)
 	StreamComplete(ctx context.Context, req CompleteRequest, onDelta func(delta string)) (string, error)
-	NextStep(ctx context.Context, req NextStepRequest) (string, error)
 	ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error)
-	TriageOutput(ctx context.Context, req TriageOutputRequest) (string, error)
 	SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error)
 	OCRImage(ctx context.Context, imagePath string) (string, error)
 }
@@ -105,9 +85,7 @@ type Provider interface {
 // RemoteClient is the transport interface implemented by internal/tui.Client for remote microTask parity.
 type RemoteClient interface {
 	SuggestText(ctx context.Context, req CompleteRequest) (string, error)
-	SuggestNextStep(ctx context.Context, req NextStepRequest) (string, error)
 	ClassifyCommandRemote(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error)
-	TriageOutputRemote(ctx context.Context, req TriageOutputRequest) (string, error)
 	SummarizeTitleRemote(ctx context.Context, req TabTitleRequest) (string, error)
 }
 
@@ -185,13 +163,9 @@ func (o *offProvider) Prewarm(context.Context, PrewarmRequest) {}
 func (o *offProvider) StreamComplete(context.Context, CompleteRequest, func(string)) (string, error) {
 	return "", nil
 }
-func (o *offProvider) NextStep(context.Context, NextStepRequest) (string, error) { return "", nil }
 func (o *offProvider) ClassifyCommand(_ context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
 	risk, _ := ClassifyCommandFast(req.Command)
 	return risk, nil
-}
-func (o *offProvider) TriageOutput(context.Context, TriageOutputRequest) (string, error) {
-	return "", nil
 }
 func (o *offProvider) SummarizeTitle(context.Context, TabTitleRequest) (string, error) {
 	return "", nil
@@ -211,8 +185,6 @@ type phraseSpec struct {
 var (
 	baseBadPhraseTokens = []string{"—", "–", ";", "…", "...", "\"", "`"}
 	tabTitleSpec        = phraseSpec{append([]string{"·", "'", "*", "#"}, baseBadPhraseTokens...), []string{"Title:", "title:"}, 2, 5, ".,:!?-", 36, true}
-	nextStepSpec        = phraseSpec{append([]string{"'", "*", "- ", "• "}, baseBadPhraseTokens...), []string{"Next:", "next:"}, 2, 5, ".,:!?", 42, false}
-	triageSummarySpec   = phraseSpec{baseBadPhraseTokens, nil, 1, 12, ".,:", 84, false}
 	commandGlossSpec    = phraseSpec{baseBadPhraseTokens, nil, 1, 6, ".,:", 48, false}
 )
 
@@ -251,10 +223,8 @@ func sanitizePhrase(raw string, spec phraseSpec) string {
 func SanitizeTabTitle(raw string) string { return sanitizePhrase(raw, tabTitleSpec) }
 
 // SanitizeNextStep normalizes a next-step follow-up chip to 2-5 crisp lowercase words (max 42 chars).
-func SanitizeNextStep(raw string) string { return sanitizePhrase(raw, nextStepSpec) }
 
 // SanitizeTriageSummary normalizes a failed command root-cause summary to <= 12 words (max 84 chars).
-func SanitizeTriageSummary(raw string) string { return sanitizePhrase(raw, triageSummarySpec) }
 
 // SanitizeCommandGloss normalizes a command risk gloss to <= 6 words (max 48 chars).
 func SanitizeCommandGloss(raw string) string { return sanitizePhrase(raw, commandGlossSpec) }

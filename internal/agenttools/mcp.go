@@ -70,11 +70,11 @@ func VerifyRunEpochToken(secret []byte, runID string, epoch int64, token string)
 	return hmac.Equal([]byte(RunEpochToken(secret, runID, epoch)), []byte(token))
 }
 
-// RegisterMCPTools lists every tool except the tools finder. Subscription CLIs bring their
+// RegisterMCPTools lists every tool except the tools finder and use. Subscription CLIs bring their
 // own tool search, so they get the whole set at once.
 func (t *Toolset) RegisterMCPTools(server *mcp.Server) {
 	for _, d := range t.tools() {
-		if d.name == "tools" {
+		if d.name == "tools" || d.name == "use" {
 			continue
 		}
 		server.AddTool(&mcp.Tool{Name: d.name, Description: d.description, InputSchema: d.parameters()},

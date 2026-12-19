@@ -300,4 +300,3 @@ func changeCardState(st brain.ForgeChangeStatus) string {
 	}
 	return "started"
 }
-

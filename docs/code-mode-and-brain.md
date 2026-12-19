@@ -9,7 +9,7 @@ Every model in Pantheon (gateway API models, `pi`, `claude`, `codex`, and `agy`)
 1. **`discover_apis({ query })`**: searches available MCP servers, tools, and Pantheon host helpers on demand and returns compact TypeScript signatures matching the query.
 2. **`execute_code({ code })`**: executes a self-contained JavaScript snippet inside a fresh, memory-capped `wazero` QuickJS-WASM sandbox (`64 MiB` linear memory cap, bounded execution timeout, zero direct host filesystem or shell access).
 
-Agents doing work in a Space follow the same idea. They start with `code`, `tools` and `finish`. `tools` reveals the other tools by name or topic, and inside `code` the read only repository tools are the `repo` namespace next to `pantheon`, `mcp`, `web`, `llm` and `artifacts`. `mcp.discover(query)` returns the same declarations as `discover_apis`, and `pantheon.get(path)` reads allowed API paths.
+Agents doing work in a Space follow the same idea. They see only `code`, `tools`, `use` and `finish`, a schema that never changes inside a run so the prompt cache holds. `tools` describes the other tools by name or topic, `use` calls one, and inside `code` the read only repository tools are the `repo` namespace next to `pantheon`, `mcp`, `web`, `llm` and `artifacts`. `mcp.discover(query)` returns the same declarations as `discover_apis`, and `pantheon.get(path)` reads allowed API paths.
 
 ### Why Two Tools Instead of 60 Raw MCP Schemas
 

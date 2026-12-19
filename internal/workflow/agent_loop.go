@@ -85,7 +85,7 @@ func (m *Manager) prepareAgent(ctx context.Context, h runtime.SandboxHandle, in 
 		return preparedAgent{}, err
 	}
 	const guidance = `You are a Pantheon agent editing a repository in a sandbox. Plan briefly, then write. Write a first complete draft early and iterate with tests rather than exploring exhaustively.
-You start with three tools. code runs one JavaScript script and is your main tool: read many files, search, check notes and call Pantheon or MCP servers in one script with Promise.all, for example const [a, b] = await Promise.all([repo.read_file({path: "go.mod"}), repo.search({pattern: "func main"})]). tools reveals the other tools by name or topic, for example tools({query: "edit write run sensors preview"}), and they are callable from the next turn. finish ends the work. Use code whenever a step needs more than one call. Prefer repo reads over shell sed, grep and cat. Keep changes minimal and scoped to the brief. Preserve repository history, avoid changing the module declaration, and do not write process files or secrets. Run relevant tests yourself before calling finish with a concise summary of the changes and verification.
+You have four tools. code runs one JavaScript script and is your main tool: read many files, search, check notes and call Pantheon or MCP servers in one script with Promise.all, for example const [a, b] = await Promise.all([repo.read_file({path: "go.mod"}), repo.search({pattern: "func main"})]). tools describes the other tools by name or topic, for example tools({query: "edit write run sensors preview"}). use calls one of them, for example use({name: "edit_file", args: {path, old_text, new_text}}). finish ends the work. Use code whenever a step needs more than one call. Prefer repo reads over shell sed, grep and cat. Keep changes minimal and scoped to the brief. Preserve repository history, avoid changing the module declaration, and do not write process files or secrets. Run relevant tests yourself before calling finish with a concise summary of the changes and verification.
 The context packet may hold notes other runs left on the message board, some from other Spaces. Read them first. To look up notes, call pantheon.listNotes in the code tool. When you learn something the next run needs, such as a trap, a decision or a fact that another Space shares, leave one short note with the code tool: pantheon.post(note, about?), naming those Spaces in about. Never post what the repository already says.
 The checkout is a Git repository at the work dir and Git is configured. Go, Node, npm, python3 and headless Chromium are installed. The Go module proxy is reachable. CGO_ENABLED=0 by default. To use -race, set CGO_ENABLED=1. A C toolchain may not be available.
 For scratch files outside the repository, create a private directory with mktemp -d in run. Use run to read and write there and remove it when finished. File tools only access the repository.
@@ -357,10 +357,9 @@ func (m *Manager) runAgentAttempt(runStep stepRunner, nextSeq func() int, in Run
 
 		turnName := fmt.Sprintf("agent_turn_%d_%d", attempt, n)
 		seq := nextSeq()
+		// The schema never changes inside a run, so the provider prompt cache keeps the whole
+		// prefix. The finish reserve is enforced by the gate, not by a smaller schema.
 		availableTools := tools.OpenAITools()
-		if finishReserve {
-			availableTools = tools.OpenAIToolsNamed(agentFinishReserveToolNames...)
-		}
 		turn, err := runStepJSON(runStep, turnName, func(ctx context.Context) (journalAgentTurn, error) {
 			return m.runAgentModelTurn(ctx, in, a.request(in), availableTools, remaining, seq, attempt, turnName, priorUsage)
 		})
@@ -831,10 +830,12 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 	var results []journalAgentTool
 	finished := false
 	for i, call := range calls {
+		// A use call runs as the tool it names, so every check below sees the real tool.
+		toolName, toolArgs := agenttools.UnwrapUse(call.Function.Name, call.Function.Arguments)
 		if stopErr := m.runStopError(ctx, in.RunID); stopErr != nil {
 			return nil, stopErr
 		}
-		st, finish := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_%d", name, i+1), call.Function.Name, call.Function.Arguments)
+		st, finish := m.beginAgentTool(ctx, in, seq+i, attempt, fmt.Sprintf("%s_%d", name, i+1), toolName, toolArgs)
 		watcher := newLiveGenTracker(m, st)
 		stopWatch := watcher.start(ctx, cancel)
 		var output string
@@ -846,16 +847,16 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 			output, failed = "Tool skipped because finish already completed", true
 		case func() bool {
 			// Gate before the durable record so a refused or replayed call never opens one.
-			refusal, refusedErr := a.toolGate(m.Metrics)(call.Function.Name, call.Function.Arguments)
+			refusal, refusedErr := a.toolGate(m.Metrics)(toolName, toolArgs)
 			if refusal == "" {
 				return false
 			}
 			output, failed = redact.RedactText(refusal), refusedErr
-			a.recordToolOutcome(call.Function.Name, failed)
+			a.recordToolOutcome(toolName, failed)
 			return true
 		}():
 		default:
-			callKey := fmt.Sprintf("%s_%d:%s", name, i+1, call.Function.Name)
+			callKey := fmt.Sprintf("%s_%d:%s", name, i+1, toolName)
 			var durable *brain.ToolCall
 			var effect brain.ToolCallEffect
 			replayedOrBlocked := false
@@ -869,18 +870,18 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 						}
 						_ = json.Unmarshal(prev.ResultJSON, &rec)
 						output, failed = rec.Output, rec.IsError || prev.Status == brain.ToolCallStatusFailed
-						done = call.Function.Name == "finish" && !failed
+						done = toolName == "finish" && !failed
 						replayedOrBlocked = true
 					case brain.ToolCallStatusIntent, brain.ToolCallStatusAmbiguous:
 						if prev.Effect == brain.ToolEffectExternal {
 							_ = m.Brain.Store.MarkToolCallAmbiguous(batchCtx, in.RunID, prev.Seq, a.spine.epoch)
-							output = fmt.Sprintf("Previous external tool call %s may already have occurred before the restart. Verify its effect before retrying.", call.Function.Name)
+							output = fmt.Sprintf("Previous external tool call %s may already have occurred before the restart. Verify its effect before retrying.", toolName)
 							failed, replayedOrBlocked = true, true
 						}
 					}
 				}
 				if !replayedOrBlocked {
-					tc, eff, derr := a.spine.beginTool(batchCtx, callKey, call.Function.Name, call.Function.Arguments)
+					tc, eff, derr := a.spine.beginTool(batchCtx, callKey, toolName, toolArgs)
 					if derr != nil {
 						output, failed, replayedOrBlocked = "Durable tool call rejected: "+derr.Error(), true, true
 					} else {
@@ -889,11 +890,11 @@ func (m *Manager) runAgentToolBatch(ctx context.Context, in RunInput, tools *age
 				}
 			}
 			if !replayedOrBlocked {
-				output, failed, done = tools.Dispatch(batchCtx, call.Function.Name, call.Function.Arguments)
-				a.recordToolOutcome(call.Function.Name, failed)
+				output, failed, done = tools.Dispatch(batchCtx, toolName, toolArgs)
+				a.recordToolOutcome(toolName, failed)
 				if durable != nil {
 					if ferr := a.spine.finishTool(batchCtx, durable, effect, output, failed); ferr != nil && !errors.Is(ferr, brain.ErrLeaseLost) {
-						m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", call.Function.Name, "err", ferr)
+						m.Logger.Warn("finish durable tool call failed", "run_id", in.RunID, "tool", toolName, "err", ferr)
 					}
 				}
 			}

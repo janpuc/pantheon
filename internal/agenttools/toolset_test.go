@@ -389,7 +389,7 @@ func visibleToolNames(tools *Toolset) []string {
 	return names
 }
 
-func TestToolsStartHiddenAndPopUpOnRequest(t *testing.T) {
+func TestToolSchemaIsFixedAndUseCallsAnyTool(t *testing.T) {
 	var repoTools []string
 	var readOut string
 	tools, dir := localToolset(t, Options{
@@ -405,23 +405,25 @@ func TestToolsStartHiddenAndPopUpOnRequest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := visibleToolNames(tools); !slices.Equal(got, []string{"code", "tools", "finish"}) {
-		t.Fatalf("an agent starts with code, tools and finish only, got %v", got)
+	before, _ := json.Marshal(tools.OpenAITools())
+	if got := visibleToolNames(tools); !slices.Equal(got, []string{"code", "tools", "use", "finish"}) {
+		t.Fatalf("an agent sees code, tools, use and finish only, got %v", got)
 	}
 	callTool(t, tools, "tools", nil, false, "edit_file(")
-	if got := visibleToolNames(tools); len(got) != 3 {
-		t.Fatalf("listing tools must not reveal them, got %v", got)
+	callTool(t, tools, "tools", map[string]any{"query": "edit run"}, false, "use({name, args})")
+	callTool(t, tools, "use", map[string]any{"name": "write_file", "args": map[string]any{"path": "b.txt", "content": "x"}}, false, "")
+	if b, err := os.ReadFile(filepath.Join(dir, "b.txt")); err != nil || string(b) != "x" {
+		t.Fatalf("use write_file wrote %q, %v", b, err)
 	}
-	callTool(t, tools, "tools", map[string]any{"query": "edit run"}, false, "callable now")
-	got := visibleToolNames(tools)
-	for _, want := range []string{"edit_file", "run"} {
-		if !slices.Contains(got, want) {
-			t.Fatalf("tools edit run must reveal %s, got %v", want, got)
-		}
+	if out, failed, finished := tools.Dispatch(t.Context(), "use", `{"name":"finish","args":{"summary":"done"}}`); out != "done" || failed || !finished {
+		t.Fatalf("use finish must finish, got %q %v %v", out, failed, finished)
 	}
-	callTool(t, tools, "write_file", map[string]any{"path": "b.txt", "content": "x"}, false, "")
-	if !slices.Contains(visibleToolNames(tools), "write_file") {
-		t.Fatal("calling a hidden tool reveals it")
+	after, _ := json.Marshal(tools.OpenAITools())
+	if string(before) != string(after) {
+		t.Fatal("the tool schema must not change inside a run, or the prompt cache misses")
+	}
+	if name, args := UnwrapUse("use", `{"name":"use","args":{}}`); name != "use" || args == "{}" {
+		t.Fatalf("use cannot call use, got %s %s", name, args)
 	}
 	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "ok")
 	slices.Sort(repoTools)

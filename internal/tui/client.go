@@ -575,14 +575,8 @@ func (c *Client) GetRunTrace(ctx context.Context, runID string) ([]brain.TraceSp
 func (c *Client) SuggestText(ctx context.Context, req localai.CompleteRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/stream/suggest", req, "suffix")
 }
-func (c *Client) SuggestNextStep(ctx context.Context, req localai.NextStepRequest) (string, error) {
-	return c.SuggestText(ctx, SuggestRequest{ProjectID: req.ProjectID, LocalDir: req.LocalDir, GitBranch: req.GitBranch, RecentFiles: req.RecentFiles, LastLocalCmd: req.LastLocalCmd, Mode: "next_step"})
-}
 func (c *Client) ClassifyCommandRemote(ctx context.Context, req localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
 	return apiDo[localai.CommandRisk](c, ctx, http.MethodPost, "/api/v1/micro/classify-cmd", req)
-}
-func (c *Client) TriageOutputRemote(ctx context.Context, req localai.TriageOutputRequest) (string, error) {
-	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/micro/triage-output", req, "summary")
 }
 func (c *Client) SummarizeTitleRemote(ctx context.Context, req localai.TabTitleRequest) (string, error) {
 	return apiKey[string](c, ctx, http.MethodPost, "/api/v1/micro/tab-title", req, "title")

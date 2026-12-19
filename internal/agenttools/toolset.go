@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -69,8 +68,6 @@ type Toolset struct {
 	opts        Options
 	mcpSlot     chan struct{}
 	mcpFinished bool
-	shownMu     sync.Mutex
-	shown       map[string]bool
 }
 
 // codeToolDescription steers agents to batch work in one script instead of one tool per turn.
@@ -79,9 +76,10 @@ const codeToolDescription = "Run one JavaScript script that does many things at 
 	"pantheon (notes, runs, Spaces and pantheon.get(path) for read only API paths), mcp (connected servers, discover them with mcp.discover), web, llm and artifacts. " +
 	"Run independent calls in parallel with Promise.all and return only what you need."
 
-// coreTools are all an agent sees when it starts. tools reveals the rest by name or topic,
-// and code reaches the repository, Pantheon, MCP servers and the web in one parallel script.
-var coreTools = map[string]bool{"tools": true, "code": true, "finish": true}
+// coreTools are the only tools in the request schema, the same on every turn so the provider
+// prompt cache keeps the whole prefix. tools describes the others, use calls one by name, and
+// code reaches the repository, Pantheon, MCP servers and the web in one parallel script.
+var coreTools = map[string]bool{"tools": true, "use": true, "code": true, "finish": true}
 
 // repoReadTools are the repository tools a Code Mode script may call. They only read, so a
 // script can batch them freely and replaying one after a restart changes nothing.
@@ -107,7 +105,7 @@ func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (
 	if opts.UntrustedNonce == "" {
 		opts.UntrustedNonce = NewUntrustedNonce()
 	}
-	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1), shown: map[string]bool{}}, nil
+	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1)}, nil
 }
 
 func positiveOr(n, fallback int) int {
@@ -195,7 +193,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "code", "preview", "fork", "ask_user", "ask_advisor", "tools", "finish"}
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "code", "preview", "fork", "ask_user", "ask_advisor", "tools", "use", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -265,8 +263,17 @@ func (t *Toolset) tools() []tool {
 			argument{"question", "string", "Compact question for the frontier advisor.", true},
 			argument{"evidence", "string", "Concise evidence such as errors, failing checks or diffs.", true}))
 	}
-	tools = append(tools, newTool("tools", "List the other tools and reveal them. Pass names or topics, such as \"edit run\" or \"preview\", and the matching tools become callable from the next turn. Pass nothing to see what exists.", t.findTools,
-		argument{"query", "string", "Tool names or topics separated by spaces. Empty lists every tool.", false}))
+	tools = append(tools,
+		newTool("tools", "Describe the other tools with their arguments. Pass names or topics, such as \"edit run\" or \"preview\". Pass nothing to list them all.", t.findTools,
+			argument{"query", "string", "Tool names or topics separated by spaces. Empty lists every tool.", false}),
+		newTool("use", "Call one of the tools that tools describes, by name, with its arguments.", func(context.Context, struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"args"`
+		}) (string, error) {
+			return "", fmt.Errorf("use takes the name of another tool")
+		},
+			argument{"name", "string", "Tool name, for example edit_file.", true},
+			argument{"args", "object", "The tool arguments.", false}))
 	return append(tools, newTool("finish", "Signal that work is complete and summarize the result.",
 		func(_ context.Context, args struct {
 			Summary string `json:"summary"`
@@ -316,16 +323,9 @@ func (t *Toolset) askAdvisor(ctx context.Context, args struct {
 	return t.opts.AskAdvisor(ctx, args.Kind, args.Question, args.Evidence)
 }
 
-// OpenAITools is the schema of the tools an agent sees now: the core tools and those it revealed.
+// OpenAITools is the schema an agent sees on every turn: only the core tools, never changing.
 func (t *Toolset) OpenAITools() []map[string]any {
-	t.shownMu.Lock()
-	defer t.shownMu.Unlock()
-	return t.schemas(func(name string) bool { return coreTools[name] || t.shown[name] })
-}
-
-// OpenAIToolsNamed is the schema of exactly these tools, shown or not.
-func (t *Toolset) OpenAIToolsNamed(names ...string) []map[string]any {
-	return t.schemas(func(name string) bool { return slices.Contains(names, name) })
+	return t.schemas(func(name string) bool { return coreTools[name] })
 }
 
 func (t *Toolset) schemas(keep func(string) bool) []map[string]any {
@@ -342,6 +342,7 @@ func (t *Toolset) schemas(keep func(string) bool) []map[string]any {
 
 // Dispatch invokes a tool and reports whether it failed or signaled completion.
 func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output string, isError bool, finished bool) {
+	name, argsJSON = UnwrapUse(name, argsJSON)
 	// The gate runs before Observe so a refused or replayed call never opens a durable
 	// tool call record. GateRefused keeps the refusal visible as a step.
 	if t.opts.Gate != nil {
@@ -367,7 +368,6 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 	}
 	for _, d := range t.tools() {
 		if d.name == name {
-			t.reveal(d.name)
 			out, err := t.invoke(ctx, d, []byte(argsJSON))
 			if returnsUntrustedOutput(d.name) && (err == nil || !strings.HasPrefix(err.Error(), PolicyRefusalPrefix)) {
 				out = FrameUntrustedOutput(t.opts.UntrustedNonce, out)
@@ -376,6 +376,26 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 		}
 	}
 	return redact.RedactText(fmt.Sprintf("unknown or unavailable tool %q", name)), true, false
+}
+
+// UnwrapUse turns a use call into the call it names, so gates, durable records and steps
+// see the real tool. Any other call passes through unchanged.
+func UnwrapUse(name, argsJSON string) (string, string) {
+	if name != "use" {
+		return name, argsJSON
+	}
+	var call struct {
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+	}
+	if json.Unmarshal([]byte(argsJSON), &call) != nil || strings.TrimSpace(call.Name) == "" || coreTools[strings.TrimSpace(call.Name)] && call.Name != "code" && call.Name != "finish" {
+		return name, argsJSON
+	}
+	args := strings.TrimSpace(string(call.Args))
+	if args == "" || args == "null" {
+		args = "{}"
+	}
+	return strings.TrimSpace(call.Name), args
 }
 
 // invoke runs one tool and returns its redacted, capped output. Dispatch and Code Mode
@@ -392,22 +412,12 @@ func (t *Toolset) invoke(ctx context.Context, d tool, raw []byte) (string, error
 	return capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes), err
 }
 
-func (t *Toolset) reveal(names ...string) {
-	t.shownMu.Lock()
-	defer t.shownMu.Unlock()
-	for _, n := range names {
-		if !coreTools[n] {
-			t.shown[n] = true
-		}
-	}
-}
-
 func (t *Toolset) findTools(_ context.Context, args struct {
 	Query string `json:"query"`
 }) (string, error) {
 	words := strings.Fields(strings.ToLower(args.Query))
 	var b strings.Builder
-	var revealed []string
+	found := 0
 	for _, d := range t.tools() {
 		if coreTools[d.name] {
 			continue
@@ -424,19 +434,17 @@ func (t *Toolset) findTools(_ context.Context, args struct {
 		desc := d.description
 		if len(words) == 0 {
 			desc, _, _ = strings.Cut(desc, ". ")
-		} else {
-			revealed = append(revealed, d.name)
 		}
+		found++
 		fmt.Fprintf(&b, "%s(%s): %s\n", d.name, strings.Join(params, ", "), strings.TrimSuffix(desc, "."))
 	}
 	switch {
-	case len(words) == 0:
-		b.WriteString("Call tools with names or topics to make them callable.")
-	case len(revealed) == 0:
+	case found == 0:
 		return "No tool matches. Call tools with no query to list them.", nil
+	case len(words) == 0:
+		b.WriteString("Call tools with names or topics for the full arguments.")
 	default:
-		t.reveal(revealed...)
-		b.WriteString("These are callable now. Repository reads also work inside code as repo.<name>(args), in parallel.")
+		b.WriteString("Call one with use({name, args}). Repository reads also work inside code as repo.<name>(args), in parallel.")
 	}
 	return b.String(), nil
 }

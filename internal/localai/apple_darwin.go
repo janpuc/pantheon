@@ -236,34 +236,6 @@ func (a *appleProvider) StreamComplete(ctx context.Context, req CompleteRequest,
 	return SanitizeGhostSuffix(req.Prefix, cbState.final.String()), nil
 }
 
-func (a *appleProvider) NextStep(ctx context.Context, req NextStepRequest) (string, error) {
-	if !a.demoted.Load() {
-		b, err := json.Marshal(req)
-		if err != nil {
-			return "", err
-		}
-		cJSON := C.CString(string(b))
-		defer C.free(unsafe.Pointer(cJSON))
-		var outBuf [1024]C.char
-		if C.pantheon_apple_next_step(cJSON, &outBuf[0], C.int(len(outBuf))) == 0 {
-			var res struct {
-				Chip string `json:"chip"`
-			}
-			if json.Unmarshal([]byte(C.GoString(&outBuf[0])), &res) == nil {
-				if clean := SanitizeNextStep(res.Chip); clean != "" {
-					return clean, nil
-				}
-			}
-		} else if ctx.Err() == nil {
-			a.checkAndDemoteIfUnavailable()
-		}
-	}
-	if a.remote != nil {
-		return a.remote.NextStep(ctx, req)
-	}
-	return "", nil
-}
-
 func (a *appleProvider) ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
 	fast, auth := ClassifyCommandFast(req.Command)
 	if auth {
@@ -299,33 +271,6 @@ func (a *appleProvider) ClassifyCommand(ctx context.Context, req ClassifyCommand
 		return a.remote.ClassifyCommand(ctx, req)
 	}
 	return fast, nil
-}
-
-func (a *appleProvider) TriageOutput(ctx context.Context, req TriageOutputRequest) (string, error) {
-	if !a.demoted.Load() {
-		b, err := json.Marshal(req)
-		if err == nil {
-			cJSON := C.CString(string(b))
-			defer C.free(unsafe.Pointer(cJSON))
-			var outBuf [1024]C.char
-			if C.pantheon_apple_triage_output(cJSON, &outBuf[0], C.int(len(outBuf))) == 0 {
-				var res struct {
-					Summary string `json:"summary"`
-				}
-				if json.Unmarshal([]byte(C.GoString(&outBuf[0])), &res) == nil {
-					if clean := SanitizeTriageSummary(res.Summary); clean != "" {
-						return clean, nil
-					}
-				}
-			} else if ctx.Err() == nil {
-				a.checkAndDemoteIfUnavailable()
-			}
-		}
-	}
-	if a.remote != nil {
-		return a.remote.TriageOutput(ctx, req)
-	}
-	return DeterministicTriageOutput(req.Output), nil
 }
 
 func (a *appleProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error) {
