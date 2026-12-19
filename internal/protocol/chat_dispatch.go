@@ -104,8 +104,28 @@ func (s *Server) observeMouthDispatches(ctx context.Context, key string) context
 	return s.withMouthDispatchObserver(ctx, key, active.(*mouthDispatches))
 }
 
+func (t *mouthDispatches) setModel(model string) {
+	t.mu.Lock()
+	if t.origin != nil {
+		copied := *t.origin
+		copied.Model = model
+		t.origin = &copied
+	}
+	t.mu.Unlock()
+}
+
+func (t *mouthDispatches) currentOrigin() *brain.RunOrigin {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.origin == nil {
+		return nil
+	}
+	copied := *t.origin
+	return &copied
+}
+
 func (s *Server) withMouthDispatchObserver(ctx context.Context, key string, turn *mouthDispatches) context.Context {
-	ctx = codemode.WithRunOrigin(ctx, turn.origin)
+	ctx = codemode.WithRunOrigin(ctx, turn.currentOrigin())
 	return codemode.WithRunDispatchObserver(ctx, func(ctx context.Context, run *brain.Run) {
 		dispatch := engine.TurnDispatch{RunID: run.ID, SpaceID: run.ProjectID, Model: run.Model}
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

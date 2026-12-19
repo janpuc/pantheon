@@ -329,16 +329,17 @@ func (m *Manager) StartRun(ctx context.Context, in RunInput) (*brain.Run, error)
 	if err != nil {
 		return nil, err
 	}
-	// The input is stored with the dispatch, so a restart resumes this run from its journal.
-	if _, err := m.Brain.Store.RecordRunDispatch(ctx, run.ID, string(payload)); errors.Is(err, brain.ErrStateChanged) {
+	// Store the input and activate the run in one transaction, then launch the canonical input.
+	saved, err := m.Brain.Store.DispatchAndActivateRun(ctx, run.ID, string(payload))
+	if errors.Is(err, brain.ErrStateChanged) {
 		return m.Brain.Store.GetRun(ctx, run.ID)
-	} else if err != nil {
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err := m.Brain.Store.ActivateQueuedRun(ctx, run.ID); errors.Is(err, brain.ErrStateChanged) {
-		return m.Brain.Store.GetRun(ctx, run.ID)
-	} else if err != nil {
-		return nil, err
+	var canonical RunInput
+	if json.Unmarshal([]byte(saved), &canonical) == nil && canonical.RunID != "" {
+		in = canonical
 	}
 	run.Status = "running"
 	m.launchRun(in)
@@ -608,6 +609,7 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 	if spine != nil {
 		agent.spine = spine
 		agent.leaseEpoch = spine.epoch
+		setJournalEpoch(ctx, spine.epoch)
 	}
 	agentPrepared := false
 	activeRole, activeModel, activeReason := firstNonEmpty(in.Role, string(router.RoleCode)), in.Model, in.RouteReason
@@ -709,6 +711,20 @@ func (m *Manager) executeRunSteps(ctx context.Context, in RunInput, step stepRun
 		m.finishVisibleStep(sctx, st, true, fmt.Sprintf("Sandbox ready (%s, %dms)", h.Driver, h.ClaimMs), nil, "", "", 0)
 		return h, nil
 	})
+	if err == nil && spine != nil && spine.resumed && m.Runtime != nil && handle.ID != "" {
+		// Validate a journaled sandbox handle on resume. If the old pod is gone, provision a fresh one.
+		if probe, perr := m.Runtime.Exec(ctx, handle, []string{"true"}, runtime.ExecOpts{WorkDir: handle.WorkDir, Timeout: 10 * time.Second}); perr != nil || probe.ExitCode != 0 {
+			var requestedTC []string
+			if proj, gerr := m.Brain.Store.GetProject(ctx, in.ProjectID); gerr == nil && proj != nil {
+				requestedTC = proj.Manifest.Toolchains
+			}
+			handle, err = m.Runtime.Create(ctx, runtime.SandboxSpec{
+				RunID: in.RunID, ProjectID: in.ProjectID, Namespace: m.Namespace, Image: m.WorkerImage,
+				MaxWallSec: sandboxMaxWallSec, ImageVolumes: runtime.SelectToolchains(m.GlobalImageVolumes, requestedTC),
+				BuildKitHost: m.BuildKitHost, UseLandlock: m.UseLandlock,
+			})
+		}
+	}
 	if err != nil {
 		if errors.Is(err, errWallBudgetExceeded) {
 			return nil, err

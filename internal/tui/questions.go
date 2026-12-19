@@ -332,6 +332,14 @@ func (m Model) handleQuestionAnswered(msg questionAnsweredMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	reply := fmt.Sprintf("Answer to %q: %s", msg.item.Title, msg.answer)
+	if msg.item.SpaceID != m.project {
+		// Send the follow-up to the question's originating Space rather than the current pane.
+		client, spaceID := m.client, msg.item.SpaceID
+		return m, withTimeoutCmd(30*time.Second, func(ctx context.Context) tea.Msg {
+			_ = client.post(ctx, "/api/v1/stream/chat", map[string]any{"project_id": spaceID, "message": reply, "stream": false})
+			return nil
+		})
+	}
 	if m.streaming {
 		m.queued = append(m.queued, reply)
 		return m, nil

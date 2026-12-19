@@ -128,7 +128,7 @@ func (m *Manager) beginRunAgent(ctx context.Context, runCancel context.CancelFun
 		}
 	}
 	owner := agentLeaseOwner(in)
-	lease, err := store.AcquireAgentLease(ctx, in.RunID, owner, agentLeaseTTL)
+	lease, err := store.ClaimAgentLease(ctx, in.RunID, owner, agentLeaseTTL)
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +277,25 @@ func redactedToolArgs(raw string) json.RawMessage {
 	return json.RawMessage(redacted)
 }
 
-func (s *runAgentSpine) beginTool(ctx context.Context, tool, args string) (*brain.ToolCall, brain.ToolCallEffect, error) {
+// priorCallByKey returns the latest durable ToolCall recorded for callKey before this
+// execution resumed, so a recovered batch never blindly replays completed or ambiguous calls.
+func (s *runAgentSpine) priorCallByKey(callKey string) (*brain.ToolCall, bool) {
+	if s == nil || callKey == "" {
+		return nil, false
+	}
+	for i := len(s.prior) - 1; i >= 0; i-- {
+		if s.prior[i].CallKey == callKey {
+			tc := s.prior[i]
+			return &tc, true
+		}
+	}
+	return nil, false
+}
+
+func (s *runAgentSpine) beginTool(ctx context.Context, callKey, tool, args string) (*brain.ToolCall, brain.ToolCallEffect, error) {
 	effect := agentToolEffect(tool)
 	tc := &brain.ToolCall{
-		AgentID: s.in.RunID, LeaseEpoch: s.epoch, Tool: tool,
+		AgentID: s.in.RunID, LeaseEpoch: s.epoch, CallKey: callKey, Tool: tool,
 		ArgsJSON: redactedToolArgs(args), Effect: effect, Status: brain.ToolCallStatusIntent,
 	}
 	if err := s.mgr.Brain.Store.RecordToolCallIntent(ctx, tc); err != nil {

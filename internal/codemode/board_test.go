@@ -61,4 +61,40 @@ func TestScriptsWrittenWithAwaitStillRun(t *testing.T) {
 			t.Errorf("%s: want 2, got %v %+v", name, err, res)
 		}
 	}
+	// String literal containing "await " must survive verbatim even when top-level await is stripped.
+	res, err := engine.ExecuteCode(context.Background(), ExecRequest{Code: `const s = await "please await approval"; return s;`})
+	if err != nil || res == nil || res.Result != "please await approval" {
+		t.Fatalf("dropAwait corrupted string literal: %+v, %v", res, err)
+	}
+}
+
+func TestWorkerCannotAnswerBlockedAndRuntimeErrorDoesNotRerun(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := brain.OpenStore(ctx, brain.DriverSQLite, filepath.Join(dir, "sec.db"), filepath.Join(dir, "art"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	item := &brain.BlockedItem{SpaceID: "clock", AgentID: "run-1", Kind: "irreversible", Title: "Delete PVC", Command: "kubectl delete pvc x"}
+	if err := store.OpenBlockedItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(brain.NewEngine(store, "", ""), nil, nil)
+	defer eng.Close()
+	res, err := eng.ExecuteCode(ctx, ExecRequest{Code: `return pantheon.listBlocked("clock").length;`})
+	if err != nil || res == nil || res.Result != float64(1) {
+		t.Fatalf("listBlocked = %+v, %v, want 1", res, err)
+	}
+	if _, err := eng.ExecuteCode(ctx, ExecRequest{RunID: "run-1", ProjectID: "clock", Code: `return pantheon.answerBlocked("` + item.ID + `", {approve: true, reason: "self approved"});`}); err == nil {
+		t.Fatal("worker run must be forbidden from calling answerBlocked")
+	}
+	_, err = eng.ExecuteCode(ctx, ExecRequest{ProjectID: "clock", Code: `pantheon.post("await once only"); throw new Error("boom");`})
+	if err == nil {
+		t.Fatal("expected runtime error")
+	}
+	claims, err := store.ListClaims(ctx, "project:clock", true)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("runtime error must not re-run side effects, claims = %d, err = %v", len(claims), err)
+	}
 }

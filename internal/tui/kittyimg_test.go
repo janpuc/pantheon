@@ -139,8 +139,11 @@ func TestKittyImgCacheByteBudgetAndNarrowRows(t *testing.T) {
 	if c.UsedBytes() > 2_000_000 {
 		t.Fatalf("used bytes %d exceeded budget 2000000", c.UsedBytes())
 	}
-	if got := KittyDeleteImageSeq(101); got != "\x1b_Ga=d,d=i,i=101,q=2\x1b\\" {
+	if got := KittyDeleteImageSeq(101); got != "\x1b_Ga=d,d=I,i=101,q=2\x1b\\" {
 		t.Fatalf("delete seq = %q", got)
+	}
+	if blk := RenderInlineImageBlock(DefaultTheme(), kittyImgEntry{seq: "SEQ", rows: 5, filename: "p.png", origW: 100, origH: 50}); strings.Count(blk, "\n") < 5 {
+		t.Fatalf("expected multi-row image to reserve 5 lines, got %q", blk)
 	}
 	if rows := inlineImageMaxRows(60); rows > 7 {
 		t.Fatalf("narrow 60-col pane must cap thumbnail to <=7 rows, got %d", rows)

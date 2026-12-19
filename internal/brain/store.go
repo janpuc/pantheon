@@ -446,6 +446,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.addColumn(ctx, "runs", "origin_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.addColumn(ctx, "tool_calls", "call_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.addColumn(ctx, "run_dispatches", "completed_at", "TIMESTAMP NULL"); err != nil {
+		return err
+	}
 	for column, definition := range map[string]string{
 		"claim_token": "TEXT NOT NULL DEFAULT ''",
 		"lease_until": "TIMESTAMP NULL",

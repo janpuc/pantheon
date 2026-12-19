@@ -564,6 +564,8 @@ declare const pantheon: {
   steerRun(runId: string, note: string, immediate?: boolean): any;
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
+  // List open Blocked items and Questions waiting for the user (optional Space filter).
+  listBlocked(spaceId?: string): Array<{ id: string; space_id: string; agent_id?: string; kind: string; title: string; command?: string; options?: string[]; default_answer?: string; resume?: string }>;
   gitLog(spaceId: string, limit?: number): string;
   gitShow(spaceId: string, ref: string): string;
   gitRead(spaceId: string, path: string, ref?: string): string;
@@ -831,7 +833,9 @@ func (e *Engine) ExecuteCode(ctx context.Context, req ExecRequest) (*ExecResult,
 		return val, err
 	}
 	val, err := run(stripped)
-	if err != nil {
+	if err != nil && strings.Contains(err.Error(), "SyntaxError") {
+		// Only retry on SyntaxError (which fails during parsing before any host call executes),
+		// and strip await/async only outside strings and comments.
 		if bare := dropAwait(stripped); bare != stripped {
 			if val2, err2 := run(bare); err2 == nil {
 				val, err = val2, nil
@@ -1542,6 +1546,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		}},
 		"listDecisions": listDecisions,
 		"listInbox":     listDecisions,
+		"listBlocked": {softBrain: true, emptyList: true, fn: func(a hostArgs) (any, error) {
+			return e.Brain.Store.ListOpenBlockedItems(ctx, a.trimStr(0, ""))
+		}},
 		"gitLog": bindHostMethod(1, false, func(a hostArgs) (any, error) {
 			if e.Forge == nil {
 				return nil, fmt.Errorf("Forge is not configured")
@@ -1758,6 +1765,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 			return map[string]string{"id": item.ID}, nil
 		}),
 		"answerBlocked": bindHostMethod(2, false, func(a hostArgs) (any, error) {
+			if strings.TrimSpace(req.RunID) != "" {
+				return nil, fmt.Errorf("worker agents cannot answer Blocked items or grant guard overrides")
+			}
 			id := a.trimStr(0, "")
 			asker, ok := e.Runs.(BlockedAnswerer)
 			if id == "" || !ok {
@@ -1971,10 +1981,78 @@ func defaultOr(s, fallback string) string {
 	return fallback
 }
 
-var awaitWord = regexp.MustCompile(`\bawait\s+`)
-var asyncWord = regexp.MustCompile(`\basync\s+(function\b|\()`)
-
-// dropAwait removes await and async from a script, so it runs on host calls that answer at once.
+// dropAwait removes await and async keywords only in code positions (skipping strings and
+// comments), so scripts written with await run on synchronous host calls without altering data.
 func dropAwait(src string) string {
-	return awaitWord.ReplaceAllString(asyncWord.ReplaceAllString(src, "$1"), "")
+	var out strings.Builder
+	out.Grow(len(src))
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+	}
+	isSpace := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+	for i := 0; i < len(src); {
+		c := src[i]
+		if c == '\'' || c == '"' || c == '`' {
+			quote := c
+			out.WriteByte(c)
+			i++
+			for i < len(src) {
+				ch := src[i]
+				out.WriteByte(ch)
+				i++
+				if ch == '\\' && i < len(src) {
+					out.WriteByte(src[i])
+					i++
+					continue
+				}
+				if ch == quote {
+					break
+				}
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				out.WriteByte(src[i])
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			out.WriteString("/*")
+			i += 2
+			for i < len(src) {
+				if src[i] == '*' && i+1 < len(src) && src[i+1] == '/' {
+					out.WriteString("*/")
+					i += 2
+					break
+				}
+				out.WriteByte(src[i])
+				i++
+			}
+			continue
+		}
+		prevOK := i == 0 || !isIdent(src[i-1])
+		if prevOK && strings.HasPrefix(src[i:], "await") && i+5 < len(src) && isSpace(src[i+5]) {
+			j := i + 5
+			for j < len(src) && isSpace(src[j]) {
+				j++
+			}
+			i = j
+			continue
+		}
+		if prevOK && strings.HasPrefix(src[i:], "async") && i+5 < len(src) && isSpace(src[i+5]) {
+			j := i + 5
+			for j < len(src) && isSpace(src[j]) {
+				j++
+			}
+			if j < len(src) && (src[j] == '(' || (strings.HasPrefix(src[j:], "function") && (j+8 == len(src) || !isIdent(src[j+8])))) {
+				i = j
+				continue
+			}
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
 }

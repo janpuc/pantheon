@@ -42,7 +42,7 @@ func KittyDeleteImageSeq(id uint32) string {
 	if id == 0 {
 		return ""
 	}
-	return fmt.Sprintf("\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", id)
+	return fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", id)
 }
 
 // SupportsKittyGraphics reports whether inline Kitty Graphics Protocol rendering is enabled and supported.
@@ -316,13 +316,15 @@ func formatKittyChunks(b64 string, imgID uint32, cols, rows int) string {
 	return b.String()
 }
 
-// RenderInlineImageBlock renders a cached Kitty Graphics thumbnail followed by a clean caption line.
+// RenderInlineImageBlock renders a cached Kitty Graphics thumbnail, reserving entry.rows
+// terminal rows so multi-row placements never overlap subsequent lines, followed by a caption.
 func RenderInlineImageBlock(theme Theme, entry kittyImgEntry) string {
 	caption := theme.MetaText.Render(FormatInlineImageCaption(entry.filename, entry.origW, entry.origH))
 	if entry.seq == "" {
 		return caption
 	}
-	return entry.seq + "\n" + caption
+	reserve := max(1, entry.rows)
+	return entry.seq + strings.Repeat("\n", reserve) + caption
 }
 
 func kittyThumbDimensions(origW, origH, cols, rows int) (int, int) {

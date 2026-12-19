@@ -413,11 +413,13 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	mcpURL = withMouthBindingURL(mcpURL, bindingKey)
 	// The publish check flags a long expression after the MCPToken field, so the value gets a short local name.
 	mcpTok := s.InternalMCPTok
-	turnCtx = engine.WithProviderSession(s.withMouthDispatchObserver(turnCtx, bindingKey, dispatches), turnID)
+	baseTurnCtx := turnCtx
 	var res *engine.TurnResult
 	var fallbackFrom string
 
 	for candIdx, candModel := range candidateModels {
+		dispatches.setModel(candModel)
+		turnCtx := engine.WithProviderSession(s.withMouthDispatchObserver(baseTurnCtx, bindingKey, dispatches), turnID)
 		candAdapter := adapter
 		if candIdx > 0 {
 			if nextAdapter, aerr := s.resolveEngineAdapter(candModel, "", nil); aerr != nil {
