@@ -12,7 +12,6 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 )
 
@@ -396,19 +395,6 @@ func (s *Server) handlePushTest() http.HandlerFunc {
 		}
 		err := s.WebPush.Notify(r.Context(), "Pantheon Push Ready", "Native Web Push notifications are active.", s.PublicURL)
 		return map[string]any{"sent": true, "subscriptions": n}, wrapErr(http.StatusBadGateway, err)
-	})
-}
-
-func (s *Server) handleRunHarvest() http.HandlerFunc {
-	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		var quotas []usage.PlanQuota
-		if s.Usage != nil {
-			for _, q := range s.Usage.Snapshot() {
-				quotas = append(quotas, q)
-			}
-		}
-		actions, err := s.Workflows.RunSpareQuotaHarvest(r.Context(), quotas, r.URL.Query().Get("force") == "true")
-		return map[string]any{"actions": nonNil(actions)}, err
 	})
 }
 

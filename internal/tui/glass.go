@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -52,41 +51,6 @@ type v2AnswerMsg struct {
 	id   string
 	text string
 	err  error
-}
-
-const (
-	playKindSketch   = "sketch"
-	playKindPromote  = "promote"
-	playKindArena    = "arena"
-	playKindPick     = "pick"
-	playKindRemix    = "remix"
-	playKindOverride = "override"
-)
-
-const (
-	flowKindCook   = "cook"
-	flowKindLive   = "live"
-	flowKindRule   = "rule"
-	flowKindRules  = "rules"
-	flowKindWatch  = "watch"
-	flowKindReveal = "reveal"
-)
-
-type playResultMsg struct {
-	kind      string
-	sketch    *Sketch
-	arena     *Arena
-	blockedID string
-	err       error
-}
-
-type flowResultMsg struct {
-	kind   string
-	reveal *MorningReveal
-	live   *MakeLiveResult
-	rules  []brain.CheckedRule
-	note   string
-	err    error
 }
 
 func (m Model) v2Available() bool {
@@ -565,35 +529,6 @@ func (m *Model) removeV2Blocked(id string) {
 	m.blocked = slices.DeleteFunc(m.blocked, func(b brain.BlockedItem) bool { return b.ID == id })
 }
 
-func revealKey(r *MorningReveal) string {
-	if r == nil {
-		return ""
-	}
-	if !r.GeneratedAt.IsZero() {
-		return r.SpaceID + "|" + r.GeneratedAt.UTC().Format(time.RFC3339Nano) + "|" + r.Summary
-	}
-	return r.SpaceID + "|" + r.Summary
-}
-
-func (m *Model) showReveal(r *MorningReveal) {
-	if r == nil {
-		return
-	}
-	copy := *r
-	m.reveal = &copy
-	m.revealDismissedKey = ""
-}
-
-func (m *Model) dismissReveal() {
-	if m.reveal == nil {
-		return
-	}
-	m.revealDismissedKey = revealKey(m.reveal)
-	m.reveal = nil
-	m.resizeLayout()
-	m.refreshViewportContent()
-}
-
 func (m *Model) applyV2Snapshot(snap *V2Snapshot) {
 	if snap == nil {
 		return
@@ -601,11 +536,6 @@ func (m *Model) applyV2Snapshot(snap *V2Snapshot) {
 	m.v2Watermark = snap.WatermarkSeq
 	for _, sp := range snap.Spaces {
 		m.upsertSpace(sp.Space)
-	}
-	if snap.LatestReveal != nil {
-		if key := revealKey(snap.LatestReveal); key != "" && key != m.revealDismissedKey && (m.reveal == nil || key != revealKey(m.reveal)) {
-			m.showReveal(snap.LatestReveal)
-		}
 	}
 	m.agents = append([]V2Agent(nil), snap.Agents...)
 	for i := range m.agents {
@@ -834,19 +764,6 @@ func (m *Model) applyV2Event(ev V2Event) {
 		}[ev.Kind]
 		ag := V2Agent{Agent: brain.Agent{ID: agentID}, LatestStepSummary: firstNonEmptyString(decodeStringField(fields, "summary"), verb)}
 		m.upsertV2Agent(ag)
-	case brain.EventMsgReveal:
-		var reveal MorningReveal
-		if json.Unmarshal(ev.Data, &reveal) == nil {
-			if reveal.SpaceID == "" {
-				reveal.SpaceID = ev.SpaceID
-			}
-			if reveal.GeneratedAt.IsZero() {
-				reveal.GeneratedAt = m.now()
-			}
-			if key := revealKey(&reveal); key != "" && key != m.revealDismissedKey {
-				m.showReveal(&reveal)
-			}
-		}
 	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
 		var p Space
 		_ = json.Unmarshal(ev.Data, &p)
@@ -939,117 +856,12 @@ func (m Model) topBannerLines(width int) []string {
 		}
 		lines = append(lines, strings.Split(block, "\n")...)
 	}
-	add(m.renderMorningRevealCard(width))
 	add(m.renderBlockedBanner(width))
 	return lines
 }
 
 func (m Model) renderTopBanner(width int) string {
 	return strings.Join(m.topBannerLines(width), "\n")
-}
-
-func (m Model) revealDetailLine(label, value string, width int) string {
-	left := "   " + m.theme.MetaText.Render(label+"  ")
-	avail := max(10, width-ansi.StringWidth(ansi.Strip(left))-1)
-	return clampPaneLine(left+m.theme.TextStyle.Render(clipText(singleLine(value, 200), avail)), width)
-}
-
-func (m Model) morningRevealLines(width int) []string {
-	r := m.reveal
-	if r == nil {
-		return nil
-	}
-	header := " " + m.theme.BadgeInfo.Render("Morning Reveal")
-	if goal := strings.TrimSpace(r.Goal); goal != "" {
-		avail := max(10, width-ansi.StringWidth(ansi.Strip(header))-3)
-		header += "  " + m.theme.AsstLabel.Render(clipText(singleLine(goal, 90), avail))
-	}
-	lines := []string{clampPaneLine(header, width)}
-
-	var stats []string
-	if len(r.Shipped) > 0 {
-		stats = append(stats, fmt.Sprintf("%d shipped", len(r.Shipped)))
-	}
-	if len(r.Previews) > 0 {
-		stats = append(stats, fmt.Sprintf("%d previews", len(r.Previews)))
-	}
-	if len(r.RolledBack) > 0 {
-		stats = append(stats, fmt.Sprintf("%d rolled back", len(r.RolledBack)))
-	}
-	if len(r.ParkedNotes) > 0 {
-		stats = append(stats, fmt.Sprintf("%d parked notes", len(r.ParkedNotes)))
-	}
-	if r.QuotaSpent.Tokens > 0 {
-		stats = append(stats, fmt.Sprintf("%d tokens", r.QuotaSpent.Tokens))
-	}
-	if r.QuotaSpent.CostUSD > 0 {
-		stats = append(stats, fmt.Sprintf("$%.2f", r.QuotaSpent.CostUSD))
-	}
-	if len(r.QuotaSpent.PoolUsedPct) > 0 {
-		pools := make([]string, 0, len(r.QuotaSpent.PoolUsedPct))
-		for pool := range r.QuotaSpent.PoolUsedPct {
-			pools = append(pools, pool)
-		}
-		sort.Strings(pools)
-		for _, pool := range pools {
-			stats = append(stats, fmt.Sprintf("%s %.0f%%", pool, r.QuotaSpent.PoolUsedPct[pool]))
-		}
-	}
-	if len(stats) > 0 {
-		lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(strings.Join(stats, "  ")), width))
-	}
-
-	var details []string
-	for _, item := range r.Shipped {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			details = append(details, m.revealDetailLine("Shipped", trimmed, width))
-		}
-	}
-	for _, rawURL := range r.Previews {
-		display := strings.TrimSpace(rawURL)
-		if display == "" {
-			continue
-		}
-		resolved := resolvePreviewURL(m.baseURL(), display)
-		left := "   " + m.theme.BadgeInfo.Render("Preview") + "  "
-		avail := max(10, width-ansi.StringWidth(ansi.Strip(left))-1)
-		details = append(details, clampPaneLine(left+FormatOSC8Link(resolved, clipText(display, avail)), width))
-	}
-	for _, item := range r.RolledBack {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			details = append(details, m.revealDetailLine("Rolled back", trimmed, width))
-		}
-	}
-	for _, item := range r.ParkedNotes {
-		if trimmed := strings.TrimSpace(item); trimmed != "" {
-			details = append(details, m.revealDetailLine("Parked", trimmed, width))
-		}
-	}
-	if myth := strings.TrimSpace(r.MythDiscovery); myth != "" {
-		details = append(details, m.revealDetailLine("Discovery", myth, width))
-	}
-
-	maxLines := max(2, min(10, m.layout().bodyH-4))
-	room := maxLines - len(lines)
-	if room > 0 && len(details) > 0 {
-		if len(details) <= room {
-			lines = append(lines, details...)
-		} else if room == 1 {
-			lines = append(lines, details[0])
-		} else {
-			lines = append(lines, details[:room-1]...)
-			lines = append(lines, clampPaneLine("   "+m.theme.MetaText.Render(fmt.Sprintf("+%d more", len(details)-(room-1))), width))
-		}
-	}
-	return lines
-}
-
-func (m Model) renderMorningRevealCard(width int) string {
-	lines := m.morningRevealLines(width)
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (m Model) currentSpace() Space {
@@ -1538,144 +1350,6 @@ func (m Model) handleV2Answer(msg v2AnswerMsg) (tea.Model, tea.Cmd) {
 	}
 	m.removeV2Blocked(msg.id)
 	m.notice = "Answered"
-	m.resizeLayout()
-	m.refreshViewportContent()
-	m.syncProgramStatus()
-	return m, nil
-}
-
-func (m Model) handlePlayResult(msg playResultMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		prefix := map[string]string{
-			playKindSketch: "Sketch failed: ", playKindPromote: "Promote failed: ", playKindArena: "Arena failed: ",
-			playKindPick: "Pick failed: ", playKindRemix: "Remix failed: ", playKindOverride: "Override failed: ",
-		}[msg.kind]
-		m.setErrNotice(defaultIfEmpty(prefix, "Play failed: "), msg.err)
-		m.syncProgramStatus()
-		return m, nil
-	}
-	switch msg.kind {
-	case playKindSketch:
-		if msg.sketch == nil {
-			return m, nil
-		}
-		m.surfaceSketch(msg.sketch)
-		m.notice = "Sketch " + firstNonEmptyString(msg.sketch.Name, msg.sketch.ID)
-		m.resizeLayout()
-		m.refreshViewportContent()
-		m.syncProgramStatus()
-		return m, m.ensureAnimTick()
-	case playKindPromote:
-		if msg.sketch == nil {
-			return m, nil
-		}
-		m.surfaceSketch(msg.sketch)
-		spaceID := ""
-		if msg.sketch != nil {
-			spaceID = strings.TrimSpace(msg.sketch.PromotedSpaceID)
-		}
-		if spaceID == "" {
-			m.refreshViewportContent()
-			m.syncProgramStatus()
-			return m, nil
-		}
-		if msg.sketch.PromotedSpace != nil {
-			m.upsertSpace(Space{Project: *msg.sketch.PromotedSpace})
-		}
-		m.notice = "Promoted Sketch to " + spaceID
-		return m.mountProject(spaceID)
-	case playKindArena, playKindPick, playKindRemix:
-		m.playArena = msg.arena
-		if msg.kind == playKindArena {
-			m.notice = "Arena started"
-		} else if msg.kind == playKindRemix {
-			m.notice = "Arena remix ready"
-		} else {
-			winner := "variant"
-			if msg.arena != nil && msg.arena.WinnerAgentID != "" {
-				winner = arenaVariantName(msg.arena, msg.arena.WinnerAgentID)
-			}
-			m.notice = "Picked " + winner
-		}
-		m.resizeLayout()
-		m.refreshViewportContent()
-		m.syncProgramStatus()
-		return m, m.ensureAnimTick()
-	case playKindOverride:
-		m.removeV2Blocked(msg.blockedID)
-		m.notice = "Approved once"
-		m.resizeLayout()
-		m.refreshViewportContent()
-		m.syncProgramStatus()
-		return m, nil
-	}
-	return m, nil
-}
-
-func arenaVariantName(arena *Arena, ref string) string {
-	ref = strings.TrimSpace(ref)
-	if arena == nil || ref == "" {
-		return ref
-	}
-	for _, v := range append(append([]ArenaVariant(nil), arena.Variants...), arena.Remixes...) {
-		if strings.EqualFold(v.AgentID, ref) || strings.EqualFold(v.Name, ref) || strings.EqualFold(v.Label, ref) {
-			if n := firstNonEmptyString(v.Name, v.AgentID); n != "" {
-				return n
-			}
-		}
-	}
-	return ref
-}
-
-func (m Model) handleFlowResult(msg flowResultMsg) (tea.Model, tea.Cmd) {
-	if msg.err != nil {
-		if msg.kind == flowKindReveal && strings.Contains(strings.ToLower(msg.err.Error()), "not found") {
-			m.appendSystem("No Morning Reveal yet.")
-			m.syncProgramStatus()
-			return m, nil
-		}
-		prefix := map[string]string{
-			flowKindCook: "Cook failed: ", flowKindLive: "Make live failed: ", flowKindRule: "Rule failed: ",
-			flowKindRules: "Rules failed: ", flowKindWatch: "Watcher failed: ", flowKindReveal: "Reveal failed: ",
-		}[msg.kind]
-		m.setErrNotice(defaultIfEmpty(prefix, "Flow failed: "), msg.err)
-		m.syncProgramStatus()
-		return m, nil
-	}
-	switch msg.kind {
-	case flowKindCook, flowKindReveal:
-		if msg.reveal != nil {
-			m.showReveal(msg.reveal)
-			m.notice = pick(msg.kind == flowKindCook, "Morning Reveal ready", "Latest Morning Reveal")
-		}
-	case flowKindLive:
-		if msg.live != nil && strings.TrimSpace(msg.live.URL) != "" {
-			m.notice = "Live at " + msg.live.URL
-			if msg.live.Warning != "" {
-				m.notice += ". " + msg.live.Warning
-			}
-			m.appendSystem(m.notice)
-		}
-	case flowKindRule, flowKindWatch:
-		if msg.note != "" {
-			m.notice = msg.note
-			m.appendSystem(msg.note)
-		}
-	case flowKindRules:
-		if msg.note != "" {
-			m.notice = msg.note
-		}
-		if len(msg.rules) == 0 {
-			m.appendSystem("No rules yet.")
-		} else {
-			lines := []string{"Rules"}
-			for i, rule := range msg.rules {
-				state := pick(rule.Enabled, "enabled", "disabled")
-				lines = append(lines, fmt.Sprintf("%d. [%s] %s (%s)", i+1, state, rule.Title, rule.Kind))
-			}
-			m.appendSystem(strings.Join(lines, "\n"))
-		}
-	}
 	m.resizeLayout()
 	m.refreshViewportContent()
 	m.syncProgramStatus()

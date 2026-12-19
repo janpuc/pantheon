@@ -236,43 +236,6 @@ func (a *appleProvider) StreamComplete(ctx context.Context, req CompleteRequest,
 	return SanitizeGhostSuffix(req.Prefix, cbState.final.String()), nil
 }
 
-func (a *appleProvider) ClassifyCommand(ctx context.Context, req ClassifyCommandRequest) (CommandRisk, error) {
-	fast, auth := ClassifyCommandFast(req.Command)
-	if auth {
-		return fast, nil
-	}
-	if !a.demoted.Load() {
-		b, err := json.Marshal(req)
-		if err == nil {
-			cJSON := C.CString(string(b))
-			defer C.free(unsafe.Pointer(cJSON))
-			var outBuf [1024]C.char
-			if C.pantheon_apple_classify_cmd(cJSON, &outBuf[0], C.int(len(outBuf))) == 0 {
-				var res struct {
-					Risk  string `json:"risk"`
-					Gloss string `json:"gloss"`
-				}
-				if json.Unmarshal([]byte(C.GoString(&outBuf[0])), &res) == nil {
-					gloss := SanitizeCommandGloss(res.Gloss)
-					if gloss != "" {
-						risk := NormalizeRiskLevel(res.Risk)
-						if fast.Risk == RiskDestructive {
-							risk = RiskDestructive
-						}
-						return CommandRisk{Risk: risk, Gloss: gloss}, nil
-					}
-				}
-			} else if ctx.Err() == nil {
-				a.checkAndDemoteIfUnavailable()
-			}
-		}
-	}
-	if a.remote != nil {
-		return a.remote.ClassifyCommand(ctx, req)
-	}
-	return fast, nil
-}
-
 func (a *appleProvider) SummarizeTitle(ctx context.Context, req TabTitleRequest) (string, error) {
 	if !a.demoted.Load() {
 		b, err := json.Marshal(req)

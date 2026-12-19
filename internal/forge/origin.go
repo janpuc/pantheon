@@ -23,7 +23,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/ssh"
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
@@ -658,38 +657,6 @@ func (m *Manager) SmartHTTPHandler() http.Handler {
 			http.NotFound(w, r)
 		}
 	})
-}
-
-// ServeSSHGit executes git-upload-pack or git-receive-pack directly over an SSH session.
-func (m *Manager) ServeSSHGit(ctx context.Context, sess ssh.Session, service, rawRepo string) error {
-	subcmd, valid := gitServiceSubcommand(service)
-	if !valid {
-		return fmt.Errorf("unsupported git service: %q", service)
-	}
-	spaceID, ok := parseRepoSlug(rawRepo)
-	if !ok {
-		return fmt.Errorf("invalid repository path: %q", rawRepo)
-	}
-
-	repoPath, err := m.EnsureRepo(ctx, spaceID)
-	if err != nil {
-		return fmt.Errorf("prepare repository %s: %w", spaceID, err)
-	}
-
-	cmd := gitCommand(ctx, "", subcmd, repoPath)
-	cmd.Stdin = sess
-	cmd.Stdout = sess
-	cmd.Stderr = sess.Stderr()
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s %s: %w", service, spaceID, err)
-	}
-
-	if service == "git-receive-pack" {
-		if _, err := m.RefreshSymbols(ctx, spaceID); err != nil {
-			m.Logger.Warn("ssh git symbol refresh failed", "space", spaceID, "err", err)
-		}
-	}
-	return nil
 }
 
 func parseSmartHTTPPath(urlPath string) (spaceID, endpoint string, ok bool) {

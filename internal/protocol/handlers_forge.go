@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,10 @@ import (
 
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/forge"
+	"github.com/janpuc/pantheon/internal/router"
 	"github.com/janpuc/pantheon/internal/telemetry"
+	"github.com/janpuc/pantheon/internal/workflow"
+	"io"
 )
 
 func (s *Server) forge() *forge.Manager {
@@ -306,5 +310,90 @@ func (s *Server) handleForkForgeChange() http.HandlerFunc {
 		s.publishForgeChange(map[string]any{"change_id": forked.ID, "space_id": forked.SpaceID, "status": forked.Status, "action": "fork", "parent_id": id})
 		s.refreshForgeMetrics(r.Context())
 		return map[string]any{"change": forked}, nil
+	})
+}
+
+func forgeActionError(err error) error {
+	if errors.Is(err, brain.ErrStateChanged) {
+		return wrapErr(http.StatusConflict, err)
+	}
+	return wrapErr(http.StatusBadRequest, err)
+}
+
+func (s *Server) retryForgeInput(ctx context.Context, ch *brain.ForgeChange, suppliedBrief, model string, role router.Role) (workflow.RunInput, error) {
+	if s.Workflows == nil || s.Workflows.Router == nil {
+		return workflow.RunInput{}, errStatus(http.StatusServiceUnavailable, "The worker is not available.")
+	}
+	brief := ch.Brief
+	var budget brain.RunBudget
+	if run, err := s.Brain.Store.GetRun(ctx, ch.RunID); err == nil {
+		brief = firstNonEmptyStr(brief, run.Brief)
+		budget = run.Budget
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return workflow.RunInput{}, err
+	}
+	if strings.TrimSpace(brief) == "" {
+		brief = strings.TrimSpace(suppliedBrief)
+		if brief == "" {
+			return workflow.RunInput{}, errStatus(http.StatusConflict, "The original brief was not saved. Supply the brief with this request.")
+		}
+	}
+	if model != "" {
+		cfg, found := s.Workflows.Router.ModelConfigFor(model)
+		if !found || !cfg.IsEnabled() {
+			return workflow.RunInput{}, errStatus(http.StatusConflict, "This model is no longer available for a build.")
+		}
+		if s.Workflows.Router.IsFrontier(model) {
+			role = router.RoleDeep
+		}
+	}
+	return workflow.RunInput{ProjectID: ch.SpaceID, Brief: brief, Title: ch.Title, Model: model, Role: string(role), RetryOf: ch.ID, Budget: budget}, nil
+}
+
+func (s *Server) handleRetryForgeChange() http.HandlerFunc {
+	return ep(http.StatusAccepted, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.GetForgeChange(ctx, id)
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		if ch.Status != brain.ForgeStatusFailed && ch.Status != brain.ForgeStatusAbandoned && ch.Status != brain.ForgeStatusDeclined {
+			return nil, errStatus(http.StatusConflict, "Only failed, abandoned or declined changes can be retried here.")
+		}
+		var request struct {
+			Model string `json:"model"`
+			Brief string `json:"brief"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			return nil, errStatus(http.StatusBadRequest, "The retry request is not valid JSON.")
+		}
+		in, err := s.retryForgeInput(ctx, ch, request.Brief, strings.TrimSpace(request.Model), router.RoleCode)
+		if err != nil {
+			return nil, err
+		}
+		run, err := s.Workflows.StartRun(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		retry, err := s.Brain.Store.GetForgeChangeByRun(ctx, run.ID)
+		return map[string]any{"change": retry, "run": run}, err
+	})
+}
+
+func (s *Server) handleRestoreForgeChange() http.HandlerFunc {
+	return ep(http.StatusOK, func(r *http.Request) (any, error) {
+		ctx, id := r.Context(), forgeRequestReference(r, "id")
+		ch, err := s.Brain.Store.RestoreForgeChange(ctx, id)
+		if errors.Is(err, brain.ErrStateChanged) {
+			return nil, errStatus(http.StatusConflict, "This change cannot be restored. Retry the build instead.")
+		}
+		if err != nil {
+			return nil, wrapNotFound(err, "forge change", id, http.StatusInternalServerError)
+		}
+		s.Broker.Publish("FORGE_UPDATED", map[string]any{"change_id": ch.ID, "space_id": ch.SpaceID, "status": ch.Status, "action": "restore"})
+		if ch.Gate != nil {
+			s.Broker.Publish("INBOX_UPDATED", map[string]any{"space_id": ch.SpaceID, "task_id": ch.Gate.TaskID})
+		}
+		return map[string]any{"change": ch}, nil
 	})
 }

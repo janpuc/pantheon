@@ -102,10 +102,6 @@ func (s *stubLocalAIProvider) StreamComplete(_ context.Context, _ localai.Comple
 	return b.String(), nil
 }
 
-func (s *stubLocalAIProvider) ClassifyCommand(_ context.Context, _ localai.ClassifyCommandRequest) (localai.CommandRisk, error) {
-	return s.risk, nil
-}
-
 func (s *stubLocalAIProvider) SummarizeTitle(_ context.Context, _ localai.TabTitleRequest) (string, error) {
 	return s.tabTitle, nil
 }

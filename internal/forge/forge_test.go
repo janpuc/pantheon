@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"io"
@@ -18,10 +16,7 @@ import (
 	"testing"
 	"time"
 
-	charmssh "github.com/charmbracelet/ssh"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/sshserver"
-	"golang.org/x/crypto/ssh"
 )
 
 func newTestForge(t *testing.T) (*Manager, *brain.Store) {
@@ -605,77 +600,6 @@ func TestSmartHTTPGzipRequestAndServeSSHGit(t *testing.T) {
 		t.Fatalf("expected 200 OK for gzipped upload-pack, got %d", resp.StatusCode)
 	}
 
-	// 2. Verify ServeSSHGit wired into sshserver handles real git-upload-pack over SSH.
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatalf("new signer: %v", err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatalf("new public key: %v", err)
-	}
-
-	srv, err := sshserver.New(sshserver.Config{
-		Addr:           "127.0.0.1:0",
-		HostKeyPath:    filepath.Join(t.TempDir(), "ssh_host_ed25519_key"),
-		AuthorizedKeys: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " dev@pantheon\n",
-		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		GitHandler: func(sess charmssh.Session, service, repoPath string) error {
-			return mgr.ServeSSHGit(sess.Context(), sess, service, repoPath)
-		},
-	})
-	if err != nil {
-		t.Fatalf("sshserver.New: %v", err)
-	}
-	if err := srv.Start(); err != nil {
-		t.Fatalf("sshserver.Start: %v", err)
-	}
-	defer func() {
-		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shCtx)
-	}()
-
-	client, err := ssh.Dial("tcp", srv.Addr(), &ssh.ClientConfig{
-		User:            "dev",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("ssh.Dial: %v", err)
-	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	// Send git flush packet "0000" so git-upload-pack advertises refs and exits cleanly.
-	sess.Stdin = strings.NewReader("0000")
-	out, err := sess.CombinedOutput("git-upload-pack '/git/ssh-demo.git'")
-	if err != nil {
-		t.Fatalf("ssh git-upload-pack failed: %v (out=%q)", err, string(out))
-	}
-	if !strings.Contains(string(out), "refs/heads/main") {
-		t.Fatalf("expected refs/heads/main advertisement from ServeSSHGit, got %q", string(out))
-	}
-
-	// Reject traversal paths over SSH.
-	badSess, err := client.NewSession()
-	if err != nil {
-		t.Fatalf("NewSession bad: %v", err)
-	}
-	defer badSess.Close()
-	if out, err := badSess.CombinedOutput("git-upload-pack '../../etc/passwd'"); err == nil {
-		t.Fatalf("expected traversal rejection, got output %q", string(out))
-	}
 }
 
 func TestLandEmptyCommitAndBestEffortMirrorRedaction(t *testing.T) {

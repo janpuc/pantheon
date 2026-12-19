@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -163,36 +162,5 @@ func (s *Server) handleListIncidents() http.HandlerFunc {
 	return ep(http.StatusOK, func(r *http.Request) (any, error) {
 		incidents, err := s.Brain.Store.ListIncidents(r.Context(), strings.TrimSpace(r.URL.Query().Get("space_id")))
 		return map[string]any{"incidents": nonNil(incidents), "count": len(incidents)}, err
-	})
-}
-
-func (s *Server) handleStartCook() http.HandlerFunc {
-	return jsonEP(http.StatusOK, func(r *http.Request, in workflow.CookInput) (any, error) {
-		if s.Workflows == nil {
-			return nil, errStatus(http.StatusServiceUnavailable, "workflow manager is not configured")
-		}
-		reveal, err := s.Workflows.StartOvernightCook(r.Context(), in)
-		if err != nil {
-			return nil, wrapErr(http.StatusBadRequest, err)
-		}
-		return reveal, nil
-	})
-}
-
-func (s *Server) latestMorningReveal(ctx context.Context, spaceID string) (*workflow.MorningReveal, error) {
-	if s.Workflows == nil || s.Brain == nil || s.Brain.Store == nil {
-		return nil, sql.ErrNoRows
-	}
-	return s.Workflows.LatestMorningReveal(ctx, strings.TrimSpace(spaceID))
-}
-
-func (s *Server) handleLatestReveal() http.HandlerFunc {
-	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		spaceID := strings.TrimSpace(r.URL.Query().Get("space_id"))
-		reveal, err := s.latestMorningReveal(r.Context(), spaceID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, wrapNotFound(err, "reveal", firstNonEmptyStr(spaceID, "latest"), http.StatusInternalServerError)
-		}
-		return reveal, err
 	})
 }

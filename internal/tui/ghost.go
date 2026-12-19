@@ -543,15 +543,6 @@ func (m Model) activeLocalAI() localai.Provider {
 	return nil
 }
 
-func bindBridgeClassifier(br *LocalBridgeClient, prov localai.Provider) {
-	if br != nil && prov != nil && prov.Name() != "off" {
-		br.SetCommandClassifier(func(ctx context.Context, command, cwd string) localai.CommandRisk {
-			risk, _ := prov.ClassifyCommand(ctx, localai.ClassifyCommandRequest{Command: command, Cwd: cwd})
-			return risk
-		})
-	}
-}
-
 func (m Model) shouldScheduleAppleRecoveryProbe() bool {
 	req := localai.NormalizeProviderMode(m.provider)
 	if req != "auto" && req != "apple" {
@@ -580,7 +571,6 @@ func (m Model) handleAppleRecoveryTick() (tea.Model, tea.Cmd) {
 	if st := localai.InspectStatus(m.provider); st.Active == "apple" && st.AppleAvailable {
 		m.initLocalAI(m.provider)
 		promoted := m.localAI
-		bindBridgeClassifier(m.bridge, promoted)
 		m.notice = "Apple Neural Engine ready"
 		prewarmReq := m.buildPrewarmRequest(m.latestAssistantReplySnippet())
 		return m, withTimeoutCmd(2*time.Second, func(ctx context.Context) tea.Msg { promoted.Prewarm(ctx, prewarmReq); return nil })

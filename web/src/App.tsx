@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
 import { MoreHorizontal } from "lucide-react";
-import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type MorningReveal, type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
+import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
 import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, isAgentActive } from "./agents";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import AgentDiveView from "./components/AgentDiveView";
@@ -80,7 +80,6 @@ export default function App() {
   const [blocked, setBlocked] = useState<BlockedItemV2[]>([]);
   const [previews, setPreviews] = useState<PreviewV2[]>([]);
   const [events, setEvents] = useState<V2Event[]>([]);
-  const [reveal, setReveal] = useState<MorningReveal | null>(null);
   const [changes, setChanges] = useState<ForgeChange[]>([]);
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [space, setSpace] = useState("");
@@ -175,7 +174,6 @@ export default function App() {
       if (stopped) return;
       if (snap) {
         setProjects(snap.spaces || []); setAgents(snap.agents || []); setBlocked(snap.blocked || []); setPreviews(snap.previews || []);
-        if (snap.latest_reveal?.generated_at !== dismissedReveal.current) setReveal(snap.latest_reveal || null);
       }
       unsubscribe = subscribeEventsV2(snap?.watermark_seq || 0, { onEvent: (ev) => {
         setEvents((prev) => [...prev.slice(-199), ev]);
@@ -183,7 +181,6 @@ export default function App() {
         if (ev.kind.startsWith("blocked.")) setBlocked((prev) => applyBlockedEvent(prev, ev));
         if (ev.kind.startsWith("preview.")) setPreviews((prev) => applyPreviewEvent(prev, ev));
         if (ev.kind.startsWith("space.")) setProjects((prev) => applyProjectEvent(prev, ev));
-        if (ev.kind === "msg.reveal") setReveal(ev.data as unknown as MorningReveal);
       } });
     })();
     const queueRefresh = () => { if (!timer) timer = window.setTimeout(() => { timer = 0; void refresh(); }, 180); };
@@ -293,7 +290,6 @@ export default function App() {
           projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={ghost} composerInputRef={composer}
           onOpenPeek={(q) => { setPeek(q || ""); setSheet("Question"); }} onRefresh={refresh} onTurnSettled={(id) => { void refreshThread(id); if (id !== spaceRef.current) void refreshThread(); }}
           forgeChanges={changes} activeSteps={status?.active_run_steps || {}} agents={agentsHere}
-          reveal={reveal} onDismissReveal={() => { dismissedReveal.current = reveal?.generated_at || ""; setReveal(null); }}
           question={question} firstQuestion={questions[0]} onQuestion={setQuestionID} onAnswer={submitAnswer}
           onOpenAgent={openAgent} onNavigate={(target) => { if (target.space_id) openSpace(target.space_id); else if (target.run_id) openAgent(target.run_id); }}
           onCommand={onCommand} showToast={showToast} />

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
@@ -107,35 +106,6 @@ func (s *Server) guardRemoteWorkers(next http.HandlerFunc) http.HandlerFunc {
 		ctx := context.WithValue(r.Context(), remoteWorkerContextKey{}, scope)
 		next(w, r.WithContext(ctx))
 	}
-}
-
-func (s *Server) handleRSIMetrics() http.HandlerFunc {
-	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		since := time.Time{}
-		if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
-			if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
-				since = parsed
-			} else if duration, derr := time.ParseDuration(raw); derr == nil {
-				since = time.Now().UTC().Add(-duration)
-			} else {
-				return nil, errStatus(http.StatusBadRequest, "since must be RFC3339 or a Go duration such as 24h")
-			}
-		}
-		return s.Brain.Store.EvaluateFriction(r.Context(), since)
-	})
-}
-
-func (s *Server) handleMythScout() http.HandlerFunc {
-	return ep(http.StatusOK, func(r *http.Request) (any, error) {
-		if s.Workflows == nil {
-			return nil, errStatus(http.StatusServiceUnavailable, "workflow manager is not configured")
-		}
-		discovery, err := s.Workflows.ScoutMyth(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"found": discovery != nil, "discovery": discovery, "myth": discovery}, nil
-	})
 }
 
 func (s *Server) handleEnqueueRemoteJob() http.HandlerFunc {

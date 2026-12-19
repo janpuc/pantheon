@@ -1171,9 +1171,7 @@ func (s *Store) FinalizeRun(ctx context.Context, r *Run) error {
 	if r.Status == "timed_out" {
 		s.notify(ctx, PulseForgeUpdated, r.ProjectID, "chg-"+r.ID)
 	}
-	s.recordRunLessonByIDBestEffort(ctx, r.ID)
 	if r.Status == "timed_out" {
-		s.recordForgeLessonByRunBestEffort(ctx, r.ID)
 	}
 	return nil
 }
@@ -1254,7 +1252,6 @@ func (s *Store) CancelRun(ctx context.Context, id, reason string) (*Run, error) 
 	if err == nil {
 		// A cancellation is not a judgment on the change, and Code Mode can cancel runs,
 		// so it never records a negative Forge lesson. Only a human discard does.
-		s.recordRunLessonBestEffort(readCtx, out)
 	}
 	return out, err
 }
@@ -2035,7 +2032,6 @@ func (s *Store) SaveForgeChange(ctx context.Context, c *ForgeChange, expected Fo
 	}
 	c.ShortID, c.Number, c.DisplayID = savedShortID, number, ForgeDisplayID(number)
 	s.notify(ctx, PulseForgeUpdated, c.SpaceID, c.ID)
-	s.recordForgeLessonBestEffort(ctx, c)
 	return nil
 }
 

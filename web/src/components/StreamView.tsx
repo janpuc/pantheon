@@ -1,8 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type RefObject } from "react";
 import { ArrowUp, Check, Copy, Download, FileText, Paperclip, X } from "lucide-react";
-import { apiFetch, artifactDownloadUrl, authHeaders, formatApiError, isTransientStatus, readSSEStream, sleepAbortable, uploadArtifact, type ArtifactMeta, type AgentV2, type BlockedItemV2, type DispatchRef, type ForgeChange, type MorningReveal, type Project, type RunStep, type ToolTrace } from "../api";
+import { apiFetch, artifactDownloadUrl, authHeaders, formatApiError, isTransientStatus, readSSEStream, sleepAbortable, uploadArtifact, type ArtifactMeta, type AgentV2, type BlockedItemV2, type DispatchRef, type ForgeChange, type type Project, type RunStep, type ToolTrace } from "../api";
 import { agentDisplayName } from "../agents";
-import { MorningRevealCard } from "./MorningRevealCard";
 import { RunCardRow } from "./RunCardRow";
 import { QuestionDock } from "./QuestionDock";
 import { useGhostAutocomplete } from "../hooks/useGhostAutocomplete";
@@ -196,7 +195,6 @@ interface StreamViewProps {
   forgeChanges: ForgeChange[];
   activeSteps: Record<string, RunStep>;
   agents: AgentV2[];
-  reveal?: MorningReveal | null;
   onDismissReveal: () => void;
   question?: BlockedItemV2;
   firstQuestion?: BlockedItemV2;
@@ -210,8 +208,7 @@ interface StreamViewProps {
 
 export default function StreamView({
   messages, setMessages, mountedProject, project, projects, foregroundModel, autocompleteEnabled,
-  composerInputRef, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents,
-  reveal, onDismissReveal, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
+  composerInputRef, onOpenPeek, onRefresh, onTurnSettled, forgeChanges, activeSteps, agents, question, firstQuestion, onQuestion, onAnswer, onOpenAgent, onNavigate, onCommand, showToast,
 }: StreamViewProps) {
   const [composer, setComposer] = useState("");
   const [forkMode, setForkMode] = useState(false);

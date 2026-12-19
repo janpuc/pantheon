@@ -132,7 +132,6 @@ When a failing test depends on live behavior, use query_metrics or query_logs if
 	if inputs != "" {
 		out.Brief += "\n\nMaterialized input files (write downloadable output files to /workspace/.pantheon/outputs/):\n" + inputs
 	}
-	out.System = m.applyLessonsToSystem(ctx, in, out.System)
 	return out, nil
 }
 
@@ -655,7 +654,7 @@ func isAgentVerificationCall(name, rawArgs string) bool {
 var (
 	agentVerifyCdPrefix   = regexp.MustCompile(`^cd\s+[\w./-]+\s*&&\s*`)
 	agentVerifyEnvPrefix  = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*=\S*\s+)+`)
-	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint|go\s+run\s+\./tools/rsi)\b`)
+	agentVerifyCommand    = regexp.MustCompile(`^(?:go\s+(?:test|vet)|gofmt|npm\s+(?:run\s+build|test)|helm\s+lint|mise\s+x\s+\S+\s+--\s+helm\s+lint)\b`)
 	agentVerifyMutating   = regexp.MustCompile(`(?:^|\s)-{1,2}(?:w|c|fix|update|write|o|outputdir|coverprofile|cpuprofile|memprofile|blockprofile|mutexprofile|trace|test\.\w*profile|test\.trace|test\.outputdir)(?:[\s=]|$)`)
 	agentVerifyPipeFilter = regexp.MustCompile(`^(?:head|tail|grep|sort|uniq|wc|cat)\b`)
 )

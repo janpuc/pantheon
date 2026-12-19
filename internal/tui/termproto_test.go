@@ -6,9 +6,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/janpuc/pantheon/internal/brain"
-	"github.com/janpuc/pantheon/internal/config"
 )
 
 func TestSupportsSyncOutputAndWriter(t *testing.T) {
@@ -293,42 +291,5 @@ func TestOSC99FormatParseFallbackAndModelFocus(t *testing.T) {
 	m = updated.(Model)
 	if !strings.Contains(notifyBuf.String(), "\x1b]9;Pantheon Worker Done: demo run succeeded\x07") {
 		t.Fatalf("expected OSC 9 fallback notification in Sanctuary, got %q", notifyBuf.String())
-	}
-}
-
-func TestNewSSHModelPureRemoteFirst(t *testing.T) {
-	var out bytes.Buffer
-	renderer := lipgloss.NewRenderer(&out)
-	opts := RunOptions{
-		BaseURL:        "http://pantheond.example:8080",
-		Token:          "ssh-tok",
-		InitialProject: "alpha",
-		PinnedDir:      "/should/be/ignored",
-		Theme:          "dark",
-		UI:             config.UIConfig{Images: true},
-		Autocomplete:   true,
-	}
-	m := NewSSHModel(opts, renderer)
-	if !m.isSSH {
-		t.Fatal("expected NewSSHModel to set isSSH=true")
-	}
-	if m.inlineImagesEnabled {
-		t.Fatal("expected NewSSHModel to disable inline images")
-	}
-	if m.pinnedDir != "" || m.bridge != nil {
-		t.Fatalf("expected NewSSHModel to stay pure remote-first, got pinnedDir=%q bridge=%v", m.pinnedDir, m.bridge)
-	}
-	if m.statusReporter == nil || m.statusReporter.enabled {
-		t.Fatal("expected NewSSHModel statusReporter to be disabled/safe for SSH")
-	}
-	if m.progressReporter == nil || m.progressReporter.enabled {
-		t.Fatal("expected NewSSHModel progressReporter to be disabled/safe for SSH")
-	}
-	// ! commands must be blocked cleanly in SSH mode.
-	nm := m
-	next, _ := nm.startLocalCommand("ls")
-	nm = next.(Model)
-	if nm.localCmdRunning || !strings.Contains(nm.notice, "off in SSH") {
-		t.Fatalf("expected ! command to be disabled in SSH sessions, got notice=%q", nm.notice)
 	}
 }

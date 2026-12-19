@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,13 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/ssh"
 	"github.com/janpuc/pantheon/internal/auth"
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/codemode"
-	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/fabric"
 	"github.com/janpuc/pantheon/internal/forge"
@@ -32,9 +27,7 @@ import (
 	"github.com/janpuc/pantheon/internal/sandboxsec"
 	"github.com/janpuc/pantheon/internal/serverconfig"
 	"github.com/janpuc/pantheon/internal/spotlight"
-	"github.com/janpuc/pantheon/internal/sshserver"
 	"github.com/janpuc/pantheon/internal/telemetry"
-	"github.com/janpuc/pantheon/internal/tui"
 	"github.com/janpuc/pantheon/internal/usage"
 	"github.com/janpuc/pantheon/internal/workflow"
 	"github.com/janpuc/pantheon/web"
@@ -165,40 +158,8 @@ func (w *workflowRunStarter) CancelRun(ctx context.Context, runID, reason string
 	return w.wf.CancelRun(ctx, runID, reason)
 }
 
-type workflowPlayAdapter struct {
-	wf *workflow.Manager
-}
-
-func (a *workflowPlayAdapter) StartSketch(ctx context.Context, in codemode.SketchInput) (any, error) {
-	return a.wf.StartSketch(ctx, workflow.SketchInput{Prompt: in.Prompt, Model: in.Model, Kind: in.Kind})
-}
-
-func (a *workflowPlayAdapter) PromoteSketch(ctx context.Context, sketchID string, in codemode.PromoteSketchInput) (any, error) {
-	return a.wf.PromoteSketch(ctx, sketchID, workflow.PromoteSketchInput{
-		SpaceID: in.SpaceID, Name: in.Name, Stage: brain.ProjectStage(in.Stage),
-	})
-}
-
-func (a *workflowPlayAdapter) StartArena(ctx context.Context, in codemode.ArenaInput) (any, error) {
-	return a.wf.StartArena(ctx, workflow.ArenaInput{
-		SpaceID: in.SpaceID, Prompt: in.Prompt, Models: in.Models, Count: in.Count,
-	})
-}
-
-func (a *workflowPlayAdapter) PickArena(ctx context.Context, arenaID string, in codemode.ArenaPickInput) (any, error) {
-	return a.wf.PickArena(ctx, arenaID, workflow.ArenaPickInput{
-		WinnerAgentID: in.WinnerAgentID, RemixPrompt: in.RemixPrompt, SourceAgentIDs: in.SourceAgentIDs,
-	})
-}
-
 type workflowFlowAdapter struct {
 	wf *workflow.Manager
-}
-
-func (a *workflowFlowAdapter) StartOvernightCook(ctx context.Context, in codemode.CookInput) (any, error) {
-	return a.wf.StartOvernightCook(ctx, workflow.CookInput{
-		SpaceID: in.SpaceID, Goal: in.Goal, UntilAt: in.UntilAt, MaxPoolUsedPct: in.MaxPoolUsedPct, MaxRuns: in.MaxRuns,
-	})
 }
 
 func (a *workflowFlowAdapter) MakeSpaceLive(ctx context.Context, in codemode.MakeLiveInput) (any, error) {
@@ -403,7 +364,6 @@ func main() {
 	})
 	cmEngine.Runs = &workflowRunStarter{wf: wfManager}
 	cmEngine.Forge = &forgeCodeModeAdapter{Manager: forgeMgr}
-	cmEngine.Play = &workflowPlayAdapter{wf: wfManager}
 	cmEngine.Flow = &workflowFlowAdapter{wf: wfManager}
 
 	authenticator, err := auth.New(ctx, auth.Config{
@@ -605,21 +565,6 @@ func main() {
 		}
 	})
 
-	// Periodic Watch & Wake + opt-in Spare-Quota Harvesting loop (every 10 minutes).
-	runPeriodic(ctx, 10*time.Minute, 25*time.Second, 0, func(wctx context.Context) {
-		if woken, err := wfManager.EvaluateWakeConditions(wctx, cmEngine.Web); err == nil && len(woken) > 0 {
-			logger.Info("watch and wake triggered projects", "projects", woken)
-		}
-		snap := usageMgr.Snapshot()
-		quotaList := make([]usage.PlanQuota, 0, len(snap))
-		for _, q := range snap {
-			quotaList = append(quotaList, q)
-		}
-		if actions, err := wfManager.RunSpareQuotaHarvest(wctx, quotaList, false); err == nil && len(actions) > 0 {
-			logger.Info("spare-quota harvest executed", "count", len(actions))
-		}
-	})
-
 	// Bounded self-tending watchers tick every 5 minutes.
 	runPeriodic(ctx, 5*time.Minute, 30*time.Second, 0, func(wctx context.Context) {
 		results, err := wfManager.RunDueWatchers(wctx, time.Now().UTC())
@@ -638,76 +583,16 @@ func main() {
 		}
 	})
 
-	// Low-priority nightly Myth Hunter scout uses spare background quota and tucks one discovery into the next reveal.
-	runPeriodic(ctx, 24*time.Hour, 30*time.Second, 5*time.Minute, func(mctx context.Context) {
-		discovery, err := wfManager.ScoutMyth(mctx)
-		if err != nil {
-			logger.Warn("myth hunter scout failed", "err", err)
-			return
-		}
-		if discovery != nil {
-			logger.Info("myth hunter discovered a signal", "kind", discovery.Kind, "title", discovery.Title)
-		}
-	})
-
-	// Gentle 14-day momentum parks idle Building Spaces quietly every 6 hours.
-	runPeriodic(ctx, 6*time.Hour, 30*time.Second, 0, func(dctx context.Context) {
-		if n, err := wfManager.RunGentleMomentumCheck(dctx); err != nil {
-			logger.Warn("periodic gentle momentum check failed", "err", err)
-		} else if n > 0 {
-			logger.Info("gentle momentum quietly parked idle spaces", "count", n)
-		}
-	})
-
 	httpSrv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           httpHandler,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	var sshSrv *sshserver.Server
-	if sshAddr := envTrim("PANTHEON_SSH_ADDR"); sshAddr != "" {
-		_, httpPort, err := net.SplitHostPort(listenAddr)
-		if err != nil || httpPort == "" {
-			httpPort = "8080"
-		}
-		internalBaseURL := "http://127.0.0.1:" + httpPort
-		internalToken := os.Getenv("PANTHEON_AUTH_TOKEN")
-		var sshErr error
-		sshSrv, sshErr = sshserver.New(sshserver.Config{
-			Addr:               sshAddr,
-			HostKeyPath:        envOr("PANTHEON_SSH_HOST_KEY_PATH", "/data/ssh_host_ed25519_key"),
-			AuthorizedKeys:     os.Getenv("PANTHEON_SSH_AUTHORIZED_KEYS"),
-			AuthorizedKeysFile: envTrim("PANTHEON_SSH_AUTHORIZED_KEYS_FILE"),
-			Logger:             logger,
-			GitHandler: func(sess ssh.Session, service, repoPath string) error {
-				return forgeMgr.ServeSSHGit(sess.Context(), sess, service, repoPath)
-			},
-			ModelFactory: func(_ ssh.Session, renderer *lipgloss.Renderer) tea.Model {
-				return tui.NewSSHModel(tui.RunOptions{
-					BaseURL:      internalBaseURL,
-					Token:        internalToken,
-					Theme:        "dark",
-					Autocomplete: true,
-					UI:           config.DefaultUIConfig(),
-				}, renderer)
-			},
-		})
-		if sshErr != nil {
-			logger.Error("failed to initialize embedded SSH TUI server", "addr", sshAddr, "err", sshErr)
-		} else if startErr := sshSrv.Start(); startErr != nil {
-			logger.Error("failed to start embedded SSH TUI server", "addr", sshAddr, "err", startErr)
-			sshSrv = nil
-		}
-	}
-
 	go func() {
 		<-ctx.Done()
 		shCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if sshSrv != nil {
-			_ = sshSrv.Shutdown(shCtx)
-		}
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 

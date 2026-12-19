@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/janpuc/pantheon/internal/brain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/janpuc/pantheon/internal/brain"
 )
 
 func osCall(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -27,89 +26,6 @@ func osCall(t *testing.T, handler http.Handler, method, path, body string) *http
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
-}
-
-func TestOSRSIMetricsAndAgentDiveVoluntaryInvariant(t *testing.T) {
-	_, store, handler := newFlowTestServer(t)
-	ctx := context.Background()
-	if err := store.UpsertProject(ctx, &brain.Project{ID: "space-a", Name: "Space A", Stage: brain.StageLive}); err != nil {
-		t.Fatal(err)
-	}
-	agent := &brain.Agent{ID: "dive-agent", SpaceID: "space-a", Name: "dive-agent", Purpose: "build", Status: "stalled", WaitReason: "stalled"}
-	if err := store.CreateAgent(ctx, agent); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendOrderedEvent(ctx, brain.OrderedEventInput{
-		SpaceID: "space-a", AgentID: agent.ID, Kind: brain.EventMsgUser, Data: json.RawMessage(`{"text":"Why did you stop?"}`),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	metricsCall := func() brain.FrictionReport {
-		rec := osCall(t, handler, http.MethodGet, "/api/v1/rsi/metrics?since=24h", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET rsi metrics status=%d body=%s", rec.Code, rec.Body.String())
-		}
-		var report brain.FrictionReport
-		if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
-			t.Fatal(err)
-		}
-		return report
-	}
-	before := metricsCall()
-	if before.LivenessQuestions != 1 || before.ForcedFrictionTotal() != 1 {
-		t.Fatalf("before metrics = %+v", before)
-	}
-	for i := 0; i < 5; i++ {
-		rec := osCall(t, handler, http.MethodGet, "/api/v1/agents/dive-agent", "")
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dive-agent") {
-			t.Fatalf("GET agent dive status=%d body=%s", rec.Code, rec.Body.String())
-		}
-	}
-	after := metricsCall()
-	if after.ForcedFrictionTotal() != before.ForcedFrictionTotal() ||
-		after.LivenessQuestions != before.LivenessQuestions ||
-		after.RelayPastes != before.RelayPastes ||
-		after.RubberStampAcks != before.RubberStampAcks ||
-		after.OpaqueStalls != before.OpaqueStalls ||
-		after.RepeatedCorrections != before.RepeatedCorrections ||
-		after.GuardRefusals != before.GuardRefusals {
-		t.Fatalf("agent dives changed friction counters: before=%+v after=%+v", before, after)
-	}
-	if rec := osCall(t, handler, http.MethodGet, "/api/v1/rsi/metrics?since=not-a-time", ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid since status=%d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestOSMythScoutRoute(t *testing.T) {
-	_, store, handler := newFlowTestServer(t)
-	ctx := context.Background()
-	for i := 0; i < 3; i++ {
-		if err := store.RecordScoreboardSample(ctx, brain.ScoreboardSample{
-			Role: "code", Model: "acme/strong-model", Passed: true, Steps: 2, ActualSpendUSD: 0.01,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rec := osCall(t, handler, http.MethodPost, "/api/v1/myth/scout", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST myth scout status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var out struct {
-		Found     bool `json:"found"`
-		Discovery *struct {
-			Title           string `json:"title"`
-			Kind            string `json:"kind"`
-			Summary         string `json:"summary"`
-			Evidence        string `json:"evidence"`
-			SuggestedAction string `json:"suggested_action"`
-		} `json:"discovery"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if !out.Found || out.Discovery == nil || out.Discovery.Kind != "model_upgrade" || out.Discovery.Title == "" || out.Discovery.SuggestedAction == "" {
-		t.Fatalf("myth scout response = %+v body=%s", out, rec.Body.String())
-	}
 }
 
 func TestOSRemoteWorkerJobRoutes(t *testing.T) {

@@ -126,7 +126,6 @@ func (s *Store) AbandonForgeChange(ctx context.Context, ch *ForgeChange) error {
 	})
 	if err == nil {
 		s.notify(ctx, PulseForgeUpdated, ch.SpaceID, ch.ID)
-		s.recordForgeLessonByIDBestEffort(ctx, ch.ID)
 		s.notify(ctx, PulseInboxUpdated, ch.SpaceID, "")
 	}
 	return err
@@ -189,7 +188,6 @@ func (s *Store) SealForgeGate(ctx context.Context, ch *ForgeChange, choice strin
 	})
 	if err == nil {
 		s.notify(ctx, PulseForgeUpdated, ch.SpaceID, ch.ID)
-		s.recordForgeLessonByIDBestEffort(ctx, ch.ID)
 		s.notify(ctx, PulseInboxUpdated, ch.SpaceID, "")
 	}
 	return err

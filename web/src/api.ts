@@ -129,88 +129,6 @@ export interface WhereWeAreCard {
   updated_at?: string;
 }
 
-export interface MorningRevealQuota {
-  input_tokens: number;
-  output_tokens: number;
-  tokens: number;
-  cost_usd: number;
-  pool_used_pct?: Record<string, number>;
-}
-
-export interface MorningReveal {
-  space_id?: string;
-  goal?: string;
-  shipped: string[];
-  previews: string[];
-  rolled_back: string[];
-  parked_notes: string[];
-  quota_spent: MorningRevealQuota;
-  myth_discovery?: string;
-  summary: string;
-  generated_at?: string;
-}
-
-export interface CookInput {
-  space_id: string;
-  goal: string;
-  until_at?: string;
-  max_pool_used_pct?: number;
-  max_runs?: number;
-}
-
-export interface MakeLiveInput {
-  slug?: string;
-  dry_run?: boolean;
-}
-
-export interface MakeLiveResult {
-  space_id: string;
-  stage: SpaceStage;
-  url: string;
-  warning: string;
-}
-
-export interface CheckedRule {
-  id: string;
-  space_id?: string;
-  title: string;
-  kind: string;
-  spec?: unknown;
-  enabled: boolean;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface RuleInput {
-  space_id?: string;
-  title: string;
-  kind: string;
-  spec: Record<string, unknown>;
-}
-
-export interface Watcher {
-  id: string;
-  space_id: string;
-  kind: string;
-  config?: unknown;
-  every_sec?: number;
-  next_at?: string;
-  cooldown_sec?: number;
-  max_attempts?: number;
-  enabled: boolean;
-}
-
-export interface WatcherInput {
-  space_id: string;
-  kind: string;
-  config?: Record<string, unknown>;
-  every_sec?: number;
-  next_at?: string;
-  cooldown_sec?: number;
-  max_attempts?: number;
-  enabled?: boolean;
-}
-
 export interface V2Snapshot {
   watermark_seq: number;
   spaces: Project[];
@@ -218,84 +136,6 @@ export interface V2Snapshot {
   blocked: BlockedItemV2[];
   previews: PreviewV2[];
   usage: Record<string, PlanQuota>;
-  latest_reveal?: MorningReveal;
-}
-
-export interface Sketch {
-  id: string;
-  agent_id: string;
-  name: string;
-  space_id?: string;
-  prompt?: string;
-  model?: string;
-  kind?: string;
-  status: string;
-  summary?: string;
-  files?: Record<string, string>;
-  preview_id?: string;
-  preview_url?: string;
-  screenshot_artifact_id?: string;
-  promoted_space_id?: string;
-  promoted_commit?: string;
-  promoted_change_id?: string;
-  promoted_space?: Project;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface SketchInput {
-  prompt: string;
-  model?: string;
-  kind?: "static" | "dynamic";
-}
-
-export interface PromoteSketchInput {
-  space_id?: string;
-  name?: string;
-  stage?: SpaceStage;
-}
-
-export interface ArenaVariant {
-  agent_id: string;
-  label?: string;
-  name?: string;
-  model?: string;
-  family?: string;
-  status?: string;
-  summary?: string;
-  preview_id?: string;
-  preview_url?: string;
-  screenshot_artifact_id?: string;
-  forge_change_id?: string;
-  commit?: string;
-}
-
-export interface Arena {
-  id: string;
-  space_id?: string;
-  prompt?: string;
-  status?: string;
-  variants: ArenaVariant[];
-  winner_agent_id?: string;
-  winner_model?: string;
-  remix_agent_id?: string;
-  remix_preview_url?: string;
-  remixes?: ArenaVariant[];
-  created_at?: string;
-  updated_at?: string;
-}
-
-export interface ArenaInput {
-  space_id: string;
-  prompt: string;
-  models?: string[];
-  count?: number;
-}
-
-export interface ArenaPickInput {
-  winner_agent_id?: string;
-  remix_prompt?: string;
-  source_agent_ids?: string[];
 }
 
 export interface GuardOverrideInput {
@@ -770,15 +610,6 @@ export async function listForgeChanges(opts?: { space_id?: string; status?: Forg
 
 export async function getForgeChange(id: string): Promise<ForgeChange> {
   return apiFetch<ForgeChange>(`/api/v1/forge/changes/${encodeURIComponent(id)}`);
-}
-
-// decideForgeChange answers the decision of a change that needs you.
-export async function decideForgeChange(id: string, choice: "approve" | "retry" | "decline"): Promise<ForgeChange> {
-  const res = await apiFetch<{ change?: ForgeChange }>(`/api/v1/forge/changes/${encodeURIComponent(id)}/decide`, {
-    method: "POST",
-    json: { choice },
-  });
-  return (res.change || {}) as ForgeChange;
 }
 
 export async function retryForgeChange(id: string, model?: string): Promise<ForgeChange> {

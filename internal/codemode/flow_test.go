@@ -5,19 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/janpuc/pantheon/internal/brain"
 )
 
 type fakeFlowController struct {
-	cook CookInput
 	live MakeLiveInput
-}
-
-func (f *fakeFlowController) StartOvernightCook(_ context.Context, in CookInput) (any, error) {
-	f.cook = in
-	return map[string]any{"space_id": in.SpaceID, "goal": in.Goal, "summary": "Morning Reveal ready"}, nil
 }
 
 func (f *fakeFlowController) MakeSpaceLive(_ context.Context, in MakeLiveInput) (any, error) {
@@ -74,9 +67,6 @@ return { reveal, live, rule, watcher, watchers, card };
 	got, ok := res.Result.(map[string]any)
 	if !ok {
 		t.Fatalf("unexpected result: %#v", res.Result)
-	}
-	if flow.cook.SpaceID != "demo" || flow.cook.Goal != "Polish onboarding" || flow.cook.UntilAt.UTC() != time.Date(2026, 12, 18, 7, 30, 0, 0, time.UTC) || flow.cook.MaxPoolUsedPct != 40 || flow.cook.MaxRuns != 2 {
-		t.Fatalf("cook input = %+v", flow.cook)
 	}
 	if flow.live.SpaceID != "demo" || flow.live.Slug != "demo-app" || !flow.live.DryRun {
 		t.Fatalf("make-live input = %+v", flow.live)

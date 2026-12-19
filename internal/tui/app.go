@@ -246,8 +246,6 @@ type Model struct {
 	v2EventsStarted                                   bool
 	activeSketch                                      *Sketch
 	playArena                                         *Arena
-	reveal                                            *MorningReveal
-	revealDismissedKey                                string
 }
 
 // RunOptions configures interactive Pantheon TUI launch.
@@ -301,29 +299,6 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	return m
 }
 
-// NewSSHModel constructs a pure remote-first TUI Model bound to a per-session lipgloss.Renderer for SSH serving.
-func NewSSHModel(opts RunOptions, renderer *lipgloss.Renderer) Model {
-	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
-	if renderer != nil {
-		m.theme = ThemeByNameWithRenderer(opts.Theme, renderer)
-		applyComposerTheme(&m.composer, m.theme)
-	}
-	m.keys = opts.Keys
-	m.initLocalAI(opts.Provider)
-	m.haptics = NewHapticsEngine(false)
-	m.autocompleteEnabled = opts.Autocomplete
-	if m.uiCfg.BootSplash {
-		m.startBootSplash()
-	}
-	m.pinnedDir, m.bridge, m.localFiles, m.localFilesRoot = "", nil, nil, ""
-	m.isSSH = true
-	m.inlineImagesEnabled = false
-	m.statusReporter = NewStatusReporter(nil, false)
-	m.progressReporter = NewProgressReporter(nil, false)
-	return m
-}
-
-// RunWithConfig starts the Pantheon TUI with full workspace, keybinding, theme, and autocomplete options.
 func RunWithConfig(opts RunOptions) (retErr error) {
 	isTTY := stdoutIsTTY()
 	if !isTTY || !stdinIsTTY() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
@@ -555,10 +530,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleV2Steer(msg)
 	case v2AnswerMsg:
 		return m.handleV2Answer(msg)
-	case playResultMsg:
-		return m.handlePlayResult(msg)
-	case flowResultMsg:
-		return m.handleFlowResult(msg)
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
 			delete(m.kittyFetching, msg.key)
@@ -1884,7 +1855,6 @@ func (m *Model) ensureBridgeStarted() tea.Cmd {
 	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.herePath)
 	br.SetEnabled(m.localOn)
 	br.SetGuardConfig(m.localCfg)
-	bindBridgeClassifier(br, m.activeLocalAI())
 	br.loadJournal()
 	br.Start()
 	m.bridge = br
