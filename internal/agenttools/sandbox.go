@@ -3,7 +3,6 @@ package agenttools
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
@@ -177,15 +176,4 @@ func (t *Toolset) queryLogs(ctx context.Context, args struct {
 	Limit  int    `json:"limit"`
 }) (string, error) {
 	return t.opts.QueryLogs(ctx, args.LogSQL, min(positiveOr(args.Limit, 100), 1000))
-}
-
-func (t *Toolset) pantheonAPI(ctx context.Context, args struct {
-	Path string `json:"path"`
-}) (string, error) {
-	u, err := url.ParseRequestURI(args.Path)
-	if err != nil || u.IsAbs() || !strings.HasPrefix(u.Path, "/") ||
-		strings.HasPrefix(u.Path, "//") || strings.Contains(u.Path, "\\") {
-		return "", fmt.Errorf("a local Pantheon API path is required")
-	}
-	return t.opts.PantheonGET(ctx, args.Path)
 }

@@ -2,6 +2,7 @@ package agenttools
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,10 +20,7 @@ func TestUntrustedOutputFramesExternalToolsAndStripsMarkers(t *testing.T) {
 		QueryLogs: func(context.Context, string, int) (string, error) {
 			return "log line", nil
 		},
-		PantheonGET: func(context.Context, string) (string, error) {
-			return `{"ok":true}`, nil
-		},
-		ExecCode: func(context.Context, string) (string, error) {
+		ExecCode: func(context.Context, string, map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			return `{"mcp":"result"}`, nil
 		},
 	})
@@ -35,7 +33,6 @@ func TestUntrustedOutputFramesExternalToolsAndStripsMarkers(t *testing.T) {
 	}{
 		{"query_metrics", map[string]any{"promql": "up"}, "before [marker removed] middle [marker removed] after"},
 		{"query_logs", map[string]any{"logsql": "query"}, "log line"},
-		{"pantheon_api", map[string]any{"path": "/api/v1/status"}, `{"ok":true}`},
 		{"code", map[string]any{"script": "return 1"}, `{"mcp":"result"}`},
 	} {
 		out := callTool(t, tools, tc.name, tc.args, false, tc.want)

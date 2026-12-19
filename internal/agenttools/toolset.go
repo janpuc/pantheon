@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -33,9 +35,10 @@ type Options struct {
 	RunSensors   func(ctx context.Context) ([]brain.SensorVerdict, bool)
 	QueryMetrics func(ctx context.Context, promql string) (string, error)
 	QueryLogs    func(ctx context.Context, logsql string, limit int) (string, error)
-	PantheonGET  func(ctx context.Context, path string) (string, error)
-	ExecCode     func(ctx context.Context, script string) (string, error)
-	AskAdvisor   func(ctx context.Context, kind, question, evidence string) (string, error)
+	// ExecCode runs a Code Mode script. repo holds the read only repository tools the script
+	// may call in parallel as repo.<tool>(args).
+	ExecCode   func(ctx context.Context, script string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error)
+	AskAdvisor func(ctx context.Context, kind, question, evidence string) (string, error)
 	// AskUser puts a question to the user without stopping. The work goes on with def.
 	AskUser        func(ctx context.Context, question string, options []string, def string) (string, error)
 	PublishPreview func(ctx context.Context, req PreviewRequest) (PreviewResult, error)
@@ -66,7 +69,23 @@ type Toolset struct {
 	opts        Options
 	mcpSlot     chan struct{}
 	mcpFinished bool
+	shownMu     sync.Mutex
+	shown       map[string]bool
 }
+
+// codeToolDescription steers agents to batch work in one script instead of one tool per turn.
+const codeToolDescription = "Run one JavaScript script that does many things at once. Prefer it whenever a step needs more than one call. " +
+	"Namespaces: repo (list_files, read_file, search, git_diff with the same arguments as the tools, for example await repo.read_file({path: \"go.mod\"})), " +
+	"pantheon (notes, runs, Spaces and pantheon.get(path) for read only API paths), mcp (connected servers, discover them with mcp.discover), web, llm and artifacts. " +
+	"Run independent calls in parallel with Promise.all and return only what you need."
+
+// coreTools are all an agent sees when it starts. tools reveals the rest by name or topic,
+// and code reaches the repository, Pantheon, MCP servers and the web in one parallel script.
+var coreTools = map[string]bool{"tools": true, "code": true, "finish": true}
+
+// repoReadTools are the repository tools a Code Mode script may call. They only read, so a
+// script can batch them freely and replaying one after a restart changes nothing.
+var repoReadTools = []string{"list_files", "read_file", "search", "git_diff"}
 
 func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (*Toolset, error) {
 	if executor == nil {
@@ -88,7 +107,7 @@ func NewToolset(executor Executor, handle runtime.SandboxHandle, opts Options) (
 	if opts.UntrustedNonce == "" {
 		opts.UntrustedNonce = NewUntrustedNonce()
 	}
-	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1)}, nil
+	return &Toolset{executor: executor, handle: handle, opts: opts, mcpSlot: make(chan struct{}, 1), shown: map[string]bool{}}, nil
 }
 
 func positiveOr(n, fallback int) int {
@@ -176,7 +195,7 @@ func (d tool) parameters() map[string]any {
 
 // ToolNames lists every tool a Toolset can expose, including the optional ones.
 func ToolNames() []string {
-	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "pantheon_api", "code", "preview", "fork", "ask_advisor", "finish"}
+	return []string{"list_files", "read_file", "search", "write_file", "edit_file", "run", "git_diff", "run_sensors", "query_metrics", "query_logs", "code", "preview", "fork", "ask_user", "ask_advisor", "tools", "finish"}
 }
 
 func (t *Toolset) tools() []tool {
@@ -216,13 +235,9 @@ func (t *Toolset) tools() []tool {
 			argument{"logsql", "string", "LogsQL query.", true},
 			argument{"limit", "integer", "Maximum records to return. Defaults to 100 and is capped at 1000.", false}))
 	}
-	if t.opts.PantheonGET != nil {
-		tools = append(tools, newTool("pantheon_api", "Read from the Pantheon API using GET.", t.pantheonAPI,
-			argument{"path", "string", "Local API path with optional query string.", true}))
-	}
 	if t.opts.ExecCode != nil {
-		tools = append(tools, newTool("code", "Run a QuickJS-WASM Code Mode script with pantheon, mcp, web, llm and artifacts namespaces for parallel batching, MCP discovery, web access and artifact transforms.", t.code,
-			argument{"script", "string", "JavaScript or TypeScript body to execute.", true}))
+		tools = append(tools, newTool("code", codeToolDescription, t.code,
+			argument{"script", "string", "JavaScript or TypeScript body of an async function. Return the value you need.", true}))
 	}
 	if t.opts.PublishPreview != nil {
 		tools = append(tools, newTool("preview", "Publish the page the user will open, behind /preview/{agentID}/. Use kind static only for plain files that need no server. When your app has its own server or renders templates (Go html/template, Node, Python), start it, then publish kind dynamic with its port. A static preview of a template shows raw template text. A browser opens the page you publish and the page check in run_sensors fails if it is blank or shows template text.", t.preview,
@@ -250,6 +265,8 @@ func (t *Toolset) tools() []tool {
 			argument{"question", "string", "Compact question for the frontier advisor.", true},
 			argument{"evidence", "string", "Concise evidence such as errors, failing checks or diffs.", true}))
 	}
+	tools = append(tools, newTool("tools", "List the other tools and reveal them. Pass names or topics, such as \"edit run\" or \"preview\", and the matching tools become callable from the next turn. Pass nothing to see what exists.", t.findTools,
+		argument{"query", "string", "Tool names or topics separated by spaces. Empty lists every tool.", false}))
 	return append(tools, newTool("finish", "Signal that work is complete and summarize the result.",
 		func(_ context.Context, args struct {
 			Summary string `json:"summary"`
@@ -277,7 +294,7 @@ func (t *Toolset) code(ctx context.Context, args struct {
 	if strings.TrimSpace(args.Script) == "" {
 		return "", fmt.Errorf("script is required")
 	}
-	return t.opts.ExecCode(ctx, args.Script)
+	return t.opts.ExecCode(ctx, args.Script, t.repoHost())
 }
 
 func (t *Toolset) fork(ctx context.Context, args struct {
@@ -299,12 +316,26 @@ func (t *Toolset) askAdvisor(ctx context.Context, args struct {
 	return t.opts.AskAdvisor(ctx, args.Kind, args.Question, args.Evidence)
 }
 
+// OpenAITools is the schema of the tools an agent sees now: the core tools and those it revealed.
 func (t *Toolset) OpenAITools() []map[string]any {
+	t.shownMu.Lock()
+	defer t.shownMu.Unlock()
+	return t.schemas(func(name string) bool { return coreTools[name] || t.shown[name] })
+}
+
+// OpenAIToolsNamed is the schema of exactly these tools, shown or not.
+func (t *Toolset) OpenAIToolsNamed(names ...string) []map[string]any {
+	return t.schemas(func(name string) bool { return slices.Contains(names, name) })
+}
+
+func (t *Toolset) schemas(keep func(string) bool) []map[string]any {
 	var schema []map[string]any
 	for _, d := range t.tools() {
-		schema = append(schema, map[string]any{"type": "function", "function": map[string]any{
-			"name": d.name, "description": d.description, "parameters": d.parameters(),
-		}})
+		if keep(d.name) {
+			schema = append(schema, map[string]any{"type": "function", "function": map[string]any{
+				"name": d.name, "description": d.description, "parameters": d.parameters(),
+			}})
+		}
 	}
 	return schema
 }
@@ -336,16 +367,8 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 	}
 	for _, d := range t.tools() {
 		if d.name == name {
-			out, err := d.call(ctx, []byte(argsJSON))
-			if err != nil {
-				out = appendOutput(out, err.Error())
-			}
-			out = redact.RedactText(strings.ToValidUTF8(out, "\uFFFD"))
-			if d.name == "run" {
-				out = capOutput(out, 16*1024, 2*1024)
-			} else {
-				out = capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes)
-			}
+			t.reveal(d.name)
+			out, err := t.invoke(ctx, d, []byte(argsJSON))
 			if returnsUntrustedOutput(d.name) && (err == nil || !strings.HasPrefix(err.Error(), PolicyRefusalPrefix)) {
 				out = FrameUntrustedOutput(t.opts.UntrustedNonce, out)
 			}
@@ -353,6 +376,89 @@ func (t *Toolset) Dispatch(ctx context.Context, name, argsJSON string) (output s
 		}
 	}
 	return redact.RedactText(fmt.Sprintf("unknown or unavailable tool %q", name)), true, false
+}
+
+// invoke runs one tool and returns its redacted, capped output. Dispatch and Code Mode
+// scripts share it, so a tool reads the same whichever way it is called.
+func (t *Toolset) invoke(ctx context.Context, d tool, raw []byte) (string, error) {
+	out, err := d.call(ctx, raw)
+	if err != nil {
+		out = appendOutput(out, err.Error())
+	}
+	out = redact.RedactText(strings.ToValidUTF8(out, "\uFFFD"))
+	if d.name == "run" {
+		return capOutput(out, 16*1024, 2*1024), err
+	}
+	return capOutput(out, t.opts.Limits.MaxOutputBytes, t.opts.Limits.MaxOutputBytes), err
+}
+
+func (t *Toolset) reveal(names ...string) {
+	t.shownMu.Lock()
+	defer t.shownMu.Unlock()
+	for _, n := range names {
+		if !coreTools[n] {
+			t.shown[n] = true
+		}
+	}
+}
+
+func (t *Toolset) findTools(_ context.Context, args struct {
+	Query string `json:"query"`
+}) (string, error) {
+	words := strings.Fields(strings.ToLower(args.Query))
+	var b strings.Builder
+	var revealed []string
+	for _, d := range t.tools() {
+		if coreTools[d.name] {
+			continue
+		}
+		hay := strings.ToLower(d.name + " " + d.description)
+		match := slices.ContainsFunc(words, func(w string) bool { return w == "all" || strings.Contains(hay, w) })
+		if len(words) > 0 && !match {
+			continue
+		}
+		var params []string
+		for _, a := range d.arguments {
+			params = append(params, a.name+pick(a.required, "", "?")+": "+a.kind)
+		}
+		desc := d.description
+		if len(words) == 0 {
+			desc, _, _ = strings.Cut(desc, ". ")
+		} else {
+			revealed = append(revealed, d.name)
+		}
+		fmt.Fprintf(&b, "%s(%s): %s\n", d.name, strings.Join(params, ", "), strings.TrimSuffix(desc, "."))
+	}
+	switch {
+	case len(words) == 0:
+		b.WriteString("Call tools with names or topics to make them callable.")
+	case len(revealed) == 0:
+		return "No tool matches. Call tools with no query to list them.", nil
+	default:
+		t.reveal(revealed...)
+		b.WriteString("These are callable now. Repository reads also work inside code as repo.<name>(args), in parallel.")
+	}
+	return b.String(), nil
+}
+
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+
+// repoHost exposes the read only repository tools to a Code Mode script.
+func (t *Toolset) repoHost() map[string]func(context.Context, json.RawMessage) (string, error) {
+	host := map[string]func(context.Context, json.RawMessage) (string, error){}
+	for _, d := range t.tools() {
+		if slices.Contains(repoReadTools, d.name) {
+			host[d.name] = func(ctx context.Context, raw json.RawMessage) (string, error) {
+				return t.invoke(ctx, d, raw)
+			}
+		}
+	}
+	return host
 }
 
 func appendOutput(output, more string) string {

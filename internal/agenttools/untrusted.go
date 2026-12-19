@@ -15,7 +15,6 @@ var untrustedMarkerPattern = regexp.MustCompile(`(?i)<<\s*(?:END_)?UNTRUSTED_OUT
 var untrustedOutputTools = map[string]bool{
 	"query_metrics": true,
 	"query_logs":    true,
-	"pantheon_api":  true,
 	"code":          true,
 }
 

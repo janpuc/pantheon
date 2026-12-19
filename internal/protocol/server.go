@@ -543,8 +543,8 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 	mux.Handle("/api/v1/", s.Auth.Middleware(api))
-	if s.Workflows != nil {
-		s.Workflows.PantheonGET = agentPantheonGET(api)
+	if s.CodeMode != nil {
+		s.CodeMode.APIGet = agentPantheonGET(api)
 	}
 
 	// Embedded PWA SPA fallback with immutable caching on Vite hashed /assets/* bundles.

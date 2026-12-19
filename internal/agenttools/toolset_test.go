@@ -224,15 +224,10 @@ func TestDispatchOptionalToolsAndFinish(t *testing.T) {
 		QueryMetrics: func(_ context.Context, promql string) (string, error) {
 			return promql, nil
 		},
-		PantheonGET: func(_ context.Context, path string) (string, error) {
-			return path, nil
-		},
 	})
 	callTool(t, tools, "run_sensors", nil, false, "go-test: passed")
 	callTool(t, tools, "query_metrics", map[string]any{"promql": "up"}, false, "up")
 	callTool(t, tools, "query_logs", map[string]any{"logsql": "query"}, true, "unavailable")
-	callTool(t, tools, "pantheon_api", map[string]any{"path": "https://example.com"}, true, "local Pantheon API path")
-	callTool(t, tools, "pantheon_api", map[string]any{"path": "/api/v1/status"}, false, "/api/v1/status")
 	callTool(t, tools, "finish", map[string]any{"summary": "done"}, false, "done")
 }
 
@@ -240,8 +235,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 	tools, _ := localToolset(t, Options{
 		QueryMetrics: func(context.Context, string) (string, error) { return "", nil },
 		QueryLogs:    func(context.Context, string, int) (string, error) { return "", nil },
-		PantheonGET:  func(context.Context, string) (string, error) { return "", nil },
-		ExecCode:     func(_ context.Context, script string) (string, error) { return "ran " + script, nil },
+		ExecCode: func(_ context.Context, script string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			return "ran " + script, nil
+		},
 		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
 			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
 		},
@@ -251,6 +247,7 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 		AskAdvisor: func(_ context.Context, kind, question, evidence string) (string, error) {
 			return kind + " " + question + " " + evidence, nil
 		},
+		AskUser: func(context.Context, string, []string, string) (string, error) { return "", nil },
 	})
 	var got []string
 	for _, d := range tools.tools() {
@@ -263,7 +260,9 @@ func TestToolNamesCoverEveryTool(t *testing.T) {
 
 func TestDispatchCodeAndAskAdvisor(t *testing.T) {
 	tools, _ := localToolset(t, Options{
-		ExecCode: func(_ context.Context, script string) (string, error) { return "script:" + script, nil },
+		ExecCode: func(_ context.Context, script string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			return "script:" + script, nil
+		},
 		PublishPreview: func(_ context.Context, req PreviewRequest) (PreviewResult, error) {
 			return PreviewResult{ID: "prv-1", Kind: req.Kind, URL: "/preview/agent-1/"}, nil
 		},
@@ -340,7 +339,7 @@ func TestCollectChangeKeepsWorkAndReportsPublishRejections(t *testing.T) {
 func TestDispatchAbortsWhenObserveRejects(t *testing.T) {
 	ran := false
 	tools, _ := localToolset(t, Options{
-		ExecCode: func(context.Context, string) (string, error) {
+		ExecCode: func(context.Context, string, map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			ran = true
 			return "ran", nil
 		},
@@ -379,5 +378,57 @@ func TestDispatchGateRunsBeforeObserve(t *testing.T) {
 	}
 	if _, _, _ = ts.Dispatch(t.Context(), "list_files", `{"path":"."}`); observed != 1 {
 		t.Fatalf("allowed call was not observed: observed=%d", observed)
+	}
+}
+
+func visibleToolNames(tools *Toolset) []string {
+	var names []string
+	for _, raw := range tools.OpenAITools() {
+		names = append(names, raw["function"].(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+func TestToolsStartHiddenAndPopUpOnRequest(t *testing.T) {
+	var repoTools []string
+	var readOut string
+	tools, dir := localToolset(t, Options{
+		ExecCode: func(ctx context.Context, _ string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
+			for name := range repo {
+				repoTools = append(repoTools, name)
+			}
+			out, err := repo["read_file"](ctx, json.RawMessage(`{"path":"a.txt"}`))
+			readOut = out
+			return "ok", err
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := visibleToolNames(tools); !slices.Equal(got, []string{"code", "tools", "finish"}) {
+		t.Fatalf("an agent starts with code, tools and finish only, got %v", got)
+	}
+	callTool(t, tools, "tools", nil, false, "edit_file(")
+	if got := visibleToolNames(tools); len(got) != 3 {
+		t.Fatalf("listing tools must not reveal them, got %v", got)
+	}
+	callTool(t, tools, "tools", map[string]any{"query": "edit run"}, false, "callable now")
+	got := visibleToolNames(tools)
+	for _, want := range []string{"edit_file", "run"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("tools edit run must reveal %s, got %v", want, got)
+		}
+	}
+	callTool(t, tools, "write_file", map[string]any{"path": "b.txt", "content": "x"}, false, "")
+	if !slices.Contains(visibleToolNames(tools), "write_file") {
+		t.Fatal("calling a hidden tool reveals it")
+	}
+	callTool(t, tools, "code", map[string]any{"script": "return 1"}, false, "ok")
+	slices.Sort(repoTools)
+	if !slices.Equal(repoTools, []string{"git_diff", "list_files", "read_file", "search"}) {
+		t.Fatalf("code gets the read only repository tools, got %v", repoTools)
+	}
+	if !strings.Contains(readOut, "hello") {
+		t.Fatalf("repo.read_file reads the work dir, got %q", readOut)
 	}
 }

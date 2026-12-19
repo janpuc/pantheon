@@ -363,6 +363,9 @@ type ExecRequest struct {
 	RunID     string `json:"run_id,omitempty"`
 	// Model is the exact model that is running this code. Notes it leaves carry it.
 	Model string `json:"model,omitempty"`
+	// Repo holds the read only repository tools of the Agent running this code. They become
+	// the repo namespace, so one script can read many files and searches in parallel.
+	Repo map[string]func(context.Context, json.RawMessage) (string, error) `json:"-"`
 }
 
 type ExecResult struct {
@@ -394,7 +397,13 @@ type Engine struct {
 	poolCtx      context.Context
 	poolCancel   context.CancelFunc
 	poolWG       sync.WaitGroup
+	// APIGet backs pantheon.get with read only Pantheon API paths.
+	APIGet APIGetter
 }
+
+// APIGetter reads one local Pantheon API path for pantheon.get. The server sets it and keeps
+// the list of readable paths.
+type APIGetter func(ctx context.Context, path string) (string, error)
 
 func NewEngine(b *brain.Engine, mcpClient MCPClient, llm LLMCaller) *Engine {
 	return &Engine{Brain: b, MCP: mcpClient, LLM: llm, Web: NewWebClient(""), poolSize: DefaultIsolatePoolSize}
@@ -559,6 +568,8 @@ declare const pantheon: {
   // Send a note to a running agent. It is read at the next step, or at once when immediate is true.
   steerRun(runId: string, note: string, immediate?: boolean): any;
   getRun(runId: string): { run: any; steps: any[]; steers: any[] } | null;
+  /** Read only GET of a local API path such as /api/v1/runs/<id>/trace. */
+  get(path: string): any;
   listDecisions(): Array<{ id: string; project_id: string; title: string; status: string; card?: any }>;
   // List open Blocked items and Questions waiting for the user (optional Space filter).
   listBlocked(spaceId?: string): Array<{ id: string; space_id: string; agent_id?: string; kind: string; title: string; command?: string; options?: string[]; default_answer?: string; resume?: string }>;
@@ -697,7 +708,7 @@ func (e *Engine) DiscoverAPIs(ctx context.Context, query string, namespaces []st
 			byServer[m.tool.Server] = append(byServer[m.tool.Server], m.tool)
 		}
 		sort.Strings(servers)
-		b.WriteString("declare const mcp: {\n  call(server: string, tool: string, args?: Record<string, any>): any;\n")
+		b.WriteString("declare const mcp: {\n  call(server: string, tool: string, args?: Record<string, any>): any;\n  discover(query?: string): string;\n")
 		for _, srv := range servers {
 			fmt.Fprintf(&b, "  %q: {\n", srv)
 			for _, t := range byServer[srv] {
@@ -1251,7 +1262,34 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 	listDecisions := hostMethod{softBrain: true, emptyList: true, fn: func(_ hostArgs) (any, error) {
 		return e.Brain.Store.ListInboxTasks(ctx, false)
 	}}
+	if len(req.Repo) > 0 {
+		repo := map[string]hostMethod{}
+		for name, call := range req.Repo {
+			repo[name] = hostMethod{fn: func(a hostArgs) (any, error) {
+				raw := a.rawJSON(0)
+				if raw == nil {
+					raw = json.RawMessage(`{}`)
+				}
+				return call(ctx, raw)
+			}}
+		}
+		reg("repo", repo)
+	}
 	reg("pantheon", map[string]hostMethod{
+		"get": {minArgs: 1, fn: func(a hostArgs) (any, error) {
+			if e.APIGet == nil {
+				return nil, fmt.Errorf("pantheon.get is not available here")
+			}
+			out, err := e.APIGet(ctx, a.trimStr(0, ""))
+			if err != nil {
+				return nil, err
+			}
+			var v any
+			if json.Unmarshal([]byte(out), &v) == nil {
+				return v, nil
+			}
+			return out, nil
+		}},
 		"readState": bindHostMethod(0, false, func(a hostArgs) (any, error) {
 			state := map[string]any{}
 			if !hasBrain {
@@ -1891,6 +1929,9 @@ func (e *Engine) bindHostAPIs(ctx context.Context, jsCtx *qjs.Context, req ExecR
 		effectiveSpaceID = SpaceIDFromContext(ctx)
 	}
 	_ = registerNamespace(jsCtx, "mcp_host", hasBrain, map[string]hostMethod{
+		"discover": {fn: func(a hostArgs) (any, error) {
+			return e.DiscoverAPIs(ctx, a.str(0, ""), nil)
+		}},
 		"call": {minArgs: 2, redact: true, fn: func(a hostArgs) (any, error) {
 			if e.MCP == nil {
 				return nil, fmt.Errorf("mcp client not configured")
@@ -1933,7 +1974,7 @@ globalThis.console = {
 };
 %s
 const __makeMCP = s => new Proxy({}, { get: (_, t) => typeof t === "string" ? (a => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}]))) : undefined });
-const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])) };
+const __mcpTarget = { call: (s, t, a) => __bridge_mcp_host("call", JSON.stringify([s, t, a || {}])), discover: q => __bridge_mcp_host("discover", JSON.stringify([q || ""])) };
 for (const s of %s) { if (s && !(s in __mcpTarget)) __mcpTarget[s] = __makeMCP(s); }
 globalThis.mcp = new Proxy(__mcpTarget, { get: (t, p) => p in t ? t[p] : (typeof p === "string" ? __makeMCP(p) : undefined) });
 globalThis.recipes = {};

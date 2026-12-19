@@ -101,6 +101,7 @@ func TestNewRunMCPHandler(t *testing.T) {
 	}
 	call(list, &listed)
 	want := make(map[string]string)
+	tools.reveal(ToolNames()...)
 	for _, raw := range tools.OpenAITools() {
 		fn := raw["function"].(map[string]any)
 		params, err := json.Marshal(fn["parameters"])
@@ -109,6 +110,7 @@ func TestNewRunMCPHandler(t *testing.T) {
 		}
 		want[fn["name"].(string)] = string(params)
 	}
+	delete(want, "tools")
 	for _, tool := range listed.Tools {
 		if string(tool.InputSchema) != want[tool.Name] {
 			t.Fatalf("unexpected MCP tool or mismatched schema: %s %s", tool.Name, tool.InputSchema)
@@ -135,7 +137,7 @@ func TestNewRunMCPHandler(t *testing.T) {
 func TestRunMCPHandlerRevalidatesBeforeToolDispatch(t *testing.T) {
 	executed := false
 	tools, _ := localToolset(t, Options{
-		ExecCode: func(context.Context, string) (string, error) {
+		ExecCode: func(context.Context, string, map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			executed = true
 			return "ran", nil
 		},

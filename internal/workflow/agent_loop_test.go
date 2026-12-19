@@ -829,8 +829,8 @@ func TestAgentHardFinishReserveRestrictsToolsAndWarnsOnce(t *testing.T) {
 		return names
 	}
 	first := toolNames(requests[0].Tools)
-	if !first["write_file"] || !first["run"] || len(first) <= agentFinishReserveTurns {
-		t.Fatalf("first turn did not receive the full tool schema: %v", first)
+	if !first["tools"] || !first["finish"] || first["write_file"] || first["run"] {
+		t.Fatalf("first turn must start with the core tools only: %v", first)
 	}
 	countReserve := func(messages []engine.Message) int {
 		count := 0

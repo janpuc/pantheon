@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +104,7 @@ func TestAgentMCPQueuedCallRejectedAfterEpochAdvance(t *testing.T) {
 	var calls atomic.Int32
 	tools, err := agenttools.NewToolset(&runtime.LocalRuntime{}, runtime.SandboxHandle{WorkDir: workDir}, agenttools.Options{
 		WorkDir: workDir,
-		ExecCode: func(callCtx context.Context, script string) (string, error) {
+		ExecCode: func(callCtx context.Context, script string, _ map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			calls.Add(1)
 			if script == "first" {
 				close(entered)

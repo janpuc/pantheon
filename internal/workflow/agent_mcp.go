@@ -159,7 +159,7 @@ func allowedMCPRoutesClause(manifest brain.ProjectManifest) string {
 
 func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base string, a *agentConversation) agenttools.Options {
 	opts := agenttools.Options{
-		WorkDir: h.WorkDir, BaseCommit: base, PantheonGET: m.PantheonGET, CheckPublish: agentPublishCheck,
+		WorkDir: h.WorkDir, BaseCommit: base, CheckPublish: agentPublishCheck,
 		AuthorizeCommand: func(ctx context.Context, cmd string) (context.Context, error) {
 			return m.authorizeAgentCommand(ctx, in, cmd)
 		},
@@ -176,11 +176,11 @@ func (m *Manager) agentToolOptions(in RunInput, h runtime.SandboxHandle, base st
 		},
 	}
 	if m.CodeMode != nil {
-		opts.ExecCode = func(ctx context.Context, script string) (string, error) {
+		opts.ExecCode = func(ctx context.Context, script string, repo map[string]func(context.Context, json.RawMessage) (string, error)) (string, error) {
 			if in.MCPRoutePolicy != nil {
 				ctx = codemode.WithMCPRoutePolicy(ctx, in.MCPRoutePolicy)
 			}
-			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model})
+			res, err := m.CodeMode.ExecuteCode(ctx, codemode.ExecRequest{Code: script, ProjectID: in.ProjectID, RunID: in.RunID, Model: in.Model, Repo: repo})
 			if err != nil {
 				return "", err
 			}

@@ -126,7 +126,6 @@ type Manager struct {
 	AgentMCPSecret      string
 	AgentTelemetry      codemode.MCPClient
 	AdvisorConfig       AdvisorConfig
-	PantheonGET         func(context.Context, string) (string, error)
 	CheckCommitCI       func(context.Context, string, string) (CIResult, error)
 	LiveCheck           func(context.Context, brain.LiveCheck, string) (LiveCheckResult, error)
 	LiveApps            LiveAppsConfig
