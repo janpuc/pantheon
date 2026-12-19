@@ -498,12 +498,9 @@ func (m Model) forgeHints() (actions, nav []keyHint) {
 	}
 	if m.forgeZoomed {
 		nav = append(nav, keyHint{id: "hint:forge_back", key: "Esc", label: "back"})
-	} else if w, _ := m.dims(); w >= 100 || sel == nil {
-		open := "open"
-		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: open})
-	}
-	if !m.forgeZoomed {
-		nav = append(nav, keyHint{id: "hint:close", key: "Esc", label: "close"})
+	} else {
+		// Esc close lives in the header of the screen, so the footer does not repeat it.
+		nav = append(nav, keyHint{id: "hint:forge_move", key: "j/k", label: "move"}, keyHint{id: "hint:forge_open", key: "⏎", label: "open"})
 	}
 	nav = append(nav, m.hintFor("help", ""))
 	return actions, nav
@@ -860,7 +857,7 @@ func rebandGlyph(m Model, status brain.ForgeChangeStatus) string {
 // Decision card, the tab row directly above the body it switches, and the body.
 func (m Model) renderForgeInspector(sel *brain.ForgeChange, width, height int, meta *forgeViewMeta, xOff, yOff int) []string {
 	if sel == nil {
-		msg := "Select a change to inspect it."
+		msg := "Select a change to open it."
 		if m.forgeSel == "fold" {
 			key := displayKey(m.keys.First("forge_show_abandoned"))
 			msg = "Abandoned and failed changes are " + pick(m.forgeShowAbandoned, "visible. Press "+key+" to fold them.", "folded. Press "+key+" to show them.")

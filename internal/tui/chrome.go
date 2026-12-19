@@ -189,7 +189,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 	left += "  " + st.Render(title)
 	zones = append(zones, HitZone{"tab:stream", x + 2, 0, x + 2 + len(title), 1})
 	x += 2 + len(title)
-	if m.activeTab == TabChanges {
+	if m.activeTab == TabChanges && !m.forgeZoomed {
 		hint := "Esc close"
 		left += "  " + m.hoverable("hint:close", m.theme.MetaText, hint)
 		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})
@@ -539,6 +539,10 @@ func (m Model) streamHints() []keyHint {
 	switch {
 	case m.peek.Open:
 		return []keyHint{m.hintFor("peek_promote", ""), m.hintFor("peek_save", ""), m.hintFor("peek_discard", "")}
+	case m.emptyCanvasVisible(), m.anyOverlayOpen():
+		// The line under the basilica already teaches the keys, and an overlay names its own
+		// keys in its header, so the row stays quiet.
+		return nil
 	case m.focusedAgentID != "":
 		return []keyHint{{id: "hint:agent_trace", key: "x", label: pick(m.focusedTraceOpen, "hide trace", "trace")}, {id: "hint:out", key: "Esc", label: "out"}}
 	case m.transcriptFocus && m.focusedRunCard() != nil:
@@ -559,10 +563,6 @@ func (m Model) streamHints() []keyHint {
 		return []keyHint{{id: "hint:interrupt", key: "^C", label: "stop command"}}
 	case m.ghostSuffix != "":
 		return []keyHint{{id: "hint:complete", key: "Tab", label: "word"}, {id: "hint:complete_all", key: "→", label: "all"}, {id: "hint:close", key: "Esc", label: "dismiss"}}
-	case m.emptyCanvasVisible(), m.anyOverlayOpen():
-		// The line under the basilica already teaches the keys, and an overlay names its own
-		// keys in its header, so the row stays quiet.
-		return nil
 	default:
 		hints, help := []keyHint{m.hintFor("palette", "picker")}, m.hintFor("help", "")
 		if w, _ := m.dims(); w >= 80 && m.composer.Value() == "" {

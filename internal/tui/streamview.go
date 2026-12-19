@@ -116,7 +116,7 @@ func (m Model) renderSlashMenu(matches []SlashCommand, width int) (lines []strin
 			argW = max(argW, min(20, lipgloss.Width(sc.Arg)+2))
 		}
 	}
-	counter := fmt.Sprintf(" %d of %d   Esc ", sel+1, len(matches))
+	counter := fmt.Sprintf(" %d of %d   Esc close ", sel+1, len(matches))
 	title := " Commands "
 	lines = append(lines, m.theme.Divider.Render("─")+m.theme.MetaText.Render(title)+m.theme.Divider.Render(strings.Repeat("─", max(1, width-2-len(title)-len(counter))))+m.theme.MetaText.Render(counter)+m.theme.Divider.Render("─"))
 	lastGroup := ""

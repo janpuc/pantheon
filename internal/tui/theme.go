@@ -833,7 +833,14 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 
 // RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas with live Forge state.
 // The hint row teaches the first character modes and the Picker, once, on an empty screen.
+// RenderEmptyCanvasEmblemWithForge renders the basilica of the empty Stream with its key line.
 func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
+	return renderEmptyCanvasEmblem(theme, width, height, frame, boost, kb, forgingTitle, forgeReadyCount, true)
+}
+
+// renderEmptyCanvasEmblem renders the basilica. The key line is left out while an overlay
+// is open, because the overlay names its own keys.
+func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int, showKeys bool) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
 	forgingActive := forging != ""
@@ -852,7 +859,7 @@ func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, pro
 	case forgeReadyCount > 0:
 		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" for you"), width))
 	}
-	content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width))
+	content = append(content, "", pick(showKeys, centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width), ""))
 	return padCenteredContent(content, height)
 }
 

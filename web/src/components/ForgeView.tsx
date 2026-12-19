@@ -1631,9 +1631,10 @@ export function ForgeView({
         aria-label="Living Change Graph"
         className={`${
           mobileInspectorOpen ? "hidden md:flex" : "flex"
-        } flex-col w-full md:w-[340px] lg:w-[390px] shrink-0 min-h-0 border-r border-[var(--hairline)] bg-[var(--stone-1)]`}
+        } flex-col flex-1 md:flex-none w-full md:w-[340px] lg:w-[390px] min-h-0 border-r border-[var(--hairline)] bg-[var(--stone-1)]`}
       >
-        <div className="shrink-0 p-3 border-b border-[var(--hairline)] space-y-2">
+        {/* Filters only help once there is something to filter. */}
+        {(changes || []).length > 0 && <div className="shrink-0 p-3 border-b border-[var(--hairline)] space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <GitBranch className="w-3.5 h-3.5 text-[var(--oculus)] shrink-0" />
@@ -1661,7 +1662,7 @@ export function ForgeView({
               ariaLabel="Filter by status"
             />
           </div>
-        </div>
+        </div>}
 
         <div className="flex-1 overflow-y-auto pb-20 md:pb-4 divide-y divide-[var(--hairline)]">
           {filteredChanges.length === 0 ? (

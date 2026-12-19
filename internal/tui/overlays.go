@@ -1157,7 +1157,7 @@ func (m Model) renderShortcuts(w, regionH int) (string, int) {
 			body = append(body, left+strings.Repeat(" ", max(0, colW-ansi.StringWidth(left)))+"   "+right)
 		}
 	}
-	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter all keys. Shift+drag selects text", innerW-3)), "")}
+	head := []string{m.theme.BadgeInfo.Render("› ") + visibleOverlayFilter(m.keysFilter, innerW-3) + renderGhostCaret(m.theme) + pick(m.keysFilter == "", m.theme.MetaText.Render(clipText("Filter all keys", innerW-3)), "")}
 	scroll := 0
 	if cursorRow >= 0 {
 		visRow := pick(cols == 2 && cursorRow >= shortcutSplit(rows), cursorRow-shortcutSplit(rows), cursorRow)

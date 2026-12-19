@@ -1512,7 +1512,7 @@ export default function App() {
           <div role="dialog" aria-modal="true" aria-label="Change history" className="fixed inset-0 z-40 flex flex-col bg-[#f7f7f5] dark:bg-[#0a0b0e] cr-safe-top">
             <div className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--hairline)] bg-[var(--stone-1)] flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold flex items-center gap-2"><History className="w-4 h-4 text-[var(--oculus)]" />Changes</h3>
-              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><Kbd className="hidden sm:inline-flex">Esc</Kbd><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => setChangesOpen({ open: false })} className="cr-press min-w-[44px] min-h-[44px] inline-flex items-center justify-center gap-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer" aria-label="Close the history"><span className="hidden sm:inline-flex"><Kbd>Esc</Kbd></span><X className="w-4 h-4" /></button>
             </div>
             <div className="flex-1 min-h-0 overflow-hidden">
               <ForgeView
