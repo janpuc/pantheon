@@ -681,7 +681,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err != nil {
 			if m.activeTab == TabChanges {
-				return m, m.setNotice("The Forge did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
+				return m, m.setNotice("Changes did not load: "+FormatUserErrorSummary(msg.err), 2*noticeTTL)
 			}
 			return m, nil
 		}
@@ -697,9 +697,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if prevSt, seen := m.knownForgeWaitingIDs[ch.ID]; !seen || prevSt != ch.Status {
 					label, title := ch.QualifiedDisplayID(), forgeDisplayTitle(ch)
 					if ch.Status == brain.ForgeStatusReady {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s is ready to land: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon", fmt.Sprintf("%s is ready to land: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Review"}})
 					} else {
-						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon Forge", fmt.Sprintf("%s needs you: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
+						m.statusReporter.Notify("forge-"+ch.ID, "Pantheon", fmt.Sprintf("%s needs you: %s", label, title), []NotifyAction{{ID: "inspect", Label: "Decide"}})
 					}
 				}
 			}

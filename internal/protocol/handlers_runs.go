@@ -74,7 +74,7 @@ var workerStepPlan = [...]plannedWorkerStep{
 	{"sandbox", "Sandbox", "Provision a sandbox and load the Space code."},
 	{"generate", "Generate code", "Ask the configured model to prepare changes."},
 	{"verify", "Verify", "Run project sensors such as go vet and go test -race."},
-	{"finish", "Finish", "Save the verdict and prepare the Forge change."},
+	{"finish", "Finish", "Save the verdict and prepare the change."},
 }
 
 func (s *Server) handleGetRun() http.HandlerFunc {
