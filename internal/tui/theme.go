@@ -852,31 +852,29 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas as a quiet block at the
-// top left, the way pi opens: the brand line and the key hints. The block is not
-// padded, so Stream extras above it stay in view. height is kept for callers.
-// Live Forge state takes one line when something runs or waits.
+// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas with live Forge state.
+// The hint row teaches the first character modes and the Picker, once, on an empty screen.
 func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
-	t, amber, pal := float64(frame)*0.1, forging == "" && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
-	glyph := ansiFG(pal.beamColor(0.78+0.22*math.Sin(t*pick(boost || forging != "", 3.0, 1.4)), amber)) + BrandGlyph + ansiReset
-	inner := max(10, width-2)
-	// The header row already names the scope, so the canvas keeps only the brand.
-	brand := glyph + " " + theme.LuminousBold.Render("pantheon")
-	hints := []string{"/ commands", "? peek", "! shell", "@ file", compactKeyCap(kb.First("palette")) + " picker", compactKeyCap(kb.First("help")) + " keys"}
-	hintText := strings.Join(hints, " · ")
-	for n := len(hints) - 1; lipgloss.Width(hintText) > inner && n > 2; n-- {
-		hintText = strings.Join(append(append([]string{}, hints[:n-1]...), hints[len(hints)-1]), " · ")
+	forgingActive := forging != ""
+	isBoost := boost || forgingActive
+	t, amber, pal := float64(frame)*0.1, !forgingActive && forgeReadyCount > 0, emblemPaletteFor(theme.Light)
+	wordmark := basilicaWordmark(pal, 0.78+0.22*math.Sin(t*pick(isBoost, 3.0, 1.4)), amber)
+	hintText := fmt.Sprintf("/ commands   ? peek   ! shell   @ file   %s picker   %s keys", compactKeyCap(kb.First("palette")), compactKeyCap(kb.First("help")))
+	if lipgloss.Width(hintText) > width {
+		hintText = fmt.Sprintf("/ commands   ? peek   %s keys", compactKeyCap(kb.First("help")))
 	}
-	content := []string{"", " " + brand, " " + theme.MetaText.Render(clipText(hintText, inner))}
+	content := appendBasilicaHero(nil, theme.Light, width, height, 20, 14, t, isBoost, amber, 0)
+	content = append(content, centerLineSpaces(wordmark, width))
 	switch {
-	case forging != "":
-		content = append(content, "", " "+theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, inner-12))))
+	case forgingActive:
+		content = append(content, "", centerLineSpaces(theme.BadgeInfo.Render("» Running: "+clipText(forging, max(14, width-16))), width))
 	case forgeReadyCount > 0:
-		content = append(content, "", " "+theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"))
+		content = append(content, "", centerLineSpaces(theme.BadgeWarn.Render(pluralize(forgeReadyCount, "change waits", "changes wait")+" in Forge"), width))
 	}
-	return strings.Join(content, "\n")
+	content = append(content, "", centerLineSpaces(theme.MetaText.Render(clipText(hintText, width)), width))
+	return padCenteredContent(content, height)
 }
 
 // RenderBootSplashScreen renders the Sovereign Basilica boot arrival with a rising Oculus sky shaft.
