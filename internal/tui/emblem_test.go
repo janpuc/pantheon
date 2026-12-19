@@ -67,50 +67,43 @@ func TestSovereignAndCompactBasilicaExactGeometryAndZeroBackgroundANSI(t *testin
 	}
 }
 
-func TestEmptyCanvasEmblemResponsiveFallbacks(t *testing.T) {
+func TestEmptyCanvasIsAQuietTopLeftBlock(t *testing.T) {
 	kb := config.DefaultKeyMap()
 	for _, th := range []Theme{DefaultTheme(), LightTheme()} {
-		// 1. 120x36 -> full 14-line Sovereign Basilica + Φ  P A N T H E O N
-		full := RenderEmptyCanvasEmblemWithForge(th, 120, 30, 5, "", false, kb, "", 0)
-		if strings.Contains(full, "\x1b[48;") {
-			t.Fatalf("120x30 empty canvas must emit zero background ANSI codes")
-		}
-		plainFull := stripOSCAndCSI(full)
-		if !strings.Contains(plainFull, "Φ  P A N T H E O N") || !strings.Contains(plainFull, "▐▌   ▐▌   ▐▌") {
-			t.Fatalf("expected full 6-column Sovereign Basilica at 120x30, got:\n%s", plainFull)
-		}
-		for i, ln := range strings.Split(full, "\n") {
-			if w := lipgloss.Width(ln); w > 120 {
-				t.Fatalf("120x30 line %d overflowed width: %d > 120", i, w)
+		for _, size := range [][2]int{{120, 30}, {80, 16}, {50, 10}} {
+			w, h := size[0], size[1]
+			out := RenderEmptyCanvasEmblemWithForge(th, w, h, 5, "demo", false, kb, "", 0)
+			if strings.Contains(out, "\x1b[48;") {
+				t.Fatalf("%dx%d empty canvas must emit zero background ANSI codes", w, h)
+			}
+			lines := strings.Split(out, "\n")
+			if len(lines) > h {
+				t.Fatalf("%dx%d canvas has %d lines", w, h, len(lines))
+			}
+			plain := stripOSCAndCSI(out)
+			if strings.Contains(plain, "▐▌") || strings.Contains(plain, "P A N T H E O N") {
+				t.Fatalf("%dx%d canvas still draws the emblem:\n%s", w, h, plain)
+			}
+			first := stripOSCAndCSI(lines[1])
+			if strings.TrimRight(first, " ") != " Φ pantheon" {
+				t.Fatalf("%dx%d brand line must open the canvas at the top left, got %q", w, h, first)
+			}
+			if !strings.Contains(stripOSCAndCSI(lines[2]), "/ commands") || !strings.Contains(stripOSCAndCSI(lines[2]), "keys") {
+				t.Fatalf("%dx%d hint line lost commands or keys: %q", w, h, stripOSCAndCSI(lines[2]))
+			}
+			for i, ln := range lines {
+				if lw := lipgloss.Width(ln); lw > w {
+					t.Fatalf("%dx%d line %d overflowed width: %d", w, h, i, lw)
+				}
 			}
 		}
-
-		// 2. 80x18 -> 9-line Compact Monolithic Temple (viewport height < 20)
-		compact := RenderEmptyCanvasEmblemWithForge(th, 80, 16, 5, "", false, kb, "", 0)
-		if strings.Contains(compact, "\x1b[48;") {
-			t.Fatalf("80x16 compact canvas must emit zero background ANSI codes")
+		busy := stripOSCAndCSI(RenderEmptyCanvasEmblemWithForge(th, 80, 16, 5, "", false, kb, "todo app", 0))
+		if !strings.Contains(busy, "» Running: todo app") || !strings.Contains(busy, "Φ pantheon") {
+			t.Fatalf("running Forge work must show on the empty canvas:\n%s", busy)
 		}
-		plainCompact := stripOSCAndCSI(compact)
-		if !strings.Contains(plainCompact, "Φ  P A N T H E O N") || !strings.Contains(plainCompact, "▐▌  ▐▌  ▐▌") {
-			t.Fatalf("expected 9-line Compact Basilica at 80x16, got:\n%s", plainCompact)
-		}
-		if strings.Contains(plainCompact, "▐▌   ▐▌   ▐▌") {
-			t.Fatalf("expected compact fallback (not full Sovereign Basilica) at height 16")
-		}
-
-		// 3. 50x12 -> minimal Φ  P A N T H E O N wordmark with zero overflow
-		tiny := RenderEmptyCanvasEmblemWithForge(th, 50, 10, 5, "", false, kb, "", 0)
-		plainTiny := stripOSCAndCSI(tiny)
-		if !strings.Contains(plainTiny, "Φ  P A N T H E O N") {
-			t.Fatalf("expected minimal wordmark at 50x10, got:\n%s", plainTiny)
-		}
-		if strings.Contains(plainTiny, "▐▌") {
-			t.Fatalf("tiny 50x10 fallback must omit temple art to prevent clipping, got:\n%s", plainTiny)
-		}
-		for i, ln := range strings.Split(tiny, "\n") {
-			if w := lipgloss.Width(ln); w > 50 {
-				t.Fatalf("50x10 line %d overflowed width: %d > 50", i, w)
-			}
+		waiting := stripOSCAndCSI(RenderEmptyCanvasEmblemWithForge(th, 80, 16, 5, "", false, kb, "", 2))
+		if !strings.Contains(waiting, "2 changes wait in Forge") {
+			t.Fatalf("waiting Forge changes must show on the empty canvas:\n%s", waiting)
 		}
 	}
 }

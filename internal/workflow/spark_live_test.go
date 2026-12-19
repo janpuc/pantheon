@@ -70,7 +70,7 @@ func TestMakeSpaceLiveManifestRenderingPerStack(t *testing.T) {
 		command          []string
 		files            map[string]string
 	}{
-		{"go", "/data", "mkdir -p /app/.bin\ngo build -o /app/.bin/app .", []string{"/app/.bin/app"}, map[string]string{"go.mod": "module example.org/app\n"}},
+		{"go", "/data", "mkdir -p /app/.bin\ngo build -o /app/.bin/app .", []string{"/app/.bin/app"}, map[string]string{"go.mod": "module example.org/app\n", "main.go": "// Command app.\npackage main\n\nfunc main() {}\n"}},
 		{"node build", "/app", "npm ci\nnpm run build", []string{"npm", "start"}, map[string]string{"package.json": `{"scripts":{"start":"node app.js","build":"node build.js"}}`, "package-lock.json": "{}"}},
 		{"node no lock", "/app", "npm install", []string{"npm", "start"}, map[string]string{"package.json": `{"scripts":{"start":"node app.js"}}`}},
 		{"static", "/app", "find /app -type l -delete", []string{"sh", "-ec", `exec python3 -m http.server "$PORT"`}, map[string]string{"index.html": "Hello"}},
@@ -374,6 +374,54 @@ func TestAutoLiveSparkBuildLeavesBuildSuccessfulOnDeploymentFailure(t *testing.T
 	}
 }
 
+func TestAutoLiveRemovesAFirstDeployThatNeverBecomesHealthy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		respondBundle(w, "Build a web app", map[string]string{"main.go": "package main\n", "index.html": "Hello"})
+	}))
+	defer srv.Close()
+	m := buildTestManager(t, srv)
+	m.Runtime = &freshLocalRuntime{root: t.TempDir()}
+	m.WorkerImage = "registry.example.org/worker:cached"
+	m.LiveApps = LiveAppsConfig{Enabled: true, GitBaseURL: "http://pantheon.example.svc.cluster.local:8080", AppsDomain: "apps.example.org"}
+	m.LiveApps.Credentials = auth.NewDeployCredentials([]byte("fixture-" + t.Name()))
+	fake := fakeLiveApps(t, m, 1000)
+	m.LiveApps.waitTimeout = 20 * time.Millisecond
+	if _, err := m.Brain.Store.SetProjectDelivery(t.Context(), "test-space", brain.DeliveryLand); err != nil {
+		t.Fatal(err)
+	}
+	task := &brain.Task{ProjectID: "test-space", Title: "Spark", Kind: brain.TaskKindSpark}
+	if err := m.Brain.Store.CreateTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	in := testBuildInput(t, m, "Build a web app")
+	in.JournalVersion, in.TaskID, in.Mode = sparkLiveJournalVersion, task.ID, serverconfig.WorkerModeBundle
+	if _, err := m.Forge.EnsureRepo(t.Context(), in.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	base, err := m.Forge.HeadCommit(t.Context(), in.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.BaseCommit = base
+	verdict, err := m.executeRunSteps(t.Context(), in, nil)
+	if err != nil || !verdict.Success {
+		t.Fatalf("build: %+v, %v", verdict, err)
+	}
+	m.autoLiveSparkBuild(t.Context(), in)
+	steps, _ := m.Brain.Store.ListRunSteps(t.Context(), in.RunID)
+	last := steps[len(steps)-1]
+	project, _ := m.Brain.Store.GetProject(t.Context(), in.ProjectID)
+	if last.StepName != "spark_to_live" || !strings.Contains(last.Summary, "The failed app was removed") || project.Stage != brain.StageShipping {
+		t.Fatalf("step=%+v stage=%s", last, project.Stage)
+	}
+	for _, gvr := range []schema.GroupVersionResource{liveDeployments, liveServices, liveRoutes, liveSecrets, liveClaims} {
+		list, err := fake.Resource(gvr).Namespace(m.LiveApps.withDefaults().Namespace).List(t.Context(), metav1.ListOptions{})
+		if err != nil || len(list.Items) != 0 {
+			t.Fatalf("%s left behind: %v %v", gvr.Resource, list, err)
+		}
+	}
+}
+
 func TestSparkToLiveStepIsGatedByJournalVersion(t *testing.T) {
 	m, _ := newSparkLiveManager(t)
 	var names []string
@@ -429,5 +477,21 @@ func TestMakeSpaceLiveRepeatIsIdempotent(t *testing.T) {
 	third, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a", Slug: "hello-app"})
 	if err != nil || third.SourceCommit == second.SourceCommit {
 		t.Fatalf("a new source commit must deploy: %+v %v", third, err)
+	}
+}
+
+func TestMakeSpaceLiveRejectsAGoLibrary(t *testing.T) {
+	m, _ := newSparkLiveManager(t)
+	commit := landLiveSource(t, m, "space-a", map[string]string{
+		"go.mod": "module example.com/calc\n", "calc.go": "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
+		"main_test.go": "package main\n",
+	})
+	fake := fakeLiveApps(t, m, 1)
+	result, err := m.MakeSpaceLive(t.Context(), MakeLiveInput{SpaceID: "space-a"})
+	if result != nil || !errors.Is(err, errLiveStack) || !strings.Contains(err.Error(), "library") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if head, _ := m.Forge.HeadCommit(t.Context(), "space-a"); head != commit || len(fake.Actions()) != 0 {
+		t.Fatal("a Go library changed HEAD or touched Kubernetes")
 	}
 }
