@@ -63,7 +63,7 @@ func TestRenderKittyThumbnailDownscaleAndChunking(t *testing.T) {
 	if len(parts) < 2 {
 		t.Fatalf("expected multi-chunk Kitty Graphics sequence, got %d chunk(s)", len(parts))
 	}
-	wantFirstPrefix := fmt.Sprintf("\x1b_Ga=T,f=100,t=d,i=77,c=%d,r=%d,q=2,m=1;", cols, rows)
+	wantFirstPrefix := fmt.Sprintf("\x1b_Ga=T,U=1,f=100,t=d,i=77,c=%d,r=%d,q=2,m=1;", cols, rows)
 	if !strings.HasPrefix(parts[0], wantFirstPrefix) {
 		t.Fatalf("first chunk prefix mismatch: got %q, want prefix %q", parts[0][:min(len(parts[0]), 64)], wantFirstPrefix)
 	}
@@ -142,7 +142,7 @@ func TestKittyImgCacheByteBudgetAndNarrowRows(t *testing.T) {
 	if got := KittyDeleteImageSeq(101); got != "\x1b_Ga=d,d=I,i=101,q=2\x1b\\" {
 		t.Fatalf("delete seq = %q", got)
 	}
-	if blk := RenderInlineImageBlock(DefaultTheme(), kittyImgEntry{seq: "SEQ", rows: 5, filename: "p.png", origW: 100, origH: 50}); strings.Count(blk, "\n") < 5 {
+	if blk := RenderInlineImageBlock(DefaultTheme(), kittyImgEntry{imgID: 1, cols: 4, rows: 5, filename: "p.png", origW: 100, origH: 50}); strings.Count(blk, "\n") < 5 {
 		t.Fatalf("expected multi-row image to reserve 5 lines, got %q", blk)
 	}
 	if rows := inlineImageMaxRows(60); rows > 7 {

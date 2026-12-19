@@ -21,8 +21,7 @@ func TestCycle2BridgeSecurityContainmentSizeAndProcessGroup(t *testing.T) {
 	if err := os.Symlink(outside, linkPath); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	br := NewLocalBridgeClient("http://127.0.0.1:0", "", pinned, nil)
-	br.SetGuardMode("prompt")
+	br := NewLocalBridgeClient("http://127.0.0.1:0", "", pinned)
 	target := filepath.Join("symlink-to-outside", "newsubdir", "file.txt")
 	_, _, inside, err := br.resolvePath(target)
 	if err != nil {
@@ -32,73 +31,20 @@ func TestCycle2BridgeSecurityContainmentSizeAndProcessGroup(t *testing.T) {
 		t.Fatalf("expected multi-level symlink escape %q to be treated as OUTSIDE pinned workspace", target)
 	}
 
-	// Verify handleWriteFile pauses for explicit approval (and fails when denied).
-	done := make(chan codemode.LocalToolResponse, 1)
-	go func() {
-		done <- br.HandleCall(context.Background(), codemode.LocalToolRequest{
-			CallID: "sym-write",
-			Method: "writeFile",
-			Args:   map[string]any{"path": target, "content": "escape"},
-		})
-	}()
-	select {
-	case ev := <-br.Events:
-		if ev.Approval == nil || ev.Approval.Kind != "write" {
-			t.Fatalf("expected write approval prompt for multi-level symlink escape, got %+v", ev)
-		}
-		ev.Approval.Decision <- false
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for write approval prompt on multi-level symlink escape")
+	if resp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+		CallID: "sym-write", Method: "writeFile",
+		Args: map[string]any{"path": target, "content": "escape"},
+	}); resp.OK {
+		t.Fatal("write outside the workspace was not blocked")
 	}
-	resp := <-done
-	if resp.OK {
-		t.Fatalf("expected denied symlink escape write to fail")
+	if resp := br.HandleCall(context.Background(), codemode.LocalToolRequest{
+		CallID: "outside-cwd", Method: "exec",
+		Args: map[string]any{"cmd": "touch should-not-exist", "cwd": outside},
+	}); resp.OK {
+		t.Fatal("exec outside the workspace was not blocked")
 	}
 
-	// 2. handleExec with cwd outside pinned workspace must NOT auto-run even for allowlisted "git status".
-	execDone := make(chan codemode.LocalToolResponse, 1)
-	go func() {
-		execDone <- br.HandleCall(context.Background(), codemode.LocalToolRequest{
-			CallID: "outside-cwd",
-			Method: "exec",
-			Args:   map[string]any{"cmd": "git status", "cwd": outside},
-		})
-	}()
-	select {
-	case ev := <-br.Events:
-		if ev.Approval == nil || ev.Approval.Kind != "exec" {
-			t.Fatalf("expected exec approval prompt when cwd is outside pinned workspace, got %+v", ev)
-		}
-		ev.Approval.Decision <- false
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for exec approval prompt for outside cwd")
-	}
-	if r := <-execDone; r.OK {
-		t.Fatalf("expected denied outside-cwd exec to fail")
-	}
-
-	// 3. IsCommandAutoAllowed blocks .., ~, absolute / paths, and dangerous git flags.
-	allow := []string{"git status", "git log", "git diff", "ls", "cat"}
-	for _, blocked := range []string{
-		"cat ../secret.txt",
-		"ls ~/.ssh",
-		"cat /etc/passwd",
-		"git status -c core.pager=sh",
-		"git diff --ext-diff",
-		"git log --pager=sh",
-		"git log --exec=id",
-		"git diff --upload-pack=sh",
-		"git status -C /tmp",
-	} {
-		if IsCommandAutoAllowed(blocked, allow) {
-			t.Fatalf("expected IsCommandAutoAllowed(%q) == false", blocked)
-		}
-	}
-	if !IsCommandAutoAllowed("git status --short", allow) {
-		t.Fatalf("expected safe 'git status --short' to remain auto-allowed")
-	}
-
-	// 4. handleReadFile rejects files > 16 MiB before calling os.ReadFile (sparse 17 MiB file).
+	// handleReadFile rejects files > 16 MiB before calling os.ReadFile (sparse 17 MiB file).
 	hugePath := filepath.Join(pinned, "huge.bin")
 	f, err := os.Create(hugePath)
 	if err != nil {
@@ -130,7 +76,7 @@ func TestCycle2BridgeSecurityContainmentSizeAndProcessGroup(t *testing.T) {
 
 func TestBatchReadBatchWriteAndFastAgentExec(t *testing.T) {
 	dir := t.TempDir()
-	client := NewLocalBridgeClient("http://127.0.0.1:8080", "tok", dir, nil)
+	client := NewLocalBridgeClient("http://127.0.0.1:8080", "tok", dir)
 	ctx := context.Background()
 
 	// 1. batchWrite writes 3 files atomically in one RPC call and emits one concise event.

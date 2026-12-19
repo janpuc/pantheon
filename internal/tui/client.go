@@ -154,8 +154,8 @@ type StreamEventPayload struct {
 		Survived    string           `json:"survived"`
 		Dispatches  []DispatchRef    `json:"dispatches"`
 		TurnID      string           `json:"turn_id"`
-		URL string `json:"url"`
-		Space *Space `json:"project"`
+		URL         string           `json:"url"`
+		Space       *Space           `json:"project"`
 	} `json:"payload"`
 	CreatedAt time.Time      `json:"created_at"`
 	RunCard   *brain.RunCard `json:"-"`
@@ -194,7 +194,7 @@ type Space struct {
 }
 
 type ProjectDetail struct {
-	Project Space `json:"project"`
+	Project         Space                  `json:"project"`
 	Claims          []brain.Claim          `json:"claims"`
 	Runs            []brain.Run            `json:"runs"`
 	CompiledContext *brain.CompiledContext `json:"compiled_context"`
@@ -237,35 +237,35 @@ type ForgeForkRequest struct {
 }
 
 type SSEChunk struct {
-	Event          string             `json:"-"`
-	Text           string             `json:"text"`
-	RecalledClaims []string           `json:"recalled_claims"`
-	WorkRole       string             `json:"role"`
-	Effort         string             `json:"effort"`
-	Model          string             `json:"model"`
-	RouteReason    string             `json:"route_reason"`
-	QuotaWarning   string             `json:"quota_warning"`
-	Engine         string             `json:"engine"`
-	StatusPhase    string             `json:"phase"`
-	StatusMessage  string             `json:"message"`
-	TTFTMs         int64              `json:"ttft_ms"`
-	ApproxTokens   int                `json:"approx_tokens"`
-	Tokens         int                `json:"tokens"`
-	TokPerSec      float64            `json:"tok_per_sec"`
-	ToolCallID     string             `json:"tool_call_id"`
-	ToolName       string             `json:"tool_name"`
-	ToolArgs       string             `json:"args"`
-	ToolResult     string             `json:"result"`
-	SpaceID string `json:"space_id"`
-	RunID string `json:"run_id"`
-	RunCard *StreamEventPayload `json:"-"`
-	Dispatches     []DispatchRef      `json:"dispatches"`
-	Survived       string             `json:"survived"`
-	Final          *engine.TurnResult `json:"-"`
-	Err            error              `json:"-"`
-	ErrCode        string             `json:"code"`
-	ErrDetail      string             `json:"detail"`
-	ErrRetryable   bool               `json:"-"`
+	Event          string              `json:"-"`
+	Text           string              `json:"text"`
+	RecalledClaims []string            `json:"recalled_claims"`
+	WorkRole       string              `json:"role"`
+	Effort         string              `json:"effort"`
+	Model          string              `json:"model"`
+	RouteReason    string              `json:"route_reason"`
+	QuotaWarning   string              `json:"quota_warning"`
+	Engine         string              `json:"engine"`
+	StatusPhase    string              `json:"phase"`
+	StatusMessage  string              `json:"message"`
+	TTFTMs         int64               `json:"ttft_ms"`
+	ApproxTokens   int                 `json:"approx_tokens"`
+	Tokens         int                 `json:"tokens"`
+	TokPerSec      float64             `json:"tok_per_sec"`
+	ToolCallID     string              `json:"tool_call_id"`
+	ToolName       string              `json:"tool_name"`
+	ToolArgs       string              `json:"args"`
+	ToolResult     string              `json:"result"`
+	SpaceID        string              `json:"space_id"`
+	RunID          string              `json:"run_id"`
+	RunCard        *StreamEventPayload `json:"-"`
+	Dispatches     []DispatchRef       `json:"dispatches"`
+	Survived       string              `json:"survived"`
+	Final          *engine.TurnResult  `json:"-"`
+	Err            error               `json:"-"`
+	ErrCode        string              `json:"code"`
+	ErrDetail      string              `json:"detail"`
+	ErrRetryable   bool                `json:"-"`
 }
 
 // RealtimePulse represents a server-sent cluster event from GET /api/v1/realtime.
@@ -1003,17 +1003,17 @@ func decodeSSEStream(r io.Reader, ch chan<- SSEChunk) (receivedContent, sawTermi
 				ch <- chunk
 			case "navigate":
 				var chunk SSEChunk
-				if json.Unmarshal([]byte(data),&chunk)==nil && (chunk.SpaceID!="" || chunk.RunID!="") {
+				if json.Unmarshal([]byte(data), &chunk) == nil && (chunk.SpaceID != "" || chunk.RunID != "") {
 					chunk.Event = curEvent
 					receivedContent = true
 					ch <- chunk
 				}
 			case "run_card":
 				var card StreamEventPayload
-				wrapped := append(append([]byte(`{"kind":"run_card","payload":`),[]byte(data)...),'}')
-				if json.Unmarshal(wrapped,&card)==nil && card.RunCard!=nil {
+				wrapped := append(append([]byte(`{"kind":"run_card","payload":`), []byte(data)...), '}')
+				if json.Unmarshal(wrapped, &card) == nil && card.RunCard != nil {
 					receivedContent = true
-					ch <- SSEChunk{Event:curEvent,RunCard:&card}
+					ch <- SSEChunk{Event: curEvent, RunCard: &card}
 				}
 			case "dispatch":
 				var dispatch DispatchRef
@@ -1059,7 +1059,7 @@ type V2Agent struct {
 }
 
 // V2Space is one Space row enriched with its deterministic Where-We-Are resume card.
-type V2Space struct { Space }
+type V2Space struct{ Space }
 
 // MorningRevealQuota summarizes tokens, cost, and pool usage from an overnight cook.
 type MorningRevealQuota struct {
@@ -1100,10 +1100,10 @@ type MakeLiveRequest struct {
 }
 
 type MakeLiveResult struct {
-	SpaceID string `json:"space_id"`
-	Stage brain.ProjectStage `json:"stage"`
-	URL string `json:"url"`
-	Warning string `json:"warning"`
+	SpaceID string             `json:"space_id"`
+	Stage   brain.ProjectStage `json:"stage"`
+	URL     string             `json:"url"`
+	Warning string             `json:"warning"`
 }
 
 // RuleRequest creates one executable checked rule.

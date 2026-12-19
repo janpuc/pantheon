@@ -89,7 +89,6 @@ type flowResultMsg struct {
 	err    error
 }
 
-
 func (m Model) v2Available() bool {
 	return m.client != nil && strings.TrimSpace(m.client.BaseURL) != ""
 }
@@ -132,7 +131,6 @@ func waitV2Event(ch <-chan V2Event) tea.Cmd {
 		return v2EventMsg{ev: ev, ch: ch}
 	}
 }
-
 
 func (m Model) cmdFetchAgentDetail(ref, spaceID string) tea.Cmd {
 	if !m.v2Available() || strings.TrimSpace(ref) == "" {
@@ -570,7 +568,9 @@ func (m *Model) applyV2Snapshot(snap *V2Snapshot) {
 		return
 	}
 	m.v2Watermark = snap.WatermarkSeq
-	for _,sp := range snap.Spaces { m.upsertSpace(sp.Space) }
+	for _, sp := range snap.Spaces {
+		m.upsertSpace(sp.Space)
+	}
 	if snap.LatestReveal != nil {
 		if key := revealKey(snap.LatestReveal); key != "" && key != m.revealDismissedKey && (m.reveal == nil || key != revealKey(m.reveal)) {
 			m.showReveal(snap.LatestReveal)
@@ -816,14 +816,18 @@ func (m *Model) applyV2Event(ev V2Event) {
 				m.showReveal(&reveal)
 			}
 		}
-	case brain.EventSpaceCreated,brain.EventSpaceUpdated,brain.EventSpaceStage,brain.EventSpaceHealth:
+	case brain.EventSpaceCreated, brain.EventSpaceUpdated, brain.EventSpaceStage, brain.EventSpaceHealth:
 		var p Space
-		_ = json.Unmarshal(ev.Data,&p)
-		p.ID = firstNonEmptyString(p.ID,decodeStringField(fields,"space_id"),ev.SpaceID)
-		if ev.Kind==brain.EventSpaceStage { p.LiveURL=decodeStringField(fields,"url") }
-		if p.ID!="" {
+		_ = json.Unmarshal(ev.Data, &p)
+		p.ID = firstNonEmptyString(p.ID, decodeStringField(fields, "space_id"), ev.SpaceID)
+		if ev.Kind == brain.EventSpaceStage {
+			p.LiveURL = decodeStringField(fields, "url")
+		}
+		if p.ID != "" {
 			m.upsertSpace(p)
-			if m.spaceDetail!=nil && m.spaceDetail.Project.ID==p.ID { m.spaceDetail=nil }
+			if m.spaceDetail != nil && m.spaceDetail.Project.ID == p.ID {
+				m.spaceDetail = nil
+			}
 		}
 	}
 	m.refreshAfterV2Change()
@@ -893,8 +897,12 @@ func (m Model) renderBlockedBanner(width int) string {
 }
 
 func (m Model) topBannerLines(width int) []string {
-	if m.focusedAgentID!="" { return nil }
-	if m.project!="" { return m.spaceBannerLines(width) }
+	if m.focusedAgentID != "" {
+		return nil
+	}
+	if m.project != "" {
+		return m.spaceBannerLines(width)
+	}
 	var lines []string
 	add := func(block string) {
 		if block == "" {
@@ -927,7 +935,7 @@ func (m Model) morningRevealLines(width int) []string {
 	}
 	header := " " + m.theme.BadgeInfo.Render("Morning Reveal")
 	if goal := strings.TrimSpace(r.Goal); goal != "" {
-		avail := max(10,width-ansi.StringWidth(ansi.Strip(header))-3)
+		avail := max(10, width-ansi.StringWidth(ansi.Strip(header))-3)
 		header += "  " + m.theme.AsstLabel.Render(clipText(singleLine(goal, 90), avail))
 	}
 	lines := []string{clampPaneLine(header, width)}
@@ -1019,33 +1027,51 @@ func (m Model) renderMorningRevealCard(width int) string {
 }
 
 func (m Model) currentSpace() Space {
-	if m.spaceDetail != nil && m.spaceDetail.Project.ID==m.project { return m.spaceDetail.Project }
-	for _,p := range m.spaces { if p.ID==m.project { return p } }
+	if m.spaceDetail != nil && m.spaceDetail.Project.ID == m.project {
+		return m.spaceDetail.Project
+	}
+	for _, p := range m.spaces {
+		if p.ID == m.project {
+			return p
+		}
+	}
 	return Space{}
 }
 
 func (m Model) spaceBannerLines(width int) []string {
 	p := m.currentSpace()
 	stage := strings.TrimSpace(string(p.Stage))
-	if url := m.liveURL(m.project); url!="" { stage="live" }
-	var lines []string
-	if stage!="" {
-		icon := "· "
-		if stage=="live" { icon="● " }
-		lines=append(lines," "+m.theme.MetaText.Render(clipText(icon+stage,width-2)))
+	if url := m.liveURL(m.project); url != "" {
+		stage = "live"
 	}
-	if url:=m.liveURL(m.project); url!="" {
-		lines=append(lines," "+m.theme.MetaText.Render("→ ")+FormatOSC8Link(url,m.theme.TextStyle.Render(clipText(url,width-4))))
+	var lines []string
+	if stage != "" {
+		icon := "· "
+		if stage == "live" {
+			icon = "● "
+		}
+		lines = append(lines, " "+m.theme.MetaText.Render(clipText(icon+stage, width-2)))
+	}
+	if url := m.liveURL(m.project); url != "" {
+		lines = append(lines, " "+m.theme.MetaText.Render("→ ")+FormatOSC8Link(url, m.theme.TextStyle.Render(clipText(url, width-4))))
 	}
 	return lines
 }
 
 func (m Model) liveURL(spaceID string) string {
-	for i:=len(m.items)-1;i>=0;i-- {
-		if c:=m.items[i].RunCard; c!=nil && c.State=="live" && c.SpaceID==spaceID && c.PreviewURL!="" { return c.PreviewURL }
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if c := m.items[i].RunCard; c != nil && c.State == "live" && c.SpaceID == spaceID && c.PreviewURL != "" {
+			return c.PreviewURL
+		}
 	}
-	if m.spaceDetail!=nil && m.spaceDetail.Project.ID==spaceID && m.spaceDetail.Project.LiveURL!="" { return m.spaceDetail.Project.LiveURL }
-	for _,p:=range m.spaces { if p.ID==spaceID { return p.LiveURL } }
+	if m.spaceDetail != nil && m.spaceDetail.Project.ID == spaceID && m.spaceDetail.Project.LiveURL != "" {
+		return m.spaceDetail.Project.LiveURL
+	}
+	for _, p := range m.spaces {
+		if p.ID == spaceID {
+			return p.LiveURL
+		}
+	}
 	return ""
 }
 
@@ -1311,10 +1337,10 @@ func (m Model) diveAgent(ag V2Agent) (tea.Model, tea.Cmd) {
 	if ag.ID == "" {
 		ag.ID = id
 	}
-	if m.focusedAgentID=="" {
-		m.chatRestoreY,m.chatAutoScroll = m.viewport.YOffset,m.autoScroll
-		m.cardSelected,m.cardIdx = false,-1
-		m.q.focus,m.q.textMode = "",false
+	if m.focusedAgentID == "" {
+		m.chatRestoreY, m.chatAutoScroll = m.viewport.YOffset, m.autoScroll
+		m.cardSelected, m.cardIdx = false, -1
+		m.q.focus, m.q.textMode = "", false
 	}
 	if m.focusedAgentID != "" && !strings.EqualFold(m.focusedAgentID, id) && !m.agentRestoring {
 		m.agentStack = append(m.agentStack, agentFrame{id: m.focusedAgentID, yoff: m.viewport.YOffset})
@@ -1366,8 +1392,10 @@ func (m Model) stepOutAgent() (tea.Model, tea.Cmd) {
 	m.composer.Focus()
 	m.resizeLayout()
 	m.refreshViewportContent()
-	if !m.autoScroll { m.viewport.SetYOffset(m.chatRestoreY) }
-	return m,nil
+	if !m.autoScroll {
+		m.viewport.SetYOffset(m.chatRestoreY)
+	}
+	return m, nil
 }
 
 func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
@@ -1375,7 +1403,7 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.applyV2Snapshot(msg.snap)
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{m.cmdFetchVisibleImages()}
 	if !m.v2EventsStarted && m.v2Available() {
 		m.v2EventsStarted = true
 		cmds = append(cmds, m.cmdStartV2Events(msg.snap.WatermarkSeq))
@@ -1388,7 +1416,7 @@ func (m Model) handleV2Snapshot(msg v2SnapshotMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleV2EventMsg(msg v2EventMsg) (tea.Model, tea.Cmd) {
 	m.applyV2Event(msg.ev)
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{m.cmdFetchVisibleImages()}
 	if m.focusedAgentID != "" && strings.EqualFold(msg.ev.AgentID, m.focusedAgentID) && m.now().Sub(m.agentFetchedAt) > time.Second {
 		m.agentFetchedAt = m.now()
 		cmds = append(cmds, m.cmdFetchAgentDetail(m.focusedAgentID, ""))
@@ -1419,7 +1447,7 @@ func (m Model) handleV2Agents(msg v2AgentsMsg) (tea.Model, tea.Cmd) {
 	}
 	m.resizeLayout()
 	m.refreshViewportContent()
-	return m, nil
+	return m, m.cmdFetchVisibleImages()
 }
 
 func (m Model) handleV2AgentDetail(msg v2AgentDetailMsg) (tea.Model, tea.Cmd) {
@@ -1456,13 +1484,7 @@ func (m Model) handleV2AgentDetail(msg v2AgentDetailMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.refreshViewportContent()
-	var cmds []tea.Cmd
-	if m.inlineImagesEnabled {
-		if cmd := m.cmdFetchInlineImagesForArtifacts(m.focusedPreviewArtifacts()); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	}
-	return m, batchNonNil(cmds...)
+	return m, m.cmdFetchVisibleImages()
 }
 
 func (m Model) handleV2Steer(msg v2SteerMsg) (tea.Model, tea.Cmd) {
@@ -1529,7 +1551,9 @@ func (m Model) handlePlayResult(msg playResultMsg) (tea.Model, tea.Cmd) {
 			m.syncProgramStatus()
 			return m, nil
 		}
-		if msg.sketch.PromotedSpace!=nil { m.upsertSpace(Space{Project:*msg.sketch.PromotedSpace}) }
+		if msg.sketch.PromotedSpace != nil {
+			m.upsertSpace(Space{Project: *msg.sketch.PromotedSpace})
+		}
 		m.notice = "Promoted Sketch to " + spaceID
 		return m.mountProject(spaceID)
 	case playKindArena, playKindPick, playKindRemix:

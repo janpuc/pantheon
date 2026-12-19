@@ -379,8 +379,8 @@ func (m Model) agentEvidenceLines(width int) []string {
 			lines = append(lines, "     "+FormatOSC8Link(resolved, part))
 		}
 		if artID := strings.TrimSpace(firstNonEmptyString(p.ArtifactID, m.focusedScreenshotArtifactID())); artID != "" {
-			art := brain.Artifact{ID: strings.TrimPrefix(artID, "artifact://"), Filename: "preview.png", MimeType: "image/png"}
-			if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, max(30, width-6), m.inlineImagesEnabled, m.kittyCache); img != "" {
+			art := previewImage(artID)
+			if img := renderAttachmentImages(m.theme, []brain.Artifact{art}, width, m.inlineImagesEnabled, m.kittyCache); img != "" {
 				lines = append(lines, indentBlock(img, "     "))
 			}
 		}
@@ -389,39 +389,55 @@ func (m Model) agentEvidenceLines(width int) []string {
 }
 
 func (m Model) agentURL() string {
-	for _,p := range m.focusedAgentPreviews() {
-		if u := resolvePreviewURL(m.baseURL(),p.URL); u!="" { return u }
+	for _, p := range m.focusedAgentPreviews() {
+		if u := resolvePreviewURL(m.baseURL(), p.URL); u != "" {
+			return u
+		}
 	}
-	if idx:=m.runCardItemIdx(m.focusedAgentID); idx>=0 {
-		v:=m.resolveRunCard(*m.items[idx].RunCard)
-		return defaultIfEmpty(v.PreviewURL,m.liveURL(v.SpaceID))
+	if idx := m.runCardItemIdx(m.focusedAgentID); idx >= 0 {
+		v := m.resolveRunCard(*m.items[idx].RunCard)
+		return defaultIfEmpty(v.PreviewURL, m.liveURL(v.SpaceID))
 	}
-	if m.focusedAgent!=nil { return m.liveURL(m.focusedAgent.SpaceID) }
+	if m.focusedAgent != nil {
+		return m.liveURL(m.focusedAgent.SpaceID)
+	}
 	return ""
 }
 
-func (m Model) handleAgentAction(action string) (tea.Model,tea.Cmd) {
+func (m Model) handleAgentAction(action string) (tea.Model, tea.Cmd) {
 	helpers := m.agentHelpers()
 	switch action {
-	case "follow","latest":
+	case "follow", "latest":
 		m.viewport.GotoBottom()
 		m.agentSeen = m.agentStepCount()
-	case "top": m.viewport.GotoTop()
-	case "line_up": m.viewport.LineUp(1)
-	case "line_down": m.viewport.LineDown(1)
-	case "scroll_up": m.viewport.HalfViewUp()
-	case "page_down","scroll_down": m.viewport.HalfViewDown()
-	case "next","prev":
-		if len(helpers)>0 {
-			m.agentHelperIdx=(m.agentHelperIdx+pick(action=="next",1,-1)+len(helpers))%len(helpers)
+	case "top":
+		m.viewport.GotoTop()
+	case "line_up":
+		m.viewport.LineUp(1)
+	case "line_down":
+		m.viewport.LineDown(1)
+	case "scroll_up":
+		m.viewport.HalfViewUp()
+	case "page_down", "scroll_down":
+		m.viewport.HalfViewDown()
+	case "next", "prev":
+		if len(helpers) > 0 {
+			m.agentHelperIdx = (m.agentHelperIdx + pick(action == "next", 1, -1) + len(helpers)) % len(helpers)
 			m.refreshViewportContent()
 		}
 	case "open":
-		if len(helpers)>0 { return m.diveAgent(helpers[min(m.agentHelperIdx,len(helpers)-1)]) }
+		if len(helpers) > 0 {
+			return m.diveAgent(helpers[min(m.agentHelperIdx, len(helpers)-1)])
+		}
 	case "open_url":
-		if u:=m.agentURL(); u!="" { return m.openClickedLink(LinkHit{Target:u,Kind:"url"}) }
-	case "undo","land": return m.runCardAction(m.focusedAgentID,action)
+		if u := m.agentURL(); u != "" {
+			return m.openClickedLink(LinkHit{Target: u, Kind: "url"})
+		}
+	case "undo", "land":
+		return m.runCardAction(m.focusedAgentID, action)
 	}
-	if m.viewport.AtBottom() { m.agentSeen=m.agentStepCount() }
-	return m,nil
+	if m.viewport.AtBottom() {
+		m.agentSeen = m.agentStepCount()
+	}
+	return m, nil
 }

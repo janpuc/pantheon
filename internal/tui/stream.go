@@ -20,26 +20,26 @@ import (
 
 // ChatItem represents one message, tool-trace turn, local command, or inline A/B comparison in Stream.
 type ChatItem struct {
-	ID, Role, WorkRole, Text, Thinking, Command, Cwd string
-	Model, RouteReason, QuotaWarning, Engine, ProjectID, Effort     string
-	ErrCode, ErrDetail                                              string
-	ThinkDurationMs, TTFTMs, DurationMs                             int64
-	ExitCode, InputTokens, CachedTokens, OutputTokens               int
-	ThinkTokens                                                     int
-	CostUSD, TokensPerSec                                           float64
-	Truncated, Fork, Streaming, ErrRetryable, Cancelled             bool
-	CancelledAfter                                                  time.Duration
-	Survived, Advice                                                string
-	CreatedAt                                                       time.Time
-	StartedAt                                                       time.Time
-	RecalledClaims                                                  []string
-	ToolTraces                                                      []engine.ToolTrace
-	ToolStarts                                                      []time.Time
-	LocalWrites                                                     []LocalWriteSummary
-	Attachments                                                     []brain.Artifact
-	Compare                                                         *CompareResult
-	Dispatches                                                      []DispatchRef
-	RunCard                                                         *RunCardView
+	ID, Role, WorkRole, Text, Thinking, Command, Cwd            string
+	Model, RouteReason, QuotaWarning, Engine, ProjectID, Effort string
+	ErrCode, ErrDetail                                          string
+	ThinkDurationMs, TTFTMs, DurationMs                         int64
+	ExitCode, InputTokens, CachedTokens, OutputTokens           int
+	ThinkTokens                                                 int
+	CostUSD, TokensPerSec                                       float64
+	Truncated, Fork, Streaming, ErrRetryable, Cancelled         bool
+	CancelledAfter                                              time.Duration
+	Survived, Advice                                            string
+	CreatedAt                                                   time.Time
+	StartedAt                                                   time.Time
+	RecalledClaims                                              []string
+	ToolTraces                                                  []engine.ToolTrace
+	ToolStarts                                                  []time.Time
+	LocalWrites                                                 []LocalWriteSummary
+	Attachments                                                 []brain.Artifact
+	Compare                                                     *CompareResult
+	Dispatches                                                  []DispatchRef
+	RunCard                                                     *RunCardView
 }
 
 // LineRange identifies a vertical line range [Start, End) in the rendered Stream viewport document.

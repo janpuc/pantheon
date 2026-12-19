@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"hash"
 	"hash/fnv"
-	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -36,8 +34,7 @@ type StreamRenderOptions struct {
 	IsFrontier          func(string) bool
 	ResolveRunCard      func(card RunCardView) RunCardView
 	Questions           func(agentID string, width int) []string
-	// cardRuns lists the runs that have a card, so their dispatch rows are not drawn twice.
-	cardRuns map[string]bool
+	thumbnailRun        string
 }
 
 // DispatchRef is a build the Mouth sent to the Forge during a turn.
@@ -53,43 +50,13 @@ type DispatchRef struct {
 	Detail    string `json:"detail"`
 }
 
-var (
-	dispatchCallRe = regexp.MustCompile(`pantheon\.startRun\(`)
-	ulidRe         = regexp.MustCompile(`\b01[0-9A-HJKMNP-TV-Z]{24}\b`)
-)
-
-// itemDispatches returns the builds a reply sent to the Forge. The server reports them
-// as structured data. Older turns are recognized from their tool traces.
-func itemDispatches(it ChatItem) []DispatchRef {
-	if len(it.Dispatches) > 0 {
-		return it.Dispatches
-	}
-	var out []DispatchRef
-	for _, tr := range it.ToolTraces {
-		if !dispatchCallRe.MatchString(extractTraceSnippet(tr)) {
-			continue
-		}
-		ids := ulidRe.FindAllString(tr.Output, -1)
-		if len(ids) == 0 {
-			out = append(out, DispatchRef{})
-			continue
-		}
-		for _, id := range ids {
-			if !slices.ContainsFunc(out, func(d DispatchRef) bool { return d.RunID == id }) {
-				out = append(out, DispatchRef{RunID: id})
-			}
-		}
-	}
-	return out
-}
-
 func itemCacheKey(it ChatItem, docW int, light bool, flags uint32, opts StreamRenderOptions) uint64 {
 	h := fnv.New64a()
 	hashNums(h, int64(docW), b2i(light), int64(flags), it.ThinkDurationMs, int64(it.ExitCode), it.DurationMs, it.TTFTMs,
 		b2i(it.Truncated), b2i(it.Fork), b2i(it.ErrRetryable), b2i(it.Cancelled), int64(it.CancelledAfter), int64(it.OutputTokens),
 		int64(it.ThinkTokens), int64(len(it.RecalledClaims)), int64(len(it.ToolTraces)), int64(len(it.LocalWrites)), int64(len(it.Attachments)), it.CreatedAt.Unix())
 	hashStrs(h, opts.BaseURL, opts.PinnedDir, opts.DefaultModel, it.Role, it.WorkRole, it.Text, it.Thinking, it.Command,
-		it.Cwd, it.TriageSummary, it.Model, it.RouteReason, it.QuotaWarning, it.ProjectID, it.ErrCode, it.ErrDetail, it.Survived, it.Advice)
+		it.Cwd, it.Model, it.RouteReason, it.QuotaWarning, it.ProjectID, it.ErrCode, it.ErrDetail, it.Survived, it.Advice)
 	hashStrs(h, it.RecalledClaims...)
 	for _, tr := range it.ToolTraces {
 		hashStrs(h, tr.Name, tr.Output)
@@ -109,15 +76,12 @@ func itemCacheKey(it ChatItem, docW int, light bool, flags uint32, opts StreamRe
 }
 
 func hashAttachments(h hash.Hash64, it ChatItem, docW int, opts StreamRenderOptions) {
-	imgCols := 0
-	if opts.InlineImagesEnabled && opts.KittyCache != nil && len(it.Attachments) > 0 {
-		imgCols = inlineImageMaxCols(docW)
-	}
+
 	for _, a := range it.Attachments {
 		hashStrs(h, a.ID, a.Filename, a.DownloadURL)
 		hashNums(h, a.SizeBytes)
-		if imgCols > 0 && IsImageArtifact(a) {
-			if ent, ok := opts.KittyCache.Get(kittyImgCacheKey{artifactID: a.ID, maxCols: imgCols}); ok {
+		if opts.InlineImagesEnabled && opts.KittyCache != nil && IsImageArtifact(a) {
+			if ent, ok := opts.KittyCache.Get(inlineImageKey(a.ID, docW)); ok {
 				hashNums(h, 1, int64(ent.cols), int64(ent.rows), int64(ent.origW), int64(ent.origH))
 			}
 		}
@@ -134,19 +98,9 @@ func RenderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 func renderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOptions) (string, []LineRange, []int, []int) {
 	docW := max(30, opts.Width)
 	if len(items) == 0 {
-		return RenderEmptyCanvasEmblemWithForge(theme, docW, 24, 0, opts.Project, false, opts.Keys, "", 0), nil, nil, nil
+		return renderEmptyCanvasEmblem(theme, docW, 24, 0, false, "", 0), nil, nil, nil
 	}
-	for _, it := range items {
-		if it.RunCard != nil {
-			if opts.cardRuns == nil {
-				opts.cardRuns = map[string]bool{}
-			}
-			opts.cardRuns[it.RunCard.RunID] = true
-			for _, f := range it.RunCard.Forks {
-				opts.cardRuns[f.ID] = true
-			}
-		}
-	}
+	opts.thumbnailRun = newestFinishedCard(items, opts.resolveCard).RunID
 	blocks, lineCursor := make([]string, 0, len(items)), 0
 	var toolZones []LineRange
 	var turnLines []int
@@ -167,18 +121,18 @@ func renderStreamDocument(theme Theme, items []ChatItem, opts StreamRenderOption
 		thinkExp := lookupBoolOverride(opts.ExpandedThinking, idx, opts.DefaultExpanded)
 		var hoverMask uint8
 		if ht := opts.HoveredTarget; strings.HasPrefix(ht, "stream:") {
-			for bit, pfx := range []string{"memories", "thinking", "tools", "tools_expand", "error", "dispatch", "code"} {
+			for bit, pfx := range []string{"memories", "thinking", "tools", "tools_expand", "error", "code"} {
 				if ht == fmt.Sprintf("stream:%s:%d", pfx, idx) {
 					hoverMask |= 1 << bit
 					break
 				}
 			}
 		}
-		focused := opts.FocusedIdx == idx
+		focused := it.RunCard != nil && opts.FocusedIdx == idx
 		var entry streamCacheEntry
 		var ok bool
 		var cKey uint64
-		cacheable := opts.Cache != nil && !it.Streaming && len(itemDispatches(it)) == 0 && it.RunCard == nil
+		cacheable := opts.Cache != nil && !it.Streaming && it.RunCard == nil
 		if cacheable {
 			flags := uint32(hoverMask) | uint32(b2i(itemExp))<<8 | uint32(b2i(memExp))<<9 | uint32(b2i(thinkExp))<<10 | uint32(b2i(focused))<<11 | uint32(b2i(opts.Compact))<<12 | uint32(b2i(opts.showReplyMeta()))<<13
 			cKey = itemCacheKey(it, docW, theme.Light, flags, opts)
@@ -250,7 +204,7 @@ func renderSingleChatItem(theme Theme, it ChatItem, idx, docW int, opts StreamRe
 		}
 		return makeCacheEntry(markFocus(theme, blk, focused), nil, true)
 	case "assistant":
-		blk, zones := renderAssistantItem(theme, it, idx, docW, opts, itemExp, memExp, thinkExp, focused, hoverMask)
+		blk, zones := renderAssistantItem(theme, it, idx, docW, opts, itemExp, memExp, thinkExp, hoverMask)
 		if blk == "" {
 			return streamCacheEntry{}
 		}
@@ -346,7 +300,7 @@ func renderActivityRow(theme Theme, glyph, verb, object, right string, width int
 
 func activityDur(tr engine.ToolTrace) string { return formatDurationMs(tr.DurationMs) }
 
-func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRenderOptions, itemExp, memExp, thinkExp, focusedItem bool, hoverMask uint8) (string, []LineRange) {
+func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRenderOptions, itemExp, memExp, thinkExp bool, hoverMask uint8) (string, []LineRange) {
 	contentW := max(20, docW-4)
 	modelName := func(model string) string {
 		if opts.ModelName != nil {
@@ -477,9 +431,9 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 					add(rendered, "", "")
 					continue
 				}
-				if hoverMask&(1<<6) != 0 || focusedItem {
+				if hoverMask&(1<<5) != 0 {
 					lines := strings.Split(rendered, "\n")
-					hint := theme.KeyCap.Render(pick(focusedItem, displayKey(opts.Keys.First("block_copy")), "click")) + theme.MetaText.Render(" copy ")
+					hint := theme.KeyCap.Render("click") + theme.MetaText.Render(" copy ")
 					lines[0] = rowWithRight(strings.TrimRight(ansi.Truncate(lines[0], max(8, docW-ansi.StringWidth(hint)-1), ""), " "), hint, docW)
 					rendered = strings.Join(lines, "\n")
 				}
@@ -492,14 +446,6 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 	}
 	if len(it.LocalWrites) > 0 {
 		add(indentBlock(renderLocalWritesSummary(theme, it.LocalWrites, contentW, itemExp, hoverMask&(1<<2) != 0), " "), "", "")
-	}
-
-	for _, d := range itemDispatches(it) {
-		if d.RunID != "" && opts.cardRuns[d.RunID] {
-			continue
-		}
-		card, _ := renderRunCard(theme, opts.resolveCard(dispatchCard(d)), docW, false, hoverMask&(1<<5) != 0, opts)
-		add(card, "dispatch", defaultIfEmpty(d.ChangeID, d.RunID))
 	}
 
 	if it.Cancelled {
@@ -533,7 +479,7 @@ func renderAssistantItem(theme Theme, it ChatItem, idx, docW int, opts StreamRen
 				}
 			}
 			if failed > shown {
-				add("     "+theme.MetaText.Render(fmt.Sprintf("+%d more failed, %s shows them", failed-shown, displayKey(opts.Keys.First("toggle_tools")))), "", "")
+				add("     "+theme.MetaText.Render(fmt.Sprintf("+%d more failed", failed-shown)), "", "")
 			}
 		}
 		if !opts.Compact && itemExp && foldable {
@@ -601,16 +547,13 @@ func renderErrorBlock(theme Theme, it ChatItem, docW int, expanded, hovered bool
 		}
 	}
 	var hints []string
-	if it.ErrRetryable {
-		hints = append(hints, displayKey(kb.First("retry"))+" retry the reply")
-	}
 	if strings.TrimSpace(it.Advice) != "" {
 		hints = append(hints, strings.TrimSpace(it.Advice))
 	}
 	detail := strings.TrimSpace(it.ErrDetail)
 	hasDetail, toggleOffset := detail != "" && detail != strings.TrimSpace(it.Text), -1
 	if hasDetail {
-		hints = append(hints, pick(expanded, "▾ ", "▸ ")+displayKey(kb.First("toggle_tools"))+" technical details")
+		hints = append(hints, pick(expanded, "▾ ", "▸ ")+"technical details")
 	}
 	if len(hints) > 0 {
 		if hasDetail {

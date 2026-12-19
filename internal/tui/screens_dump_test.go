@@ -87,7 +87,7 @@ func TestDumpScreens(t *testing.T) {
 	dump("mock-landed-60x24", clock(60, 24, "landed"))
 	dump("mock-working-60x24", clock(60, 24, "working"))
 	focused := clock(90, 30, "landed")
-	focused.setTranscriptFocus(true)
+	focused.moveCard(1, true)
 	dump("mock-focused-90x30", focused)
 	dump("mock-agent-90x30", agentViewModel(t, 90, 30, 0))
 	dump("mock-agent-60x24", agentViewModel(t, 60, 24, 0))

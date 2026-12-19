@@ -96,12 +96,9 @@ func TestTrackedCaretSitsAtTheStartOfAnEmptyDraft(t *testing.T) {
 
 // TestTrackedCaretIsHiddenWhileAnOverlayIsOpen checks that an overlay owns the keyboard.
 func TestTrackedCaretIsHiddenWhileAnOverlayIsOpen(t *testing.T) {
-	for _, overlay := range []string{"usage", "settings"} {
+	for _, overlay := range []string{"usage", "keys"} {
 		m := testModel(t, 120, 36)
-		m.openOverlay(pick(overlay == "settings", "keys", overlay))
-		if overlay == "settings" {
-			m.keysTab = 1
-		}
+		m.openOverlay(overlay)
 		m.refreshViewportContent()
 		if _, _, visible := trackedCaret(m); visible {
 			t.Fatalf("%s: expected the caret to be hidden", overlay)
@@ -111,10 +108,10 @@ func TestTrackedCaretIsHiddenWhileAnOverlayIsOpen(t *testing.T) {
 
 func TestTrackedCaretFollowsOverlayFilters(t *testing.T) {
 	for _, size := range [][2]int{{120, 36}, {160, 48}, {80, 24}, {40, 10}} {
-		for _, overlay := range []string{"picker", "keys"} {
+		for _, overlay := range []string{"picker"} {
 			m := testModel(t, size[0], size[1])
 			m.openOverlay(overlay)
-			m.palette.Query, m.keysFilter = "界 x", "界 x"
+			m.palette.Query = "界 x"
 			row, col, visible := trackedCaret(m)
 			lines := strings.Split(stripOSCAndCSI(m.View()), "\n")
 			if !visible || !strings.HasSuffix(ansi.Cut(lines[row], 0, col+1), "界 x"+ghostCaretGlyph) {
@@ -124,17 +121,10 @@ func TestTrackedCaretFollowsOverlayFilters(t *testing.T) {
 	}
 }
 
-// TestTrackedCaretIsHiddenWhileTheBlocksHaveFocus checks that the hardware cursor does
-// not sit in a composer that is not live.
-func TestTrackedCaretIsHiddenWhileTheBlocksHaveFocus(t *testing.T) {
-	m := testModel(t, 120, 36)
-	m.items = []ChatItem{{Role: "assistant", Text: "the answer"}}
-	m.refreshViewportContent()
-	m.setTranscriptFocus(true)
-	if !m.transcriptFocus {
-		t.Fatal("expected the blocks to take the focus")
-	}
-	if _, _, visible := trackedCaret(m); visible {
-		t.Fatal("expected the caret to be hidden while the blocks have the focus")
+func TestTrackedCaretStaysVisibleWithHighlightedCard(t *testing.T) {
+	m := runCardModel(t, runCardEvents(t))
+	m.moveCard(1, true)
+	if _, _, visible := trackedCaret(m); !visible {
+		t.Fatal("highlighting a card must leave the composer active")
 	}
 }

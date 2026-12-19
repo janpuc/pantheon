@@ -179,10 +179,8 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ := m.Update(v2SnapshotMsg{snap: glassSnapshot()})
 	m = next.(Model)
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"◆ Blocked", "Need permission for the deploy", "Grant access to the staging namespace", "say your answer"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in snapshot view, got:\n%s", want, plain)
-		}
+	if strings.Contains(plain, "say your answer") {
+		t.Fatalf("unexpected approval popup:\n%s", plain)
 	}
 	// Agents are told by work cards and the header count, never by rows above the composer.
 	if strings.Contains(plain, "preview-b") || strings.Contains(plain, "Wrote index.html") {
@@ -235,13 +233,13 @@ func TestGlassSnapshotEventsUpdateRowsPreviewsAndBanner(t *testing.T) {
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 13, Kind: brain.EventBlockedOpened, Data: json.RawMessage(`{"id":"b2","agent_id":"run-fix","title":"Confirm the deploy","resume":"Reply with go to deploy"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "+1 more") || len(m.blocked) != 2 {
-		t.Fatalf("expected the second Blocked item counted in the banner, got:\n%s", plain)
+	if !strings.Contains(plain, "1 question") || len(m.blocked) != 2 {
+		t.Fatalf("expected the new question counted in the header, got:\n%s", plain)
 	}
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 14, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b1"}`)}})
 	m = next.(Model)
 	plain = stripOSCAndCSI(m.View())
-	if !strings.Contains(plain, "Confirm the deploy") || !strings.Contains(plain, "Reply with go to deploy") || strings.Contains(plain, "Need permission for the deploy") {
+	if !strings.Contains(plain, "Confirm the deploy") || strings.Contains(plain, "Need permission for the deploy") {
 		t.Fatalf("expected only the second Blocked item after closing b1, got:\n%s", plain)
 	}
 	next, _ = m.Update(v2EventMsg{ev: V2Event{Seq: 15, Kind: brain.EventBlockedClosed, Data: json.RawMessage(`{"id":"b2"}`)}})
@@ -318,7 +316,7 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		m = next.(Model)
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/", "Esc back"} {
+	for _, want := range []string{"fix-ci", "Wrote index.html", "/preview/run-fix/", "o open site"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the focused Agent pane, got:\n%s", want, plain)
 		}
@@ -348,18 +346,17 @@ func TestGlassAgentDiveSteerTraceAndOut(t *testing.T) {
 		t.Fatalf("expected the Agent breadcrumb to clear after stepping out, got:\n%s", plain)
 	}
 
-	// /in <agent-name> dives IN and /out steps OUT.
+	// /in opens an Agent and Esc returns to the Space.
 	m.setComposerValue("/in fix-ci")
 	next, _ = m.handleComposerEnter()
 	m = next.(Model)
 	if m.focusedAgentID != "run-fix" {
 		t.Fatalf("expected /in fix-ci to dive in, got %q", m.focusedAgentID)
 	}
-	m.setComposerValue("/out")
-	next, _ = m.handleComposerEnter()
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
 	if m.focusedAgentID != "" || m.project != "demo" {
-		t.Fatalf("expected /out to step out to the Space, focused=%q project=%q", m.focusedAgentID, m.project)
+		t.Fatalf("expected Esc to return to the Space, focused=%q project=%q", m.focusedAgentID, m.project)
 	}
 	m.setComposerValue("/out")
 	next, _ = m.handleComposerEnter()
@@ -382,57 +379,5 @@ func TestGlassCopyLawAndFramesWithAgentsPreviewsAndBlocked(t *testing.T) {
 		fm := focused.(Model)
 		assertFrameFits(t, fm, size[0], size[1])
 		assertCopyLaw(t, fmt.Sprintf("glass trace %dx%d", size[0], size[1]), fm.View())
-	}
-}
-
-func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/spaces/demo/resume":
-			_ = json.NewEncoder(w).Encode(brain.WhereWeAreCard{
-				SpaceID: "demo", Stage: brain.StageBuilding, LastLanded: "Shipped the first landing",
-				ActiveAgents: []string{"fix-ci"}, LatestPreview: "/preview/run-fix/",
-				Summary: "Demo is building.", UpdatedAt: testClock,
-				LastSaid: "add a theme switch", LastSaidAt: &testClock,
-				Recent: []brain.RecentForgeChange{{Number: 2, Title: "Theme switch", Status: brain.ForgeStatusLanded, UpdatedAt: testClock}},
-			})
-		case "/api/v1/stream/events":
-			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	m := testModel(t, 120, 36)
-	m.spaces = []brain.Project{{ID: "demo", Name: "Demo", Stage: brain.StageBuilding, DefaultBranch: "main"}}
-	m.client = NewClient(srv.URL, "tok")
-	m.setComposerValue("/in demo")
-	next, cmd := m.handleComposerEnter()
-	m = next.(Model)
-	for _, msg := range runBatchCmds(cmd) {
-		next, _ = m.Update(msg)
-		m = next.(Model)
-	}
-	if m.whereWeAre == nil {
-		t.Fatal("expected /in demo to load the Where-We-Are resume card")
-	}
-	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"demo · building · 1 working", "You said add a theme switch", "✓ #2 Theme switch"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("expected %q in the Where-We-Are banner, got:\n%s", want, plain)
-		}
-	}
-	assertCopyLaw(t, "Where-We-Are", m.View())
-
-	// Typing folds the resume banner away.
-	next, _ = m.Update(runeKey('h'))
-	m = next.(Model)
-	if m.whereWeAre != nil {
-		t.Fatalf("expected typing to fold the Where-We-Are banner, got %+v", m.whereWeAre)
-	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "You said") {
-		t.Fatalf("expected the Where-We-Are banner to fold away after typing, got:\n%s", plain)
 	}
 }

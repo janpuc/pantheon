@@ -72,9 +72,9 @@ type (
 	}
 	CommandClassifierFunc func(ctx context.Context, command, cwd string) localai.CommandRisk
 	bridgeGuardSnap       struct {
-		shell string
-		classifier  CommandClassifierFunc
-		hardDeny    []string
+		shell      string
+		classifier CommandClassifierFunc
+		hardDeny   []string
 	}
 )
 
@@ -82,27 +82,27 @@ type LocalBridgeClient struct {
 	SessionID, baseURL, token string
 	Events                    chan LocalBridgeEvent
 
-	mu                                  sync.Mutex
-	pinnedDir,shellOverride string
-	hardDeny []string
-	classifier                          CommandClassifierFunc
-	allowedRefs                         map[string]bool
-	knownHashes                         map[string]string
-	reverts                             []LocalRevertEntry
-	enabled                             bool
-	cancels                             map[string]context.CancelFunc
-	connected, stopped, started         bool
-	conn                                *websocket.Conn
-	writeMu                             sync.Mutex
-	stopCh                              chan struct{}
+	mu                          sync.Mutex
+	pinnedDir, shellOverride    string
+	hardDeny                    []string
+	classifier                  CommandClassifierFunc
+	allowedRefs                 map[string]bool
+	knownHashes                 map[string]string
+	reverts                     []LocalRevertEntry
+	enabled                     bool
+	cancels                     map[string]context.CancelFunc
+	connected, stopped, started bool
+	conn                        *websocket.Conn
+	writeMu                     sync.Mutex
+	stopCh                      chan struct{}
 }
 
-func NewLocalBridgeClient(baseURL,token,pinnedDir string) *LocalBridgeClient {
+func NewLocalBridgeClient(baseURL, token, pinnedDir string) *LocalBridgeClient {
 	return &LocalBridgeClient{
-		SessionID:brain.NewID(),Events:make(chan LocalBridgeEvent,32),
-		baseURL:strings.TrimRight(strings.TrimSpace(baseURL),"/"),token:strings.TrimSpace(token),
-		pinnedDir:strings.TrimSpace(pinnedDir),enabled:true,allowedRefs:make(map[string]bool),
-		knownHashes:make(map[string]string),cancels:make(map[string]context.CancelFunc),stopCh:make(chan struct{}),
+		SessionID: brain.NewID(), Events: make(chan LocalBridgeEvent, 32),
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), token: strings.TrimSpace(token),
+		pinnedDir: strings.TrimSpace(pinnedDir), enabled: true, allowedRefs: make(map[string]bool),
+		knownHashes: make(map[string]string), cancels: make(map[string]context.CancelFunc), stopCh: make(chan struct{}),
 	}
 }
 
@@ -147,7 +147,7 @@ func (c *LocalBridgeClient) PinnedDir() (d string)  { c.withLock(func() { d = c.
 func (c *LocalBridgeClient) IsConnected() (ok bool) { c.withLock(func() { ok = c.connected }); return }
 func (c *LocalBridgeClient) guardSnap() (s bridgeGuardSnap) {
 	c.withLock(func() {
-		s = bridgeGuardSnap{c.shellOverride,c.classifier,slices.Clone(c.hardDeny)}
+		s = bridgeGuardSnap{c.shellOverride, c.classifier, slices.Clone(c.hardDeny)}
 	})
 	return
 }
@@ -439,12 +439,14 @@ func (c *LocalBridgeClient) checkSensitivePath(abs, actionPhrase string) error {
 
 func (c *LocalBridgeClient) checkOutsideWorkspace(kind, abs, actionNoun string) error {
 	short := ShortenLocalPath(abs)
-	_ = c.emitEventCtx(nil,LocalBridgeEvent{BlockedNotice:fmt.Sprintf("Blocked %s outside workspace: %s",actionNoun,short)})
-	if kind=="write" { return fmt.Errorf("blocked by safety guard: writes outside the pinned workspace (%s) are not allowed",short) }
-	return fmt.Errorf("blocked by safety guard: %s %s is outside the pinned workspace",actionNoun,short)
+	_ = c.emitEventCtx(nil, LocalBridgeEvent{BlockedNotice: fmt.Sprintf("Blocked %s outside workspace: %s", actionNoun, short)})
+	if kind == "write" {
+		return fmt.Errorf("blocked by safety guard: writes outside the pinned workspace (%s) are not allowed", short)
+	}
+	return fmt.Errorf("blocked by safety guard: %s %s is outside the pinned workspace", actionNoun, short)
 }
 
-func (c *LocalBridgeClient) authorizeReadPath(rawPath,sensitivePhrase,noun string,checkAllowed bool) (abs, disp string, err error) {
+func (c *LocalBridgeClient) authorizeReadPath(rawPath, sensitivePhrase, noun string, checkAllowed bool) (abs, disp string, err error) {
 	var inside bool
 	if abs, disp, inside, err = c.resolvePath(rawPath); err != nil {
 		return "", "", err
@@ -459,7 +461,7 @@ func (c *LocalBridgeClient) authorizeReadPath(rawPath,sensitivePhrase,noun strin
 		c.mu.Unlock()
 	}
 	if !inside && !allowed {
-		if err = c.checkOutsideWorkspace("read",abs,noun); err != nil {
+		if err = c.checkOutsideWorkspace("read", abs, noun); err != nil {
 			return "", "", err
 		}
 	}
@@ -470,7 +472,7 @@ func (c *LocalBridgeClient) readOneFile(ctx context.Context, callID, rawPath str
 	if strings.TrimSpace(rawPath) == "" {
 		return nil, fmt.Errorf("local.readFile requires path")
 	}
-	abs, disp, err := c.authorizeReadPath(rawPath,"read of sensitive path","read",true)
+	abs, disp, err := c.authorizeReadPath(rawPath, "read of sensitive path", "read", true)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +545,7 @@ func (c *LocalBridgeClient) handleBatchRead(ctx context.Context, req codemode.Lo
 }
 
 func (c *LocalBridgeClient) handleListDir(ctx context.Context, req codemode.LocalToolRequest) (map[string]any, error) {
-	abs, disp, err := c.authorizeReadPath(argStr(req.Args,"path"),"directory listing of sensitive path","directory listing",false)
+	abs, disp, err := c.authorizeReadPath(argStr(req.Args, "path"), "directory listing of sensitive path", "directory listing", false)
 	if err != nil {
 		return nil, err
 	}
@@ -628,7 +630,9 @@ func (c *LocalBridgeClient) executeWrites(ctx context.Context, callID string, sp
 		totalAdded, totalRemoved = totalAdded+added, totalRemoved+removed
 		prepared = append(prepared, preparedWrite{abs, disp, sp.content, existed, prevBytes, prevPerm, added, removed})
 	}
-	if len(outsidePaths)>0 { return nil,0,0,c.checkOutsideWorkspace("write",outsidePaths[0],"write") }
+	if len(outsidePaths) > 0 {
+		return nil, 0, 0, c.checkOutsideWorkspace("write", outsidePaths[0], "write")
+	}
 	writtenOut, summaries, now := make([]map[string]any, 0, len(prepared)), make([]LocalWriteSummary, 0, len(prepared)), time.Now()
 	for _, pw := range prepared {
 		if err := atomicWriteFile(pw.abs, []byte(pw.content), pw.prevPerm); err != nil {
@@ -778,23 +782,23 @@ func (c *LocalBridgeClient) handleExec(ctx context.Context, req codemode.LocalTo
 		return c.blockExec("Blocked destructive command", "destructive", cmdStr, reason)
 	}
 	risk, auth := localai.ClassifyCommandFast(cmdStr)
-		if !auth && snap.classifier != nil {
-			clsCtx, cancelCls := context.WithTimeout(ctx, 1800*time.Millisecond)
-			refined := snap.classifier(clsCtx, cmdStr, cwd)
-			cancelCls()
-			if strings.TrimSpace(refined.Gloss) != "" {
-				if risk.Risk == localai.RiskDestructive {
-					refined.Risk = localai.RiskDestructive
-				}
-				risk = refined
+	if !auth && snap.classifier != nil {
+		clsCtx, cancelCls := context.WithTimeout(ctx, 1800*time.Millisecond)
+		refined := snap.classifier(clsCtx, cmdStr, cwd)
+		cancelCls()
+		if strings.TrimSpace(refined.Gloss) != "" {
+			if risk.Risk == localai.RiskDestructive {
+				refined.Risk = localai.RiskDestructive
 			}
+			risk = refined
 		}
-		if risk.Risk == localai.RiskDestructive {
-			return c.blockExec("Blocked destructive command", "destructive", cmdStr, defaultIfEmpty(risk.Gloss, "destructive command"))
-		}
-		if risk.Risk == localai.RiskMutating && !insidePinned {
-			return c.blockExec("Blocked command outside workspace", "mutating", cmdStr, defaultIfEmpty(risk.Gloss, "mutating command outside workspace"))
-		}
+	}
+	if risk.Risk == localai.RiskDestructive {
+		return c.blockExec("Blocked destructive command", "destructive", cmdStr, defaultIfEmpty(risk.Gloss, "destructive command"))
+	}
+	if risk.Risk == localai.RiskMutating && !insidePinned {
+		return c.blockExec("Blocked command outside workspace", "mutating", cmdStr, defaultIfEmpty(risk.Gloss, "mutating command outside workspace"))
+	}
 	timeout := 30 * time.Second
 	if ms, ok := req.Args["timeout_ms"].(float64); ok && ms > 0 {
 		timeout = time.Duration(min(ms, 120000)) * time.Millisecond

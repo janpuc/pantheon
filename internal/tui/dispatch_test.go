@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,10 @@ func TestDispatchEventShowsTheBuildWhileTheTurnRuns(t *testing.T) {
 	if len(m.items) == 0 {
 		t.Fatal("expected a streaming item")
 	}
-	it := m.items[len(m.items)-1]
+	it := m.items[0]
+	if len(m.items) != 2 || m.items[1].RunCard == nil {
+		t.Fatalf("expected a standalone run card, got %+v", m.items)
+	}
 	if len(it.Dispatches) != 1 || it.Dispatches[0].ChangeID != "ch-1" || it.Dispatches[0].Title != "Add the guard" {
 		t.Fatalf("expected the build on the reply, got %+v", it.Dispatches)
 	}
@@ -60,10 +64,9 @@ func TestErrorEventCarriesWhatSurvived(t *testing.T) {
 	if len(m.items) == 0 {
 		t.Fatal("expected an error item")
 	}
-	errItem := m.items[len(m.items)-1]
-	if errItem.Role != "error" {
-		t.Fatalf("expected the error item last, got %q", errItem.Role)
-	}
+	idx := slices.IndexFunc(m.items, func(it ChatItem) bool { return it.Role == "error" })
+	if idx < 0 { t.Fatal("expected a stored error") }
+	errItem := m.items[idx]
 	if errItem.Survived == "" {
 		t.Fatal("expected the error item to say what survived")
 	}
@@ -93,8 +96,8 @@ func TestErrorKeepsTheDispatchRowOfTheFailedReply(t *testing.T) {
 	m = updated.(Model)
 	updated, _ = m.Update(streamChunkMsg{chunk: SSEChunk{Event: "error", Err: errors.New("the provider fell over")}})
 	m = updated.(Model)
-	if len(m.items) != 2 {
-		t.Fatalf("expected the reply and the error, got %d items", len(m.items))
+	if len(m.items) != 3 || m.items[1].RunCard == nil {
+		t.Fatalf("expected the reply, its card, and the error, got %+v", m.items)
 	}
 	if len(m.items[0].Dispatches) != 1 {
 		t.Fatalf("expected the failed reply to keep its build, got %+v", m.items[0].Dispatches)

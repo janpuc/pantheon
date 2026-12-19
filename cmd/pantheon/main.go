@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -161,11 +160,20 @@ func main() {
 
 	if len(cliArgs) > 0 {
 		switch cliArgs[0] {
-		case "version", "--version", "-v": fmt.Printf("pantheon %s\n", resolvedVersion()); return
-		case "help", "--help", "-h": printHelp(); return
-		case "completion": printCompletion(cliArgs[1:]); return
+		case "version", "--version", "-v":
+			fmt.Printf("pantheon %s\n", resolvedVersion())
+			return
+		case "help", "--help", "-h":
+			printHelp()
+			return
+		case "completion":
+			printCompletion(cliArgs[1:])
+			return
 		case "config":
-			if len(cliArgs) == 2 && cliArgs[1] == "edit" { editConfig(); return }
+			if len(cliArgs) == 2 && cliArgs[1] == "edit" {
+				editConfig()
+				return
+			}
 		}
 	}
 	cfg, err := config.Load()

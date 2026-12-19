@@ -278,11 +278,7 @@ func (m Model) openWork(ref string) (tea.Model, tea.Cmd) {
 		return m, m.setNotice("Nothing to open", noticeTTL)
 	}
 	if idx := m.runCardItemIdx(runID); idx >= 0 {
-		m.setTranscriptFocus(true)
-		m.blockIdx = idx
-		m.autoScroll = false
-		m.refreshViewportContent()
-		m.scrollBlockIntoView()
+		m.selectCard(idx)
 		return m, nil
 	}
 	return m.watchAgent(runID, spaceID)

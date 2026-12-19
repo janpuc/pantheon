@@ -10,39 +10,38 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/usage"
 )
 
 type overlayLayer struct {
-	palette PaletteState
-	usage,keys bool
-	usageScroll,keysScroll int
-	context config.KeyContext
+	palette                 PaletteState
+	usage, keys             bool
+	usageScroll, keysScroll int
+	context                 config.KeyContext
 }
 
 func (m *Model) closeAllOverlays() {
-	m.palette.Open,m.usageOpen,m.shortcutsOpen = false,false,false
+	m.palette.Open, m.usageOpen, m.shortcutsOpen = false, false, false
 	m.overlayStack = nil
 }
 
 func (m *Model) pushOverlay() {
 	if m.anyOverlayOpen() {
-		m.overlayStack = append(m.overlayStack,overlayLayer{
-			m.palette,m.usageOpen,m.shortcutsOpen,m.usageScroll,m.shortcutsScroll,m.keysContext,
+		m.overlayStack = append(m.overlayStack, overlayLayer{
+			m.palette, m.usageOpen, m.shortcutsOpen, m.usageScroll, m.shortcutsScroll, m.keysContext,
 		})
 	}
-	m.palette.Open,m.usageOpen,m.shortcutsOpen = false,false,false
+	m.palette.Open, m.usageOpen, m.shortcutsOpen = false, false, false
 }
 
 func (m *Model) closeOverlay() {
-	m.palette.Open,m.usageOpen,m.shortcutsOpen = false,false,false
-	if n := len(m.overlayStack); n>0 {
+	m.palette.Open, m.usageOpen, m.shortcutsOpen = false, false, false
+	if n := len(m.overlayStack); n > 0 {
 		top := m.overlayStack[n-1]
 		m.overlayStack = m.overlayStack[:n-1]
-		m.palette,m.usageOpen,m.shortcutsOpen = top.palette,top.usage,top.keys
-		m.usageScroll,m.shortcutsScroll,m.keysContext = top.usageScroll,top.keysScroll,top.context
+		m.palette, m.usageOpen, m.shortcutsOpen = top.palette, top.usage, top.keys
+		m.usageScroll, m.shortcutsScroll, m.keysContext = top.usageScroll, top.keysScroll, top.context
 	}
 }
 
@@ -50,9 +49,13 @@ func (m *Model) openOverlay(kind string) {
 	ctx := m.keyContext()
 	m.pushOverlay()
 	switch kind {
-	case "picker": m.palette = PaletteState{Open:true}; m.refreshPaletteItems()
-	case "usage": m.usageOpen,m.usageScroll = true,0
-	case "keys": m.shortcutsOpen,m.shortcutsScroll,m.keysContext = true,0,ctx
+	case "picker":
+		m.palette = PaletteState{Open: true}
+		m.refreshPaletteItems()
+	case "usage":
+		m.usageOpen, m.usageScroll = true, 0
+	case "keys":
+		m.shortcutsOpen, m.shortcutsScroll, m.keysContext = true, 0, ctx
 	}
 }
 
@@ -100,22 +103,22 @@ func (m Model) overlayFrame(title, right string, head, body, foot []string, scro
 
 // PaletteItem is a selectable row in the picker.
 type PaletteItem struct {
-	Section,Label,Detail,Kind,Payload string
-	Note string
-	Warn,Active bool
-	searchOnly bool
+	Section, Label, Detail, Kind, Payload string
+	Note                                  string
+	Warn, Active                          bool
+	searchOnly                            bool
 }
 
 type PaletteState struct {
-	Open,Models bool
-	Query string
-	Cursor int
-	Items []PaletteItem
+	Open, Models bool
+	Query        string
+	Cursor       int
+	Items        []PaletteItem
 }
 
 func (m Model) openPicker(models bool) Model {
 	m.pushOverlay()
-	m.palette = PaletteState{Open:true,Models:models}
+	m.palette = PaletteState{Open: true, Models: models}
 	m.refreshPaletteItems()
 	return m
 }
@@ -125,43 +128,57 @@ func (m *Model) refreshPaletteItems() { m.palette.Items = m.buildPaletteItems() 
 func (m Model) buildPaletteItems() []PaletteItem {
 	var items []PaletteItem
 	if m.palette.Models {
-		if m.status == nil { return nil }
+		if m.status == nil {
+			return nil
+		}
 		seen := map[string]bool{}
 		for _, t := range m.status.Tanks {
-			if !t.Enabled || seen[t.LogicalModel] { continue }
+			if !t.Enabled || seen[t.LogicalModel] {
+				continue
+			}
 			seen[t.LogicalModel] = true
 			active := t.LogicalModel == m.foregroundModel()
-			parts := appendNonEmpty(nil,tierLabel(t.Tier))
-			if t.Pool != "" { parts = append(parts,m.tankPoolSummary(t)) } else if t.CostTier == "metered" { parts = append(parts,"metered") }
-			items = append(items,PaletteItem{Section:"Chat model",Label:defaultIfEmpty(t.DisplayName,shortName(t.LogicalModel)),Detail:strings.Join(parts,"   "),Note:pick(active,"in use",""),Kind:"select_model",Payload:t.LogicalModel,Active:active})
+			parts := appendNonEmpty(nil, tierLabel(t.Tier))
+			if t.Pool != "" {
+				parts = append(parts, m.tankPoolSummary(t))
+			} else if t.CostTier == "metered" {
+				parts = append(parts, "metered")
+			}
+			items = append(items, PaletteItem{Section: "Chat model", Label: defaultIfEmpty(t.DisplayName, shortName(t.LogicalModel)), Detail: strings.Join(parts, "   "), Note: pick(active, "in use", ""), Kind: "select_model", Payload: t.LogicalModel, Active: active})
 		}
 		return items
 	}
 	spaces := slices.Clone(m.spaces)
 	priority := func(id string) int {
-		if id == m.project { return 2 }
-		if id == m.lastOtherSpace { return 0 }
+		if id == m.project {
+			return 2
+		}
+		if id == m.lastOtherSpace {
+			return 0
+		}
 		return 1
 	}
-	slices.SortStableFunc(spaces,func(a,b Space) int {
-		if d := priority(a.ID)-priority(b.ID); d!=0 { return d }
+	slices.SortStableFunc(spaces, func(a, b Space) int {
+		if d := priority(a.ID) - priority(b.ID); d != 0 {
+			return d
+		}
 		return b.UpdatedAt.Compare(a.UpdatedAt)
 	})
 	for _, p := range spaces {
-		if p.ID!="" {
-			items = append(items,PaletteItem{Section:"Spaces",Label:p.ID,Detail:pick(p.ID==m.project,"current",formatAgo(p.UpdatedAt,m.now())),Kind:"mount_project",Payload:p.ID,Active:p.ID==m.project})
+		if p.ID != "" {
+			items = append(items, PaletteItem{Section: "Spaces", Label: p.ID, Detail: pick(p.ID == m.project, "current", formatAgo(p.UpdatedAt, m.now())), Kind: "mount_project", Payload: p.ID, Active: p.ID == m.project})
 		}
 	}
-	items = append(items,PaletteItem{Section:"Spaces",Label:"Stream",Kind:"mount_project",Active:m.project==""})
+	items = append(items, PaletteItem{Section: "Spaces", Label: "Stream", Kind: "mount_project", Active: m.project == ""})
 	for _, ag := range m.liveAgents() {
-		items = append(items,PaletteItem{Section:"Working",Label:agentDisplayName(ag),Kind:"mount_agent",Payload:ag.ID,Detail:ag.SpaceID})
+		items = append(items, PaletteItem{Section: "Working", Label: agentDisplayName(ag), Kind: "mount_agent", Payload: ag.ID, Detail: ag.SpaceID})
 	}
 	for _, q := range m.openQuestions() {
-		items = append(items,PaletteItem{Section:"Questions",Label:q.Title,Kind:"question",Payload:q.ID,Detail:m.questionLabel(q.BlockedItem)})
+		items = append(items, PaletteItem{Section: "Questions", Label: q.Title, Kind: "question", Payload: q.ID, Detail: m.questionLabel(q.BlockedItem)})
 	}
 	for _, row := range m.agentHistoryItems() {
-		row.Section,row.searchOnly = "Past work",true
-		items = append(items,row)
+		row.Section, row.searchOnly = "Past work", true
+		items = append(items, row)
 	}
 	return items
 }
@@ -220,10 +237,14 @@ func (p *PaletteState) Filtered() []PaletteItem {
 	terms := strings.Fields(q)
 	var out []PaletteItem
 	for _, it := range p.Items {
-		if it.searchOnly && q=="" { continue }
-		hay := strings.ToLower(strings.Join([]string{it.Label,it.Detail,it.Note,it.Payload}," "))
-		if slices.ContainsFunc(terms,func(term string) bool { return !strings.Contains(hay,term) }) { continue }
-		out = append(out,it)
+		if it.searchOnly && q == "" {
+			continue
+		}
+		hay := strings.ToLower(strings.Join([]string{it.Label, it.Detail, it.Note, it.Payload}, " "))
+		if slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(hay, term) }) {
+			continue
+		}
+		out = append(out, it)
 	}
 	return out
 }
@@ -269,12 +290,12 @@ func (m Model) pickerGeometry(regionH int) (boxW, listW, previewW, maxRows int, 
 	return boxW, listW, previewW, maxRows, full
 }
 
-func (m Model) pickerFilter(innerW int) (query string,col int) {
-	title := pick(m.palette.Models,"Chat model","Go into")
+func (m Model) pickerFilter(innerW int) (query string, col int) {
+	title := pick(m.palette.Models, "Chat model", "Go into")
 	query = m.theme.AsstLabel.Render(title) + "  " + m.theme.BadgeInfo.Render("› ") +
-		visibleOverlayFilter(m.palette.Query,max(1,innerW-lipgloss.Width(title)-8))
+		visibleOverlayFilter(m.palette.Query, max(1, innerW-lipgloss.Width(title)-8))
 	col = lipgloss.Width(query)
-	return query+renderGhostCaret(m.theme),col
+	return query + renderGhostCaret(m.theme), col
 }
 
 func visibleOverlayFilter(query string, width int) string {
@@ -291,7 +312,7 @@ func (m Model) renderPicker(w, regionH int) string {
 	cursor := clampSlashIdx(m.palette.Cursor, len(filtered))
 	var list []string
 	if len(filtered) == 0 {
-		msg := pick(m.palette.Models,"No models match","Nothing matches")
+		msg := pick(m.palette.Models, "No models match", "Nothing matches")
 		list = append(list, m.theme.MetaText.Render(clipText(msg, listW)))
 	}
 	for _, r := range rows {
@@ -362,7 +383,7 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 	}
 	id := it.Payload
 	lines := []string{m.theme.AsstLabel.Render(clipText(id, width))}
-	if i := slices.IndexFunc(m.spaces, func(p brain.Project) bool { return p.ID == id }); i >= 0 {
+	if i := slices.IndexFunc(m.spaces, func(p Space) bool { return p.ID == id }); i >= 0 {
 		p := m.spaces[i]
 		meta := strings.Join(appendNonEmpty(nil, defaultIfEmpty(p.StageLabel, string(p.Stage)), pick(p.DefaultBranch != "", "⎇ "+p.DefaultBranch, ""), formatAgo(p.UpdatedAt, m.now())), "   ")
 		lines = append(lines, m.theme.MetaText.Render(clipText(meta, width)))
@@ -409,18 +430,22 @@ func (m Model) paletteRowAt(x, y, w, h int) (idx int, insideBox bool) {
 	return -1, true
 }
 
-func (m Model) handlePaletteAction(action string,msg tea.KeyMsg) (tea.Model,tea.Cmd) {
+func (m Model) handlePaletteAction(action string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	n := len(m.palette.Filtered())
 	switch action {
-	case "up","down": m.stepListCursor(&m.palette.Cursor,pick(action=="up",-1,1),n)
-	case "scroll_up","scroll_down":
-		d := pick(action=="scroll_up",-1,1)
-		m.scrollOverlay(&m.palette.Cursor,6*d,max(0,n-1),d)
-	case "choose": return m.executePaletteSelection()
+	case "up", "down":
+		m.stepListCursor(&m.palette.Cursor, pick(action == "up", -1, 1), n)
+	case "scroll_up", "scroll_down":
+		d := pick(action == "scroll_up", -1, 1)
+		m.scrollOverlay(&m.palette.Cursor, 6*d, max(0, n-1), d)
+	case "choose":
+		return m.executePaletteSelection()
 	case "":
-		if editLineInput(&m.palette.Query,msg) { m.palette.Cursor = 0 }
+		if editLineInput(&m.palette.Query, msg) {
+			m.palette.Cursor = 0
+		}
 	}
-	return m,m.maybeFetchSpacePreview()
+	return m, m.maybeFetchSpacePreview()
 }
 
 // maybeFetchSpacePreview loads the detail of the highlighted Space for the preview card.
@@ -440,41 +465,57 @@ func (m *Model) maybeFetchSpacePreview() tea.Cmd {
 	return m.cmdFetchProjectDetail(id)
 }
 
-func (m Model) executePaletteSelection() (tea.Model,tea.Cmd) {
+func (m Model) executePaletteSelection() (tea.Model, tea.Cmd) {
 	filtered := m.palette.Filtered()
-	if m.palette.Cursor >= len(filtered) { return m,nil }
+	if m.palette.Cursor >= len(filtered) {
+		return m, nil
+	}
 	chosen := filtered[m.palette.Cursor]
 	m.closeAllOverlays()
 	switch chosen.Kind {
-	case "mount_project": return m.mountProject(chosen.Payload)
+	case "mount_project":
+		return m.mountProject(chosen.Payload)
 	case "mount_agent":
-		if ag := m.agentByRef(chosen.Payload); ag != nil { return m.diveAgent(*ag) }
-	case "select_model": return m.setPaneModel(chosen.Payload)
+		if ag := m.agentByRef(chosen.Payload); ag != nil {
+			return m.diveAgent(*ag)
+		}
+	case "select_model":
+		return m.setPaneModel(chosen.Payload)
 	case "question":
-		if m.focusedAgentID != "" { m.clearAgentFocus() }
-		for i,q := range m.openQuestions() {
-			if q.ID == chosen.Payload { m.focusQuestion(i); break }
+		if m.focusedAgentID != "" {
+			m.clearAgentFocus()
+		}
+		for i, q := range m.openQuestions() {
+			if q.ID == chosen.Payload {
+				m.focusQuestion(i)
+				break
+			}
 		}
 	}
-	return m,nil
+	return m, nil
 }
 
 func (m Model) handleSheetAction(action string) Model {
 	var delta int
 	switch action {
-	case "up": delta = -1
-	case "down": delta = 1
-	case "scroll_up": delta = -6
-	case "scroll_down": delta = 6
-	default: return m
+	case "up":
+		delta = -1
+	case "down":
+		delta = 1
+	case "scroll_up":
+		delta = -6
+	case "scroll_down":
+		delta = 6
+	default:
+		return m
 	}
-	top,bottom := m.overlayRegion()
+	top, bottom := m.overlayRegion()
 	if m.shortcutsOpen {
-		_,limit := m.renderShortcuts(m.width,bottom-top)
-		m.scrollOverlay(&m.shortcutsScroll,delta,limit,delta)
+		_, limit := m.renderShortcuts(m.width, bottom-top)
+		m.scrollOverlay(&m.shortcutsScroll, delta, limit, delta)
 	} else {
-		_,limit := m.renderCockpit(m.width,bottom-top)
-		m.scrollOverlay(&m.usageScroll,delta,limit,delta)
+		_, limit := m.renderCockpit(m.width, bottom-top)
+		m.scrollOverlay(&m.usageScroll, delta, limit, delta)
 	}
 	return m
 }
@@ -566,48 +607,60 @@ func shortPoolLabel(q usage.PlanQuota) string {
 	return label
 }
 
-func formatUSD(v float64) string { return fmt.Sprintf("$%.2f",max(0,v)) }
+func formatUSD(v float64) string { return fmt.Sprintf("$%.2f", max(0, v)) }
 
-func (m Model) renderCockpit(w,regionH int) (string,int) {
+func (m Model) renderCockpit(w, regionH int) (string, int) {
 	full := m.overlaysFullScreen()
-	innerW := pick(full,max(20,w-2),min(max(32,w-4),104)-6)
-	body := m.cockpitQuotaLines(innerW,full)
+	innerW := pick(full, max(20, w-2), min(max(32, w-4), 104)-6)
+	body := m.cockpitQuotaLines(innerW, full)
 	var foot []string
-	if m.status != nil && len(m.status.Usage)>0 {
-		var metered,saved float64
-		for _,u := range m.status.Usage { metered,saved = metered+u.CostUSD,saved+u.SavedUSD }
-		foot = []string{clampPaneLine(m.theme.MetaText.Render("Saved ")+m.theme.BadgeOK.Render(formatUSD(saved))+m.theme.MetaText.Render(" on subscriptions   Spent ")+m.theme.AsstLabel.Render(formatUSD(metered))+m.theme.MetaText.Render(" metered"),innerW)}
+	if m.status != nil && len(m.status.Usage) > 0 {
+		var metered, saved float64
+		for _, u := range m.status.Usage {
+			metered, saved = metered+u.CostUSD, saved+u.SavedUSD
+		}
+		foot = []string{clampPaneLine(m.theme.MetaText.Render("Saved ")+m.theme.BadgeOK.Render(formatUSD(saved))+m.theme.MetaText.Render(" on subscriptions   Spent ")+m.theme.AsstLabel.Render(formatUSD(metered))+m.theme.MetaText.Render(" metered"), innerW)}
 	}
-	return m.overlayFrame("Quotas","",nil,body,foot,m.usageScroll,104,regionH,false)
+	return m.overlayFrame("Quotas", "", nil, body, foot, m.usageScroll, 104, regionH, false)
 }
 
 func (m Model) shortcutLines(width int) []string {
 	ctx := m.keysContext
 	bindings := m.keys.Bindings()
-	order := []config.KeyContext{ctx,config.Global,config.Composer,config.Select,config.Question,config.Agent,config.List,config.Side}
+	order := []config.KeyContext{ctx, config.Global, config.Composer, config.Select, config.Question, config.Agent, config.List, config.Side}
 	seen := map[config.KeyContext]bool{}
 	var lines []string
 	for _, c := range order {
-		if seen[c] { continue }
+		if seen[c] {
+			continue
+		}
 		seen[c] = true
-		lines = append(lines,m.theme.AsstLabel.Render(c.Section()))
-		for _,b := range bindings {
-			if b.Context != c { continue }
+		lines = append(lines, m.theme.AsstLabel.Render(c.Section()))
+		for _, b := range bindings {
+			if b.Context != c {
+				continue
+			}
 			var keys []string
-			for _, chord := range b.Chords { keys = append(keys,displayKey(chord)) }
-			if b.Command { keys = append(keys,"/"+b.Action) }
+			for _, chord := range b.Chords {
+				keys = append(keys, displayKey(chord))
+			}
+			if b.Command {
+				keys = append(keys, "/"+b.Action)
+			}
 			label := b.Label
-			if b.Custom { label += " (custom)" }
-			line := fmt.Sprintf("  %-26s %s",strings.Join(keys,"  "),label)
-			lines = append(lines,m.theme.MetaText.Render(clipText(line,width)))
+			if b.Custom {
+				label += " (custom)"
+			}
+			line := fmt.Sprintf("  %-26s %s", strings.Join(keys, "  "), label)
+			lines = append(lines, m.theme.MetaText.Render(clipText(line, width)))
 		}
 	}
 	return lines
 }
 
-func (m Model) renderShortcuts(w,regionH int) (string,int) {
-	innerW := pick(m.overlaysFullScreen(),max(20,w-2),min(max(32,w-4),94)-6)
-	return m.overlayFrame("Keys","",nil,m.shortcutLines(innerW),nil,m.shortcutsScroll,94,regionH,false)
+func (m Model) renderShortcuts(w, regionH int) (string, int) {
+	innerW := pick(m.overlaysFullScreen(), max(20, w-2), min(max(32, w-4), 94)-6)
+	return m.overlayFrame("Keys", "", nil, m.shortcutLines(innerW), nil, m.shortcutsScroll, 94, regionH, false)
 }
 
 type PeekTurn struct {
@@ -697,20 +750,25 @@ func (m Model) peekContentLines(width int) []string {
 	return lines
 }
 
-func (m Model) handlePeekAction(action string,msg tea.KeyMsg) (tea.Model,tea.Cmd) {
+func (m Model) handlePeekAction(action string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch action {
 	case "keep":
-		if m.peek.HasCompletedTurn() && !m.peek.Streaming { return m.promotePeekToStream() }
-	case "scroll_up": m.peek.Scroll = max(0,m.peek.Scroll-6)
-	case "scroll_down": m.peek.Scroll += 6
+		if m.peek.HasCompletedTurn() && !m.peek.Streaming {
+			return m.promotePeekToStream()
+		}
+	case "scroll_up":
+		m.peek.Scroll = max(0, m.peek.Scroll-6)
+	case "scroll_down":
+		m.peek.Scroll += 6
 	case "send":
-		if q := strings.TrimSpace(m.peek.Input); q!="" && !m.peek.Streaming {
+		if q := strings.TrimSpace(m.peek.Input); q != "" && !m.peek.Streaming {
 			m.peek.Input = ""
 			return m.askInPeek(q)
 		}
-	case "": editLineInput(&m.peek.Input,msg)
+	case "":
+		editLineInput(&m.peek.Input, msg)
 	}
-	return m,nil
+	return m, nil
 }
 
 func (m Model) askInPeek(question string) (tea.Model, tea.Cmd) {

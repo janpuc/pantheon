@@ -97,143 +97,232 @@ func (m Model) drainQueue() (tea.Model, tea.Cmd) {
 
 func (m Model) handleEscape() (tea.Model, tea.Cmd) {
 	switch {
-	case m.anyOverlayOpen(): m.closeOverlay()
-	case m.peek.Open: return m.discardPeek()
-	case m.focusedAgentID != "": return m.stepOutAgent()
-	case m.q.textMode: m.q.textMode = false
-	case m.q.focus != "": m.leaveQuestion()
-	case m.slashMenuOpen(): m.slashDismissed = m.composer.Value()
+	case m.anyOverlayOpen():
+		m.closeOverlay()
+	case m.peek.Open:
+		return m.discardPeek()
+	case m.focusedAgentID != "":
+		return m.stepOutAgent()
+	case m.q.textMode:
+		m.q.textMode = false
+	case m.q.focus != "":
+		m.leaveQuestion()
+	case m.slashMenuOpen():
+		m.slashDismissed = m.composer.Value()
 	case m.hasActiveAtPicker():
-		_,_,q,_ := m.activeAtMatches()
-		m.atDismissedToken,m.atIdx = "@"+q,0
-	case m.composerMode != modeNormal: m.setComposerMode(modeNormal)
-	case m.cardSelected: m.selectCard(-1)
-	case m.reveal != nil: m.dismissReveal()
-	case m.ghostSuffix != "": m.clearGhost()
+		_, _, q, _ := m.activeAtMatches()
+		m.atDismissedToken, m.atIdx = "@"+q, 0
+	case m.composerMode != modeNormal:
+		m.setComposerMode(modeNormal)
+	case m.cardSelected:
+		m.selectCard(-1)
+	case m.reveal != nil:
+		m.dismissReveal()
+	case m.uploadingFiles > 0 && m.uploadCancel != nil:
+		cancelAndClear(&m.uploadCancel)
+		m.clearUploadState()
+		m.pendingSubmit = false
+		m.removeUploadingInlineTokens("")
+		m.resizeLayout()
+		m.syncProgramStatus()
+		return m, m.setNotice("Upload cancelled", noticeTTL)
+	case m.ghostSuffix != "":
+		m.clearGhost()
 	default:
 		m.viewport.GotoBottom()
 		m.autoScroll = true
 	}
 	m.resizeLayout()
-	return m,nil
+	return m, nil
 }
 
 func (m Model) keyContext() config.KeyContext {
 	switch {
-	case m.anyOverlayOpen(): return config.List
-	case m.peek.Open: return config.Side
-	case m.focusedAgentID != "": return config.Agent
-	case m.q.focus != "": return config.Question
-	case m.slashMenuOpen() || m.hasActiveAtPicker(): return config.List
-	case m.cardSelected: return config.Select
-	default: return config.Composer
+	case m.anyOverlayOpen():
+		return config.List
+	case m.peek.Open:
+		return config.Side
+	case m.focusedAgentID != "":
+		return config.Agent
+	case m.q.focus != "":
+		return config.Question
+	case m.slashMenuOpen() || m.hasActiveAtPicker():
+		return config.List
+	case m.cardSelected:
+		return config.Select
+	default:
+		return config.Composer
 	}
 }
 
 func keyboardChord(msg tea.KeyMsg) string {
-	if msg.Paste { return "" }
-	if msg.Type == tea.KeySpace { return "space" }
+	if msg.Paste {
+		return ""
+	}
+	if msg.Type == tea.KeySpace {
+		return "space"
+	}
 	return msg.String()
 }
 
+// Bubble Tea v1 exposes unhandled CSI input as an opaque message with a String method.
+func enhancedKeyboardChord(msg tea.Msg) string {
+	s, ok := msg.(interface{ String() string })
+	if !ok {
+		return ""
+	}
+	switch s.String() {
+	case "?CSI[49 51 117]?", "?CSI[49 51 59 49 117]?":
+		return "enter"
+	case "?CSI[57 117]?", "?CSI[57 59 49 117]?":
+		return "tab"
+	case "?CSI[57 59 50 117]?":
+		return "shift+tab"
+	case "?CSI[49 51 59 50 117]?":
+		return "shift+enter"
+	case "?CSI[49 51 59 53 117]?":
+		return "ctrl+enter"
+	case "?CSI[57 59 53 117]?":
+		return "ctrl+tab"
+	}
+	return ""
+}
+
 func (m Model) handleKeyMsgCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	return m.dispatchKey(msg,keyboardChord(msg))
+	return m.dispatchKey(msg, keyboardChord(msg))
 }
 
 // dispatchKey is the only keyboard entry point. State handlers take action names.
-func (m Model) dispatchKey(msg tea.KeyMsg, chord string) (tea.Model,tea.Cmd) {
-	if len(msg.Runes)>0 && (isLeakedMouseSequence(msg.Runes) || isStrayTerminalReply(string(msg.Runes))) { return m,nil }
-	if chord != "backspace" { m.armedDeleteAttID = 0 }
+func (m Model) dispatchKey(msg tea.KeyMsg, chord string) (tea.Model, tea.Cmd) {
+	if len(msg.Runes) > 0 && (isLeakedMouseSequence(msg.Runes) || isStrayTerminalReply(string(msg.Runes))) {
+		return m, nil
+	}
+	if chord != "backspace" {
+		m.armedDeleteAttID = 0
+	}
 	ctx := m.keyContext()
-	action := m.keys.Resolve(ctx,chord)
+	action := m.keys.Resolve(ctx, chord)
 	if m.bootSplashActive {
 		m.dismissSplash()
-		if action == "back" || action == "send" || chord == "space" { return m,nil }
+		if action == "back" || action == "send" || chord == "space" {
+			return m, nil
+		}
 	}
-	if action == "stop" { return m.handleInterruptKey() }
-	m.exitArmed,m.exitHint = false,""
-	if action == "back" { return m.handleEscape() }
+	if action == "stop" {
+		return m.handleInterruptKey()
+	}
+	m.exitArmed, m.exitHint = false, ""
+	if action == "back" {
+		return m.handleEscape()
+	}
 	switch action {
-	case "in","model","quotas","keys","out": return m.runAppAction(action,"")
+	case "in", "model", "quotas", "keys", "out":
+		return m.runAppAction(action, "")
 	case "quit":
-		if ctx == config.Composer && m.composer.Value()=="" && !m.streaming { return m.runAppAction(action,"") }
-		if ctx != config.Composer || m.composer.Value()=="" { return m,nil }
+		if ctx == config.Composer && m.composer.Value() == "" && !m.streaming {
+			return m.runAppAction(action, "")
+		}
+		if ctx != config.Composer || m.composer.Value() == "" {
+			return m, nil
+		}
 		action = "" // Readline delete in a nonempty composer.
 	}
 	switch ctx {
 	case config.List:
-		if m.palette.Open { return m.handlePaletteAction(action,msg) }
-		if m.shortcutsOpen || m.usageOpen { return m.handleSheetAction(action),nil }
-		return m.handleMenuAction(action,msg)
+		if m.palette.Open {
+			return m.handlePaletteAction(action, msg)
+		}
+		if m.shortcutsOpen || m.usageOpen {
+			return m.handleSheetAction(action), nil
+		}
+		return m.handleMenuAction(action, msg)
 	case config.Side:
-		if action == "" && m.keys.Resolve(config.Composer,chord) == "send" { action = "send" }
-		return m.handlePeekAction(action,msg)
+		if action == "" && m.keys.Resolve(config.Composer, chord) == "send" {
+			action = "send"
+		}
+		return m.handlePeekAction(action, msg)
 	case config.Agent:
 		return m.handleAgentAction(action)
 	case config.Question:
 		if m.q.textMode {
-			if len(msg.Runes)>0 || msg.Type == tea.KeySpace { action = "" }
-			return m.questionAction(action,msg)
+			if len(msg.Runes) > 0 || msg.Type == tea.KeySpace {
+				action = ""
+			}
+			return m.questionAction(action, msg)
 		}
 		if q := m.questionByID(m.q.focus); q != nil {
-			if len(chord)==1 && chord[0]>='1' && chord[0]<='9' {
-				return m.chooseAnswer(*q,int(chord[0]-'1'))
+			if len(chord) == 1 && chord[0] >= '1' && chord[0] <= '9' {
+				return m.chooseAnswer(*q, int(chord[0]-'1'))
 			}
-			if yesNo(q.Options) && (chord=="y" || chord=="n") {
-				return m.chooseAnswer(*q,pick(chord=="y",0,1))
+			if yesNo(q.Options) && (chord == "y" || chord == "n") {
+				return m.chooseAnswer(*q, pick(chord == "y", 0, 1))
 			}
 		}
 	case config.Select:
 		switch action {
 		case "open":
-			if card := m.focusedRunCard(); card != nil { return m.watchAgent(card.RunID,card.SpaceID) }
-			return m,nil
-		case "older","newer":
-			m.moveCard(pick(action=="older",1,-1),false)
-			return m,nil
+			if card := m.focusedRunCard(); card != nil {
+				return m.watchAgent(card.RunID, card.SpaceID)
+			}
+			return m, nil
+		case "older", "newer":
+			m.moveCard(pick(action == "older", 1, -1), false)
+			return m, nil
 		case "":
-			if len(msg.Runes)>0 && !msg.Alt || msg.Type==tea.KeySpace {
+			if len(msg.Runes) > 0 && !msg.Alt || msg.Type == tea.KeySpace {
 				m.selectCard(-1)
-				action = m.keys.Resolve(config.Composer,chord)
-			} else { return m,nil }
+				action = m.keys.Resolve(config.Composer, chord)
+			} else {
+				return m, nil
+			}
 		}
 	}
 	switch action {
-	case "next","prev":
-		m.stepQuestionOrCard(pick(action=="next",1,-1))
-		return m,nil
+	case "next", "prev":
+		m.stepQuestionOrCard(pick(action == "next", 1, -1))
+		return m, nil
 	case "details":
 		m.toggleAllToolsExpanded()
 		m.refreshViewportContent()
-		return m,nil
-	case "scroll_up","scroll_down","latest":
-		if action=="scroll_up" { m.viewport.HalfViewUp() } else if action=="scroll_down" { m.viewport.HalfViewDown() } else { m.viewport.GotoBottom() }
+		return m, nil
+	case "scroll_up", "scroll_down", "latest":
+		if action == "scroll_up" {
+			m.viewport.HalfViewUp()
+		} else if action == "scroll_down" {
+			m.viewport.HalfViewDown()
+		} else {
+			m.viewport.GotoBottom()
+		}
 		m.autoScroll = m.viewport.AtBottom()
-		return m,nil
+		return m, nil
 	}
-	if ctx == config.Question { return m.questionAction(action,msg) }
-	return m.handleComposerAction(action,chord,msg)
+	if ctx == config.Question {
+		return m.questionAction(action, msg)
+	}
+	return m.handleComposerAction(action, chord, msg)
 }
 
-func (m Model) handleMenuAction(action string, msg tea.KeyMsg) (tea.Model,tea.Cmd) {
+func (m Model) handleMenuAction(action string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch action {
-	case "up","down":
-		delta := pick(action=="down",1,-1)
-		if _,_,_,matches := m.activeAtMatches(); len(matches)>0 {
-			m.atIdx = (clampSlashIdx(m.atIdx,len(matches))+delta+len(matches))%len(matches)
-		} else if matches := m.slashMatches(); len(matches)>0 {
-			m.slashIdx = (clampSlashIdx(m.slashIdx,len(matches))+delta+len(matches))%len(matches)
+	case "up", "down":
+		delta := pick(action == "down", 1, -1)
+		if _, _, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			m.atIdx = (clampSlashIdx(m.atIdx, len(matches)) + delta + len(matches)) % len(matches)
+		} else if matches := m.slashMatches(); len(matches) > 0 {
+			m.slashIdx = (clampSlashIdx(m.slashIdx, len(matches)) + delta + len(matches)) % len(matches)
 		}
 	case "complete":
-		if start,end,_,matches := m.activeAtMatches(); len(matches)>0 {
-			m.applyAtSelection(start,end,matches)
-		} else if matches := m.slashMatches(); len(matches)>0 {
-			m.selectSlashCommand(matches[clampSlashIdx(m.slashIdx,len(matches))].Cmd)
+		if start, end, _, matches := m.activeAtMatches(); len(matches) > 0 {
+			m.applyAtSelection(start, end, matches)
+		} else if matches := m.slashMatches(); len(matches) > 0 {
+			m.selectSlashCommand(matches[clampSlashIdx(m.slashIdx, len(matches))].Cmd)
 		}
-	case "choose": return m.handleComposerEnter()
-	case "": return m.handleComposerAction("",keyboardChord(msg),msg)
+	case "choose":
+		return m.handleComposerEnter()
+	case "":
+		return m.handleComposerAction("", keyboardChord(msg), msg)
 	}
-	return m,nil
+	return m, nil
 }
 
 // slashMenuOpen reports whether the grouped slash menu is showing for the current draft.
@@ -284,59 +373,68 @@ func diffRemoved(before, after string) string {
 	return string(b[p : len(b)-s])
 }
 
-func (m Model) handleComposerAction(action,chord string,msg tea.KeyMsg) (tea.Model,tea.Cmd) {
-	if msg.Paste && len(msg.Runes)>0 {
+func (m Model) handleComposerAction(action, chord string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.Paste && len(msg.Runes) > 0 {
 		raw := string(msg.Runes)
-		if paths := ExtractDroppedFilePaths(raw); len(paths)>0 { return m,m.startFileUpload(paths) }
-		msg.Runes = []rune(strings.ReplaceAll(strings.ReplaceAll(raw,"\r\n","\n"),"\r","\n"))
+		if paths := ExtractDroppedFilePaths(raw); len(paths) > 0 {
+			return m, m.startFileUpload(paths)
+		}
+		msg.Runes = []rune(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
 	}
-	if m.composerMode==modeNormal && m.composer.Value()=="" {
+	if m.composerMode == modeNormal && m.composer.Value() == "" {
 		switch chord {
 		case "?":
 			m.setComposerMode(modeQuestion)
 			m.clearGhost()
-			return m,nil
+			return m, nil
 		case "!":
-			if !m.localShellAllowed() { return m,m.setNotice(m.localShellNotice(),2*noticeTTL) }
+			if !m.localShellAllowed() {
+				return m, m.setNotice(m.localShellNotice(), 2*noticeTTL)
+			}
 			m.setComposerMode(modeCommand)
 			m.clearGhost()
-			return m,nil
+			return m, nil
 		}
 	}
 	switch action {
-	case "send": return m.handleComposerEnter()
-	case "send_now": return m.sendNow()
-	case "undo_turn": return m.triggerUndoOrRetry(false)
-	case "retry": return m.triggerUndoOrRetry(true)
-	case "copy_reply": return m.copyLatestReply()
+	case "send":
+		return m.handleComposerEnter()
+	case "send_now":
+		return m.sendNow()
+	case "undo_turn":
+		return m.triggerUndoOrRetry(false)
+	case "retry":
+		return m.triggerUndoOrRetry(true)
+	case "copy_reply":
+		return m.copyLatestReply()
 	case "newline":
 		m.clearGhost()
 		m.composer.InsertString("\n")
 		m.syncComposerHeight()
-		return m,m.scheduleGhostDebounce(m.composer.Value(),m.ghostTypingDebounce())
+		return m, m.scheduleGhostDebounce(m.composer.Value(), m.ghostTypingDebounce())
 	case "accept":
-		if m.ghostSuffix!="" && composerCursorAtEnd(m.composer) {
-			next := m.composer.Value()+m.ghostSuffix
+		if m.ghostSuffix != "" && composerCursorAtEnd(m.composer) {
+			next := m.composer.Value() + m.ghostSuffix
 			m.setComposerValue(next)
 			m.clearGhost()
-			return m,m.scheduleGhostDebounce(next,ghostDebounceChain)
+			return m, m.scheduleGhostDebounce(next, ghostDebounceChain)
 		}
-	case "history_prev","history_next":
-		up := action=="history_prev"
-		if up && m.composer.Value()=="" && len(m.queued)>0 {
-			i := len(m.queued)-1
+	case "history_prev", "history_next":
+		up := action == "history_prev"
+		if up && m.composer.Value() == "" && len(m.queued) > 0 {
+			i := len(m.queued) - 1
 			m.setComposerValue(m.queued[i])
 			m.queued = m.queued[:i]
 			m.composer.CursorEnd()
 			m.syncComposerHeight()
 			m.resizeLayout()
-			return m,nil
+			return m, nil
 		}
-		if up && m.composer.Line()==0 && len(m.history)>0 {
-			m.historyIdx = pick(m.historyIdx==-1,len(m.history)-1,max(0,m.historyIdx-1))
+		if up && m.composer.Line() == 0 && len(m.history) > 0 {
+			m.historyIdx = pick(m.historyIdx == -1, len(m.history)-1, max(0, m.historyIdx-1))
 			m.applyHistoryEntry(m.history[m.historyIdx])
-		} else if !up && m.historyIdx>=0 && m.composer.Line()>=m.composer.LineCount()-1 {
-			if m.historyIdx<len(m.history)-1 {
+		} else if !up && m.historyIdx >= 0 && m.composer.Line() >= m.composer.LineCount()-1 {
+			if m.historyIdx < len(m.history)-1 {
 				m.historyIdx++
 				m.applyHistoryEntry(m.history[m.historyIdx])
 			} else {
@@ -344,61 +442,72 @@ func (m Model) handleComposerAction(action,chord string,msg tea.KeyMsg) (tea.Mod
 				m.setComposerMode(modeNormal)
 				m.composer.SetValue("")
 			}
-		} else { break }
+		} else {
+			break
+		}
 		m.clearGhost()
 		m.composer.CursorEnd()
 		m.syncComposerHeight()
-		return m,nil
+		return m, nil
 	}
 	switch chord {
-	case "ctrl+k","ctrl+u","ctrl+w","alt+backspace","alt+d","alt+delete":
+	case "ctrl+k", "ctrl+u", "ctrl+w", "alt+backspace", "alt+d", "alt+delete":
 		prev := m.composer.Value()
 		cmd := m.composerKill(msg)
 		m.syncComposerHeight()
-		return m,batchNonNil(cmd,m.afterComposerEdit(prev))
+		return m, batchNonNil(cmd, m.afterComposerEdit(prev))
 	case "ctrl+y":
 		if m.killRing != "" {
 			prev := m.composer.Value()
 			m.composer.InsertString(m.killRing)
 			m.syncComposerHeight()
-			return m,m.afterComposerEdit(prev)
+			return m, m.afterComposerEdit(prev)
 		}
-		return m,nil
-	case "left","right":
+		return m, nil
+	case "left", "right":
 		val := m.composer.Value()
-		if len(m.composerAttachments)>0 && !strings.Contains(val,"\n") {
+		if len(m.composerAttachments) > 0 && !strings.Contains(val, "\n") {
 			cur := m.composer.LineInfo().CharOffset
-			for _, sp := range findInlineTokenRuneBounds(val,m.composerAttachments) {
-				if chord=="left" && cur>sp[0] && cur<=sp[1] { m.composer.SetCursor(sp[0]); return m,nil }
-				if chord=="right" && cur>=sp[0] && cur<sp[1] { m.composer.SetCursor(sp[1]); return m,nil }
+			for _, sp := range findInlineTokenRuneBounds(val, m.composerAttachments) {
+				if chord == "left" && cur > sp[0] && cur <= sp[1] {
+					m.composer.SetCursor(sp[0])
+					return m, nil
+				}
+				if chord == "right" && cur >= sp[0] && cur < sp[1] {
+					m.composer.SetCursor(sp[1])
+					return m, nil
+				}
 			}
 		}
 	case "backspace":
-		if m.composer.Value()=="" && m.composerMode!=modeNormal { m.setComposerMode(modeNormal); return m,nil }
+		if m.composer.Value() == "" && m.composerMode != modeNormal {
+			m.setComposerMode(modeNormal)
+			return m, nil
+		}
 		if composerCursorAtEnd(m.composer) {
-			if att,_,ok := trailingInlineAttachmentAtEnd(m.composer.Value(),m.composerAttachments); ok {
+			if att, _, ok := trailingInlineAttachmentAtEnd(m.composer.Value(), m.composerAttachments); ok {
 				if m.armedDeleteAttID == att.ID {
-					m.setComposerValue(removeInlineToken(m.composer.Value(),att.Token()))
+					m.setComposerValue(removeInlineToken(m.composer.Value(), att.Token()))
 					m.removeComposerAttachmentByID(att.ID)
 					m.armedDeleteAttID = 0
 					m.haptics.TriggerClick()
 					m.resizeLayout()
-					return m,m.setNotice("Removed "+att.Filename,noticeTTL)
+					return m, m.setNotice("Removed "+att.Filename, noticeTTL)
 				}
 				m.armedDeleteAttID = att.ID
-				return m,m.setNotice("Backspace again removes "+att.Filename,noticeTTL)
+				return m, m.setNotice("Backspace again removes "+att.Filename, noticeTTL)
 			}
 		}
-		if m.composer.Value()=="" && len(m.pendingAttachments)>0 {
-			m.removePendingAttachment(len(m.pendingAttachments)-1)
-			return m,nil
+		if m.composer.Value() == "" && len(m.pendingAttachments) > 0 {
+			m.removePendingAttachment(len(m.pendingAttachments) - 1)
+			return m, nil
 		}
 	}
 	prev := m.composer.Value()
 	var cmd tea.Cmd
-	m.composer,cmd = m.composer.Update(msg)
+	m.composer, cmd = m.composer.Update(msg)
 	m.syncComposerHeight()
-	return m,batchNonNil(cmd,m.afterComposerEdit(prev))
+	return m, batchNonNil(cmd, m.afterComposerEdit(prev))
 }
 
 // afterComposerEdit runs the bookkeeping that follows any change of the draft.
@@ -425,7 +534,7 @@ func (m *Model) afterComposerEdit(prevVal string) tea.Cmd {
 		}
 	}
 	m.resizeLayout()
-	return m.onComposerTextChanged(prevVal,newVal)
+	return m.onComposerTextChanged(prevVal, newVal)
 }
 
 // handleComposerEnter sends the draft, or queues it while a turn runs. The composer is always live.
@@ -466,9 +575,9 @@ func (m Model) handleComposerEnter() (tea.Model, tea.Cmd) {
 		return m, m.setNotice("Sends once the upload finishes", noticeTTL)
 	}
 	if matches := m.slashMatches(); len(matches) > 0 {
-		text = matches[clampSlashIdx(m.slashIdx,len(matches))].Cmd
+		text = matches[clampSlashIdx(m.slashIdx, len(matches))].Cmd
 	}
-	isAppCommand := strings.HasPrefix(text,"/") && slashAction(strings.ToLower(strings.Fields(text)[0])) != ""
+	isAppCommand := strings.HasPrefix(text, "/") && slashAction(strings.ToLower(strings.Fields(text)[0])) != ""
 	if m.streaming && !isAppCommand {
 		m.queued = append(m.queued, text)
 		m.resetComposerDraft()

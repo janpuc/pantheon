@@ -25,24 +25,38 @@ func runInit(cur config.Config, args []string) {
 	_ = fs.Parse(args)
 	reader := bufio.NewReader(os.Stdin)
 	prompt := func(flagValue, label, fallback string) string {
-		if flagValue != "" { return strings.TrimSpace(flagValue) }
-		if fallback != "" { fmt.Printf("%s [%s]: ",label,fallback) } else { fmt.Printf("%s: ",label) }
-		line,_ := reader.ReadString('\n')
-		if line = strings.TrimSpace(line); line != "" { return line }
+		if flagValue != "" {
+			return strings.TrimSpace(flagValue)
+		}
+		if fallback != "" {
+			fmt.Printf("%s [%s]: ", label, fallback)
+		} else {
+			fmt.Printf("%s: ", label)
+		}
+		line, _ := reader.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
 		return fallback
 	}
-	serverURL,theme := cur.ServerURL,cur.Theme
+	serverURL, theme := cur.ServerURL, cur.Theme
 	if !cur.ConfigExists {
-		serverURL = strings.TrimRight(prompt(*urlFlag,"Pantheon URL",serverURL),"/")
-		theme = prompt(*themeFlag,"Theme",theme)
+		serverURL = strings.TrimRight(prompt(*urlFlag, "Pantheon URL", serverURL), "/")
+		theme = prompt(*themeFlag, "Theme", theme)
 	} else if *urlFlag != "" || *themeFlag != "" {
 		fatal(usageErr("config.toml already exists. Use pantheon config edit"))
 	}
-	if theme != "dark" && theme != "light" { fatal(usageErr("theme must be dark or light")) }
-	token := prompt(*tokenFlag,"API token (leave blank to keep or skip)","")
-	if err := config.InitFiles(config.ConfigDir(),serverURL,theme,token); err != nil { fatal(err) }
-	fmt.Println("Config:",config.DefaultTOMLPath())
-	if token != "" { fmt.Println("Token:",filepath.Join(config.ConfigDir(),"token")) }
+	if theme != "dark" && theme != "light" {
+		fatal(usageErr("theme must be dark or light"))
+	}
+	token := prompt(*tokenFlag, "API token (leave blank to keep or skip)", "")
+	if err := config.InitFiles(config.ConfigDir(), serverURL, theme, token); err != nil {
+		fatal(err)
+	}
+	fmt.Println("Config:", config.DefaultTOMLPath())
+	if token != "" {
+		fmt.Println("Token:", filepath.Join(config.ConfigDir(), "token"))
+	}
 }
 
 func runDoctor(cfg config.Config, client *apiClient) {
@@ -86,7 +100,9 @@ func runDoctor(cfg config.Config, client *apiClient) {
 			oscEnv = "auto"
 		}
 		check("terminal", true, fmt.Sprintf("TERM=%s OSC7501=%s", os.Getenv("TERM"), oscEnv))
-		for _, notice := range cfg.KeyNotices { check("keys",false,notice) }
+		for _, notice := range cfg.KeyNotices {
+			check("keys", false, notice)
+		}
 		detail := fmt.Sprintf("active=%s requested=%s apple_ane=%v vision=%v", intelSt.Active, intelSt.Requested, intelSt.AppleAvailable, intelSt.VisionAvailable)
 		if intelSt.FallbackReason != "" {
 			detail += fmt.Sprintf(" fallback=(%s)", intelSt.FallbackReason)
@@ -157,50 +173,83 @@ func runDoctor(cfg config.Config, client *apiClient) {
 
 func editConfig() {
 	editor := strings.Fields(os.Getenv("VISUAL"))
-	if len(editor)==0 { editor = strings.Fields(os.Getenv("EDITOR")) }
-	if len(editor)==0 { editor = []string{"vi"} }
+	if len(editor) == 0 {
+		editor = strings.Fields(os.Getenv("EDITOR"))
+	}
+	if len(editor) == 0 {
+		editor = []string{"vi"}
+	}
 	path := config.DefaultTOMLPath()
-	if err := os.MkdirAll(filepath.Dir(path),0700); err != nil { fatal(err) }
-	cmd := exec.Command(editor[0],append(editor[1:],path)...)
-	cmd.Stdin,cmd.Stdout,cmd.Stderr = os.Stdin,os.Stdout,os.Stderr
-	if err := cmd.Run(); err != nil { fatal(err) }
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		fatal(err)
+	}
+	cmd := exec.Command(editor[0], append(editor[1:], path)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fatal(err)
+	}
 }
 
 func runConfig(cur config.Config, args []string) {
-	if len(args)>1 || (len(args)==1 && args[0]!="show") { fatal(usageErr("usage: pantheon config show|edit")) }
-	fmt.Println("Config:",config.DefaultTOMLPath())
-	for _, field := range []struct{ key string; value any }{
-		{"server_url",cur.ServerURL},{"theme",cur.Theme},{"token",map[bool]string{true:"set",false:"not set"}[cur.Token!=""]},
-		{"ui.boot_splash",cur.UI.BootSplash},{"ui.images",cur.UI.Images},{"ui.ghost_text",cur.UI.GhostText},{"ui.haptics",cur.UI.Haptics},
-		{"local.shell",cur.Local.Shell},{"local.hard_deny",cur.Local.HardDeny},{"intelligence_provider",cur.Provider},
-	} { fmt.Printf("%-23s = %v (%s)\n",field.key,field.value,cur.Source(field.key)) }
+	if len(args) > 1 || (len(args) == 1 && args[0] != "show") {
+		fatal(usageErr("usage: pantheon config show|edit"))
+	}
+	fmt.Println("Config:", config.DefaultTOMLPath())
+	for _, field := range []struct {
+		key   string
+		value any
+	}{
+		{"server_url", cur.ServerURL}, {"theme", cur.Theme}, {"token", map[bool]string{true: "set", false: "not set"}[cur.Token != ""]},
+		{"ui.boot_splash", cur.UI.BootSplash}, {"ui.images", cur.UI.Images}, {"ui.ghost_text", cur.UI.GhostText}, {"ui.haptics", cur.UI.Haptics},
+		{"local.shell", cur.Local.Shell}, {"local.hard_deny", cur.Local.HardDeny}, {"intelligence_provider", cur.Provider},
+	} {
+		fmt.Printf("%-23s = %v (%s)\n", field.key, field.value, cur.Source(field.key))
+	}
 	fmt.Println("Use pantheon keys to see active bindings.")
 }
 
-func runKeys(cfg config.Config,args []string) {
-	if len(args)>1 { fatal(usageErr("usage: pantheon keys [--check|--toml]")) }
-	for _, notice := range cfg.KeyNotices { fmt.Fprintln(os.Stderr, notice) }
-	if len(args)==1 {
+func runKeys(cfg config.Config, args []string) {
+	if len(args) > 1 {
+		fatal(usageErr("usage: pantheon keys [--check|--toml]"))
+	}
+	for _, notice := range cfg.KeyNotices {
+		fmt.Fprintln(os.Stderr, notice)
+	}
+	if len(args) == 1 {
 		switch args[0] {
 		case "--check":
-			if len(cfg.KeyNotices)>0 { os.Exit(1) }
+			if len(cfg.KeyNotices) > 0 {
+				os.Exit(1)
+			}
 			fmt.Println("Keys OK")
-		case "--toml": fmt.Print((config.KeyMap{}).TOML())
-		default: fatal(usageErr("usage: pantheon keys [--check|--toml]"))
+		case "--toml":
+			fmt.Print((config.KeyMap{}).TOML())
+		default:
+			fatal(usageErr("usage: pantheon keys [--check|--toml]"))
 		}
 		return
 	}
 	context := "-"
 	for _, b := range cfg.Keys.Bindings() {
-		if sec := b.Context.Section(); sec != context { context=sec; fmt.Printf("[%s]\n",context) }
-		chords := strings.Join(b.Chords,", ")
-		tag := ""
-		if b.Custom { tag += " (custom)" }
-		for _, chord := range b.Chords {
-			if config.EnhancedChord(chord) { tag += " (enhanced reporting)"; break }
+		if sec := b.Context.Section(); sec != context {
+			context = sec
+			fmt.Printf("[%s]\n", context)
 		}
-		if chords == "" && b.Command { chords = "/"+b.Action }
-		fmt.Printf("  %-12s  %s%s\n",b.Action,chords,tag)
+		chords := strings.Join(b.Chords, ", ")
+		tag := ""
+		if b.Custom {
+			tag += " (custom)"
+		}
+		for _, chord := range b.Chords {
+			if config.EnhancedChord(chord) {
+				tag += " (enhanced reporting)"
+				break
+			}
+		}
+		if chords == "" && b.Command {
+			chords = "/" + b.Action
+		}
+		fmt.Printf("  %-12s  %s%s\n", b.Action, chords, tag)
 	}
 }
 

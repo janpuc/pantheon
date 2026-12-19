@@ -321,7 +321,6 @@ func (m *Model) applyHistoryEntry(entry string) {
 		cmdText := strings.TrimSpace(trimmed[1:])
 		m.setComposerMode(modeCommand)
 		m.composer.SetValue(cmdText)
-		m.scheduleCommandRiskCheck(cmdText)
 		return
 	}
 	m.setComposerMode(modeNormal)
@@ -707,7 +706,7 @@ func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) 
 	if len(paths) == 0 {
 		return nil
 	}
-	prov,client,projID := m.effectiveLocalAI(),m.client,m.project
+	prov, client, projID := m.effectiveLocalAI(), m.client, m.project
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(pick(parent != nil, parent, context.Background()), 60*time.Second)
 		defer cancel()
@@ -718,7 +717,7 @@ func (m Model) cmdScanAndUploadFilesCtx(parent context.Context, paths []string) 
 			if ctx.Err() != nil {
 				return attachmentScanDoneMsg{uploaded, strings.Join(ocrSnippets, " "), nil, ctx.Err(), len(paths)}
 			}
-			scan := localai.ScanAttachment(ctx,prov,p,true)
+			scan := localai.ScanAttachment(ctx, prov, p, true)
 			if len(scan.Findings) > 0 {
 				kinds := make([]string, len(scan.Findings))
 				for fi, f := range scan.Findings {
@@ -754,4 +753,3 @@ func (m *Model) appendOCRContext(snippet string) {
 		m.attachmentOCR = strings.TrimSpace(s)
 	}
 }
-

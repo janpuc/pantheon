@@ -8,7 +8,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/config"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -19,12 +18,16 @@ func (m Model) runAppAction(action, rest string) (tea.Model, tea.Cmd) {
 		if rest == "" {
 			return m.openPicker(false), nil
 		}
-		if ag := m.agentByRef(rest); ag != nil { return m.diveAgent(*ag) }
+		if ag := m.agentByRef(rest); ag != nil {
+			return m.diveAgent(*ag)
+		}
 		return m.mountProject(rest)
 	case "out":
 		return m.mountProject("")
 	case "model":
-		if rest == "" { return m.openPicker(true),nil }
+		if rest == "" {
+			return m.openPicker(true), nil
+		}
 		return m.setPaneModel(rest)
 	case "quotas":
 		m.openOverlay("usage")
@@ -34,13 +37,15 @@ func (m Model) runAppAction(action, rest string) (tea.Model, tea.Cmd) {
 	case "quit":
 		return m, tea.Quit
 	}
-	return m,nil
+	return m, nil
 }
 
 func slashAction(name string) string {
-	name = strings.TrimPrefix(name,"/")
+	name = strings.TrimPrefix(name, "/")
 	for _, b := range (config.KeyMap{}).Bindings() {
-		if b.Command && b.Action == name { return name }
+		if b.Command && b.Action == name {
+			return name
+		}
 	}
 	return ""
 }
@@ -72,27 +77,42 @@ func fuzzyMatchPositions(text, query string) ([]int, bool) {
 // prefix matches first, then fuzzy matches, each in menu order.
 func (m Model) matchingSlashCommands(input string) []SlashCommand {
 	s := strings.TrimSpace(input)
-	if !strings.HasPrefix(s,"/") || strings.ContainsAny(s,"\n ") { return nil }
-	query := strings.ToLower(strings.TrimPrefix(s,"/"))
-	var prefix,fuzzy []SlashCommand
-	for _, action := range []string{"in","out","model","quotas","keys","quit"} {
-		if action == "out" && m.project == "" { continue }
-		pos,ok := fuzzyMatchPositions(action,query)
-		if !ok { continue }
+	if !strings.HasPrefix(s, "/") || strings.ContainsAny(s, "\n ") {
+		return nil
+	}
+	query := strings.ToLower(strings.TrimPrefix(s, "/"))
+	var prefix, fuzzy []SlashCommand
+	for _, action := range []string{"in", "out", "model", "quotas", "keys", "quit"} {
+		if action == "out" && m.project == "" {
+			continue
+		}
+		pos, ok := fuzzyMatchPositions(action, query)
+		if !ok {
+			continue
+		}
 		for _, b := range m.keys.Bindings() {
-			if !b.Command || b.Action != action { continue }
-			group,arg := "App",""
-			switch action {
-			case "in": group,arg = "Go","<space|agent>"
-			case "out": group = "Go"
-			case "model": arg = "<model>"
+			if !b.Command || b.Action != action {
+				continue
 			}
-			cmd := SlashCommand{Cmd:"/"+action,Hint:b.Label,Group:group,Arg:arg,Key:m.keys.First(config.Global,action), Match:pos}
-			if strings.HasPrefix(action,query) { prefix = append(prefix,cmd) } else { fuzzy = append(fuzzy,cmd) }
+			group, arg := "App", ""
+			switch action {
+			case "in":
+				group, arg = "Go", "<space|agent>"
+			case "out":
+				group = "Go"
+			case "model":
+				arg = "<model>"
+			}
+			cmd := SlashCommand{Cmd: "/" + action, Hint: b.Label, Group: group, Arg: arg, Key: m.keys.First(config.Global, action), Match: pos}
+			if strings.HasPrefix(action, query) {
+				prefix = append(prefix, cmd)
+			} else {
+				fuzzy = append(fuzzy, cmd)
+			}
 			break
 		}
 	}
-	return append(prefix,fuzzy...)
+	return append(prefix, fuzzy...)
 }
 
 func withTimeoutCmd(d time.Duration, fn func(context.Context) tea.Msg) tea.Cmd {
@@ -115,11 +135,13 @@ func (m Model) cmdFetchStatus() tea.Cmd {
 	})
 }
 func (m Model) cmdFetchEvents() tea.Cmd {
-	project,client := m.project,m.client
-	if client==nil { return nil }
-	return withTimeoutCmd(15*time.Second,func(ctx context.Context) tea.Msg {
-		events,err:=apiKey[[]StreamEventPayload](client,ctx,http.MethodGet,withQueryParam("/api/v1/stream/events","project_id",project),nil,"events")
-		return chatEventsMsg{project,events,err}
+	project, client := m.project, m.client
+	if client == nil {
+		return nil
+	}
+	return withTimeoutCmd(15*time.Second, func(ctx context.Context) tea.Msg {
+		events, err := apiKey[[]StreamEventPayload](client, ctx, http.MethodGet, withQueryParam("/api/v1/stream/events", "project_id", project), nil, "events")
+		return chatEventsMsg{project, events, err}
 	})
 }
 func (m Model) cmdFetchProjects() tea.Cmd {

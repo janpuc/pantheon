@@ -795,7 +795,7 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-func renderEmptyCanvasEmblem(theme Theme,width,height,frame int,boost bool,forgingTitle string,forgeReadyCount int) string {
+func renderEmptyCanvasEmblem(theme Theme, width, height, frame int, boost bool, forgingTitle string, forgeReadyCount int) string {
 	width = max(20, width)
 	forging := strings.TrimSpace(forgingTitle)
 	forgingActive := forging != ""
@@ -825,5 +825,3 @@ func RenderBootSplashScreen(theme Theme, width, height, frame int, progress floa
 	}
 	return padCenteredContent(content, height)
 }
-
-

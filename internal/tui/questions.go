@@ -27,13 +27,13 @@ type dockQuestion struct {
 }
 
 type questionState struct {
-	focus string
-	cursor int
+	focus    string
+	cursor   int
 	textMode bool
-	text string
-	sending map[string]string
-	failed map[string]string
-	done []answeredQuestion
+	text     string
+	sending  map[string]string
+	failed   map[string]string
+	done     []answeredQuestion
 }
 
 type questionAnsweredMsg struct {
@@ -47,19 +47,25 @@ type questionAnsweredMsg struct {
 func (m Model) openQuestions() []dockQuestion {
 	var out []dockQuestion
 	for _, b := range m.blocked {
-		if b.IsQuestion() && b.ClosedAt == nil { out = append(out,dockQuestion{BlockedItem:b}) }
+		if b.IsQuestion() && b.ClosedAt == nil {
+			out = append(out, dockQuestion{BlockedItem: b})
+		}
 	}
-	slices.SortStableFunc(out, func(a,b dockQuestion) int { return a.OpenedAt.Compare(b.OpenedAt) })
+	slices.SortStableFunc(out, func(a, b dockQuestion) int { return a.OpenedAt.Compare(b.OpenedAt) })
 	if p := m.pendingSecret; p != nil {
-		out = append(out,dockQuestion{BlockedItem:brain.BlockedItem{
-			ID:"local:attachment",Title:"Possible secret in "+p.Filename+". Attach anyway?", Options:[]string{"Yes","No"},Default:"No",
-		},secret:true})
+		out = append(out, dockQuestion{BlockedItem: brain.BlockedItem{
+			ID: "local:attachment", Title: "Possible secret in " + p.Filename + ". Attach anyway?", Options: []string{"Yes", "No"}, Default: "No",
+		}, secret: true})
 	}
 	return out
 }
 
 func (m Model) questionByID(id string) *dockQuestion {
-	for _, q := range m.openQuestions() { if q.ID == id { return &q } }
+	for _, q := range m.openQuestions() {
+		if q.ID == id {
+			return &q
+		}
+	}
 	return nil
 }
 
@@ -88,32 +94,50 @@ func (m Model) defaultCursor(q brain.BlockedItem) int {
 // questionDock is one line until the user opens a question.
 func (m Model) questionDock(width int) []string {
 	qs := m.openQuestions()
-	if len(qs)==0 { return nil }
+	if len(qs) == 0 {
+		return nil
+	}
 	q := qs[0]
 	focused := false
-	if current := m.questionByID(m.q.focus); current != nil { q,focused = *current,true }
-	head := strings.Join(appendNonEmpty(nil,m.questionLabel(q.BlockedItem),q.Title)," · ")
-	if _, sending := m.q.sending[q.ID]; sending { head = "Sending answer · "+head }
-	if _, failed := m.q.failed[q.ID]; failed { head = "Could not send · "+head }
-	lines := []string{" "+m.theme.AmberPill.Render("◆ ")+m.theme.TextStyle.Render(clipText(head,max(8,width-4)))}
-	if !focused { return lines }
+	if current := m.questionByID(m.q.focus); current != nil {
+		q, focused = *current, true
+	}
+	head := strings.Join(appendNonEmpty(nil, m.questionLabel(q.BlockedItem), q.Title), " · ")
+	if _, sending := m.q.sending[q.ID]; sending {
+		head = "Sending answer · " + head
+	}
+	if answer, failed := m.q.failed[q.ID]; failed {
+		head = "Could not send · " + answer
+	}
+	lines := []string{" " + m.theme.AmberPill.Render("◆ ") + m.theme.TextStyle.Render(clipText(head, max(8, width-4)))}
+	if !focused {
+		return lines
+	}
 	if m.q.textMode {
-		return append(lines," "+m.theme.TextStyle.Render("› "+clipText(m.q.text,max(6,width-5)))+m.theme.MetaText.Render("▏"))
+		return append(lines, " "+m.theme.TextStyle.Render("› "+clipText(m.q.text, max(6, width-5)))+m.theme.MetaText.Render("▏"))
 	}
 	_, height := m.dims()
-	start,end := listWindowBounds(len(q.Options),m.q.cursor,max(1,min(9,height/3)))
-	for i := start; i<end; i++ {
+	start, end := listWindowBounds(len(q.Options), m.q.cursor, max(1, min(9, height/3)))
+	for i := start; i < end; i++ {
 		o := q.Options[i]
-		label := fmt.Sprint(i+1)
-		if yesNo(q.Options) { label = []string{"y","n"}[i] }
-		opt := label+"  "+o
-		if o == q.Default { opt += "   default" }
+		label := fmt.Sprint(i + 1)
+		if yesNo(q.Options) {
+			label = []string{"y", "n"}[i]
+		}
+		opt := label + "  " + o
+		if o == q.Default {
+			opt += "   default"
+		}
 		st := m.theme.TextStyle
-		if i == m.q.cursor { st = lipgloss.NewStyle().Reverse(true) }
-		lines = append(lines,"   "+st.Render(clipText(opt,max(8,width-4))))
+		if i == m.q.cursor {
+			st = lipgloss.NewStyle().Reverse(true)
+		}
+		lines = append(lines, "   "+st.Render(clipText(opt, max(8, width-4))))
 	}
 	if !q.secret {
-		if _, failed := m.q.failed[q.ID]; !failed { lines = append(lines,"   "+m.theme.MetaText.Render("Write an answer")) }
+		if _, failed := m.q.failed[q.ID]; !failed {
+			lines = append(lines, "   "+m.theme.MetaText.Render("Write an answer"))
+		}
 	}
 	return lines
 }
@@ -133,15 +157,19 @@ func (m Model) renderAnsweredQuestions(agentID string, width int) []string {
 func (m Model) questionsOf(agentID string) []brain.BlockedItem {
 	var out []brain.BlockedItem
 	for _, q := range m.openQuestions() {
-		if q.AgentID == agentID && agentID != "" { out = append(out,q.BlockedItem) }
+		if q.AgentID == agentID && agentID != "" {
+			out = append(out, q.BlockedItem)
+		}
 	}
 	return out
 }
 
 func (m *Model) focusQuestion(i int) {
 	qs := m.openQuestions()
-	if i<0 || i>=len(qs) { return }
-	m.q.focus,m.q.textMode,m.q.text = qs[i].ID,false,""
+	if i < 0 || i >= len(qs) {
+		return
+	}
+	m.q.focus, m.q.textMode, m.q.text = qs[i].ID, false, ""
 	m.q.cursor = m.defaultCursor(qs[i].BlockedItem)
 	m.composer.Blur()
 	m.resizeLayout()
@@ -149,56 +177,82 @@ func (m *Model) focusQuestion(i int) {
 }
 
 func (m *Model) leaveQuestion() {
-	m.q.focus,m.q.textMode,m.q.text = "",false,""
+	m.q.focus, m.q.textMode, m.q.text = "", false, ""
 	m.composer.Focus()
 	m.resizeLayout()
 	m.refreshViewportContent()
 }
 
-func (m Model) questionAction(action string,msg tea.KeyMsg) (tea.Model,tea.Cmd) {
+func (m Model) questionAction(action string, msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	q := m.questionByID(m.q.focus)
-	if q == nil { m.leaveQuestion(); return m,nil }
-	if ans,failed := m.q.failed[q.ID]; failed {
-		if action == "retry" { delete(m.q.failed,q.ID); return m,m.sendAnswer(q.BlockedItem,ans) }
-		return m,nil
+	if q == nil {
+		m.leaveQuestion()
+		return m, nil
 	}
-	if _,sending := m.q.sending[q.ID]; sending { return m,nil }
+	if ans, failed := m.q.failed[q.ID]; failed {
+		if action == "retry" {
+			delete(m.q.failed, q.ID)
+			return m, m.sendAnswer(q.BlockedItem, ans)
+		}
+		return m, nil
+	}
+	if _, sending := m.q.sending[q.ID]; sending {
+		return m, nil
+	}
 	if m.q.textMode {
 		if action == "choose" {
 			if ans := strings.TrimSpace(m.q.text); ans != "" {
 				m.q.textMode = false
-				return m,m.sendAnswer(q.BlockedItem,ans)
+				return m, m.sendAnswer(q.BlockedItem, ans)
 			}
-		} else { editLineInput(&m.q.text,msg) }
-		return m,nil
+		} else {
+			editLineInput(&m.q.text, msg)
+		}
+		return m, nil
 	}
 	switch action {
-	case "up": m.q.cursor = max(0,m.q.cursor-1)
-	case "down": m.q.cursor = min(len(q.Options)-1,m.q.cursor+1)
-	case "choose": return m.chooseAnswer(*q,m.q.cursor)
+	case "up":
+		m.q.cursor = max(0, m.q.cursor-1)
+	case "down":
+		m.q.cursor = min(len(q.Options)-1, m.q.cursor+1)
+	case "choose":
+		return m.chooseAnswer(*q, m.q.cursor)
 	case "write":
-		if !q.secret { m.q.textMode = true; m.resizeLayout() }
+		if !q.secret {
+			m.q.textMode = true
+			m.resizeLayout()
+		}
 	}
-	return m,nil
+	return m, nil
 }
 
-func (m Model) chooseAnswer(q dockQuestion, i int) (tea.Model,tea.Cmd) {
-	if i<0 || i>=len(q.Options) { return m,nil }
-	if _,sending := m.q.sending[q.ID]; sending { return m,nil }
-	if !q.secret { return m,m.sendAnswer(q.BlockedItem,q.Options[i]) }
+func (m Model) chooseAnswer(q dockQuestion, i int) (tea.Model, tea.Cmd) {
+	if i < 0 || i >= len(q.Options) {
+		return m, nil
+	}
+	if _, sending := m.q.sending[q.ID]; sending {
+		return m, nil
+	}
+	if !q.secret {
+		return m, m.sendAnswer(q.BlockedItem, q.Options[i])
+	}
 	p := m.pendingSecret
 	m.pendingSecret = nil
 	m.leaveQuestion()
-	if i != 0 { return m,batchNonNil(m.startFileUpload(p.Remaining),m.setNotice("Dropped "+p.Filename,noticeTTL)) }
+	if i != 0 {
+		return m, batchNonNil(m.startFileUpload(p.Remaining), m.setNotice("Dropped "+p.Filename, noticeTTL))
+	}
 	m.appendOCRContext(p.OCRText)
-	m.beginUploadBatch(append([]string{p.Filename},p.Remaining...),"Attaching "+p.Filename)
-	proj,client := m.project,m.client
-	upload := withTimeoutCmd(90*time.Second,func(ctx context.Context) tea.Msg {
-		art,err := client.UploadArtifact(ctx,p.Path,proj)
-		if err != nil { return filesUploadedMsg{err:err} }
-		return filesUploadedMsg{artifacts:[]brain.Artifact{*art}}
+	m.beginUploadBatch(append([]string{p.Filename}, p.Remaining...), "Attaching "+p.Filename)
+	proj, client := m.project, m.client
+	upload := withTimeoutCmd(90*time.Second, func(ctx context.Context) tea.Msg {
+		art, err := client.UploadArtifact(ctx, p.Path, proj)
+		if err != nil {
+			return filesUploadedMsg{err: err}
+		}
+		return filesUploadedMsg{artifacts: []brain.Artifact{*art}}
 	})
-	return m,batchNonNil(upload,m.ensureAnimTick(),m.launchUploadScan(p.Remaining))
+	return m, batchNonNil(upload, m.ensureAnimTick(), m.launchUploadScan(p.Remaining))
 }
 
 // sendAnswer posts the answer. The question shows Sending answer until the server acknowledges.
@@ -252,4 +306,3 @@ func (m Model) handleQuestionAnswered(msg questionAnsweredMsg) (tea.Model, tea.C
 	}
 	return m.submitComposerText(reply)
 }
-

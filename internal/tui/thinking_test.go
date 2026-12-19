@@ -329,8 +329,8 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	m.items = nil
 	m.refreshViewportContent()
 	emptyView := stripOSCAndCSI(m.View())
-	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || !strings.Contains(emptyView, "? side question   @ file   ! shell   ^P switch   /keys") {
-		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and single hint line, got:\n%s", emptyView)
+	if !strings.Contains(emptyView, "Φ  P A N T H E O N") || strings.Contains(emptyView, "/keys") {
+		t.Fatalf("expected monumental empty state with Φ  P A N T H E O N and no hint row, got:\n%s", emptyView)
 	}
 	headerLine, _ := m.headerLayout(110)
 	if !strings.Contains(stripOSCAndCSI(headerLine), "Stream") || strings.Contains(stripOSCAndCSI(headerLine), "⇧Tab") {
@@ -364,7 +364,7 @@ func TestV1181VisualCraftShimmerZeroClutterTopBarAndFencedCode(t *testing.T) {
 	}
 	updated, _ = m.Update(tea.MouseMsg{X: counterZone.X1 + 1, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
 	m = updated.(Model)
-	if m.focusedAgentID == "" && !m.transcriptFocus {
+	if m.focusedAgentID == "" && !m.cardSelected {
 		t.Fatalf("expected clicking the waiting counter to open the work")
 	}
 

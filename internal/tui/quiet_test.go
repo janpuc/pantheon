@@ -19,8 +19,8 @@ func TestFooterStaysQuietWhereTheScreenNamesItsKeys(t *testing.T) {
 		if overlay != "" {
 			m.openOverlay(overlay)
 		}
-		if hints := m.streamHints(); len(hints) != 0 {
-			t.Fatalf("overlay %q: expected no footer hints, got %+v", overlay, hints)
+		if footer := stripOSCAndCSI(m.renderStatusRow(80)); strings.Contains(footer, "Esc") {
+			t.Fatalf("unexpected key hints in the Stream: %q", footer)
 		}
 	}
 }
@@ -65,12 +65,10 @@ func TestFoldedTurnCountsFailuresItDoesNotDraw(t *testing.T) {
 	}
 }
 
-// TestEmptyCanvasHidesItsKeysUnderAnOverlay checks that the key line under the basilica
-// steps aside while the Picker is open, and comes back when it closes.
-func TestEmptyCanvasHidesItsKeysUnderAnOverlay(t *testing.T) {
+func TestEmptyCanvasReturnsWithoutKeyHints(t *testing.T) {
 	m := testModel(t, 120, 36)
-	if !strings.Contains(ansi.Strip(m.View()), "/keys") {
-		t.Fatalf("expected the key line on the empty canvas")
+	if view := ansi.Strip(m.View()); strings.Contains(view, "/keys") || !strings.Contains(view, "░▒▓█▓▒░") {
+		t.Fatal("expected the basilica without hints")
 	}
 	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	m = next.(Model)
@@ -80,7 +78,7 @@ func TestEmptyCanvasHidesItsKeysUnderAnOverlay(t *testing.T) {
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
-	if !strings.Contains(ansi.Strip(m.View()), "/keys") {
-		t.Fatalf("expected the key line back after the Picker closed")
+	if view := ansi.Strip(m.View()); strings.Contains(view, "/keys") || !strings.Contains(view, "░▒▓█▓▒░") {
+		t.Fatal("expected the basilica without hints after Esc")
 	}
 }

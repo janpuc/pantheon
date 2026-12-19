@@ -5,49 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/janpuc/pantheon/internal/config"
 )
-
-// TestSecondKeysReachTheirAction checks the second key of every chord that can not use the
-// Option key of a Mac keyboard. There are no function keys.
-func TestSecondKeysReachTheirAction(t *testing.T) {
-	cases := map[string]string{
-		"ctrl+f": "peek_promote", "ctrl+s": "peek_save", "ctrl+n": "queue_edit",
-		"ctrl+t": "copy_reply", "ctrl+x": "undo", "ctrl+r": "retry",
-	}
-	m := testModel(t, 120, 36)
-	for key, action := range cases {
-		if got := keyMsg(key).String(); got != key {
-			t.Fatalf("%s builds the key message %q", key, got)
-		}
-		if got := m.keys.ActionFor(key, config.SurfaceStream, config.SurfacePeek); got != action {
-			t.Fatalf("%s resolves to %q, want %q", key, got, action)
-		}
-	}
-	for _, spec := range m.keys.AllActions() {
-		if strings.Contains(m.keys.Key(spec.Action), "f1") || strings.Contains(m.keys.Key(spec.Action), ",f") {
-			t.Fatalf("%s is bound to a function key", spec.Action)
-		}
-	}
-}
-
-// TestSecondKeyRestoresTheQueuedMessage checks that the queued message comes back
-// with Ctrl+N as well as with Alt+Up.
-func TestSecondKeyRestoresTheQueuedMessage(t *testing.T) {
-	m := testModel(t, 120, 36)
-	m.streaming = true
-	m.setComposerValue("a second question")
-	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
-	next, _ = m.handleKeyMsgCore(keyMsg("ctrl+n"))
-	m = next.(Model)
-	if len(m.queued) != 0 {
-		t.Fatalf("expected the queue to be empty, got %v", m.queued)
-	}
-	if got := m.composer.Value(); got != "a second question" {
-		t.Fatalf("expected the queued message back in the composer, got %q", got)
-	}
-}
 
 // TestReadlineChordsEditTheComposerAndOpenNothing checks that every readline chord stays
 // inside the composer and never opens an overlay.
@@ -114,42 +72,6 @@ func TestHomeAndEndMoveTheCaretInTheComposer(t *testing.T) {
 	}
 }
 
-// TestGlobalActionsOpenTheirOverlayWithEveryKey checks every key of every global overlay
-// action opens the overlay it names.
-func TestGlobalActionsOpenTheirOverlayWithEveryKey(t *testing.T) {
-	cases := []struct {
-		action string
-		keys   []string
-		open   func(Model) bool
-	}{
-		{"palette", []string{"ctrl+p"}, func(m Model) bool { return m.palette.Open }},
-		{"models", []string{"ctrl+l"}, func(m Model) bool { return m.palette.Open }},
-		{"usage", []string{"alt+u", "ctrl+g"}, func(m Model) bool { return m.usageOpen }},
-		{"help", []string{"ctrl+/"}, func(m Model) bool { return m.shortcutsOpen }},
-		{"side_peek", []string{"alt+/"}, func(m Model) bool { return m.peek.Open }},
-	}
-	for _, tc := range cases {
-		bound := m0(t).keys.Key(tc.action)
-		for _, k := range tc.keys {
-			if !strings.Contains(bound, k) {
-				t.Fatalf("action %s is not bound to %s, it is bound to %q", tc.action, k, bound)
-			}
-			m := testModel(t, 120, 36)
-			next, _ := m.handleKeyMsgCore(keyMsg(k))
-			m = next.(Model)
-			if !tc.open(m) {
-				t.Fatalf("%s: expected %s to open its overlay", tc.action, k)
-			}
-		}
-	}
-}
-
-// m0 returns a bare model used only to read the key table.
-func m0(t *testing.T) Model {
-	t.Helper()
-	return testModel(t, 80, 24)
-}
-
 // TestEnterDuringATurnQueuesTheMessageAndTheQueuedRowRenders checks the queue path.
 func TestEnterDuringATurnQueuesTheMessageAndTheQueuedRowRenders(t *testing.T) {
 	m := testModel(t, 120, 36)
@@ -173,14 +95,14 @@ func TestEnterDuringATurnQueuesTheMessageAndTheQueuedRowRenders(t *testing.T) {
 	}
 }
 
-// TestAltUpRestoresTheQueuedMessage checks that the queued message comes back.
-func TestAltUpRestoresTheQueuedMessage(t *testing.T) {
+// TestUpRestoresTheQueuedMessage checks that the queued message comes back.
+func TestUpRestoresTheQueuedMessage(t *testing.T) {
 	m := testModel(t, 120, 36)
 	m.streaming = true
 	m.setComposerValue("a second question")
 	next, _ := m.handleKeyMsgCore(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(Model)
-	next, _ = m.handleKeyMsgCore(keyMsg("alt+up"))
+	next, _ = m.handleKeyMsgCore(keyMsg("up"))
 	m = next.(Model)
 	if len(m.queued) != 0 {
 		t.Fatalf("expected the queue to be empty, got %v", m.queued)

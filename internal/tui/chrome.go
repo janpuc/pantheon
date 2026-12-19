@@ -341,7 +341,7 @@ func (m Model) currentRail() railState {
 	switch {
 	case !m.autoScroll && m.viewport.TotalLineCount() > m.viewport.Height:
 		below := max(0, m.viewport.TotalLineCount()-m.viewport.YOffset-m.viewport.Height)
-		rs.right, rs.rightID = "↓ "+pluralize(below,"line below","lines below"), "stream:jump-bottom"
+		rs.right, rs.rightID = "↓ "+pluralize(below, "line below", "lines below"), "stream:jump-bottom"
 	case m.composerHiddenLines() > 0:
 		rs.right = "↑ " + pluralize(m.composerHiddenLines(), "line above", "lines above")
 	case m.lowPoolWarning() != "":
@@ -494,22 +494,36 @@ func shortPoolName(label string) string {
 }
 
 func (m Model) transientHint() string {
-	ctx,action,label := config.Global,"back","back"
+	ctx, action, label := config.Global, "back", "back"
 	switch {
-	case m.anyOverlayOpen(): return ""
+	case m.anyOverlayOpen():
+		return ""
 	case m.focusedAgentID != "":
-		if m.agentURL() != "" { ctx,action,label = config.Agent,"open_url","open site" } else if len(m.agentHelpers())>0 { ctx,action,label = config.Agent,"open","open helper" }
-	case m.q.focus!="":
-		if m.q.textMode { label="options" } else if _,failed := m.q.failed[m.q.focus]; failed {
-			ctx,action,label=config.Question,"retry","retry"
-		} else if q:=m.questionByID(m.q.focus); q!=nil && !q.secret {
-			ctx,action,label=config.Question,"write","write an answer"
-		} else { label="later" }
+		if m.agentURL() != "" {
+			ctx, action, label = config.Agent, "open_url", "open site"
+		} else if len(m.agentHelpers()) > 0 {
+			ctx, action, label = config.Agent, "open", "open helper"
+		}
+	case m.q.focus != "":
+		if m.q.textMode {
+			label = "options"
+		} else if _, failed := m.q.failed[m.q.focus]; failed {
+			ctx, action, label = config.Question, "retry", "retry"
+		} else if q := m.questionByID(m.q.focus); q != nil && !q.secret {
+			ctx, action, label = config.Question, "write", "write an answer"
+		} else {
+			label = "later"
+		}
 	case m.peek.Open:
-		if m.peek.HasCompletedTurn() { ctx,action,label=config.Side,"keep","keep answer" }
-	default: return ""
+		if m.peek.HasCompletedTurn() {
+			ctx, action, label = config.Side, "keep", "keep answer"
+		}
+	default:
+		return ""
 	}
-	if chord:=m.keys.First(ctx,action); chord!="" { return displayKey(chord)+" "+label }
+	if chord := m.keys.First(ctx, action); chord != "" {
+		return displayKey(chord) + " " + label
+	}
 	return ""
 }
 
@@ -608,19 +622,23 @@ func (m Model) noticeText() (string, lipgloss.Style) {
 // statusRowLayout renders the last row. In Stream the left half names the Mouth model and
 // its pool. In Forge it carries the actions of the selected change and nothing about the
 // Mouth. The left half doubles as the notice slot for a few seconds.
-func (m Model) statusRowLayout(width,y int) (string,[]HitZone) {
-	width = pick(width>0,width,80)
+func (m Model) statusRowLayout(width, y int) (string, []HitZone) {
+	width = pick(width > 0, width, 80)
 	hint := m.transientHint()
-	leftW := max(8,width-ansi.StringWidth(hint)-4)
+	leftW := max(8, width-ansi.StringWidth(hint)-4)
 	var left string
-	if notice,st := m.noticeText(); notice!="" { left=st.Render(clipText(notice,leftW)) } else if m.focusedAgentID=="" {
-		left=m.statusIdentity(leftW)
+	if notice, st := m.noticeText(); notice != "" {
+		left = st.Render(clipText(notice, leftW))
+	} else if m.focusedAgentID == "" {
+		left = m.statusIdentity(leftW)
 	} else if m.localOn {
-		left=m.theme.CyanPill.Render(clipText("⇄ local read/write "+ShortenLocalPath(m.hereDir()),leftW))
+		left = m.theme.CyanPill.Render(clipText("⇄ local read/write "+ShortenLocalPath(m.hereDir()), leftW))
 	}
 	right := ""
-	if hint!="" { right=m.theme.MetaText.Render(hint)+" " }
-	return rowWithRight(" "+left,right,width),nil
+	if hint != "" {
+		right = m.theme.MetaText.Render(hint) + " "
+	}
+	return rowWithRight(" "+left, right, width), nil
 }
 
 func (m Model) renderStatusRow(width int) string {
@@ -642,7 +660,7 @@ func (m Model) queuedRows(width int) []string {
 		label := pick(i == 0 && start == 0, "queued for after this turn", fmt.Sprintf("queued %d", start+i+1))
 		text := clipText(strings.Join(strings.Fields(q), " "), max(8, inner-len(label)-10))
 		left := "   " + m.theme.MetaText.Render(label) + "  " + m.theme.TextStyle.Render("\""+text+"\"")
-		rows = append(rows, clampPaneLine(left,width))
+		rows = append(rows, clampPaneLine(left, width))
 	}
 	return rows
 }
@@ -689,7 +707,7 @@ func (m Model) trackCaret() {
 	case m.peek.Open:
 		col = base + lipgloss.Width(m.peek.Input)
 	case m.q.textMode:
-		col = 3+lipgloss.Width(m.q.text)
+		col = 3 + lipgloss.Width(m.q.text)
 	default:
 		if !m.composer.Focused() {
 			m.caret.visible.Store(false)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -47,7 +48,11 @@ type (
 		projects []Space
 		err      error
 	}
-	chatEventsMsg struct { project string; events []StreamEventPayload; err error }
+	chatEventsMsg struct {
+		project string
+		events  []StreamEventPayload
+		err     error
+	}
 	projectDetailMsg struct {
 		detail *ProjectDetail
 		err    error
@@ -94,10 +99,10 @@ type (
 		res     LocalShellResult
 		err     error
 	}
-	bridgeEventMsg        struct{ ev LocalBridgeEvent }
-	bootSplashDoneMsg     struct{}
-	configPollMsg struct{}
-	localRefsUploadedMsg  struct {
+	bridgeEventMsg       struct{ ev LocalBridgeEvent }
+	bootSplashDoneMsg    struct{}
+	configPollMsg        struct{}
+	localRefsUploadedMsg struct {
 		prompt, projectID, modelName string
 		fork                         bool
 		attached                     []brain.Artifact
@@ -117,10 +122,9 @@ type (
 		closed bool
 	}
 	inlineImageLoadedMsg struct {
-		artifactID string
-		maxCols    int
-		entry      kittyImgEntry
-		err        error
+		key   kittyImgCacheKey
+		entry kittyImgEntry
+		err   error
 	}
 )
 
@@ -131,7 +135,7 @@ type Model struct {
 	width, height                                       int
 	ready, autoScroll, toolsExpanded, streaming         bool
 	autocompleteEnabled, tickActive, localCmdRunning    bool
-	bridgeConnected, bootSplashActive bool
+	bridgeConnected, bootSplashActive                   bool
 	appleRecoveryArmed, usageOpen, shortcutsOpen        bool
 	refreshingQ, pendingSubmit, exitArmed, hadActiveRun bool
 	focused, inlineImagesEnabled, isSSH                 bool
@@ -146,13 +150,13 @@ type Model struct {
 	streamStatusMessage, pinnedDir, localFilesRoot    string
 	herePath                                          string
 	localOn                                           bool
-	atDismissedToken, semanticTitle string
-	attachmentOCR, configPath, hoveredTarget string
-	configFile os.FileInfo
-	lastOtherSpace string
-	chatRestoreY int
-	chatAutoScroll bool
-	navigateSpace *string
+	atDismissedToken, semanticTitle                   string
+	attachmentOCR, configPath, hoveredTarget          string
+	configFile                                        os.FileInfo
+	lastOtherSpace                                    string
+	chatRestoreY                                      int
+	chatAutoScroll                                    bool
+	navigateSpace                                     *string
 	exitHint, notice, lastOutcomeMsg                  string
 	lastOutcome                                       ProgramState
 	composerMode                                      ComposerMode
@@ -163,13 +167,13 @@ type Model struct {
 	expandedTools, expandedThinking, expandedMemories map[int]bool
 	expandedLiveTools                                 map[string]bool
 	streamCache                                       *streamItemCache
-	history, recentLocalFiles []string
+	history, recentLocalFiles                         []string
 	localFiles, streamDocLines, uploadingNames        []string
 	historyIdx, ghostSeq, streamApproxTk              int
-	animFrame,tickGen,atIdx int
+	animFrame, tickGen, atIdx                         int
 	workerPollGen                                     int
 	realtimeFallbackGen, progressErrClearSeq          int
-	slashIdx,noticeSeq int
+	slashIdx, noticeSeq                               int
 	usageScroll, shortcutsScroll, bgFetching          int
 	uploadingFiles, nextAttachID, armedDeleteAttID    int
 	sgrState, sgrSeq, exitSeq                         int
@@ -190,11 +194,11 @@ type Model struct {
 	uploadedFileCache                                 map[string]brain.Artifact
 	bridge                                            *LocalBridgeClient
 	runs                                              []brain.Run
-	provider string
+	provider                                          string
 	localAI                                           localai.Provider
 	haptics                                           *HapticsEngine
 	pendingSecret                                     *pendingSecretAttachment
-	spaces []Space
+	spaces                                            []Space
 	spaceDetail                                       *ProjectDetail
 	palette                                           PaletteState
 	peek                                              PeekState
@@ -207,7 +211,7 @@ type Model struct {
 	statusReporter                                    *StatusReporter
 	progressReporter                                  *ProgressReporter
 	kittyCache                                        *kittyImgCache
-	kittyFetching                                     map[string]bool
+	kittyFetching                                     map[kittyImgCacheKey]bool
 	knownForgeWaitingIDs                              map[string]brain.ForgeChangeStatus
 	forgeLoadedOnce                                   bool
 	forgeChanges                                      []brain.ForgeChange
@@ -215,11 +219,11 @@ type Model struct {
 	forgeActionPending                                string
 	q                                                 questionState
 	queued                                            []string
-	cardSelected bool
-	cardIdx int
-	killRing,slashDismissed string
-	keysContext config.KeyContext
-	overlayStack []overlayLayer
+	cardSelected                                      bool
+	cardIdx                                           int
+	killRing, slashDismissed                          string
+	keysContext                                       config.KeyContext
+	overlayStack                                      []overlayLayer
 	spacePreview                                      map[string]*ProjectDetail
 	peekUndo                                          *PeekState
 	undo                                              *undoOffer
@@ -253,11 +257,11 @@ type RunOptions struct {
 	BaseURL, Token, InitialProject, PinnedDir, Theme string
 	LocalOn                                          bool
 	Local                                            config.LocalConfig
-	UI config.UIConfig
-	Keys config.KeyMap
-	KeyNotices []string
-	Provider,ConfigPath string
-	Autocomplete bool
+	UI                                               config.UIConfig
+	Keys                                             config.KeyMap
+	KeyNotices                                       []string
+	Provider, ConfigPath                             string
+	Autocomplete                                     bool
 }
 
 func NewModel(client *Client, initialProject string) Model {
@@ -285,13 +289,13 @@ func NewModelWithTheme(client *Client, initialProject, themeName string) Model {
 	kCache := newKittyImgCache(kittyImgCacheMax)
 	m := Model{
 		client: client, theme: theme, project: initialProject,
-		viewport:viewport.New(80,20),composer:ta,cardIdx:-1,
-		autoScroll:true,focused:true,streamCache:newStreamItemCache(),
-		autocompleteEnabled:true,historyIdx:-1,
+		viewport: viewport.New(80, 20), composer: ta, cardIdx: -1,
+		autoScroll: true, focused: true, streamCache: newStreamItemCache(),
+		autocompleteEnabled: true, historyIdx: -1,
 		uploadedFileCache: make(map[string]brain.Artifact), uiCfg: config.DefaultUIConfig(),
-		lastInputAt:time.Now(),haptics:NewHapticsEngine(true),
+		lastInputAt: time.Now(), haptics: NewHapticsEngine(true),
 		kittyCache:    kCache,
-		kittyFetching: make(map[string]bool),
+		kittyFetching: make(map[kittyImgCacheKey]bool),
 	}
 	m.initLocalAI("auto")
 	return m
@@ -304,11 +308,13 @@ func NewSSHModel(opts RunOptions, renderer *lipgloss.Renderer) Model {
 		m.theme = ThemeByNameWithRenderer(opts.Theme, renderer)
 		applyComposerTheme(&m.composer, m.theme)
 	}
-	m.keys,m.uiCfg = opts.Keys,opts.UI
+	m.keys = opts.Keys
 	m.initLocalAI(opts.Provider)
 	m.haptics = NewHapticsEngine(false)
-	m.autocompleteEnabled = m.uiCfg.GhostText && opts.Autocomplete
-	if m.uiCfg.BootSplash { m.startBootSplash() }
+	m.autocompleteEnabled = opts.Autocomplete
+	if m.uiCfg.BootSplash {
+		m.startBootSplash()
+	}
 	m.pinnedDir, m.bridge, m.localFiles, m.localFilesRoot = "", nil, nil, ""
 	m.isSSH = true
 	m.inlineImagesEnabled = false
@@ -333,15 +339,19 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 	defer rtCancel()
 
 	m := NewModelWithTheme(NewClient(opts.BaseURL, opts.Token), opts.InitialProject, opts.Theme)
-	m.keys,m.uiCfg,m.localCfg,m.configPath = opts.Keys,opts.UI,opts.Local,opts.ConfigPath
+	m.keys, m.uiCfg, m.localCfg, m.configPath = opts.Keys, opts.UI, opts.Local, opts.ConfigPath
 	m.initLocalAI(opts.Provider)
 	m.haptics = NewHapticsEngine(m.uiCfg.Haptics)
 	m.autocompleteEnabled = m.uiCfg.GhostText
-	m.inlineImagesEnabled = SupportsKittyGraphics(isTTY,m.uiCfg.Images,false,os.Getenv)
+	m.inlineImagesEnabled = SupportsKittyGraphics(isTTY, m.uiCfg.Images, false, os.Getenv)
 	defer reporter.ClearKittyImages()
-	if m.uiCfg.BootSplash { m.startBootSplash() }
-	m.configFile,_ = os.Stat(m.configPath)
-	if len(opts.KeyNotices)>0 { m.notice = "Keys: "+strings.Join(opts.KeyNotices," · ") }
+	if m.uiCfg.BootSplash {
+		m.startBootSplash()
+	}
+	m.configFile, _ = os.Stat(m.configPath)
+	if len(opts.KeyNotices) > 0 {
+		m.notice = "Keys: " + strings.Join(opts.KeyNotices, " · ")
+	}
 	if here := strings.TrimSpace(opts.PinnedDir); here != "" {
 		m.herePath = here
 		m.localFiles, m.localFilesRoot = ScanWorkspaceFiles(here, 4000), here
@@ -369,9 +379,15 @@ func RunWithConfig(opts RunOptions) (retErr error) {
 		mouseOpt = tea.WithMouseAllMotion()
 	}
 	m.caret = &caretTracker{}
-	progOpts := []tea.ProgramOption{tea.WithAltScreen(), mouseOpt, tea.WithReportFocus(), tea.WithOutput(NewTerminalWriter(os.Stdout, m.caret))}
+	out := NewTerminalWriter(os.Stdout, m.caret)
+	reporter.w = out
+	progOpts := []tea.ProgramOption{tea.WithAltScreen(), mouseOpt, tea.WithReportFocus(), tea.WithOutput(out)}
 	if term.IsTerminal(os.Stdin.Fd()) {
 		progOpts = append(progOpts, tea.WithInput(newTerminalInput(os.Stdin)))
+	}
+	if SupportsKittyGraphics(isTTY, true, false, os.Getenv) {
+		_, _ = io.WriteString(out, "\x1b[>1u")
+		defer func() { _, _ = io.WriteString(out, "\x1b[<u") }()
 	}
 	_, err := tea.NewProgram(m, progOpts...).Run()
 	return err
@@ -382,8 +398,12 @@ func (m Model) Init() tea.Cmd {
 	if m.client != nil && strings.TrimSpace(m.client.BaseURL) != "" {
 		cmds = append(cmds, m.cmdStartRealtime(), m.cmdFetchSnapshotV2())
 	}
-	if m.bootSplashActive { cmds = append(cmds,tea.Tick(bootSplashDuration,func(time.Time) tea.Msg { return bootSplashDoneMsg{} })) }
-	if m.configPath != "" { cmds = append(cmds,pollConfig()) }
+	if m.bootSplashActive {
+		cmds = append(cmds, tea.Tick(bootSplashDuration, func(time.Time) tea.Msg { return bootSplashDoneMsg{} }))
+	}
+	if m.configPath != "" {
+		cmds = append(cmds, pollConfig())
+	}
 	if m.bridge != nil {
 		cmds = append(cmds, waitBridgeEvent(m.bridge.Events))
 	}
@@ -489,9 +509,11 @@ func (m Model) needsViewportTickRebuild() bool {
 
 // Update gives every notice a lifetime and then runs the message through update.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	prevNotice,prevSeq := m.notice,m.noticeSeq
-	next,cmd := m.update(msg)
-	if nm,ok := next.(Model); ok { return nm.updateNoticeExpiry(prevNotice,prevSeq,cmd) }
+	prevNotice, prevSeq := m.notice, m.noticeSeq
+	next, cmd := m.update(msg)
+	if nm, ok := next.(Model); ok {
+		return nm.updateNoticeExpiry(prevNotice, prevSeq, cmd)
+	}
 	return next, cmd
 }
 
@@ -502,6 +524,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncComposerHeight()
 		m.resizeLayout()
 		m.refreshViewportContent()
+		return m, m.cmdFetchVisibleImages()
 	case tea.FocusMsg:
 		m.focused = true
 	case tea.BlurMsg:
@@ -538,10 +561,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleFlowResult(msg)
 	case inlineImageLoadedMsg:
 		if m.kittyFetching != nil {
-			delete(m.kittyFetching, fmt.Sprintf("%s:%d", msg.artifactID, msg.maxCols))
+			delete(m.kittyFetching, msg.key)
 		}
-		if msg.err == nil && msg.entry.seq != "" && m.kittyCache != nil {
-			for _, id := range m.kittyCache.Put(kittyImgCacheKey{artifactID: msg.artifactID, maxCols: msg.maxCols}, msg.entry) {
+		if msg.err == nil && msg.entry.seq != "" && m.kittyCache != nil && m.inlineImagesEnabled {
+			m.statusReporter.UploadKittyImage(msg.entry.seq)
+			msg.entry.seq = ""
+			for _, id := range m.kittyCache.Put(msg.key, msg.entry) {
 				m.statusReporter.DeleteKittyImage(id)
 			}
 			m.refreshViewportContent()
@@ -566,9 +591,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.tickActive = false
 	case bootSplashDoneMsg:
-		if m.bootSplashActive { m.dismissSplash() }
+		if m.bootSplashActive {
+			m.dismissSplash()
+		}
 	case configPollMsg:
-		return m,m.reloadConfig()
+		return m, m.reloadConfig()
 	case seqMsg:
 		switch msg.kind {
 		case "worker_poll":
@@ -720,18 +747,22 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		return m.handleStatusMsg(msg)
 	case chatEventsMsg:
-		if msg.err==nil && msg.project==m.project {
+		if msg.err == nil && msg.project == m.project {
 			if m.streaming {
 				m.mergeLiveCards(msg.events)
 				m.refreshViewportContent()
-				return m,m.cmdFetchInlineImagesForItems(m.items)
+				return m, m.cmdFetchVisibleImages()
 			}
 			selected := ""
-			if c:=m.focusedRunCard(); c!=nil { selected=c.RunID }
+			if c := m.focusedRunCard(); c != nil {
+				selected = c.RunID
+			}
 			m.items = m.mapEventsToChatItems(msg.events)
 			m.cardIdx = -1
-			if selected!="" { m.cardIdx=m.runCardItemIdx(selected) }
-			m.cardSelected = m.cardIdx>=0
+			if selected != "" {
+				m.cardIdx = m.runCardItemIdx(selected)
+			}
+			m.cardSelected = m.cardIdx >= 0
 			m.resetExpandedStates()
 			if len(m.history) == 0 {
 				for _, it := range m.items {
@@ -746,7 +777,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.refreshViewportContent()
 			var cmds []tea.Cmd
-			if imgCmd := m.cmdFetchInlineImagesForItems(m.items); imgCmd != nil {
+			if imgCmd := m.cmdFetchVisibleImages(); imgCmd != nil {
 				cmds = append(cmds, imgCmd)
 			}
 			if m.emptyCanvasVisible() {
@@ -757,7 +788,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case projectsMsg:
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err == nil {
-			for _,p:=range msg.projects { m.upsertSpace(p) }
+			for _, p := range msg.projects {
+				m.upsertSpace(p)
+			}
 			m.refreshPaletteItems()
 			if m.project != "" {
 				return m, m.trackBgFetch(m.cmdFetchProjectDetail(m.project))
@@ -767,7 +800,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bgFetching = max(0, m.bgFetching-1)
 		if msg.err == nil && msg.detail != nil {
 			m.upsertSpace(msg.detail.Project)
-			if msg.detail.Project.ID == m.project { m.spaceDetail = msg.detail; m.resizeLayout() }
+			if msg.detail.Project.ID == m.project {
+				m.spaceDetail = msg.detail
+				m.resizeLayout()
+			}
 			if m.spacePreview == nil {
 				m.spacePreview = make(map[string]*ProjectDetail)
 			}
@@ -839,16 +875,23 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleStreamChunk(msg)
 	case tea.MouseMsg:
 		if m.bootSplashActive {
-			if msg.Action == tea.MouseActionPress { m.dismissSplash() }
-			return m,nil
+			if msg.Action == tea.MouseActionPress {
+				m.dismissSplash()
+			}
+			return m, nil
 		}
 		return m.handleMouseMsg(msg)
 	case tea.KeyMsg:
-		if len(msg.Runes)>0 {
-			if id,action,ok := ParseOSC99Response(string(msg.Runes)); ok { return m.handleOSC99Activation(id,action) }
+		if len(msg.Runes) > 0 {
+			if id, action, ok := ParseOSC99Response(string(msg.Runes)); ok {
+				return m.handleOSC99Activation(id, action)
+			}
 		}
 		return m.handleKeyMsg(msg)
 	default:
+		if chord := enhancedKeyboardChord(msg); chord != "" {
+			return m.dispatchKey(tea.KeyMsg{Type: tea.KeyNull}, chord)
+		}
 		if !m.anyOverlayOpen() && !m.bootSplashActive {
 			var cmd tea.Cmd
 			m.composer, cmd = m.composer.Update(msg)
@@ -932,7 +975,7 @@ func (m Model) handleLocalCmdDone(msg localCmdDoneMsg) (tea.Model, tea.Cmd) {
 			return nil
 		}))
 	}
-	return m,batchNonNil(cmds...)
+	return m, batchNonNil(cmds...)
 }
 
 func (m *Model) dismissSplash() {
@@ -1095,18 +1138,21 @@ func (m *Model) resetStreamState() {
 
 func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 	ch := msg.chunk
-	if ch.Event=="navigate" {
-		if ch.RunID!="" {
-			next,cmd:=m.watchAgent(ch.RunID,ch.SpaceID)
-			return next,batchNonNil(cmd,readNextStreamChunk(msg.ch,false))
+	if ch.Event == "navigate" {
+		if ch.RunID != "" {
+			next, cmd := m.watchAgent(ch.RunID, ch.SpaceID)
+			return next, batchNonNil(cmd, readNextStreamChunk(msg.ch, false))
 		}
-		if ch.SpaceID!="" { space:=ch.SpaceID; m.navigateSpace=&space }
-		return m,readNextStreamChunk(msg.ch,false)
+		if ch.SpaceID != "" {
+			space := ch.SpaceID
+			m.navigateSpace = &space
+		}
+		return m, readNextStreamChunk(msg.ch, false)
 	}
-	if ch.Event=="run_card" && ch.RunCard!=nil {
+	if ch.Event == "run_card" && ch.RunCard != nil {
 		m.mergeLiveCards([]StreamEventPayload{*ch.RunCard})
 		m.refreshViewportContent()
-		return m,readNextStreamChunk(msg.ch,false)
+		return m, batchNonNil(readNextStreamChunk(msg.ch, false), m.cmdFetchVisibleImages())
 	}
 	if ch.Event == "" && ch.Err == nil && ch.Final == nil {
 		m.resetStreamState()
@@ -1264,6 +1310,9 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			extraCmds = append(extraCmds, m.scheduleProgressErrClear())
 		}
 	}
+	if ch.Event == "dispatch" || ended {
+		m.addDispatchCards(ch.Dispatches)
+	}
 	if ended {
 		m.resetStreamState()
 		cur.Streaming = false
@@ -1274,11 +1323,11 @@ func (m Model) handleStreamChunk(msg streamChunkMsg) (tea.Model, tea.Cmd) {
 			m.restoreQueueToComposer()
 			return m, endCmd
 		}
-		if m.navigateSpace!=nil && len(m.queued)==0 {
-			target:=*m.navigateSpace
-			m.navigateSpace=nil
-			next,nav:=m.mountProject(target)
-			return next,batchNonNil(endCmd,nav)
+		if m.navigateSpace != nil && len(m.queued) == 0 {
+			target := *m.navigateSpace
+			m.navigateSpace = nil
+			next, nav := m.mountProject(target)
+			return next, batchNonNil(endCmd, nav)
 		}
 		next, queueCmd := m.drainQueue()
 		return next, batchNonNil(endCmd, queueCmd)
@@ -1347,30 +1396,47 @@ func (m Model) lastExchange() *ChatTrail {
 func (m *Model) upsertSpace(p Space) {
 	for i := range m.spaces {
 		old := &m.spaces[i]
-		if old.ID!=p.ID { continue }
-		old.Name = defaultIfEmpty(p.Name,old.Name)
-		if p.Stage!="" { old.Stage = p.Stage }
-		if p.LiveURL!="" || (p.Stage!="" && p.Stage!="live") { old.LiveURL=p.LiveURL }
-		if !p.UpdatedAt.IsZero() { old.UpdatedAt=p.UpdatedAt }
-		old.DefaultBranch = defaultIfEmpty(p.DefaultBranch,old.DefaultBranch)
+		if old.ID != p.ID {
+			continue
+		}
+		old.Name = defaultIfEmpty(p.Name, old.Name)
+		if p.Stage != "" {
+			old.Stage = p.Stage
+		}
+		if p.LiveURL != "" || (p.Stage != "" && p.Stage != "live") {
+			old.LiveURL = p.LiveURL
+		}
+		if !p.UpdatedAt.IsZero() {
+			old.UpdatedAt = p.UpdatedAt
+		}
+		old.DefaultBranch = defaultIfEmpty(p.DefaultBranch, old.DefaultBranch)
 		return
 	}
-	m.spaces=append(m.spaces,p)
+	m.spaces = append(m.spaces, p)
 }
 
-func (m Model) mountProject(projectID string) (tea.Model,tea.Cmd) {
+func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 	projectID = strings.TrimSpace(projectID)
 	m.closeAllOverlays()
-	if m.focusedAgentID!="" { m.clearAgentFocus() }
-	if projectID==m.project { m.composer.Focus(); m.resizeLayout(); m.refreshViewportContent(); return m,nil }
-	if m.streaming || m.uploadingFiles>0 || m.localCmdRunning {
-		return m,m.setNotice("Switch after the current turn finishes",noticeTTL)
+	if m.focusedAgentID != "" {
+		m.clearAgentFocus()
 	}
-	if m.project!="" { m.lastOtherSpace=m.project }
+	if projectID == m.project {
+		m.composer.Focus()
+		m.resizeLayout()
+		m.refreshViewportContent()
+		return m, nil
+	}
+	if m.streaming || m.uploadingFiles > 0 || m.localCmdRunning {
+		return m, m.setNotice("Switch after the current turn finishes", noticeTTL)
+	}
+	if m.project != "" {
+		m.lastOtherSpace = m.project
+	}
 	m.trail = m.lastExchange()
-	m.project,m.semanticTitle = projectID,""
-	m.items,m.history,m.spaceDetail = nil,nil,nil
-	m.historyIdx,m.cardIdx,m.cardSelected = -1,-1,false
+	m.project, m.semanticTitle = projectID, ""
+	m.items, m.history, m.spaceDetail = nil, nil, nil
+	m.historyIdx, m.cardIdx, m.cardSelected = -1, -1, false
 	m.leaveQuestion()
 	m.peek.Reset()
 	m.clearGhost()
@@ -1381,8 +1447,10 @@ func (m Model) mountProject(projectID string) (tea.Model,tea.Cmd) {
 	m.resizeLayout()
 	m.refreshViewportContent()
 	var detail tea.Cmd
-	if projectID!="" && m.client!=nil { detail=m.cmdFetchProjectDetail(projectID) }
-	return m,batchNonNil(m.cmdFetchEvents(),m.cmdFetchStatus(),detail)
+	if projectID != "" && m.client != nil {
+		detail = m.cmdFetchProjectDetail(projectID)
+	}
+	return m, batchNonNil(m.cmdFetchEvents(), m.cmdFetchStatus(), detail)
 }
 
 var (
@@ -1630,10 +1698,12 @@ func (m Model) submitComposerText(text string) (tea.Model, tea.Cmd) {
 		}
 		return m.startLocalCommand(strings.TrimSpace(trimmed[1:]))
 	}
-	if strings.HasPrefix(text,"/") {
+	if strings.HasPrefix(text, "/") {
 		name := strings.Fields(text)[0]
-		rest := strings.TrimPrefix(text,name)
-		if action := slashAction(strings.ToLower(name)); action != "" { return m.runAppAction(action,strings.TrimSpace(rest)) }
+		rest := strings.TrimPrefix(text, name)
+		if action := slashAction(strings.ToLower(name)); action != "" {
+			return m.runAppAction(action, strings.TrimSpace(rest))
+		}
 	}
 	if strings.HasPrefix(text, "? ") || text == "?" {
 		m.peek.Open, m.peek.Input = true, ""
@@ -1746,7 +1816,7 @@ func clampSlashIdx(idx, n int) int { return max(0, min(max(0, n-1), idx)) }
 
 func (m Model) startLocalCommand(cmdStr string) (tea.Model, tea.Cmd) {
 	if m.isSSH {
-		return m.usageErr("Local shell commands are disabled in SSH sessions.")
+		return m, m.setNotice(m.localShellNotice(), noticeTTL)
 	}
 	cwd := m.hereDir()
 	if strings.TrimSpace(cwd) == "" {
@@ -1811,7 +1881,7 @@ func (m *Model) ensureBridgeStarted() tea.Cmd {
 		m.bridge.SetPinnedDir(m.herePath)
 		return nil
 	}
-	br := NewLocalBridgeClient(m.client.BaseURL,m.client.Token,m.herePath)
+	br := NewLocalBridgeClient(m.client.BaseURL, m.client.Token, m.herePath)
 	br.SetEnabled(m.localOn)
 	br.SetGuardConfig(m.localCfg)
 	bindBridgeClassifier(br, m.activeLocalAI())
@@ -2121,68 +2191,57 @@ func (m Model) handleOSC99Activation(id, action string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) cmdFetchInlineImage(art brain.Artifact, maxCols int) tea.Cmd {
-	if !m.inlineImagesEnabled || m.client == nil || strings.TrimSpace(art.ID) == "" || !IsImageArtifact(art) {
-		return nil
-	}
-	cols := max(12, min(kittyMaxCols, maxCols))
-	key := kittyImgCacheKey{artifactID: art.ID, maxCols: cols}
-	if m.kittyCache != nil {
-		if _, ok := m.kittyCache.Get(key); ok {
-			return nil
-		}
-	}
-	fetchKey := fmt.Sprintf("%s:%d", art.ID, cols)
-	if m.kittyFetching == nil {
-		m.kittyFetching = make(map[string]bool)
-	}
-	if m.kittyFetching[fetchKey] {
-		return nil
-	}
-	m.kittyFetching[fetchKey] = true
-	w, _ := m.dims()
-	maxRows := inlineImageMaxRows(w)
-	imgID := kittyImageIDForArtifact(art.ID)
-	client, artID, fname := m.client, art.ID, art.Filename
-	return withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
-		data, err := client.FetchArtifactBytes(ctx, artID)
-		if err != nil {
-			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
-		}
-		seq, c, r, origW, origH, err := RenderKittyThumbnail(data, imgID, cols, maxRows)
-		if err != nil {
-			return inlineImageLoadedMsg{artifactID: artID, maxCols: cols, err: err}
-		}
-		return inlineImageLoadedMsg{
-			artifactID: artID,
-			maxCols:    cols,
-			entry:      kittyImgEntry{imgID: imgID, seq: seq, cols: c, rows: r, origW: origW, origH: origH, decodedBytes: kittyDecodedBytes(origW, origH, c, r), filename: fname},
-		}
-	})
-}
-
 func (m *Model) cmdFetchInlineImagesForArtifacts(arts []brain.Artifact) tea.Cmd {
 	if !m.inlineImagesEnabled || m.client == nil || len(arts) == 0 {
 		return nil
 	}
 	w, _ := m.dims()
-	maxCols := inlineImageMaxCols(max(30, w-2))
+	if m.kittyFetching == nil {
+		m.kittyFetching = make(map[kittyImgCacheKey]bool)
+	}
 	var cmds []tea.Cmd
-	for _, a := range arts {
-		if cmd := m.cmdFetchInlineImage(a, maxCols); cmd != nil {
-			cmds = append(cmds, cmd)
+	for _, art := range arts {
+		if art.ID == "" || !IsImageArtifact(art) {
+			continue
 		}
+		key := inlineImageKey(art.ID, w)
+		if _, cached := m.kittyCache.Get(key); cached || m.kittyFetching[key] {
+			continue
+		}
+		m.kittyFetching[key] = true
+		imgID := kittyImageIDForArtifact(fmt.Sprintf("%s:%d:%d", art.ID, key.maxCols, key.maxRows))
+		client := m.client
+		cmds = append(cmds, withTimeoutCmd(20*time.Second, func(ctx context.Context) tea.Msg {
+			data, err := client.FetchArtifactBytes(ctx, art.ID)
+			if err != nil {
+				return inlineImageLoadedMsg{key: key, err: err}
+			}
+			seq, c, r, origW, origH, err := RenderKittyThumbnail(data, imgID, key.maxCols, key.maxRows)
+			if err != nil {
+				return inlineImageLoadedMsg{key: key, err: err}
+			}
+			return inlineImageLoadedMsg{
+				key:   key,
+				entry: kittyImgEntry{imgID: imgID, seq: seq, cols: c, rows: r, origW: origW, origH: origH, decodedBytes: kittyDecodedBytes(origW, origH, c, r), filename: art.Filename},
+			}
+		}))
 	}
 	return batchNonNil(cmds...)
 }
 
-func (m *Model) cmdFetchInlineImagesForItems(items []ChatItem) tea.Cmd {
-	if !m.inlineImagesEnabled || m.client == nil || len(items) == 0 {
+func (m *Model) cmdFetchVisibleImages() tea.Cmd {
+	if !m.inlineImagesEnabled || m.client == nil {
 		return nil
 	}
+	if m.focusedAgentID != "" {
+		return m.cmdFetchInlineImagesForArtifacts(m.focusedPreviewArtifacts())
+	}
 	var all []brain.Artifact
-	for _, it := range items {
+	for _, it := range m.items {
 		all = append(all, it.Attachments...)
+	}
+	if card := newestFinishedCard(m.items, m.resolveRunCard); card.ThumbnailID != "" {
+		all = append(all, previewImage(card.ThumbnailID))
 	}
 	return m.cmdFetchInlineImagesForArtifacts(all)
 }

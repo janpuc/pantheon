@@ -176,8 +176,10 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 
 	if m.q.focus != "" && !m.peek.Open {
 		appendBlock(m.renderRail(width))
-		for _, line := range m.questionDock(width) { appendBlock(line) }
-		return strings.Join(dock,"\n"),hit
+		for _, line := range m.questionDock(width) {
+			appendBlock(line)
+		}
+		return strings.Join(dock, "\n"), hit
 	}
 
 	if matches := m.slashMatches(); len(matches) > 0 && !m.peek.Open {
@@ -213,7 +215,7 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 		for i, a := range nonInlinePending {
 			chipText, hov := RenderArtifactChip(baseURL, a), m.hoveredTarget == fmt.Sprintf("stream:attach:%d", i)
 			chip, removeBtn := pick(hov, m.theme.HoverBold, m.theme.BadgeInfo).Render(chipText), pick(hov, m.theme.BadgeErr, m.theme.MetaText).Render("  ×")
-			rows = append(rows,clampPaneLine("  "+chip+removeBtn,width))
+			rows = append(rows, clampPaneLine("  "+chip+removeBtn, width))
 		}
 		appendBlock(strings.Join(rows, "\n"))
 	}
@@ -234,7 +236,11 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 
 	hit.railLine = lineOffset
 	appendBlock(m.renderRail(width))
-	if !m.peek.Open { for _,line := range m.questionDock(width) { appendBlock(line) } }
+	if !m.peek.Open {
+		for _, line := range m.questionDock(width) {
+			appendBlock(line)
+		}
+	}
 	hit.composerLine = lineOffset
 	appendBlock(m.renderComposerBand(width))
 	return strings.Join(dock, "\n"), hit
@@ -243,11 +249,14 @@ func (m Model) streamBottomDockLayout(width int) (string, streamDockHitMap) {
 func (m Model) streamViewportEndY(topY, w, h int) (vpEndY int, hit streamDockHitMap) {
 	l := m.layout()
 	dockStr, hit := m.streamBottomDockLayout(w)
-	return topY+max(1,l.bodyH-dockHeight(dockStr)),hit
+	return topY + max(1, l.bodyH-dockHeight(dockStr)), hit
 }
 
 func dockHeight(dock string) int {
-	if dock == "" { return 0 }; return lipgloss.Height(dock)
+	if dock == "" {
+		return 0
+	}
+	return lipgloss.Height(dock)
 }
 
 func (m *Model) resizeLayout() {
@@ -258,7 +267,7 @@ func (m *Model) resizeLayout() {
 	m.composer.SetWidth(m.composerInnerWidth())
 	dock, _ := m.streamBottomDockLayout(m.width)
 	bannerH := m.streamBannerHeight(m.width)
-	m.viewport.Width, m.viewport.Height = max(24, m.width), max(1,l.bodyH-bannerH-dockHeight(dock))
+	m.viewport.Width, m.viewport.Height = max(24, m.width), max(1, l.bodyH-bannerH-dockHeight(dock))
 }
 
 func (m Model) streamDockTargetAt(y, vpEndY int, hit streamDockHitMap) (kind string, idx int) {
@@ -322,7 +331,7 @@ func (m Model) renderBaseView(w, h int) string {
 			bannerH = lipgloss.Height(banner)
 		}
 		vp := m.viewport
-		vp.Height = max(1,l.bodyH-bannerH-dockHeight(bottomDock))
+		vp.Height = max(1, l.bodyH-bannerH-dockHeight(bottomDock))
 		if m.focusedAgentID == "" && m.autoScroll && len(m.items) > 0 {
 			vp.GotoBottom()
 		}
@@ -340,7 +349,9 @@ func (m Model) renderBaseView(w, h int) string {
 			body = banner + "\n" + vpView + "\n" + bottomDock
 		} else if bottomDock != "" {
 			body = vpView + "\n" + bottomDock
-		} else { body = vpView }
+		} else {
+			body = vpView
+		}
 	}
 	parts := []string{header, clampBody(body)}
 	if l.statusH > 0 {
@@ -365,7 +376,7 @@ func (m Model) View() string {
 		return m.renderTooSmall(w, h)
 	}
 	if m.bootSplashActive {
-		progress := max(0.0,min(1.0,float64(m.now().Sub(m.bootSplashStart))/float64(bootSplashDuration)))
+		progress := max(0.0, min(1.0, float64(m.now().Sub(m.bootSplashStart))/float64(bootSplashDuration)))
 		statusLine := "Ready"
 		if m.status == nil {
 			host := defaultIfEmpty(m.baseURL(), "the server")
@@ -391,13 +402,13 @@ func (m Model) View() string {
 		return base
 	}
 	if m.caret != nil && m.palette.Open {
-		_,x,y := overlayBoxPlacement(modal,w,top,bottom)
+		_, x, y := overlayBoxPlacement(modal, w, top, bottom)
 		full := m.overlaysFullScreen()
-		row := y+pick(full,0,1+pick(h>=40,1,0))
-		boxW,_,_,_,_ := m.pickerGeometry(bottom-top)
-		_,fieldCol := m.pickerFilter(pick(full,boxW-2,boxW-6))
-		col := x+pick(full,1,3)+lipgloss.Width(BrandGlyph)+1+fieldCol
-		m.setTrackedCaret(row,col,w,h)
+		row := y + pick(full, 0, 1+pick(h >= 40, 1, 0))
+		boxW, _, _, _, _ := m.pickerGeometry(bottom - top)
+		_, fieldCol := m.pickerFilter(pick(full, boxW-2, boxW-6))
+		col := x + pick(full, 1, 3) + lipgloss.Width(BrandGlyph) + 1 + fieldCol
+		m.setTrackedCaret(row, col, w, h)
 	}
 	return compositeOverlayIn(base, modal, w, h, top, bottom, m.theme)
 }
@@ -455,7 +466,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		topY := l.bodyTop
 		switch m.selection.View {
 		case "stream":
-			m.selection.EndRow = m.viewport.YOffset+max(0,msg.Y-topY-m.streamBannerHeight(w))
+			m.selection.EndRow = m.viewport.YOffset + max(0, msg.Y-topY-m.streamBannerHeight(w))
 		default:
 			m.selection.EndRow = max(0, msg.Y-topY)
 		}
@@ -544,7 +555,7 @@ func (m Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 func (m Model) activateChrome(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "tab:stream":
-		return m.runAppAction("in","")
+		return m.runAppAction("in", "")
 	case "count:running":
 		return m.openWork(m.offscreenWork().firstWorking)
 	case "count:needs":
@@ -623,8 +634,12 @@ func (m Model) handleStreamClick(x, y, topY int) (tea.Model, tea.Cmd) {
 		}
 	default:
 		if y >= vpEndY {
-			if m.cardSelected { m.selectCard(-1) }
-			if m.q.focus=="" && m.focusedAgentID=="" { m.composer.Focus() }
+			if m.cardSelected {
+				m.selectCard(-1)
+			}
+			if m.q.focus == "" && m.focusedAgentID == "" {
+				m.composer.Focus()
+			}
 		}
 	}
 	return m, nil
