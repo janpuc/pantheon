@@ -348,11 +348,12 @@ func (s *Server) handleAnswerBlockedV2() http.HandlerFunc {
 				answer = raw
 			}
 		}
-		if s.Workflows == nil {
-			writeDomainError(w, http.StatusServiceUnavailable, fmt.Errorf("workflow manager not configured"))
-			return
+		var item *brain.BlockedItem
+		if s.Workflows != nil {
+			item, err = s.Workflows.AnswerBlocked(r.Context(), id, answer)
+		} else {
+			item, err = s.Brain.Store.AnswerBlockedItem(r.Context(), id, answer)
 		}
-		item, err := s.Workflows.AnswerBlocked(r.Context(), id, answer)
 		switch {
 		case errors.Is(err, brain.ErrBlockedAlreadyClosed):
 			writeDomainError(w, http.StatusConflict, fmt.Errorf("blocked item %s is already closed", id))

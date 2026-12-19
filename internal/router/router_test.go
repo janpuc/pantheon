@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"github.com/janpuc/pantheon/internal/modelinfo"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -185,6 +186,12 @@ models:
 }
 
 func TestNextCrossFamilyFallback(t *testing.T) {
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{
+		"sub/codex/worker-a": {Family: "fam-o"}, "sub/codex/worker-b": {Family: "fam-o"}, "openai/worker-c": {Family: "fam-o"},
+		"sub/claude/worker-a": {Family: "fam-a"}, "sub/claude/worker-b": {Family: "fam-a"}, "anthropic/claude-c": {Family: "fam-a"},
+		"sub/codex/worker-x": {Family: "fam-o"},
+	})
 	cases := []struct {
 		name       string
 		current    string

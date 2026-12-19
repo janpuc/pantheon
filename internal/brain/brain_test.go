@@ -233,7 +233,8 @@ func TestBrainAuthPrefixesOllamaTEIRerankAndReindex(t *testing.T) {
 	defer srv.Close()
 
 	eng := NewEngine(store, srv.URL+"/api/embed", srv.URL)
-	eng.EmbedModel = "nomic-embed-text"
+	eng.EmbedModel = "test-embed-a"
+	eng.EmbedQueryPrefix, eng.EmbedDocumentPrefix = "search_query: ", "search_document: "
 	eng.EmbedAPIKey = "embed-secret"
 	eng.EmbedDimensions = 256
 	eng.RerankModel = "bge-reranker-v2"
@@ -275,13 +276,14 @@ func TestBrainAuthPrefixesOllamaTEIRerankAndReindex(t *testing.T) {
 	}
 
 	// Verify Reindex re-embeds all active claims.
-	eng.EmbedModel = "bge-m3"
+	eng.EmbedModel = "test-embed-b"
+	eng.EmbedQueryPrefix, eng.EmbedDocumentPrefix = "", ""
 	seenInputs = nil
 	res, err := eng.Reindex(ctx, "global")
 	if err != nil {
 		t.Fatalf("Reindex: %v", err)
 	}
-	if res.Total != 2 || res.Reindexed != 2 || res.Failed != 0 || res.Model != "bge-m3" {
+	if res.Total != 2 || res.Reindexed != 2 || res.Failed != 0 || res.Model != "test-embed-b" {
 		t.Fatalf("unexpected ReindexResult: %+v", res)
 	}
 	// bge-m3 must remain raw with zero prefix.
@@ -327,7 +329,8 @@ func TestEmbedAndRerankTransientRetryAndGracefulDegradation(t *testing.T) {
 	defer srv.Close()
 
 	eng := NewEngine(store, srv.URL+"/v1/embeddings", srv.URL)
-	eng.EmbedModel = "bge-m3"
+	eng.EmbedModel = "test-embed-b"
+	eng.EmbedQueryPrefix, eng.EmbedDocumentPrefix = "", ""
 	eng.RerankModel = "bge-reranker"
 
 	vec, err := eng.embed(ctx, "hello world", false)

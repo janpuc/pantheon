@@ -41,34 +41,10 @@ func (m *Manager) RelayAnswer(ctx context.Context, item brain.BlockedItem, answe
 	}
 }
 
-// AnswerBlocked closes an open Blocked item or Question with the user's answer. Approving an
-// irreversible item needs a reason and grants a single use override instead of closing it.
-// An answered Question is relayed to the agent that asked it.
+// AnswerBlocked answers a Blocked item or Question and relays an answered Question to the
+// agent that asked it.
 func (m *Manager) AnswerBlocked(ctx context.Context, id string, answer json.RawMessage) (*brain.BlockedItem, error) {
-	existing, err := m.Brain.Store.GetBlockedItem(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	closed := false
-	if existing.Kind == "irreversible" && len(answer) > 0 {
-		var decision struct {
-			Approve bool   `json:"approve"`
-			Reason  string `json:"reason"`
-		}
-		if json.Unmarshal(answer, &decision) == nil && decision.Approve {
-			if strings.TrimSpace(decision.Reason) == "" {
-				return nil, ErrNeedsReason
-			}
-			err, closed = m.Brain.Store.GrantGuardOverride(ctx, existing.SpaceID, existing.AgentID, existing.ID, existing.Command, existing.Rule, decision.Reason), true
-		}
-	}
-	if !closed {
-		err = m.Brain.Store.CloseBlockedItem(ctx, id, answer)
-	}
-	if err != nil {
-		return nil, err
-	}
-	item, err := m.Brain.Store.GetBlockedItem(ctx, id)
+	item, err := m.Brain.Store.AnswerBlockedItem(ctx, id, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +57,3 @@ func (m *Manager) AnswerBlocked(ctx context.Context, id string, answer json.RawM
 	}
 	return item, nil
 }
-
-// ErrNeedsReason says that approving an irreversible item needs a reason.
-var ErrNeedsReason = fmt.Errorf("approving an irreversible item requires a reason")

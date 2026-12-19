@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/router"
 )
@@ -70,21 +72,10 @@ type ArenaPickInput struct {
 }
 
 func arenaModelFamily(model string) string {
-	low := strings.ToLower(strings.TrimSpace(model))
-	switch {
-	case strings.Contains(low, "claude") || strings.Contains(low, "anthropic"):
-		return "anthropic"
-	case strings.Contains(low, "gpt") || strings.Contains(low, "codex") || strings.Contains(low, "openai"):
-		return "openai"
-	case strings.Contains(low, "gemini") || strings.Contains(low, "google"):
-		return "google"
-	case strings.Contains(low, "qwen") || strings.Contains(low, "alibaba"):
-		return "alibaba"
-	case strings.Contains(low, "minimax"):
-		return "minimax"
-	case strings.Contains(low, "deepseek"):
-		return "deepseek"
+	if fam := modelinfo.Family(model); fam != "" {
+		return fam
 	}
+	low := strings.ToLower(strings.TrimSpace(model))
 	parts := strings.Split(low, "/")
 	if len(parts) >= 2 {
 		if parts[0] == "sub" && len(parts) >= 3 {

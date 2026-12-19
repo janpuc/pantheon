@@ -206,6 +206,11 @@ providers: {}
 # Declarative model catalog (optional). Adapter, costTier, and quota pool are inferred
 # from model prefixes (sub/claude/*, sub/codex/*, sub/agy/*, sub/google-ai-ultra/*, local/*)
 # when omitted. Set tier to "frontier", "workhorse", "fast", or "micro".
+# The code knows no model names. Everything specific to a model comes from here:
+#   family: used to keep a reviewer from the same family as the author
+#   omitTemperature, anthropicWire, chatML: wire quirks, all false when omitted
+#   pricing: { inputPerMTok, cachedPerMTok, outputPerMTok } in USD, list price for savings
+# A model with no pricing counts as unpriced, and one with no family has none.
 models: []
 
 roles:

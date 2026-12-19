@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/usage"
 )
@@ -72,6 +74,11 @@ func (r *Router) SetModelsConfig(models []ModelConfig) {
 	r.mu.Lock()
 	r.modelsCatalog = cat
 	r.mu.Unlock()
+	infos := make(map[string]modelinfo.Info, len(cat))
+	for id, mc := range cat {
+		infos[id] = mc.Info
+	}
+	modelinfo.Load(infos)
 }
 
 // ModelsConfig returns a copy of the loaded declarative models catalog.
@@ -413,22 +420,21 @@ func EstimateCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
 
 // EstimateListCostUSD estimates equivalent public API list-price USD value regardless of subscription or flat tier.
 func EstimateListCostUSD(model string, inputTok, cachedTok, outputTok int) float64 {
-	m := strings.ToLower(model)
-	if hasAnyPrefix(m, "local/", "ollama/") {
+	if hasAnyPrefix(strings.ToLower(model), "local/", "ollama/") {
 		return 0
 	}
-	inRate, outRate := 2.0, 8.0
-	switch {
-	case containsAny(m, "opus", "frontier", "pro-max"):
-		inRate, outRate = 15.0, 75.0
-	case containsAny(m, "flash-lite", "haiku", "mini", "nano", "lite", "flash"):
-		inRate, outRate = 0.25, 1.25
-	case containsAny(m, "sonnet", "pro", "codex"):
-		inRate, outRate = 3.0, 15.0
+	// The price comes from the config. A model without one is unpriced and counts as zero.
+	price, ok := modelinfo.ListPrice(model)
+	if !ok {
+		return 0
 	}
 	inputTok = max(inputTok, 0)
 	cachedTok = min(max(cachedTok, 0), inputTok)
-	return (float64(inputTok-cachedTok)*inRate + float64(cachedTok)*inRate*0.1 + float64(max(outputTok, 0))*outRate) / 1_000_000.0
+	cachedRate := price.CachedPerMTok
+	if cachedRate == 0 {
+		cachedRate = price.InputPerMTok
+	}
+	return (float64(inputTok-cachedTok)*price.InputPerMTok + float64(cachedTok)*cachedRate + float64(max(outputTok, 0))*price.OutputPerMTok) / 1_000_000.0
 }
 
 // ForegroundModel returns the currently pinned explicit foreground voice.
@@ -591,19 +597,7 @@ func tierRank(tier string) int {
 	}
 }
 
-func modelFamily(m string) string {
-	m = strings.ToLower(m)
-	for _, e := range [][2]string{
-		{"gemini", "gemini"}, {"claude", "anthropic"}, {"anthropic", "anthropic"},
-		{"gpt", "openai"}, {"openai", "openai"}, {"codex", "openai"},
-		{"deepseek", "deepseek"}, {"qwen", "qwen"}, {"minimax", "minimax"},
-	} {
-		if strings.Contains(m, e[0]) {
-			return e[1]
-		}
-	}
-	return ""
-}
+func modelFamily(m string) string { return modelinfo.Family(m) }
 
 func providerOrModelFamily(m string) string {
 	if fam := modelFamily(m); fam != "" {

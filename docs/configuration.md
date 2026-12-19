@@ -118,7 +118,7 @@ gateway:
   mcpBaseUrl: ""                  # Optional MCP proxy base URL
   mcpRoutes: []                   # Allowed MCP route names (default empty)
   defaultModel: ""                # Default foreground model ID
-  models: []                      # String IDs or { id, costTier, pool, inputCostPerM, outputCostPerM }
+  models: []                      # { id, costTier, pool, family, pricing, omitTemperature, anthropicWire, chatML }
   apiKeySecretRef:
     name: ""
     key: token

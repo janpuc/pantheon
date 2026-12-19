@@ -1,6 +1,7 @@
 package router
 
 import (
+	"github.com/janpuc/pantheon/internal/modelinfo"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,8 @@ func TestDeepPolicyDescriptionMatchesFrontierEscalationMode(t *testing.T) {
 
 func TestMeteredCostTreatsCachedInputAsSubset(t *testing.T) {
 	const model = "test/ordinary"
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{model: {Price: &modelinfo.Pricing{InputPerMTok: 2, CachedPerMTok: 0.2, OutputPerMTok: 8}}})
 	// Ten known input tokens cannot contain one hundred cached input tokens.
 	cost := EstimateCostUSD(model, 10, 100, 0)
 	list := EstimateListCostUSD(model, 10, 10, 0)

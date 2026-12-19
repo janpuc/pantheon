@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"github.com/janpuc/pantheon/internal/modelinfo"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -83,7 +84,9 @@ func TestAPIAdapterMultiProviderDirectRoutingAndClaudeNoTemperature(t *testing.T
 		t.Fatalf("gateway fallback mismatch: got=%q err=%v calls=%d", got, err, gwCalls)
 	}
 
-	// 4. Anthropic Claude 5.5 omits temperature and chat_template_kwargs.
+	// 4. A model the config marks anthropicWire and omitTemperature omits both.
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"anthropic/claude-haiku-5-5": {Traits: modelinfo.Traits{AnthropicWire: true, OmitTemperature: true}}})
 	_, err = api.CompleteSuggest(context.Background(), "anthropic/claude-haiku-5-5", "sys", "user", 16, 0.1)
 	if err != nil {
 		t.Fatalf("CompleteSuggest anthropic: %v", err)

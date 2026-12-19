@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/janpuc/pantheon/internal/modelinfo"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +68,8 @@ func TestCycle5LocalBridgeCheckOriginAndCommandTemperature(t *testing.T) {
 
 	br := brain.NewEngine(store, "", "")
 	rt := router.New(store, "gemini/gemini-4-neon")
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{"local/qwen3-1.7b": {Traits: modelinfo.Traits{ChatML: true}}})
 	rt.SetRolesConfig(router.RolesConfig{MicroTask: "local/qwen3-1.7b"})
 	au, _ := auth.New(ctx, auth.Config{Mode: "none"})
 	wf := workflow.NewManager(workflow.Manager{Brain: br, Router: rt})

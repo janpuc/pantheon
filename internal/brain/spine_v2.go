@@ -1203,3 +1203,35 @@ func nonNilSlice[T any](in []T) []T {
 	}
 	return in
 }
+
+// ErrNeedsReason says that approving an irreversible item needs a reason.
+var ErrNeedsReason = errors.New("approving an irreversible item requires a reason")
+
+// AnswerBlockedItem closes an open Blocked item or Question with the user's answer.
+// Approving an irreversible item needs a reason and grants a single use override instead.
+func (s *Store) AnswerBlockedItem(ctx context.Context, id string, answer json.RawMessage) (*BlockedItem, error) {
+	existing, err := s.GetBlockedItem(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	granted := false
+	if existing.Kind == "irreversible" && len(answer) > 0 {
+		var decision struct {
+			Approve bool   `json:"approve"`
+			Reason  string `json:"reason"`
+		}
+		if json.Unmarshal(answer, &decision) == nil && decision.Approve {
+			if strings.TrimSpace(decision.Reason) == "" {
+				return nil, ErrNeedsReason
+			}
+			err, granted = s.GrantGuardOverride(ctx, existing.SpaceID, existing.AgentID, existing.ID, existing.Command, existing.Rule, decision.Reason), true
+		}
+	}
+	if !granted {
+		err = s.CloseBlockedItem(ctx, id, answer)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetBlockedItem(ctx, id)
+}

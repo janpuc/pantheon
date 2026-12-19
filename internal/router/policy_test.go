@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"github.com/janpuc/pantheon/internal/modelinfo"
 	"strings"
 	"testing"
 
@@ -18,6 +19,11 @@ func newTestRouter(t *testing.T) (*Router, *brain.Store) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	r := New(store, "gemini/model-chat")
+	t.Cleanup(func() { modelinfo.Load(nil) })
+	modelinfo.Load(map[string]modelinfo.Info{
+		"sub/claude/sonnet-1": {Family: "anthropic"}, "sub/claude/opus-1": {Family: "anthropic"}, "anthropic/sonnet-1": {Family: "anthropic"},
+		"sub/codex/coder-1": {Family: "openai"}, "openai/gpt-1": {Family: "openai"}, "gemini/model-chat": {Family: "google"}, "sub/agy/pro-1": {Family: "google"},
+	})
 	if err := r.SeedDefaultTanks(ctx, "http://gw/v1", []string{
 		"local/tiny-1b",
 		"gemini/model-chat",

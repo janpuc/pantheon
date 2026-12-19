@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/janpuc/pantheon/internal/modelinfo"
+
 	"github.com/janpuc/pantheon/internal/brain"
 	"github.com/janpuc/pantheon/internal/engine"
 	"github.com/janpuc/pantheon/internal/localai"
@@ -378,7 +380,7 @@ func writeFormattedTurns(b *strings.Builder, turns []suggestTurn, chatML bool) {
 
 func buildSuggestRawPrompt(model string, hot suggestHotContext, sendPrefix string) (string, []string) {
 	var b strings.Builder
-	chatML := strings.Contains(strings.ToLower(model), "qwen")
+	chatML := modelinfo.TraitsOf(model).ChatML
 	if hot.mode == "command" {
 		cmdCtx := strings.Join(formatHotContextFields(hot, false, true), " ")
 		if chatML {
