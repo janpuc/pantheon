@@ -115,6 +115,12 @@ func (e *Engine) Recall(ctx context.Context, scope, query string, limit int) ([]
 	if err != nil {
 		return nil, err
 	}
+	// A Space also remembers what you told Pantheon globally. Its own claims rank first.
+	if canonicalClaimScope(scope) != "global" && strings.TrimSpace(scope) != "" {
+		if global, gerr := e.Store.SearchClaims(ctx, "global", query, qVec, limit); gerr == nil {
+			candidates = append(candidates, global...)
+		}
+	}
 	if e.RerankURL != "" && e.RerankModel != "" && len(candidates) > 1 && strings.TrimSpace(query) != "" {
 		if reranked, err := e.rerank(ctx, query, candidates); err == nil {
 			candidates = reranked

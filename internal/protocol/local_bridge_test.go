@@ -227,7 +227,7 @@ func TestLocalBridgeWSRoundtripIsolationAndLocalCmdEndpoint(t *testing.T) {
 		t.Fatalf("expected 200 from /api/v1/stream/local-cmd, got %d", cmdResp.StatusCode)
 	}
 
-	events, err := store.ListEvents(ctx, "default", "", 10)
+	events, err := store.ListEvents(ctx, "", 10)
 	if err != nil {
 		t.Fatalf("ListEvents: %v", err)
 	}

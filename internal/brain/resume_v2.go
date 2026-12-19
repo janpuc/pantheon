@@ -19,6 +19,11 @@ type WhereWeAreCard struct {
 	LatestPreview string       `json:"latest_preview,omitempty"`
 	Summary       string       `json:"summary"`
 	UpdatedAt     time.Time    `json:"updated_at"`
+	// Recent is the latest work in the Space, newest first, for the card shown on /in.
+	Recent []RecentForgeChange `json:"recent,omitempty"`
+	// LastSaid is the last thing the user said in this Space and when.
+	LastSaid   string     `json:"last_said,omitempty"`
+	LastSaidAt *time.Time `json:"last_said_at,omitempty"`
 }
 
 func spaceEventsAll(ctx context.Context, s *Store, spaceID string) ([]OrderedEvent, error) {
@@ -181,6 +186,21 @@ func (e *Engine) SynthesizeWhereWeAre(ctx context.Context, spaceID string) (*Whe
 		updated = events[len(events)-1].CreatedAt
 	}
 	card.UpdatedAt = updated
+	if recent, err := e.Store.RecentForgeChanges(ctx, spaceID, 3); err == nil {
+		card.Recent = recent
+	}
+	if said, err := e.Store.ListEvents(ctx, spaceID, 12); err == nil {
+		for i := len(said) - 1; i >= 0; i-- {
+			if said[i].Kind != EventUserMsg {
+				continue
+			}
+			if text := eventField(said[i].Payload, "text"); text != "" {
+				at := said[i].CreatedAt
+				card.LastSaid, card.LastSaidAt = text, &at
+				break
+			}
+		}
+	}
 	card.Summary = whereWeAreSummary(project.Name, spaceID, card)
 	return card, nil
 }

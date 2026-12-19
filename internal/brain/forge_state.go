@@ -263,10 +263,10 @@ func execTaskState(ctx context.Context, tx *sql.Tx, s *Store, id string, status 
 }
 
 type RecentForgeChange struct {
-	Number    int64
-	Title     string
-	Status    ForgeChangeStatus
-	UpdatedAt time.Time
+	Number    int64             `json:"number"`
+	Title     string            `json:"title"`
+	Status    ForgeChangeStatus `json:"status"`
+	UpdatedAt time.Time         `json:"updated_at"`
 }
 
 func (s *Store) RecentForgeChanges(ctx context.Context, spaceID string, limit int) ([]RecentForgeChange, error) {

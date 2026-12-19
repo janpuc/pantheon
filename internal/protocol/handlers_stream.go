@@ -59,6 +59,31 @@ type chatRequest struct {
 	Stream       bool          `json:"stream"`
 	Attachments  []string      `json:"attachments"`
 	LocalContext *localContext `json:"local_context,omitempty"`
+	// Trail is the last exchange this pane had in the place it just left, so "build it"
+	// works right after /in. Other panes never see it.
+	Trail *chatTrail `json:"trail,omitempty"`
+}
+
+type chatTrail struct {
+	From      string `json:"from"`
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
+}
+
+// trailHistory turns a pane trail into history the model reads after this place's own turns.
+func trailHistory(t *chatTrail) []engine.Message {
+	if t == nil || strings.TrimSpace(t.User) == "" {
+		return nil
+	}
+	from := "the global Stream"
+	if f := strings.TrimSpace(t.From); f != "" {
+		from = "Space " + f
+	}
+	out := []engine.Message{{Role: "user", Content: "[Said in " + from + " just before coming here]\n" + truncateUTF8Bytes(t.User, 4000)}}
+	if a := strings.TrimSpace(t.Assistant); a != "" {
+		out = append(out, engine.Message{Role: "assistant", Content: truncateUTF8Bytes(a, 4000)})
+	}
+	return out
 }
 
 func (s *Server) handleUndoLastTurn() http.HandlerFunc {
@@ -67,7 +92,7 @@ func (s *Server) handleUndoLastTurn() http.HandlerFunc {
 			SessionID string `json:"session_id"`
 			ProjectID string `json:"project_id"`
 		}](r)
-		removed, err := s.Brain.Store.DeleteLastStreamTurn(r.Context(), req.SessionID, req.ProjectID)
+		removed, err := s.Brain.Store.DeleteLastStreamTurn(r.Context(), req.ProjectID)
 		return map[string]any{"undone": removed > 0, "removed": removed}, err
 	})
 }
@@ -306,7 +331,11 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			}
 		},
 		func() {
-			if !req.Peek {
+			switch {
+			case req.Peek:
+			case req.ProjectID == "":
+				forgeCtx = s.spacesOverview(ctx)
+			default:
 				forgeCtx = s.mouthForgeContext(ctx, req.ProjectID)
 			}
 		},
@@ -326,7 +355,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		},
 		func() {
 			if !req.Fork {
-				pastEvents, _ = s.Brain.Store.ListEvents(ctx, req.SessionID, req.ProjectID, 12)
+				pastEvents, _ = s.Brain.Store.ListEvents(ctx, req.ProjectID, chatHistoryEvents)
 			}
 		},
 		func() {
@@ -340,7 +369,7 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 			packet = strings.TrimSpace(packet + "\n\n" + section)
 		}
 	}
-	history := buildMouthHistory(pastEvents)
+	history := append(buildMouthHistory(pastEvents), trailHistory(req.Trail)...)
 	turnID, msgID := brain.NewID(), brain.NewID()
 	s.Broker.Publish("RUN_STARTED", map[string]any{"turn_id": turnID, "session_id": req.SessionID, "project_id": req.ProjectID, "model": model, "fork": req.Fork})
 
@@ -863,6 +892,10 @@ func (s *Server) handleCompareModels() http.HandlerFunc {
 }
 
 // --- Multimodal image artifact hydration ---
+
+// chatHistoryEvents is how many conversation events of this place the chat model reads,
+// about twelve exchanges.
+const chatHistoryEvents = 24
 
 const (
 	maxImageArtifactBytes = 10 << 20

@@ -299,7 +299,7 @@ func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) 
 			hot.claims = collectClean(claims, 3, 120, func(c brain.Claim) string { return c.Statement })
 		}
 	}
-	if events, err := s.Brain.Store.ListEvents(ctx, "default", projectID, 30); err == nil {
+	if events, err := s.Brain.Store.ListEvents(ctx, projectID, 30); err == nil {
 		var turns []suggestTurn
 		for _, ev := range events {
 			if role, txt, ok := extractChatEvent(ev); ok {

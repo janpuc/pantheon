@@ -802,12 +802,22 @@ func (s *Store) AppendEvent(ctx context.Context, ev *Event) error {
 	return nil
 }
 
-func (s *Store) ListEvents(ctx context.Context, sessionID, projectID string, limit int) ([]Event, error) {
+// ConversationKinds are the events a conversation shows and the chat model reads. Work
+// progress (agent.*, result.*) belongs to the agent view and the work cards, not here.
+var ConversationKinds = []EventKind{EventUserMsg, EventAssistantMsg, EventRunCard, EventLocalCmd, EventTurnError}
+
+// ListEvents returns the latest conversation events of one place, oldest first. A place is a
+// Space, or the global Stream when projectID is empty. Places never mix.
+func (s *Store) ListEvents(ctx context.Context, projectID string, limit int) ([]Event, error) {
 	if limit <= 0 {
 		limit = 50
 	}
+	kinds := make([]string, len(ConversationKinds))
+	for i, k := range ConversationKinds {
+		kinds[i] = "'" + string(k) + "'"
+	}
 	out, err := queryFiltered(ctx, s, `SELECT `+eventCols+` FROM events`, `ORDER BY created_at DESC, id DESC`, limit, scanEvent,
-		filterCond{"session_id = ?", sessionID, sessionID != ""}, filterCond{"project_id = ?", projectID, projectID != ""})
+		filterCond{"project_id = ?", projectID, true}, filterCond{"kind IN (" + strings.Join(kinds, ", ") + ")", nil, true})
 	slices.Reverse(out)
 	return out, err
 }
@@ -840,17 +850,17 @@ func (s *Store) ListScopesWithUncompiledEvents(ctx context.Context, threshold in
 		}, threshold)
 }
 
-func (s *Store) DeleteLastStreamTurn(ctx context.Context, sessionID, projectID string) (int, error) {
+func (s *Store) DeleteLastStreamTurn(ctx context.Context, projectID string) (int, error) {
 	type pair struct {
 		id   string
 		kind EventKind
 	}
-	recent, err := queryAll(ctx, s, `SELECT id, kind FROM events WHERE session_id = ? AND project_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, id DESC LIMIT 2`,
+	recent, err := queryAll(ctx, s, `SELECT id, kind FROM events WHERE project_id = ? AND kind IN (?, ?) ORDER BY created_at DESC, id DESC LIMIT 2`,
 		func(r rowScanner) (pair, error) {
 			var p pair
 			return p, r.Scan(&p.id, &p.kind)
 		},
-		defaultStr(strings.TrimSpace(sessionID), "default"), projectID, string(EventUserMsg), string(EventAssistantMsg))
+		projectID, string(EventUserMsg), string(EventAssistantMsg))
 	if err != nil || len(recent) == 0 {
 		return 0, err
 	}
