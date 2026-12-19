@@ -69,6 +69,56 @@ func TestStreamNavigateFromChatAndBoundMCP(t *testing.T) {
 	}
 }
 
+func TestStreamLiveCardAndProjectURL(t *testing.T) {
+	srv, h := newTestForgeServer(t, "")
+	t.Cleanup(srv.CodeMode.Close)
+	store := srv.Brain.Store
+	project := &brain.Project{ID: "timer", Name: "Timer", Stage: brain.StageBuilding}
+	if err := store.UpsertProject(t.Context(), project); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, out any) {
+		t.Helper()
+		w := forgeRequest(h, http.MethodGet, path, "")
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), out) != nil {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	var listing struct{ Projects []brain.Project }
+	get("/api/v1/projects", &listing)
+	if len(listing.Projects) != 1 || listing.Projects[0].LiveURL != "" {
+		t.Fatalf("projects before deployment = %+v", listing)
+	}
+	const liveURL = "https://timer.apps.example.org"
+	project.Stage, project.LiveURL = brain.StageLive, liveURL
+	raw, err := json.Marshal(map[string]any{"project": project, "url": liveURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		err := store.SaveLiveApp(t.Context(), project, brain.OrderedEventInput{
+			SpaceID: project.ID, Kind: brain.EventSpaceStage, Data: raw,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	get("/api/v1/projects", &listing)
+	if len(listing.Projects) != 1 || listing.Projects[0].LiveURL != liveURL {
+		t.Fatalf("projects after deployment = %+v", listing)
+	}
+	var history struct{ Events []brain.Event }
+	get("/api/v1/stream/events?project_id=timer", &history)
+	if len(history.Events) != 1 || history.Events[0].Kind != brain.EventRunCard || history.Events[0].RunID != "" {
+		t.Fatalf("expected one live card in Stream history, got %+v", history.Events)
+	}
+	var card map[string]string
+	if err := json.Unmarshal(history.Events[0].Payload, &card); err != nil || len(card) != 4 ||
+		card["state"] != "live" || card["space_id"] != "timer" || card["url"] != liveURL || card["text"] != "Timer is live" {
+		t.Fatalf("live card payload = %+v, %v", card, err)
+	}
+}
+
 func TestStreamNormalizesACPToolTitlesInLiveAndStoredRows(t *testing.T) {
 	srv, h := newTestForgeServer(t, "")
 	t.Cleanup(srv.CodeMode.Close)

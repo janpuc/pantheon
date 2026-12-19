@@ -22,7 +22,12 @@ export function QuestionDock({ item, open, onOpen, onClose, onAnswer }: {
       setError(formatApiError(err, "Could not send your answer").message);
     } finally { setPending(false); }
   }
-  return <section data-question-dock aria-label={item.options?.length ? "Question" : "Blocked item"} className="shrink-0 border border-[var(--amber)]/35 px-2">
+  return <section data-question-dock aria-label={item.options?.length ? "Question" : "Blocked item"} className="shrink-0 border border-[var(--amber)]/35 px-2" onKeyDown={(e) => {
+    if (e.key === "Escape" && writing && item.options?.length) {
+      e.preventDefault();
+      setWriting(false);
+    }
+  }}>
     {open ? <div className="py-2 space-y-1">
       <div className="flex items-start justify-between gap-2"><p className="min-w-0 text-sm text-[var(--amber)]">{item.title}</p><button className="shrink-0 text-xs min-h-8 px-2 cursor-pointer" type="button" onClick={onClose}>Later</button></div>
       {(approve && item.command) && <p className="break-all text-xs">{item.command}</p>}

@@ -125,4 +125,17 @@ func TestStreamSuggestRejectsRemovedNextStepMode(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("next step mode status = %d, body = %s", w.Code, w.Body)
 	}
+
+	r = httptest.NewRequest(http.MethodPost, "/api/v1/stream/suggest", strings.NewReader(`{"prefix":""}`))
+	w = httptest.NewRecorder()
+	(&Server{}).handleSuggestStream()(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"suffix":""`) {
+		t.Fatalf("empty composer status = %d, body = %s", w.Code, w.Body)
+	}
+	for _, mode := range []string{"normal", "command", "question"} {
+		prompt := buildSuggestChatSystemPrompt(suggestHotContext{mode: mode})
+		if strings.Contains(prompt, "Examples:") || strings.Contains(prompt, "Output:") {
+			t.Fatalf("suggestion prompt for %s contains examples: %s", mode, prompt)
+		}
+	}
 }

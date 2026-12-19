@@ -142,13 +142,25 @@ func TestLiveSpaceRedeploysAfterLaterLanding(t *testing.T) {
 
 	// A landing outside a worker run is reconciled by the same live watcher.
 	third := landLiveSource(t, m, "space-a", map[string]string{"index.html": "Third page"})
-	if _, err := m.RunWatcherByID(ctx, first.WatcherID); err != nil {
-		t.Fatal(err)
+	if result, err := m.RunWatcherByID(ctx, first.WatcherID); err != nil || result.Action != "redeployed" {
+		t.Fatalf("redeploy watcher = %+v, %v", result, err)
 	}
 	if got := deployed(); got != third {
 		t.Fatalf("watcher deployed %q, want %q", got, third)
 	}
 	assertLiveStreamCard(t, m, "space-a", "space-a", first.URL, "")
+
+	if err := m.RemoveSpaceLive(ctx, "space-a"); err != nil {
+		t.Fatal(err)
+	}
+	project, err := store.GetProject(ctx, "space-a")
+	if err != nil || project.LiveURL != "" || project.Stage != brain.StageBuilding {
+		t.Fatalf("Space did not clear its live URL: %+v, %v", project, err)
+	}
+	deployments, err := fake.Resource(liveDeployments).Namespace(m.LiveApps.withDefaults().Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil || len(deployments.Items) != 0 {
+		t.Fatalf("custom app deployment remained after removal: %+v, %v", deployments, err)
+	}
 }
 
 func okLiveHTTP() *http.Client {

@@ -77,6 +77,8 @@ type MakeLiveInput struct {
 	Slug    string           `json:"slug,omitempty"`
 	DryRun  bool             `json:"dry_run,omitempty"`
 	Origin  *brain.RunOrigin `json:"-"`
+
+	redeployOnly bool
 }
 
 type MakeLiveResult struct {
@@ -252,6 +254,9 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 	if err != nil {
 		return nil, err
 	}
+	if in.redeployOnly && project.LiveURL == "" {
+		return &MakeLiveResult{SpaceID: project.ID, Stage: project.Stage}, nil
+	}
 	in.Slug = firstNonEmpty(strings.TrimSpace(in.Slug), liveAppSlug(project))
 	if !validAppSlug.MatchString(in.Slug) {
 		return nil, fmt.Errorf("slug must match %s", validAppSlug)
@@ -309,11 +314,13 @@ func (m *Manager) MakeSpaceLive(ctx context.Context, in MakeLiveInput) (*MakeLiv
 		result.Warning = "Public URL verification failed: " + err.Error()
 	}
 
-	watcherConfig, _ := json.Marshal(watcherConfig{URL: result.URL, Target: result.URL, Commit: source.commit})
+	watchData, _ := json.Marshal(watcherConfig{URL: result.URL, Target: result.URL, Commit: source.commit})
 	watcher := &brain.Watcher{
-		ID: liveWatcherID(cfg.Namespace, in.Slug), SpaceID: in.SpaceID, Kind: "live", Config: watcherConfig,
-		EverySec: 300, Enabled: true, MaxAttempts: 2,
+		ID: liveWatcherID(cfg.Namespace, in.Slug), SpaceID: in.SpaceID, Kind: "live", Config: watchData,
+		EverySec: defaultWatcherEverySec, Enabled: true, MaxAttempts: 2,
 	}
+	nextCheck := nextWatcherTime(*watcher, time.Now())
+	watcher.NextAt = &nextCheck
 	if err := m.Brain.Store.UpsertWatcher(ctx, watcher); err != nil {
 		return result, err
 	}
@@ -381,13 +388,25 @@ func (m *Manager) setLiveAppStage(ctx context.Context, spaceID string, stage bra
 
 // RemoveSpaceLive deletes the app resources, including their data claims.
 func (m *Manager) RemoveSpaceLive(ctx context.Context, spaceID string) error {
+	return m.removeSpaceLive(ctx, spaceID, false)
+}
+
+func (m *Manager) removeSpaceLive(ctx context.Context, spaceID string, failedFirstDeploy bool) error {
 	cfg := m.LiveApps.withDefaults()
 	if !cfg.Enabled {
 		return nil
 	}
+	unlock, err := m.lockLiveDeploy(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	project, err := m.Brain.Store.GetProject(ctx, spaceID)
 	if err != nil {
 		return err
+	}
+	if failedFirstDeploy && project.LiveURL != "" {
+		return errors.New("the app is now live")
 	}
 	if err := cfg.deleteLiveApp(ctx, spaceID); err != nil {
 		return err
@@ -396,16 +415,14 @@ func (m *Manager) RemoveSpaceLive(ctx context.Context, spaceID string) error {
 	if err != nil {
 		return err
 	}
-	removed := false
 	for _, watcher := range watchers {
 		if watcher.Kind == "live" && strings.HasPrefix(watcher.ID, liveWatcherPrefix) {
 			if err := m.Brain.Store.DeleteWatcher(ctx, watcher.ID); err != nil {
 				return err
 			}
-			removed = true
 		}
 	}
-	if removed && project.Stage == brain.StageLive {
+	if project.LiveURL != "" {
 		return m.setLiveAppStage(ctx, spaceID, brain.StageBuilding, map[string]any{}, nil)
 	}
 	return nil
@@ -488,15 +505,18 @@ func (m *Manager) deployLandedRun(ctx context.Context, in RunInput) error {
 		seq = max(seq, st.Seq+1)
 	}
 	step := m.beginVisibleStep(ctx, in.RunID, in.ProjectID, seq, "spark_to_live", "deploy", in.Role, in.Model, in.RouteReason, "Deploying the landed build")
-	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{SpaceID: in.ProjectID, Origin: in.Origin})
+	result, err := m.MakeSpaceLive(ctx, MakeLiveInput{
+		SpaceID: in.ProjectID, Origin: in.Origin,
+		redeployOnly: !in.Live && !spark,
+	})
 	summary := "Could not go live: "
 	switch {
 	case err != nil:
 		summary += redact.RedactText(err.Error())
 		// A first deploy that never became healthy would keep crash looping in the
 		// cluster. Remove it. An app that was live before keeps running for a retry.
-		if project.LiveURL == "" {
-			if rmErr := m.RemoveSpaceLive(ctx, in.ProjectID); rmErr == nil {
+		if m.LiveApps.Enabled && project.LiveURL == "" {
+			if rmErr := m.removeSpaceLive(ctx, in.ProjectID, true); rmErr == nil {
 				summary += ". The failed app was removed from the cluster"
 			}
 		}
@@ -505,7 +525,7 @@ func (m *Manager) deployLandedRun(ctx context.Context, in RunInput) error {
 	default:
 		summary = "Live at " + result.URL
 	}
-	m.finishVisibleStep(ctx, step, true, summary, nil, "", "", 0)
+	m.finishVisibleStep(ctx, step, err == nil, summary, nil, "", "", 0)
 	m.emit("STATE_DELTA", map[string]any{"entity": "runs", "run_id": in.RunID, "space_id": in.ProjectID, "summary": summary})
 	return nil
 }

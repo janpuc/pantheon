@@ -94,8 +94,10 @@ contains a `run_card` event with this payload:
 ```
 
 This card is not a run milestone and has no `run_id`. It appears once in the Space.
-If a chat in another place started the work, that conversation gets a copy with
-`turn_id` set to the originating turn. Repeat deploys do not create another card.
+If chat started the deploy, its conversation gets the card with `turn_id` set to the
+originating turn. When the chat is elsewhere, the Space gets its own copy without
+`turn_id`. The realtime `stream_event` pulse tells clients to reload Stream history.
+Repeat deploys do not create another card.
 
 A chat turn can call `pantheon.navigate({space_id})` or `pantheon.navigate({run_id})`.
 The server validates the target and delivers the following event on the initiating
@@ -117,7 +119,8 @@ When the user asks for a build to go live, chat passes `{live: true}` as the fou
 argument to `pantheon.startRun`. The REST run start accepts the corresponding `live`
 boolean. The deploy runs after landing in the durable `spark_to_live` step, even if chat
 disconnects. If a change needs review, the intent waits until it lands. Later landings
-to a live Space update the app at the same URL.
+to a live Space update the app at the same URL. The live watcher picks up landings
+made outside a run on its next check.
 
 `POST /api/v1/stream/suggest` completes nonempty composer text. The empty composer does
 not request a next step.

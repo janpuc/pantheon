@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type SetStateAction } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { answerBlockedV2, apiFetch, fetchSnapshotV2, formatApiError, guardOverride, listForgeChanges, onUnauthorized, setSavedToken, subscribeEventsV2, subscribeRealtime, type AgentV2, type AuthInfo, type BlockedItemV2, type ForgeChange, type MorningReveal, type PreviewV2, type Project, type StatusResponse, type StreamEventRecord, type V2Event } from "./api";
-import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent } from "./agents";
+import { agentDisplayName, applyAgentEvent, applyBlockedEvent, applyPreviewEvent, applyProjectEvent, isAgentActive } from "./agents";
 import { clearActiveE2EEKey } from "./auth/passkey";
 import AgentDiveView from "./components/AgentDiveView";
 import PeekDialog from "./components/PeekDialog";
@@ -42,14 +42,15 @@ function SpacePicker({ projects, agents, current, previous, onSpace, onAgent }: 
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const spaces = [...projects].sort((a, b) => Number(b.id === previous) - Number(a.id === previous) || Number(a.id === current) - Number(b.id === current));
   const destinations = [
     ...(current ? [{ id: "", name: "Stream", action: onSpace }] : []),
-    ...spaces.map((p) => ({ id: p.id, name: p.name, action: onSpace })),
+    ...projects.filter((p) => p.id !== current).map((p) => ({ id: p.id, name: p.name, action: onSpace })),
   ];
-  if (!query && current && previous) destinations.sort((a, b) => Number(b.id === previous) - Number(a.id === previous));
-  const options = [...destinations, ...agents.map((a) => ({ id: a.id, name: agentDisplayName(a), action: onAgent }))]
-    .filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(query.trim().toLowerCase()));
+  destinations.sort((a, b) => Number(b.id === previous) - Number(a.id === previous));
+  const search = query.trim().toLowerCase();
+  const work = agents.filter((a) => search || isAgentActive(a.status));
+  const options = [...destinations, ...work.map((a) => ({ id: a.id, name: agentDisplayName(a), action: onAgent }))]
+    .filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(search));
   const index = Math.min(selected, Math.max(0, options.length - 1));
   return <form onSubmit={(e) => { e.preventDefault(); const item = options[index]; if (item) item.action(item.id); }} className="min-h-0 flex flex-col">
     <input autoFocus aria-label="Find a Space or Agent" value={query} onChange={(e) => { setQuery(e.target.value); setSelected(0); }}
@@ -84,7 +85,8 @@ export default function App() {
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [space, setSpace] = useState("");
   const [previousSpace, setPreviousSpace] = useState("");
-  const [agentID, setAgentID] = useState("");
+  const [agentStack, setAgentStack] = useState<string[]>([]);
+  const agentID = agentStack.at(-1) || "";
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [peek, setPeek] = useState("");
   const [questionID, setQuestionID] = useState("");
@@ -93,7 +95,6 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const composer = useRef<HTMLInputElement | null>(null);
   const spaceRef = useRef(space);
-  const rawEvents = useRef<StreamEventRecord[]>([]);
   const toastTimer = useRef(0);
   const dismissedReveal = useRef("");
   const threadRevision = useRef<Record<string, number>>({});
@@ -138,7 +139,7 @@ export default function App() {
     try {
       const res = await apiFetch<{ events: StreamEventRecord[] }>(`/api/v1/stream/events?project_id=${encodeURIComponent(id)}`);
       if (threadRevision.current[id] !== revision) return;
-      if (!id) { rawEvents.current = res.events || []; void saveLocalSnapshot({ events: rawEvents.current, updatedAt: Date.now() }); }
+      if (!id) void saveLocalSnapshot({ events: res.events || [], updatedAt: Date.now() });
       const next = mapStreamEvents(res.events || []);
       applyThread(id, (prev) => {
         if (!prev.some((m) => m.streaming)) return next;
@@ -196,14 +197,24 @@ export default function App() {
   useEffect(() => { if (auth?.authenticated) void refreshThread(space); }, [auth?.authenticated, space, refreshThread]);
 
   const openSpace = (id: string) => {
-    if (id !== space) setPreviousSpace(space);
-    setSpace(id); setAgentID(""); setQuestionID(""); setSheet(null);
+    if (id !== spaceRef.current) {
+      setPreviousSpace(spaceRef.current);
+      spaceRef.current = id;
+    }
+    setSpace(id); setAgentStack([]); setQuestionID(""); setSheet(null);
+    window.requestAnimationFrame(() => composer.current?.focus());
   };
-  const openAgent = (id: string) => { setAgentID(id); setSheet(null); };
+  const openAgent = (id: string) => { setAgentStack([id]); setSheet(null); };
+  const openHelper = (id: string) => setAgentStack((stack) => [...stack, id]);
+  const backFromAgent = useCallback(() => {
+    setAgentStack((stack) => stack.slice(0, -1));
+    window.requestAnimationFrame(() => composer.current?.focus());
+  }, []);
   const closeSheet = () => setSheet(null);
-  const questions = blocked.filter((item) => !space || !item.space_id || item.space_id === space);
+  const questions = blocked.filter((item) => !space || !item.space_id || item.space_id === space)
+    .sort((a, b) => a.opened_at.localeCompare(b.opened_at));
   const question = questions.find((item) => item.id === questionID);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && sheet !== "Question") {
         e.preventDefault(); setSheet("Spaces"); return;
@@ -211,15 +222,15 @@ export default function App() {
       if (e.defaultPrevented || e.key !== "Escape") return;
       if (sheet === "Question") return;
       if (sheet) setSheet(null);
+      else if (agentID) backFromAgent();
       else if (questionID) setQuestionID("");
-      else if (agentID) setAgentID("");
       else return;
       e.preventDefault();
       window.requestAnimationFrame(() => composer.current?.focus());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [agentID, questionID, sheet]);
+  }, [agentID, backFromAgent, questionID, sheet]);
 
   const submitAnswer = async (item: BlockedItemV2, value: string) => {
     if (item.kind === "irreversible") {
@@ -280,7 +291,7 @@ export default function App() {
       <div className={agentID ? "hidden" : "flex flex-col flex-1 min-h-0"}>
         <StreamView messages={messages} setMessages={setMessages} mountedProject={space} project={project}
           projects={projects} foregroundModel={status?.foreground_model} autocompleteEnabled={ghost} composerInputRef={composer}
-          onOpenPeek={(q) => { setPeek(q || ""); setSheet("Question"); }} onRefresh={refresh} onTurnSettled={() => void refresh()}
+          onOpenPeek={(q) => { setPeek(q || ""); setSheet("Question"); }} onRefresh={refresh} onTurnSettled={(id) => { void refreshThread(id); if (id !== spaceRef.current) void refreshThread(); }}
           forgeChanges={changes} activeSteps={status?.active_run_steps || {}} agents={agentsHere}
           reveal={reveal} onDismissReveal={() => { dismissedReveal.current = reveal?.generated_at || ""; setReveal(null); }}
           question={question} firstQuestion={questions[0]} onQuestion={setQuestionID} onAnswer={submitAnswer}
@@ -289,8 +300,8 @@ export default function App() {
       </div>
       {agentID && <AgentDiveView key={agentID} agentRef={agentID} agentSeed={agentSeed} agents={agents} previews={previews} events={events}
         spaceId={agentSeed?.space_id} liveURL={projects.find((p) => p.id === agentSeed?.space_id)?.live_url}
-        change={changes.find((c) => c.run_id === agentID)} onBack={() => { setAgentID(""); window.requestAnimationFrame(() => composer.current?.focus()); }}
-        onOpenAgent={openAgent} onRefresh={refresh} showToast={showToast} />}
+        change={changes.find((c) => c.run_id === agentID)} onBack={backFromAgent}
+        onOpenAgent={openHelper} onRefresh={refresh} showToast={showToast} />}
     </main>
     {sheet && sheet !== "Question" && sheet !== "Quotas" && <Dialog open onClose={closeSheet} closeOnEscape={false} title={sheet === "Spaces" ? "Go into" : sheet}>
       {sheet === "Menu" && <div className="p-3" aria-label="Menu">{menu.map((item) => <button key={item} type="button" className={row} onClick={() => setSheet(item)}>{item}</button>)}</div>}

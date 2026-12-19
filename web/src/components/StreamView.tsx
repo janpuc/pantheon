@@ -192,7 +192,7 @@ interface StreamViewProps {
   composerInputRef: RefObject<HTMLInputElement | null>;
   onOpenPeek: (question?: string) => void;
   onRefresh: () => Promise<void>;
-  onTurnSettled: () => void;
+  onTurnSettled: (projectId: string) => void;
   forgeChanges: ForgeChange[];
   activeSteps: Record<string, RunStep>;
   agents: AgentV2[];
@@ -223,6 +223,8 @@ export default function StreamView({
   const [dragOver, setDragOver] = useState(false);
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
+  const transcript = useRef<HTMLDivElement | null>(null);
+  const cardStops = () => Array.from(transcript.current?.querySelectorAll<HTMLElement>("[data-run-card] > button, [data-live-card]") || []).reverse();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const composerHistory = useMemo(() => messages.filter((m) => m.role === "user" && m.text.trim()).map((m) => m.text), [messages]);
@@ -344,8 +346,8 @@ export default function StreamView({
     } catch { patchReply((m) => ({ ...m, streaming: false })); }
     finally {
       streamAbortRef.current = null; setStreamStatusMsg(""); setSending(false);
-      // Run cards written during the turn were not loaded while it streamed.
-      window.setTimeout(onTurnSettled, 0);
+      // Navigation can switch the visible chat before the sending chat settles.
+      window.setTimeout(() => onTurnSettled(mountedProject), 0);
     }
   }, [composer, pendingAttachments, sending, syncPrev, dismissGhost, forkMode, onOpenPeek, setMessages, mountedProject, foregroundModel, onTurnSettled, onCommand, onNavigate]);
 
@@ -403,7 +405,14 @@ export default function StreamView({
       )}
 
       {project?.live_url && <a className="mb-2 truncate text-sm text-[var(--oculus)]" href={project.live_url} target="_blank" rel="noreferrer">{project.live_url}</a>}
-      <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0">
+      <div ref={transcript} className="flex-1 min-h-0 overflow-y-auto space-y-4 pb-4 min-w-0" onKeyDown={(e) => {
+        if (e.key !== "Tab" && e.key !== "Escape") return;
+        const stops = cardStops();
+        const current = stops.indexOf(e.target as HTMLElement);
+        if (current < 0) return;
+        e.preventDefault();
+        (e.key === "Escape" ? composerInputRef.current : stops[current + (e.shiftKey ? -1 : 1)] || composerInputRef.current)?.focus();
+      }}>
         {reveal ? <MorningRevealCard reveal={reveal} onDismiss={onDismissReveal} /> : null}
         {messages.length === 0 && !mountedProject && !reveal && (
           <div className="grid min-h-full place-content-center text-[var(--oculus)]">
@@ -411,7 +420,7 @@ export default function StreamView({
           </div>
         )}
         {messages.map((m, idx) => m.liveURL ? (
-          <a key={m.id} href={m.liveURL} target="_blank" rel="noreferrer" className="block truncate px-4 py-2 text-sm text-[var(--oculus)]" data-live-card>● {m.text} · {m.liveURL}</a>
+          <a key={m.id} href={m.liveURL} target="_blank" rel="noreferrer" className="block truncate px-4 py-2 text-sm text-[var(--oculus)]" data-live-card>● {m.text}</a>
         ) : m.run ? (
           <RunCardRow key={m.id} card={m.run} change={changeFor(m.run.changeId, m.run.runId)} step={activeSteps[m.run.runId]} showPreview={newestFinished === m.id} onOpen={onOpenAgent} />
         ) : (
@@ -456,8 +465,8 @@ export default function StreamView({
             <input ref={composerInputRef} value={composer} onChange={(e) => handleChange(e.target.value)} onKeyDown={(e) => {
               if (e.key === "Tab" && !e.shiftKey && firstQuestion) { e.preventDefault(); onQuestion(firstQuestion.id); return; }
               if (e.key === "Tab" && !e.shiftKey && (composer.trim() === "" || !ghostSuffix)) {
-                const cards = document.querySelectorAll<HTMLButtonElement>("[data-run-card] button");
-                if (cards.length) { e.preventDefault(); cards[cards.length - 1].focus(); return; }
+                const card = cardStops()[0];
+                if (card) { e.preventDefault(); card.focus(); return; }
               }
               handleKeyDown(e);
             }} onPaste={(e: ClipboardEvent) => { if (e.clipboardData?.files?.length) { e.preventDefault(); void handleUploadFiles(e.clipboardData.files); } }} placeholder={forkMode ? "Quick question" : mountedProject ? `Message ${project?.name || mountedProject}` : "Message Pantheon"} className="relative z-10 w-full min-w-0 bg-transparent text-[16px] sm:text-sm px-1.5 py-2 focus:outline-none" />

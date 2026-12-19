@@ -201,21 +201,12 @@ type suggestHotContext struct {
 	turns                                                                 []suggestTurn
 }
 
-func normalizeSuggestMode(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "question", "?":
-		return "question"
-	case "command", "!":
-		return "command"
-	default:
-		return "normal"
-	}
-}
-
 func (s *Server) handleSuggestStream() http.HandlerFunc {
 	return jsonEP(http.StatusOK, func(r *http.Request, req suggestRequest) (any, error) {
 		switch req.Mode {
-		case "", "normal", "command", "question":
+		case "":
+			req.Mode = "normal"
+		case "normal", "command", "question":
 		default:
 			return nil, errStatus(http.StatusBadRequest, "mode must be normal, command or question")
 		}
@@ -264,7 +255,7 @@ func (s *Server) runSuggestCandidate(ctx context.Context, apiAdapter *engine.API
 func (s *Server) collectSuggestContext(ctx context.Context, req suggestRequest) suggestHotContext {
 	projectID := strings.TrimSpace(req.ProjectID)
 	hot := suggestHotContext{
-		projectID: projectID, mode: normalizeSuggestMode(req.Mode),
+		projectID: projectID, mode: req.Mode,
 		localDir: cleanLine(req.LocalDir, 64), gitBranch: cleanLine(req.GitBranch, 48), lastLocalCmd: cleanLine(req.LastLocalCmd, 220),
 		recentFiles: collectClean(req.RecentFiles, 6, 64, func(f string) string { return f }),
 	}
@@ -417,7 +408,7 @@ func cleanRawSuggestSuffixForMode(text, finishReason, mode string, hadTrailingSp
 			return ""
 		}
 	}
-	isCmd := normalizeSuggestMode(mode) == "command"
+	isCmd := mode == "command"
 	if !isCmd {
 		s = trimAfterFirstSentence(s, 12)
 	}

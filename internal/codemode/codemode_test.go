@@ -213,4 +213,13 @@ func TestCodeModeMCPKeysFiveRolesAndPantheonHelpers(t *testing.T) {
 	if !strings.HasPrefix(m["q"].(string), "[fast]") {
 		t.Fatalf("expected default llm.query role 'fast', got %q", m["q"])
 	}
+
+	starter := &recordingForkStarter{}
+	cm.Runs = starter
+	if _, err := cm.ExecuteCode(ctx, ExecRequest{Code: `return pantheon.startRun("demo", "Build the page", undefined, { live: true, max_steps: 20 })`}); err != nil {
+		t.Fatal(err)
+	}
+	if !starter.last.Live || starter.last.Budget.MaxSteps != 20 {
+		t.Fatalf("startRun options = %+v", starter.last)
+	}
 }

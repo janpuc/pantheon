@@ -251,11 +251,17 @@ func (s *Server) turnCandidates(ctx context.Context, workRole router.Role, req c
 	return cands
 }
 
+func chatToolText(text string) string {
+	return strings.ToLower(strings.ReplaceAll(text, "\\", "/"))
+}
+
+const acpWrapperPath = ".gemini/antigravity-cli/"
+
 // ACP can report a generated MCP wrapper file as a tool call. Use the same
 // action names as direct Code Mode calls instead of showing the runner path.
 func normalizeChatToolTitle(title string) string {
-	name := strings.ToLower(strings.ReplaceAll(title, "\\", "/"))
-	if !strings.Contains(name, ".gemini/antigravity-cli/") {
+	name := chatToolText(title)
+	if !strings.Contains(name, acpWrapperPath) {
 		return title
 	}
 	switch {
@@ -266,6 +272,13 @@ func normalizeChatToolTitle(title string) string {
 	default:
 		return "Code Mode"
 	}
+}
+
+func omitACPWrapperText(text string) string {
+	if strings.Contains(chatToolText(text), acpWrapperPath) {
+		return ""
+	}
+	return text
 }
 
 func calcTurnSpeed(turnStart, firstTokenAt time.Time, tokens int, minSec float64) (ttftMs int64, tokSec float64) {
@@ -509,14 +522,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				title := normalizeChatToolTitle(ev.ToolName)
 				payload := map[string]any{"tool_call_id": ev.ToolCallID, "tool_name": title}
 				if ev.Type == "tool_start" {
-					if !strings.Contains(ev.ToolArgs, ".gemini/antigravity-cli/") {
-						payload["args"] = ev.ToolArgs
-					}
+					payload["args"] = omitACPWrapperText(ev.ToolArgs)
 					fanOut("TOOL_CALL_START", ev.Type, payload)
 				} else {
-					if !strings.Contains(ev.ToolResult, ".gemini/antigravity-cli/") {
-						payload["result"] = ev.ToolResult
-					}
+					payload["result"] = omitACPWrapperText(ev.ToolResult)
 					fanOut("TOOL_CALL_RESULT", ev.Type, payload)
 				}
 			}
@@ -582,12 +591,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 	for i := range res.ToolTraces {
 		trace := &res.ToolTraces[i]
 		trace.Name = normalizeChatToolTitle(trace.Name)
-		if strings.Contains(string(trace.Arguments), ".gemini/antigravity-cli/") {
+		if omitACPWrapperText(string(trace.Arguments)) == "" {
 			trace.Arguments = nil
 		}
-		if strings.Contains(trace.Output, ".gemini/antigravity-cli/") {
-			trace.Output = ""
-		}
+		trace.Output = omitACPWrapperText(trace.Output)
 	}
 	s.finalizeMouthTurn(ctx, req, dec, res, turnID, msgID, model, fallbackFrom, packet, history, recalledClaims, streamedThinking.String(), turnStart, firstTokenAt)
 	turnSpan.SetAttr("model", model)
