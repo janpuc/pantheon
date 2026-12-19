@@ -404,6 +404,8 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 				SpaceID: "demo", Stage: brain.StageBuilding, LastLanded: "Shipped the first landing",
 				ActiveAgents: []string{"fix-ci"}, LatestPreview: "/preview/run-fix/",
 				Summary: "Demo is building.", UpdatedAt: testClock,
+				LastSaid: "add a theme switch", LastSaidAt: &testClock,
+				Recent: []brain.RecentForgeChange{{Number: 2, Title: "Theme switch", Status: brain.ForgeStatusLanded, UpdatedAt: testClock}},
 			})
 		case "/api/v1/stream/events":
 			_ = json.NewEncoder(w).Encode(map[string]any{"events": []StreamEventPayload{}})
@@ -427,7 +429,7 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 		t.Fatal("expected /in demo to load the Where-We-Are resume card")
 	}
 	plain := stripOSCAndCSI(m.View())
-	for _, want := range []string{"Where we are", "building", "Last landed  Shipped the first landing", "Active  fix-ci", "Next  Watch active Agents"} {
+	for _, want := range []string{"demo · building · 1 working", "You said add a theme switch", "✓ #2 Theme switch"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("expected %q in the Where-We-Are banner, got:\n%s", want, plain)
 		}
@@ -440,7 +442,7 @@ func TestGlassWhereWeAreBannerOnInAndFoldOnTyping(t *testing.T) {
 	if m.whereWeAre != nil {
 		t.Fatalf("expected typing to fold the Where-We-Are banner, got %+v", m.whereWeAre)
 	}
-	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "Where we are") {
+	if plain = stripOSCAndCSI(m.View()); strings.Contains(plain, "You said") {
 		t.Fatalf("expected the Where-We-Are banner to fold away after typing, got:\n%s", plain)
 	}
 }

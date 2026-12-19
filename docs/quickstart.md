@@ -79,9 +79,9 @@ pantheon doctor
 Expected output in local SQLite mode:
 
 ```text
-Pantheon Doctor (v1.36.2)
+Pantheon Doctor (v2.6.0)
   Config:      /home/user/.config/pantheon/config.toml (url=http://127.0.0.1:8080, token=true)
-  [  OK] healthz        server=v1.36.2
+  [  OK] healthz        server=v2.6.0
   [  OK] auth/status    db=sqlite restate=false projects=0 spaces=0 active_runs=0
   [INFO] sub-runner     disabled
   [INFO] quota-probes   no pools configured
@@ -233,7 +233,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.2 \
+  --version 2.6.0 \
   --namespace ai \
   --create-namespace \
   -f values.yaml
@@ -268,7 +268,7 @@ Once `pantheon doctor` is green, walk through the one pane **Stream** workflow f
 - **Zero-Install Wish SSH:** when `ssh.enabled: true`, connect from any machine without installing the CLI: `ssh -p 2222 user@pantheon.example.com`.
 - **0ms Offline-First PWA:** open `https://pantheon.example.com` in your browser or phone, register a WebAuthn `PRF` Passkey for passwordless login and optional client-side E2EE, and browse instantly from local IndexedDB even while offline.
 
-Ask a question in **Stream**, or press `?` (or `Alt+/`) to open an Ephemeral Side-Peek that does not modify your main thread history.
+Ask a question in **Stream**, or press `?` (or `Alt+/`) to open a side question that does not modify your main thread history.
 
 ### 2. Create a Space with a Native `/git` Origin (Zero GitHub Needed)
 

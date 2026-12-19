@@ -256,7 +256,7 @@ func expandDirPath(raw string) (string, error) {
 
 func runIn(cfg config.Config, client *apiClient, args []string, localFlag bool, dirFlag string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon in <project> [-p \"prompt\"] [--model m] [--local] [--dir path]"))
+		fatal(usageErr("usage: pantheon in <project> [-p \"prompt\"] [--model m] [--local] [--dir path]"))
 	}
 	project := args[0]
 	fs := flag.NewFlagSet("in", flag.ExitOnError)
@@ -293,7 +293,7 @@ func runSpark(client *apiClient, args []string) {
 	_ = fs.Parse(args)
 	idea := strings.Join(fs.Args(), " ")
 	if strings.TrimSpace(idea) == "" {
-		fatal(fmt.Errorf("usage: pantheon spark [--title name] [--build] \"<idea>\""))
+		fatal(usageErr("usage: pantheon spark [--title name] [--build] \"<idea>\""))
 	}
 	var out struct {
 		Task brain.Task `json:"task"`
@@ -316,7 +316,7 @@ func runPush(cfg config.Config, args []string) {
 	project := fs.String("project", "", "Optional project ID to associate with the uploaded artifact")
 	_ = fs.Parse(args)
 	if len(fs.Args()) < 1 {
-		fatal(fmt.Errorf("usage: pantheon push [--project <id>] <local-file> [extra-files]"))
+		fatal(usageErr("usage: pantheon push [--project <id>] <local-file> [extra-files]"))
 	}
 	tc := tui.NewClient(cfg.ServerURL, cfg.Token)
 	for _, fpath := range fs.Args() {
@@ -331,7 +331,7 @@ func runPush(cfg config.Config, args []string) {
 
 func runPull(cfg config.Config, args []string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon pull <artifact-id> [dest-path]"))
+		fatal(usageErr("usage: pantheon pull <artifact-id> [dest-path]"))
 	}
 	dest := ""
 	if len(args) >= 2 {
@@ -376,9 +376,21 @@ Config & Environment:
 `)
 }
 
+// usageError is a mistake in how a command was called. It is printed as it is.
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+func usageErr(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
+
 func fatal(err error) {
 	if err == nil {
 		os.Exit(1)
+	}
+	var ue usageError
+	if errors.As(err, &ue) {
+		fmt.Fprintln(os.Stderr, ue.msg)
+		os.Exit(2)
 	}
 	if errors.Is(err, tui.ErrNoTerminal) {
 		fmt.Fprintln(os.Stderr, err.Error())

@@ -214,7 +214,7 @@ func runProfile(cur config.Config, args []string) {
 	switch strings.ToLower(args[0]) {
 	case "use":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("usage: pantheon config profile use <name>"))
+			fatal(usageErr("usage: pantheon config profile use <name>"))
 		}
 		name := strings.TrimSpace(args[1])
 		if _, ok := cur.Profiles[name]; !ok {
@@ -224,7 +224,7 @@ func runProfile(cur config.Config, args []string) {
 		saveConfigMsg(path, cur, "Default profile set to %s in %s", name, path)
 	case "add":
 		if len(args) < 2 {
-			fatal(fmt.Errorf("usage: pantheon config profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
+			fatal(usageErr("usage: pantheon config profile add <name> --url <url> [--token <tok>] [--theme dark|light]"))
 		}
 		name := strings.TrimSpace(args[1])
 		fs := flag.NewFlagSet("profile add", flag.ExitOnError)
@@ -242,7 +242,7 @@ func runProfile(cur config.Config, args []string) {
 		}
 		saveConfigMsg(path, cur, "Saved profile %s (%s) in %s", name, *u, path)
 	default:
-		fatal(fmt.Errorf("usage: pantheon config profile [list | use <name> | add <name> --url <url>]"))
+		fatal(usageErr("usage: pantheon config profile [list | use <name> | add <name> --url <url>]"))
 	}
 }
 
@@ -276,14 +276,20 @@ func runConfig(cur config.Config, args []string) {
 		return
 	}
 	switch strings.ToLower(args[0]) {
+	case "help", "--help", "-h":
+		fmt.Println("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>")
 	case "set":
 		if len(args) < 3 {
-			fatal(fmt.Errorf("usage: pantheon config set <key|keybindings.action> <value>"))
+			fatal(usageErr("usage: pantheon config set <key|keybindings.action> <value>"))
 		}
 		if err := cur.SetField(args[1], args[2]); err != nil {
 			fatal(err)
 		}
-		saveConfigMsg(path, cur, "Updated %s = %s in %s", args[1], args[2], path)
+		shown := args[2]
+		if strings.EqualFold(strings.TrimSpace(args[1]), "token") {
+			shown = "(hidden)"
+		}
+		saveConfigMsg(path, cur, "Updated %s = %s in %s", args[1], shown, path)
 	case "reset-keybindings":
 		cur.KeyBindings = config.DefaultKeyMap()
 		saveConfigMsg(path, cur, "Reset all [keybindings] to defaults in %s", path)
@@ -292,13 +298,13 @@ func runConfig(cur config.Config, args []string) {
 	case "completion":
 		printCompletion(args[1:])
 	default:
-		fatal(fmt.Errorf("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>"))
+		fatal(usageErr("usage: pantheon config <show | set <key> <value> | reset-keybindings | profile | completion <bash|zsh|fish>>"))
 	}
 }
 
 func printCompletion(args []string) {
 	if len(args) < 1 {
-		fatal(fmt.Errorf("usage: pantheon config completion <bash|zsh|fish>"))
+		fatal(usageErr("usage: pantheon config completion <bash|zsh|fish>"))
 	}
 	const cmds = "in spark push pull api mcp init config doctor"
 	switch strings.ToLower(args[0]) {

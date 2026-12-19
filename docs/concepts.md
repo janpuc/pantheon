@@ -2,7 +2,7 @@
 
 Pantheon v2.0.0 is the self-evolving OS release. It adds per-Space MCP route allowlists, cross-Space `fork`, honest friction metrics, hard RSI path locks, a sealed Pantheon versus Pi bench, Myth Hunter discoveries inside Morning Reveal, and the optional `hermes` remote Mac worker.
 
-Stream is your workspace. Ask a question, think through a plan, request a review or do research in the conversation. The Mouth answers directly. When you ask to change files in a Space, Pantheon starts the work and reports back to the same conversation.
+Stream is your workspace. Ask a question, think through a plan, request a review or do research in the conversation. Pantheon answers directly. When you ask to change files in a Space, Pantheon starts the work and reports back to the same conversation.
 
 ## Stream and change history
 
@@ -84,14 +84,14 @@ Undo never rewrites a public branch. A Space with a remote gets a new revert com
 After an automatic GitHub mirror push, Pantheon watches the pushed commit's check runs for up to 20 minutes. If CI turns red, one repair build gets the failed job names and available log tails. If the repair fails or also turns red, Pantheon reverts the delivery. If CI never reports a result, Pantheon records that it could not confirm CI. The delivery history records each action.
 ---
 
-## Ephemeral Side-Peek (`?`)
+## Side question (`?`)
 
 Sometimes you need a quick answer (a CLI flag, an error code, a syntax reminder, or a second opinion) without polluting your active conversation context or bloating the Space transcript.
 
-Press `?` as the first character of an empty composer (or `Alt+/` in the TUI and PWA) to open **Ephemeral Side-Peek**:
+Press `?` as the first character of an empty composer (or `Alt+/` in the TUI and PWA) to open a **side question**:
 
-- Side-Peek streams answers in a docked sheet and supports follow-up turns inside it.
-- A Side-Peek exchange stays out of your main transcript unless you explicitly keep it. If you ask for a file change and work starts, its run cards still appear in the originating Stream.
+- A side question streams answers in a docked sheet and supports follow-up turns inside it.
+- A side question stays out of your main transcript unless you explicitly keep it. If you ask for a file change and work starts, its run cards still appear in the originating Stream.
 - Three endings keep context hygiene effortless:
   - `Esc`: dismiss completely with zero trace left in Stream.
   - `Alt+P` (Promote to Stream): append the exchange into the active Stream thread and close the sheet.

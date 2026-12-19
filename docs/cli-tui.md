@@ -19,7 +19,7 @@ curl -fsSL https://pantheon.is/install.sh | sh
 Pin a specific release tag with `PANTHEON_VERSION`:
 
 ```bash
-PANTHEON_VERSION=v1.36.2 curl -fsSL https://pantheon.is/install.sh | sh
+PANTHEON_VERSION=v2.6.0 curl -fsSL https://pantheon.is/install.sh | sh
 ```
 
 ### 2. mise
@@ -45,7 +45,7 @@ go install github.com/janpuc/pantheon/cmd/pantheon@latest
 
 ```bash
 helm upgrade --install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.2 --namespace ai --create-namespace
+  --version 2.6.0 --namespace ai --create-namespace
 ```
 
 ---
@@ -283,7 +283,7 @@ The global Stream and each Space keep their own conversation. Two panes in one S
 
 `Ctrl+P` opens the Picker. It lists Spaces recent first, then the chat models with their tier and pool, then actions. `Tab` cycles the scope between All, Spaces, Models and Actions. `Enter` selects.
 
-### The Quotas Cockpit
+### Quotas
 
 `Alt+U` or `Ctrl+G` opens the quotas view. It has three tabs: **Quotas**, **Routing** and **Scoreboard**.
 

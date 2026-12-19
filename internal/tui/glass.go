@@ -1235,37 +1235,48 @@ func (m Model) renderMorningRevealCard(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+// whereWeAreLines is the return card shown on /in until the first keystroke: the Space and its
+// stage, what was last said here, and the latest work. Quiet and at most four rows.
 func (m Model) whereWeAreLines(width int) []string {
 	card := m.whereWeAre
-	if card == nil {
+	if card == nil || m.project == "" {
 		return nil
 	}
-	stage := strings.TrimSpace(string(card.Stage))
-	if stage == "" {
-		stage = "idea"
+	theme := m.theme
+	_, h := m.dims()
+	head := " " + theme.AsstLabel.Render(m.project) + theme.MetaText.Render(" · "+defaultIfEmpty(strings.TrimSpace(string(card.Stage)), "idea"))
+	if n := len(card.ActiveAgents); n > 0 {
+		head += theme.MetaText.Render(" · ") + theme.CyanPill.Render(fmt.Sprintf("%d working", n))
 	}
-	last := strings.TrimSpace(card.LastLanded)
-	if last == "" {
-		last = "none yet"
+	lines := []string{clampPaneLine(head, width)}
+	if said := strings.TrimSpace(card.LastSaid); said != "" && h >= 20 {
+		ago := ""
+		if card.LastSaidAt != nil {
+			ago = "  " + formatAgo(*card.LastSaidAt, m.now())
+		}
+		lines = append(lines, clampPaneLine("   "+theme.MetaText.Render("You said ")+theme.TextStyle.Render(clipText(singleLine(said, 160), max(12, width-20-len(ago))))+theme.MetaText.Render(ago), width))
 	}
-	head := " " + m.theme.BadgeInfo.Render("Where we are") + "  " + m.theme.AsstLabel.Render(stage) + "  "
-	avail := max(10, width-ansi.StringWidth(ansi.Strip(head))-2)
-	line1 := head + m.theme.MetaText.Render(clipText(singleLine("Last landed  "+last, 160), avail))
-	active := "none"
-	if len(card.ActiveAgents) > 0 {
-		active = strings.Join(card.ActiveAgents, ", ")
+	limit := pick(h >= 24, 2, 1)
+	for i, ch := range card.Recent {
+		if i >= limit {
+			break
+		}
+		glyph, word := theme.TextStyle.Render("✓"), "landed"
+		switch ch.Status {
+		case brain.ForgeStatusLanded:
+		case brain.ForgeStatusFailed:
+			glyph, word = theme.BadgeErr.Render("×"), "failed"
+		case brain.ForgeStatusReady:
+			glyph, word = theme.AmberPill.Render("◆"), "ready to land"
+		case brain.ForgeStatusForging:
+			glyph, word = theme.CyanPill.Render("○"), "working"
+		default:
+			glyph, word = theme.MetaText.Render("·"), strings.ToLower(string(ch.Status))
+		}
+		left := "   " + glyph + " " + theme.MetaText.Render(brain.ForgeDisplayID(ch.Number)+" ") + theme.TextStyle.Render(clipText(ch.Title, max(12, width-34)))
+		lines = append(lines, rowWithRight(left, theme.MetaText.Render(word+"  "+formatAgo(ch.UpdatedAt, m.now()))+" ", width))
 	}
-	next := "Type to continue"
-	switch {
-	case card.OpenBlocked > 0:
-		next = fmt.Sprintf("Answer %d Blocked", card.OpenBlocked)
-	case len(card.ActiveAgents) > 0:
-		next = "Watch active Agents"
-	case strings.TrimSpace(card.LatestPreview) != "":
-		next = "Open latest Preview"
-	}
-	line2 := "   " + m.theme.MetaText.Render("Active  "+clipText(singleLine(active, 80), max(10, width/3))) + "  " + m.theme.BadgeInfo.Render("Next  "+next)
-	return []string{clampPaneLine(line1, width), clampPaneLine(line2, width)}
+	return lines
 }
 
 func (m Model) renderWhereWeAre(width int) string {

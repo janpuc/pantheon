@@ -348,7 +348,7 @@ type CookInput struct {
 	MaxRuns        int       `json:"max_runs,omitempty"`
 }
 
-// MakeLiveInput renders the Spark-to-Live template from Code Mode.
+// MakeLiveInput deploys the landed source of a Space and verifies it, from Code Mode.
 type MakeLiveInput struct {
 	SpaceID string `json:"space_id"`
 	Slug    string `json:"slug,omitempty"`

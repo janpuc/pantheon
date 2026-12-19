@@ -38,7 +38,7 @@
 Every piece of Pantheon plays one clear physical role inside your cluster. Full protocol and runtime specifications live in [docs/architecture.md](docs/architecture.md).
 
 - **The Brain (`pantheond`, Memory, Durable state):** Remembers every project across sessions with hybrid vector and full-text recall (`SQLite` or `PostgreSQL + pgvector`), journals every workflow step in Restate, and routes each of the 5 work roles (`chat`, `code`, `fast`, `deep`, `review`, plus `microTask`) under one declarative policy.
-- **The Mouth (Stream):** One conversation across phone, browser and terminal. Mount a Space with `/in`, ask a question or request a file change. Stream reports the work and its result. Forge history is available on demand.
+- **Stream:** One conversation across phone, browser and terminal. Mount a Space with `/in`, ask a question or request a file change. Stream reports the work and its result. Work shows up as cards you can watch.
 - **The Hands (`k8s-job` workers, Code Mode, Subscriptions):** Executes real work inside isolated non-root containers and a 64 MiB QuickJS-WASM sandbox, syncs `AGENTS.md` and `SKILL.md` automatically, runs multi-language checks, breaks stuck loops, serves authenticated `/preview/<run>/` apps, and lands verified changes on the Space main branch.
 
 Live loop: `Ask in Stream -> Answer directly or build in a worker -> Deliver to the Space -> Report in Stream`.
@@ -47,7 +47,7 @@ Live loop: `Ask in Stream -> Answer directly or build in a worker -> Deliver to 
 flowchart TB
     User["Operator (iOS PWA / Browser / pantheon TUI)"] -->|"HTTPS + OIDC or Token"| ControlPlane["pantheond (Go Control Plane)"]
 
-    subgraph Mouth["The Mouth (Stream, Sandbox, Preview)"]
+    subgraph Chat["Chat (Stream, Sandbox, Preview)"]
         ControlPlane -->|"Streaming API"| Stream["Stream, /in project, ? quick question, A/B Compare"]
         ControlPlane -->|"MCP Tools"| Sandbox["Sandboxed Script Engine + Parallel Sub-Queries + Safe Web"]
         ControlPlane -->|"Sandboxed Proxy"| Preview["Live /preview/<run>/ Static Bundle Proxy"]
@@ -88,7 +88,7 @@ flowchart TB
 
 ## Install the CLI and TUI
 
-The single static `pantheon` binary includes an interactive Stream workspace with Forge change history, remappable `[keybindings]`, shortcuts and settings (`F1`), a Picker (`Ctrl+P`), OSC 7501 status, and OSC 8 artifact links:
+The single static `pantheon` binary includes an interactive Stream workspace with work cards, remappable `[keybindings]`, a shortcuts list (`/keys`), a Picker (`Ctrl+P`), OSC 7501 status, and OSC 8 artifact links:
 
 ### With `mise`
 
@@ -146,9 +146,6 @@ server_url = "https://pantheon.example.com"
 token = "your-operator-token"
 theme = "dark"
 
-[project_dirs]
-payments-api = "~/Dev/payments-api"
-
 [local]
 auto_allow_commands = ["git status", "git diff", "git log", "ls", "rg", "find", "cat", "head", "tail", "wc", "pwd", "which"]
 
@@ -156,7 +153,7 @@ auto_allow_commands = ["git status", "git diff", "git log", "ls", "rg", "find", 
 palette = "ctrl+p"
 models = "ctrl+l"
 usage = "alt+u,ctrl+g"
-help = "f1,ctrl+/"
+help = "ctrl+/"
 fork_mode = "alt+/"
 toggle_tools = "ctrl+o"
 scroll_top = "ctrl+home"
@@ -172,7 +169,7 @@ Install the OCI Helm chart with lightweight defaults (`sqlite`, bundled `Restate
 
 ```bash
 helm install pantheon oci://ghcr.io/janpuc/charts/pantheon \
-  --version 1.36.2 \
+  --version 2.6.0 \
   --namespace ai \
   --create-namespace \
   --set gateway.llmUrl=http://agentgateway.ai.svc.cluster.local:8080/v1 \

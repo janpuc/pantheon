@@ -116,10 +116,10 @@ type UIConfig struct {
 }
 
 func DefaultUIConfig() UIConfig {
-	return UIConfig{BootSplash: boolPtr(false), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300), InlineImages: boolPtr(true)}
+	return UIConfig{BootSplash: boolPtr(true), BootSplashMs: intPtr(1150), SanctuaryIdleSeconds: intPtr(300), InlineImages: boolPtr(true)}
 }
 
-func (u UIConfig) BootSplashEnabled() bool   { return boolOrDefault(u.BootSplash, false) }
+func (u UIConfig) BootSplashEnabled() bool   { return boolOrDefault(u.BootSplash, true) }
 func (u UIConfig) InlineImagesEnabled() bool { return boolOrDefault(u.InlineImages, true) }
 
 func (u UIConfig) EffectiveBootSplashMs() int {

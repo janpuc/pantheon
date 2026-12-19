@@ -1450,7 +1450,7 @@ func (m Model) mountProject(projectID string) (tea.Model, tea.Cmd) {
 	msgText := pick(projectID == "", "Returned to global stream.", pick(createdNew, "Created and mounted Space /in "+projectID, "Mounted Space /in "+projectID))
 	m.appendSystem(msgText)
 	var whereCmd tea.Cmd
-	if projectID != "" {
+	if projectID != "" && !createdNew {
 		whereCmd = m.cmdFetchWhereWeAre(projectID)
 	}
 	return m, batchNonNil(m.cmdFetchEvents(), createCmd, whereCmd)
