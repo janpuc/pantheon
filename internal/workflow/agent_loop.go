@@ -28,7 +28,7 @@ import (
 const (
 	genAttemptTimeout       = 420 * time.Second
 	maxAgentTurns           = 60
-	fullAgentToolOutputs    = 6
+	fullAgentToolOutputs    = 4
 	agentNoEditTurns        = 12
 	agentFinishReserveTurns = 3
 	// agentVerifiedIdleTurns is how long an agent may keep going after the official
@@ -134,12 +134,23 @@ func (a *agentConversation) appendFeedback(feedback, repair string, steers []str
 
 func (a *agentConversation) request(in RunInput) engine.TurnRequest {
 	history := slices.Clone(a.history)
-	for i, outputs := len(history)-1, 0; i >= 0; i-- {
-		if history[i].Role == "tool" {
+	// Old tool outputs are shortened in steps of fullAgentToolOutputs, oldest first, so the
+	// history the provider cached stays byte identical for that many turns instead of
+	// changing every turn. Between one and two steps of outputs stay full.
+	outputs := 0
+	for _, m := range history {
+		if m.Role == "tool" {
 			outputs++
-			if outputs > fullAgentToolOutputs {
-				history[i].Content = shortenAgentOutput(history[i].Content)
-			}
+		}
+	}
+	cut := max(0, (outputs-fullAgentToolOutputs)/fullAgentToolOutputs*fullAgentToolOutputs)
+	for i := range history {
+		if cut == 0 {
+			break
+		}
+		if history[i].Role == "tool" {
+			history[i].Content = shortenAgentOutput(history[i].Content)
+			cut--
 		}
 	}
 	return engine.TurnRequest{

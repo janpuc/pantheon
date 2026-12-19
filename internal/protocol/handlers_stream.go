@@ -394,12 +394,11 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 		},
 	)
 
-	packet, recalledClaims := mergeRecalledMemories(packet, scope, req.ProjectID, rawClaims)
-	for _, section := range []string{symbolCtx, forgeCtx} {
-		if section != "" {
-			packet = strings.TrimSpace(packet + "\n\n" + section)
-		}
-	}
+	// The packet is the stable system context and the provider prompt cache keeps it with the
+	// whole history behind it. Everything that changes per turn (time, recalled notes, symbols,
+	// live work) rides in this turn's user message instead, so it never breaks the prefix.
+	recalledBlock, recalledClaims := mergeRecalledMemories(packet, scope, req.ProjectID, rawClaims)
+	turnContext := strings.Join(appendNonEmptyStrings(nil, mouthLocalTime(ctx, s.DefaultTimezone), recalledBlock, symbolCtx, forgeCtx), "\n\n")
 	history := append(buildMouthHistory(pastEvents), trailHistory(req.Trail)...)
 	turnID, msgID := brain.NewID(), brain.NewID()
 	s.Broker.Publish("RUN_STARTED", map[string]any{"turn_id": turnID, "session_id": req.SessionID, "project_id": req.ProjectID, "model": model, "fork": req.Fork})
@@ -469,11 +468,10 @@ func (s *Server) runMouthTurnWithObserver(ctx context.Context, req chatRequest, 
 				candPacket = strings.TrimSpace(batchPrompt + "\n\n" + candPacket)
 			}
 		}
-		candSysPrompt += "\n\n" + mouthLocalTime(ctx, s.DefaultTimezone)
 		emittedAnyOutput := false
 		res, err = candAdapter.RunTurn(turnCtx, engine.TurnRequest{
 			Model: candModel, Role: string(dec.Role), Effort: dec.Effort, SystemPrompt: candSysPrompt, CompiledPacket: candPacket,
-			LocalSystemPrompt: localSysPrompt, History: history, UserPrompt: effectivePrompt, Images: hydratedImages,
+			LocalSystemPrompt: localSysPrompt, History: history, UserPrompt: effectivePrompt, TurnContext: turnContext, Images: hydratedImages,
 			MaxSteps: stepLimit, ProjectID: req.ProjectID, MCPServerURL: mcpURL, MCPToken: mcpTok,
 		}, func(ev engine.StreamEvent) {
 			switch ev.Type {
@@ -623,9 +621,11 @@ func (s *Server) recordCancelledMouthTurn(ctx context.Context, req chatRequest, 
 	}
 }
 
+// mergeRecalledMemories returns the recalled notes the packet does not already hold, as one
+// block for the turn, and the short lines it recalled.
 func mergeRecalledMemories(packet, scope, projectID string, rawClaims []brain.Claim) (string, []string) {
 	if len(rawClaims) == 0 {
-		return packet, nil
+		return "", nil
 	}
 	seen, recalled, extra := make(map[string]bool, len(rawClaims)), []string(nil), []string(nil)
 	for _, c := range rawClaims {
@@ -650,10 +650,10 @@ func mergeRecalledMemories(packet, scope, projectID string, rawClaims []brain.Cl
 			break
 		}
 	}
-	if len(extra) > 0 {
-		packet = strings.TrimSpace(packet + "\n\n<recalled_memories>\n" + strings.Join(extra, "\n") + "\n</recalled_memories>")
+	if len(extra) == 0 {
+		return "", recalled
 	}
-	return packet, recalled
+	return "<recalled_memories>\n" + strings.Join(extra, "\n") + "\n</recalled_memories>", recalled
 }
 
 func (s *Server) finalizeMouthTurn(
@@ -1028,4 +1028,13 @@ func formatImageAttachmentHeader(images []engine.ImageAttachment) string {
 		lines = append(lines, fmt.Sprintf("- Image #%d: %s (%s, %s)", i+1, firstNonEmptyStr(img.Filename, img.ArtifactID), img.MimeType, ref))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func appendNonEmptyStrings(dst []string, parts ...string) []string {
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			dst = append(dst, p)
+		}
+	}
+	return dst
 }

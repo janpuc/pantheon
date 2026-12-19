@@ -515,24 +515,33 @@ func TestAgentWallBudgetVerifiesPartialChange(t *testing.T) {
 	}
 }
 
-func TestAgentRequestShortensOnlyOlderToolOutput(t *testing.T) {
-	a := agentConversation{}
+func TestAgentRequestShortensOldOutputInStableSteps(t *testing.T) {
 	long := strings.Repeat("x", 1800)
-	for range 8 {
-		a.history = append(a.history, engine.Message{Role: "tool", Content: long})
-	}
-	req := a.request(RunInput{})
-	for i, msg := range req.History {
-		if i < 2 {
-			if !strings.Contains(msg.Content, "[older tool output truncated]") || len(msg.Content) >= len(long) {
-				t.Fatalf("old tool output %d was not shortened", i)
-			}
-		} else if msg.Content != long {
-			t.Fatalf("recent tool output %d was shortened", i)
+	shortened := func(n int) int {
+		a := agentConversation{}
+		for range n {
+			a.history = append(a.history, engine.Message{Role: "tool", Content: long})
 		}
+		req := a.request(RunInput{})
+		count := 0
+		for i, msg := range req.History {
+			if msg.Content != long {
+				if !strings.Contains(msg.Content, "[older tool output truncated]") || i >= count+1 && count != i {
+					t.Fatalf("%d outputs: output %d shortened out of order", n, i)
+				}
+				count++
+			}
+		}
+		if a.history[0].Content != long {
+			t.Fatal("request mutated the journaled conversation")
+		}
+		return count
 	}
-	if a.history[0].Content != long {
-		t.Fatal("request mutated the journaled conversation")
+	// The cached prefix may change only when a whole step of outputs is shortened.
+	for n, want := range map[int]int{3: 0, 7: 0, 8: 4, 11: 4, 12: 8} {
+		if got := shortened(n); got != want {
+			t.Fatalf("%d outputs: %d shortened, want %d", n, got, want)
+		}
 	}
 }
 

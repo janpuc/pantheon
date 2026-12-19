@@ -110,7 +110,7 @@ func (r *RemoteSubAdapter) RunTurn(ctx context.Context, req TurnRequest, onEvent
 	body, err := json.Marshal(RemoteSubRequest{
 		Adapter: r.AdapterName, Command: r.Command, Args: r.Args, Model: req.Model, Effort: req.Effort,
 		SystemPrompt: req.SystemPrompt, CompiledPacket: req.CompiledPacket, LocalSystemPrompt: req.LocalSystemPrompt,
-		History: req.History, UserPrompt: req.UserPrompt, Images: req.Images, MaxSteps: req.MaxSteps,
+		History: req.History, UserPrompt: req.PromptWithContext(), Images: req.Images, MaxSteps: req.MaxSteps,
 		MCPServerURL: req.MCPServerURL, MCPToken: req.MCPToken, WorkDir: req.WorkDir, Stream: onEvent != nil,
 		TraceParent: traceParent,
 	})
