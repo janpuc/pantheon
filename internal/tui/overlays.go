@@ -428,7 +428,7 @@ func (m Model) renderSpacePreview(filtered []PaletteItem, cursor, width, height 
 	}
 	it := filtered[cursor]
 	if it.Kind == "create_space" {
-		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("memory and Forge changes."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
+		return []string{m.theme.AsstLabel.Render(it.Payload), m.theme.MetaText.Render("A new Space with its own git origin,"), m.theme.MetaText.Render("memory and change history."), "", m.theme.KeyCap.Render("⏎") + m.theme.MetaText.Render(" create and mount")}
 	}
 	id := it.Payload
 	lines := []string{m.theme.AsstLabel.Render(clipText(id, width))}

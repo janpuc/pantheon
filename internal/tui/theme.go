@@ -831,9 +831,8 @@ func appendBasilicaHero(content []string, light bool, width, height, fullMinH, c
 	return append(content, "")
 }
 
-// RenderEmptyCanvasEmblemWithForge renders the empty Stream canvas with live Forge state.
-// The hint row teaches the first character modes and the Picker, once, on an empty screen.
 // RenderEmptyCanvasEmblemWithForge renders the basilica of the empty Stream with its key line.
+// The key line teaches the first character modes and the Picker, once, on an empty screen.
 func RenderEmptyCanvasEmblemWithForge(theme Theme, width, height, frame int, project string, boost bool, kb config.KeyMap, forgingTitle string, forgeReadyCount int) string {
 	return renderEmptyCanvasEmblem(theme, width, height, frame, boost, kb, forgingTitle, forgeReadyCount, true)
 }

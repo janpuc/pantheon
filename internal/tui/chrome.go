@@ -189,7 +189,7 @@ func (m Model) headerLayout(width int) (string, []HitZone) {
 	left += "  " + st.Render(title)
 	zones = append(zones, HitZone{"tab:stream", x + 2, 0, x + 2 + len(title), 1})
 	x += 2 + len(title)
-	if m.activeTab == TabChanges && !m.forgeZoomed {
+	if m.activeTab == TabChanges && !m.forgeZoomed && !m.forgeInlinePromptActive() {
 		hint := "Esc close"
 		left += "  " + m.hoverable("hint:close", m.theme.MetaText, hint)
 		zones = append(zones, HitZone{"hint:close", x + 2, 0, x + 2 + len(hint), 1})

@@ -1611,9 +1611,9 @@ func (m Model) computeProgramStatus() ProgramStatus {
 		waiting := m.forgeWaitingChanges()
 		if len(waiting) == 1 {
 			ch := waiting[0]
-			space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Forge")
+			space := defaultIfEmpty(strings.TrimSpace(ch.SpaceID), "Pantheon")
 			if ch.Status == brain.ForgeStatusGate {
-				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs decision: %s", space, forgeDisplayTitle(ch)))
+				return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s needs a decision: %s", space, forgeDisplayTitle(ch)))
 			}
 			return mk(ProgramStateBlocked, BlockedKindQuestion, fmt.Sprintf("%s is ready to land", space))
 		}

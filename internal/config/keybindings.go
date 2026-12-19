@@ -98,7 +98,7 @@ var keyDescriptors = []keyFieldDesc{
 	{SurfaceForge, "Navigate", "forge_move", "", "move", "Move in the focused pane", "j,k,up,down", true, false},
 	{SurfaceForge, "Navigate", "forge_top", "", "top", "Jump to the top", "g,home", false, false},
 	{SurfaceForge, "Navigate", "forge_bottom", "", "bottom", "Jump to the bottom", "G,end", false, false},
-	{SurfaceForge, "Navigate", "forge_open", "", "inspect", "Focus the inspector", "enter,l,right", false, false},
+	{SurfaceForge, "Navigate", "forge_open", "", "open", "Focus the inspector", "enter,l,right", false, false},
 	{SurfaceForge, "Navigate", "forge_back", "", "back", "Back to the change graph", "esc,h,left", true, false},
 	{SurfaceForge, "Navigate", "forge_page", "", "scroll", "Scroll the inspector", "pgup,pgdown", true, false},
 	{SurfaceForge, "Navigate", "forge_toggle_graph", "", "graph", "Show or collapse the graph", "tab", false, false},
