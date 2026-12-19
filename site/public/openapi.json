@@ -4494,6 +4494,38 @@
         ]
       }
     },
+    "/api/v1/spaces/{id}/live": {
+      "delete": {
+        "operationId": "spaces.unlive",
+        "parameters": [
+          {
+            "description": "Path parameter id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Remove the Space app and its persistent data",
+        "tags": [
+          "spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{id}/make-live": {
       "post": {
         "operationId": "spaces.make-live",
@@ -4513,32 +4545,12 @@
             "application/json": {
               "schema": {
                 "properties": {
-                  "apps_domain": {
-                    "description": "Wildcard apps domain, default apps.pantheon.janpuc.com",
-                    "type": "string"
-                  },
                   "dry_run": {
-                    "description": "Render manifests without committing or deploying",
+                    "description": "Render manifests without committing or applying",
                     "type": "boolean"
-                  },
-                  "health_path": {
-                    "description": "Health probe path",
-                    "type": "string"
-                  },
-                  "needs_postgres": {
-                    "description": "Include a Postgres database spec",
-                    "type": "boolean"
-                  },
-                  "port": {
-                    "description": "Container HTTP port",
-                    "type": "integer"
-                  },
-                  "registry": {
-                    "description": "Container image registry prefix",
-                    "type": "string"
                   },
                   "slug": {
-                    "description": "DNS label slug matching [a-z0-9][a-z0-9-]{0,40}",
+                    "description": "DNS label starting with a letter, up to 41 characters",
                     "type": "string"
                   }
                 },
@@ -4560,7 +4572,7 @@
             "description": "Success"
           }
         },
-        "summary": "Render and apply the Spark-to-Live Kubernetes and Flux app template",
+        "summary": "Deploy and verify the landed app from Space source",
         "tags": [
           "spaces"
         ]

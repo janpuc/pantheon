@@ -22,7 +22,7 @@ func (f *fakeFlowController) StartOvernightCook(_ context.Context, in CookInput)
 
 func (f *fakeFlowController) MakeSpaceLive(_ context.Context, in MakeLiveInput) (any, error) {
 	f.live = in
-	return map[string]any{"space_id": in.SpaceID, "slug": in.Slug, "url": "https://" + in.Slug + ".apps.pantheon.janpuc.com", "dry_run": in.DryRun}, nil
+	return map[string]any{"space_id": in.SpaceID, "slug": in.Slug, "url": "https://" + in.Slug + ".apps.example.org", "dry_run": in.DryRun}, nil
 }
 
 func TestCodeModeFlowBindings(t *testing.T) {
@@ -61,7 +61,7 @@ func TestCodeModeFlowBindings(t *testing.T) {
 
 	res, err := engine.ExecuteCode(ctx, ExecRequest{ProjectID: "demo", Code: `
 const reveal = pantheon.startCook("demo", "Polish onboarding", { until_at: "2026-12-18T07:30:00Z", max_pool_used_pct: 40, max_runs: 2 });
-const live = pantheon.makeSpaceLive("demo", { slug: "demo-app", registry: "registry.example.com/apps", dry_run: true });
+const live = pantheon.makeSpaceLive("demo", { slug: "demo-app", dry_run: true });
 const rule = pantheon.addCheckedRule("demo", "No forbidden tokens", "regex_forbid", { pattern: "FORBIDDEN" });
 const watcher = pantheon.addWatcher("demo", "ci", { every_sec: 60, config: { target: "main" } });
 const watchers = pantheon.listWatchers("demo");
@@ -78,11 +78,11 @@ return { reveal, live, rule, watcher, watchers, card };
 	if flow.cook.SpaceID != "demo" || flow.cook.Goal != "Polish onboarding" || flow.cook.UntilAt.UTC() != time.Date(2026, 12, 18, 7, 30, 0, 0, time.UTC) || flow.cook.MaxPoolUsedPct != 40 || flow.cook.MaxRuns != 2 {
 		t.Fatalf("cook input = %+v", flow.cook)
 	}
-	if flow.live.SpaceID != "demo" || flow.live.Slug != "demo-app" || flow.live.Registry != "registry.example.com/apps" || !flow.live.DryRun {
+	if flow.live.SpaceID != "demo" || flow.live.Slug != "demo-app" || !flow.live.DryRun {
 		t.Fatalf("make-live input = %+v", flow.live)
 	}
 	live, _ := got["live"].(map[string]any)
-	if live["url"] != "https://demo-app.apps.pantheon.janpuc.com" {
+	if live["url"] != "https://demo-app.apps.example.org" {
 		t.Fatalf("make-live result = %+v", live)
 	}
 	rules, err := store.ListCheckedRules(ctx, "demo")

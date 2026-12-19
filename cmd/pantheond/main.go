@@ -198,8 +198,7 @@ func (a *workflowFlowAdapter) StartOvernightCook(ctx context.Context, in codemod
 
 func (a *workflowFlowAdapter) MakeSpaceLive(ctx context.Context, in codemode.MakeLiveInput) (any, error) {
 	return a.wf.MakeSpaceLive(ctx, workflow.MakeLiveInput{
-		SpaceID: in.SpaceID, Slug: in.Slug, AppsDomain: in.AppsDomain, Registry: in.Registry,
-		Port: in.Port, NeedsPostgres: in.NeedsPostgres, HealthPath: in.HealthPath, DryRun: in.DryRun,
+		SpaceID: in.SpaceID, Slug: in.Slug, DryRun: in.DryRun,
 	})
 }
 
@@ -351,6 +350,11 @@ func main() {
 		ing.Start(ctx)
 	}
 	internalMCP := envOr("PANTHEON_INTERNAL_MCP_URL", "http://127.0.0.1:8080/mcp")
+	liveApps, err := initLiveApps(ctx, store, strings.TrimSuffix(internalMCP, "/mcp"))
+	if err != nil {
+		logger.Error("failed to initialize live apps", "err", err)
+		os.Exit(1)
+	}
 	agentMCPSecret := envOr("PANTHEON_SESSION_KEY", envOr("PANTHEON_AUTH_TOKEN", envOr("PANTHEON_OIDC_CLIENT_SECRET", subRunnerToken)))
 	wfManager := workflow.NewManager(workflow.Manager{
 		WorkerMode:          srvCfg.Worker.Mode,
@@ -377,6 +381,7 @@ func main() {
 		XRay:                xrayRec,
 		GlobalImageVolumes:  imageVolumes,
 		BuildKitHost:        buildKitHost,
+		LiveApps:            liveApps,
 		UseLandlock:         useLandlock,
 		PublicURL:           publicURL,
 		Logger:              logger,
